@@ -14,7 +14,7 @@ import { checkPassword, hashOf, keepPassword, passwordOf } from "../store/passwo
 import { removeSecondStep, secondStepOf } from "../store/second-step";
 import { endSession } from "../store/sessions";
 import { tokenEndedAt } from "../store/tokens";
-import { administrators, nobodyCanSignIn, userNamed } from "../store/users";
+import { administrators, KEPT_OF_ADMINISTRATORS, nobodyCanSignIn, userNamed } from "../store/users";
 import { addressKey, triesOf } from "../throttle";
 import { fromAtom, type Gate, overPlainHttp } from "./gate";
 import { signedIn } from "./session";
@@ -41,7 +41,7 @@ export async function setupUser(kernel: KernelWriter, name: string): Promise<Id>
   const users = (await kernel.byUrn("users"))!;
   const user = await kernel.create({ parent_id: users.id, doc: { name, type: "atom.user" } });
   await welcome(kernel, user, { user: user.id, how: "session" });
-  await kernel.create({ parent_id: (await kernel.byUrn("group/administrators/members"))!.id, doc: { name: user.id, type: "atom.group.member" } });
+  await kernel.create({ parent_id: (await kernel.byUrn(KEPT_OF_ADMINISTRATORS[1]))!.id, doc: { name: user.id, type: "atom.group.member" } });
   return user.id;
 }
 

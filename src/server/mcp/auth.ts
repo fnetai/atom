@@ -1,15 +1,17 @@
-// MC4: dedicated personal-bearer-token-only authentication helper for `/mcp`.
+// MC4, AG5: dedicated bearer-key-only authentication helper for `/mcp`: a person's own token or an agent's key.
 // Never calls `askerOf()`, ignores cookies completely (never reading or clearing them,
 // never throwing `sign_in.way_off`), never falls back to the guest, and refuses app frame
 // tokens (`typeof doc.app === "string"`) BEFORE writing `used`.
 
 import type { ErrorCode, Id } from "../../../contract/model";
 import type { KernelWriter } from "../../kernel/kernel";
-import type { Asker, Scope } from "../asker";
+import { type Asker, recordAsker, type Scope } from "../asker";
 import { appTokenStands, forget } from "../apps/tokens";
 import { digestOf } from "../secrets";
 import { used } from "../store/sessions";
-import { endToken, tokenOf } from "../store/tokens";
+import { tokenOf } from "../store/tokens";
+import { agentScope } from "../agents/scope";
+import { endFound } from "../agents/stop";
 
 export const WWW_AUTHENTICATE = 'Bearer realm="atom"';
 
@@ -55,10 +57,7 @@ export async function authenticateMcp(kernel: KernelWriter, req: Request, quiet:
     throw new McpHttpError("token.unknown", 401, { "WWW-Authenticate": WWW_AUTHENTICATE });
   }
   if (found.state === "ended") {
-    const off = found.token;
-    if (off !== undefined) {
-      await kernel.transaction(tx => endToken(tx, off, "switched off"));
-    }
+    await endFound(kernel, found);
     throw new McpHttpError("token.ended", 401, { "WWW-Authenticate": WWW_AUTHENTICATE });
   }
 
@@ -77,6 +76,16 @@ export async function authenticateMcp(kernel: KernelWriter, req: Request, quiet:
     await kernel.transaction(tx => used(tx, found.token));
   }
 
+  // MC4, AG5: `/mcp` takes an agent's key beside a personal one, asked as the agent (AG2).
+  const agent = found.agent;
+  if (agent !== undefined) {
+    const scope = await kernel.reading(tx => agentScope(tx, found.token, agent));
+    return {
+      asker: recordAsker({ user: found.user.id, how: "token" as const, scope, agent: { id: agent.id, owner: found.user.id, revision: agent.revision } }, found.token),
+      tokenId: found.token.id,
+      tokenDigest: digestOf(raw),
+    };
+  }
   const { permissions, atoms } = found.token.doc;
   const scope: Scope = {
     token: found.token.id,
@@ -84,7 +93,7 @@ export async function authenticateMcp(kernel: KernelWriter, req: Request, quiet:
     atoms: Array.isArray(atoms) ? atoms.map(String) : null,
   };
   return {
-    asker: { user: found.user.id, how: "token", scope },
+    asker: recordAsker({ user: found.user.id, how: "token" as const, scope }, found.token),
     tokenId: found.token.id,
     tokenDigest: digestOf(raw),
   };

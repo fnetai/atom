@@ -5,7 +5,7 @@
 
 import { AtomError, type Atom, type Id, type JsonObject } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
-import { within, type Asker } from "../asker";
+import { askedBy, within, type Asker } from "../asker";
 import { bodyOf, changing, OTHER_BODY_LIMIT } from "../changes";
 import { RUN } from "../gateway/places";
 import type { Unpacked } from "../gateway/unpacked";
@@ -64,7 +64,7 @@ function saidBy(body: JsonObject): { runs: Runs; askRoles: RunRoles; secrets: Re
 
 /** F2: a member of the administrators and nobody else, whatever is granted; with a token, one that names `flow.run` and reaches the version. */
 async function administrator(kernel: KernelReader, asker: Asker, version: Atom): Promise<void> {
-  const may = asker.how !== "guest" && (await isAdministrator(kernel, asker.user)) && (asker.scope === undefined || (await within(kernel, asker.scope, RUN, version)));
+  const may = asker.how !== "guest" && (await isAdministrator(kernel, asker)) && (asker.scope === undefined || (await within(kernel, asker.scope, RUN, version)));
   if (!may) throw new AtomError("permission.denied", RUN);
 }
 
@@ -127,14 +127,14 @@ async function mark(
   const secretsChanged = await writeVersionSecrets(kernel, asker, entry.id, version.name, said.secrets);
   const doc = { name, type: MARK, file: said.runs.file, flows: [...said.runs.flows] };
   if (there === null) {
-    await kernel.create({ parent_id: entry.id, doc }, asker.user);
+    await kernel.create({ parent_id: entry.id, doc }, askedBy(asker));
     return;
   }
   // Said again as it is by who said it last, it changes nothing; said by another, or with changed roles/direct/secrets, the mark is theirs from then on (F4, AS3, VT5).
   const before = (await runsOf(kernel, entry.id, version.name))?.runs;
   const same = before !== undefined && before.file === said.runs.file && before.flows.length === said.runs.flows.length && before.flows.every((flow, i) => flow === said.runs.flows[i]);
   if (same && !rolesChanged && !secretsChanged && there.updated_by === asker.user) return;
-  await kernel.update(there.id, { doc }, asker.user);
+  await kernel.update(there.id, { doc }, askedBy(asker));
 }
 
 /** `PUT …/<version>/runs`. */

@@ -301,11 +301,14 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       await k.create({ parent_id: null, doc: { name: "existing", type: "atom.folder" } });
       await k.close();
 
-      // Simulate an older format store (FORMAT - 1) on a non-empty database.
+      // Simulate an older format store (FORMAT - 1) on a non-empty database: format 9, without the
+      // columns of who an agent wrote for (AG12), which format 10 adds.
       const oldFormat = FORMAT - 1;
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via");
+        await raw.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
       } finally {
         await raw.close();
       }
@@ -323,12 +326,40 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       // Mismatched AVIOOS_UPGRADE_COPY -> also refused.
       expect(await catchCode(() => Kernel.open(url, { upgradeCopy: oldFormat - 1 }))).toBe("store.failed");
 
+      // CL5, ST11: an older replica holding a reading of `atom` holds back format 10's `ALTER TABLE`; the
+      // upgrade waits no longer than its bound, fails `store.busy`, and leaves the store at format 9.
+      const older = new SQL(parsePostgresUrl(url));
+      try {
+        const reading = await older.reserve();
+        try {
+          await reading`BEGIN`;
+          await reading`SELECT id FROM atom LIMIT 1`;
+          const began = Date.now();
+          expect(await catchCode(() => Kernel.open(url, { upgradeCopy: oldFormat, upgradeSeconds: 1 }))).toBe("store.busy");
+          expect(Date.now() - began).toBeLessThan(10_000);
+          const [still] = await older<{ value: string }[]>`SELECT value FROM store WHERE name = 'format'`;
+          expect(still!.value).toBe(String(oldFormat));
+          await reading`ROLLBACK`;
+        } finally {
+          reading.release();
+        }
+      } finally {
+        await older.close();
+      }
+
       // Matching AVIOOS_UPGRADE_COPY -> upgrades cleanly to FORMAT and preserves data.
       const upgraded = await Kernel.open(url, { upgradeCopy: oldFormat });
       try {
         const roots = await upgraded.children(null, { limit: 10 });
         expect(roots.atoms.map(a => a.name)).toEqual(["existing"]);
         expect(await upgraded.ping()).toBe(true);
+        // AG12: what was there says no agent; what an agent writes now keeps the agent and the user it acted for
+        expect("created_via" in roots.atoms[0]!).toBe(false);
+        const before = (await upgraded.changes(Number.MAX_SAFE_INTEGER)).last;
+        const made = await upgraded.create({ parent_id: roots.atoms[0]!.id, doc: { name: "by an agent", type: "atom" } }, { agent: "an-agent-id1", for: "a-user-id12" });
+        expect([made.created_by, made.created_via, (await upgraded.get(made.id))!.updated_via]).toEqual(["a-user-id12", "an-agent-id1", "an-agent-id1"]);
+        const [change] = (await upgraded.changes(before)).changes;
+        expect([change!.by, change!.for]).toEqual(["an-agent-id1", "a-user-id12"]);
       } finally {
         await upgraded.close();
       }
@@ -336,6 +367,19 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       // Stale AVIOOS_UPGRADE_COPY after already at FORMAT -> ignored cleanly.
       const reopened = await Kernel.open(url, { upgradeCopy: oldFormat });
       await reopened.close();
+
+      // ST5: a store at format 9 that already has one of format 10's columns fails at the upgrade, loudly, and stays as it was.
+      const stray = new SQL(parsePostgresUrl(url));
+      try {
+        await stray`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
+        await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via");
+        await stray.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
+        expect(await catchCode(() => Kernel.open(url, { upgradeCopy: oldFormat }))).toBe("store.failed");
+        const [left] = await stray<{ value: string }[]>`SELECT value FROM store WHERE name = 'format'`;
+        expect(left!.value).toBe(String(oldFormat));
+      } finally {
+        await stray.close();
+      }
     });
   });
 

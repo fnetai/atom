@@ -2,6 +2,7 @@
 // Atom's zero-dependency MCP 2025-11-25 Streamable HTTP server endpoint (`/mcp`) and
 // sibling LV change-record follower for `atom://<id>` resource subscriptions.
 
+import { seenBy } from "../agents/seen";
 import type { Server } from "bun";
 import { randomBytes } from "node:crypto";
 import { AtomError, PAGE, type Change, type ErrorCode, type Id } from "../../../contract/model";
@@ -56,6 +57,11 @@ export const MAX_SESSIONS_PER_USER = 16;
 export const MAX_SESSIONS_TOTAL = 256;
 export const MAX_SSE_PER_USER = 16;
 export const MAX_SSE_TOTAL = 256;
+/** MC10, AG17: an agent has at most 4 sessions and 4 streams; an owner's agents together at most 16 of each, apart from the owner's own 16. */
+export const MAX_SESSIONS_PER_AGENT = 4;
+export const MAX_SSE_PER_AGENT = 4;
+export const MAX_SESSIONS_OF_AGENTS = 16;
+export const MAX_SSE_OF_AGENTS = 16;
 export const MAX_SUBSCRIPTIONS_PER_SESSION = 32;
 export const IDLE_SESSION_MS = 30 * 60_000;
 export const KEEPALIVE_MS = 20_000;
@@ -108,6 +114,11 @@ export interface McpOptions {
   rateWindowMs?: number;
   maxSessionsPerUser?: number;
   maxSessionsTotal?: number;
+  /** AG17 test overrides: sessions and SSE streams per agent and per owner's agents together. */
+  maxSessionsPerAgent?: number;
+  maxSessionsOfAgents?: number;
+  maxSsePerAgent?: number;
+  maxSseOfAgents?: number;
   maxSsePerUser?: number;
   maxSseTotal?: number;
   maxSubscriptions?: number;
@@ -152,9 +163,12 @@ interface StoredMcpSession {
 interface McpSession {
   readonly id: string;
   readonly user: Id;
+  /** MC10, AG17: whose sessions it is counted and evicted among: its agent's, where an agent's key began it, else its user's. */
+  readonly principal: Id;
   readonly tokenId: Id;
   readonly tokenDigest: string;
-  readonly asker: Asker & { how: "token"; scope: Scope };
+  /** AG2, AG5: asked anew with every request, so that an agent narrowed since is asked as it is now. */
+  asker: Asker & { how: "token"; scope: Scope };
   readonly watcher: WatcherTarget;
   lastSeen: number;
   lastEphemeralTouch: number;
@@ -312,6 +326,10 @@ export function openMcp(options: McpOptions): McpHub {
   const maxSessionsTotal = options.maxSessionsTotal ?? MAX_SESSIONS_TOTAL;
   const maxSsePerUser = options.maxSsePerUser ?? MAX_SSE_PER_USER;
   const maxSseTotal = options.maxSseTotal ?? MAX_SSE_TOTAL;
+  const maxSessionsPerAgent = options.maxSessionsPerAgent ?? MAX_SESSIONS_PER_AGENT;
+  const maxSessionsOfAgents = options.maxSessionsOfAgents ?? MAX_SESSIONS_OF_AGENTS;
+  const maxSsePerAgent = options.maxSsePerAgent ?? MAX_SSE_PER_AGENT;
+  const maxSseOfAgents = options.maxSseOfAgents ?? MAX_SSE_OF_AGENTS;
   const maxSubscriptions = options.maxSubscriptions ?? MAX_SUBSCRIPTIONS_PER_SESSION;
   const idleSessionMs = options.idleSessionMs ?? IDLE_SESSION_MS;
   const keepaliveMs = options.keepaliveMs ?? KEEPALIVE_MS;
@@ -481,7 +499,7 @@ export function openMcp(options: McpOptions): McpHub {
       // MC4: re-verify token liveness read-only before every emitted notification.
       let live = false;
       try {
-        live = await kernel.reading(tx => tokenStandsById(tx, session.tokenId, now()));
+        live = await kernel.reading(tx => tokenStandsById(tx, session.tokenId, now(), session.watcher.agent?.revision));
       } catch (error) {
         handleStoreError(error);
         if (!stopped && !session.closed && session.sse !== null && error instanceof AtomError && error.code === "store.busy" && session.flushTimer === null) {
@@ -568,7 +586,7 @@ export function openMcp(options: McpOptions): McpHub {
     try {
       await kernel.reading(async tx => {
         for (const s of sessions.values()) {
-          if (!(await tokenStandsById(tx, s.tokenId, t))) dead.push(s);
+          if (!(await tokenStandsById(tx, s.tokenId, t, s.watcher.agent?.revision))) dead.push(s);
         }
       });
     } catch (error) {
@@ -694,7 +712,7 @@ export function openMcp(options: McpOptions): McpHub {
         if (authFolderIds === null) await refreshAuthFolderIds(tx);
         // MC4: re-verify token liveness read-only for every open SSE stream (even on a quiet store).
         for (const s of sseSessions) {
-          if (!(await tokenStandsById(tx, s.tokenId, t))) dead.push(s);
+          if (!(await tokenStandsById(tx, s.tokenId, t, s.watcher.agent?.revision))) dead.push(s);
         }
         const liveSubscribed = [...sseSessions].filter(s => !dead.includes(s) && s.watcher.atoms.size > 0);
         // DI14: zero `kernel.changes` reads when no open SSE stream holds any subscription.
@@ -839,6 +857,7 @@ export function openMcp(options: McpOptions): McpHub {
   function hydrateLocalSession(id: string, auth: McpAuth, subscribedIds: readonly Id[], t: number): McpSession {
     const watcher: WatcherTarget = {
       user: auth.asker.user,
+      ...(auth.asker.agent === undefined ? {} : { agent: auth.asker.agent }),
       scope: auth.asker.scope,
       atoms: new Set(subscribedIds),
       subtrees: new Set(),
@@ -855,6 +874,7 @@ export function openMcp(options: McpOptions): McpHub {
     const session: McpSession = {
       id,
       user: auth.asker.user,
+      principal: principalOf(auth.asker),
       tokenId: auth.tokenId,
       tokenDigest: auth.tokenDigest,
       asker: auth.asker,
@@ -929,16 +949,25 @@ export function openMcp(options: McpOptions): McpHub {
     await reap(true);
     const t = now();
 
-    const userSessions = () => [...sessions.values()].filter(s => s.user === auth.asker.user);
+    // MC10, AG17: counted by principal: a user's own sessions (16), an agent's (4), and an owner's agents together (16),
+    // so that a user and all its agents hold at most 32 of the Atom's 256. Evicted by principal alone: an agent never
+    // pushes its owner's sessions out, nor another agent's, nor the owner its agent's.
+    const principal = principalOf(auth.asker);
+    const agent = auth.asker.agent !== undefined;
+    const userSessions = () => [...sessions.values()].filter(s => s.principal === principal);
+    const ofAgents = () => [...sessions.values()].filter(s => s.user === auth.asker.user && s.principal !== s.user).length;
+    const most = agent ? Math.min(maxSessionsPerUser, maxSessionsPerAgent) : maxSessionsPerUser;
     let mine = userSessions();
+    const over = () => mine.length >= most || (agent && ofAgents() >= maxSessionsOfAgents) || sessions.size >= maxSessionsTotal;
 
     let clusterTotal = ephemeral !== null ? await ephemeral.countActive("mcp_session", t) : sessions.size;
+    const overAll = () => over() || clusterTotal >= maxSessionsTotal;
 
-    // MC10: before refusing with 429, LRU-evict this user's own oldest idle session with no open SSE stream
-    // (never touching other users' sessions).
-    if (mine.length >= maxSessionsPerUser || sessions.size >= maxSessionsTotal || clusterTotal >= maxSessionsTotal) {
+    // MC10: before refusing with 429, LRU-evict this principal's own oldest idle session with no open SSE stream
+    // (never touching another's sessions).
+    if (overAll()) {
       const evictable = mine.filter(s => s.sse === null).sort((a, b) => a.lastSeen - b.lastSeen);
-      while ((mine.length >= maxSessionsPerUser || sessions.size >= maxSessionsTotal || clusterTotal >= maxSessionsTotal) && evictable.length > 0) {
+      while (overAll() && evictable.length > 0) {
         const oldest = evictable.shift()!;
         destroySession(oldest, false);
         if (ephemeral !== null) {
@@ -951,7 +980,7 @@ export function openMcp(options: McpOptions): McpHub {
       }
     }
 
-    if (mine.length >= maxSessionsPerUser || sessions.size >= maxSessionsTotal || clusterTotal >= maxSessionsTotal) {
+    if (overAll()) {
       throw new McpHttpError("mcp.too_many", 429, { "Retry-After": String(RETRY_AFTER_SECONDS) }, { wait: RETRY_AFTER_SECONDS });
     }
 
@@ -1041,7 +1070,11 @@ export function openMcp(options: McpOptions): McpHub {
     }
     const id = parseResourceUri(params.uri);
     const uri = `atom://${id}`;
-    const atom = await kernel.reading(tx => readableForMcp(tx, session.asker, id));
+    // AG12: the agent in `*_via`, as the one who asks may know it.
+    const atom = await kernel.reading(async tx => {
+      const found = await readableForMcp(tx, session.asker, id);
+      return found === null ? null : await seenBy(tx, session.asker, found);
+    });
     if (atom === null) {
       // MC6, W3: JSON-RPC -32002 alike for missing, secret, hidden, or unreadable atoms.
       throw new JsonRpcError(-32002, "Resource not found", { uri });
@@ -1165,11 +1198,15 @@ export function openMcp(options: McpOptions): McpHub {
       return httpErrorResponse("mcp.too_many", 429, { "Retry-After": String(RETRY_AFTER_SECONDS) }, { wait: RETRY_AFTER_SECONDS });
     }
 
+    // MC10, AG17: streams counted as sessions are: a user's own 16, an agent's 4, an owner's agents together 16.
     let userSseCount = 0;
+    let agentsSseCount = 0;
     for (const s of sseSessions) {
-      if (s.user === auth.asker.user) userSseCount++;
+      if (s.principal === principalOf(auth.asker)) userSseCount++;
+      if (s.user === auth.asker.user && s.principal !== s.user) agentsSseCount++;
     }
-    if (userSseCount >= maxSsePerUser || sseSessions.size >= maxSseTotal) {
+    const sseMost = auth.asker.agent === undefined ? maxSsePerUser : Math.min(maxSsePerUser, maxSsePerAgent);
+    if (userSseCount >= sseMost || (auth.asker.agent !== undefined && agentsSseCount >= maxSseOfAgents) || sseSessions.size >= maxSseTotal) {
       return httpErrorResponse("mcp.too_many", 429, { "Retry-After": String(RETRY_AFTER_SECONDS) }, { wait: RETRY_AFTER_SECONDS });
     }
 
@@ -1278,7 +1315,13 @@ export function openMcp(options: McpOptions): McpHub {
       if (session === null) {
         return httpErrorResponse("mcp.session_unknown", 404);
       }
+      // AG2, AG11: a session of an agent is of the agent as it was when it began: one changed since ends it, as a stop does.
+      if (session.watcher.agent !== undefined && session.watcher.agent.revision !== auth.asker.agent?.revision) {
+        destroySession(session);
+        return httpErrorResponse("mcp.session_unknown", 404);
+      }
       session.lastSeen = now();
+      session.asker = auth.asker;
       bodyLimit = ATOM_BODY_LIMIT;
     } else {
       bodyLimit = OTHER_BODY_LIMIT;
@@ -1430,7 +1473,7 @@ export function openMcp(options: McpOptions): McpHub {
     }
 
     try {
-      // MC4 step 5: dedicated personal-bearer-token-only auth (`GET /mcp` SSE uses read-only `quiet = true`).
+      // MC4 step 5: dedicated bearer-key-only auth (own token or agent's key) (`GET /mcp` SSE uses read-only `quiet = true`).
       const auth = await authenticateMcp(kernel, req, req.method === "GET");
 
       // MC4 step 6: `MCP-Protocol-Version` header validation on every HTTP request to `/mcp`.
@@ -1503,4 +1546,9 @@ export function openMcp(options: McpOptions): McpHub {
     tickNow: tick,
     reap: () => reap(true),
   };
+}
+
+/** MC10, AG17: the principal of a session: the agent that asks, else the user. */
+function principalOf(asker: Asker): Id {
+  return asker.agent?.id ?? asker.user;
 }

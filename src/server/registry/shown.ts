@@ -37,7 +37,7 @@ export function publishedDoc(version: Atom): JsonObject {
 export async function canSeeRunRoles(kernel: KernelReader, asker: Asker, version: Atom): Promise<boolean> {
   return (
     asker.how !== "guest" &&
-    (await isAdministrator(kernel, asker.user)) &&
+    (await isAdministrator(kernel, asker)) &&
     (asker.scope === undefined || (await within(kernel, asker.scope, RUN, version)))
   );
 }
@@ -47,7 +47,7 @@ export async function canSeeRunSecrets(kernel: KernelReader, asker: Asker): Prom
   const whole =
     asker.how === "session" ||
     (asker.how === "token" && asker.scope !== undefined && asker.scope.atoms === null && asker.scope.permissions.includes(VAULT_READ));
-  return whole && (await isActiveAdministrator(kernel, asker.user));
+  return whole && (await isActiveAdministrator(kernel, asker));
 }
 
 export function shownVersion(

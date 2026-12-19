@@ -4,6 +4,7 @@
 // parity, SH6/SH7/SH16/F4 app & flow-writer rules, post-revocation path drop, and
 // per-connection + global permission-check budgets.
 
+import { administratorsGroup } from "../store/users";
 import type { Change, Id, JsonObject } from "../../../contract/model";
 import type { KernelReader, Place } from "../../kernel/kernel";
 import type { Scope } from "../asker";
@@ -31,6 +32,8 @@ export interface GatewayTracked {
 
 export interface WatcherTarget {
   readonly user: Id;
+  /** AG3: the agent that asks, with an agent's key; an agent is never an administrator. */
+  readonly agent?: { readonly id: Id; readonly owner: Id; readonly revision?: number };
   readonly scope: Scope | undefined;
   atoms: Set<Id>;
   subtrees: Set<Id>;
@@ -121,7 +124,7 @@ export async function foldersOf(kernel: KernelReader): Promise<Folders> {
     rbac: (await kernel.placeByUrn("rbac"))?.id ?? null,
     roles: (await kernel.placeByUrn("roles"))?.id ?? null,
     groups: (await kernel.placeByUrn("groups"))?.id ?? null,
-    adminGroup: (await kernel.placeByUrn("group/administrators"))?.id ?? null,
+    adminGroup: await administratorsGroup(kernel),
     users: (await kernel.placeByUrn("users"))?.id ?? null,
     userdirs: (await kernel.placeByUrn("userdirs"))?.id ?? null,
     registry: (await kernel.placeByUrn("registry"))?.id ?? null,

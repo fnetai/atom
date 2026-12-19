@@ -5,13 +5,14 @@
 // - `<declaredName>` is a `run.secret` atom referencing a `vault.secret` by its atom `id`,
 //   optional pinned `version`, and last-read record (`read_at`, `read_by`).
 
+import { authorOf } from "../agents/seen";
 import { AtomError, type Atom, type Id, type JsonObject } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
-import type { Asker } from "../asker";
+import { askedBy, type Asker } from "../asker";
 import { marked } from "../registry/places";
 import { runsOf as runsMarkOf } from "../registry/runs";
 import { RUN_ENTRY, RUN_SECRET, RUN_SECRETS, runsOf } from "../runs/places";
-import { isAdministrator } from "../store/users";
+import { memberOfAdministrators } from "../store/users";
 import {
   BINDINGS_AT_MOST,
   DECLARED_NAME,
@@ -192,13 +193,13 @@ export async function writeVersionSecrets(
   if (runs === null) throw new AtomError("store.failed", "the store has no runs");
   let entryFolder = await kernel.child(runs.id, entryId);
   if (entryFolder === null) {
-    entryFolder = await kernel.create({ parent_id: runs.id, doc: { name: entryId, type: RUN_ENTRY } }, asker.user);
+    entryFolder = await kernel.create({ parent_id: runs.id, doc: { name: entryId, type: RUN_ENTRY } }, askedBy(asker));
   }
   const folderName = secretsFolderName(version);
   let secretsFolder = await kernel.child(entryFolder.id, folderName);
   let changed = false;
   if (secretsFolder === null) {
-    secretsFolder = await kernel.create({ parent_id: entryFolder.id, doc: { name: folderName, type: RUN_SECRETS } }, asker.user);
+    secretsFolder = await kernel.create({ parent_id: entryFolder.id, doc: { name: folderName, type: RUN_SECRETS } }, askedBy(asker));
     changed = true;
   }
 
@@ -232,9 +233,9 @@ export async function writeVersionSecrets(
       ...(target.version !== undefined ? { version: target.version } : {}),
     };
     if (prev === undefined) {
-      await kernel.create({ parent_id: secretsFolder.id, doc }, asker.user);
+      await kernel.create({ parent_id: secretsFolder.id, doc }, askedBy(asker));
     } else {
-      await kernel.update(prev.id, { doc }, asker.user);
+      await kernel.update(prev.id, { doc }, askedBy(asker));
     }
     changed = true;
   }
@@ -398,9 +399,11 @@ export async function versionsOfSecret(kernel: KernelReader, secretId: Id): Prom
 async function versionMayRun(kernel: KernelReader, entryId: Id, version: string): Promise<boolean> {
   if ((await marked(kernel, entryId, "withdrawn", version)) || (await marked(kernel, entryId, "yanked", version))) return false;
   const mark = (await runsMarkOf(kernel, entryId, version))?.mark;
-  if (mark === undefined || mark.updated_by === null) return false;
-  const user = await kernel.get(mark.updated_by);
-  return user !== null && user.type === USER_TYPE && user.doc.off !== true && (await isAdministrator(kernel, user.id));
+  // AG12: a mark an agent wrote last gives no authority.
+  const author = mark === undefined ? null : authorOf(mark);
+  if (author === null) return false;
+  const user = await kernel.get(author);
+  return user !== null && user.type === USER_TYPE && user.doc.off !== true && (await memberOfAdministrators(kernel, user.id));
 }
 
 /**

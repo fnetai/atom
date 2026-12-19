@@ -141,11 +141,13 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
       return p;
     };
 
+    // AG3: kept by principal: an administrator's agent is no administrator, whatever its owner is.
     const isAdmin = async (w: WatcherTarget): Promise<boolean> => {
-      const hit = adminCache.get(w.user);
+      const principal = w.agent?.id ?? w.user;
+      const hit = adminCache.get(principal);
       if (hit !== undefined) return hit;
-      const val = await isActiveAdministrator(kernel, w.user);
-      adminCache.set(w.user, val);
+      const val = await isActiveAdministrator(kernel, w);
+      adminCache.set(principal, val);
       return val;
     };
 

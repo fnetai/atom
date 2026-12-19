@@ -26,7 +26,7 @@ export async function triggerAsLeft(kernel: KernelReader, asker: Asker, type: st
   if (!(await isTrigger(kernel, type))) return;
   const said = readSaid(doc);
   if ("wrong" in said) throw new TriggerRefusal(said.wrong);
-  const administrator = asker.how !== "guest" && (await isAdministrator(kernel, asker.user)) && (asker.scope === undefined || asker.scope.permissions.includes(RUN));
+  const administrator = asker.how !== "guest" && (await isAdministrator(kernel, asker)) && (asker.scope === undefined || asker.scope.permissions.includes(RUN));
   if (!administrator) throw new AtomError("permission.denied", RUN);
   const registry = await registryOf(kernel);
   const scope = await kernel.child(registry.id, said.scope);

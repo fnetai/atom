@@ -162,7 +162,7 @@ export function listActivityRuns(at: RunsActivityDeps): Handler {
     }
 
     const body = await at.kernel.reading(async tx => {
-      const admin = await isActiveAdministrator(tx, asker.user);
+      const admin = await isActiveAdministrator(tx, asker);
       const canProcesses = canSeeProcesses(asker, admin);
       const triggersRoot = await triggersOf(tx);
       const canListTriggers =
@@ -355,7 +355,7 @@ export function getActivityRun(at: RunsActivityDeps): Handler {
       const sourcePlace = await access.getPlace(run.source);
       if (sourcePlace === null || (await access.isSecretPlace(sourcePlace))) throw new AtomError("atom.not_found");
 
-      const admin = await isActiveAdministrator(tx, asker.user);
+      const admin = await isActiveAdministrator(tx, asker);
       if (run.how === "address") {
         if (!admin || !(await may(tx, asker, "atom.get", run.source))) throw new AtomError("atom.not_found");
       } else {

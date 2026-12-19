@@ -191,7 +191,7 @@ async function requireUpdateReadAdmin(kernel: KernelReader, asker: Asker): Promi
       asker.scope !== undefined &&
       asker.scope.atoms === null &&
       asker.scope.permissions.includes("system.get"));
-  if (!allowed || !(await kernel.reading(async tx => await isActiveAdministrator(tx, asker.user)))) {
+  if (!allowed || !(await kernel.reading(async tx => await isActiveAdministrator(tx, asker)))) {
     throw new AtomError("permission.denied", "system.get");
   }
 }
@@ -237,7 +237,7 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
         const asker = await at.askerOf(req);
         if (asker.how !== "session") throw new AtomError("session.unknown");
         at.guard(req, asker);
-        if (!(await at.kernel.reading(async tx => await isActiveAdministrator(tx, asker.user)))) {
+        if (!(await at.kernel.reading(async tx => await isActiveAdministrator(tx, asker)))) {
           throw new AtomError("permission.denied", "system.edit");
         }
 
@@ -258,7 +258,7 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
         if (
           afterProof.how !== "session" ||
           afterProof.user !== asker.user ||
-          !(await at.kernel.reading(async tx => await isActiveAdministrator(tx, asker.user)))
+          !(await at.kernel.reading(async tx => await isActiveAdministrator(tx, asker)))
         ) {
           throw new AtomError("permission.denied", "system.edit");
         }

@@ -2,8 +2,9 @@
 // `{ name, key, data? }`: asked of who may open what began the run and says a key of the
 // run's. The run is read and written in one transaction, and what is read there decides.
 
-import { AtomError, type Json, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import { refuseHeld } from "../agents/holds";
+import { AtomError, type Id, type Json, type JsonObject } from "../../../contract/model";
+import type { Kernel, KernelReader } from "../../kernel/kernel";
 import { writingAs } from "../asker";
 import type { AskerOf } from "../atoms";
 import { bodyOf, type Guard } from "../changes";
@@ -51,6 +52,8 @@ export function message(at: Messaging): Handler {
       const run = found === null ? null : runIn(found.run);
       // A run that is not there, one whose address or trigger the one who asks may not open, and a key that is none of the run's, are not there alike.
       if (found === null || run === null || !(await opens(tx, asker, run)) || (digest !== run.key && digest !== run.waited)) throw new AtomError("atom.not_found");
+      // AG7, AG8: an agent's message to a run that its hold rules hold is refused until held calls are built (Part 1a).
+      if (asker.agent !== undefined) await refuseHeld(tx, asker, { action: "run", entry: await entryNameOf(tx, run.entry) });
       // RN6: the clock is read here, when the store is held: a time that has come has ended the wait, though no look saw it yet.
       const now = at.now();
       if (!waits(run, now) || run.for === undefined || !run.for.includes(said.name)) throw new AtomError("run.not_waiting");
@@ -67,4 +70,11 @@ export function message(at: Messaging): Handler {
     at.runs.wrote(taken.atom);
     return answer({ run: { id: params.id! }, leg: taken.leg }, 202);
   };
+}
+
+/** AG7: the entry of the registry a run is of, as a hold rule names it (`@scope/name`); `""` where it is not there. */
+async function entryNameOf(kernel: KernelReader, entry: Id): Promise<string> {
+  const place = await kernel.place(entry);
+  const scope = place?.parent_id ? await kernel.place(place.parent_id) : null;
+  return place === null || scope === null ? "" : `${scope.name}/${place.name}`;
 }

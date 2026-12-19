@@ -3,6 +3,7 @@
 // no `Origin: null`), dynamically evaluating roles, group membership, and RN10 standing inside
 // one store snapshot / transaction, with zero existence oracles (W3, W14).
 
+import { authorOf } from "../agents/seen";
 import { AtomError, PAGE_BYTES, type Atom, type Id, type Json, type JsonObject } from "../../../contract/model";
 import type { Kernel, KernelReader } from "../../kernel/kernel";
 import { writingAs, type Asker } from "../asker";
@@ -13,7 +14,7 @@ import { marked } from "../registry/places";
 import { runsOf as runsMarkOf } from "../registry/runs";
 import { seal, unseal } from "../secrets";
 import { answer, type Handler } from "../serve";
-import { isAdministrator } from "../store/users";
+import { memberOfAdministrators } from "../store/users";
 import { answerableNames, isAboutId, validateAnswerData, type AskIssue } from "./ask-schema";
 import { stops } from "./goes";
 import { compareAskOrder, type Known } from "./memory";
@@ -200,7 +201,7 @@ async function standsBudgeted(
   state.stopsLeft--;
 
   const writer = await kernel.get(one.by);
-  if (writer === null || writer.type !== "atom.user" || writer.doc.off === true || !(await isAdministrator(kernel, writer.id))) {
+  if (writer === null || writer.type !== "atom.user" || writer.doc.off === true || !(await memberOfAdministrators(kernel, writer.id))) {
     state.versions.set(vKey, false);
     return false;
   }
@@ -229,12 +230,13 @@ async function standsBudgeted(
     return false;
   }
   const mark = await runsMarkOf(kernel, entry.id, one.version);
-  if (mark === null || mark.mark.updated_by === null) {
+  // AG12: a mark an agent wrote last gives no authority.
+  if (mark === null || authorOf(mark.mark) === null) {
     state.versions.set(vKey, false);
     return false;
   }
-  const marker = await kernel.get(mark.mark.updated_by);
-  if (marker === null || marker.type !== "atom.user" || marker.doc.off === true || !(await isAdministrator(kernel, marker.id))) {
+  const marker = await kernel.get(authorOf(mark.mark)!);
+  if (marker === null || marker.type !== "atom.user" || marker.doc.off === true || !(await memberOfAdministrators(kernel, marker.id))) {
     state.versions.set(vKey, false);
     return false;
   }

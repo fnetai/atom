@@ -10,7 +10,7 @@ import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 9;
+export const FORMAT = 10;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -146,6 +146,18 @@ export const STEPS: Record<number, string[]> = {
   9: [
     // OW9, SU8, W17: `system/recoveries` joins the kept seed folders. Bringing a store to format 9
     // stops an older Atom from letting plain atom requests edit or remove recovery marks (ST12).
+  ],
+  10: [
+    // AG12, C2, C3: an agent writes for its owner. An atom names the owner as who made it and who
+    // changed it last (R1, R10) and the agent beside them; a change names the agent as `by`, the
+    // owner it acted for, and who allowed it where its call was held. What was written before
+    // was written by no agent: the new columns are empty. An Atom of format 9 would write atoms
+    // and changes without them, and serve `agents` and `held` as plain atoms (W14): ST12 stops it.
+    // (SC12: a server that keeps them out of the index of names says so, and the index is built anew.)
+    `alter table atom add column created_via text`,
+    `alter table atom add column updated_via text`,
+    `alter table change add column for_user text`,
+    `alter table change add column allowed_by text`,
   ],
 };
 

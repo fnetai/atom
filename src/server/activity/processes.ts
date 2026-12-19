@@ -32,7 +32,7 @@ export function listActivityProcesses(at: ProcessesActivityDeps): Handler {
     }
 
     const body = await at.kernel.reading(async tx => {
-      const admin = await isActiveAdministrator(tx, asker.user);
+      const admin = await isActiveAdministrator(tx, asker);
       if (!canSeeProcesses(asker, admin)) throw new AtomError("permission.denied", "system.get");
 
       const entryCache = new Map<Id, string | null>();

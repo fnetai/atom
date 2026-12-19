@@ -233,3 +233,34 @@ export function isAtOrUnder(path: string, ancestor: string): boolean {
 export function below(path: string): { lower: string; upper: string } {
   return { lower: path + SEPARATOR, upper: path + String.fromCharCode(SEPARATOR.charCodeAt(0) + 1) };
 }
+
+/**
+ * C3, AG12: who an operation is by, as the store keeps it: `by` in the record (the user, or the
+ * agent), the user an atom names (R1, R10: the agent's owner), the agent beside it, and of an
+ * agent's change the user it acted for and who allowed it.
+ */
+export interface Maker {
+  by: string;
+  user: string;
+  via: string | null;
+  for: string | null;
+  allowed_by: string | null;
+}
+
+/** C3: who asked, as an operation is given it: a user's id, or an agent with the user it acts for; `input.invalid` else. */
+export function makerOf(by: unknown): Maker | null {
+  if (by === undefined || by === null) return null;
+  if (typeof by === "string") {
+    const user = text(by, "by");
+    return { by: user, user, via: null, for: null, allowed_by: null };
+  }
+  if (typeof by !== "object" || Array.isArray(by)) throw new AtomError("input.invalid", "by: a user's id, or { agent, for, allowed_by? }");
+  const said = by as Record<string, unknown>;
+  for (const key of Object.keys(said)) {
+    if (key !== "agent" && key !== "for" && key !== "allowed_by") throw new AtomError("input.invalid", "by: a user's id, or { agent, for, allowed_by? }");
+  }
+  const agent = text(said.agent, "by.agent");
+  const user = text(said.for, "by.for");
+  const allowed = said.allowed_by === undefined ? null : text(said.allowed_by, "by.allowed_by");
+  return { by: agent, user, via: agent, for: user, allowed_by: allowed };
+}

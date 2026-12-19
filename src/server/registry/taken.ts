@@ -8,7 +8,7 @@ import { forgetApp } from "../apps/consent";
 import { clearVersionSecrets } from "../vault/bindings";
 import { AtomError, type Atom, type JsonObject } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
-import { within, type Asker } from "../asker";
+import { askedBy, within, type Asker } from "../asker";
 import { bodyOf, changing, mayDo, need, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler, type Params } from "../serve";
 import { isAdministrator } from "../store/users";
@@ -29,7 +29,7 @@ export async function named(kernel: KernelReader, asker: Asker, params: Params):
 /** The mark made, or taken off, when it is not as wanted already; whether anything changed. */
 async function mark(kernel: KernelWriter, asker: Asker, entry: Atom, version: Atom, which: Mark, wanted: boolean): Promise<boolean> {
   const there = await kernel.child(entry.id, markName(which, version.name));
-  if (wanted && there === null) await kernel.create({ parent_id: entry.id, doc: { name: markName(which, version.name), type: MARK } }, asker.user);
+  if (wanted && there === null) await kernel.create({ parent_id: entry.id, doc: { name: markName(which, version.name), type: MARK } }, askedBy(asker));
   // SH16: a version taken back or withdrawn is no app: every user's choices of it and consents to it go.
   const app = wanted ? await kernel.child(entry.id, markName("app", version.name)) : null;
   if (app !== null) await forgetApp(kernel, app.id);
@@ -73,7 +73,7 @@ export function withdraw(at: Registry): Handler {
       const { scope, entry, version } = await named(tx, asker, params);
       const may =
         asker.how !== "guest" &&
-        (await isAdministrator(tx, asker.user)) &&
+        (await isAdministrator(tx, asker)) &&
         (asker.scope === undefined || (await within(tx, asker.scope, "atom.delete", version)));
       if (!may) throw new AtomError("permission.denied", "atom.delete");
       // G15, G21, VT5: its archives are its no more, and its secret bindings go in the same transaction.

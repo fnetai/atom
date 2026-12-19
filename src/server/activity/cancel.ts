@@ -70,7 +70,7 @@ export function cancelRun(at: CancelDeps): Handler {
     if (asker.how === "token" && (asker.scope === undefined || !asker.scope.permissions.includes("flow.run"))) {
       throw new AtomError("permission.denied", "flow.run");
     }
-    if (!(await at.kernel.reading(tx => isActiveAdministrator(tx, asker.user)))) {
+    if (!(await at.kernel.reading(tx => isActiveAdministrator(tx, asker)))) {
       throw new AtomError("permission.denied", "flow.run");
     }
 
@@ -81,7 +81,7 @@ export function cancelRun(at: CancelDeps): Handler {
     // 5. Atomic cancellation inside `writingAs` (C3, ST1).
     const result: { atom: Atom; over: number } = await writingAs(at.kernel, asker, async tx => {
       // Step (0): re-verify active administrator standing inside the transaction (closes TOCTOU demotion window).
-      if (!(await isActiveAdministrator(tx, asker.user))) {
+      if (!(await isActiveAdministrator(tx, asker))) {
         throw new AtomError("permission.denied", "flow.run");
       }
       // Step (1): read run directly from SQLite.

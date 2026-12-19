@@ -29,7 +29,7 @@ async function couldPublish(kernel: KernelReader, asker: Asker, scope: string, n
  * scope or the registry it would be made in). What it may get decides where that is, as a publish finds it (G7).
  */
 async function couldLetRun(kernel: KernelReader, asker: Asker, scope: string, name: string): Promise<boolean> {
-  if (asker.how === "guest" || !(await isAdministrator(kernel, asker.user))) return false;
+  if (asker.how === "guest" || !(await isAdministrator(kernel, asker))) return false;
   if (asker.scope === undefined) return true;
   // A token that may not get the version is answered as not there when it lets it run: it has to name `atom.get` too.
   const into = (await intoOf(kernel, asker, await placeOf(kernel, scope, name))).into;

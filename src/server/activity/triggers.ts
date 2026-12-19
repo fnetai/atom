@@ -165,7 +165,7 @@ export function listActivityTriggers(at: TriggersActivityDeps): Handler {
     }
 
     const body = await at.kernel.reading(async tx => {
-      const admin = await isActiveAdministrator(tx, asker.user);
+      const admin = await isActiveAdministrator(tx, asker);
       const canProcesses = canSeeProcesses(asker, admin);
       const root = await triggersOf(tx);
       if (root === null || !(await may(tx, asker, "atom.get", root.id)) || !(await may(tx, asker, "atom.list", root.id))) {

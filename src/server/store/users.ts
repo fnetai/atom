@@ -1,11 +1,13 @@
 // Users as signing in sees them: by name, the administrators, whether one can sign in (A38),
 // and what goes with a user switched off or removed (A4).
 
+import { recorded } from "../asker";
 import type { Atom, Id } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { everyOne, folderOf, PASSWORD, SESSION, TOKEN, USER } from "./folders";
 import { endSession } from "./sessions";
 import { endToken } from "./tokens";
+import { forgetAgentsOf, stopAllOf } from "../agents/stop";
 
 /** The user named so in `users`, or null. */
 export async function userNamed(kernel: KernelReader, name: string): Promise<Atom | null> {
@@ -22,15 +24,47 @@ export async function hasWay(kernel: KernelReader, user: Id): Promise<boolean> {
   return (await kernel.children(folder.id, { limit: 1000 })).atoms.some(way => way.type === PASSWORD || way.type === "atom.user.passkey" || way.type === "atom.user.idp");
 }
 
-/** Whether a user is one of the administrators. */
-export async function isAdministrator(kernel: KernelReader, user: Id): Promise<boolean> {
-  const members = await kernel.byUrn("group/administrators/members");
+/** W17: the urns of the administrators' group and its members, kept as the seed made them. */
+export const KEPT_OF_ADMINISTRATORS = ["group/administrators", "group/administrators/members"] as const;
+
+/**
+ * W21, AG7: the id of the administrators' group, for what names it (a grant list's grant to it); never
+ * to ask whether someone is an administrator: that is `isAdministrator`, of the one who asks.
+ */
+export async function administratorsGroup(kernel: KernelReader): Promise<Id | null> {
+  return (await kernel.placeByUrn(KEPT_OF_ADMINISTRATORS[0]))?.id ?? null;
+}
+
+/**
+ * AG3: who a check for an administrator is asked of: the one who asks, who carries the agent
+ * with an agent's key (an `Asker`, or a watcher that keeps what its asker was).
+ */
+export type AskedOf = { readonly user: Id; readonly agent?: { readonly id: Id; readonly owner: Id; readonly revision?: number } };
+
+/**
+ * AG3: whether the one who asks is one of the administrators. An agent never is, whoever owns
+ * it: the check is asked of the asker, not of its user.
+ */
+export async function isAdministrator(kernel: KernelReader, asker: AskedOf): Promise<boolean> {
+  // AG3: asked of what Atom recorded when it found who asks; anything else is no administrator.
+  const said = recorded(asker);
+  if (said === null || said.agent || asker.agent !== undefined) return false;
+  return memberOfAdministrators(kernel, said.user);
+}
+
+/**
+ * Whether a user, found as such (a writer an atom names, a user named by its id), is a member of
+ * the administrators. Not for the one who asks: that is `isAdministrator`, which refuses an agent
+ * (AG3). Where the user is who last wrote an atom, AG12's `authorOf` is asked first.
+ */
+export async function memberOfAdministrators(kernel: KernelReader, user: Id): Promise<boolean> {
+  const members = await kernel.byUrn(KEPT_OF_ADMINISTRATORS[1]);
   return members !== null && (await kernel.child(members.id, user)) !== null;
 }
 
 /** The administrators, by the members of `group/administrators`. */
 export async function administrators(kernel: KernelReader): Promise<Id[]> {
-  const members = await kernel.byUrn("group/administrators/members");
+  const members = await kernel.byUrn(KEPT_OF_ADMINISTRATORS[1]);
   if (members === null) return [];
   const found: Id[] = [];
   let after: string | undefined;
@@ -42,22 +76,29 @@ export async function administrators(kernel: KernelReader): Promise<Id[]> {
   return found;
 }
 
+/** OW11: whether there is an administrator other than this user (who `root` is, for a guest asking whether avioos is set up). */
+export async function anAdministratorBesides(kernel: KernelReader, user: Id | undefined): Promise<boolean> {
+  return (await administrators(kernel)).some(id => id !== user);
+}
+
 /** A38: whether no administrator has a way to sign in. */
 export async function nobodyCanSignIn(kernel: KernelReader): Promise<boolean> {
   for (const user of await administrators(kernel)) if (await hasWay(kernel, user)) return false;
   return true;
 }
 
-/** A4: every session and every token of a user ends, as when it is switched off. */
-export async function endAllOf(kernel: KernelWriter, user: Id, why: string): Promise<void> {
+/** A4, AG11: every session and every token of a user ends, as when it is switched off; and its agents stop, with their keys. */
+export async function endAllOf(kernel: KernelWriter, user: Id, why: string, by: Id | null = null): Promise<void> {
   for (const session of await everyOne(kernel, "sessions", user, SESSION)) await endSession(kernel, session, why);
   for (const token of await everyOne(kernel, "tokens", user, TOKEN)) await endToken(kernel, token, why);
+  await stopAllOf(kernel, user, by, "its owner was switched off");
 }
 
-/** A4: a user that is removed takes its ways, its sessions and its tokens with it. */
+/** A4, AG11: a user that is removed takes its ways, its sessions, its tokens and its agents with it. */
 export async function forgetUser(kernel: KernelWriter, user: Id): Promise<void> {
   for (const urn of ["sign-in", "sessions", "tokens"] as const) {
     const folder = await folderOf(kernel, urn, user, false);
     if (folder !== null) await kernel.remove(folder.id);
   }
+  await forgetAgentsOf(kernel, user);
 }

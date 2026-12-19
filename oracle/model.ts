@@ -14,6 +14,7 @@ import {
   PAGE,
   PAGE_LIMIT,
   type Atom,
+  type Asked,
   type AtomChange,
   type Id,
   type JsonObject,
@@ -95,8 +96,12 @@ export function openOracle(url: string): Model {
     return rows[0].id;
   };
 
+  /** The interface of the-agents.md: the old Atom has no agents, so who asked is its user alone. */
+  const userOf = (asked?: Asked): Id | undefined => (typeof asked === "object" && asked !== null ? asked.for : asked);
+
   return {
-    async create(atom: NewAtom, by?: Id) {
+    async create(atom: NewAtom, asked?: Asked) {
+      const by = userOf(asked);
       try {
         const rows: Row[] = await sql`
           insert into atom (id, parent_id, doc, config, urn, created_by, updated_by)
@@ -141,7 +146,8 @@ export function openOracle(url: string): Model {
       return rows[0] ? toAtom(rows[0]) : null;
     },
 
-    async update(id, change: AtomChange, by?: Id) {
+    async update(id, change: AtomChange, asked?: Asked) {
+      const by = userOf(asked);
       const now = await existing(id);
       const doc = change.doc ?? now.doc;
       const config = change.config === undefined ? now.config : change.config;
@@ -157,7 +163,8 @@ export function openOracle(url: string): Model {
       }
     },
 
-    async move(id, parent_id, by?: Id) {
+    async move(id, parent_id, asked?: Asked) {
+      const by = userOf(asked);
       const now = await existing(id);
       try {
         await sql`update atom set parent_id = ${parent_id}, updated_by = ${by ?? now.updated_by} where id = ${id}`;

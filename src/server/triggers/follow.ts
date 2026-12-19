@@ -6,6 +6,7 @@
 // time and one firing of a trigger at a time; a run that did not return is not run again,
 // and the next is told that it may have missed some.
 
+import { authorOf } from "../agents/seen";
 import { AtomError, CHANGES_KEPT, type Atom, type Change, type Id } from "../../../contract/model";
 import type { Kernel, KernelReader, KernelWriter, ReadTx, WriteTx } from "../../kernel/kernel";
 import { SECRET_FOLDERS } from "../atoms";
@@ -21,6 +22,14 @@ import { cameOf, recordOf, takingDoc, takingOf, type Taking, type Took, type Why
 import { matches, saidOf, type ByChange } from "./said";
 
 /** TR19: as many changes as a firing takes at most. */
+/**
+ * TR22, AG12: a change as a run is given it: as the record says it; of a change an agent made,
+ * `by` the agent's id (no user: a check of who wrote fails closed), `for` its owner, and `agent: true`.
+ */
+export function told(change: Change): Change & { agent?: true } {
+  return change.for === undefined ? change : { ...change, agent: true };
+}
+
 export const TAKEN_AT_MOST = 100;
 /** TR24: as many changes as an Atom follows at a look at most, and as it reads at a look for one trigger that is behind. */
 export const FOLLOWED_AT_MOST = 10_000;
@@ -351,9 +360,11 @@ export function openFollows(at: Following): Follows {
   /** TR16: the place, asked of the user who wrote the trigger last: there, within reach of the requests about atoms, and one that user may get. */
   async function placed(tx: KernelReader, trigger: Atom, under: Id): Promise<boolean> {
     const place = await tx.get(under);
-    if (place === null || trigger.updated_by === null) return false;
+    // AG12: a trigger an agent wrote last gives no authority.
+    const writer = authorOf(trigger);
+    if (place === null || writer === null) return false;
     if (secret.some(folder => place.path.includes(folder))) return false;
-    return await tx.can(trigger.updated_by, "atom.get", place.id);
+    return await tx.can(writer, "atom.get", place.id);
   }
 
   /**
@@ -464,7 +475,7 @@ export function openFollows(at: Following): Follows {
       // RN1, AS3: a firing is the first leg of a run.
       const first = at.runs.first();
       const ask = await kernel.reading(tx => askConfigOf(tx, ran.entry, ran.version));
-      const given = { id: trigger.id, name: trigger.name, changes, missed: claimedAs.missed };
+      const given = { id: trigger.id, name: trigger.name, changes: changes.map(told), missed: claimedAs.missed };
       const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: one.says.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params: one.says.params, trigger: given, run: first.run, ends: first.ends, ask });
       firing = { ...claimedAs, took: at.now() - claimedAs.began, ...cameOf(outcome), ...(outcome.kind === "gone" ? { why } : {}) };
       if (outcome.kind === "wait") {

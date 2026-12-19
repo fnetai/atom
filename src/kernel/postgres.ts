@@ -13,6 +13,7 @@ import {
   PAGE_BYTES,
   PAGE_LIMIT,
   type Atom,
+  type Asked,
   type AtomChange,
   type Change,
   type Changes,
@@ -80,7 +81,8 @@ import {
   roleOf,
   SEPARATOR,
   text,
-  textOrNothing,
+  makerOf,
+  type Maker,
   textOrNull,
   levelOf,
 } from "./rules";
@@ -139,7 +141,9 @@ const PG_CORE_DDL: readonly string[] = [
     created_at  text COLLATE "C" NOT NULL,
     updated_at  text COLLATE "C" NOT NULL,
     created_by  text COLLATE "C",
-    updated_by  text COLLATE "C"
+    updated_by  text COLLATE "C",
+    created_via text COLLATE "C",
+    updated_via text COLLATE "C"
   )`,
   `CREATE TABLE IF NOT EXISTS store (
     name  text COLLATE "C" PRIMARY KEY,
@@ -160,7 +164,9 @@ const PG_CORE_DDL: readonly string[] = [
     from_path    text COLLATE "C",
     was_name     text COLLATE "C",
     was_type     text COLLATE "C",
-    atoms        integer
+    atoms        integer,
+    for_user     text COLLATE "C",
+    allowed_by   text COLLATE "C"
   )`,
   `CREATE TABLE IF NOT EXISTS name_key (
     word  smallint NOT NULL,
@@ -190,6 +196,20 @@ const PG_CORE_DDL: readonly string[] = [
     fingerprint text COLLATE "C" NOT NULL
   )`,
 ];
+
+/**
+ * ST5, AG12: what a PostgreSQL store of the format before is brought to, by the format it leads
+ * to; the tables of a new store are made whole by `PG_CORE_DDL`. Format 10: who an agent wrote for.
+ * Plain `ADD COLUMN`, as on SQLite: a store that already has such a column fails at the upgrade, loudly.
+ */
+const PG_STEPS: Record<number, readonly string[]> = {
+  10: [
+    `ALTER TABLE atom ADD COLUMN created_via text COLLATE "C"`,
+    `ALTER TABLE atom ADD COLUMN updated_via text COLLATE "C"`,
+    `ALTER TABLE change ADD COLUMN for_user text COLLATE "C"`,
+    `ALTER TABLE change ADD COLUMN allowed_by text COLLATE "C"`,
+  ],
+};
 
 const PG_OPERATIONAL_DDL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS ephemeral (
@@ -236,6 +256,9 @@ interface Row {
   updated_at: string;
   created_by: string | null;
   updated_by: string | null;
+  /** AG12: the agent beside its owner, where an agent wrote. */
+  created_via?: string | null;
+  updated_via?: string | null;
 }
 
 interface NameIndex {
@@ -244,7 +267,7 @@ interface NameIndex {
 }
 
 interface PgWriteState {
-  by: string | null;
+  by: Maker | null;
   committedPaths: string[];
   typesTouched: boolean;
   textOps: Id[];
@@ -303,6 +326,8 @@ interface PgChangeRow {
   was_name: string | null;
   was_type: string | null;
   atoms: number | null;
+  for_user: string | null;
+  allowed_by: string | null;
 }
 
 function tooNew(found: number, known: number): AtomError {
@@ -362,7 +387,7 @@ function tooMany(): AtomError {
 }
 
 function toAtom(row: Row): Atom {
-  return {
+  const atom: Atom = {
     id: row.id,
     parent_id: row.parent_id,
     path: row.path.split(SEPARATOR),
@@ -378,6 +403,10 @@ function toAtom(row: Row): Atom {
     created_by: row.created_by,
     updated_by: row.updated_by,
   };
+  // AG12: the agent beside its owner, only where an agent wrote.
+  if (row.created_via != null) atom.created_via = row.created_via;
+  if (row.updated_via != null) atom.updated_via = row.updated_via;
+  return atom;
 }
 
 function toChange(row: PgChangeRow): Change {
@@ -396,6 +425,9 @@ function toChange(row: PgChangeRow): Change {
   if (row.from_path !== null) change.from = { parent_id: row.from_parent, path: row.from_path.split(SEPARATOR) };
   if (row.was_name !== null && row.was_type !== null) change.was = { name: row.was_name, type: row.was_type };
   if (row.atoms !== null) change.atoms = Number(row.atoms);
+  // AG12: of an agent's change, the user it acted for, and who allowed it.
+  if (row.for_user != null) change.for = row.for_user;
+  if (row.allowed_by != null) change.allowed_by = row.allowed_by;
   return change;
 }
 
@@ -619,10 +651,19 @@ export class PostgresKernel implements Kernel {
             }
 
             if (isBrandNew || (currentFormat !== null && currentFormat < targetFormat)) {
+              // CL5, ST11: a step that changes a table waits for every reading of it (another replica's, an
+              // ST8 export) and, while it waits, holds back every read of it on every replica. It waits no
+              // longer than the upgrade's bound: past it the upgrade fails `store.busy` (55P03), the store
+              // stays at its format, and the next start tries again.
+              if (!isBrandNew) await pgTx`SELECT set_config('lock_timeout', ${`${upgradeSeconds * 1000}ms`}, true)`;
               for (const ddl of PG_CORE_DDL) await pgTx.unsafe(ddl);
               for (const ddl of PG_OPERATIONAL_DDL) await pgTx.unsafe(ddl);
               for (const ddl of PG_INDEX_DDL) await pgTx.unsafe(ddl);
 
+              // ST5, AG12: the format's own steps on PostgreSQL, then what a test's plan says.
+              if (currentFormat !== null && currentFormat < targetFormat) {
+                for (let step = currentFormat + 1; step <= targetFormat; step++) for (const stmt of PG_STEPS[step] ?? []) await pgTx.unsafe(stmt);
+              }
               if (options.plan?.steps && currentFormat !== null && currentFormat < targetFormat) {
                 for (let step = currentFormat + 1; step <= targetFormat; step++) {
                   const stmts = options.plan.steps[step];
@@ -773,11 +814,11 @@ export class PostgresKernel implements Kernel {
     };
   }
 
-  transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Id): Promise<T> {
+  transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T> {
     return this.#runTransaction(work, by, false, undefined);
   }
 
-  tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Id): Promise<T> {
+  tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T> {
     return this.#runTransaction(work, by, true, undefined);
   }
 
@@ -787,7 +828,7 @@ export class PostgresKernel implements Kernel {
 
   // ---- Public Kernel operations (delegate via active tx or standalone tx) ----
 
-  create(atom: NewAtom, by?: Id): Promise<Atom> {
+  create(atom: NewAtom, by?: Asked): Promise<Atom> {
     return this.#writeOp(undefined, (pg, ws) => this.#createPg(pg, ws, atom, by));
   }
 
@@ -811,15 +852,15 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#byUrnPg(pg, urn));
   }
 
-  update(id: Id, change: AtomChange, by?: Id): Promise<Atom> {
+  update(id: Id, change: AtomChange, by?: Asked): Promise<Atom> {
     return this.#writeOp(undefined, (pg, ws) => this.#updatePg(pg, ws, id, change, by));
   }
 
-  move(id: Id, parent_id: Id | null, by?: Id): Promise<Atom> {
+  move(id: Id, parent_id: Id | null, by?: Asked): Promise<Atom> {
     return this.#writeOp(undefined, (pg, ws) => this.#movePg(pg, ws, id, parent_id, by));
   }
 
-  remove(id: Id, by?: Id): Promise<number> {
+  remove(id: Id, by?: Asked): Promise<number> {
     return this.#writeOp(undefined, (pg, ws) => this.#removePg(pg, ws, id, by));
   }
 
@@ -1069,7 +1110,7 @@ export class PostgresKernel implements Kernel {
         let batch: Row[];
         try {
           batch = await ctx.pg<Row[]>`
-            SELECT id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by
+            SELECT id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via
             FROM atom
             WHERE path > ${after}
             ORDER BY path ASC
@@ -1117,7 +1158,7 @@ export class PostgresKernel implements Kernel {
         try {
           await pg`
             INSERT INTO atom (
-              id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by
+              id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via
             )
             SELECT * FROM UNNEST(
               ${pg.array(rows.map(r => r.id), "TEXT")}::text[],
@@ -1133,7 +1174,9 @@ export class PostgresKernel implements Kernel {
               ${pg.array(rows.map(r => r.created_at), "TEXT")}::text[],
               ${pg.array(rows.map(r => r.updated_at), "TEXT")}::text[],
               ${pg.array(rows.map(r => r.created_by), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.updated_by), "TEXT")}::text[]
+              ${pg.array(rows.map(r => r.updated_by), "TEXT")}::text[],
+              ${pg.array(rows.map(r => r.created_via ?? null), "TEXT")}::text[],
+              ${pg.array(rows.map(r => r.updated_via ?? null), "TEXT")}::text[]
             )
           `;
         } catch (error) {
@@ -1445,7 +1488,7 @@ export class PostgresKernel implements Kernel {
 
   async #runTransaction<T>(
     work: (tx: WriteTx) => T | Promise<T>,
-    by: Id | undefined,
+    by: Asked | undefined,
     tryNow: boolean,
     explicit: PgTxContext | undefined,
   ): Promise<T> {
@@ -1453,11 +1496,11 @@ export class PostgresKernel implements Kernel {
     const outer = this.#resolveCtx(explicit);
     if (outer !== null) {
       if (outer.kind === "read") throw new AtomError("input.invalid", "a write inside a reading");
-      const said = textOrNothing(by, "by");
+      const said = makerOf(by);
       await this.#acquireSubLock(outer);
       const ws = outer.writeState!;
       let savedCaptured = false;
-      let savedBy: string | null = null;
+      let savedBy: Maker | null = null;
       let savedLen = 0;
       let savedTypesTouched = false;
       let savedTextLen = 0;
@@ -1538,7 +1581,7 @@ export class PostgresKernel implements Kernel {
     }
 
     if (this.#isClosed) throw new AtomError("store.closed");
-    const saidBy = textOrNothing(by, "by");
+    const saidBy = makerOf(by);
     this.#activeTx++;
     const ws: PgWriteState = {
       by: saidBy,
@@ -1800,13 +1843,13 @@ export class PostgresKernel implements Kernel {
     return row ? normalizePlace(row) : null;
   }
 
-  async #createPg(pg: TransactionSQL, ws: PgWriteState, atom: NewAtom, by?: Id): Promise<Atom> {
+  async #createPg(pg: TransactionSQL, ws: PgWriteState, atom: NewAtom, by?: Asked): Promise<Atom> {
     if (typeof atom !== "object" || atom === null) throw new AtomError("input.invalid", "an atom to create: an object");
     const parent_id = textOrNull(atom.parent_id, "parent_id");
     const said = readDoc(atom.doc);
     const config = readConfig(atom.config);
     const urn = readUrn(atom.urn);
-    const maker = textOrNothing(by, "by") ?? ws.by;
+    const maker = makerOf(by) ?? ws.by;
 
     // Single-RTT precheck: parent place, duplicate sibling, duplicate URN, and `types/<said.type>` definition.
     const preRows = await pg<{
@@ -1884,8 +1927,10 @@ export class PostgresKernel implements Kernel {
       revision: 1,
       created_at: now,
       updated_at: now,
-      created_by: maker,
-      updated_by: maker,
+      created_by: maker?.user ?? null,
+      updated_by: maker?.user ?? null,
+      created_via: maker?.via ?? null,
+      updated_via: maker?.via ?? null,
     };
 
     const isIndexed = await this.#indexedPg(pg, row.path, urn, ws);
@@ -1911,11 +1956,11 @@ export class PostgresKernel implements Kernel {
       await pg`
         WITH
           ins_atom AS (
-            INSERT INTO atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by)
+            INSERT INTO atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
             VALUES (
               ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.system},
               ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
-              ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}
+              ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}
             )
           ),
           ins_key AS (
@@ -1940,10 +1985,10 @@ export class PostgresKernel implements Kernel {
               plain_trgm = EXCLUDED.plain_trgm
           )
         INSERT INTO change (
-          number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms
+          number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms, for_user, allowed_by
         ) VALUES (
           ${changeNum}, 'created', ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.revision},
-          ${row.updated_at}, ${maker}, ${null}, ${null}, ${null}, ${null}, ${null}
+          ${row.updated_at}, ${maker?.by ?? null}, ${null}, ${null}, ${null}, ${null}, ${null}, ${maker?.for ?? null}, ${maker?.allowed_by ?? null}
         )
       `;
       if (!typeDefBuiltIn) {
@@ -1953,18 +1998,18 @@ export class PostgresKernel implements Kernel {
     } else {
       await pg`
         WITH ins_atom AS (
-          INSERT INTO atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by)
+          INSERT INTO atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
           VALUES (
             ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.system},
             ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
-            ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}
+            ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}
           )
         )
         INSERT INTO change (
-          number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms
+          number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms, for_user, allowed_by
         ) VALUES (
           ${changeNum}, 'created', ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.revision},
-          ${row.updated_at}, ${maker}, ${null}, ${null}, ${null}, ${null}, ${null}
+          ${row.updated_at}, ${maker?.by ?? null}, ${null}, ${null}, ${null}, ${null}, ${null}, ${maker?.for ?? null}, ${maker?.allowed_by ?? null}
         )
       `;
     }
@@ -2022,12 +2067,12 @@ export class PostgresKernel implements Kernel {
     return row ? toAtom(normalizeRow(row)) : null;
   }
 
-  async #updatePg(pg: TransactionSQL, ws: PgWriteState, id: Id, change: AtomChange, by?: Id): Promise<Atom> {
+  async #updatePg(pg: TransactionSQL, ws: PgWriteState, id: Id, change: AtomChange, by?: Asked): Promise<Atom> {
     if (typeof change !== "object" || change === null) throw new AtomError("input.invalid", "a change: an object");
     const given: { doc?: unknown; config?: unknown; urn?: unknown; expecting?: unknown } = change;
     const { doc, config: newConfig, urn: newUrn } = given;
     const expecting = readExpecting(given.expecting);
-    const maker = textOrNothing(by, "by") ?? ws.by;
+    const maker = makerOf(by) ?? ws.by;
     const row = await this.#existingPg(pg, text(id, "id"));
     if (expecting !== null && expecting !== row.revision) throw new AtomError("atom.changed", id);
 
@@ -2065,7 +2110,9 @@ export class PostgresKernel implements Kernel {
       urn,
       revision: row.revision + 1,
       updated_at: later(row.updated_at),
-      updated_by: maker ?? row.updated_by,
+      // R10, AG12: where nobody is said, who wrote it last with a name stays, the agent with them.
+      updated_by: maker === null ? row.updated_by : maker.user,
+      updated_via: maker === null ? (row.updated_via ?? null) : maker.via,
     };
     const renamed = updated.name !== row.name;
 
@@ -2076,7 +2123,7 @@ export class PostgresKernel implements Kernel {
         UPDATE atom
         SET name = ${updated.name}, type = ${updated.type}, system = ${updated.system},
             doc = ${updated.doc}, config = ${config}, urn = ${urn},
-            revision = ${updated.revision}, updated_at = ${updated.updated_at}, updated_by = ${updated.updated_by}
+            revision = ${updated.revision}, updated_at = ${updated.updated_at}, updated_by = ${updated.updated_by}, updated_via = ${updated.updated_via ?? null}
         WHERE id = ${id}
       `;
       const subRows = await pg<{ id: string; path: string; name: string; urn: string | null }[]>`
@@ -2090,7 +2137,7 @@ export class PostgresKernel implements Kernel {
         UPDATE atom
         SET name = ${updated.name}, type = ${updated.type}, system = ${updated.system},
             doc = ${updated.doc}, config = ${config}, urn = ${urn},
-            revision = ${updated.revision}, updated_at = ${updated.updated_at}, updated_by = ${updated.updated_by}
+            revision = ${updated.revision}, updated_at = ${updated.updated_at}, updated_by = ${updated.updated_by}, updated_via = ${updated.updated_via ?? null}
         WHERE id = ${id}
       `;
       const isIndexed = await this.#indexedPg(pg, row.path, urn, ws);
@@ -2108,9 +2155,9 @@ export class PostgresKernel implements Kernel {
     return toAtom(updated);
   }
 
-  async #movePg(pg: TransactionSQL, ws: PgWriteState, id: Id, parent_id: Id | null, by?: Id): Promise<Atom> {
+  async #movePg(pg: TransactionSQL, ws: PgWriteState, id: Id, parent_id: Id | null, by?: Asked): Promise<Atom> {
     const to = textOrNull(parent_id, "parent_id");
-    const maker = textOrNothing(by, "by") ?? ws.by;
+    const maker = makerOf(by) ?? ws.by;
     const row = await this.#existingPg(pg, text(id, "id"));
     const { lower, upper } = below(row.path);
 
@@ -2148,10 +2195,11 @@ export class PostgresKernel implements Kernel {
     `;
     const revision = row.revision + 1;
     const updated_at = later(row.updated_at);
-    const updated_by = maker ?? row.updated_by;
+    const updated_by = maker === null ? row.updated_by : maker.user;
+    const updated_via = maker === null ? (row.updated_via ?? null) : maker.via;
     await pg`
       UPDATE atom
-      SET parent_id = ${to}, revision = ${revision}, updated_at = ${updated_at}, updated_by = ${updated_by}
+      SET parent_id = ${to}, revision = ${revision}, updated_at = ${updated_at}, updated_by = ${updated_by}, updated_via = ${updated_via}
       WHERE id = ${id}
     `;
     ws.freshCreated.clear();
@@ -2164,13 +2212,13 @@ export class PostgresKernel implements Kernel {
     if ((await this.#touchesTypesPg(pg, row.parent_id, row.type, row.urn)) || (await this.#touchesTypesPg(pg, to, row.type, row.urn))) {
       ws.typesTouched = true;
     }
-    const moved: Row = { ...row, parent_id: to, path, revision, updated_at, updated_by };
+    const moved: Row = { ...row, parent_id: to, path, revision, updated_at, updated_by, updated_via };
     await this.#changedPg(pg, ws, "moved", moved, maker, { from: { parent_id: row.parent_id, path: row.path } });
     return toAtom(moved);
   }
 
-  async #removePg(pg: TransactionSQL, ws: PgWriteState, id: Id, by?: Id): Promise<number> {
-    const maker = textOrNothing(by, "by") ?? ws.by;
+  async #removePg(pg: TransactionSQL, ws: PgWriteState, id: Id, by?: Asked): Promise<number> {
+    const maker = makerOf(by) ?? ws.by;
     const row = await this.#existingPg(pg, text(id, "id"));
     const { lower, upper } = below(row.path);
     const held = (await this.#keptPg(pg)).find(place => isAtOrUnder(place.path, row.path));
@@ -2214,7 +2262,7 @@ export class PostgresKernel implements Kernel {
     const first = firstRow?.n !== null && firstRow?.n !== undefined ? Number(firstRow.n) : last + 1;
     if (from > last || from < first - 1) return { changes: [], first, last, missed: true };
     const rows = await pg<PgChangeRow[]>`
-      SELECT number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms
+      SELECT number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms, for_user, allowed_by
       FROM change
       WHERE number > ${from}
       ORDER BY number ASC
@@ -2813,7 +2861,7 @@ export class PostgresKernel implements Kernel {
     ws: PgWriteState,
     kind: Change["kind"],
     row: Row,
-    by: string | null,
+    by: Maker | null,
     more: { from?: { parent_id: string | null; path: string }; was?: { name: string; type: string }; atoms?: number } = {},
   ): Promise<void> {
     if (this.#onCommit.size > 0) {
@@ -2832,11 +2880,11 @@ export class PostgresKernel implements Kernel {
     const num = ws.changeLast;
     await pg`
       INSERT INTO change (
-        number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms
+        number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms, for_user, allowed_by
       ) VALUES (
         ${num}, ${kind}, ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.revision},
-        ${row.updated_at}, ${by}, ${more.from?.parent_id ?? null}, ${more.from?.path ?? null},
-        ${more.was?.name ?? null}, ${more.was?.type ?? null}, ${more.atoms ?? null}
+        ${row.updated_at}, ${by?.by ?? null}, ${more.from?.parent_id ?? null}, ${more.from?.path ?? null},
+        ${more.was?.name ?? null}, ${more.was?.type ?? null}, ${more.atoms ?? null}, ${by?.for ?? null}, ${by?.allowed_by ?? null}
       )
     `;
   }

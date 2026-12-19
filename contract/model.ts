@@ -25,8 +25,26 @@ export interface Atom {
   revision: number;
   created_at: string;
   updated_at: string;
+  /** R1, R10, AG12: the user who made it and who changed it last; of an agent's write, the user it acted for. */
   created_by: Id | null;
   updated_by: Id | null;
+  /** AG12: the agent that made it, where an agent did; not there otherwise. */
+  created_via?: Id;
+  /** AG12: the agent that changed it last, where an agent did; not there otherwise. */
+  updated_via?: Id;
+}
+
+/**
+ * C3, AG12: who asked for an operation: a user, by its id; or an agent, with the user it acts
+ * for (its owner) and, for a held call, the user who allowed it.
+ */
+export type Asked = Id | AgentAsked;
+
+/** AG12: an agent that asked, the user it acted for, and who allowed it where its call was held. */
+export interface AgentAsked {
+  agent: Id;
+  for: Id;
+  allowed_by?: Id;
 }
 
 export interface NewAtom {
@@ -101,8 +119,12 @@ export interface Change {
   revision: number;
   /** The atom's `updated_at` as the change left it; of a `removed`, the time it went: the clock's, and after the atom's last. It orders nothing. */
   at: string;
-  /** The user who asked, or null where no user did. C3. */
+  /** Who asked: a user, or an agent; null where nobody did. C3, AG12. */
   by: Id | null;
+  /** AG12: of a change an agent made, the user it acted for. */
+  for?: Id;
+  /** AG12: of a change an agent made by a held call, the user who allowed it. */
+  allowed_by?: Id;
   /** Of a `moved`: where it lay before. */
   from?: { parent_id: Id | null; path: Id[] };
   /** Of an `updated` that left the atom with another name or another type: those it had. */
@@ -148,7 +170,7 @@ export interface PageAs extends Page {
 }
 
 export interface Model {
-  create(atom: NewAtom, by?: Id): Promise<Atom>;
+  create(atom: NewAtom, by?: Asked): Promise<Atom>;
   get(id: Id): Promise<Atom | null>;
   /** The child of `parent_id` with this name. */
   child(parent_id: Id | null, name: string): Promise<Atom | null>;
@@ -159,10 +181,10 @@ export interface Model {
   /** The atom that carries the urn. */
   byUrn(urn: string): Promise<Atom | null>;
   /** A part that is given replaces the stored one as a whole. */
-  update(id: Id, change: AtomChange, by?: Id): Promise<Atom>;
-  move(id: Id, parent_id: Id | null, by?: Id): Promise<Atom>;
+  update(id: Id, change: AtomChange, by?: Asked): Promise<Atom>;
+  move(id: Id, parent_id: Id | null, by?: Asked): Promise<Atom>;
   /** Removes the atom and everything below it. Returns how many atoms went. */
-  remove(id: Id, by?: Id): Promise<number>;
+  remove(id: Id, by?: Asked): Promise<number>;
   /**
    * C7: the changes whose number is greater than `after` (0 when not given), in their order,
    * at most `limit` (1 to 1,000; 100 when not given).
@@ -253,6 +275,10 @@ export type ErrorCode =
   | "token.ended"
   | "token.unknown"
   | "token.too_many"
+  // Of agents (the-agents.md).
+  | "agent.exists"
+  | "agent.too_many"
+  | "agent.stopped"
   | "sign_in.refused"
   | "sign_in.again"
   | "sign_in.step_required"

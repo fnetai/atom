@@ -10,12 +10,13 @@ import { FORMAT, PLAN } from "../kernel/store";
 import { loadSeedFresh, upgradeSeed } from "./seed/upgrade";
 import { keyOfStore, type KeyFrom } from "./key";
 import type { KeychainStore } from "./keychain";
-import type { Asker } from "./asker";
+import { type Asker, recordAsker, recorded } from "./asker";
 import { cookieNameOf, gateOf, guarded, overPlainHttp, type Gate } from "./signin/gate";
 import { signInRoutes } from "./signin/routes";
 import { setupCodeFor } from "./signin/setup";
 import { askerOf, askerOnHost } from "./signin/who";
 import { yourRoutes } from "./yours/routes";
+import { agentRoutes } from "./agents/routes";
 import type { Archives } from "./registry/asked";
 import { openFiles } from "./registry/files/folder";
 import { tidy } from "./registry/files/waiting";
@@ -201,7 +202,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       return { key, gate };
     });
 
-    const asking = options.askedBy ?? ((req: Request) => askerOf(gate, req));
+    const asking = recordedBy(options.askedBy) ?? ((req: Request) => askerOf(gate, req));
     // G21: the folder of the archives, made if it is not there; what was left in it of uploads that never ended goes.
     const kept = openFiles(settings.files);
     // GW12: what the gateway unpacks lies beside the archives, is held to a limit, and goes with its archive.
@@ -288,7 +289,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     cleanup.push(() => runs.stop());
     // GW2: the names the gateway may answer, and never one of Atom's own.
     const gateway: Gateway = { names: namesOf(settings.gatewayHosts, ownNames(settings)) };
-    const passiveAsking = options.askedBy ?? ((req: Request) => askerOf(gate, req, true));
+    const passiveAsking = recordedBy(options.askedBy) ?? ((req: Request) => askerOf(gate, req, true));
     // SR11: shared per-user search rate limiter across `/api/v1/search` and MCP `atom_search`.
     const searchRate = new SearchRate(options.flows?.now);
     const routes = merged(
@@ -296,6 +297,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker)),
       signInRoutes(gate, asking),
       yourRoutes(gate),
+      agentRoutes(gate),
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),
       gatewayRoutes(kernel, asking, unpacked, flows, gateway.names),
       // TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14).
@@ -329,7 +331,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       options.routes ?? {},
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.
-    const hosting = hostingOf({ kernel, names: gateway.names, asking: options.askedOnHost ?? ((req: Request) => askerOnHost(gate, req)), unpacked, flows, runs, flowSeconds: settings.flowSeconds, tls: settings.tls !== null });
+    const hosting = hostingOf({ kernel, names: gateway.names, asking: recordedBy(options.askedOnHost) ?? ((req: Request) => askerOnHost(gate, req)), unpacked, flows, runs, flowSeconds: settings.flowSeconds, tls: settings.tls !== null });
     // SH1: the shell, made once in a process: its files under the names the bundler gave them.
     const shell = await shellOf();
     // LV1, LV2: live-updates WebSocket hub; uses read-only asker resolution (passive = true, never writes `used`).
@@ -338,7 +340,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       key: key.key,
       origin: () => gate.origin,
       origins: settings.origins,
-      askerOf: options.askedBy ?? ((req: Request) => askerOf(gate, req, true)),
+      askerOf: recordedBy(options.askedBy) ?? ((req: Request) => askerOf(gate, req, true)),
       flows,
       syntheticSessions: options.askedBy !== undefined,
       log,
@@ -462,4 +464,12 @@ function merged(...sets: Routes[]): Routes {
     for (const [path, methods] of Object.entries(set)) all[path] = { ...all[path], ...methods };
   }
   return all;
+}
+
+/** AG3: who the tests say asks is recorded as Atom records who it finds asking (`recordAsker`); a copy of one is not. */
+function recordedBy(of: ((req: Request) => Asker | Promise<Asker>) | undefined): ((req: Request) => Promise<Asker>) | undefined {
+  return of === undefined ? undefined : async req => {
+    const asker = await of(req);
+    return recorded(asker) === null ? recordAsker({ ...asker }) : asker;
+  };
 }

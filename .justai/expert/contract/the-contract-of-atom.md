@@ -48,7 +48,11 @@ What Atom does, written as rules. A rule has an id (`H7`), one sentence, and a t
 the same id in `contract/rules/`. The kernel of this repository (`src/kernel/`) passes them.
 
 The rules are written against one interface, `Model` (`contract/model.ts`). Anything that
-implements it can be put under them with `contract(subject)`.
+implements it can be put under them with `contract(subject)`. Its writes take who asked
+(`Asked`): a user's id, or an agent with the user it acts for (`the-agents.md`, The interface);
+an `Atom` says `created_via` and `updated_via`, and a `Change` `for` and `allowed_by`, only where
+an agent wrote. The old Atom has no agents: its `Model` (`oracle/model.ts`) takes who asked as its
+user alone, so the rules taken from it are asked of it unchanged.
 
 ## Old and new
 
@@ -75,7 +79,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [Installing, updating and removing avioos](the-distribution.md) | DI1 to DI15 (built) | `src/cli/*.test.ts`, `src/server/updates.test.ts` |
 | [The release trains](the-release-trains.md) | RT1 to RT12 (built; merge queue on since 2026-12-17) | `scripts/ci/{tier,workflows}.test.ts`, `scripts/release/{dev-due,train}.test.ts`, `src/kernel/kernel.test.ts`, `src/server/testing/chrome.test.ts` |
 | [The owner](the-owner.md) | OW1 to OW15 (built) | `src/server/{welcome,approvals,shell-welcome,shell-words}.test.ts`, `src/cli/{cli,owner,words}.test.ts` |
-| [Agents](the-agents.md) | AG1 to AG17 (designed; not yet built) | planned: `src/server/{agents,held-calls,shell-agents,approvals}.test.ts`, `src/cli/agent.test.ts`, `src/cli/bundle.test.ts` (AG15) |
+| [Agents](the-agents.md) | AG1 to AG17 (designed; AG1 to AG5, AG11, AG12 built in Part 1a) | `src/server/agents.test.ts` (AG1 to AG5, AG11, AG12, AG17's limits), `contract/rules/changes.ts` (C2, C3 with agents); planned: `src/server/{held-calls,shell-agents,approvals}.test.ts`, `src/cli/agent.test.ts`, `src/cli/bundle.test.ts` (AG15) |
 | [The cloud](the-cloud.md) | CL1 to CL16 (Parts 1 and 2 built; Parts 3 and 4 designed) | `src/cli/export.test.ts`, `src/kernel/store.test.ts`, `src/server/settings.test.ts`, `src/kernel/postgres.test.ts` (`AVIOOS_TEST_POSTGRES`), `src/server/cluster.test.ts` (`AVIOOS_TEST_POSTGRES`); planned: `src/server/{files-object,probes,runner}.test.ts` |
 | [The store and its upgrades](the-store-and-its-upgrades.md) | ST1 to ST18 | `src/kernel/store.test.ts`, `src/cli/export.test.ts` (ST8), `src/kernel/postgres.test.ts` (ST9 PostgreSQL, `AVIOOS_TEST_POSTGRES`) |
 | [Who is asking](who-is-asking.md) | A1 to A56 | `src/server/*.test.ts` for A1 to A56 (A56 in `src/server/system.test.ts`), and `src/cli/export.test.ts` for A35's snapshot (`ST8`) |

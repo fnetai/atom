@@ -38,5 +38,5 @@ export async function keptGrant(kernel: KernelReader, asker: Asker, atom: Atom, 
     if (removing) throw new AtomError("grant.fixed", "the grant list of a scope");
     return;
   }
-  if (atom.type === GRANT_TO_USER && atom.name === scope.created_by && !(await isAdministrator(kernel, asker.user))) throw new AtomError("grant.fixed", "the grant of the user who made the scope");
+  if (atom.type === GRANT_TO_USER && atom.name === scope.created_by && !(await isAdministrator(kernel, asker))) throw new AtomError("grant.fixed", "the grant of the user who made the scope");
 }

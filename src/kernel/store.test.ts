@@ -463,7 +463,7 @@ describe("kernel: store", () => {
       "type_search",
     ]);
     expect(columns).toEqual(
-      ["config", "created_at", "created_by", "doc", "id", "name", "parent_id", "path", "revision", "system", "type", "updated_at", "updated_by", "urn"].sort(),
+      ["config", "created_at", "created_by", "created_via", "doc", "id", "name", "parent_id", "path", "revision", "system", "type", "updated_at", "updated_by", "updated_via", "urn"].sort(),
     );
     expect(unlike.n).toBe(0);
     expect(astray(file)).toBe(0);
@@ -834,6 +834,51 @@ describe("kernel: store", () => {
     await upgraded.close();
   });
 
+  test("AG12 ST7 a store of format 9 is brought to format 10 with its copy: atoms and changes gain who an agent wrote for, empty for what was there; an Atom of format 9 stops", async () => {
+    const file = newFile();
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-9.sqlite", import.meta.url)), file);
+    expect(formatOf(file)).toBe(9);
+    const olderPlan: Plan = { format: 9, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 9)) };
+    const openOlder = new Database(file);
+    const before = openOlder.query("select count(*) as atoms, (select count(*) from change) as changes, (select max(number) from change) as last from atom").get() as { atoms: number; changes: number; last: number };
+
+    const upgraded = await Kernel.open(file, { unindexed: ["sessions", "vault"] });
+    expect(upgraded.pragma("user_version")).toBe(FORMAT);
+    expect(upgraded.copy).toBe(`${file}.format-9.copy`);
+    expect(formatOf(upgraded.copy!)).toBe(9);
+    // ST12: an Atom of format 9 that has the store open sees a format it does not know, and one that opens it stops
+    expect((openOlder.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(FORMAT);
+    openOlder.close(true);
+    expect(await codeOf(() => Kernel.open(file, { plan: olderPlan }))).toBe("store.too_new");
+
+    // what was there was written by no agent: every atom and every change as it was, with nothing beside its user
+    const notes = (await upgraded.child(null, "notes"))!;
+    const first = (await upgraded.byUrn("note/first"))!;
+    expect([notes.created_by, "created_via" in notes, "updated_via" in notes, first.revision]).toEqual([(await upgraded.byUrn("user/root"))!.id, false, false, 2]);
+    const record = await upgraded.changes(before.last - 3, 3);
+    expect(record.last).toBe(before.last);
+    for (const change of record.changes) expect(["for" in change, "allowed_by" in change]).toEqual([false, false]);
+
+    // and what an agent writes from now on is kept whole
+    const owner = (await upgraded.byUrn("user/root"))!.id;
+    const made = await upgraded.create({ parent_id: notes.id, doc: { name: "by an agent", type: "atom" } }, { agent: "an-agent", for: owner });
+    expect([made.created_by, made.created_via]).toEqual([owner, "an-agent"]);
+    const [change] = (await upgraded.changes(before.last)).changes;
+    expect([change!.by, change!.for]).toEqual(["an-agent", owner]);
+    await upgraded.close();
+
+    const db = new Database(file);
+    const columns = (table: string) => (db.query(`select name from pragma_table_info('${table}')`).all() as { name: string }[]).map(row => row.name);
+    expect(columns("atom").slice(-2)).toEqual(["created_via", "updated_via"]);
+    expect(columns("change").slice(-2)).toEqual(["for_user", "allowed_by"]);
+    const counted = db.query("select count(*) as atoms, (select count(*) from change) as changes from atom").get() as { atoms: number; changes: number };
+    expect(counted).toEqual({ atoms: before.atoms + 1, changes: before.changes + 1 });
+    // format 10 adds columns and no index: AG13 makes a derived one when it reads by `by`
+    expect((db.query("select name from sqlite_master where type = 'index' and tbl_name = 'change'").all() as { name: string }[]).map(row => row.name)).toEqual([]);
+    db.close(true);
+    expect(astray(file)).toBe(0);
+  });
+
   test("ST7 the steps of a format that is on main are what they were", () => {
     // The fingerprint of the steps of each format, taken when the format went to main.
     // A step is never edited: a change to what is stored is a new format, with a new line here
@@ -848,6 +893,7 @@ describe("kernel: store", () => {
       7: "d5a887fe5bf332cb3e54ae1a5ead6c9f5a430dda7e158413949552ac387ca94b",
       8: "f5888c3269123236fbbdc1967ecde1d61c05774132c207abe219daee4934de64",
       9: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      10: "6d61af5805ce75f1dcc1683540bb10f52aa65747eb17cb123d9846dde453c07a",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);

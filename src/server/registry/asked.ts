@@ -41,6 +41,8 @@ export interface Archives {
 export async function changedBy(at: Registry, req: Request): Promise<Asker> {
   const asker = await at.askerOf(req);
   at.guard(req, asker);
+  // AG3: an agent writes nothing at or below `registry` (MC8), and neither takes back nor withdraws a version (G15).
+  if (asker.agent !== undefined) throw new AtomError("permission.denied", req.method === "DELETE" ? "atom.delete" : "atom.create");
   return asker;
 }
 

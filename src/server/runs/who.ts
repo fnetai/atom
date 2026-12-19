@@ -17,5 +17,5 @@ export async function opens(kernel: KernelReader, asker: Asker, run: Pick<Run, "
   if (source === null) return false;
   if (run.how === "address") return await may(kernel, asker, OPEN, run.source);
   // A33: a token that names atoms is its user on those atoms alone: it has to reach the trigger.
-  return (await isAdministrator(kernel, asker.user)) && (asker.scope === undefined || (await within(kernel, asker.scope, FLOW_RUN, source)));
+  return (await isAdministrator(kernel, asker)) && (asker.scope === undefined || (await within(kernel, asker.scope, FLOW_RUN, source)));
 }

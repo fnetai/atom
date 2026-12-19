@@ -3,12 +3,13 @@
 // entry, the version has to be one an administrator let run (F2), and a version that is
 // taken back stops what it runs.
 
+import { authorOf } from "../agents/seen";
 import type { Atom, Id } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
 import { heldBy, marked, REGISTRY, type Held } from "../registry/places";
 import { satisfies } from "../registry/ranges";
 import { runsOf, type Runs } from "../registry/runs";
-import { isAdministrator } from "../store/users";
+import { memberOfAdministrators } from "../store/users";
 import type { Flow } from "./serves";
 
 const USER = "atom.user";
@@ -31,13 +32,13 @@ export interface Ran {
 /** F1, F4: a user that is there, is on, and is a member of the administrators. */
 async function administers(kernel: KernelReader, id: Id | null): Promise<Atom | null> {
   const user = id === null ? null : await kernel.get(id);
-  return user !== null && user.type === USER && user.doc.off !== true && (await isAdministrator(kernel, user.id)) ? user : null;
+  return user !== null && user.type === USER && user.doc.off !== true && (await memberOfAdministrators(kernel, user.id)) ? user : null;
 }
 
 /** F4: what was let run of a version, when who said it last is an administrator still. */
 async function letRun(kernel: KernelReader, entry: Id, version: string): Promise<Runs | null> {
   const said = await runsOf(kernel, entry, version);
-  return said !== null && (await administers(kernel, said.mark.updated_by)) !== null ? said.runs : null;
+  return said !== null && (await administers(kernel, authorOf(said.mark))) !== null ? said.runs : null;
 }
 
 /**
@@ -49,7 +50,8 @@ async function letRun(kernel: KernelReader, entry: Id, version: string): Promise
  * holds for those that ask in one state of the store (a look of the triggers, TR12).
  */
 export async function ranBy(kernel: KernelReader, atom: Atom, serves: Says, held?: Map<Id, Held>): Promise<Ran | { nothing: Nothing }> {
-  const writer = await administers(kernel, atom.updated_by);
+  // AG12: an address an agent wrote last gives no authority.
+  const writer = await administers(kernel, authorOf(atom));
   const registry = await kernel.byUrn(REGISTRY);
   const scope = registry === null ? null : await kernel.child(registry.id, serves.scope);
   const entry = scope === null ? null : await kernel.child(scope.id, serves.name);

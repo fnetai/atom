@@ -1,7 +1,7 @@
 // Who asks a request (A1), what they may do with how they ask (A33), and in whose name a
 // request writes (C3 of the-record-of-changes.md).
 
-import { AtomError, type Atom, type Id } from "../../contract/model";
+import { AtomError, type Asked, type Atom, type Id } from "../../contract/model";
 import type { KernelReader, KernelWriter, WriteTx } from "../kernel/kernel";
 
 /** A33: what a token may do: the permissions it names, and, when it names atoms, only on them and below them. */
@@ -13,13 +13,55 @@ export interface Scope {
 }
 
 export interface Asker {
+  /** A1, AG2: the user who asks; with an agent's key, the agent's owner, whose grants are asked at every call. */
   user: Id;
   /** How the one who asks is known: the guest, a session, a token (A1). */
   how: "guest" | "session" | "token";
   /** The digest of the session's token, for its guard (W11). */
   session?: string;
-  /** A33: with a token, what it may do. */
+  /** A33: with a token, what it may do; AG2, AG5: with an agent's key, what the key and the agent allow together. */
   scope?: Scope;
+  /** AG3, AG5: with an agent's key, the agent that asks, and its owner (`user`). An agent is never an administrator. */
+  agent?: { id: Id; owner: Id; revision?: number };
+}
+
+/**
+ * AG3: who asked, as Atom found it. An asker is recorded when it is made (`recordAsker`), by what finds
+ * who asks (a session, a token, an agent's key, the guest, the watch); a check for an
+ * administrator asks the record, never the object it is given, so that a copy (`{ ...asker }`), an
+ * asker with its agent taken off, or a user's id alone is no administrator.
+ */
+const RECORDED = new WeakMap<object, { user: Id; agent: boolean }>();
+
+/**
+ * AG3: records an asker as Atom found it, and freezes it; the same object back. With a token, the
+ * token says whether an agent asks (its `doc.agent`), not the caller: an agent's key recorded as a
+ * plain user's is refused (`store.failed`), and is recorded as its agent's in any case.
+ */
+export function recordAsker<T extends Asker>(asker: T, token?: Atom): T {
+  const agent = token === undefined ? asker.agent !== undefined : typeof token.doc.agent === "string";
+  if (token !== undefined && (asker.how !== "token" || asker.scope?.token !== token.id || (asker.agent?.id ?? null) !== (agent ? token.doc.agent : null))) {
+    throw new AtomError("store.failed", "an asker by a token is recorded as its token says");
+  }
+  RECORDED.set(asker, { user: asker.user, agent });
+  return Object.freeze(asker);
+}
+
+/** AG3: what keeps an asker for later (a connection of the watch) is recorded as that asker. */
+export function keptAs<T extends object>(target: T, asker: Asker): T {
+  const said = recorded(asker);
+  if (said !== null) RECORDED.set(target, said);
+  return target;
+}
+
+/** AG3: what was recorded of an asker: its user, and whether an agent asks; null where Atom made no such asker. */
+export function recorded(asker: object): { user: Id; agent: boolean } | null {
+  return RECORDED.get(asker) ?? null;
+}
+
+/** C3, AG12: who a request's writes are by: its user, or its agent acting for its owner. */
+export function askedBy(asker: Asker): Asked {
+  return asker.agent === undefined ? asker.user : { agent: asker.agent.id, for: asker.agent.owner };
 }
 
 /**
@@ -27,14 +69,14 @@ export interface Asker {
  * name of the one who asks: every operation in it that says no user is by that one.
  */
 export function writingAs<T>(kernel: KernelWriter, asker: Asker, work: (tx: WriteTx) => T | Promise<T>): Promise<T> {
-  return kernel.transaction(work, asker.user);
+  return kernel.transaction(work, askedBy(asker));
 }
 
 /** A1, A2: the guest, `user/guest` of the seed. */
 export async function guest(kernel: KernelReader): Promise<Asker> {
   const user = await kernel.byUrn("user/guest");
   if (user === null) throw new AtomError("store.failed", "the store has no user/guest");
-  return { user: user.id, how: "guest" };
+  return recordAsker({ user: user.id, how: "guest" });
 }
 
 /**

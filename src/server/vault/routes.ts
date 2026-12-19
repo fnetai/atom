@@ -12,7 +12,7 @@
 
 import { AtomError, type Id, type JsonObject, type PageRequest } from "../../../contract/model";
 import type { Kernel, KernelReader } from "../../kernel/kernel";
-import type { Asker } from "../asker";
+import { askedBy, type Asker } from "../asker";
 import type { AskerOf } from "../atoms";
 import { bodyOf, changing, OTHER_BODY_LIMIT, type Guard } from "../changes";
 import { onlyKeys } from "../registry/asked";
@@ -58,7 +58,7 @@ export async function requireVaultAdmin(kernel: KernelReader, asker: Asker, perm
   const whole =
     asker.how === "session" ||
     (asker.how === "token" && asker.scope !== undefined && asker.scope.atoms === null && asker.scope.permissions.includes(permission));
-  if (!whole || !(await isActiveAdministrator(kernel, asker.user))) {
+  if (!whole || !(await isActiveAdministrator(kernel, asker))) {
     throw new AtomError("permission.denied", permission);
   }
 }
@@ -403,7 +403,7 @@ function revealSecret(at: VaultRoutesAt, rate: RevealRate): Handler {
     at.guard(req, asker);
     // VT14 (5) Active administrator + vault folder before reading :name, :n, rate limit, or body.
     await at.kernel.reading(async tx => {
-      if (!(await isActiveAdministrator(tx, asker.user))) {
+      if (!(await isActiveAdministrator(tx, asker))) {
         throw new AtomError("permission.denied", VAULT_READ);
       }
       await requireVault(tx);
@@ -431,7 +431,7 @@ function revealSecret(at: VaultRoutesAt, rate: RevealRate): Handler {
         if (asker.session === undefined || !(await sessionStandsByDigest(tx, asker.session))) {
           throw new AtomError("session.ended");
         }
-        if (!(await isActiveAdministrator(tx, asker.user))) {
+        if (!(await isActiveAdministrator(tx, asker))) {
           throw new AtomError("permission.denied", VAULT_READ);
         }
         const vault = await requireVault(tx);
@@ -483,7 +483,7 @@ function revealSecret(at: VaultRoutesAt, rate: RevealRate): Handler {
           revealed_by: { id: asker.user, name: byName },
           reveal_count: revealCount,
         };
-      }, asker.user);
+      }, askedBy(asker));
 
       // VT14 (10), VT15: metadata-only log line after commit — never logs value, ciphertext, or proof.
       at.log?.info(`vault secret revealed: secret=${JSON.stringify(name)} version=${versionNum} by=${asker.user}`);

@@ -5,7 +5,7 @@
 
 import { AtomError, type Atom, type JsonObject } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
-import { within, type Asker } from "../asker";
+import { askedBy, within, type Asker } from "../asker";
 import { bodyOf, changing, OTHER_BODY_LIMIT } from "../changes";
 import type { Letting } from "../flows/let";
 import { changedBy, namedBy, onlyKeys, versionBy } from "../registry/asked";
@@ -52,7 +52,7 @@ async function letOf(kernel: KernelReader, said: AppSaid, body: { opens: unknown
 async function administrator(kernel: KernelReader, asker: Asker, version: Atom): Promise<void> {
   const may =
     asker.how !== "guest" &&
-    (await isAdministrator(kernel, asker.user)) &&
+    (await isAdministrator(kernel, asker)) &&
     (asker.scope === undefined || (await within(kernel, asker.scope, GRANT, version)));
   if (!may) throw new AtomError("permission.denied", GRANT);
 }
@@ -111,11 +111,11 @@ async function mark(kernel: KernelWriter, asker: Asker, entry: Atom, version: At
     return;
   }
   const doc = { name, type: MARK, opens: [...let_.opens], grants: [...let_.grants], defaults: [...let_.defaults] };
-  if (there === null) await kernel.create({ parent_id: entry.id, doc }, asker.user);
+  if (there === null) await kernel.create({ parent_id: entry.id, doc }, askedBy(asker));
   else {
     const before = readMark(there);
     const same = before !== null && JSON.stringify(before) === JSON.stringify(let_);
-    if (!same || there.updated_by !== asker.user) await kernel.update(there.id, { doc }, asker.user);
+    if (!same || there.updated_by !== asker.user) await kernel.update(there.id, { doc }, askedBy(asker));
   }
   if (let_.defaults.length === 0) return;
   for (const other of await allApps(kernel)) {

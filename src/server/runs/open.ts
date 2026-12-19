@@ -6,6 +6,7 @@
 // decided in the store: a leg is claimed in one transaction that reads the run as the store has
 // it, before anything is run. Looking after the runs has no request behind it, and stops as Atom does.
 
+import { authorOf } from "../agents/seen";
 import { AtomError, type Atom, type Change, type Id, type Json, type JsonObject } from "../../../contract/model";
 import type { Kernel, KernelReader, ReadTx, WriteTx } from "../../kernel/kernel";
 import { out } from "../atoms";
@@ -254,7 +255,8 @@ export function openRuns(at: RunsAt): Runs {
         if (runs === null) throw new Unkeepable("none");
         // RN3: what RN10 asks of a leg is asked here too: what began it is there, and would begin it still.
         const began = await tx.get(keeping.source);
-        if (began === null || began.updated_by === null || !(await keeping.still(tx))) throw new Unkeepable("gone");
+        // AG12: what an agent wrote last begins no run.
+        if (began === null || authorOf(began) === null || !(await keeping.still(tx))) throw new Unkeepable("gone");
         // AS4: verify roles, direct, guest/unauth, and W14 `about` inside the persistence transaction.
         let preparedAsk: Ask | undefined;
         if (waits.ask !== undefined) {
@@ -271,7 +273,7 @@ export function openRuns(at: RunsAt): Runs {
           id: first.run.id,
           source: keeping.source,
           how: keeping.how,
-          by: began.updated_by,
+          by: authorOf(began)!,
           entry: ran.entry,
           version: ran.version,
           digest: ran.digest,

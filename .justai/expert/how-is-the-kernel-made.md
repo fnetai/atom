@@ -68,6 +68,7 @@ queries:
   - "atom_ix_sibling atom_ix_path atom_ix_urn_one atom_ix_kind atom_ix_type"
   - "src/kernel/testing/contend.ts"
   - "bench/targets.ts"
+  - "bench/creates.ts"
   - "durability full normal"
   - "wait option"
   - "explain query plan"
@@ -140,7 +141,10 @@ ends), never the outer
 `kernel` handle. Given a user (`kernel.transaction(work, by)`), the operations in it that say
 no user are by that one, and none in it can say that it is by nobody, in the atom and in the
 record of changes (C3 in `contract/the-record-of-changes.md`): that is how the server writes
-all that a request asked for in the name of the one who asks.
+all that a request asked for in the name of the one who asks. Who asked is a user's id, or an
+agent with the user it acts for (`{ agent, for, allowed_by? }`, AG12 in
+`contract/the-agents.md`): the atom names the user in `created_by`/`updated_by` and the agent in
+`created_via`/`updated_via`, and the change says the agent as `by` and the user as `for`.
 `await kernel.close()` lets go of the store: whatever is asked of that kernel afterwards fails
 with `store.closed`, and calling `close()` while any `reading` or `transaction` is active is
 refused with `input.invalid` (`ST13`, `CL1`). `R13` (`fits()` in `src/kernel/rules.ts`) also
@@ -162,6 +166,7 @@ the caller's: it undoes the transaction and leaves as it came, whatever it is.
 | Column | |
 | --- | --- |
 | `id`, `parent_id`, `doc`, `config`, `urn`, `revision`, `created_at`, `updated_at`, `created_by`, `updated_by` | the record |
+| `created_via`, `updated_via` | the agent that made it and changed it last, where one did (format 10, AG12); empty otherwise |
 | `path` | the ids from the root to the atom, joined by `/` |
 | `name`, `type`, `system` | what the doc says, repeated so that it can be found and ordered without reading the doc; the kernel writes them with every doc |
 
@@ -186,10 +191,12 @@ operation.
 | `from_parent`, `from_path` | of a `moved`: where it lay before |
 | `was_name`, `was_type` | of an `updated` that left another name or another type: those it had |
 | `atoms` | of a `removed`: how many atoms went |
+| `for_user`, `allowed_by` | of an agent's change (format 10, AG12): the user it acted for (`by` is then the agent), and who allowed it where it was held |
 
 Each operation writes its row with one statement, and with one more takes away the row
 that it puts out of the last hundred thousand (`CHANGES_KEPT`): the record is bounded, and
-so is what a write does for it. It has no index but its key: `kernel.changes(after, limit)`
+so is what a write does for it. It has no index but its key: what one asker changed (AG13) is
+to be read by a derived index made then, not by the format; `kernel.changes(after, limit)`
 reads the rows after a number in their order, and the numbers of the oldest row kept and
 of the newest (`first`, `last`), each a search in the key. `changes` is one of the reads of a `kernel.reading`, and is refused inside
 `kernel.transaction` (`input.invalid`): there it would give numbers that are not there when
@@ -304,7 +311,7 @@ changes what a mark holds also gives the store a new `mark_key` in its steps.) N
 that is on `main`; a test keeps the fingerprint of each. Then write a store with the Atom
 of the format before, put it in `src/kernel/fixtures/`, and add the format to the lists in
 `store.test.ts` and `kernel.test.ts`. The formats so far: 1 the table of atoms; 2 the count
-of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names; 6 the folding that composes first and knows Turkish's i (a change of the folding is a format); 7 `vault` excluded from the name index (VT13 in `contract/the-vault.md`, fixture `format-6.sqlite`); 8 accent-stripped name keys and trigrams, deletion keys (`name_del`), the word index of atoms' text (`atom_text`, `atom_text_row`), and per-type search-path fingerprints (`type_search`) (SR1 to SR12 in `contract/the-search.md`, fixture `format-7.sqlite`, derived indexes `atom_ix_text_row` and `atom_ix_type_at`); 9 `system/recoveries` kept seed folder for `atom.recovery` marks (OW9 in `contract/the-owner.md`, `W17`, `SU8`, empty SQL step, fixture `format-8.sqlite`). To change an index: put it in `DERIVED` under a new
+of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names; 6 the folding that composes first and knows Turkish's i (a change of the folding is a format); 7 `vault` excluded from the name index (VT13 in `contract/the-vault.md`, fixture `format-6.sqlite`); 8 accent-stripped name keys and trigrams, deletion keys (`name_del`), the word index of atoms' text (`atom_text`, `atom_text_row`), and per-type search-path fingerprints (`type_search`) (SR1 to SR12 in `contract/the-search.md`, fixture `format-7.sqlite`, derived indexes `atom_ix_text_row` and `atom_ix_type_at`); 9 `system/recoveries` kept seed folder for `atom.recovery` marks (OW9 in `contract/the-owner.md`, `W17`, `SU8`, empty SQL step, fixture `format-8.sqlite`); 10 who an agent wrote for (AG12 in `contract/the-agents.md`): `atom.created_via`, `atom.updated_via`, `change.for_user` and `change.allowed_by`, columns only (fixture `format-9.sqlite`); an index for reading by `by` comes as a derived index when something reads it (AG13). On PostgreSQL the same format is `PG_STEPS[10]` in `src/kernel/postgres.ts` (plain `ALTER TABLE … ADD COLUMN`, so that a store with a stray column fails at the upgrade), run on the upgrade `AVIOOS_UPGRADE_COPY` lets; it waits for the readings of other replicas no longer than `AVIOOS_UPGRADE_SECONDS` (`lock_timeout`), past which the upgrade fails `store.busy` and leaves the store at its format for the next start, and a new store has the columns in `PG_CORE_DDL`; both kernels read who asked with `makerOf` (`src/kernel/rules.ts`). To change an index: put it in `DERIVED` under a new
 name and its old name in `RETIRED`; that is not a format.
 
 Opening a store goes in this order:
@@ -430,6 +437,22 @@ undo logs — `100 normal` 169.3 s → 168.7 s, `100 full` 175.7 s → 157.6 s):
 
 - `100 normal`: `get` 8.3 µs mean / 15.5 µs p99 (before: 6.9 / 13.1 µs); `can` 56.1 µs mean / 96.2 µs p99 (before: 46.1 / 58.3 µs); `childrenAs` 514.4 µs mean / 0.91 ms p99 (before: 394.1 µs / 0.65 ms); `create` 1.34 ms mean / 15.6 ms p99 (before: 0.98 / 11.5 ms); `move` ~10,174 atoms 59.0 ms (before: 40.2 ms); `remove` ~10,186 atoms 1,503 ms (before: 1,144 ms); 1,010,101 atoms created in 168.7 s (before: 169.3 s); store 796 MB, RSS 102 MB.
 - `100 full`: `get` 7.6 µs mean / 14.2 µs p99 (before: 8.0 / 14.5 µs); `can` 51.7 µs mean / 69.7 µs p99 (before: 50.9 / 68.4 µs); `childrenAs` 450.5 µs mean / 0.81 ms p99 (before: 424.4 µs / 0.68 ms); `create` 1.70 ms mean / 12.6 ms p99 (before: 1.43 / 10.7 ms); `move` ~10,192 atoms 40.2 ms (before: 43.1 ms); `remove` ~10,201 atoms 1,178 ms (before: 1,141 ms); 1,010,101 atoms created in 157.6 s (before: 175.7 s); store 795 MB, RSS 99 MB.
+
+With format 10 (agents, 2026-12-19; its four columns and no index), measured on the same
+machine while it was busy with other work, so that one run differs from the next more than
+`main` differs from this format: `bun bench/targets.ts 20 normal` (202,021 atoms) alternated
+three times with `main` at `eac199e`, and `bun bench/creates.ts` (150,000 creates in
+transactions of 10,000 on a store without the seed), twice each. Every target holds. In what they measure, the runs of the two
+overlap; no difference could be told from the noise:
+
+- the build: 22.7, 42.3 and 25.1 s (`main`: 29.5, 41.8 and 38.9 s);
+- `get` 6.8 to 10.4 µs mean (`main`: 7.3 to 13.6 µs); `childrenAs` 417 to 673 µs mean (`main`: 494 to 735 µs); `create` alone 1.08 to 1.73 ms mean (`main`: 1.12 to 1.63 ms);
+- `move` of ~10,590 atoms 44 to 87 ms (`main`: 49 to 88 ms); `remove` of ~10,590 atoms 514 to 1,037 ms (`main`: 567 to 877 ms); the store 188 to 189 MB (`main`: 188 MB);
+- `bench/creates.ts`: 124.6 and 121.6 µs each (`main`: 150.0 and 119.7 µs).
+
+An earlier measurement of format 10 with an index on `change (by, number desc)` found that
+index to cost about 5 to 6% of a write; it was taken out of the format: AG13 adds a derived
+index when it reads by `by`.
 
 What the registry asks of the kernel is not in that command. It was measured once each, when
 it was made (2026-12-12, the same machine): the names of ten thousand children whose docs

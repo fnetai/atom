@@ -6,9 +6,9 @@
 
 import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type NewAtom } from "../../contract/model";
 import { LOOK_AT_MOST, type KernelReader, type KernelWriter, type WriteTx } from "../kernel/kernel";
-import { may, type Asker } from "./asker";
-import { endAllOf, forgetUser, isAdministrator } from "./store/users";
-import { out, readable, shown, type AskerOf } from "./atoms";
+import { askedBy, may, type Asker } from "./asker";
+import { administratorsGroup, endAllOf, forgetUser, isAdministrator, KEPT_OF_ADMINISTRATORS } from "./store/users";
+import { out, readable, shownTo, type AskerOf } from "./atoms";
 import { answer, failure, STATUS, type Params, type Routes } from "./serve";
 import { typesOnCreate, typesOnMove, typesOnRemove, typesOnUpdate } from "./types/check";
 import { TypeRefusal } from "./types/refusal";
@@ -21,6 +21,8 @@ import { TriggerRefusal } from "./triggers/refusal";
 import { triggerAsLeft } from "./triggers/written";
 import { VaultRefusal } from "./vault/refusal";
 import { readConfig, readDoc } from "../kernel/rules";
+import { assertNoProtectedDescendants, refuseCreate, refuseMove, refuseRemove, refuseUpdate } from "./mcp/bans";
+import { refuseHeld } from "./agents/holds";
 
 /** W9: a body about an atom, and any other. */
 export const ATOM_BODY_LIMIT = 2.5 * 1024 * 1024;
@@ -42,7 +44,7 @@ export const KEPT = [
   // A34, A44: which ways are on, and the numbers of sessions: changed in place, never moved or removed.
   "settings/sign-in",
   "sign-in", "sessions", "tokens", "idps", "uploads", "archives",
-  "group/administrators", "group/administrators/members", "role/owner",
+  ...KEPT_OF_ADMINISTRATORS, "role/owner",
   // A1 to A3 rest on these: who the guest is, who root is, and the groups of who is signed in.
   "user/guest", "user/root",
   "group/authenticated", "group/authenticated/members", "group/unauthenticated", "group/unauthenticated/members",
@@ -58,6 +60,8 @@ export const KEPT = [
   "vault",
   // OW9: recovery marks under system/recoveries.
   "recoveries",
+  // AG1, AG9: the agents and their held calls.
+  "agents", "held",
 ] as const;
 
 const SIGN_IN_SETTINGS = "settings/sign-in";
@@ -112,7 +116,7 @@ export function changeRoutes(kernel: KernelWriter, askerOf: AskerOf, gateway: Ga
 export async function changing(kernel: KernelWriter, asker: Asker, work: (tx: WriteTx) => Response | Promise<Response>): Promise<Response> {
   try {
     // C3: what the request writes is by the one who asks.
-    return await kernel.transaction(work, asker.user);
+    return await kernel.transaction(work, askedBy(asker));
   } catch (error) {
     if (!(error instanceof AtomError) || (STATUS[error.code] ?? 500) >= 500) throw error;
     if (error.code === "permission.denied") return failure("permission.denied", {}, { permission: error.about! });
@@ -133,7 +137,7 @@ export async function changing(kernel: KernelWriter, asker: Asker, work: (tx: Wr
 // ---- What each request asks ----
 
 async function create(kernel: KernelWriter, asker: Asker, gateway: Gateway, body: JsonObject): Promise<Response> {
-  return shown(await createAtom(kernel, asker, gateway, body), 201);
+  return shownTo(kernel, asker, await createAtom(kernel, asker, gateway, body), 201);
 }
 
 /** W2, W3, T8, C3: shared domain helper for REST `POST /api/v1/atoms` and MCP `atom_create` (MC5). */
@@ -174,6 +178,8 @@ export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
   }
   // A new atom marked as a system atom asks for system.create on its parent too.
   if (doc.system === true) asks.push(["system.create", at ?? (await kernel.byUrn("system"))!]);
+  // AG3: an agent is refused what MCP refuses (MC8), on this door too, once what it names was seen (W3).
+  if (asker.agent !== undefined) await refuseCreate(kernel, into, doc);
   if (at !== null) await keepsMembers(kernel, at, doc);
   // G22: what is at or below `registry` is made by the registry's own requests.
   await keptInRegistry(kernel, into);
@@ -195,7 +201,9 @@ export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
   // TR4: and a trigger what TR2 to TR4 ask of it.
   await triggerAsLeft(kernel, asker, String(doc.type), doc);
 
-  const made = await kernel.create({ parent_id, doc, config: body.config as NewAtom["config"], urn: urn as string | null }, asker.user);
+  // AG7, AG8: what an agent's hold rules hold is refused until held calls are built (Part 1a); AG3 refused the roots already.
+  if (asker.agent !== undefined && into !== null) await refuseHeld(kernel, asker, { action: "create", parent: into });
+  const made = await kernel.create({ parent_id, doc, config: body.config as NewAtom["config"], urn: urn as string | null }, askedBy(asker));
 
   if (made.type === GRANT_LIST && lists !== null && made.parent_id === lists.id) await administratorsIn(kernel, made, asker);
   if (made.type === USER && made.parent_id === (await kernel.byUrn("users"))?.id) await welcome(kernel, made, asker);
@@ -203,7 +211,7 @@ export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
 }
 
 async function update(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined): Promise<Response> {
-  return shown(await updateAtom(kernel, asker, gateway, id, body, expecting));
+  return shownTo(kernel, asker, await updateAtom(kernel, asker, gateway, id, body, expecting));
 }
 
 /** W2, W3, W8, T8, C3: shared domain helper for REST `PATCH /api/v1/atoms/:id` and MCP `atom_update` (MC5). */
@@ -218,6 +226,8 @@ export async function updateAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
   }
   if (expecting !== undefined) change.expecting = expecting;
   const atom = await reach(kernel, asker, await kernel.get(id));
+  // AG3: an agent is refused what MCP refuses (MC8), on this door too.
+  if (asker.agent !== undefined) await refuseUpdate(kernel, atom, change.doc);
 
   const doc = change.doc;
   const renamed = doc !== undefined && doc.name !== atom.doc.name;
@@ -277,14 +287,16 @@ export async function updateAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
   await addressAsLeft(kernel, asker, gateway, String((doc ?? atom.doc).type), doc ?? atom.doc);
   await triggerAsLeft(kernel, asker, String((doc ?? atom.doc).type), doc ?? atom.doc);
 
-  const changed = await kernel.update(id, change, asker.user);
+  // AG7, AG8: what an agent's hold rules hold is refused until held calls are built (Part 1a).
+  await refuseHeld(kernel, asker, { action: "update", atom });
+  const changed = await kernel.update(id, change, askedBy(asker));
   // A4: switching a user off ends its sessions at once; switching it back on brings none back.
-  if (atom.type === USER && changed.doc.off === true && atom.doc.off !== true) await endAllOf(kernel, atom.id, "switched off");
+  if (atom.type === USER && changed.doc.off === true && atom.doc.off !== true) await endAllOf(kernel, atom.id, "switched off", asker.user);
   return changed;
 }
 
 async function move(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject): Promise<Response> {
-  return shown(await moveAtom(kernel, asker, gateway, id, body));
+  return shownTo(kernel, asker, await moveAtom(kernel, asker, gateway, id, body));
 }
 
 /** W2, W3, P21, T8, C3: shared domain helper for REST `POST /api/v1/atoms/:id/move` and MCP `atom_move` (MC5). */
@@ -294,6 +306,8 @@ export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gate
   if (parent_id !== null && typeof parent_id !== "string") throw new AtomError("input.invalid", "parent_id");
   const atom = await reach(kernel, asker, await kernel.get(id));
   const to = await place(kernel, asker, parent_id);
+  // AG3: an agent is refused what MCP refuses (MC8), on this door too: a move across grant lists among it.
+  if (asker.agent !== undefined) await refuseMove(kernel, atom, to);
 
   await kept(kernel, asker, atom);
   await keptMember(kernel, atom);
@@ -323,8 +337,12 @@ export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gate
   // GW6, GW9: a move is asked as a write: the mover is who the atom says wrote it last (R10).
   await addressAsLeft(kernel, asker, gateway, atom.type, atom.doc);
   await triggerAsLeft(kernel, asker, atom.type, atom.doc);
+  // AG3, MC8: and nothing is moved with what an agent may never move below it, asked after the permissions.
+  if (asker.agent !== undefined) await assertNoProtectedDescendants(kernel, atom);
+  // AG7, AG8: what an agent's hold rules hold, either place of the move, is refused until held calls are built (Part 1a).
+  if (asker.agent !== undefined && to !== null) await refuseHeld(kernel, asker, { action: "move", atom, to });
 
-  return await kernel.move(id, parent_id, asker.user);
+  return await kernel.move(id, parent_id, askedBy(asker));
 }
 
 async function remove(kernel: KernelWriter, asker: Asker, id: Id): Promise<Response> {
@@ -334,6 +352,8 @@ async function remove(kernel: KernelWriter, asker: Asker, id: Id): Promise<Respo
 /** W2, W3, W23, P22, T10, C3: shared domain helper for REST `DELETE /api/v1/atoms/:id` and MCP `atom_delete` (MC5). */
 export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id): Promise<{ removed: Id }> {
   const atom = await reach(kernel, asker, await kernel.get(id));
+  // AG3: an agent is refused what MCP refuses (MC8), on this door too.
+  if (asker.agent !== undefined) await refuseRemove(kernel, atom);
   // A34: removing a user ends its sessions and tokens, and removing the settings of sign-in changes them.
   if (atom.type === USER || atom.urn === SIGN_IN_SETTINGS) bySession(asker);
   await kept(kernel, asker, atom);
@@ -371,6 +391,10 @@ export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id): Pr
     // A4: its ways to sign in and its sessions go with it.
     await forgetUser(kernel, atom.id);
   }
+  // AG3, MC8: and nothing is removed with what an agent may never remove below it, asked after the permissions.
+  if (asker.agent !== undefined) await assertNoProtectedDescendants(kernel, atom);
+  // AG7, AG8: what an agent's hold rules hold, the whole subtree it takes, is refused until held calls are built (Part 1a).
+  await refuseHeld(kernel, asker, { action: "delete", atom });
   await kernel.remove(id);
   return { removed: id };
 }
@@ -445,7 +469,7 @@ async function kept(kernel: KernelReader, asker: Asker, atom: Atom): Promise<voi
   const lists = await kernel.byUrn("rbac");
   const isDirectory = atom.type === DIRECTORY && atom.parent_id === (await kernel.byUrn("userdirs"))?.id;
   const listOfDirectory = lists !== null && atom.type === GRANT_LIST && atom.parent_id === lists.id && (await kernel.get(atom.name))?.type === DIRECTORY;
-  if ((isDirectory || listOfDirectory) && !(await administrator(kernel, asker.user))) throw new AtomError("atom.kept", "a user's directory");
+  if ((isDirectory || listOfDirectory) && !(await isAdministrator(kernel, asker))) throw new AtomError("atom.kept", "a user's directory");
 }
 
 /**
@@ -454,7 +478,7 @@ async function kept(kernel: KernelReader, asker: Asker, atom: Atom): Promise<voi
  * them out of it.
  */
 async function keptOwnGrant(kernel: KernelReader, asker: Asker, atom: Atom): Promise<void> {
-  if (await administrator(kernel, asker.user)) return;
+  if (await isAdministrator(kernel, asker)) return;
   const list = await listOf(kernel, atom);
   if (list === null || list === atom) return;
   const directory = await kernel.get(list.name);
@@ -466,7 +490,7 @@ async function keptOwnGrant(kernel: KernelReader, asker: Asker, atom: Atom): Pro
 
 /** A49: no grant is made in the list of a user's directory put away, but by the administrators. */
 async function keptPutAwayList(kernel: KernelReader, asker: Asker, into: Atom): Promise<void> {
-  if (await administrator(kernel, asker.user)) return;
+  if (await isAdministrator(kernel, asker)) return;
   const directory = await kernel.get(into.name);
   if (directory !== null && directory.type === DIRECTORY && !(await inPlace(kernel, directory))) throw new AtomError("atom.kept", "the grant list of a user's directory put away");
 }
@@ -505,10 +529,10 @@ async function keepsMembers(kernel: KernelReader, parent: Atom | null, doc: Json
 
 /** W21: the grant to the administrators in a grant list keeps its name, its type and its role, and goes only with its list. */
 async function fixedGrant(kernel: KernelReader, atom: Atom): Promise<void> {
-  const administrators = await kernel.byUrn("group/administrators");
+  const administrators = await administratorsGroup(kernel);
   const lists = await kernel.byUrn("rbac");
   if (administrators === null || lists === null) return;
-  if (atom.type !== GRANT_TO_GROUP || atom.name !== administrators.id) return;
+  if (atom.type !== GRANT_TO_GROUP || atom.name !== administrators) return;
   const list = atom.parent_id === null ? null : await kernel.get(atom.parent_id);
   if (list !== null && list.type === GRANT_LIST && list.parent_id === lists.id) throw new AtomError("grant.fixed", "the grant to the administrators");
 }
@@ -545,17 +569,13 @@ async function rolesOf(kernel: KernelReader, role_id: unknown): Promise<string[]
   return names;
 }
 
-/** Whether a user is one of the administrators. */
-function administrator(kernel: KernelReader, user: Id): Promise<boolean> {
-  return isAdministrator(kernel, user);
-}
 
 /** W21: a grant list that a request makes holds a grant to the administrators, as owners, from the start. */
 export async function administratorsIn(kernel: KernelWriter, list: Atom, asker: Asker): Promise<void> {
-  const administrators = (await kernel.byUrn("group/administrators"))!;
+  const administrators = (await administratorsGroup(kernel))!;
   const owner = (await kernel.byUrn("role/owner"))!;
-  if ((await kernel.child(list.id, administrators.id)) !== null) return;
-  await kernel.create({ parent_id: list.id, doc: { name: administrators.id, type: GRANT_TO_GROUP, role_id: owner.id } }, asker.user);
+  if ((await kernel.child(list.id, administrators)) !== null) return;
+  await kernel.create({ parent_id: list.id, doc: { name: administrators, type: GRANT_TO_GROUP, role_id: owner.id } }, askedBy(asker));
 }
 
 /**
@@ -564,11 +584,11 @@ export async function administratorsIn(kernel: KernelWriter, list: Atom, asker: 
  */
 export async function welcome(kernel: KernelWriter, user: Atom, asker: Asker): Promise<void> {
   const members = (await kernel.byUrn("group/authenticated/members"))!;
-  await kernel.create({ parent_id: members.id, doc: { name: user.id, type: MEMBER } }, asker.user);
+  await kernel.create({ parent_id: members.id, doc: { name: user.id, type: MEMBER } }, askedBy(asker));
   const directories = (await kernel.byUrn("userdirs"))!;
-  const directory = await kernel.create({ parent_id: directories.id, doc: { name: user.id, type: DIRECTORY } }, asker.user);
-  const list = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: directory.id, type: GRANT_LIST } }, asker.user);
-  await kernel.create({ parent_id: list.id, doc: { name: user.id, type: GRANT_TO_USER, role_id: (await kernel.byUrn("role/owner"))!.id } }, asker.user);
+  const directory = await kernel.create({ parent_id: directories.id, doc: { name: user.id, type: DIRECTORY } }, askedBy(asker));
+  const list = await kernel.create({ parent_id: (await kernel.byUrn("rbac"))!.id, doc: { name: directory.id, type: GRANT_LIST } }, askedBy(asker));
+  await kernel.create({ parent_id: list.id, doc: { name: user.id, type: GRANT_TO_USER, role_id: (await kernel.byUrn("role/owner"))!.id } }, askedBy(asker));
   await administratorsIn(kernel, list, asker);
 }
 

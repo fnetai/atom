@@ -11,7 +11,7 @@ import type { Gate } from "../signin/gate";
 import { DAY, everyOne, folderOf, PASSKEY, SESSION } from "../store/folders";
 import { passwordAtomOf, removePassword } from "../store/passwords";
 import { endSession } from "../store/sessions";
-import { isAdministrator } from "../store/users";
+import { type AskedOf, isAdministrator } from "../store/users";
 import { withSession } from "./shared";
 
 const THIRTY_DAYS_MS = 30 * DAY;
@@ -75,8 +75,9 @@ async function findRecoveryAtom(kernel: KernelReader, id: Id): Promise<Atom | nu
 }
 
 /** OW9: fast read-only check used by `GET /api/v1/me` so Home stays within 4 requests when no recovery mark is pending (AS11). */
-export async function hasPendingRecoveries(kernel: KernelReader, user: Id, sessionDigest: string): Promise<boolean> {
-  if (!(await isAdministrator(kernel, user))) return false;
+export async function hasPendingRecoveries(kernel: KernelReader, asker: AskedOf, sessionDigest: string): Promise<boolean> {
+  if (!(await isAdministrator(kernel, asker))) return false;
+  const user = asker.user;
   const session = await kernel.byUrn(`session/${sessionDigest}`);
   if (session === null) return false;
   const wayKey = sessionWayKey(session);
@@ -105,7 +106,7 @@ export const listRecoveries = (gate: Gate): Handler => async req => {
   const passive = req.headers.get("x-atom-passive") === "1";
 
   const { items, markSeen } = await kernel.reading(async tx => {
-    if (!(await isAdministrator(tx, asker.user))) return { items: [], markSeen: [] as Atom[] };
+    if (!(await isAdministrator(tx, asker))) return { items: [], markSeen: [] as Atom[] };
     const session = await tx.byUrn(`session/${asker.session}`);
     if (session === null) return { items: [], markSeen: [] as Atom[] };
     const now = Date.now();
@@ -199,7 +200,7 @@ export const dismissRecovery = (gate: Gate): Handler => async (req, { id }) => {
   await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
 
   await kernel.transaction(async tx => {
-    if (!(await isAdministrator(tx, asker.user))) throw new AtomError("atom.not_found");
+    if (!(await isAdministrator(tx, asker))) throw new AtomError("atom.not_found");
     const rec = await findRecoveryAtom(tx, id!);
     if (rec === null) throw new AtomError("atom.not_found");
     const session = await tx.byUrn(`session/${asker.session}`);
@@ -238,7 +239,7 @@ export const revokeRecovery = (gate: Gate): Handler => async (req, { id }) => {
   await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
 
   const sessionsEnded = await kernel.transaction(async tx => {
-    if (!(await isAdministrator(tx, asker.user))) throw new AtomError("atom.not_found");
+    if (!(await isAdministrator(tx, asker))) throw new AtomError("atom.not_found");
     const rec = await findRecoveryAtom(tx, id!);
     if (rec === null) throw new AtomError("atom.not_found");
     const session = await tx.byUrn(`session/${asker.session}`);
