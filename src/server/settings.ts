@@ -2,7 +2,7 @@
 // from its environment or from a file of its owner; never from the store, and no request
 // changes them. See .justai/expert/how-do-i-start-atom.md for each of them.
 
-import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -12,6 +12,18 @@ import { hasPostgresCredentials, isPostgresUrl, parsePostgresUrl } from "../kern
 import { isValidReplicaId } from "./activity/process-state";
 import { isPattern, withoutPort } from "./gateway/names";
 import { PROFILE_NAME_RE } from "./keychain";
+import { isLoopbackIp, parseFrontCidr } from "./network";
+import {
+  isHttpsFilesUrl,
+  isObjectFilesUrl,
+  isS3FilesUrl,
+  parseHttpsFilesUrl,
+  parseS3Endpoint,
+  parseS3FilesUrl,
+  parseTokenHeader,
+  parseTokenUrl,
+  type ParsedTokenHeader,
+} from "./registry/files/object";
 
 /** Where Atom listens when nothing else is said. */
 export const DEFAULT_PORT = 4280;
@@ -88,10 +100,16 @@ export interface StartSettings {
   upgradeCopy: number | null;
   /** CL5: maximum seconds to wait for PostgreSQL's startup upgrade advisory lock (`1..3600`, default `300`, `AVIOOS_UPGRADE_SECONDS`). */
   upgradeSeconds: number;
+  /** CL14: maximum seconds to drain in-flight HTTP requests on `SIGTERM`/`SIGINT` (`1..300`, default `25`, `AVIOOS_SHUTDOWN_SECONDS`). */
+  shutdownSeconds: number;
   /** CL10, CL16: optional opaque replica label (`1..64` safe ASCII, `AVIOOS_REPLICA_ID`). */
   replicaId: string | null;
-  /** CL9, CL16: optional local container/pod cache directory (`0700`, `AVIOOS_CACHE`). */
+  /** CL8, CL9, CL16: optional local container/pod cache directory (`0700`, `AVIOOS_CACHE`; required for object storage). */
   cache: string | null;
+  /** CL8: S3-compatible object storage configuration when `files` is `s3://...`; null otherwise. */
+  s3: { endpoint: string; region: string; accessKeyId: string; secretAccessKey: string } | null;
+  /** CL8: workload-identity HTTPS object storage configuration when `files` is `https://...`; null otherwise. */
+  workloadIdentity: { tokenUrl: string; tokenHeader: ParsedTokenHeader | null } | null;
 }
 
 /** G19, G18, G21: what the archives are held to when nothing is said, in mebibytes. */
@@ -111,6 +129,9 @@ export const RUN_DAYS = 30;
 /** CL5: startup upgrade lock wait timeout in seconds (1..3600, default 300). */
 export const UPGRADE_SECONDS = 300;
 export const UPGRADE_SECONDS_AT_MOST = 3600;
+/** CL14: graceful shutdown drain timeout in seconds (1..300, default 25). */
+export const SHUTDOWN_SECONDS = 25;
+export const SHUTDOWN_SECONDS_AT_MOST = 300;
 const SECRET_FILE_MAX_BYTES = 64 * 1024;
 const MIB = 1024 * 1024;
 
@@ -146,8 +167,15 @@ const IN_FILE = [
   "key_in_environment",
   "profile_name",
   "upgrade_seconds",
+  "shutdown_seconds",
   "replica_id",
   "cache",
+  "files_auth",
+  "files_token_url",
+  "files_token_header",
+  "s3_endpoint",
+  "s3_region",
+  "s3_credentials_file",
 ] as const;
 type InFile = (typeof IN_FILE)[number];
 
@@ -181,8 +209,15 @@ const IN_ENVIRONMENT: Record<InFile, string> = {
   key_in_environment: "AVIOOS_KEY_IN_ENVIRONMENT",
   profile_name: "AVIOOS_PROFILE_NAME",
   upgrade_seconds: "AVIOOS_UPGRADE_SECONDS",
+  shutdown_seconds: "AVIOOS_SHUTDOWN_SECONDS",
   replica_id: "AVIOOS_REPLICA_ID",
   cache: "AVIOOS_CACHE",
+  files_auth: "AVIOOS_FILES_AUTH",
+  files_token_url: "AVIOOS_FILES_TOKEN_URL",
+  files_token_header: "AVIOOS_FILES_TOKEN_HEADER",
+  s3_endpoint: "AVIOOS_S3_ENDPOINT",
+  s3_region: "AVIOOS_S3_REGION",
+  s3_credentials_file: "AVIOOS_S3_CREDENTIALS_FILE",
 };
 
 /**
@@ -231,11 +266,15 @@ export function readSettings(env: Environment = process.env, options: { platform
   delete env.AVIOOS_KEY;
   const hadOldKey = env.ATOM_KEY !== undefined;
   delete env.ATOM_KEY;
-  // CL1, A37: capture and strip PostgreSQL store URLs from `env` immediately so child processes never inherit credentials.
+  // CL1, CL16, A37: capture and strip PostgreSQL store URLs and inline S3 secret keys from `env` immediately.
   const rawEnvStore = env.AVIOOS_STORE;
   if (typeof rawEnvStore === "string" && isPostgresUrl(rawEnvStore.trim())) {
     delete env.AVIOOS_STORE;
   }
+  const rawEnvS3AccessKeyId = env.AVIOOS_S3_ACCESS_KEY_ID;
+  delete env.AVIOOS_S3_ACCESS_KEY_ID;
+  const rawEnvS3SecretAccessKey = env.AVIOOS_S3_SECRET_ACCESS_KEY;
+  delete env.AVIOOS_S3_SECRET_ACCESS_KEY;
 
   // DI2: refuse any old ATOM_ start setting by name alone, never its value.
   const oldFound: string[] = [];
@@ -256,6 +295,9 @@ export function readSettings(env: Environment = process.env, options: { platform
   const keyInEnvironment = yesOrNo(said("key_in_environment") ?? true, "key_in_environment");
   if (!keyInEnvironment && key !== undefined && key !== "") {
     throw invalid("AVIOOS_KEY", "is not allowed when key_in_environment (AVIOOS_KEY_IN_ENVIRONMENT) is no");
+  }
+  if (!keyInEnvironment && rawEnvS3SecretAccessKey !== undefined && rawEnvS3SecretAccessKey !== "") {
+    throw invalid("AVIOOS_S3_SECRET_ACCESS_KEY", "is not allowed when key_in_environment (AVIOOS_KEY_IN_ENVIRONMENT) is no; use s3_credentials_file (AVIOOS_S3_CREDENTIALS_FILE)");
   }
 
   // A47, CL16: raw credentials are never accepted in AVIOOS_SETTINGS JSON (even if overridden by env/store_file).
@@ -286,7 +328,7 @@ export function readSettings(env: Environment = process.env, options: { platform
   const hosts = list(said("hosts") ?? [], "hosts").map(readHost);
   const tls = readTls(said("cert"), said("cert_key"));
   const plainHttp = yesOrNo(said("plain_http") ?? false, "plain_http");
-  const front = list(said("front") ?? [], "front").map(address => readAddress(address, "front"));
+  const front = list(said("front") ?? [], "front").map(readFrontEntry);
   const origin = said("origin") === undefined ? null : readOrigin(said("origin"), "origin");
   const origins = list(said("origins") ?? [], "origins").map(value => readOrigin(value, "origins"));
   if (origin !== null && origins.includes(origin)) throw invalid("origins", "names Atom's own origin");
@@ -314,6 +356,7 @@ export function readSettings(env: Environment = process.env, options: { platform
   // CL5: explicit one-shot PostgreSQL pre-upgrade copy acknowledgement, env-only.
   const upgradeCopy = readUpgradeCopy(env.AVIOOS_UPGRADE_COPY);
   const upgradeSeconds = whole(said("upgrade_seconds"), "upgrade_seconds", UPGRADE_SECONDS, 1, UPGRADE_SECONDS_AT_MOST);
+  const shutdownSeconds = whole(said("shutdown_seconds"), "shutdown_seconds", SHUTDOWN_SECONDS, 1, SHUTDOWN_SECONDS_AT_MOST);
   const replicaIdSaid = said("replica_id");
   const replicaId = replicaIdSaid === undefined ? null : readReplicaId(replicaIdSaid);
   const cacheSaid = said("cache");
@@ -338,9 +381,78 @@ export function readSettings(env: Environment = process.env, options: { platform
   } else {
     keyFile = store === ":memory:" ? null : defaultKeyFile(store, env);
   }
-  // G21, CL1: beside the store, by its name; in-memory and PostgreSQL stores without `files` keep archives in memory until configured.
+  // G21, CL1, CL8, CL16: local/shared POSIX folder, `s3://...`, `https://...` (workload-identity), or memory.
   const filesSaid = said("files");
-  const files = filesSaid !== undefined ? readPath(filesSaid, "files") : store === ":memory:" || pgStore ? null : `${store}.files`;
+  let files: string | null;
+  let s3: StartSettings["s3"] = null;
+  let workloadIdentity: StartSettings["workloadIdentity"] = null;
+  if (filesSaid !== undefined) {
+    if (typeof filesSaid === "string" && isObjectFilesUrl(filesSaid.trim())) {
+      const trimmedFiles = filesSaid.trim();
+      if (cache === null) {
+        throw invalid("cache", "is required when files (AVIOOS_FILES) uses object storage");
+      }
+      if (isS3FilesUrl(trimmedFiles)) {
+        parseS3FilesUrl(trimmedFiles);
+        const endpointSaid = said("s3_endpoint");
+        if (typeof endpointSaid !== "string" || endpointSaid.trim() === "") {
+          throw invalid("s3_endpoint", "is required when files (AVIOOS_FILES) is s3://");
+        }
+        const endpoint = parseS3Endpoint(endpointSaid.trim());
+        const regionSaid = said("s3_region");
+        if (typeof regionSaid !== "string" || regionSaid.trim() === "" || /[\r\n\u0000\s]/.test(regionSaid.trim())) {
+          throw invalid("s3_region", "is required when files (AVIOOS_FILES) is s3://");
+        }
+        const region = regionSaid.trim();
+        const credsFileSaid = said("s3_credentials_file");
+        let accessKeyId = "";
+        let secretAccessKey = "";
+        if (credsFileSaid !== undefined) {
+          const credsPath = readPath(credsFileSaid, "s3_credentials_file");
+          const parsedCreds = parseS3Credentials(readSecretFile(credsPath, "s3_credentials_file"));
+          accessKeyId = parsedCreds.accessKeyId;
+          secretAccessKey = parsedCreds.secretAccessKey;
+        } else {
+          accessKeyId = rawEnvS3AccessKeyId?.trim() ?? "";
+          secretAccessKey = rawEnvS3SecretAccessKey?.trim() ?? "";
+          if (accessKeyId === "" || secretAccessKey === "") {
+            throw invalid("s3_credentials_file", "or AVIOOS_S3_ACCESS_KEY_ID/AVIOOS_S3_SECRET_ACCESS_KEY is required when files (AVIOOS_FILES) is s3://");
+          }
+        }
+        files = trimmedFiles;
+        s3 = { endpoint, region, accessKeyId, secretAccessKey };
+      } else if (isHttpsFilesUrl(trimmedFiles)) {
+        parseHttpsFilesUrl(trimmedFiles);
+        const authSaid = said("files_auth");
+        if (authSaid !== "workload-identity") {
+          throw invalid("files_auth", "must be \"workload-identity\" when files (AVIOOS_FILES) is https://");
+        }
+        const tokenUrlSaid = said("files_token_url");
+        if (typeof tokenUrlSaid !== "string" || tokenUrlSaid.trim() === "") {
+          throw invalid("files_token_url", "is required when files_auth is workload-identity");
+        }
+        const tokenUrl = parseTokenUrl(tokenUrlSaid.trim());
+        const tokenHeaderSaid = said("files_token_header");
+        let tokenHeader: ParsedTokenHeader | null = null;
+        if (tokenHeaderSaid !== undefined) {
+          if (typeof tokenHeaderSaid !== "string" || tokenHeaderSaid.trim() === "") {
+            throw invalid("files_token_header", "must be a non-empty `<name>: <value>` header");
+          }
+          tokenHeader = parseTokenHeader(tokenHeaderSaid);
+        }
+        files = trimmedFiles;
+        workloadIdentity = { tokenUrl, tokenHeader };
+      } else {
+        throw invalid("files", "is not a supported archive storage URL");
+      }
+    } else if (typeof filesSaid === "string" && filesSaid.trim().includes("://")) {
+      throw invalid("files", "is not a supported archive storage URL");
+    } else {
+      files = readPath(filesSaid, "files");
+    }
+  } else {
+    files = store === ":memory:" || pgStore ? null : `${store}.files`;
+  }
   const socketSaid = said("socket");
   const socket = socketSaid === undefined ? null : readSocket(socketSaid, platform);
   const logsSaid = said("logs");
@@ -382,8 +494,11 @@ export function readSettings(env: Environment = process.env, options: { platform
     profileName,
     upgradeCopy,
     upgradeSeconds,
+    shutdownSeconds,
     replicaId,
     cache,
+    s3,
+    workloadIdentity,
   };
 }
 
@@ -420,7 +535,11 @@ export function defaultKeyFile(store: string, env: Environment = process.env): s
   return join(resolve(config), "atom", `${basename(store)}-${of}.key`);
 }
 
-/** The file of settings: JSON, an object of the names above, that its owner alone can change. */
+/**
+ * A47, CL16: reads the non-secret `AVIOOS_SETTINGS` JSON file via `openSync` -> `fstatSync(fd)` -> bounded
+ * read (<= 64 KiB, following volume symlinks such as `..data/`). Owned by `geteuid()` or UID `0` (for
+ * read-only container config mounts) with `(mode & 0o022) === 0` (`0644`/`0444` accepted, `0664` refused).
+ */
 function readFile(path: string): Partial<Record<InFile, unknown>> {
   let text: string;
   let handle: number | null = null;
@@ -428,10 +547,22 @@ function readFile(path: string): Partial<Record<InFile, unknown>> {
     handle = openSync(path, "r");
     const stat = fstatSync(handle);
     if (!stat.isFile()) throw invalid("AVIOOS_SETTINGS", `${path} is not a file`);
-    // A47: a file of its owner. Who else can write it could decide how Atom is reached.
-    if (process.getuid && stat.uid !== process.getuid()) throw invalid("AVIOOS_SETTINGS", `${path} belongs to another user`);
+    if (stat.size > SECRET_FILE_MAX_BYTES) throw invalid("AVIOOS_SETTINGS", `${path} exceeds ${SECRET_FILE_MAX_BYTES} bytes`);
+    // A47, CL16: owned by this user or UID 0 (read-only ConfigMap mount), writable by owner alone.
+    const euid = process.geteuid ? process.geteuid() : process.getuid ? process.getuid() : null;
+    if (euid !== null && stat.uid !== euid && stat.uid !== 0) {
+      throw invalid("AVIOOS_SETTINGS", `${path} belongs to another user`);
+    }
     if ((stat.mode & 0o022) !== 0) throw invalid("AVIOOS_SETTINGS", `${path} can be written by others than its owner`);
-    text = readFileSync(handle, "utf8");
+    const buf = Buffer.allocUnsafe(SECRET_FILE_MAX_BYTES + 1);
+    let total = 0;
+    for (;;) {
+      const n = readSync(handle, buf, total, buf.length - total, null);
+      if (n === 0) break;
+      total += n;
+      if (total > SECRET_FILE_MAX_BYTES) throw invalid("AVIOOS_SETTINGS", `${path} exceeds ${SECRET_FILE_MAX_BYTES} bytes`);
+    }
+    text = buf.subarray(0, total).toString("utf8");
   } catch (error) {
     if (error instanceof AtomError) throw error;
     throw invalid("AVIOOS_SETTINGS", `${path} cannot be read`, error);
@@ -641,23 +772,43 @@ function whole(value: unknown, name: string, unsaid: number, least: number, most
   return Number(text);
 }
 
+/** CL8: parses JSON `{ access_key_id, secret_access_key }` (or camelCase) from `s3_credentials_file` without echoing secrets. */
+function parseS3Credentials(raw: string): { accessKeyId: string; secretAccessKey: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw invalid("s3_credentials_file", "must be a JSON object with access_key_id and secret_access_key");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw invalid("s3_credentials_file", "must be a JSON object with access_key_id and secret_access_key");
+  }
+  const rec = parsed as Record<string, unknown>;
+  const id = typeof rec.access_key_id === "string" ? rec.access_key_id : typeof rec.accessKeyId === "string" ? rec.accessKeyId : "";
+  const secret = typeof rec.secret_access_key === "string" ? rec.secret_access_key : typeof rec.secretAccessKey === "string" ? rec.secretAccessKey : "";
+  if (id.trim() === "" || secret.trim() === "" || /[\r\n\u0000]/.test(id) || /[\r\n\u0000]/.test(secret)) {
+    throw invalid("s3_credentials_file", "is missing valid access_key_id or secret_access_key");
+  }
+  return { accessKeyId: id.trim(), secretAccessKey: secret.trim() };
+}
+
 /** An address is written as an address, never as a name: a name could mean another machine tomorrow. */
 function readAddress(value: string, name: string): string {
   if (isIP(value) === 0) throw invalid(name, `${JSON.stringify(value)} is not an IP address`);
   return value;
 }
 
-export function isLoopback(address: string): boolean {
-  if (isIP(address) === 4) return address.startsWith("127.");
-  if (isIP(address) === 6) {
-    // An address with a zone (`fe80::1%lo0`) is no URL host, and is not the loopback either.
-    try {
-      return new URL(`http://[${address}]/`).hostname === "[::1]";
-    } catch {
-      return false;
-    }
+/** CL16: `AVIOOS_FRONT` accepts single IPs and IPv4/IPv6 CIDRs, refusing DNS names, zone IDs, `/0`, and `::ffff:0:0/96` covers. */
+function readFrontEntry(value: string): string {
+  const parsed = parseFrontCidr(value);
+  if (parsed === null) {
+    throw invalid("front", `${JSON.stringify(value)} is not a valid IP address or CIDR (no DNS names, zone IDs, /0, or ::ffff:0:0/96 covers)`);
   }
-  return false;
+  return parsed.canonical;
+}
+
+export function isLoopback(address: string): boolean {
+  return isLoopbackIp(address);
 }
 
 /** GW2: a name the gateway may answer, or `*.<name>`: lower case, without a port. */

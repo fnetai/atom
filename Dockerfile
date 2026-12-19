@@ -60,4 +60,5 @@ VOLUME ["/data"]
 EXPOSE 4280
 
 USER nonroot:nonroot
-ENTRYPOINT ["/usr/local/bin/avioos", "serve"]
+ENTRYPOINT ["/usr/local/bin/avioos"]
+CMD ["serve"]

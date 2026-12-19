@@ -1,0 +1,299 @@
+// CL14, CL16: Graceful SIGTERM/stop() drain, AVIOOS_FRONT IPv4/IPv6 CIDRs + hex/dotted ::ffff:
+// normalization, direct-peer A39/OW3 loopback anti-spoofing, and split secret vs settings mount checks.
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AtomError } from "../../contract/model";
+import { findKey } from "./key";
+import { frontMatches, isLoopbackIp, parseFrontCidr, plainIp } from "./network";
+import { addressFrom, answer, type Log } from "./serve";
+import { readSettings } from "./settings";
+import { requireLoopbackHost } from "./signin/welcome";
+import { start } from "./start";
+
+const folder = realpathSync(mkdtempSync(join(tmpdir(), "atom-probes-")));
+afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+const silentLog: Log = { info() {}, error() {} };
+
+function refused(fn: () => unknown): AtomError {
+  try {
+    fn();
+  } catch (err) {
+    if (err instanceof AtomError) return err;
+    throw err;
+  }
+  throw new Error("expected AtomError refusal");
+}
+
+describe("CL14 & CL16: graceful drain, AVIOOS_FRONT CIDRs, direct-peer loopback, and mount permissions", () => {
+  test("CL14: graceful drain immediately flips /health/ready & /health to 503 while /health/live stays 200 and finishes in-flight HTTP", async () => {
+    let enteredSlow!: () => void;
+    const slowEntered = new Promise<void>(r => (enteredSlow = r));
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>(r => (releaseSlow = r));
+
+    const atom = await start(
+      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_SHUTDOWN_SECONDS: "5" }),
+      silentLog,
+      {
+        routes: {
+          "/api/v1/test-slow": {
+            GET: async () => {
+              enteredSlow();
+              await slowGate;
+              return answer({ drained: true }, 200);
+            },
+          },
+        },
+      },
+    );
+
+    const host = `localhost:${atom.port}`;
+    // Confirm ready before drain.
+    const before = await fetch(`http://127.0.0.1:${atom.port}/health/ready`, { headers: { host: `10.0.0.5:${atom.port}` } });
+    expect(before.status).toBe(200);
+
+    // Start slow in-flight request.
+    const slowPromise = fetch(`http://127.0.0.1:${atom.port}/api/v1/test-slow`, { headers: { host } });
+    await slowEntered;
+
+    // Begin graceful shutdown (SIGTERM / atom.stop()): /health/ready & /health flip to 503 immediately while /health/live stays 200!
+    const stopPromise = atom.stop();
+    const readyDuringDrain = await fetch(`http://127.0.0.1:${atom.port}/health/ready`, { headers: { host: `10.0.0.5:${atom.port}` } });
+    expect(readyDuringDrain.status).toBe(503);
+    expect(await readyDuringDrain.json()).toEqual({ ready: false, store: false });
+
+    const healthDuringDrain = await fetch(`http://127.0.0.1:${atom.port}/health`, { headers: { host } });
+    expect(healthDuringDrain.status).toBe(503);
+    expect(await healthDuringDrain.json()).toEqual({ up: true, store: false });
+
+    const liveDuringDrain = await fetch(`http://127.0.0.1:${atom.port}/health/live`, { headers: { host: `10.0.0.5:${atom.port}` } });
+    expect(liveDuringDrain.status).toBe(200);
+    expect(await liveDuringDrain.json()).toEqual({ up: true });
+
+    // Release slow request -> completes 200, then stop() finishes cleanly!
+    releaseSlow();
+    const slowRes = await slowPromise;
+    expect(slowRes.status).toBe(200);
+    expect(await slowRes.json()).toEqual({ drained: true });
+    await stopPromise;
+  });
+
+  test("CL14: hung in-flight request is bounded by AVIOOS_SHUTDOWN_SECONDS and never hangs shutdown forever", async () => {
+    let enteredHung!: () => void;
+    const hungEntered = new Promise<void>(r => (enteredHung = r));
+
+    const atom = await start(
+      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_SHUTDOWN_SECONDS: "1" }),
+      silentLog,
+      {
+        routes: {
+          "/api/v1/test-hung": {
+            GET: async () => {
+              enteredHung();
+              await new Promise(() => {});
+              return answer({ never: true });
+            },
+          },
+        },
+      },
+    );
+
+    const hungPromise = fetch(`http://127.0.0.1:${atom.port}/api/v1/test-hung`, { headers: { host: `localhost:${atom.port}` } }).catch(() => null);
+    await hungEntered;
+
+    const t0 = Date.now();
+    await atom.stop();
+    const elapsed = Date.now() - t0;
+    expect(elapsed).toBeGreaterThanOrEqual(900);
+    expect(elapsed).toBeLessThan(4_000);
+    await hungPromise;
+  });
+
+  test("CL16: AVIOOS_FRONT IPv4/IPv6 CIDRs, hex/dotted ::ffff: normalization, and /0 & ::ffff:0:0/96 refusal", () => {
+    // Hex & dotted-quad IPv4-mapped IPv6 normalization
+    expect(plainIp("::ffff:192.0.2.9")).toBe("192.0.2.9");
+    expect(plainIp("::ffff:c000:0209")).toBe("192.0.2.9");
+    expect(plainIp("0:0:0:0:0:ffff:0a0a:0005")).toBe("10.10.0.5");
+    expect(isLoopbackIp("::ffff:7f00:0001")).toBe(true);
+    expect(isLoopbackIp("::ffff:127.0.0.1")).toBe(true);
+    expect(isLoopbackIp("::1")).toBe(true);
+    expect(isLoopbackIp("fe80::1%lo0")).toBe(false);
+
+    // Valid CIDRs and single IPs
+    expect(parseFrontCidr("10.10.0.0/24")?.canonical).toBe("10.10.0.0/24");
+    expect(parseFrontCidr("2001:db8:1::/48")?.canonical).toBe("2001:db8:1::/48");
+    expect(parseFrontCidr("::ffff:10.10.0.0/120")?.canonical).toBe("10.10.0.0/24");
+    expect(parseFrontCidr("::ffff:0a0a:0001")?.canonical).toBe("10.10.0.1");
+
+    // Refused: DNS names, zone IDs, /0, and any IPv6 CIDR covering all of ::ffff:0:0/96
+    for (const bad of [
+      "proxy.internal",
+      "fe80::1%eth0",
+      "0.0.0.0/0",
+      "::/0",
+      "::/1",
+      "::/80",
+      "::ffff:0:0/96",
+      "::ffff:0:0/80",
+      "10.0.0.0/33",
+      "10.0.0.0/08",
+    ]) {
+      expect(parseFrontCidr(bad)).toBeNull();
+      expect(refused(() => readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_FRONT: bad })).code).toBe("settings.invalid");
+    }
+
+    // Matching CIDRs across hex & dotted IPv4-mapped forms and IPv6 subnets
+    const front = readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_FRONT: "10.10.0.0/24, 2001:db8:1::/48" }).front;
+    expect(frontMatches(front, "10.10.0.42")).toBe(true);
+    expect(frontMatches(front, "::ffff:10.10.0.42")).toBe(true);
+    expect(frontMatches(front, "::ffff:0a0a:002a")).toBe(true);
+    expect(frontMatches(front, "10.10.1.1")).toBe(false);
+    expect(frontMatches(front, "2001:db8:1:abcd::5")).toBe(true);
+    expect(frontMatches(front, "2001:db8:2::1")).toBe(false);
+
+    // addressFrom walks X-Forwarded-For right-to-left skipping trusted front CIDRs (including hex ::ffff:)
+    const mkReq = (xff: string) => new Request("http://localhost/", { headers: { "x-forwarded-for": xff } });
+    expect(addressFrom(mkReq("203.0.113.7, ::ffff:0a0a:0005"), "::ffff:0a0a:0009", front)).toBe("203.0.113.7");
+    expect(addressFrom(mkReq("203.0.113.7"), "10.10.1.9", front)).toBeNull();
+
+    // CL16 direct-peer loopback anti-spoofing (A39/OW3): a request without a loopback direct peer is refused
+    // even if `Host: localhost:4280` and `X-Forwarded-For: 127.0.0.1` are sent.
+    const spoofed = new Request("http://localhost:4280/api/v1/welcome/tok", {
+      headers: { host: "localhost:4280", "x-forwarded-for": "127.0.0.1" },
+    });
+    expect(refused(() => requireLoopbackHost(spoofed)).code).toBe("setup.refused");
+  });
+
+  test("CL16: A39 and OW3 refuse forwarded remote clients through an AVIOOS_FRONT CIDR even with Host: localhost:<port>", async () => {
+    const db = join(folder, "a39-cidr.db");
+    const fixtures = join(import.meta.dir, "fixtures");
+    const atom = await start(
+      readSettings({
+        AVIOOS_STORE: db,
+        AVIOOS_PORT: "0",
+        AVIOOS_FRONT: "127.0.0.0/8",
+        AVIOOS_CERT: join(fixtures, "localhost.cert.pem"),
+        AVIOOS_CERT_KEY: join(fixtures, "localhost.key.pem"),
+      }),
+      silentLog,
+      { terminal: false },
+    );
+    try {
+      const setupRes = await fetch(`https://127.0.0.1:${atom.port}/api/v1/setup`, {
+        method: "POST",
+        headers: { host: `localhost:${atom.port}`, "content-type": "application/json", "x-forwarded-for": "198.51.100.12" },
+        body: JSON.stringify({ code: "123456", name: "root", password: "long-enough-password-123" }),
+        tls: { rejectUnauthorized: false },
+      });
+      expect(setupRes.status).toBe(403);
+      expect(((await setupRes.json()) as { error: string }).error).toBe("setup.refused");
+
+      const welcomeRes = await fetch(`https://127.0.0.1:${atom.port}/api/v1/welcome/check`, {
+        method: "POST",
+        headers: { host: `localhost:${atom.port}`, "content-type": "application/json", "x-forwarded-for": "198.51.100.12" },
+        body: JSON.stringify({ token: "nonexistent" }),
+        tls: { rejectUnauthorized: false },
+      });
+      expect(welcomeRes.status).toBe(403);
+      expect(((await welcomeRes.json()) as { error: string }).error).toBe("setup.refused");
+    } finally {
+      await atom.stop();
+    }
+  });
+
+  test("CL16: split secret (0400/0600, symlink ok, 0444/0644 refused) vs AVIOOS_SETTINGS (0644/0444/symlink ok, 0664 refused) + inline S3 secret refusal", () => {
+    const dir = join(folder, "mounts");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+    // Non-secret AVIOOS_SETTINGS: 0644 + K8s ..data symlink accepted; 0664 refused.
+    const realDataDir = join(dir, "..2026_06_01");
+    mkdirSync(realDataDir, { mode: 0o755 });
+    const cfgTarget = join(realDataDir, "settings.json");
+    writeFileSync(cfgTarget, JSON.stringify({ store: ":memory:", shutdown_seconds: 15 }), { mode: 0o644 });
+    chmodSync(cfgTarget, 0o644);
+    const dotData = join(dir, "..data");
+    symlinkSync(realDataDir, dotData);
+    const cfgLink = join(dir, "settings.json");
+    symlinkSync(join(dotData, "settings.json"), cfgLink);
+
+    const loaded = readSettings({ AVIOOS_SETTINGS: cfgLink });
+    expect(loaded.shutdownSeconds).toBe(15);
+
+    const groupWritableCfg = join(dir, "gw-settings.json");
+    writeFileSync(groupWritableCfg, JSON.stringify({ store: ":memory:" }), { mode: 0o664 });
+    chmodSync(groupWritableCfg, 0o664);
+    expect(refused(() => readSettings({ AVIOOS_SETTINGS: groupWritableCfg })).code).toBe("settings.invalid");
+
+    // Secret key_file: 0400 via K8s symlink accepted; 0444 refused with store.key.
+    const keyTarget = join(realDataDir, "atom.key");
+    writeFileSync(keyTarget, `${"ab".repeat(32)}\n`, { mode: 0o400 });
+    chmodSync(keyTarget, 0o400);
+    const keyLink = join(dir, "atom.key");
+    symlinkSync(join(dotData, "atom.key"), keyLink);
+    const found = findKey(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_KEY_FILE: keyLink }));
+    expect(found?.from).toBe("file");
+
+    const openKey = join(dir, "open.key");
+    writeFileSync(openKey, `${"ab".repeat(32)}\n`, { mode: 0o444 });
+    chmodSync(openKey, 0o444);
+    expect(refused(() => findKey(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_KEY_FILE: openKey }))).code).toBe("store.key");
+
+    // Secret s3_credentials_file: 0400 accepted, 0444 refused; AVIOOS_CACHE required for s3://; AVIOOS_KEY_IN_ENVIRONMENT=no refuses inline S3 secret.
+    const cacheDir = join(dir, "cache");
+    mkdirSync(cacheDir, { mode: 0o700 });
+    chmodSync(cacheDir, 0o700);
+    const openS3Creds = join(dir, "open-s3.json");
+    writeFileSync(openS3Creds, JSON.stringify({ access_key_id: "k", secret_access_key: "s" }), { mode: 0o444 });
+    chmodSync(openS3Creds, 0o444);
+
+    expect(
+      refused(() =>
+        readSettings({
+          AVIOOS_STORE: ":memory:",
+          AVIOOS_FILES: "s3://my-bucket",
+          AVIOOS_S3_ENDPOINT: "https://s3.example",
+          AVIOOS_S3_REGION: "us-east-1",
+          AVIOOS_S3_CREDENTIALS_FILE: openS3Creds,
+          AVIOOS_CACHE: cacheDir,
+        }),
+      ).code,
+    ).toBe("settings.invalid");
+
+    // Missing AVIOOS_CACHE refused when AVIOOS_FILES is s3:// or https://
+    const okS3Creds = join(dir, "ok-s3.json");
+    writeFileSync(okS3Creds, JSON.stringify({ access_key_id: "k", secret_access_key: "s" }), { mode: 0o400 });
+    chmodSync(okS3Creds, 0o400);
+    expect(
+      refused(() =>
+        readSettings({
+          AVIOOS_STORE: ":memory:",
+          AVIOOS_FILES: "s3://my-bucket",
+          AVIOOS_S3_ENDPOINT: "https://s3.example",
+          AVIOOS_S3_REGION: "us-east-1",
+          AVIOOS_S3_CREDENTIALS_FILE: okS3Creds,
+        }),
+      ).code,
+    ).toBe("settings.invalid");
+
+    // Inline AVIOOS_S3_SECRET_ACCESS_KEY refused when AVIOOS_KEY_IN_ENVIRONMENT=no and always stripped from env!
+    const envWithS3: Record<string, string | undefined> = {
+      AVIOOS_STORE: ":memory:",
+      AVIOOS_KEY_IN_ENVIRONMENT: "no",
+      AVIOOS_S3_ACCESS_KEY_ID: "ak",
+      AVIOOS_S3_SECRET_ACCESS_KEY: "super-secret-s3-key",
+    };
+    const s3EnvErr = refused(() => readSettings(envWithS3));
+    expect(s3EnvErr.code).toBe("settings.invalid");
+    expect(s3EnvErr.message).not.toContain("super-secret-s3-key");
+    expect("AVIOOS_S3_SECRET_ACCESS_KEY" in envWithS3).toBe(false);
+
+    // Shutdown seconds bounds (1..300)
+    expect(readSettings({ AVIOOS_STORE: ":memory:" }).shutdownSeconds).toBe(25);
+    expect(refused(() => readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_SHUTDOWN_SECONDS: "0" })).code).toBe("settings.invalid");
+    expect(refused(() => readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_SHUTDOWN_SECONDS: "301" })).code).toBe("settings.invalid");
+  });
+});

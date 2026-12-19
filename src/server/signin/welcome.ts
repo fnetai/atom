@@ -8,7 +8,7 @@ import type { KernelReader } from "../../kernel/kernel";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { ALGORITHMS, madePasskey, passkeysOffered, relyingPartyOf } from "../passkeys";
 import { digestOf } from "../secrets";
-import { addressOf, answer, type Handler, isSocketRequest } from "../serve";
+import { addressOf, answer, type Handler, isSocketRequest, peerAddressOf } from "../serve";
 import { isLoopback } from "../settings";
 import { everyOne, folderOf, iso, PASSKEY, SESSION, TOKEN } from "../store/folders";
 import { keepPasskey, passkeyIdsOf } from "../store/passkeys";
@@ -47,9 +47,9 @@ export function rejectBearer(req: Request): void {
   if (/^bearer\s/i.test(req.headers.get("authorization") ?? "")) throw new AtomError("session.unknown");
 }
 
-/** OW3, A39: only on this machine: loopback address and loopback `Host`. */
+/** OW3, A39, CL16: only on this machine: BOTH direct TCP/Unix peer and resolved address must be loopback, with loopback `Host`. */
 export function requireLoopbackHost(req: Request): void {
-  if (!isLoopback(addressOf(req)) || !LOOPBACK_HOST_RE.test(req.headers.get("host") ?? "")) {
+  if (!isLoopback(peerAddressOf(req)) || !isLoopback(addressOf(req)) || !LOOPBACK_HOST_RE.test(req.headers.get("host") ?? "")) {
     throw new AtomError("setup.refused");
   }
 }

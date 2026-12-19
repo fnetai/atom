@@ -42,8 +42,9 @@ export function download(at: Registry): Handler {
     // Asked who may, first; then whether what they have is what there is: a 304 has no body and no type.
     if (req.headers.get("if-none-match") === `"${digest}"`) return new Response(null, { status: 304, headers: headersOf(digest) });
     // G20: a version that names an archive that is not there is a fault of Atom's own, never a 404.
-    if (!archives.files.has(digest)) throw new Error(`the archive ${digest} of ${params.scope}/${params.name} ${params.version} is not in the folder of archives`);
+    if (!(await archives.files.has(digest))) throw new Error(`the archive ${digest} of ${params.scope}/${params.name} ${params.version} is not in the folder of archives`);
     const filename = `${params.name}-${params.version}-${params.file}.tgz`;
-    return new Response(archives.files.body(digest), { headers: { ...headersOf(digest), "Content-Type": "application/gzip", "Content-Disposition": `attachment; filename="${filename}"` } });
+    const body = await archives.files.body(digest);
+    return new Response(body, { headers: { ...headersOf(digest), "Content-Type": "application/gzip", "Content-Disposition": `attachment; filename="${filename}"` } });
   };
 }

@@ -1202,6 +1202,8 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     const bunPin = dockerfile.match(/^ARG BUN_VERSION=(\S+)$/m)?.[1];
     expect(bunPin).toBe(readFileSync(join(repoRoot, ".bun-version"), "utf8").trim());
     expect(dockerfile).toContain("USER nonroot:nonroot");
+    expect(dockerfile).toContain('ENTRYPOINT ["/usr/local/bin/avioos"]');
+    expect(dockerfile).toContain('CMD ["serve"]');
     expect(dockerfile).toContain("AVIOOS_UPDATES=no");
     expect(dockerfile).toContain("AVIOOS_KEY_IN_ENVIRONMENT=no");
     expect(dockerfile).not.toContain("AVIOOS_LISTEN=");

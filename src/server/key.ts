@@ -3,7 +3,7 @@
 // found out before anything is sealed or read with it. The kernel opened alone never reads
 // the key.
 
-import { closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readSync, writeSync } from "node:fs";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { dirname } from "node:path";
 import { AtomError, type Id } from "../../contract/model";
@@ -120,10 +120,34 @@ export function findKey(settings: StartSettings, keychain?: KeychainStore): { ke
   try {
     const stat = fstatSync(handle);
     if (!stat.isFile()) throw new AtomError("store.key", `${settings.keyFile} is not a file`);
-    // A37: only its owner can read it. One that others can read is a key that has left.
-    if (process.getuid && stat.uid !== process.getuid()) throw new AtomError("store.key", `${settings.keyFile} belongs to another user`);
-    if ((stat.mode & 0o077) !== 0) throw new AtomError("store.key", `${settings.keyFile} can be read or written by others than its owner`);
-    return { key: fromHex(readFileSync(handle, "utf8").trim(), settings.keyFile), from: "file" };
+    const maxBytes = 64 * 1024;
+    if (stat.size > maxBytes) throw new AtomError("store.key", `${settings.keyFile} exceeds ${maxBytes} bytes`);
+    // A37, CL16: owned by this user with `(mode & 0o077) === 0`, OR (when non-root) owned by UID 0
+    // with `(mode & 0o037) === 0 && (mode & 0o040) !== 0` and matching service GID / supplementary group.
+    const euid = process.geteuid ? process.geteuid() : process.getuid ? process.getuid() : null;
+    if (euid !== null) {
+      if (stat.uid === euid) {
+        if ((stat.mode & 0o077) !== 0) throw new AtomError("store.key", `${settings.keyFile} can be read or written by others than its owner`);
+      } else if (euid !== 0 && stat.uid === 0) {
+        const egid = process.getegid ? process.getegid() : null;
+        const groups = process.getgroups ? process.getgroups() : [];
+        const gidOk = (egid !== null && stat.gid === egid) || groups.includes(stat.gid);
+        if (!gidOk || (stat.mode & 0o037) !== 0 || (stat.mode & 0o040) === 0) {
+          throw new AtomError("store.key", `${settings.keyFile} has unsafe permissions or group ownership`);
+        }
+      } else {
+        throw new AtomError("store.key", `${settings.keyFile} belongs to another user`);
+      }
+    }
+    const buf = Buffer.allocUnsafe(maxBytes + 1);
+    let total = 0;
+    for (;;) {
+      const n = readSync(handle, buf, total, buf.length - total, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) throw new AtomError("store.key", `${settings.keyFile} exceeds ${maxBytes} bytes`);
+    }
+    return { key: fromHex(buf.subarray(0, total).toString("utf8").trim(), settings.keyFile), from: "file" };
   } finally {
     closeSync(handle);
   }
