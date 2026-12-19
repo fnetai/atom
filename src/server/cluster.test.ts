@@ -650,6 +650,108 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
         expect(afterDel.body.error).toBe("mcp.session_unknown");
         sseAbort.abort();
 
+        // 8b. AG2 / AG11 / CL9: Cross-replica agent MCP session handoff & agentRevision staleness refusal!
+        const createdAgent = await reqJson(repA, "POST", "/api/v1/me/agents", {
+          headers: sessionHeadersA,
+          body: {
+            name: "cluster-agent",
+            permissions: ["atom.get", "atom.list"],
+            atoms: [userDir.id],
+            current: "correct-horse-battery-staple",
+          },
+        });
+        expect(createdAgent.status).toBe(201);
+        const agentId = String(createdAgent.body.id);
+
+        const createdAgentKey = await reqJson(repA, "POST", `/api/v1/me/agents/${agentId}/keys`, {
+          headers: sessionHeadersA,
+          body: { name: "cluster-key", current: "correct-horse-battery-staple" },
+        });
+        expect(createdAgentKey.status).toBe(201);
+        const agentToken = String(createdAgentKey.body.token);
+        const agentMcpHeaders = {
+          authorization: `Bearer ${agentToken}`,
+          "content-type": "application/json",
+          accept: "application/json",
+          "mcp-protocol-version": "2025-11-25",
+        };
+
+        // Initialize agent session on Replica A, verify handoff to Replica B succeeds while revision matches.
+        const agInit1 = await reqJson(repA, "POST", "/mcp", {
+          headers: agentMcpHeaders,
+          body: { jsonrpc: "2.0", id: 10, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "ag", version: "1" } } },
+        });
+        expect(agInit1.status).toBe(200);
+        const agSid1 = agInit1.headers.get("mcp-session-id")!;
+        const agPingB = await reqJson(repB, "POST", "/mcp", {
+          headers: { ...agentMcpHeaders, "mcp-session-id": agSid1 },
+          body: { jsonrpc: "2.0", id: 11, method: "ping" },
+        });
+        expect(agPingB.status).toBe(200);
+
+        // Initialize a second session on Replica A (never seen locally on Replica B!).
+        const agInit2 = await reqJson(repA, "POST", "/mcp", {
+          headers: agentMcpHeaders,
+          body: { jsonrpc: "2.0", id: 12, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "ag", version: "1" } } },
+        });
+        expect(agInit2.status).toBe(200);
+        const agSid2 = agInit2.headers.get("mcp-session-id")!;
+
+        // Edit the agent on Replica A (bumping its revision).
+        const editAgent = await reqJson(repA, "PATCH", `/api/v1/me/agents/${agentId}`, {
+          headers: sessionHeadersA,
+          body: { name: "cluster-agent-narrowed" },
+        });
+        expect(editAgent.status).toBe(200);
+
+        // Handoff of agSid2 to Replica B (fresh hydration) MUST refuse stale revision with 404 (not silently refresh)!
+        const stalePostB = await reqJson(repB, "POST", "/mcp", {
+          headers: { ...agentMcpHeaders, "mcp-session-id": agSid2 },
+          body: { jsonrpc: "2.0", id: 13, method: "ping" },
+        });
+        expect(stalePostB.status).toBe(404);
+        expect(stalePostB.body.error).toBe("mcp.session_unknown");
+
+        // Replica A must ALSO refuse agSid2 (stale row deleted from ephemeral, never kept).
+        const stalePostA = await reqJson(repA, "POST", "/mcp", {
+          headers: { ...agentMcpHeaders, "mcp-session-id": agSid2 },
+          body: { jsonrpc: "2.0", id: 14, method: "ping" },
+        });
+        expect(stalePostA.status).toBe(404);
+        expect(stalePostA.body.error).toBe("mcp.session_unknown");
+
+        // Stale GET /mcp SSE handoff on Replica B for agSid1 MUST also refuse with 404!
+        const staleSseB = await fetch(`http://127.0.0.1:${repB.port}/mcp`, {
+          method: "GET",
+          headers: {
+            host: `localhost:${repB.port}`,
+            authorization: `Bearer ${agentToken}`,
+            accept: "text/event-stream",
+            "mcp-protocol-version": "2025-11-25",
+            "mcp-session-id": agSid1,
+          },
+        });
+        expect(staleSseB.status).toBe(404);
+        expect((await staleSseB.json() as { error: string }).error).toBe("mcp.session_unknown");
+
+        // Fresh session after edit works on both replicas, then stopping the agent refuses cross-replica with 401 token.ended!
+        const agInit3 = await reqJson(repA, "POST", "/mcp", {
+          headers: agentMcpHeaders,
+          body: { jsonrpc: "2.0", id: 15, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "ag", version: "1" } } },
+        });
+        expect(agInit3.status).toBe(200);
+        const agSid3 = agInit3.headers.get("mcp-session-id")!;
+        const stopAgent = await reqJson(repA, "POST", `/api/v1/me/agents/${agentId}/stop`, {
+          headers: sessionHeadersA,
+        });
+        expect(stopAgent.status).toBe(200);
+        const stoppedB = await reqJson(repB, "POST", "/mcp", {
+          headers: { ...agentMcpHeaders, "mcp-session-id": agSid3 },
+          body: { jsonrpc: "2.0", id: 16, method: "ping" },
+        });
+        expect(stoppedB.status).toBe(401);
+        expect(stoppedB.body.error).toBe("token.ended");
+
         // 9. A45 key replacement atomically wipes all rows in `ephemeral`!
         await repA.gate.ephemeral!.put("proof", digestOf("before-a45"), { x: 1 }, Date.now() + 60_000, 100);
         const keptFp = await repA.kernel.keyFingerprint();

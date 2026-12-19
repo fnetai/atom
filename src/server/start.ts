@@ -123,8 +123,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   changesKept?: number;
   /** A38: whether Atom's output is a terminal, where the setup code is said; its own stdout's when not said. */
   terminal?: boolean;
-  /** For tests: live-updates timing and cap overrides (LV1 to LV10, AC6). */
-  watch?: { lookMs?: number; batchMs?: number; activityThrottleMs?: number; guardMs?: number; stallMs?: number; maxConnsPerUser?: number; maxConnsTotal?: number };
+  /** For tests: live-updates timing and cap overrides (LV1 to LV10, AC6, CL15). */
+  watch?: { lookMs?: number; heartbeatMs?: number; batchMs?: number; activityThrottleMs?: number; guardMs?: number; stallMs?: number; maxConnsPerUser?: number; maxConnsTotal?: number };
   /** For tests: MCP timing, rate, and cap overrides (MC1 to MC12). */
   mcp?: Omit<McpOptions, "kernel" | "log" | "searchRate">;
   /** For tests: a seed snapshot in place of `seed/system.yaml` (SU1 to SU9). */

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { AtomError } from "../../contract/model";
+import { exportStore, importStore } from "../cli/export";
 import { Kernel } from "../kernel/kernel";
 import { loadSeedFresh } from "./seed/upgrade";
 import { openFiles } from "./registry/files/folder";
@@ -518,6 +519,103 @@ describe("CL8: object storage validation, S3, workload-identity HTTPS, and 20-mi
       expect(files.has(pkg.digest)).toBe(false);
     } finally {
       await k.close();
+    }
+  });
+
+  test("CL7, CL8: avioos export/import --archives supports s3:// object storage round-trip", async () => {
+    const objects = new Map<string, Buffer>();
+    const s3Server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        const key = u.pathname.replace(/^\/atom-bucket\/?/, "");
+        if (req.method === "PUT") {
+          objects.set(key, Buffer.from(await req.arrayBuffer()));
+          return new Response(null, { status: 200, headers: { ETag: '"ok"' } });
+        }
+        if (req.method === "HEAD") {
+          const obj = objects.get(key);
+          if (!obj) return new Response(null, { status: 404 });
+          return new Response(null, { status: 200, headers: { "Content-Length": String(obj.length), ETag: '"ok"' } });
+        }
+        if (req.method === "GET") {
+          const obj = objects.get(key);
+          if (!obj) return new Response("missing", { status: 404 });
+          return new Response(obj, { status: 200, headers: { "Content-Length": String(obj.length) } });
+        }
+        return new Response("bad", { status: 405 });
+      },
+    });
+    const dir = makeDir("s3-export-import");
+    const srcDb = join(dir, "src.sqlite");
+    const dstDb = join(dir, "dst.sqlite");
+    const dumpPath = join(dir, "dump.ndjson");
+    const credsFile = join(dir, "s3.creds");
+    writeFileSync(credsFile, JSON.stringify({ access_key_id: "expkey", secret_access_key: "expsecret" }), { mode: 0o600 });
+    chmodSync(credsFile, 0o600);
+    const env = {
+      AVIOOS_S3_ENDPOINT: `http://127.0.0.1:${s3Server.port}`,
+      AVIOOS_S3_REGION: "us-east-1",
+      AVIOOS_S3_CREDENTIALS_FILE: credsFile,
+      AVIOOS_KEY_IN_ENVIRONMENT: "no",
+    };
+    const profileEnv = { env, platform: process.platform, homedir: () => dir, channel: "dev" as const };
+
+    const pkg = makeTarGz({ "package/index.html": "<h1>migrated</h1>" });
+    const src = await Kernel.open(srcDb);
+    try {
+      await loadSeedFresh(src, await readSnapshot(SEED), silentLog);
+      const reg = (await src.byUrn("registry"))!;
+      const scope = await src.create({ parent_id: reg.id, doc: { name: "@mig", type: "registry.scope" } });
+      const entry = await src.create({ parent_id: scope.id, doc: { name: "site", type: "registry.entry" } });
+      await src.create({
+        parent_id: entry.id,
+        doc: { name: "1.0.0", type: "registry.version", files: { build: { digest: pkg.digest, size: pkg.bytes.length, count: 1 } } },
+      });
+      mkdirSync(`${srcDb}.files`, { recursive: true, mode: 0o700 });
+      writeFileSync(join(`${srcDb}.files`, pkg.digest), pkg.bytes, { mode: 0o600 });
+    } finally {
+      await src.close();
+    }
+
+    try {
+      // Export from local SQLite + POSIX archives -> s3://atom-bucket/stage!
+      const exp = await exportStore({
+        store: srcDb,
+        out: dumpPath,
+        archives: "s3://atom-bucket/stage",
+        env,
+        profileEnv,
+      });
+      expect(exp.archives).toBe(1);
+      expect(objects.has(`stage/archives/${pkg.digest}`)).toBe(true);
+
+      // Import from s3://atom-bucket/stage -> dst SQLite with AVIOOS_FILES=s3://atom-bucket/target!
+      const imp = await importStore({
+        store: dstDb,
+        inPath: dumpPath,
+        archives: "s3://atom-bucket/stage",
+        env: { ...env, AVIOOS_FILES: "s3://atom-bucket/target" },
+        profileEnv,
+      });
+      expect(imp.archives).toBe(1);
+      expect(objects.has(`target/archives/${pkg.digest}`)).toBe(true);
+      expect(objects.get(`target/archives/${pkg.digest}`)!.equals(pkg.bytes)).toBe(true);
+
+      // Verify `registry.archive` row exists with `held: 1`.
+      const dst = await Kernel.open(dstDb);
+      try {
+        const archFolder = (await dst.byUrn("archives"))!;
+        const archAtom = await dst.child(archFolder.id, pkg.digest);
+        expect(archAtom).not.toBeNull();
+        expect(archAtom!.doc.held).toBe(1);
+        expect(archAtom!.doc.size).toBe(pkg.bytes.length);
+      } finally {
+        await dst.close();
+      }
+    } finally {
+      s3Server.stop(true);
     }
   });
 });

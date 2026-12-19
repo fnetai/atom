@@ -503,6 +503,64 @@ export function readSettings(env: Environment = process.env, options: { platform
 }
 
 /**
+ * CL8, CL16: validates and reads S3 or workload-identity HTTPS configuration for an object-storage URL
+ * (`s3://...` or `https://...`) from `env`, honoring `AVIOOS_KEY_IN_ENVIRONMENT=no` and `readSecretFile`.
+ */
+export function readObjectFilesConfig(
+  url: string,
+  env: Environment = process.env,
+): { kind: "s3"; bucket: string; prefix: string; endpoint: string; region: string; accessKeyId: string; secretAccessKey: string } | { kind: "https"; baseUrl: string; prefix: string; tokenUrl: string; tokenHeader: ParsedTokenHeader | null } {
+  const trimmed = url.trim();
+  const keyInEnvironment = yesOrNo(env.AVIOOS_KEY_IN_ENVIRONMENT ?? true, "key_in_environment");
+  const rawSecret = env.AVIOOS_S3_SECRET_ACCESS_KEY;
+  if (!keyInEnvironment && rawSecret !== undefined && rawSecret.trim() !== "") {
+    throw invalid("s3_secret_access_key", "is not allowed in the environment when key_in_environment is no; use AVIOOS_S3_CREDENTIALS_FILE");
+  }
+  if (isS3FilesUrl(trimmed)) {
+    const loc = parseS3FilesUrl(trimmed);
+    const endpointRaw = env.AVIOOS_S3_ENDPOINT?.trim() ?? "";
+    if (endpointRaw === "") throw invalid("s3_endpoint", "is required when files (AVIOOS_FILES) is s3://");
+    const endpoint = parseS3Endpoint(endpointRaw);
+    const regionRaw = env.AVIOOS_S3_REGION?.trim() ?? "";
+    if (regionRaw === "" || /[\r\n\u0000\s]/.test(regionRaw)) {
+      throw invalid("s3_region", "is required when files (AVIOOS_FILES) is s3://");
+    }
+    const credsFile = env.AVIOOS_S3_CREDENTIALS_FILE?.trim();
+    let accessKeyId = "";
+    let secretAccessKey = "";
+    if (credsFile !== undefined && credsFile !== "") {
+      const parsedCreds = parseS3Credentials(readSecretFile(readPath(credsFile, "s3_credentials_file"), "s3_credentials_file"));
+      accessKeyId = parsedCreds.accessKeyId;
+      secretAccessKey = parsedCreds.secretAccessKey;
+    } else {
+      accessKeyId = env.AVIOOS_S3_ACCESS_KEY_ID?.trim() ?? "";
+      secretAccessKey = rawSecret?.trim() ?? "";
+      if (accessKeyId === "" || secretAccessKey === "") {
+        throw invalid("s3_credentials_file", "or AVIOOS_S3_ACCESS_KEY_ID/AVIOOS_S3_SECRET_ACCESS_KEY is required when files (AVIOOS_FILES) is s3://");
+      }
+    }
+    return { kind: "s3", bucket: loc.bucket, prefix: loc.prefix, endpoint, region: regionRaw, accessKeyId, secretAccessKey };
+  }
+  if (isHttpsFilesUrl(trimmed)) {
+    const loc = parseHttpsFilesUrl(trimmed);
+    const auth = env.AVIOOS_FILES_AUTH?.trim();
+    if (auth !== "workload-identity") {
+      throw invalid("files_auth", "must be \"workload-identity\" when files (AVIOOS_FILES) is https://");
+    }
+    const tokenUrlRaw = env.AVIOOS_FILES_TOKEN_URL?.trim() ?? "";
+    if (tokenUrlRaw === "") throw invalid("files_token_url", "is required when files_auth is workload-identity");
+    const tokenUrl = parseTokenUrl(tokenUrlRaw);
+    const headerRaw = env.AVIOOS_FILES_TOKEN_HEADER;
+    const tokenHeader = headerRaw !== undefined && headerRaw.trim() !== "" ? parseTokenHeader(headerRaw) : null;
+    if (headerRaw !== undefined && headerRaw.trim() === "") {
+      throw invalid("files_token_header", "must be a non-empty `<name>: <value>` header");
+    }
+    return { kind: "https", baseUrl: loc.baseUrl, prefix: loc.prefix, tokenUrl, tokenHeader };
+  }
+  throw invalid("files", "is not a supported archive storage URL");
+}
+
+/**
  * GW2: Atom's own names, the name of its origin and of every origin that may read its
  * answers (W13), each without its port: none of them is ever a host of the gateway, as
  * pages under one name share its cookies whatever the port.

@@ -156,6 +156,9 @@ interface StoredMcpSession {
   user: Id;
   tokenId: Id;
   tokenDigest: string;
+  /** AG2, AG11, CL9: for an agent's session, the agent id and revision when the session began; omitted for a personal token. */
+  agentId?: Id;
+  agentRevision?: number;
   subscribedIds: Id[];
   lastSeen: number;
 }
@@ -646,7 +649,11 @@ export function openMcp(options: McpOptions): McpHub {
       for (const s of [...sseSessions]) {
         try {
           const opened = await ephemeral.get<StoredMcpSession>("mcp_session", digestOf(s.id), t);
-          if (opened === null) {
+          if (
+            opened === null ||
+            opened.data.agentId !== s.watcher.agent?.id ||
+            opened.data.agentRevision !== s.watcher.agent?.revision
+          ) {
             dead.push(s);
             continue;
           }
@@ -899,9 +906,9 @@ export function openMcp(options: McpOptions): McpHub {
     const t = now();
     if (ephemeral !== null) {
       const keyDigest = digestOf(sessionId);
-      // CL9, MC2, MC4: atomically verify token binding and slide `expires_at` under `SELECT ... FOR UPDATE`
-      // so concurrent cross-replica `resources/subscribe` updates are never clobbered.
-      const res = await ephemeral.mutate<StoredMcpSession, { status: "missing" | "mismatch" | "ok"; data?: StoredMcpSession }>(
+      // CL9, MC2, MC4, AG2, AG11: atomically verify token binding and agent revision, and slide `expires_at` under `SELECT ... FOR UPDATE`
+      // so concurrent cross-replica `resources/subscribe` updates are never clobbered and stale agent sessions are never silently refreshed.
+      const res = await ephemeral.mutate<StoredMcpSession, { status: "missing" | "mismatch" | "stale" | "ok"; data?: StoredMcpSession }>(
         "mcp_session",
         keyDigest,
         t,
@@ -911,11 +918,14 @@ export function openMcp(options: McpOptions): McpHub {
           if (!same(rec.tokenDigest, auth.tokenDigest) || rec.user !== auth.asker.user || rec.tokenId !== auth.tokenId) {
             return { action: "keep", result: { status: "mismatch" } };
           }
+          if (rec.agentId !== auth.asker.agent?.id || rec.agentRevision !== auth.asker.agent?.revision) {
+            return { action: "delete", result: { status: "stale" } };
+          }
           const updated: StoredMcpSession = { ...rec, lastSeen: t };
           return { action: "set", data: updated, expiresAt: t + idleSessionMs, result: { status: "ok", data: updated } };
         },
       );
-      if (res.status === "missing") {
+      if (res.status === "missing" || res.status === "stale") {
         const local = sessions.get(sessionId);
         if (local !== undefined) destroySession(local, false);
         return null;
@@ -942,6 +952,11 @@ export function openMcp(options: McpOptions): McpHub {
     }
     // MC2, MC4: constant-time verification that session is bound to the caller's token digest.
     if (!same(session.tokenDigest, auth.tokenDigest)) return null;
+    // AG2, AG11: a session of an agent is of the agent as it was when it began; one changed since ends it.
+    if (session.watcher.agent?.id !== auth.asker.agent?.id || session.watcher.agent?.revision !== auth.asker.agent?.revision) {
+      destroySession(session);
+      return null;
+    }
     return session;
   }
 
@@ -990,6 +1005,7 @@ export function openMcp(options: McpOptions): McpHub {
         user: auth.asker.user,
         tokenId: auth.tokenId,
         tokenDigest: auth.tokenDigest,
+        ...(auth.asker.agent === undefined ? {} : { agentId: auth.asker.agent.id, agentRevision: auth.asker.agent.revision }),
         subscribedIds: [],
         lastSeen: t,
       };
@@ -1113,7 +1129,13 @@ export function openMcp(options: McpOptions): McpHub {
     if (ephemeral !== null) {
       const t = now();
       const status = await ephemeral.mutate<StoredMcpSession, "ok" | "not_found" | "too_many">("mcp_session", digestOf(session.id), t, current => {
-        if (current === null) return { action: "keep", result: "not_found" };
+        if (
+          current === null ||
+          current.data.agentId !== session.watcher.agent?.id ||
+          current.data.agentRevision !== session.watcher.agent?.revision
+        ) {
+          return { action: "keep", result: "not_found" };
+        }
         const nextIds = current.data.subscribedIds.includes(id)
           ? current.data.subscribedIds
           : [...current.data.subscribedIds, id];
@@ -1317,7 +1339,7 @@ export function openMcp(options: McpOptions): McpHub {
       }
       // AG2, AG11: a session of an agent is of the agent as it was when it began: one changed since ends it, as a stop does.
       if (session.watcher.agent !== undefined && session.watcher.agent.revision !== auth.asker.agent?.revision) {
-        destroySession(session);
+        destroySession(session, true);
         return httpErrorResponse("mcp.session_unknown", 404);
       }
       session.lastSeen = now();
@@ -1337,7 +1359,11 @@ export function openMcp(options: McpOptions): McpHub {
     }
     if (session !== null && ephemeral !== null) {
       const stillOpen = await ephemeral.get<StoredMcpSession>("mcp_session", digestOf(session.id), now());
-      if (stillOpen === null) {
+      if (
+        stillOpen === null ||
+        stillOpen.data.agentId !== auth.asker.agent?.id ||
+        stillOpen.data.agentRevision !== auth.asker.agent?.revision
+      ) {
         destroySession(session, false);
         return httpErrorResponse("mcp.session_unknown", 404);
       }
@@ -1345,6 +1371,14 @@ export function openMcp(options: McpOptions): McpHub {
     if (!(await kernel.reading(tx => tokenStandsById(tx, auth.tokenId, now())))) {
       if (session !== null) destroySession(session, true);
       return httpErrorResponse("token.ended", 401, { "WWW-Authenticate": WWW_AUTHENTICATE });
+    }
+    if (
+      session !== null &&
+      session.watcher.agent !== undefined &&
+      !(await kernel.reading(tx => tokenStandsById(tx, auth.tokenId, now(), session.watcher.agent!.revision)))
+    ) {
+      destroySession(session, true);
+      return httpErrorResponse("mcp.session_unknown", 404);
     }
     let parsed: unknown;
     try {

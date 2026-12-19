@@ -11,12 +11,16 @@ tags:
   - import
 
 summary: |
-  Chapter 2 (Cloud), Parts 1 and 2 built (`CL1`–`CL7`, `CL9`, `CL10` built — async `Kernel` on SQLite
+  Chapter 2 (Cloud), Parts 1–3 built (`CL1`–`CL10`, `CL14`–`CL16` built — async `Kernel` on SQLite
   and PostgreSQL 16+ via `Bun.SQL`, `R13` no-NUL parity, `ST8` streaming export/import across SQLite
-  and PostgreSQL + local `--archives`, coordinated startup upgrades with `AVIOOS_UPGRADE_COPY`,
-  sealed multi-replica `ephemeral` state, cluster-wide `process_state` Activity view, and `/health/live`
-  & `/health/ready` probes; Parts 3 and 4 designed — shared object storage, heartbeats, full container
-  settings, and isolated `avioos runner` not yet built): what a team's Atom needs to
+  and PostgreSQL + POSIX/object `--archives`, coordinated startup upgrades with `AVIOOS_UPGRADE_COPY`,
+  shared archive storage over shared POSIX volumes, S3 (`Bun.S3Client`), and workload-identity HTTPS
+  with 20-minute grace GC, sealed multi-replica `ephemeral` state with cross-replica agent revision
+  staleness checks, cluster-wide `process_state` Activity view, `/health/live` & `/health/ready`
+  probes with graceful `SIGTERM` drain, <= 20 s WebSocket/SSE heartbeats, `AVIOOS_FRONT` IPv4/IPv6
+  CIDRs + direct-peer `A39`/`OW3` loopback anti-spoofing, split secret vs settings mount permissions,
+  and `Dockerfile` `ENTRYPOINT`/`CMD` split; Part 4 designed — isolated `avioos runner` not yet built):
+  what a team's Atom needs to
   run self-hosted as a cluster of several Atoms on one PostgreSQL store, behind a front, with
   secrets as mounted files (for example three replicas on Kubernetes), while each team member
   also runs avioos locally and reaches the team's Atom as a remote profile (DI4). Covers: one async
@@ -100,7 +104,7 @@ queries:
 
 # The cloud
 
-**Parts 1 and 2 built (`CL1`–`CL7`, `CL9`, `CL10`, and starting-mode `/health/live` & `/health/ready` probes); Parts 3 and 4 designed (`CL8`, `CL11`–`CL16` remainder, not yet built).** Chapter 2 of the roadmap (`../where-is-atom-today.md`).
+**Parts 1–3 built (`CL1`–`CL10`, `CL14`–`CL16` built); Part 4 designed (`CL11`–`CL13` isolated `avioos runner` and `scripts/cluster/` rehearsal, not yet built).** Chapter 2 of the roadmap (`../where-is-atom-today.md`).
 
 avioos is meant to be self-hosted both on a person's own machine and as a team's own Atom:
 several Atoms on one PostgreSQL store, behind a front, with secrets as mounted files (for
@@ -226,7 +230,7 @@ Chapter 2 lands in four reviewable implementation PRs after this design PR:
 
 1. **Part 1 (built) — Async `Kernel` + `ST8` export/import (SQLite only; `CL1`, `CL2` `R13` no-NUL, `CL6`, `CL7`):** Refactor `Kernel` and its callers to the async `tx`-scoped interface on SQLite, behaviour-free, with before/after `bench/targets.ts` ("How fast" in `../how-is-the-kernel-made.md`) numbers in the PR and line-by-line `atom-kernel-reviewer` review. Implement streaming NDJSON `avioos export` / `avioos import` and local POSIX `--archives` transfer.
 2. **Part 2 (built) — PostgreSQL kernel + coordinated upgrades + multi-replica state (`CL2`–`CL5`, `CL9`, `CL10`):** Implemented `PostgresKernel` on `Bun.SQL`, `COLLATE "C"` UTF-8 schema with `text` docs, exact kernel-computed trigram + bounded `array_to_tsvector` search (with `EXPLAIN (FORMAT JSON)` plan checks), `C5` serialized change numbering, `ST9` multi-process contention suite, `AVIOOS_UPGRADE_COPY` + `UPGRADE_LOCK_KEY` → `STORE_WRITE_LOCK` startup upgrades, starting-mode `/health/live` & `/health/ready` probes with `store.too_new` flip, sealed `ephemeral` gate/MCP table, `process_state` cluster Activity view, and PostgreSQL `ST8` `avioos export`/`import`. Gated on `AVIOOS_TEST_POSTGRES` / `AVIOOS_TEST_CLUSTER=1` (skipping cleanly when unset, never reporting as passed; no PostgreSQL service container in GitHub Actions workflows) and verified locally via `bun run test:cluster` (`scripts/test-cluster.ts`).
-3. **Part 3 — Shared archive storage + drain + heartbeats + container settings (`CL8`, `CL14` drain, `CL15`, `CL16`):** Implement async `Files` backends (shared POSIX volume + `Bun.S3Client` + workload-identity HTTPS with SSRF/redirect hardening), 20-minute grace GC, `SIGTERM` drain (`CL14`), <= 20 s `LV1`/`MC2` heartbeats (`CL15`), `AVIOOS_FRONT` CIDRs + direct-peer `A39`/`OW3` loopback checks, split secret vs settings mount permissions, and `Dockerfile` `ENTRYPOINT`/`CMD` split (`CL16`).
+3. **Part 3 (built) — Shared archive storage + drain + heartbeats + container settings (`CL8`, `CL14` drain, `CL15`, `CL16`):** Implemented async `Files` backends (shared POSIX volume with `EXDEV` handling + `Bun.S3Client` + workload-identity HTTPS with SSRF/redirect/header hardening, plus `--archives` S3/HTTPS object storage support in `avioos export`/`import`), pod-local `AVIOOS_CACHE` split, upload-before-lock, 20-minute grace GC on withdrawal and `tidy`, `SIGTERM`/`SIGINT` graceful drain (`AVIOOS_SHUTDOWN_SECONDS`, `CL14`), <= 20 s `LV1` WebSocket ping & `MC2` SSE keepalive heartbeats with zero idle timers (`CL15`), cross-replica MCP `agentRevision` staleness refusal, `AVIOOS_FRONT` IPv4/IPv6 CIDRs + direct-peer `A39`/`OW3` loopback anti-spoofing, split secret (`0400`/`0440`) vs `AVIOOS_SETTINGS` (`0644`/`0444`) mount permissions, `AVIOOS_KEY_IN_ENVIRONMENT=no` enforcement for inline S3 secrets, and `Dockerfile` `ENTRYPOINT`/`CMD` split (`CL16`).
 4. **Part 4 — Isolated flow runner + local rehearsal fixture (`CL11`–`CL13`, `scripts/cluster/`):** Implement `avioos runner`, mutual challenge-response WebSocket channel with <= 20 s heartbeats, on-miss `flow.js` bundle push verified by SHA-256, Atom-server-only signed `legToken` secret callback, server-authoritative `F4`/`F6`/`VT6`/`VT8` checks and `{ evict }` pushes, cooperative `AC3` cancel, server-written `process_state` reporting, and a local multi-replica test rehearsal fixture under `scripts/cluster/` (with a short README marking it strictly as a local test rehearsal, not a supported deployment).
 
 ## What it is not

@@ -5,6 +5,7 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 
 ## Unreleased
 
+- avioos now supports shared POSIX volumes, S3-compatible object storage, and workload-identity HTTPS storage for published archives (including `avioos export`/`import --archives`), graceful `SIGTERM` draining (`AVIOOS_SHUTDOWN_SECONDS`), <= 20 s WebSocket and MCP SSE heartbeats, IPv4/IPv6 CIDR trust in `AVIOOS_FRONT` with direct-peer loopback protection on setup and welcome routes, read-only mounted secret file permissions (`0400`/`0440`), and a container `ENTRYPOINT`/`CMD` split so one image runs `serve`, `export`, and `import`.
 - avioos can now run on PostgreSQL 16+ across multiple replicas with coordinated startup upgrades (`AVIOOS_UPGRADE_COPY`), shared sign-in/approval/MCP sessions, cluster-wide Activity process visibility, `/health/live` and `/health/ready` probes, and SQLite-to-PostgreSQL store migration via `avioos export` and `avioos import`.
 - `avioos export` and `avioos import` move an avioos store out as a verified snapshot and back into an empty store, keeping atom IDs and leaving secrets, sessions, and recovery records out (`--archives` moves published version archives alongside it).
 - An AI agent can be someone of its own in avioos, under you: you make it, say what it may do and where, give it its own keys, and stop one agent or all of them at once (over the API for now). An agent never does more than you may, is never an administrator, and what it changes is recorded as your agent's, not as you.

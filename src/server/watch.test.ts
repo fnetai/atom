@@ -7,15 +7,18 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Id } from "../../contract/model";
+import { KEEPALIVE_MS } from "./mcp/server";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
 import { makeToken } from "./store/tokens";
 import { guardOf } from "./secrets";
+import { HEARTBEAT_MS } from "./watch/hub";
 
 const log: Log = { info: () => {}, error: () => {} };
 
@@ -1030,6 +1033,168 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
       expect(await thirtyFirst.json()).toEqual({ error: "watch.too_many", wait: 5 });
     } finally {
       await small.stop();
+    }
+  });
+
+  test("CL15, DI14: <= 20 s protocol-level WebSocket pings and MCP SSE keepalives with zero timers at idle", async () => {
+    expect(HEARTBEAT_MS).toBeLessThanOrEqual(20_000);
+    expect(KEEPALIVE_MS).toBeLessThanOrEqual(20_000);
+
+    const hb = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+      watch: { heartbeatMs: 40, lookMs: 500 },
+      mcp: { keepaliveMs: 40, lookMs: 500 },
+    });
+    try {
+      const u = await createUser(hb, "heartbeat@atom.test");
+      const tok = await makeTokenFor(hb, u.id, ["atom.get", "atom.list"]);
+      const hbHost = `localhost:${hb.port}`;
+
+      // DI14: zero timers held at idle before any long-lived connection opens.
+      expect(hb.watch.openCount).toBe(0);
+      expect(hb.watch.timerCount).toBe(0);
+      expect(hb.mcp.sseCount).toBe(0);
+      expect(hb.mcp.timerCount).toBe(0);
+
+      // 1. Raw RFC 6455 TCP client proves server sends real Ping frames (opcode 0x9) on the wire.
+      let pingFrames = 0;
+      const sock = createConnection({ host: "127.0.0.1", port: hb.port });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          let buf = Buffer.alloc(0);
+          let upgraded = false;
+          const timeout = setTimeout(() => reject(new Error(`timed out waiting for WebSocket ping frames (got ${pingFrames})`)), 3_000);
+          sock.once("error", err => {
+            clearTimeout(timeout);
+            reject(err);
+          });
+          sock.on("data", chunk => {
+            buf = Buffer.concat([buf, Buffer.from(chunk)]);
+            if (!upgraded) {
+              const headerEnd = buf.indexOf("\r\n\r\n");
+              if (headerEnd === -1) return;
+              const headersText = buf.subarray(0, headerEnd).toString("utf8");
+              if (!headersText.startsWith("HTTP/1.1 101 ")) {
+                clearTimeout(timeout);
+                reject(new Error(`expected 101 upgrade, got: ${headersText.split("\r\n")[0]}`));
+                return;
+              }
+              upgraded = true;
+              buf = buf.subarray(headerEnd + 4);
+            }
+            // Parse unmasked server-to-client RFC 6455 frames.
+            while (buf.length >= 2) {
+              const b0 = buf[0]!;
+              const b1 = buf[1]!;
+              const opcode = b0 & 0x0f;
+              let payloadLen = b1 & 0x7f;
+              let offset = 2;
+              if (payloadLen === 126) {
+                if (buf.length < 4) break;
+                payloadLen = buf.readUInt16BE(2);
+                offset = 4;
+              } else if (payloadLen === 127) {
+                if (buf.length < 10) break;
+                payloadLen = Number(buf.readBigUInt64BE(2));
+                offset = 10;
+              }
+              if (buf.length < offset + payloadLen) break;
+              const payload = buf.subarray(offset, offset + payloadLen);
+              buf = buf.subarray(offset + payloadLen);
+              if (opcode === 0x9) {
+                pingFrames++;
+                // Reply with masked Pong frame (opcode 0xA).
+                const mask = Buffer.from([1, 2, 3, 4]);
+                const masked = Buffer.alloc(payload.length);
+                for (let i = 0; i < payload.length; i++) masked[i] = payload[i]! ^ mask[i % 4]!;
+                sock.write(Buffer.concat([Buffer.from([0x8a, 0x80 | payload.length]), mask, masked]));
+                if (pingFrames >= 2) {
+                  clearTimeout(timeout);
+                  resolve();
+                }
+              }
+            }
+          });
+          sock.write(
+            [
+              "GET /api/v1/watch HTTP/1.1",
+              `Host: ${hbHost}`,
+              `Authorization: Bearer ${tok.token}`,
+              "Upgrade: websocket",
+              "Connection: Upgrade",
+              "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+              "Sec-WebSocket-Version: 13",
+              "",
+              "",
+            ].join("\r\n"),
+          );
+        });
+        expect(pingFrames).toBeGreaterThanOrEqual(2);
+        expect(hb.watch.pingCount).toBeGreaterThanOrEqual(2);
+        expect(hb.watch.timerCount).toBeGreaterThan(0);
+      } finally {
+        sock.destroy();
+      }
+
+      // Wait until the server registers socket close; then verify zero timers and zero further pings at idle (DI14, LV9).
+      const deadline = Date.now() + 2_000;
+      while (hb.watch.openCount > 0 && Date.now() < deadline) await new Promise(r => setTimeout(r, 15));
+      expect(hb.watch.openCount).toBe(0);
+      expect(hb.watch.timerCount).toBe(0);
+      const pingsAfterClose = hb.watch.pingCount;
+      await new Promise(r => setTimeout(r, 120));
+      expect(hb.watch.pingCount).toBe(pingsAfterClose);
+
+      // 2. MCP SSE stream (`GET /mcp`) sends `: keepalive\n\n` heartbeats while open and clears timers at idle.
+      const initRes = await fetch(`http://127.0.0.1:${hb.port}/mcp`, {
+        method: "POST",
+        headers: {
+          host: hbHost,
+          authorization: `Bearer ${tok.token}`,
+          "content-type": "application/json",
+          accept: "application/json",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } }),
+      });
+      expect(initRes.status).toBe(200);
+      const sid = initRes.headers.get("mcp-session-id")!;
+      expect(hb.mcp.timerCount).toBe(0);
+
+      const abort = new AbortController();
+      const sseRes = await fetch(`http://127.0.0.1:${hb.port}/mcp`, {
+        method: "GET",
+        signal: abort.signal,
+        headers: {
+          host: hbHost,
+          authorization: `Bearer ${tok.token}`,
+          accept: "text/event-stream",
+          "mcp-session-id": sid,
+        },
+      });
+      expect(sseRes.status).toBe(200);
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+      let sseText = "";
+      try {
+        const sseDeadline = Date.now() + 3_000;
+        while ((sseText.match(/: keepalive\n\n/g)?.length ?? 0) < 2 && Date.now() < sseDeadline) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseText += decoder.decode(value, { stream: true });
+        }
+        expect(sseText).toContain(": ok\n\n");
+        expect(sseText.match(/: keepalive\n\n/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+        expect(hb.mcp.timerCount).toBeGreaterThan(0);
+      } finally {
+        abort.abort();
+        await reader.cancel().catch(() => {});
+      }
+
+      const mcpDeadline = Date.now() + 2_000;
+      while (hb.mcp.sseCount > 0 && Date.now() < mcpDeadline) await new Promise(r => setTimeout(r, 15));
+      expect(hb.mcp.sseCount).toBe(0);
+      expect(hb.mcp.timerCount).toBe(0);
+    } finally {
+      await hb.stop();
     }
   });
 });
