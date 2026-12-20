@@ -14,11 +14,13 @@ import { openIn } from "../opening";
 import { changeable } from "../changing";
 import { way, type App, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, List, Row } from "../ui/components";
+import { ensureCss } from "../ui/css";
 import { Sheet } from "../ui/sheet";
 import { saidDate } from "../when";
 import { saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";
 import { useActions } from "./changes";
+import vaultCss from "./vault.css" with { type: "file" };
 
 /** UX13: where Atoms is a stack, what is inside a document, in words ("3 items"), and the way to its list. */
 export interface Inside {
@@ -36,10 +38,13 @@ function LazyVersionRuns(props: { scope: string; entry: string; version: AtomSee
       return;
     }
     let gone = false;
-    void import("./version-runs").then(m => {
-      cachedVersionRuns = m.VersionRuns;
-      if (!gone) setComp(() => cachedVersionRuns);
-    });
+    void Promise.all([import("./version-runs"), ensureCss(vaultCss)]).then(
+      ([m]) => {
+        cachedVersionRuns = m.VersionRuns;
+        if (!gone) setComp(() => cachedVersionRuns);
+      },
+      () => {},
+    );
     return () => {
       gone = true;
     };

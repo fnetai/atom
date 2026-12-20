@@ -110,6 +110,7 @@ describe("SH21 Atom as one program", () => {
     const seenStatic = new Set<string>();
     const staticQueue = [...new Set(files)];
     const lazyChunks = new Set<string>();
+    const lazyCssRefs = new Set<string>();
     const decoder = new TextDecoder();
     while (staticQueue.length > 0) {
       const file = staticQueue.shift()!;
@@ -134,8 +135,10 @@ describe("SH21 Atom as one program", () => {
           if (dep !== undefined && !seenStatic.has(dep)) staticQueue.push(dep);
         }
         for (const match of code.matchAll(/import\("([^"]+)"\)/g)) lazyChunks.add(match[1]!);
+        for (const match of code.matchAll(/"(\/[a-z0-9-]+-[a-z0-9]{8}\.css)"/g)) lazyCssRefs.add(match[1]!);
       } else if (file.endsWith(".css")) {
         expect(answer.headers.get("content-type")).toBe("text/css;charset=utf-8");
+        expect(body.length).toBeLessThanOrEqual(32 * 1024);
         sent += body.length;
       }
     }
@@ -161,10 +164,28 @@ describe("SH21 Atom as one program", () => {
       const body = await answer.bytes();
       expect(body.length).toBeGreaterThan(0);
       const code = decoder.decode(body);
-      for (const match of code.matchAll(/(?:import|export)[^"]*from\s*"([^"]+)"|import\("([^"]+)"\)/g)) {
-        const dep = match[1] ?? match[2];
+      for (const match of code.matchAll(/(?:import|export)[^"]*from\s*"([^"]+)"|import\s*"([^"]+)"|import\("([^"]+)"\)/g)) {
+        const dep = match[1] ?? match[2] ?? match[3];
         if (dep !== undefined && !seenStatic.has(dep) && !seenLazy.has(dep)) lazyQueue.push(dep);
       }
+      for (const match of code.matchAll(/"(\/[a-z0-9-]+-[a-z0-9]{8}\.css)"/g)) lazyCssRefs.add(match[1]!);
+    }
+    // SH21 + SH4: every lazy view stylesheet referenced by JS is embedded inside the compiled binary with immutable CSS headers.
+    expect(lazyCssRefs.size).toBeGreaterThanOrEqual(10);
+    for (const css of lazyCssRefs) {
+      expect(seenStatic.has(css)).toBe(false);
+      const answer = await fetch(`${origin}${css}`);
+      expect([css, answer.status, answer.headers.get("content-type"), answer.headers.get("cache-control"), answer.headers.get("x-content-type-options"), answer.headers.get("referrer-policy")]).toEqual([
+        css,
+        200,
+        "text/css;charset=utf-8",
+        "public, max-age=31536000, immutable",
+        "nosniff",
+        "no-referrer",
+      ]);
+      const body = await answer.bytes();
+      expect(body.length).toBeGreaterThan(0);
+      expect(body.length).toBeLessThanOrEqual(16 * 1024);
     }
   });
 

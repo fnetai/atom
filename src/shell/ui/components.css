@@ -701,6 +701,12 @@
     border-radius: var(--radius-large);
   }
 }
+@media print {
+  dialog.scrim {
+    display: none !important;
+    visibility: hidden !important;
+  }
+}
 
 /* Fields */
 .field {

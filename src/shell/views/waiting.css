@@ -1,17 +1,13 @@
 /* AS12, AS13, AS14: Waiting list and ask detail/form layouts (UX7: tokens only, rem only) */
 
-.waiting-view,
-.activity-view,
-.activity-panel {
+.waiting-view {
   flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
 
-.waiting-stack-list,
-.activity-stack,
-.activity-detail {
+.waiting-stack-list {
   width: 100%;
   max-width: var(--readable);
   margin: 0 auto;
@@ -21,8 +17,7 @@
   gap: var(--space-4);
 }
 
-.waiting-more,
-.activity-more {
+.waiting-more {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -31,15 +26,13 @@
 }
 
 /* The split (its pane 62.5 rem or wider, UX1): master list pane + readable detail pane, each scrolling on its own (UX20) */
-.waiting-split,
-.activity-split {
+.waiting-split {
   flex: 1;
   display: flex;
   min-height: 0;
 }
 
-.waiting-list-pane,
-.activity-list-pane {
+.waiting-list-pane {
   width: var(--inspector-width);
   flex: none;
   border-right: var(--hairline) solid var(--line);
@@ -48,14 +41,12 @@
   display: flex;
   flex-direction: column;
 }
-.waiting-list-pane .row:focus-visible,
-.activity-list-pane .row:focus-visible {
+.waiting-list-pane .row:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: calc(-1 * var(--focus-ring));
 }
 
-.waiting-detail-pane,
-.activity-detail-pane {
+.waiting-detail-pane {
   flex: 1;
   min-width: 0;
   overflow-y: auto;
@@ -73,9 +64,7 @@
   gap: var(--space-4);
 }
 .ask-detail .banner,
-.waiting-stack-list .banner,
-.activity-stack .banner,
-.activity-detail .banner {
+.waiting-stack-list .banner {
   margin: 0;
 }
 
@@ -96,19 +85,15 @@
 }
 .ask-timing { font-size: var(--text-caption); }
 
-.ask-title,
-.activity-title {
+.ask-title {
   margin: var(--space-2) 0 0;
   font-size: var(--text-title);
   font-weight: 700;
   line-height: var(--line-height);
   overflow-wrap: anywhere;
 }
-.activity-title { margin: 0; }
-.ask-title:focus,
-.activity-title:focus { outline: none; }
-.ask-title:focus-visible,
-.activity-title:focus-visible {
+.ask-title:focus { outline: none; }
+.ask-title:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: var(--space-1);
   border-radius: var(--radius-small);

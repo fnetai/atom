@@ -8,6 +8,7 @@ import { join } from "node:path";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { SHELL_BUILD, SHELL_POLICY, shellOf } from "./shell/files";
+import { ensureCss } from "../shell/ui/css";
 import { start, type Started } from "./start";
 
 const log: Log = { info: () => {}, error: () => {} };
@@ -69,12 +70,19 @@ describe("the shell (SH1, SH3, SH4)", () => {
         expect(file.headers.get("content-type")).toBe("text/javascript;charset=utf-8");
         entryJs = new TextDecoder().decode(body);
       }
+      if (name.endsWith(".css")) {
+        expect(file.headers.get("content-type")).toBe("text/css;charset=utf-8");
+        // SH4: Home's entry stylesheet holds only shared tokens/components/frame/Home styles (lazy views load theirs on demand).
+        expect(body.byteLength).toBeLessThanOrEqual(32 * 1024);
+      }
       if (name.endsWith(".js") || name.endsWith(".css")) sent += body.byteLength;
     }
     // Include any transitively statically imported JS chunks referenced from the entry script in Home's 150 KiB budget.
     const seenStatic = new Set<string>(names.map(n => `/${n}`));
     const staticQueue: string[] = [];
     const lazyChunks = new Set<string>();
+    const lazyCssRefs = new Set<string>();
+    const entryCssNames = names.filter(name => name.endsWith(".css"));
     const collectRefs = (code: string) => {
       for (const m of code.matchAll(/(?:import|export)[^"]*from\s*"([^"]+)"|import\s*"([^"]+)"/g)) {
         const dep = m[1] ?? m[2];
@@ -84,6 +92,7 @@ describe("the shell (SH1, SH3, SH4)", () => {
         }
       }
       for (const m of code.matchAll(/import\("([^"]+)"\)/g)) lazyChunks.add(m[1]!);
+      for (const m of code.matchAll(/"\/([a-z0-9-]+-[a-z0-9]{8}\.css)"/g)) lazyCssRefs.add(m[1]!);
     };
     collectRefs(entryJs);
     while (staticQueue.length > 0) {
@@ -95,12 +104,10 @@ describe("the shell (SH1, SH3, SH4)", () => {
       collectRefs(new TextDecoder().decode(bytes));
     }
     expect(sent).toBeLessThanOrEqual(150 * 1024);
-    // SH1, SH4: single bundled stylesheet (never orphaned view CSS emitted outside index.html).
-    const bundledCss = [...(await shellOf()).files.keys()].filter(file => file.endsWith(".css"));
-    expect(bundledCss).toEqual(names.filter(name => name.endsWith(".css")));
     // SH3 + SH4: every direct and transitive lazy chunk is root-absolute, served as JS with immutable cache headers (never HTML fallback).
     expect(lazyChunks.size).toBeGreaterThanOrEqual(4);
     const seenLazy = new Set<string>();
+    const lazyBodyByPath = new Map<string, { size: number; code: string }>();
     const lazyQueue = [...lazyChunks];
     while (lazyQueue.length > 0) {
       const chunk = lazyQueue.shift()!;
@@ -118,10 +125,52 @@ describe("the shell (SH1, SH3, SH4)", () => {
       const body = new Uint8Array(await file.arrayBuffer());
       expect(body.byteLength).toBeGreaterThan(0);
       const code = new TextDecoder().decode(body);
-      for (const m of code.matchAll(/(?:import|export)[^"]*from\s*"([^"]+)"|import\("([^"]+)"\)/g)) {
-        const dep = m[1] ?? m[2];
+      lazyBodyByPath.set(chunk, { size: body.byteLength, code });
+      for (const m of code.matchAll(/(?:import|export)[^"]*from\s*"([^"]+)"|import\s*"([^"]+)"|import\("([^"]+)"\)/g)) {
+        const dep = m[1] ?? m[2] ?? m[3];
         if (dep !== undefined && !seenStatic.has(dep) && !seenLazy.has(dep)) lazyQueue.push(dep);
       }
+      for (const m of code.matchAll(/"\/([a-z0-9-]+-[a-z0-9]{8}\.css)"/g)) lazyCssRefs.add(m[1]!);
+    }
+    // SH1, SH4: zero orphaned CSS assets — every emitted `.css` file is either index.html's entry stylesheet or referenced by JS for `ensureCss`.
+    expect(lazyCssRefs.size).toBeGreaterThanOrEqual(10);
+    for (const css of lazyCssRefs) {
+      expect(entryCssNames).not.toContain(css);
+      const file = await get(`/${css}`);
+      expect([css, file.status, file.headers.get("content-type"), file.headers.get("cache-control"), file.headers.get("x-content-type-options"), file.headers.get("referrer-policy")]).toEqual([
+        css,
+        200,
+        "text/css;charset=utf-8",
+        "public, max-age=31536000, immutable",
+        "nosniff",
+        "no-referrer",
+      ]);
+      expect(file.headers.get("content-security-policy")).toBeNull();
+      const body = new Uint8Array(await file.arrayBuffer());
+      expect(body.byteLength).toBeGreaterThan(0);
+      expect(body.byteLength).toBeLessThanOrEqual(16 * 1024);
+    }
+    const bundledCss = [...(await shellOf()).files.keys()].filter(file => file.endsWith(".css")).sort();
+    const expectedCss = [...new Set([...entryCssNames, ...lazyCssRefs])].sort();
+    expect(bundledCss).toEqual(expectedCss);
+    // SH4: per-route incremental JS budget — no single lazy route's static dependency graph balloons past 96 KiB beyond Home's entry chunk.
+    for (const rootChunk of lazyChunks) {
+      const visited = new Set<string>(seenStatic);
+      const stack = [rootChunk];
+      let incrementalJs = 0;
+      while (stack.length > 0) {
+        const cur = stack.pop()!;
+        if (visited.has(cur)) continue;
+        visited.add(cur);
+        const info = lazyBodyByPath.get(cur);
+        if (info === undefined) continue;
+        incrementalJs += info.size;
+        for (const m of info.code.matchAll(/(?:import|export)[^"]*from\s*"([^"]+)"|import\s*"([^"]+)"/g)) {
+          const dep = m[1] ?? m[2];
+          if (dep !== undefined && !visited.has(dep)) stack.push(dep);
+        }
+      }
+      expect([rootChunk, incrementalJs <= 96 * 1024]).toEqual([rootChunk, true]);
     }
     // A name that is none of them is a path like any other: the page. A file asked by another method: 405.
     const none = await get("/chunk-00000000.js");
@@ -151,6 +200,138 @@ describe("the shell (SH1, SH3, SH4)", () => {
       expect(script.find(name => name.endsWith(".js"))).not.toBe(first.find(name => name.endsWith(".js")));
     } finally {
       rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("SH3 SH4 ensureCss validates paths, deduplicates links, cleans listeners, and recovers from sync/async errors", async () => {
+    // No-op when `document` is absent or no hrefs are passed (valid hashed paths only).
+    await expect(ensureCss()).resolves.toBeUndefined();
+    await expect(ensureCss("/no-dom-00000000.css")).resolves.toBeUndefined();
+
+    // SH3 defense-in-depth: refuse cross-origin, protocol-relative, data:, relative, nested, query/fragment, and traversal paths.
+    for (const bad of [
+      "https://evil.test/a-11111111.css",
+      "//evil.test/a-11111111.css",
+      "data:text/css,body{}",
+      "vault-11111111.css",
+      "/api/v1/me",
+      "/sub/a-11111111.css",
+      "/a-11111111.css?x=1",
+      "/a-11111111.css#x",
+      "/../a-11111111.css",
+    ]) {
+      await expect(ensureCss(bad)).rejects.toThrow(/Refused unsafe stylesheet path/);
+    }
+
+    type FakeLink = {
+      rel: string;
+      href: string;
+      sheet: object | null | undefined;
+      listeners: Record<string, Array<() => void>>;
+      getAttribute(name: string): string | null;
+      addEventListener(type: string, fn: () => void): void;
+      removeEventListener(type: string, fn: () => void): void;
+      emit(type: string): void;
+      remove(): void;
+    };
+    const links: FakeLink[] = [];
+    let syncErrorNext = false;
+    const makeLink = (href = "", sheet: object | null | undefined = null): FakeLink => {
+      const link: FakeLink = {
+        rel: "",
+        href,
+        sheet,
+        listeners: { load: [], error: [] },
+        getAttribute(name) {
+          return name === "href" ? link.href : name === "rel" ? link.rel : null;
+        },
+        addEventListener(type, fn) {
+          (link.listeners[type] ??= []).push(fn);
+        },
+        removeEventListener(type, fn) {
+          const list = link.listeners[type];
+          if (!list) return;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
+        emit(type) {
+          for (const fn of [...(link.listeners[type] ?? [])]) fn();
+        },
+        remove() {
+          const i = links.indexOf(link);
+          if (i >= 0) links.splice(i, 1);
+        },
+      };
+      return link;
+    };
+
+    const holder = globalThis as unknown as { document?: unknown };
+    const prevDocument = holder.document;
+    holder.document = {
+      head: {
+        querySelectorAll: () => links.filter(l => l.rel === "stylesheet"),
+        appendChild: (node: FakeLink) => {
+          links.push(node);
+          if (syncErrorNext) {
+            syncErrorNext = false;
+            node.emit("error");
+          }
+          return node;
+        },
+      },
+      createElement: () => makeLink(),
+    };
+    try {
+      // Unsafe paths never touch document.head.
+      await expect(ensureCss("https://evil.test/a-11111111.css")).rejects.toThrow(/Refused unsafe stylesheet path/);
+      expect(links.length).toBe(0);
+
+      // Existing already-loaded stylesheet is reused immediately without adding a duplicate <link>.
+      const preloaded = makeLink("/preloaded-11111111.css", {});
+      preloaded.rel = "stylesheet";
+      links.push(preloaded);
+      await ensureCss("/preloaded-11111111.css");
+      expect(links.length).toBe(1);
+
+      // Concurrent calls share one <link> element, resolve together, and remove both listeners on load.
+      const p1 = ensureCss("/view-22222222.css");
+      const p2 = ensureCss("/view-22222222.css");
+      expect(links.filter(l => l.href === "/view-22222222.css").length).toBe(1);
+      const viewLink = links.find(l => l.href === "/view-22222222.css")!;
+      viewLink.emit("load");
+      await Promise.all([p1, p2]);
+      expect(viewLink.listeners.load!.length).toBe(0);
+      expect(viewLink.listeners.error!.length).toBe(0);
+      // Subsequent call hits cache without adding another link.
+      await ensureCss("/view-22222222.css");
+      expect(links.filter(l => l.href === "/view-22222222.css").length).toBe(1);
+
+      // Failed stylesheet removes its <link>, cleans listeners, and clears cache so a retry succeeds.
+      const failed = ensureCss("/flaky-33333333.css");
+      const badLink = links.find(l => l.href === "/flaky-33333333.css")!;
+      expect(badLink).toBeDefined();
+      badLink.emit("error");
+      await expect(failed).rejects.toThrow(/Failed to load stylesheet/);
+      expect(badLink.listeners.load!.length).toBe(0);
+      expect(badLink.listeners.error!.length).toBe(0);
+      expect(links.some(l => l.href === "/flaky-33333333.css")).toBe(false);
+
+      const retried = ensureCss("/flaky-33333333.css");
+      const goodLink = links.find(l => l.href === "/flaky-33333333.css")!;
+      expect(goodLink).toBeDefined();
+      goodLink.emit("load");
+      await expect(retried).resolves.toBeUndefined();
+
+      // Synchronous error during appendChild must NOT poison the cache for a retry.
+      syncErrorNext = true;
+      await expect(ensureCss("/syncerr-44444444.css")).rejects.toThrow(/Failed to load stylesheet/);
+      expect(links.some(l => l.href === "/syncerr-44444444.css")).toBe(false);
+      const syncRetry = ensureCss("/syncerr-44444444.css");
+      links.find(l => l.href === "/syncerr-44444444.css")!.emit("load");
+      await expect(syncRetry).resolves.toBeUndefined();
+    } finally {
+      if (prevDocument === undefined) delete holder.document;
+      else holder.document = prevDocument;
     }
   });
 });

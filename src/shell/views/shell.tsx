@@ -12,27 +12,33 @@ import { askBadge } from "../asks";
 import { signOut, start } from "../session";
 import { asking, chosenApp, closeFind, doorRoute, finding, me, opened, openFind, place, takeBeforeFind, told, unreached, type PlaceId } from "../state";
 import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
+import { ensureCss } from "../ui/css";
 import { NETWORK_FAILED } from "../common-words";
 import { chooseRail, rail, sideBar } from "../ui/layout";
 import { scrollKeys } from "../panes";
 import { Home } from "./home";
-import "../ui/door.css";
-import "./activity.css";
-import "./app-view.css";
 import "./ask-row.css";
-import "./atoms.css";
-import "./changes.css";
-import "./consent.css";
-import "./find.css";
-import "./inspector.css";
 import "./shell.css";
-import "./sites.css";
-import "./vault.css";
-import "./waiting.css";
-import "./you.css";
+import doorCss from "../ui/door.css" with { type: "file" };
+import activityCss from "./activity.css" with { type: "file" };
+import appViewCss from "./app-view.css" with { type: "file" };
+import atomsCss from "./atoms.css" with { type: "file" };
+import changesCss from "./changes.css" with { type: "file" };
+import consentCss from "./consent.css" with { type: "file" };
+import findCss from "./find.css" with { type: "file" };
+import inspectorCss from "./inspector.css" with { type: "file" };
+import proofFieldsCss from "./proof-fields.css" with { type: "file" };
+import sitesCss from "./sites.css" with { type: "file" };
+import vaultCss from "./vault.css" with { type: "file" };
+import waitingCss from "./waiting.css" with { type: "file" };
+import youCss from "./you.css" with { type: "file" };
 
-/** SH4: lazy-loads non-Home views on demand so what Home needs stays comfortably within 150 KiB. */
-function lazyView<P extends object = Record<string, never>>(load: () => Promise<ComponentType<P>>, mode?: "quiet" | "unreached"): ComponentType<P> {
+/** SH4: lazy-loads non-Home views and their stylesheets in parallel before mount (zero FOUC, Home well under 150 KiB). */
+function lazyView<P extends object = Record<string, never>>(
+  load: () => Promise<ComponentType<P>>,
+  styles: readonly string[],
+  mode?: "quiet" | "unreached",
+): ComponentType<P> {
   const quiet = mode === "quiet";
   const unreachedWrap = mode === "unreached";
   let cached: ComponentType<P> | null = null;
@@ -47,8 +53,8 @@ function lazyView<P extends object = Record<string, never>>(load: () => Promise<
         return;
       }
       setFailed(false);
-      pending ??= load()
-        .then(comp => {
+      pending ??= Promise.all([load(), ensureCss(...styles)])
+        .then(([comp]) => {
           cached = comp;
           return cached;
         })
@@ -95,19 +101,19 @@ function lazyView<P extends object = Record<string, never>>(load: () => Promise<
   };
 }
 
-const SignIn = lazyView<ComponentProps<typeof import("./sign-in").SignIn>>(() => import("./sign-in").then(m => m.SignIn), "unreached");
-const Welcome = lazyView<ComponentProps<typeof import("./welcome").Welcome>>(() => import("./welcome").then(m => m.Welcome), "unreached");
-const Approve = lazyView(() => import("./approve").then(m => m.Approve), "unreached");
-const WaitingView = lazyView(() => import("./waiting").then(m => m.default));
-const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms));
-const Sites = lazyView(() => import("./sites").then(m => m.Sites));
-const ActivityView = lazyView(() => import("./activity").then(m => m.default));
-const VaultView = lazyView(() => import("./vault").then(m => m.Vault));
-const You = lazyView(() => import("./you").then(m => m.You));
-const AppView = lazyView(() => import("./app-view").then(m => m.AppView));
-const Find = lazyView(() => import("./find").then(m => m.Find), "quiet");
+const SignIn = lazyView<ComponentProps<typeof import("./sign-in").SignIn>>(() => import("./sign-in").then(m => m.SignIn), [doorCss], "unreached");
+const Welcome = lazyView<ComponentProps<typeof import("./welcome").Welcome>>(() => import("./welcome").then(m => m.Welcome), [doorCss], "unreached");
+const Approve = lazyView(() => import("./approve").then(m => m.Approve), [doorCss, proofFieldsCss], "unreached");
+const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [waitingCss]);
+const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [atomsCss, inspectorCss, changesCss, proofFieldsCss]);
+const Sites = lazyView(() => import("./sites").then(m => m.Sites), [sitesCss]);
+const ActivityView = lazyView(() => import("./activity").then(m => m.default), [activityCss, inspectorCss]);
+const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [vaultCss, proofFieldsCss]);
+const You = lazyView(() => import("./you").then(m => m.You), [youCss, proofFieldsCss]);
+const AppView = lazyView(() => import("./app-view").then(m => m.AppView), [appViewCss]);
+const Find = lazyView(() => import("./find").then(m => m.Find), [findCss], "quiet");
 /** SH13: the sheet that asks consent, only when an app asks it. */
-const Consent = lazyView<ComponentProps<typeof import("./consent").Consent>>(() => import("./consent").then(m => m.Consent));
+const Consent = lazyView<ComponentProps<typeof import("./consent").Consent>>(() => import("./consent").then(m => m.Consent), [consentCss]);
 
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const go = (to: PlaceId) => () => {
