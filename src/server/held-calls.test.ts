@@ -352,8 +352,8 @@ describe("Agents Part 2a: held calls on the server (AG7–AG10, AG11, DI14)", ()
         body: { answer: "allow" },
       });
       expect(allowCreate.status).toBe(200);
-      expect(allowCreate.body).toMatchObject({ id: hcCreateId, state: "ended", outcome: "done", result: { id: expect.any(String) } });
       const createdId = String(allowCreate.body.result.id);
+      expect(allowCreate.body).toMatchObject({ id: hcCreateId, state: "ended", outcome: "done", result: { id: expect.any(String) } });
       const createdAtom = (await env.atom.kernel.get(createdId))!;
       expect(createdAtom.name).toBe("shared-note");
       expect(createdAtom.created_by).toBe(env.owner.userId);
@@ -702,8 +702,8 @@ describe("Agents Part 2a: held calls on the server (AG7–AG10, AG11, DI14)", ()
       const hcWaiter = (await env.req("POST", "/waiter", { token: ag.token, host: "api.localhost", body: { logFile: logWaiter } })).body.held_call.id;
       const allowWaiter = await env.req("POST", `/api/v1/held-calls/${hcWaiter}/answer`, { session: env.owner, body: { answer: "allow" } });
       expect(allowWaiter.status).toBe(200);
-      expect(allowWaiter.body).toMatchObject({ state: "ended", outcome: "done", result: { run: { id: expect.any(String) } } });
       const runId = String(allowWaiter.body.result.run.id);
+      expect(allowWaiter.body).toMatchObject({ state: "ended", outcome: "done", result: { run: { id: expect.any(String) } } });
       // Fetch the run's message key (from the run's tell / leg 1 wait) via kernel for test convenience.
       const runAtom = (await env.atom.kernel.byUrn(`run/${runId}`))!;
       expect(runAtom.created_via).toBe(ag.id);
@@ -721,9 +721,10 @@ describe("Agents Part 2a: held calls on the server (AG7–AG10, AG11, DI14)", ()
         body: { name: "go", key: ownerRunKey },
       });
       expect(heldMsg.status).toBe(202);
+      const heldMsgId = String(heldMsg.body.held_call.id);
       expect(heldMsg.body).toMatchObject({ status: "waiting", held_call: { id: expect.any(String) } });
       // Owner allows the held message -> run moves to `owed` leg 2!
-      const allowMsg = await env.req("POST", `/api/v1/held-calls/${heldMsg.body.held_call.id}/answer`, { session: env.owner, body: { answer: "allow" } });
+      const allowMsg = await env.req("POST", `/api/v1/held-calls/${heldMsgId}/answer`, { session: env.owner, body: { answer: "allow" } });
       expect(allowMsg.status).toBe(200);
       expect(allowMsg.body).toMatchObject({ outcome: "done", result: { run: { id: ownerRunId }, leg: 2 } });
 
