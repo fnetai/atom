@@ -88,9 +88,19 @@ export function untilAtMost(now: number): number {
   return now + UNTIL_DAYS_AT_MOST * DAY;
 }
 
-/** AG1, AG4: an agent as its owner and the administrators are told of it. */
+/** AG1, AG4, AG7: an agent as its owner and the administrators are told of it. */
 export function shownAgent(agent: Atom, now = Date.now()) {
-  const { label, description, permissions, atoms, until, made } = agent.doc;
+  const { label, description, permissions, atoms, holds, until, made } = agent.doc;
   const stopped = stoppedAt(agent, now);
-  return { id: agent.id, name: label, description: description ?? null, permissions, atoms, until, made, stopped: stopped === null ? null : iso(stopped) };
+  return {
+    id: agent.id,
+    name: label,
+    description: description ?? null,
+    permissions,
+    atoms,
+    holds: Array.isArray(holds) ? holds : NEW_HOLDS,
+    until,
+    made,
+    stopped: stopped === null ? null : iso(stopped),
+  };
 }

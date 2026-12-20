@@ -1990,7 +1990,7 @@ export default class Engine {
     expect(echoRes.body.result.structuredContent.untrusted_data.poison).not.toContain("\u{E0041}");
     expect(echoRes.body.result.structuredContent.trust_boundary).toContain("Untrusted");
 
-    // AG7, AG8 Part 1a: an agent's flow_run that a new agent's { run } holds is refused, naming address.open.
+    // AG7, AG8, AG9: an agent's flow_run that a new agent's { run } holds is kept as a held call (status: "waiting").
     const agentKey = await atom.kernel.transaction(async tx => {
       const folder = await ownerFolderOf(tx, aliceId, true);
       const now = new Date().toISOString();
@@ -2001,7 +2001,12 @@ export default class Engine {
     });
     const sAgent = await initSession(atom, agentKey);
     const heldRun = await callToolRpc(agentKey, sAgent.sessionId, "flow_run", { host: ALLOWED_FLOW_HOST, path: "/echo/sub", method: "POST", params: { hello: "agent" } }, 21, { origin: ALLOWED_ORIGIN });
-    expect(heldRun.body.result.structuredContent).toEqual({ error: "permission.denied", permission: "address.open" });
+    expect(heldRun.body.result.isError).toBe(false);
+    expect(heldRun.body.result.structuredContent.trusted).toMatchObject({
+      tool: "flow_run",
+      status: "waiting",
+      held_call: { id: expect.any(String), until: expect.any(String) },
+    });
 
     // 4. flow_run: 204 empty -> status: "empty", untrusted_data: null
     const emptyRes = await callToolRpc(aliceFlowOnlyToken, sAliceRun.sessionId, "flow_run", {

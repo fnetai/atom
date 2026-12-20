@@ -7,16 +7,16 @@ import { changeOwnAgent, listAgents, makeOwnAgent, removeOwnAgent, seeOwnAgent }
 import { endKey, listKeys, makeKey } from "./keys";
 import { listEveryAgent, startOwnAgent, stopAnyAgent, stopOwnAgent, stopOwnAgents } from "./stopping";
 
-export function agentRoutes(gate: Gate): Routes {
+export function agentRoutes(gate: Gate, clock: () => number = () => Date.now()): Routes {
   return {
-    "/api/v1/me/agents": { GET: listAgents(gate), POST: makeOwnAgent(gate) },
-    "/api/v1/me/agents/stop": { POST: stopOwnAgents(gate) },
-    "/api/v1/me/agents/:id": { GET: seeOwnAgent(gate), PATCH: changeOwnAgent(gate), DELETE: removeOwnAgent(gate) },
-    "/api/v1/me/agents/:id/stop": { POST: stopOwnAgent(gate) },
-    "/api/v1/me/agents/:id/start": { POST: startOwnAgent(gate) },
-    "/api/v1/me/agents/:id/keys": { GET: listKeys(gate), POST: makeKey(gate) },
+    "/api/v1/me/agents": { GET: listAgents(gate, clock), POST: makeOwnAgent(gate, clock) },
+    "/api/v1/me/agents/stop": { POST: stopOwnAgents(gate, clock) },
+    "/api/v1/me/agents/:id": { GET: seeOwnAgent(gate, clock), PATCH: changeOwnAgent(gate, clock), DELETE: removeOwnAgent(gate) },
+    "/api/v1/me/agents/:id/stop": { POST: stopOwnAgent(gate, clock) },
+    "/api/v1/me/agents/:id/start": { POST: startOwnAgent(gate, clock) },
+    "/api/v1/me/agents/:id/keys": { GET: listKeys(gate, clock), POST: makeKey(gate, clock) },
     "/api/v1/me/agents/:id/keys/:key": { DELETE: endKey(gate) },
-    "/api/v1/agents": { GET: listEveryAgent(gate) },
-    "/api/v1/agents/:id/stop": { POST: stopAnyAgent(gate) },
+    "/api/v1/agents": { GET: listEveryAgent(gate, clock) },
+    "/api/v1/agents/:id/stop": { POST: stopAnyAgent(gate, clock) },
   };
 }

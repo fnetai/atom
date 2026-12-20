@@ -7,7 +7,8 @@ import { type Asker, may } from "../asker";
 import { readable } from "../atoms";
 import { isPlainText } from "../runs/ask-schema";
 import { DAY } from "../store/folders";
-import { AGENT_PERMISSIONS, UNTIL_DAYS, untilAtMost } from "./kept";
+import { type Hold, holdsInput } from "./holds";
+import { AGENT_PERMISSIONS, NEW_HOLDS, UNTIL_DAYS, untilAtMost } from "./kept";
 
 /** A33, AG2: as many atoms as a token may name. */
 export const AGENT_ATOMS_AT_MOST = 100;
@@ -18,6 +19,8 @@ export interface AgentSpec {
   description: string | null;
   permissions: string[];
   atoms: Id[] | null;
+  /** AG7: hold rules (defaults to `NEW_HOLDS` when omitted on create). */
+  holds?: Hold[];
   /** AG1: the time it works until, in milliseconds. */
   until: number;
 }
@@ -97,9 +100,10 @@ export async function newAgentSpec(kernel: KernelReader, owner: Asker, body: Jso
   const description = descriptionOf(body.description);
   const permissions = await permissionsOf(kernel, body.permissions);
   const atoms = await atomsOf(kernel, owner, body.atoms);
+  const holds = body.holds === undefined ? (NEW_HOLDS as unknown as Hold[]) : await holdsInput(kernel, owner, body.holds);
   const until = untilOf(body.until, now, untilAtMost(now), now + UNTIL_DAYS * DAY);
   await ownerHolds(kernel, owner, permissions, atoms);
-  return { label, description, permissions, atoms: atoms === null ? null : atoms.map(atom => atom.id), until };
+  return { label, description, permissions, atoms: atoms === null ? null : atoms.map(atom => atom.id), holds, until };
 }
 
 /** AG4: whether `wider` names something `narrower` does not: a permission, an atom outside its atoms, or all atoms where it names some. */

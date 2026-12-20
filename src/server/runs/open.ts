@@ -7,7 +7,7 @@
 // it, before anything is run. Looking after the runs has no request behind it, and stops as Atom does.
 
 import { authorOf } from "../agents/seen";
-import { AtomError, type Atom, type Change, type Id, type Json, type JsonObject } from "../../../contract/model";
+import { AtomError, type Asked as ModelAsked, type Atom, type Change, type Id, type Json, type JsonObject } from "../../../contract/model";
 import type { Kernel, KernelReader, ReadTx, WriteTx } from "../../kernel/kernel";
 import { out } from "../atoms";
 import type { Asked, Flows, Leg, Outcome, Taken, Waits } from "../flows/pool";
@@ -68,8 +68,10 @@ export interface Keeping {
   params: JsonObject;
   request?: Request;
   trigger?: Trigger;
-  /** C3: in whose name it is written: who asked the request; nobody, of a firing. */
-  by: Id | null;
+  /** C3, AG12: in whose name it is written: who asked the request (user or agent with allowed_by); nobody, of a firing. */
+  by: ModelAsked | null;
+  /** AG8: if an agent began this run via an owner-allowed held call, that agent's id. */
+  allowedAgent?: Id;
   /** F4, F6, TR7: whether what began the run would begin it still, asked in the transaction that makes it. */
   still(tx?: KernelReader): boolean | Promise<boolean>;
   /** RN4: of a firing, the trigger's record, written in the transaction that makes the run. */
@@ -274,6 +276,7 @@ export function openRuns(at: RunsAt): Runs {
           source: keeping.source,
           how: keeping.how,
           by: authorOf(began)!,
+          ...(keeping.allowedAgent === undefined ? {} : { allowed_agent: keeping.allowedAgent }),
           entry: ran.entry,
           version: ran.version,
           digest: ran.digest,

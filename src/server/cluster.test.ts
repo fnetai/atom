@@ -667,6 +667,9 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
         expect(createdAgent.status).toBe(201);
         const agentId = String(createdAgent.body.id);
 
+        // `proven()` updates `last` while decrementing `tries` 6 -> 5 when repA's address counter is at A15's threshold;
+        // wait out the 1s address cooldown before the second proof on repA so CL9 is deterministic.
+        await Bun.sleep(1_050);
         const keyProof = await newProof(repA.gate, adminId, sessionDigest);
         const createdAgentKey = await reqJson(repA, "POST", `/api/v1/me/agents/${agentId}/keys`, {
           headers: sessionHeadersA,
@@ -1279,6 +1282,118 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
           expect((await reqJson(i % 2 === 0 ? repA : repB, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key3}` } })).status).toBe(200);
         }
         expect((await reqJson(repA, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key3}` } })).status).toBe(429);
+      } finally {
+        await repB.stop();
+        await repA.stop();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }, 60_000);
+
+  test("AG9, AG10: two PostgreSQL replicas serialize held-call allow vs refuse, concurrent allows, and concurrent expiry looks via CAS", async () => {
+    await withFreshDb(async url => {
+      const dir = mkdtempSync(join(tmpdir(), "atom-cl-held-"));
+      const keyFile = makeKeyFile(dir);
+      const logA = makeLog().log;
+      const logB = makeLog().log;
+      let clock = Date.now();
+      const now = () => clock;
+      const repA = await start(
+        readSettings({ AVIOOS_STORE: url, AVIOOS_FILES: join(dir, "files-a"), AVIOOS_KEY_FILE: keyFile, AVIOOS_PORT: "0" }),
+        logA,
+        { flows: { now }, agents: { now }, mcp: { now } },
+      );
+      const repB = await start(
+        readSettings({ AVIOOS_STORE: url, AVIOOS_FILES: join(dir, "files-b"), AVIOOS_KEY_FILE: keyFile, AVIOOS_PORT: "0" }),
+        logB,
+        { flows: { now }, agents: { now }, mcp: { now } },
+      );
+
+      try {
+        const users = (await repA.kernel.byUrn("users"))!;
+        const pw = "cluster-held-password-123";
+        const hash = await hashOf(repA.key, pw);
+        const ownerId = await repA.kernel.transaction(async tx => {
+          const user = await tx.create({ parent_id: users.id, doc: { name: "owner-held-cl", type: "atom.user" } });
+          await keepPassword(tx, user.id, hash);
+          const userdirs = (await tx.byUrn("userdirs"))!;
+          const udir = await tx.create({ parent_id: userdirs.id, doc: { name: user.id, type: "atom.user.directory" } });
+          const rbac = (await tx.byUrn("rbac"))!;
+          const list = await tx.create({ parent_id: rbac.id, doc: { name: udir.id, type: "atom.rbac" } });
+          const ownerRole = (await tx.byUrn("role/owner"))!;
+          const adminGroup = (await tx.byUrn("group/administrators"))!;
+          await tx.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: ownerRole.id } });
+          await tx.create({ parent_id: list.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+          return user.id;
+        });
+
+        const loginA = await reqJson(repA, "POST", "/api/v1/sign-in/password", { body: { name: "owner-held-cl", password: pw } });
+        expect(loginA.status).toBe(200);
+        const cookieA = loginA.headers.getSetCookie()[0]!.split(";")[0]!.split("=").slice(1).join("=");
+        const headersA = { cookie: `${repA.gate.cookie}=${cookieA}`, origin: repA.origin, "x-atom-guard": String(loginA.body.guard) };
+
+        const loginB = await reqJson(repB, "POST", "/api/v1/sign-in/password", { body: { name: "owner-held-cl", password: pw } });
+        expect(loginB.status).toBe(200);
+        const cookieB = loginB.headers.getSetCookie()[0]!.split(";")[0]!.split("=").slice(1).join("=");
+        const headersB = { cookie: `${repB.gate.cookie}=${cookieB}`, origin: repB.origin, "x-atom-guard": String(loginB.body.guard) };
+
+        const agRes = await reqJson(repA, "POST", "/api/v1/me/agents", {
+          headers: headersA,
+          body: { name: "cl-held-agent", permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"], current: pw },
+        });
+        expect(agRes.status).toBe(201);
+        const keyRes = await reqJson(repA, "POST", `/api/v1/me/agents/${agRes.body.id}/keys`, {
+          headers: headersA,
+          body: { name: "cl-held-key", current: pw },
+        });
+        expect(keyRes.status).toBe(201);
+        const agentToken = String(keyRes.body.token);
+
+        const userdirs = (await repA.kernel.byUrn("userdirs"))!;
+        const ownerDir = (await repA.kernel.child(userdirs.id, ownerId))!.id;
+        const folderA = String((await reqJson(repA, "POST", "/api/v1/atoms", { headers: headersA, body: { parent_id: ownerDir, doc: { name: "cl-folder-a", type: "atom.folder" } } })).body.id);
+        const folderB = String((await reqJson(repA, "POST", "/api/v1/atoms", { headers: headersA, body: { parent_id: ownerDir, doc: { name: "cl-folder-b", type: "atom.folder" } } })).body.id);
+
+        // 1) Allow on Replica A racing with Refuse on Replica B (for a held move):
+        const item1 = String((await reqJson(repA, "POST", "/api/v1/atoms", { headers: headersA, body: { parent_id: folderA, doc: { name: "cl-item-1", type: "atom" } } })).body.id);
+        const hc1 = String(((await reqJson(repA, "POST", `/api/v1/atoms/${item1}/move`, { headers: { authorization: `Bearer ${agentToken}` }, body: { parent_id: folderB } })).body.held_call as { id: string }).id);
+        const [allowA, refuseB] = await Promise.all([
+          reqJson(repA, "POST", `/api/v1/held-calls/${hc1}/answer`, { headers: headersA, body: { answer: "allow" } }),
+          reqJson(repB, "POST", `/api/v1/held-calls/${hc1}/answer`, { headers: headersB, body: { answer: "refuse" } }),
+        ]);
+        expect([allowA.status, refuseB.status].sort()).toEqual([200, 410]);
+        const finalAtom1 = (await repB.kernel.get(item1))!;
+        const finalHc1 = (await reqJson(repB, "GET", `/api/v1/held-calls/${hc1}`, { headers: { authorization: `Bearer ${agentToken}` } })).body;
+        if (allowA.status === 200) {
+          expect(finalAtom1.parent_id).toBe(folderB);
+          expect(finalHc1).toMatchObject({ state: "ended", outcome: "done" });
+        } else {
+          expect(finalAtom1.parent_id).toBe(folderA);
+          expect(finalHc1).toMatchObject({ state: "ended", outcome: "not_allowed" });
+        }
+
+        // 2) Two concurrent allows across Replica A and Replica B (for a held delete with proof):
+        const item2 = String((await reqJson(repA, "POST", "/api/v1/atoms", { headers: headersA, body: { parent_id: folderA, doc: { name: "cl-item-2", type: "atom" } } })).body.id);
+        const hc2 = String(((await reqJson(repB, "DELETE", `/api/v1/atoms/${item2}`, { headers: { authorization: `Bearer ${agentToken}` } })).body.held_call as { id: string }).id);
+        const [delA, delB] = await Promise.all([
+          reqJson(repA, "POST", `/api/v1/held-calls/${hc2}/answer`, { headers: headersA, body: { answer: "allow", current: pw } }),
+          reqJson(repB, "POST", `/api/v1/held-calls/${hc2}/answer`, { headers: headersB, body: { answer: "allow", current: pw } }),
+        ]);
+        expect([delA.status, delB.status].sort()).toEqual([200, 410]);
+        expect(await repA.kernel.get(item2)).toBeNull();
+
+        // 3) Concurrent expiry `look()` across Replica A and Replica B -> CAS ends the call exactly once!
+        const item3 = String((await reqJson(repA, "POST", "/api/v1/atoms", { headers: headersA, body: { parent_id: folderA, doc: { name: "cl-item-3", type: "atom" } } })).body.id);
+        const hc3 = String(((await reqJson(repA, "DELETE", `/api/v1/atoms/${item3}`, {
+          headers: { authorization: `Bearer ${agentToken}`, "x-atom-until": new Date(clock + 10 * 60_000).toISOString() },
+        })).body.held_call as { id: string }).id);
+        clock += 11 * 60_000;
+        const [lookA, lookB] = await Promise.all([repA.heldCalls.look(), repB.heldCalls.look()]);
+        expect(lookA.expired + lookB.expired).toBe(1);
+        expect((await reqJson(repA, "GET", `/api/v1/held-calls/${hc3}`, { headers: { authorization: `Bearer ${agentToken}` } })).body).toMatchObject({
+          state: "ended",
+          outcome: "expired",
+        });
       } finally {
         await repB.stop();
         await repA.stop();

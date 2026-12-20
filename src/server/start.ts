@@ -19,6 +19,8 @@ import { signInRoutes } from "./signin/routes";
 import { setupCodeFor } from "./signin/setup";
 import { askerOf, askerOnHost } from "./signin/who";
 import { yourRoutes } from "./yours/routes";
+import { openHeldCalls, type HeldCalls } from "./agents/held";
+import { heldCallRoutes } from "./agents/held-answer";
 import { agentRoutes } from "./agents/routes";
 import type { Archives } from "./registry/asked";
 import { openFiles, type Files } from "./registry/files/folder";
@@ -108,6 +110,8 @@ export interface Started extends Serving {
   updates: UpdatesController;
   /** CL10: PostgreSQL `process_state` cluster sync (no-op on SQLite). */
   processStateSync: ProcessStateSync;
+  /** AG9, AG10, DI14: held calls sweeper and controller. */
+  heldCalls: HeldCalls;
 }
 
 /**
@@ -133,6 +137,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   mcp?: Omit<McpOptions, "kernel" | "log" | "searchRate">;
   /** For tests: AG17 agent rate clock and limit overrides. */
   agents?: AgentRateOptions;
+  /** For tests: AG9/AG10 held-calls sweeper timing and interleaving hooks. */
+  heldCalls?: { lookMs?: number; beforeStartRun?: (heldCallId: string) => void | Promise<void> };
   /** For tests: a seed snapshot in place of `seed/system.yaml` (SU1 to SU9). */
   seed?: Snapshot;
   /** For tests: injectable keychain backend so tests never touch the host's login keychain (DI3). */
@@ -370,6 +376,15 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     // RN16, AS4: the runs that wait: made when a first leg waits, and looked after from when Atom has started, with their own change-record cursor (`sync()`).
     const runs = openRuns({ kernel, flows, log, now: clock, most: settings.runs, days: settings.runDays, longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs });
     cleanup.push(() => runs.stop());
+    // AG9, AG10, DI14: held calls sweeper (0 timers at idle; armed only while calls wait or allow).
+    const heldCalls = openHeldCalls({
+      kernel,
+      log,
+      now: clock,
+      lookMs: options.heldCalls?.lookMs,
+      beforeStartRun: options.heldCalls?.beforeStartRun,
+    });
+    cleanup.push(() => heldCalls.stop());
     // GW2: the names the gateway may answer, and never one of Atom's own.
     const gateway: Gateway = { names: namesOf(settings.gatewayHosts, ownNames(settings)) };
     const passiveAsking = recordedBy(options.askedBy) ?? ((req: Request) => askerOf(gate, req, true));
@@ -377,10 +392,11 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const searchRate = new SearchRate(options.flows?.now);
     const routes = merged(
       atomRoutes(kernel, asking),
-      changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker)),
+      changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker), clock),
       signInRoutes(gate, asking),
       yourRoutes(gate),
-      agentRoutes(gate),
+      agentRoutes(gate, clock),
+      heldCallRoutes({ gate, askerOf: asking, gateway, flows, runs, flowSeconds: settings.flowSeconds, heldCalls }),
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),
       gatewayRoutes(kernel, asking, unpacked, flows, gateway.names),
       // TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14).
@@ -414,7 +430,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       options.routes ?? {},
     );
     // GW3, GW7: a request under a host of the gateway is asked by its token or by the guest: its cookie is not read.
-    const hosting = hostingOf({ kernel, names: gateway.names, asking: recordedBy(options.askedOnHost) ?? ((req: Request) => askerOnHost(gate, req)), unpacked, flows, runs, flowSeconds: settings.flowSeconds, tls: settings.tls !== null });
+    const hosting = hostingOf({ kernel, names: gateway.names, asking: recordedBy(options.askedOnHost) ?? ((req: Request) => askerOnHost(gate, req)), unpacked, flows, runs, flowSeconds: settings.flowSeconds, tls: settings.tls !== null, now: clock });
     // SH1: the shell, made once in a process: its files under the names the bundler gave them.
     const shell = await shellOf();
     // LV1, LV2: live-updates WebSocket hub; uses read-only asker resolution (passive = true, never writes `used`).
@@ -488,7 +504,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const following = openFollows({ kernel, flows, runs, log, now: clock, longest: LONGEST_FIRING_MS, lookMs: options.fires?.lookMs, kept: options.changesKept });
     // SR5: finish any text-index sweep another Atom left, and sweep after future type search-path changes.
     const sweeper = openSweeper(kernel, log);
-    await Promise.all([runs.ready, fires.ready, following.ready]);
+    await Promise.all([runs.ready, fires.ready, following.ready, heldCalls.ready]);
     return {
       ...serving,
       kernel,
@@ -506,6 +522,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       sweeper,
       updates,
       processStateSync,
+      heldCalls,
       async stop() {
         // CL14, TR13, RN18, SR5, DI9: flip `/health/ready` and `/health` to `503` IMMEDIATELY,
         // stop claiming new trigger firings & waiting-run legs, close WS (1001) & MCP SSE,
@@ -517,6 +534,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
           fires.stop(),
           following.stop(),
           runs.stop(),
+          heldCalls.stop(),
           serving.stop(settings.shutdownSeconds * 1000),
         ]);
         // F6: when Atom stops, every process is ended.

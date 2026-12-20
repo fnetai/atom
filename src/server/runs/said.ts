@@ -44,6 +44,8 @@ export interface Run {
   how: "address" | "trigger";
   /** RN10: the user who answered for what began it. */
   by: Id;
+  /** AG8: where an agent began this run via an owner-allowed held call, that agent's id (its messages to this run are not held again). */
+  allowed_agent?: Id;
   /** RN10: what is run: the entry, the version by its number, the archive and its file, the flow; and whose the archive is counted as (GW12). */
   entry: Id;
   version: string;

@@ -6,31 +6,33 @@ import { type Atom, type Id } from "../../../contract/model";
 import type { KernelWriter } from "../../kernel/kernel";
 import { iso } from "../store/folders";
 import { endToken, type FoundToken, keysOf } from "../store/tokens";
+import { endWaitingOnAgentStop } from "./held";
 import { agentsOf, ownerFolderOf, stoppedAt } from "./kept";
 
 /** AG11: why an agent stopped, as its keys say they ended. */
 export type Why = "stopped by its owner" | "stopped by an administrator" | "its owner was switched off" | "its time ended";
 
 /**
- * AG11: the agent stops, and every key of it ends for good. `by`: who stopped it (null: nobody,
- * when its `until` passed). Whether it stopped now: one stopped already is left as it was.
+ * AG11: the agent stops, every key of it ends for good, and its waiting held calls end `not_allowed`
+ * written by who stopped it (`by`; null: nobody, when its `until` passed) in the same transaction.
+ * An allow already done stands. Returns whether it stopped now: one stopped already is left as it was.
  */
-export async function stopAgent(kernel: KernelWriter, agent: Atom, owner: Id, by: Id | null, why: Why): Promise<boolean> {
-  const now = Date.now();
+export async function stopAgent(kernel: KernelWriter, agent: Atom, owner: Id, by: Id | null, why: Why, now = Date.now()): Promise<boolean> {
   const written = typeof agent.doc.stopped === "object" && agent.doc.stopped !== null;
   if (!written) {
     // A lapsed agent is written as stopped when it lapsed, as a token past its end is (A32).
     const at = stoppedAt(agent, now) ?? now;
-    await kernel.update(agent.id, { doc: { ...agent.doc, stopped: { at: iso(at), by, why } } });
+    await kernel.update(agent.id, { doc: { ...agent.doc, stopped: { at: iso(at), by, why } } }, by ?? undefined);
   }
-  for (const key of await keysOf(kernel, owner, agent.id)) await endToken(kernel, key, why);
+  for (const key of await keysOf(kernel, owner, agent.id)) await endToken(kernel, key, why, by ?? undefined);
+  await endWaitingOnAgentStop(kernel, agent.id, owner, by, now);
   return !written;
 }
 
 /** AG11: every agent of an owner stops; how many stopped now. */
-export async function stopAllOf(kernel: KernelWriter, owner: Id, by: Id | null, why: Why): Promise<number> {
+export async function stopAllOf(kernel: KernelWriter, owner: Id, by: Id | null, why: Why, now = Date.now()): Promise<number> {
   let stopped = 0;
-  for (const agent of await agentsOf(kernel, owner)) if (await stopAgent(kernel, agent, owner, by, why)) stopped++;
+  for (const agent of await agentsOf(kernel, owner)) if (await stopAgent(kernel, agent, owner, by, why, now)) stopped++;
   return stopped;
 }
 

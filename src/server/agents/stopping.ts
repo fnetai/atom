@@ -4,7 +4,6 @@
 
 import { AtomError, type JsonObject } from "../../../contract/model";
 import { isActiveAdministrator } from "../activity/access";
-import { writingAs } from "../asker";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
@@ -17,22 +16,23 @@ import { untilOf } from "./spec";
 import { stopAgent, stopAllOf } from "./stop";
 
 /** AG11: `POST /api/v1/me/agents/:id/stop`, one's agent stopped: its keys end for good. */
-export const stopOwnAgent = (gate: Gate): Handler => async (req, { id }) => {
+export const stopOwnAgent = (gate: Gate, clock: () => number = () => Date.now()): Handler => async (req, { id }) => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
-  const agent = await writingAs(kernel, asker, async tx => {
+  // Outermost tx has `ws.by === null` so already-expired waiting calls end `expired` by nobody (C3) while owner stop writes as `asker.user`.
+  const agent = await kernel.transaction(async tx => {
     const agent = await ownAgent(tx, asker, id!);
-    await stopAgent(tx, agent, asker.user, asker.user, "stopped by its owner");
+    await stopAgent(tx, agent, asker.user, asker.user, "stopped by its owner", clock());
     return (await tx.get(agent.id))!;
   });
-  return answer(shownAgent(agent));
+  return answer(shownAgent(agent, clock()));
 };
 
 /** AG11: `POST /api/v1/me/agents/stop`, every one of one's agents stopped, in one request. */
-export const stopOwnAgents = (gate: Gate): Handler => async req => {
+export const stopOwnAgents = (gate: Gate, clock: () => number = () => Date.now()): Handler => async req => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
-  const stopped = await writingAs(kernel, asker, tx => stopAllOf(tx, asker.user, asker.user, "stopped by its owner"));
+  const stopped = await kernel.transaction(tx => stopAllOf(tx, asker.user, asker.user, "stopped by its owner", clock()));
   return answer({ stopped });
 };
 
@@ -40,7 +40,7 @@ export const stopOwnAgents = (gate: Gate): Handler => async req => {
  * AG11, A27: `POST /api/v1/me/agents/:id/start`, one's stopped agent working again, with fresh
  * proof. It has no key: new keys are made (AG5). Where its time ended, `until` says the next.
  */
-export const startOwnAgent = (gate: Gate): Handler => async (req, { id }) => {
+export const startOwnAgent = (gate: Gate, clock: () => number = () => Date.now()): Handler => async (req, { id }) => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
   const body: JsonObject = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
@@ -52,24 +52,26 @@ export const startOwnAgent = (gate: Gate): Handler => async (req, { id }) => {
   };
   await kernel.reading(async tx => {
     const agent = await ownAgent(tx, asker, id!);
-    asked(Date.now(), Date.parse(String(agent.doc.until)));
+    asked(clock(), Date.parse(String(agent.doc.until)));
   });
   await proven(gate, req, asker.user, body);
-  const agent = await writingAs(kernel, asker, async tx => {
+  // Outermost tx has `ws.by === null` so `stoppedIfLapsed` writes by nobody (C3, AG11), while owner's own writes pass `asker.user`.
+  const agent = await kernel.transaction(async tx => {
+    const now = clock();
     // AG11: its keys end for good first, whether it was stopped or its time ended: starting again gives it none.
-    const agent = await stoppedIfLapsed(tx, await ownAgent(tx, asker, id!), asker.user);
-    const now = Date.now();
+    const agent = await stoppedIfLapsed(tx, await ownAgent(tx, asker, id!), asker.user, now);
     if (stoppedAt(agent, now) === null) return agent;
-    await stopAgent(tx, agent, asker.user, asker.user, "stopped by its owner");
-    const until = asked(now, Date.parse(String(agent.doc.until)));
-    const { stopped: _, ...doc } = agent.doc;
-    return tx.update(agent.id, { doc: { ...doc, stopped: null, until: iso(until), widened: iso(now) }, expecting: agent.revision });
+    await stopAgent(tx, agent, asker.user, asker.user, "stopped by its owner", now);
+    const fresh = (await tx.get(agent.id))!;
+    const until = asked(now, Date.parse(String(fresh.doc.until)));
+    const { stopped: _, ...doc } = fresh.doc;
+    return tx.update(fresh.id, { doc: { ...doc, stopped: null, until: iso(until), widened: iso(now) }, expecting: fresh.revision }, asker.user);
   });
-  return answer(shownAgent(agent));
+  return answer(shownAgent(agent, clock()));
 };
 
 /** AG4: `GET /api/v1/agents`, every agent, for an administrator: its name, its owner, when it was last used. */
-export const listEveryAgent = (gate: Gate): Handler => async req => {
+export const listEveryAgent = (gate: Gate, clock: () => number = () => Date.now()): Handler => async req => {
   const asker = await withSession(gate, req, false);
   return gate.kernel.reading(async tx => {
     if (!(await isActiveAdministrator(tx, asker))) throw new AtomError("permission.denied", "system.get");
@@ -81,7 +83,7 @@ export const listEveryAgent = (gate: Gate): Handler => async req => {
       for (const owner of page.atoms) {
         const user = await tx.get(owner.name);
         for (const agent of await agentsOf(tx, owner.name)) {
-          const { id, name, stopped } = shownAgent(agent);
+          const { id, name, stopped } = shownAgent(agent, clock());
           agents.push({ id, name, owner: { id: owner.name, name: user?.name ?? null }, stopped, used: await lastUsed(tx, owner.name, agent.id) });
         }
       }
@@ -92,16 +94,16 @@ export const listEveryAgent = (gate: Gate): Handler => async req => {
 };
 
 /** AG4, AG11: `POST /api/v1/agents/:id/stop`, anyone's agent stopped by an administrator. */
-export const stopAnyAgent = (gate: Gate): Handler => async (req, { id }) => {
+export const stopAnyAgent = (gate: Gate, clock: () => number = () => Date.now()): Handler => async (req, { id }) => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
-  const agent = await writingAs(kernel, asker, async tx => {
+  const agent = await kernel.transaction(async tx => {
     if (!(await isActiveAdministrator(tx, asker))) throw new AtomError("permission.denied", "system.edit");
     const found = await agentOf(tx, id!);
     if (found === null) throw new AtomError("atom.not_found");
-    await stopAgent(tx, found.agent, found.owner.id, asker.user, "stopped by an administrator");
+    await stopAgent(tx, found.agent, found.owner.id, asker.user, "stopped by an administrator", clock());
     return (await tx.get(found.agent.id))!;
   });
-  const { id: agentId, name, stopped } = shownAgent(agent);
+  const { id: agentId, name, stopped } = shownAgent(agent, clock());
   return answer({ id: agentId, name, stopped });
 };
