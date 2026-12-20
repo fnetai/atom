@@ -5,6 +5,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { snapshotOf } from "../../contract/snapshot";
+import { heldCallSentence, heldCallSubline } from "../shell/held-copy";
+import { heldCallPrimaryLabel, WAITING_WORDS } from "../shell/waiting-words";
 import { DOOR_WORDS, PERMISSION_WORDS, terminalName, whereAvioosRuns } from "../shell/words";
 
 const ROOT = join(import.meta.dir, "..", "..");
@@ -36,10 +38,34 @@ function collectDoorSentences(): Array<{ key: string; text: string; nonMac?: boo
   for (const [perm, text] of Object.entries(PERMISSION_WORDS)) {
     out.push({ key: `permission:${perm}`, text });
   }
+  for (const [k, v] of Object.entries(WAITING_WORDS)) {
+    if (typeof v === "string") {
+      out.push({ key: `waiting:${k}`, text: v });
+    } else if (typeof v === "function") {
+      const fn = v as (...args: unknown[]) => string;
+      const sample = k === "requestRefusedAll" || k === "waitingCount" || k === "andMore" ? [4] : ["Code Agent"];
+      out.push({ key: `waiting:${k}`, text: fn(...sample) });
+    }
+  }
+  const sampleHeld = [
+    { kind: "held_call" as const, id: "hc0", action: "delete" as const, agent: { id: "a1", name: "Code Agent" }, held_at: "2026-12-20T00:00:00Z", until: "2026-12-21T00:00:00Z", needs_proof: true, touch: { atom: { id: "x", name: "Note", type: "atom" }, descendants: 0 } },
+    { kind: "held_call" as const, id: "hc1", action: "delete" as const, agent: { id: "a1", name: "Code Agent" }, held_at: "2026-12-20T00:00:00Z", until: "2026-12-21T00:00:00Z", needs_proof: true, touch: { atom: { id: "x", name: "Invoices", type: "atom.folder" }, descendants: 3 } },
+    { kind: "held_call" as const, id: "hc2", action: "move" as const, agent: { id: "a1", name: "Code Agent" }, held_at: "2026-12-20T00:00:00Z", until: "2026-12-21T00:00:00Z", needs_proof: false, touch: { atom: { id: "x", name: "Draft", type: "atom" }, to: { id: "y", name: "Team", type: "atom.folder" } } },
+    { kind: "held_call" as const, id: "hc3", action: "create" as const, agent: { id: "a1", name: "Code Agent" }, held_at: "2026-12-20T00:00:00Z", until: "2026-12-21T00:00:00Z", needs_proof: false, touch: { name: "Notes", parent: { id: "y", name: "Team", type: "atom.folder" } } },
+    { kind: "held_call" as const, id: "hc4", action: "update" as const, agent: { id: "a1", name: "Code Agent" }, held_at: "2026-12-20T00:00:00Z", until: "2026-12-21T00:00:00Z", needs_proof: false, touch: { atom: { id: "x", name: "Notes", type: "atom" }, fields: [{ key: "body", changed: "changed" as const, before: "a", after: "b" }] } },
+    { kind: "held_call" as const, id: "hc5", action: "run" as const, agent: { id: "a1", name: "Code Agent" }, held_at: "2026-12-20T00:00:00Z", until: "2026-12-21T00:00:00Z", needs_proof: false, touch: { flow: "Deploy", version: "1.0.0" } },
+    { kind: "held_call" as const, id: "hc6", action: "message" as const, agent: { id: "a1", name: "Code Agent" }, held_at: "2026-12-20T00:00:00Z", until: "2026-12-21T00:00:00Z", needs_proof: false, touch: { flow: "Deploy", name: "go" } },
+  ];
+  for (const hc of sampleHeld) {
+    out.push({ key: `held:sentence:${hc.action}`, text: heldCallSentence(hc) });
+    out.push({ key: `held:subline:${hc.action}`, text: heldCallSubline(hc) });
+    out.push({ key: `held:primary:${hc.action}`, text: heldCallPrimaryLabel(hc) });
+  }
   return out;
 }
 
-const FORBIDDEN_RE = /\b(setup code|token|tokens|session|sessions|socket|sockets|administrator|administrators|welcome link|held call|held calls|hold rule|hold rules)\b/i;
+const FORBIDDEN_RE = /\b(setup code|token|tokens|session|sessions|socket|sockets|administrator|administrators|welcome link|held call|held calls|hold rule|hold rules|allowing)\b|atom\.held_call|atom\.agent/i;
+const WAITING_FORBIDDEN_RE = /\b(Touch ID|Face ID)\b/i;
 const LONG_PATH_RE = /\/(?:Users|home|var|etc|tmp|opt|Library)\/[^\s]+/;
 
 describe("shell words and permissions (OW14, OW15)", () => {
@@ -66,6 +92,9 @@ describe("shell words and permissions (OW14, OW15)", () => {
         expect([key, prose.includes(code)]).toEqual([key, false]);
       }
       expect([key, FORBIDDEN_RE.test(prose)]).toEqual([key, false]);
+      if (key.startsWith("waiting:") || key.startsWith("held:")) {
+        expect([key, WAITING_FORBIDDEN_RE.test(prose)]).toEqual([key, false]);
+      }
       // Product name is "avioos", never "Atom" (lowercase "atoms" as the noun for items is fine).
       expect([key, /\bAtom\b/.test(prose)]).toEqual([key, false]);
       expect([key, LONG_PATH_RE.test(prose)]).toEqual([key, false]);

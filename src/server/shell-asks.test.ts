@@ -4,6 +4,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Id } from "../../contract/model";
+import { WAITING_WORDS } from "../shell/waiting-words";
 import { ASK_ANSWER_SENT, ASK_GONE_OPEN, ASK_LINK_GONE, SAID } from "../shell/words";
 import { archive } from "./registry/files/testing";
 import { runOf } from "./runs/places";
@@ -1021,4 +1022,360 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(await page!.press("Sign in")).toBe(true);
     expect(await page!.until(`location.pathname === "/waiting/${offlineAskId}" && document.querySelector("h1.ask-title")?.textContent?.trim() === "Offline deep link ask"`)).toBe(true);
   }, 45_000);
+
+  test("AG14: agent requests in Waiting & Home — AgentIcon, reason exclusion & RTL layout (phone/tablet/desktop light/dark), passkey prefetch + password fallback delete, >3 grouping & Don't Allow All, Stop sheet & 404/410 calm races", async () => {
+    await clearOpenAsks();
+    // Use a dedicated user (`carol`) so the test starts with a clean Waiting queue and fresh WebSocket upgrade quota.
+    const CAROL = { name: "carol", password: "carol-secret-password-99" };
+    const usersRoot = (await atom!.kernel.byUrn("users"))!.id;
+    const uCarol = await adminAsk("POST", "/api/v1/atoms", { parent_id: usersRoot, doc: { name: CAROL.name, type: "atom.user" } });
+    expect(uCarol.status).toBe(201);
+    const carolId = String(uCarol.body.id);
+    expect((await adminAsk("PUT", `/api/v1/users/${carolId}/password`, { password: CAROL.password, current: ADMIN.password })).status).toBe(200);
+
+    await resize(page!, 1280, 800, false, "light");
+    await browserSignIn(page!, CAROL);
+    // Sign Carol in via HTTP so we can create an agent and trigger real held calls.
+    const carolSign = await fetch(`http://127.0.0.1:${atom!.port}/api/v1/sign-in/password`, {
+      method: "POST",
+      headers: { host: `localhost:${atom!.port}`, origin, "content-type": "application/json" },
+      body: JSON.stringify({ name: CAROL.name, password: CAROL.password }),
+    });
+    expect(carolSign.status).toBe(200);
+    const carolCookie = carolSign.headers.getSetCookie().map(s => s.split(";")[0]!).join("; ");
+    const carolGuard = ((await carolSign.json()) as { guard: string }).guard;
+    const aliceApi = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+        method,
+        headers: {
+          host: `localhost:${atom!.port}`,
+          origin,
+          cookie: carolCookie,
+          "x-atom-guard": carolGuard,
+          ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: res.status, body: await res.json().catch(() => null) as any };
+    };
+    const agentApi = async (token: string, method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>) => {
+      const res = await fetch(`http://127.0.0.1:${atom!.port}${path}`, {
+        method,
+        headers: {
+          host: `localhost:${atom!.port}`,
+          authorization: `Bearer ${token}`,
+          ...(body !== undefined ? { "content-type": "application/json" } : {}),
+          ...(extraHeaders ?? {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: res.status, body: await res.json().catch(() => null) as any };
+    };
+
+    const aliceDir = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, carolId))!.id;
+    const invFolder = String((await aliceApi("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: "Invoices", type: "atom.folder" } })).body.id);
+    for (let i = 1; i <= 6; i++) {
+      await aliceApi("POST", "/api/v1/atoms", { parent_id: invFolder, doc: { name: `Invoice-${i}`, type: "atom" } });
+    }
+    const moveTarget = String((await aliceApi("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: "Draft-Report", type: "atom" } })).body.id);
+    const destFolder = String((await aliceApi("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: "Archive", type: "atom.folder" } })).body.id);
+
+    const ag1 = await aliceApi("POST", "/api/v1/me/agents", {
+      name: "Code Agent",
+      permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"],
+      current: CAROL.password,
+    });
+    expect(ag1.status).toBe(201);
+    const ag1Id = String(ag1.body.id);
+    const ag1Key = String((await aliceApi("POST", `/api/v1/me/agents/${ag1Id}/keys`, { name: "k1", current: CAROL.password })).body.token);
+
+    // Trigger a held delete (ASCII reason via X-Atom-Reason header) and a held move with a long RTL Arabic reason (JSON body) to verify isolation & RTL layout!
+    const rtlReason = `هذا سبب طويل جدا باللغة العربية للاختبار بدون مسافات_${"أبجدهوزحطيكلمنسعفصقرشتثخذضظغ".repeat(4)} SENTINEL_REASON_XYZ`;
+    const hcDel = String(
+      (
+        await agentApi(ag1Key, "DELETE", `/api/v1/atoms/${invFolder}`, undefined, {
+          "x-atom-reason": "Clean up old invoices SENTINEL_DEL_REASON",
+        })
+      ).body.held_call.id,
+    );
+    const hcMove = String(
+      (
+        await agentApi(ag1Key, "POST", `/api/v1/atoms/${moveTarget}/move`, {
+          parent_id: destFolder,
+          reason: rtlReason.slice(0, 198),
+        })
+      ).body.held_call.id,
+    );
+
+    // 1) Home + /waiting: AgentIcon (rounded square <rect rx="4">), Atom's sentence, ZERO reason in rows/Home/⌘K/document.title!
+    await resize(page!, 1280, 800, false, "light");
+    await page!.go(`${origin}/`);
+    expect(await page!.until(`document.querySelector('[data-live-id="${hcDel}"]')`)).toBe(true);
+    const homeCheck = await page!.evaluate<{
+      rowText: string;
+      hasRect: boolean;
+      homeText: string;
+      docTitle: string;
+    }>(`(() => {
+      const row = document.querySelector('[data-live-id="${hcDel}"]');
+      return {
+        rowText: row?.textContent?.trim() ?? "",
+        hasRect: Boolean(row?.querySelector('svg rect[rx="4"]')),
+        homeText: document.body.textContent ?? "",
+        docTitle: document.title,
+      };
+    })()`);
+    expect(homeCheck.hasRect).toBe(true);
+    expect(homeCheck.rowText).toContain("Code Agent wants to delete");
+    expect(homeCheck.rowText).toContain("Invoices");
+    expect(homeCheck.rowText).toContain("and 6 atoms inside it");
+    expect(homeCheck.homeText).not.toContain("SENTINEL_REASON");
+    expect(homeCheck.homeText).not.toContain("SENTINEL_DEL_REASON");
+    expect(homeCheck.homeText).not.toContain("هذا سبب");
+    expect(homeCheck.docTitle).not.toContain("SENTINEL_REASON");
+
+    // 2) Opened delete detail: verify consequence, items, primary label, and isolated reason!
+    await page!.go(`${origin}/waiting/${hcDel}`);
+    expect(await page!.until(`document.querySelector(".held-detail .held-reason-text")`)).toBe(true);
+    const detailCheck = await page!.evaluate<{
+      title: string;
+      docTitle: string;
+      consequence: string;
+      primary: string;
+      reasonLabel: string;
+      reasonText: string;
+      itemsCount: number;
+      bodyText: string;
+    }>(`({
+      title: document.querySelector(".held-detail .ask-title")?.textContent?.trim() ?? "",
+      docTitle: document.title,
+      consequence: document.querySelector(".held-consequence")?.textContent?.trim() ?? "",
+      primary: document.querySelector(".held-footer .button.danger")?.textContent?.trim() ?? "",
+      reasonLabel: document.querySelector(".held-reason-label")?.textContent?.trim() ?? "",
+      reasonText: document.querySelector(".held-reason-text")?.textContent?.trim() ?? "",
+      itemsCount: document.querySelectorAll(".held-touch-item").length,
+      bodyText: document.body.textContent ?? "",
+    })`);
+    expect(detailCheck.title).toContain("Code Agent wants to delete");
+    expect(detailCheck.docTitle).not.toContain("SENTINEL_DEL_REASON");
+    expect(detailCheck.consequence).toBe(WAITING_WORDS.deleteConsequence);
+    expect(detailCheck.primary).toBe("Delete 7 Atoms");
+    expect(detailCheck.reasonLabel).toBe("Code Agent says");
+    expect(detailCheck.reasonText).toContain("Clean up old invoices");
+    expect(detailCheck.itemsCount).toBe(5); // up to 5 named + "and 1 more"
+    expect(detailCheck.bodyText).toContain("and 1 more");
+    expect(detailCheck.bodyText).not.toMatch(/\b(Touch ID|Face ID|held call|hold rule)\b/i);
+
+    // 2b) Long RTL Arabic reason on hcMove: verify zero horizontal overflow at phone (390x844), tablet (820x1180), desktop (1280x800) in light & dark, and absent from document.title!
+    await page!.go(`${origin}/waiting/${hcMove}`);
+    expect(await page!.until(`document.querySelector(".held-detail .held-reason-text")?.textContent?.includes("هذا سبب")`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.title`)).not.toContain("هذا سبب");
+    for (const [w, h, mobile] of [[390, 844, true], [820, 1180, true], [1280, 800, false]] as const) {
+      for (const scheme of ["light", "dark"] as const) {
+        await resize(page!, w, h, mobile, scheme);
+        await Bun.sleep(40);
+        const overflow = await page!.evaluate<{ docOverflow: boolean; reasonOverflow: boolean; detailOverflow: boolean }>(`(() => {
+          const reason = document.querySelector(".held-reason");
+          const detail = document.querySelector(".held-detail");
+          return {
+            docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+            reasonOverflow: Boolean(reason && reason.scrollWidth > reason.clientWidth + 1),
+            detailOverflow: Boolean(detail && detail.scrollWidth > detail.clientWidth + 1),
+          };
+        })()`);
+        expect([w, h, scheme, overflow]).toEqual([w, h, scheme, { docOverflow: false, reasonOverflow: false, detailOverflow: false }]);
+      }
+    }
+    await resize(page!, 1280, 800, false, "light");
+
+    // 3) Delete A27 confirmation: password fallback works cleanly on password-only account and deletes the folder!
+    const watchBeforeStep3 = atom!.watch.watchCount;
+    await page!.go(`${origin}/waiting/${hcDel}`);
+    expect(await page!.until(`document.querySelector(".held-footer .button.danger")`)).toBe(true);
+    await waitFor(async () => atom!.watch.watchCount, n => n > watchBeforeStep3, 5000, "live watch ready on waiting");
+    expect(await page!.press("Delete 7 Atoms")).toBe(true);
+    expect(await page!.until(`document.querySelector('.held-confirm input[type="password"]')`)).toBe(true);
+    await page!.evaluate(`(() => {
+      const el = document.querySelector('.held-confirm input[type="password"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, ${JSON.stringify(CAROL.password)});
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    expect(await page!.press(WAITING_WORDS.confirmSubmit)).toBe(true);
+    expect(await page!.until(`location.pathname === "/waiting"`)).toBe(true);
+    expect(await atom!.kernel.get(invFolder)).toBeNull();
+
+    // 4) Passkey prefetch -> one-press delete verification!
+    // Wait for live WebSocket to be ready, install fetch/WebAuthn intercept, then create a held delete
+    // and verify: (a) live arrival via `watch: { asks: true }`, (b) `/api/v1/me/proof/passkey/options`
+    // is prefetched on view open BEFORE clicking Delete, and (c) clicking Delete invokes
+    // `navigator.credentials.get()` synchronously on one press and falls back cleanly to password on cancel!
+    await waitFor(async () => atom!.watch.openCount, n => n >= 1, 5000, "live websocket on waiting");
+    await Bun.sleep(80);
+    await page!.evaluate(`(() => {
+      window.__pkLog = [];
+      window.__origFetchPk = window.fetch;
+      window.fetch = async (input, init) => {
+        const u = typeof input === "string" ? input : input.url;
+        if (u.endsWith("/api/v1/me/ways")) {
+          window.__pkLog.push("ways");
+          return new Response(JSON.stringify({ ways: [{ id: "pw", kind: "password" }, { id: "pk1", kind: "passkey", name: "Device" }] }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (u.endsWith("/api/v1/me/proof/passkey/options")) {
+          window.__pkLog.push("prefetch-options");
+          return new Response(JSON.stringify({ challenge: "AAAA", rpId: "localhost", timeout: 60000, userVerification: "required", allowCredentials: [{ id: "BBBB", type: "public-key" }] }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        return window.__origFetchPk(input, init);
+      };
+      window.__origCredGet = navigator.credentials.get.bind(navigator.credentials);
+      navigator.credentials.get = async () => {
+        window.__pkLog.push("credentials.get-cancelled");
+        return null; // Simulate user cancelling passkey -> must cleanly fall back to password!
+      };
+    })()`);
+    const pkFolder = String((await aliceApi("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: "Passkey-Target", type: "atom" } })).body.id);
+    const pkRes = await agentApi(ag1Key, "DELETE", `/api/v1/atoms/${pkFolder}`);
+    expect(pkRes.status).toBe(202);
+    const hcPk = String(pkRes.body.held_call.id);
+    // Wait for live arrival via `watch: { asks: true }`, then open via SPA (keeps fetch/WebAuthn hook intact)!
+    expect(await page!.until(`document.querySelector('[data-live-id="${hcPk}"]')`)).toBe(true);
+    await page!.evaluate(`document.querySelector('[data-live-id="${hcPk}"]')?.click()`);
+    // Wait until passkey options were prefetched BEFORE any button click!
+    expect(await page!.until(`window.__pkLog.includes("prefetch-options")`)).toBe(true);
+    expect(await page!.press("Delete")).toBe(true);
+    // Clicking Delete immediately called `navigator.credentials.get` and then showed password fallback!
+    expect(await page!.until(`window.__pkLog.includes("credentials.get-cancelled") && document.querySelector('.held-confirm input[type="password"]')`)).toBe(true);
+    await page!.evaluate(`(() => {
+      window.fetch = window.__origFetchPk;
+      navigator.credentials.get = window.__origCredGet;
+    })()`);
+    expect(await page!.press(WAITING_WORDS.dontAllow)).toBe(true);
+    expect(await page!.until(`location.pathname === "/waiting"`)).toBe(true);
+
+    // 5) Move request: Don't Allow announces "You didn’t allow it." and leaves atom in place!
+    await page!.go(`${origin}/waiting/${hcMove}`);
+    expect(await page!.until(`document.querySelector(".held-detail .ask-title")?.textContent?.includes("Draft-Report")`)).toBe(true);
+    expect(await page!.press(WAITING_WORDS.dontAllow)).toBe(true);
+    expect(await page!.until(`document.querySelector('.visually-hidden[role="status"]')?.textContent?.trim() === ${JSON.stringify(WAITING_WORDS.requestRefused)}`)).toBe(true);
+    expect((await atom!.kernel.get(moveTarget))?.parent_id).toBe(aliceDir);
+
+    // 6) > 3 grouping ("Burst Agent · 4 waiting") with sibling Don't Allow All (0 nested buttons, >= 44px), expand, and Stop sheet (focus="cancel", Enter cancels, concurrent 404/410 calm banner)!
+    const agBurst = await aliceApi("POST", "/api/v1/me/agents", {
+      name: "Burst Agent",
+      permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"],
+      current: CAROL.password,
+    });
+    const agBurstId = String(agBurst.body.id);
+    const agBurstKey = String((await aliceApi("POST", `/api/v1/me/agents/${agBurstId}/keys`, { name: "kb", current: CAROL.password })).body.token);
+    const burstIds: string[] = [];
+    for (let i = 1; i <= 4; i++) {
+      const f = String((await aliceApi("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: `Burst-${i}`, type: "atom" } })).body.id);
+      const hc = String((await agentApi(agBurstKey, "DELETE", `/api/v1/atoms/${f}`)).body.held_call.id);
+      burstIds.push(hc);
+    }
+
+    await page!.go(`${origin}/waiting`);
+    expect(await page!.until(`document.querySelector('[data-live-id="group:${agBurstId}"]')`)).toBe(true);
+    const groupCheck = await page!.evaluate<{
+      text: string;
+      nestedButtons: number;
+      toggleHeight: number;
+      refuseHeight: number;
+    }>(`(() => {
+      const item = document.querySelector('[data-live-id="group:${agBurstId}"]')?.closest("li");
+      const toggle = item?.querySelector(".held-group-toggle");
+      const refuse = item?.querySelector(".held-group-action button");
+      return {
+        text: toggle?.textContent?.trim() ?? "",
+        nestedButtons: toggle ? toggle.querySelectorAll("button").length : -1,
+        toggleHeight: toggle ? toggle.getBoundingClientRect().height : 0,
+        refuseHeight: refuse ? refuse.getBoundingClientRect().height : 0,
+      };
+    })()`);
+    expect(groupCheck.text).toContain("Burst Agent · 4 waiting");
+    expect(groupCheck.nestedButtons).toBe(0);
+    expect(groupCheck.toggleHeight).toBeGreaterThanOrEqual(44);
+    expect(groupCheck.refuseHeight).toBeGreaterThanOrEqual(44);
+
+    // Expand group -> opens first item -> test Stop sheet (focus on Cancel, Enter does NOT stop agent!).
+    await page!.evaluate(`document.querySelector('[data-live-id="group:${agBurstId}"]')?.click()`);
+    expect(await page!.until(`document.querySelector('[data-live-id="${burstIds[0]}"]')`)).toBe(true);
+    await page!.evaluate(`document.querySelector('[data-live-id="${burstIds[0]}"]')?.click()`);
+    expect(await page!.until(`document.querySelector(".held-foot-stop button")`)).toBe(true);
+    await page!.evaluate(`document.querySelector(".held-foot-stop button")?.click()`);
+    expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.querySelector("dialog[open]")?.getAttribute("aria-label") ?? ""`)).toContain("Burst Agent");
+    expect(await page!.evaluate<boolean>(`document.activeElement?.classList.contains("sheet-cancel") ?? false`)).toBe(true);
+    // Pressing Enter while Cancel is focused closes the sheet and does NOT stop the agent!
+    await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    expect(await page!.until(`!document.querySelector("dialog[open]")`)).toBe(true);
+    expect((await aliceApi("GET", `/api/v1/me/agents/${agBurstId}`)).body.stopped).toBeNull();
+
+    // Concurrent agent removal in another tab before clicking Stop -> calm info banner, ZERO failure banner!
+    await page!.evaluate(`document.querySelector(".held-foot-stop button")?.click()`);
+    expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
+    // Remove agent from "another tab" while the Stop sheet is open!
+    expect((await aliceApi("DELETE", `/api/v1/me/agents/${agBurstId}`)).status).toBe(200);
+    await page!.evaluate(`document.querySelector('dialog[open] button.danger')?.click()`);
+    expect(await page!.until(`!document.querySelector("dialog[open]") && document.querySelector(".held-detail .banner.info")`)).toBe(true);
+    expect(await page!.evaluate<number>(`document.querySelectorAll(".banner.failure").length`)).toBe(0);
+
+    // 7) 409 held_call.stale -> calm non-yanking info banner (stays on /waiting/<id>, buttons disabled, zero failure banner)!
+    const staleTarget = String((await aliceApi("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: "Stale-Doc", type: "atom" } })).body.id);
+    const hcStale = String((await agentApi(ag1Key, "POST", `/api/v1/atoms/${staleTarget}/move`, { parent_id: destFolder })).body.held_call.id);
+    await page!.go(`${origin}/waiting/${hcStale}`);
+    expect(await page!.until(`document.querySelector(".held-detail .ask-title")?.textContent?.includes("Stale-Doc")`)).toBe(true);
+    // Modify the target atom externally so the held move's revision becomes stale before clicking Allow!
+    expect((await aliceApi("PATCH", `/api/v1/atoms/${staleTarget}`, { doc: { name: "Stale-Doc", type: "atom", summary: "changed by carol" } })).status).toBe(200);
+    expect(await page!.press("Move")).toBe(true);
+    expect(await page!.until(`location.pathname === "/waiting/${hcStale}" && document.querySelector(".held-detail .banner.info .banner-text")?.textContent?.trim() === ${JSON.stringify(SAID["held_call.stale"])}`)).toBe(true);
+    expect(await page!.evaluate<number>(`document.querySelectorAll(".banner.failure").length`)).toBe(0);
+
+    // 8) Don't Allow All on a fresh 4-request burst agent -> refuses all 4 cleanly (no proof); AND concurrent 404/410 -> calm info banner!
+    const agBurst2 = await aliceApi("POST", "/api/v1/me/agents", {
+      name: "Burst Two",
+      permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"],
+      current: CAROL.password,
+    });
+    const agBurst2Id = String(agBurst2.body.id);
+    const agBurst2Key = String((await aliceApi("POST", `/api/v1/me/agents/${agBurst2Id}/keys`, { name: "kb2", current: CAROL.password })).body.token);
+    for (let i = 1; i <= 4; i++) {
+      const f = String((await aliceApi("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: `Burst2-${i}`, type: "atom" } })).body.id);
+      await agentApi(agBurst2Key, "DELETE", `/api/v1/atoms/${f}`);
+    }
+    await page!.go(`${origin}/waiting`);
+    expect(await page!.until(`document.querySelector('[data-live-id="group:${agBurst2Id}"]')`)).toBe(true);
+    expect(await page!.press("Don’t allow all requests from Burst Two")).toBe(true);
+    expect(await page!.until(`!document.querySelector('[data-live-id="group:${agBurst2Id}"]')`)).toBe(true);
+
+    // Concurrent 404 on Don't Allow All (agent removed in another tab while group is visible) -> calm info banner, zero failure banner!
+    const agBurst3 = await aliceApi("POST", "/api/v1/me/agents", {
+      name: "Burst Three",
+      permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"],
+      current: CAROL.password,
+    });
+    const agBurst3Id = String(agBurst3.body.id);
+    const agBurst3Key = String((await aliceApi("POST", `/api/v1/me/agents/${agBurst3Id}/keys`, { name: "kb3", current: CAROL.password })).body.token);
+    for (let i = 1; i <= 4; i++) {
+      const f = String((await aliceApi("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: `Burst3-${i}`, type: "atom" } })).body.id);
+      await agentApi(agBurst3Key, "DELETE", `/api/v1/atoms/${f}`);
+    }
+    await page!.go(`${origin}/waiting`);
+    expect(await page!.until(`document.querySelector('[data-live-id="group:${agBurst3Id}"]')`)).toBe(true);
+    // Pause live WS notice delivery momentarily by intercepting the refuse-waiting POST response as 404 (matching a concurrent delete in another tab before WS refresh lands).
+    await page!.evaluate(`(() => {
+      window.__origFetch404 = window.fetch;
+      window.fetch = async (input, init) => {
+        const u = typeof input === "string" ? input : input.url;
+        if (u.includes("/refuse-waiting")) {
+          return new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: { "content-type": "application/json" } });
+        }
+        return window.__origFetch404(input, init);
+      };
+    })()`);
+    expect(await page!.press("Don’t allow all requests from Burst Three")).toBe(true);
+    expect(await page!.until(`!document.querySelector('[data-live-id="group:${agBurst3Id}"]') && document.querySelector(".waiting-view .banner.info")`)).toBe(true);
+    expect(await page!.evaluate<number>(`document.querySelectorAll(".banner.failure").length`)).toBe(0);
+    await page!.evaluate(`window.fetch = window.__origFetch404`);
+  }, 60_000);
 });

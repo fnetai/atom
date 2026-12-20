@@ -1,41 +1,47 @@
-// AS12: a single Waiting row shared by Home's "Waiting for you" section and `/waiting`.
-// >= 44 px touch target, WaitingIcon in --accent-ink (--on-accent when focused in split),
-// plain-text `say` wrapped in `<bdi dir="auto">` clamped to 2 lines, single metadata line
-// with at most 1 context label and 1 time cue, and trailing Chevron.
+// AS12, AG14: a single Waiting row shared by Home's "Waiting for you" section and `/waiting`.
+// NEVER shows an agent's `reason` in a row.
 
-import { askAttribution, askRowTime, type AskItem } from "../asks";
+import { askAttribution, askRowTime, isHeldCall, waitingId, type HeldCallItem, type WaitingItem } from "../asks";
 import { plainShown } from "../announce";
+import { heldAtomLabel, heldCallSentenceParts, heldCallSubline } from "../held-copy";
 import { nameOf } from "../names";
-import { Chevron, WaitingIcon } from "../ui/components";
+import { me } from "../state";
+import { AgentIcon, Chevron, WaitingIcon } from "../ui/components";
 
-export function AskRow({
-  ask,
-  state,
-  onClick,
-}: {
-  ask: AskItem;
-  state?: "on" | "focus";
-  onClick: () => void;
-}) {
-  const context = ask.about ? nameOf(ask.about) : askAttribution(ask.from);
-  const time = askRowTime(ask);
+const iso = (s: string) => <bdi dir="auto">{plainShown(s)}</bdi>;
+
+function heldSub(a: HeldCallItem, d?: string | null) {
+  const t = a.touch;
+  if (a.action === "move" && t.to) return <>to “{iso(heldAtomLabel(t.to, d))}”</>;
+  if (a.action === "create" && t.parent) return <>in “{iso(heldAtomLabel(t.parent, d))}”</>;
+  const s = heldCallSubline(a, d);
+  return s ? iso(s) : null;
+}
+
+export function AskRow({ ask, state, onClick }: { ask: WaitingItem; state?: "on" | "focus"; onClick: () => void }) {
+  const held = isHeldCall(ask);
+  const d = held ? me.value?.directory : undefined;
+  const p = held ? heldCallSentenceParts(ask, d) : null;
+  const sub = held ? heldSub(ask, d) : iso(ask.about ? nameOf(ask.about) : askAttribution(ask.from));
+  const time = askRowTime(held ? { asked_at: ask.held_at, until: ask.until } : ask);
   return (
     <li class="row-item">
-      <button
-        class={`row ask-row${state ? ` ${state}` : ""}`}
-        type="button"
-        data-live-id={ask.run.id}
-        aria-current={state === "focus" ? "true" : undefined}
-        onClick={onClick}
-      >
-        <WaitingIcon kind />
+      <button class={`row ask-row${state ? ` ${state}` : ""}`} type="button" data-live-id={waitingId(ask)} aria-current={state === "focus" ? "true" : undefined} onClick={onClick}>
+        {held ? <AgentIcon kind /> : <WaitingIcon kind />}
         <span class="row-text">
           <span class="ask-row-say">
-            <bdi dir="auto">{plainShown(ask.say)}</bdi>
+            {p ? (
+              <>
+                {iso(p.who)} {p.verb} {p.target !== undefined ? <>“{iso(p.target)}”</> : p.fallback}
+              </>
+            ) : (
+              iso((ask as Exclude<WaitingItem, HeldCallItem>).say)
+            )}
           </span>
           <span class="row-detail">
-            <bdi dir="auto">{plainShown(context)}</bdi>
-            {time ? ` · ${time}` : ""}
+            {sub}
+            {sub && time ? " · " : ""}
+            {time}
           </span>
         </span>
         <Chevron />

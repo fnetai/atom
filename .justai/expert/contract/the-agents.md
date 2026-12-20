@@ -11,15 +11,20 @@ tags:
   - security
 
 summary: |
-  Chapter 1 (Agents), designed (rules AG1 to AG17); Parts 1a, 1b, and 2a built (AG1 to AG12,
-  AG16, AG17: agents and their keys over the API and browser-approved `avioos agent create`,
+  Chapter 1 (Agents), designed (rules AG1 to AG17); Parts 1a, 1b, 2a, and 2b built (AG1 to AG12,
+  AG14, AG16, AG17: agents and their keys over the API and browser-approved `avioos agent create`,
   `avioos agent connect`, `avioos mcp --agent`, AG6's words on `/approve` and the CLI, AG17's
   rates of 120/min per agent and 240/min per owner's agents across every door — atomic approximate
-  sliding-window counter in PostgreSQL's `agent_rate` table and in-process on SQLite — and Part 2a's
+  sliding-window counter in PostgreSQL's `agent_rate` table and in-process on SQLite — Part 2a's
   server-side held calls on every door, AG7 to AG10, with agent reads, owner session-only single
   and batch answers, `refuse-waiting`, staleness checks, and DI14 zero-timer-at-idle expiry/lost
-  sweeping; store format 10 and seed revision 14; AG14 Waiting in `/me/asks` and the shell is
-  Part 2b; You › Agents and Activity › Agents are Part 3; AG15 Mac notification helper is Part 4). An AI agent becomes
+  sweeping, and Part 2b's AG14 Waiting integration: owner's waiting held calls interleaved with
+  flow asks in `/api/v1/me/asks` and `/api/v1/me/asks/:id` with sealed v2 cursors and W3-bounded
+  touch summaries, owner-only `watch: { asks: true }` live updates, and the shell's Waiting and
+  Home views with Atom's own sentences, `AgentIcon`, isolated agent reason, one-press passkey
+  prefetch for deletes, >3 agent grouping with Don't Allow All, and Stop confirmation sheet;
+  store format 10 and seed revision 14; You › Agents and Activity › Agents are Part 3; AG15 Mac
+  notification helper is Part 4). An AI agent becomes
   someone of its own in Atom, under one person, its owner (not the owner of the installation,
   OW). What an agent may do is what its key, the agent and its owner allow together, asked at
   every call; it holds no grants of its own, names only permissions about atoms and opening
@@ -193,15 +198,16 @@ it pass unchanged. This is said here so that the first part of the build carries
 
 ## The rules
 
-Decided for the new Atom (kind new). **Built in Parts 1a, 1b, and 2a:** AG1 to AG12, AG16
-and AG17's limits and rates (of AG4, the shell's You › Agents is Part 3; `avioos agent create`,
+Decided for the new Atom (kind new). **Built in Parts 1a, 1b, 2a, and 2b:** AG1 to AG12, AG14,
+AG16, and AG17's limits and rates (of AG4, the shell's You › Agents is Part 3; `avioos agent create`,
 `avioos agent connect`, `avioos mcp --agent`, AG6's words on `/approve` and the CLI, AG17's
 rates of 120/min per agent and 240/min per owner's agents across every door — atomic approximate
-sliding-window counter in PostgreSQL's `agent_rate` table and in-process on SQLite — and Part 2a's
-server-side held calls on every door for AG7 to AG10 are built; store format 10, ST4; seed revision
-14, SU5). **Not built yet:** AG14 (held calls in `/me/asks` and the shell's Waiting, Part 2b);
-AG13 (Activity › Agents, Part 3); and AG15 (macOS notification helper, Part 4). How each built rule
-is answered is in "As built (Part 1a)", "As built (Part 1b)", and "As built (Part 2a)" below.
+sliding-window counter in PostgreSQL's `agent_rate` table and in-process on SQLite — Part 2a's
+server-side held calls on every door for AG7 to AG10, and Part 2b's AG14 Waiting in `/me/asks`,
+`watch: { asks: true }`, and the shell's Waiting and Home views are built; store format 10, ST4;
+seed revision 14, SU5). **Not built yet:** AG13 (You › Agents and Activity › Agents, Part 3); and
+AG15 (macOS notification helper, Part 4). How each built rule is answered is in "As built (Part 1a)",
+"As built (Part 1b)", "As built (Part 2a)", and "As built (Part 2b)" below.
 
 ### The agent
 
@@ -270,6 +276,14 @@ is answered is in "As built (Part 1a)", "As built (Part 1b)", and "As built (Par
 | AG7, AG8: hold rules on every door & API management | `src/server/agents/holds.ts`, `spec.ts`, `agents.ts`, `kept.ts`: hold rules (`holds`) are exposed on `shownAgent`, accepted on `POST /api/v1/me/agents` (defaulting to `NEW_HOLDS`), and editable on `PATCH /api/v1/me/agents/:id` (narrowing without proof, widening requiring A27 fresh proof, fail-closed for AG8's `under`→`move` interaction). `matchesHold` runs after AG2 and AG3 on every door (`changes.ts` for API & `/mcp` writes, `gateway/answers.ts` and `mcp/tools.ts` for flow runs, `runs/message.ts` for messages to runs); any call AG2 or AG3 refuses is refused, never held. Runs begun by an agent via an owner-allowed held call record `allowed_agent` on the `Run` doc so subsequent messages from that agent to that run are not held again (AG8). |
 | AG9: held call storage, limits, and agent reads | `src/server/agents/held.ts`, `held-answer.ts`: matched calls are kept as `atom.held_call` at `held/<owner>/<id>` in the same transaction that checked them, storing base64-encoded JSON arguments (`args_b64`, ≤ 512 KiB raw JSON else `413 request.too_large`, stripped once ended so state transitions stay well below `DOC_LIMIT`), touched-atom/ancestor/subtree/move/run/message snapshots, submitting key scope, optional `reason` (≤ 200 code points, AS1 plain text, no `U+E0000..U+E007F`), and `until` (5 min–7 days, default 24 h). In the same transaction: caps of 32 waiting/agent and 100 waiting/owner (`409 held_call.full`), 10 new/min/agent (`429 held_call.too_fast` with `Retry-After` and `{ error, wait }`), and pruning of ended calls (> 30 days or > 200 per agent, oldest first). Answered `202 { status: "waiting", held_call: { id, until } }` on API/gateway/runs and as the structured result on `/mcp`. Agents read their own via `GET /api/v1/held-calls/:id`, MCP tool `held_call_get`, and read-only resource `held-call://<id>` (`resources/templates/list` advertises `held-call://{id}` only to agents; `resources/subscribe` remains `atom://<id>` in Part 2a; state and outcome only; another's answers `404` / `-32002` before any other failure). |
 | AG10: owner answers, staleness, two-phase runs, and DI14 sweeper | `src/server/agents/held-answer.ts`, `held.ts`, `asker.ts` (`asAllowedAgent`), `kernel.ts`/`postgres.ts` (`subtreeSummary`): session-only (`withSession`, `Origin: null` refused `403 request.forged` before auth): `POST /api/v1/held-calls/:id/answer`, `POST /api/v1/held-calls/answer` (1–10 ids; one A27 proof allows up to 10 deletes of one agent together, each executed and answered on its own), and `POST /api/v1/me/agents/:id/refuse-waiting` (no proof). Allow runs a single CAS transaction (`waiting → allowing`), re-checks agent/owner/submitting-key standing (`token.ended` if key revoked) and AG2/AG3/T1–T15, compares kept snapshots (revisions, ancestor paths, move places, delete subtree count to 10,000 + newest C5 change via `subtreeSummary`, flow version/digest/file/flow, run leg/revision -> `409 held_call.stale` if anything differs), and executes atom/message writes inside a nested savepoint (`tx.transaction`) recording `by: agent, for: owner, allowed_by: owner` (AG12). Flow runs commit `allowing`, then take a second CAS transaction (`allowing → started`) and start outside any write transaction; if ended `lost` meanwhile, Tx 2 refuses `410 held_call.ended` and never starts the run. `openHeldCalls` arms a single timer only while any call is `waiting`, `allowing`, or `started` (0 timers at idle on SQLite, DI14; quiet 60 s dead-peer sweep on PostgreSQL), CAS-ending expired calls as `expired`, 5-minute `allowing` calls as `lost`, and 10-minute stranded `started` calls as `lost` by nobody (C3). Stopping an agent (`stopAgent`, AG11) ends its already-expired held calls as `expired` by nobody and live `waiting` held calls as `not_allowed` by who stopped it (or nobody on `until` lapse) in the same transaction; an already-done allow stands. No store format bump (`FORMAT` stays 10). |
+
+## As built (Part 2b)
+
+| | |
+| --- | --- |
+| AG14: `/api/v1/me/asks` and `/api/v1/me/asks/:id` | `src/server/agents/held-asks.ts`, `src/server/runs/asks.ts`: `GET /api/v1/me/asks` interleaves flow asks (`kind: "ask"`) and the owner's waiting held calls (`kind: "held_call"`) in strict `(until ?? Infinity, at, kind, id)` order via a two-pointer merge with a sealed v2 cursor (`atom:asks:v2\0<user>\0<about>`, fixed 41-byte payload; v1 cursors fail `unseal` cleanly with `400 page.invalid`). Header streaming skips `args_b64` until formatting only the returned page, hides calls of stopped or `until`-lapsed agents at 0 seconds, and filters `?about=<id>` to directly touched atoms. `GET /api/v1/me/asks/:id` falls through cleanly to `getWaitingHeldAsk` (zero DB reads for 12-char held-call IDs in `runOf`). Every touch payload is W3-filtered and bounded: delete counts only readable descendants via `tx.subtreeAs(..., "atom.get", ...)` and names up to 5; update omits `atom` and all `before` values when unreadable; run/message redact unreadable `entry` and never expose `key_digest`. |
+| AG14: `watch: { asks: true }` live updates | `src/server/watch/asks-watch.ts`: seeds `held/<owner>` waiting calls and `agents/<owner>` folders on `0 → 1` watchers and clears on `1 → 0` (LV9/DI14 zero idle reads or timers). Emits bare `{ kind: "changed", asks: true }` strictly to `w.user === ownerId` on `atom.held_call` waiting transitions and on `atom.agent` changes while that owner has waiting held calls — zero cross-owner leaks, zero pruning noise, and `held/` remains excluded from `after` catch-up (W14). |
+| AG14: Waiting and Home in the shell | `src/shell/held-copy.ts`, `src/shell/waiting-words.ts`, `src/shell/asks.ts`, `src/shell/asks-more.ts`, `src/shell/ui/components.tsx`, `src/shell/views/{ask-row,held-detail,waiting,home}.tsx`, `src/shell/views/waiting.css`, `src/shell/address.ts`: Home's `"Waiting for you"` and `/waiting` show agent requests alongside flow asks with `AgentIcon` (rounded square, distinguishing by shape not color), Atom's own action sentences, subline + `"Ends …"`, and zero agent `reason` in rows, titles, badges, ⌘K, or `document.title`. More than 3 waiting requests from one agent group into `"<Agent> · N waiting"` with a sibling **Don't Allow All** button (zero nested buttons, ≥ 44 px targets, concurrent `404`/`410` -> calm info banner). Opened requests (`HeldDetail`, lazy in the `waiting` chunk so Home stays under SH4's 150 KiB budget) show W3 touch cards, `"Deleted atoms can’t be brought back."`, an isolated RTL-safe `"<Agent> says"` reason block (≤ 200 code points), sticky thumb-reach action buttons naming the act, one-press passkey-prefetched A27 confirmation on delete (`POST /api/v1/me/proof/passkey/options` prefetched on view open, `navigator.credentials.get()` invoked synchronously before any `await`, falling back cleanly to inline password/TOTP), non-yanking `409 held_call.stale` / `410 held_call.ended` info banners, and a quiet **Stop \<Agent\>…** `Sheet` with `focus="cancel"` (Enter never stops; concurrent `404`/`410` -> calm info banner). Forbidden shell words (`held call`, `hold rule`, `token`, `allowing`, `Touch ID`, `Face ID`, `atom.held_call`, `atom.agent`) are guarded in `src/server/shell-words.test.ts`. |
 
 ## What people see
 
@@ -343,8 +357,9 @@ words stay a person's (UX1 to UX22):
    (built): AG7 to AG10 on the server (hold rules on every door and editable over the API, held call
    storage and limits, agent reads over REST and `/mcp`, owner session-only single/batch answers and
    `refuse-waiting`, staleness checks, two-phase flow starts, stop-time cancellation, and DI14
-   zero-timer-at-idle expiry/lost look; format stays 10). **2b** (planned): AG14 (held calls in
-   `/me/asks` and the shell's Waiting).
+   zero-timer-at-idle expiry/lost look; format stays 10). **2b** (built): AG14 (held calls in
+   `/me/asks`, `/me/asks/:id`, `watch: { asks: true }`, and the shell's Waiting and Home views;
+   format stays 10, seed rev stays 14).
 3. **The shell's You › Agents and Activity › Agents:** AG13 (with putting back) and "What people see". The design
    director reads it.
 4. **The notification on the Mac:** AG15, the helper in `avioos.app` and the release job. The
@@ -378,7 +393,12 @@ Built (Part 2a):
 - `src/server/cluster.test.ts`: AG9/AG10 two PostgreSQL replicas serializing allow-on-A vs refuse-on-B, concurrent allows across A & B, and concurrent expiry `look()` via CAS;
 - Updated Part 1a hold assertions in `src/server/agents.test.ts`, `src/server/mcp.test.ts`, `src/server/runs.test.ts`, and `src/server/flows-run.test.ts` to verify `202` waiting and structured `status: "waiting"` results on `/mcp`.
 
-Planned: AG14 held calls in `/me/asks` and the shell's Waiting (Part 2b), `src/server/shell-agents.test.ts` (AG13, AG14), and `src/cli/bundle.test.ts` for the helper in `avioos.app` (AG15).
+Built (Part 2b):
+- `src/server/held-asks.test.ts`: AG14 interleaved `/api/v1/me/asks` deadline ordering and v2 cursor pagination, v1 cursor `400 page.invalid` rejection, `?about=<id>` direct-touch filtering, `/api/v1/me/asks/:id` single read, 0-second hiding of stopped/lapsed agents, W3 redaction (readable-only delete descendant count & named items, unreadable update `atom` + `before` omission, unreadable run/message `entry` redaction and zero `key_digest`), and `watch: { asks: true }` strictly owner-only live notifications (zero cross-owner leaks, zero pruning noise, zero `after` catch-up leakage);
+- `src/server/shell-asks.test.ts` (`AG14` real Chrome): Home & `/waiting` `AgentIcon` (`<rect rx="4">`), Atom's action sentences, zero `reason` leakage in rows/Home/`document.title`, RTL Arabic reason overflow check across phone (390×844), tablet (820×1180), and desktop (1280×800) in light & dark, delete A27 password fallback, passkey challenge prefetch + synchronous one-press `navigator.credentials.get()` + cancel fallback, live arrival via `watch: { asks: true }`, move refusal announcement, `> 3` agent grouping (`<Agent> · N waiting`) with ≥ 44 px sibling **Don't Allow All** (zero nested buttons), **Stop** sheet (`focus="cancel"`, Enter never stops), `409 held_call.stale` non-yanking info banner, and concurrent `404`/`410` calm info banners on Stop and Don't Allow All;
+- `src/server/shell-words.test.ts`, `src/server/shell-design.test.ts`, and `src/server/shell.test.ts`: forbidden-jargon guard (`allowing`, `Touch ID`, `Face ID`, `atom.held_call`, `atom.agent`), token/rem/target/contrast checks, and SH4 ≤ 150 KiB Home payload check.
+
+Planned: `src/server/shell-agents.test.ts` (Part 3: You › Agents and Activity › Agents, AG13) and `src/cli/bundle.test.ts` for the helper in `avioos.app` (Part 4: AG15).
 
 ## Related
 

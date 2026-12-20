@@ -5,7 +5,8 @@
 // back closes them. Going up a stack by its
 // way back takes the step the browser's back would, and never adds one.
 
-import { activeAsk, activeAskGone, asksList, loadAsks } from "./asks";
+import { activeAsk, activeAskGone, asksList, loadAsks, waitingId } from "./asks";
+import { waitingTitle } from "./held-copy";
 import { nameOf } from "./names";
 import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
@@ -103,7 +104,7 @@ export function addressOf(view: View): string {
 
 /** The view shown now. */
 export function here(): View {
-  if (place.value === "waiting") return { place: "waiting", id: activeAsk.value?.run.id ?? null };
+  if (place.value === "waiting") return { place: "waiting", id: activeAsk.value !== null ? waitingId(activeAsk.value) : null };
   if (place.value === "atoms") return { place: "atoms", id: way.value.at(-1)?.id ?? null };
   if (place.value === "sites") return { place: "sites", id: site.value?.id ?? null };
   if (place.value === "activity") return { place: "activity", tab: activity.value.tab, id: activity.value.id };
@@ -288,7 +289,7 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
       finish(first);
       return;
     }
-    const existing = asksList.value?.find(a => a.run.id === view.id);
+    const existing = asksList.value?.find(a => waitingId(a) === view.id);
     if (existing !== undefined) {
       activeAsk.value = existing;
       activeAskGone.value = false;
@@ -342,7 +343,7 @@ export function syncDocumentTitle(): void {
       ? "Home"
       : place.value === "waiting"
         ? activeAsk.value !== null
-          ? titleSay(activeAsk.value.say)
+          ? titleSay(waitingTitle(activeAsk.value, me.value?.directory))
           : "Waiting"
         : place.value === "activity"
           ? activity.value.id !== null && activityTitle.value !== null

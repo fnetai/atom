@@ -7,6 +7,8 @@
 
 import type { Change, Id } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
+import { HELD_CALL, HELD_FOLDER } from "../agents/held";
+import { AGENT, AGENT_FOLDER as AGENT_OWNER } from "../agents/kept";
 import { runsOf as runsMarkOf } from "../registry/runs";
 import { RUN, RUN_ENTRY, RUN_ROLES, runsOf, SOURCE } from "../runs/places";
 import { parseRunRolesAtom, principalBounds, readRunRoles, resolveGroupSuffix, type PrincipalBounds, type RunRoles } from "../runs/roles";
@@ -125,6 +127,12 @@ export function createAskWatchTracker(): AskWatchTracker {
   const rolesAtomToKey = new Map<Id, string>();
   /** Maps `run.entry` folder ID -> entry atom ID. */
   const entryFolderToEntry = new Map<Id, Id>();
+  /** AG14: Maps `held.owner` folder ID -> owner user ID. */
+  const heldFolderToOwner = new Map<Id, Id>();
+  /** AG14: Currently waiting `atom.held_call` atom ID -> owner user ID. */
+  const waitingHeld = new Map<Id, Id>();
+  /** AG14: Maps `agent.owner` folder ID -> owner user ID (for live agent rename/stop notifications). */
+  const agentFolderToOwner = new Map<Id, Id>();
 
   async function buildTracked(kernel: KernelReader, atomId: Id, folderId: Id, run: ReturnType<typeof runIn>): Promise<TrackedAsk> {
     const srcPlace = await kernel.place(run.source);
@@ -151,6 +159,9 @@ export function createAskWatchTracker(): AskWatchTracker {
     versionRoles.clear();
     rolesAtomToKey.clear();
     entryFolderToEntry.clear();
+    heldFolderToOwner.clear();
+    waitingHeld.clear();
+    agentFolderToOwner.clear();
   }
 
   async function seed(kernel: KernelReader, atChange: number): Promise<void> {
@@ -158,43 +169,84 @@ export function createAskWatchTracker(): AskWatchTracker {
     active = true;
     seededAt = atChange;
     const runs = await runsOf(kernel);
-    if (runs === null) return;
-    for (let after: string | undefined; ; ) {
-      const names = await kernel.namesOfChildren(runs.id, PAGE, after);
-      for (const name of names) {
-        const folder = await kernel.child(runs.id, name);
-        if (folder === null) continue;
-        if (folder.type === RUN_ENTRY) {
-          entryFolderToEntry.set(folder.id, name);
-          for (let next: string | undefined; ; ) {
-            const page = await kernel.children(folder.id, { limit: PAGE, ...(next === undefined ? {} : { after: next }) });
-            for (const atom of page.atoms) {
-              if (atom.type !== RUN_ROLES) continue;
-              const parsed = parseRunRolesAtom(atom);
-              const k = versionKey(name, atom.name);
-              rolesAtomToKey.set(atom.id, k);
-              if (parsed !== null) versionRoles.set(k, parsed);
+    if (runs !== null) {
+      for (let after: string | undefined; ; ) {
+        const names = await kernel.namesOfChildren(runs.id, PAGE, after);
+        for (const name of names) {
+          const folder = await kernel.child(runs.id, name);
+          if (folder === null) continue;
+          if (folder.type === RUN_ENTRY) {
+            entryFolderToEntry.set(folder.id, name);
+            for (let next: string | undefined; ; ) {
+              const page = await kernel.children(folder.id, { limit: PAGE, ...(next === undefined ? {} : { after: next }) });
+              for (const atom of page.atoms) {
+                if (atom.type !== RUN_ROLES) continue;
+                const parsed = parseRunRolesAtom(atom);
+                const k = versionKey(name, atom.name);
+                rolesAtomToKey.set(atom.id, k);
+                if (parsed !== null) versionRoles.set(k, parsed);
+              }
+              if (page.next === null) break;
+              next = page.next;
             }
-            if (page.next === null) break;
-            next = page.next;
+          } else if (folder.type === SOURCE) {
+            for (let next: string | undefined; ; ) {
+              const page = await kernel.children(folder.id, { limit: PAGE, ...(next === undefined ? {} : { after: next }) });
+              for (const atom of page.atoms) {
+                if (atom.type !== RUN) continue;
+                const run = runIn(atom);
+                if (run.state === "waiting" && run.ask !== undefined) {
+                  activeAsks.set(atom.id, await buildTracked(kernel, atom.id, folder.id, run));
+                }
+              }
+              if (page.next === null) break;
+              next = page.next;
+            }
           }
-        } else if (folder.type === SOURCE) {
+        }
+        if (names.length < PAGE) break;
+        after = names.at(-1);
+      }
+    }
+
+    // AG14: seed waiting held calls and owner folders so live notifications target strictly the owner.
+    const heldRoot = await kernel.placeByUrn("held");
+    if (heldRoot !== null) {
+      for (let after: string | undefined; ; ) {
+        const names = await kernel.namesOfChildren(heldRoot.id, PAGE, after);
+        for (const ownerId of names) {
+          const folder = await kernel.childPlace(heldRoot.id, ownerId);
+          if (folder === null || folder.type !== HELD_FOLDER) continue;
+          heldFolderToOwner.set(folder.id, ownerId);
           for (let next: string | undefined; ; ) {
             const page = await kernel.children(folder.id, { limit: PAGE, ...(next === undefined ? {} : { after: next }) });
             for (const atom of page.atoms) {
-              if (atom.type !== RUN) continue;
-              const run = runIn(atom);
-              if (run.state === "waiting" && run.ask !== undefined) {
-                activeAsks.set(atom.id, await buildTracked(kernel, atom.id, folder.id, run));
+              if (atom.type === HELD_CALL && atom.doc.state === "waiting") {
+                waitingHeld.set(atom.id, ownerId);
               }
             }
             if (page.next === null) break;
             next = page.next;
           }
         }
+        if (names.length < PAGE) break;
+        after = names.at(-1);
       }
-      if (names.length < PAGE) break;
-      after = names.at(-1);
+    }
+
+    const agentsRoot = await kernel.placeByUrn("agents");
+    if (agentsRoot !== null) {
+      for (let after: string | undefined; ; ) {
+        const names = await kernel.namesOfChildren(agentsRoot.id, PAGE, after);
+        for (const ownerId of names) {
+          const folder = await kernel.childPlace(agentsRoot.id, ownerId);
+          if (folder !== null && folder.type === AGENT_OWNER) {
+            agentFolderToOwner.set(folder.id, ownerId);
+          }
+        }
+        if (names.length < PAGE) break;
+        after = names.at(-1);
+      }
     }
   }
 
@@ -209,7 +261,24 @@ export function createAskWatchTracker(): AskWatchTracker {
   ): Promise<void> {
     if (!active || asksWatchers.length === 0) return;
     const runsRoot = (await runsOf(kernel))?.id ?? null;
+    const heldRoot = (await kernel.placeByUrn("held"))?.id ?? null;
+    const agentsRoot = (await kernel.placeByUrn("agents"))?.id ?? null;
     const bounds = await principalBounds(kernel);
+
+    const notifyOwner = (changeNumber: number, ownerId: Id): void => {
+      for (const w of asksWatchers) {
+        if (w.user !== ownerId || changeNumber <= w.since) continue;
+        const dirty = dirties.get(w)!;
+        if (!dirty.reset) dirty.asks = true;
+      }
+    };
+
+    const ownerHasWaitingHeld = (ownerId: Id): boolean => {
+      for (const owner of waitingHeld.values()) {
+        if (owner === ownerId) return true;
+      }
+      return false;
+    };
 
     const notifyFor = async (changeNumber: number, of: readonly string[], cfgA: RunRoles | undefined, cfgB?: RunRoles | undefined): Promise<void> => {
       for (const w of asksWatchers) {
@@ -330,6 +399,63 @@ export function createAskWatchTracker(): AskWatchTracker {
             await notifyFor(change.number, tracked.of, oldCfg, newCfg);
           }
           continue;
+        }
+        continue;
+      }
+
+      // 1b. AG14: changes inside `held` (secret folder — strictly owner-only notifications, zero leaks, zero pruning noise).
+      if (heldRoot !== null && change.path.includes(heldRoot)) {
+        if (change.type === HELD_FOLDER) {
+          if (change.kind === "removed") {
+            const ownerId = heldFolderToOwner.get(change.id) ?? change.name;
+            heldFolderToOwner.delete(change.id);
+            let hadWaiting = false;
+            for (const [hcId, owner] of [...waitingHeld.entries()]) {
+              if (owner !== ownerId) continue;
+              waitingHeld.delete(hcId);
+              hadWaiting = true;
+            }
+            if (hadWaiting) notifyOwner(change.number, ownerId);
+          } else {
+            heldFolderToOwner.set(change.id, change.name);
+          }
+          continue;
+        }
+        if (change.type === HELD_CALL) {
+          let ownerId = waitingHeld.get(change.id);
+          if (ownerId === undefined && change.parent_id !== null) {
+            ownerId = heldFolderToOwner.get(change.parent_id) ?? (await kernel.place(change.parent_id))?.name;
+            if (ownerId !== undefined) heldFolderToOwner.set(change.parent_id, ownerId);
+          }
+          if (ownerId === undefined) continue;
+          const wasWaiting = waitingHeld.has(change.id);
+          let isWaiting = false;
+          if (change.kind !== "removed") {
+            const atom = await kernel.get(change.id);
+            isWaiting = atom !== null && atom.type === HELD_CALL && atom.doc.state === "waiting";
+          }
+          if (isWaiting) waitingHeld.set(change.id, ownerId);
+          else waitingHeld.delete(change.id);
+          if (wasWaiting || isWaiting || change.kind === "created") {
+            notifyOwner(change.number, ownerId);
+          }
+        }
+        continue;
+      }
+
+      // 1c. AG14: changes inside `agents` (if the owner has waiting held calls, notify strictly that owner on rename/stop/removal).
+      if (agentsRoot !== null && change.path.includes(agentsRoot)) {
+        if (change.type === AGENT_OWNER) {
+          if (change.kind === "removed") agentFolderToOwner.delete(change.id);
+          else agentFolderToOwner.set(change.id, change.name);
+          continue;
+        }
+        if (change.type === AGENT && change.parent_id !== null) {
+          const ownerId = agentFolderToOwner.get(change.parent_id) ?? (await kernel.place(change.parent_id))?.name;
+          if (ownerId !== undefined) {
+            agentFolderToOwner.set(change.parent_id, ownerId);
+            if (ownerHasWaitingHeld(ownerId)) notifyOwner(change.number, ownerId);
+          }
         }
         continue;
       }

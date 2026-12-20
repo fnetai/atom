@@ -4,9 +4,11 @@
 
 import { signal } from "@preact/signals";
 import { api, type Answer } from "./api";
+import type { HeldCallAction, HeldCallItem, HeldTouch, HeldTouchAtom, HeldTouchDiff, HeldTouchPair } from "./held-copy";
 import { me } from "./state";
 import { NETWORK_FAILED, SESSION_ENDED } from "./common-words";
 export { askAttribution, askRowTime } from "./when";
+export type { HeldCallAction, HeldCallItem, HeldTouch, HeldTouchAtom, HeldTouchDiff, HeldTouchPair };
 
 export interface AskAnswer {
   name: string;
@@ -54,7 +56,8 @@ export interface AskFrom {
   source?: string;
 }
 
-export interface AskItem {
+export interface FlowAskItem {
+  kind?: "ask";
   run: { id: string };
   leg: number;
   say: string;
@@ -65,6 +68,21 @@ export interface AskItem {
   form?: AskForm;
   about?: AskAbout;
   from: AskFrom;
+}
+
+export type WaitingItem = FlowAskItem | HeldCallItem;
+export type AskItem = WaitingItem;
+
+export function isHeldCall(item: WaitingItem): item is HeldCallItem {
+  return item.kind === "held_call";
+}
+
+export function waitingId(item: WaitingItem): string {
+  return isHeldCall(item) ? item.id : item.run.id;
+}
+
+export function waitingKey(item: WaitingItem): string {
+  return isHeldCall(item) ? `hc:${item.id}` : `${item.run.id}:${item.leg}`;
 }
 
 export interface AskIssue {
@@ -95,12 +113,17 @@ const removedAt = new Map<string, number>();
 let inflight: { gen: number; who: string; passive: boolean; promise: Promise<void> } | null = null;
 let hooks: { onFirstPage: (items: readonly AskItem[], done: boolean) => void } | null = null;
 
-/** Filters out asks that were removed locally after `readSeq` began. */
-function dropRemoved(items: AskItem[], readSeq: number): AskItem[] {
+/** Filters out items that were removed locally after `readSeq` began. */
+function dropRemoved(items: WaitingItem[], readSeq: number): WaitingItem[] {
   if (removedAt.size === 0) return items;
   return items.filter(a => {
-    const seq = removedAt.get(`${a.run.id}:${a.leg}`);
-    return seq === undefined || seq <= readSeq;
+    const seq = removedAt.get(waitingKey(a));
+    if (seq !== undefined && seq > readSeq) return false;
+    if (isHeldCall(a)) {
+      const agSeq = removedAt.get(`agent:${a.agent.id}`);
+      if (agSeq !== undefined && agSeq > readSeq) return false;
+    }
+    return true;
   });
 }
 
@@ -114,17 +137,20 @@ export function askBadge(): { badge?: string; ariaLabel: string; findDetail?: st
   return { badge: String(n), ariaLabel: `Waiting, ${n}`, findDetail: `${n} waiting` };
 }
 
-function sameAsk(a: AskItem, b: AskItem): boolean {
+function sameAsk(a: WaitingItem, b: WaitingItem): boolean {
+  if (isHeldCall(a) || isHeldCall(b)) {
+    return isHeldCall(a) && isHeldCall(b) && a.id === b.id && a.until === b.until && a.agent.name === b.agent.name && a.reason === b.reason && JSON.stringify(a.touch) === JSON.stringify(b.touch);
+  }
   return a.run.id === b.run.id && a.leg === b.leg && a.asked_at === b.asked_at && a.until === b.until && a.say === b.say && a.about?.id === b.about?.id && a.about?.name === b.about?.name;
 }
 
 /** Preserves object identity for unchanged items so focus/selection never flickers on live refresh (LV6). */
-function mergeAsks(prev: readonly AskItem[] | null, next: AskItem[]): AskItem[] {
+function mergeAsks(prev: readonly WaitingItem[] | null, next: WaitingItem[]): WaitingItem[] {
   if (prev === null) return next;
-  const byId = new Map(prev.map(a => [a.run.id, a]));
+  const byId = new Map(prev.map(a => [waitingId(a), a]));
   let changed = prev.length !== next.length;
   const merged = next.map((item, i) => {
-    const old = byId.get(item.run.id);
+    const old = byId.get(waitingId(item));
     if (old !== undefined && sameAsk(old, item)) {
       if (prev[i] !== old) changed = true;
       return old;
@@ -132,7 +158,7 @@ function mergeAsks(prev: readonly AskItem[] | null, next: AskItem[]): AskItem[] 
     changed = true;
     return item;
   });
-  return changed ? merged : (prev as AskItem[]);
+  return changed ? merged : (prev as WaitingItem[]);
 }
 
 /** Extracts the contract error code from an `Answer` (`network.failed` when offline). */

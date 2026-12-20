@@ -707,6 +707,16 @@ export function WaitingIcon({ kind }: { kind?: boolean } = {}) {
   );
 }
 
+/** AG14 ("What people see"): rounded-square sign telling an agent's request from a flow's ask by shape, not color. */
+export function AgentIcon({ kind }: { kind?: boolean } = {}) {
+  return (
+    <svg class={kind ? "icon kind" : "icon"} viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="4" y="4" width="16" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" />
+      <circle cx="12" cy="12" r="2.5" fill="none" stroke="currentColor" stroke-width="1.75" />
+    </svg>
+  );
+}
+
 /** AC8, AC9: pulse waveform icon for Activity place and EmptyView. */
 export function ActivityIcon() {
   return (
