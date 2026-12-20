@@ -1,0 +1,576 @@
+// AG14 (Agents Part 2b — server): waiting held calls in `GET /api/v1/me/asks`,
+// `GET /api/v1/me/asks/:id`, v2 sealed cursor (rejecting v1 cleanly with `400 page.invalid`),
+// W3 redaction (readable-only delete descendant counts, update before-redaction, entry redaction,
+// no `key_digest`), `?about=` filtering, 0-second lapsed-agent hiding, and owner-only
+// `watch: { asks: true }` live notifications with zero cross-owner or pruning noise.
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Id } from "../../contract/model";
+import { archive } from "./registry/files/testing";
+import { seal } from "./secrets";
+import { type Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+import { hashOf, keepPassword } from "./store/passwords";
+import { makeToken } from "./store/tokens";
+
+const PASSWORD = "held-asks-server-password-123";
+const FLOW_FILE = "package/dist/index.js";
+
+const FLOW_CODE = `
+export default class Engine {
+  constructor(ctx) { this.ctx = ctx; }
+  flow(name) {
+    if (name === "askflow") {
+      return {
+        run: async params => {
+          if (this.ctx.run?.message) return { ok: true };
+          return this.ctx.wait({
+            until: params.until,
+            ask: {
+              of: "approver",
+              say: params.say ?? "Approve deployment?",
+              about: params.about,
+              answers: [{ name: "approve", label: "Approve" }],
+            },
+          });
+        },
+      };
+    }
+    if (name === "waitmsg") {
+      return {
+        run: async () => {
+          if (this.ctx.run?.leg === 1) return this.ctx.wait({ for: ["go"], tell: { key: this.ctx.run.key } });
+          return { done: true };
+        },
+      };
+    }
+    throw new Error("unknown " + name);
+  }
+}
+`;
+
+type Session = { cookie: string; guard: string; userId: Id };
+
+const dirs: string[] = [];
+afterAll(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+
+async function makeEnv() {
+  const dir = mkdtempSync(join(tmpdir(), "atom-held-asks-"));
+  dirs.push(dir);
+  let nowMs = Date.now();
+  const clock = () => nowMs;
+  const log: Log = { info() {}, error() {} };
+  const atom: Started = await start(
+    readSettings({
+      AVIOOS_STORE: join(dir, "store.sqlite"),
+      AVIOOS_FILES: join(dir, "files"),
+      AVIOOS_KEY_FILE: join(dir, "key"),
+      AVIOOS_PORT: "0",
+      AVIOOS_GATEWAY_HOSTS: "api.localhost",
+    }),
+    log,
+    { flows: { now: clock }, mcp: { now: clock }, agents: { now: clock } },
+  );
+
+  const req = async (
+    method: string,
+    path: string,
+    opts: { session?: Session; token?: string; body?: unknown; headers?: Record<string, string>; host?: string } = {},
+  ) => {
+    const headers: Record<string, string> = { ...(opts.headers ?? {}) };
+    if (opts.host) headers.host = opts.host;
+    if (opts.session) {
+      headers.cookie = `${atom.gate.cookie}=${opts.session.cookie}`;
+      headers.origin ??= atom.origin;
+      headers["x-atom-guard"] = opts.session.guard;
+    } else if (opts.token) {
+      headers.authorization = `Bearer ${opts.token}`;
+    }
+    let body: string | undefined;
+    if (opts.body !== undefined) {
+      headers["content-type"] = "application/json";
+      body = JSON.stringify(opts.body);
+    }
+    const res = await fetch(`http://127.0.0.1:${atom.port}${path}`, { method, headers, body });
+    const text = await res.text();
+    let parsed: any = text;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      // raw text
+    }
+    return { status: res.status, headers: res.headers, body: parsed };
+  };
+
+  const makeUser = async (name: string, isAdmin = false): Promise<Session> => {
+    const users = (await atom.kernel.byUrn("users"))!;
+    const hash = await hashOf(atom.key, PASSWORD);
+    const userId = await atom.kernel.transaction(async tx => {
+      const u = await tx.create({ parent_id: users.id, doc: { name, type: "atom.user" } });
+      await keepPassword(tx, u.id, hash);
+      const userdirs = (await tx.byUrn("userdirs"))!;
+      const udir = await tx.create({ parent_id: userdirs.id, doc: { name: u.id, type: "atom.user.directory" } });
+      const rbac = (await tx.byUrn("rbac"))!;
+      const list = await tx.create({ parent_id: rbac.id, doc: { name: udir.id, type: "atom.rbac" } });
+      const ownerRole = (await tx.byUrn("role/owner"))!;
+      const adminGroup = (await tx.byUrn("group/administrators"))!;
+      await tx.create({ parent_id: list.id, doc: { name: u.id, type: "atom.rbac.user", role_id: ownerRole.id } });
+      await tx.create({ parent_id: list.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+      if (isAdmin) {
+        const members = (await tx.byUrn("group/administrators/members"))!;
+        await tx.create({ parent_id: members.id, doc: { name: u.id, type: "atom.group.member", user_id: u.id } });
+      }
+      return u.id;
+    });
+    const login = await req("POST", "/api/v1/sign-in/password", { body: { name, password: PASSWORD } });
+    expect(login.status).toBe(200);
+    const cookie = login.headers.getSetCookie()[0]!.split(";")[0]!.split("=").slice(1).join("=");
+    return { cookie, guard: String(login.body.guard), userId };
+  };
+
+  const admin = await makeUser("admin-ha", true);
+  const owner = await makeUser("owner-ha", false);
+  const other = await makeUser("other-ha", false);
+
+  const adminToken = await atom.kernel.transaction(async tx =>
+    (await makeToken(tx, admin.userId, { label: "admin-gw", permissions: ["atom.get", "atom.list", "address.open"], atoms: null, days: 30 })).token,
+  );
+
+  const userdirs = (await atom.kernel.byUrn("userdirs"))!;
+  const ownerDir = (await atom.kernel.child(userdirs.id, owner.userId))!.id;
+
+  const sharedDir = await atom.kernel.transaction(async tx => {
+    const folder = await tx.create({ parent_id: ownerDir, doc: { name: "Shared", type: "atom.folder" } });
+    const rbac = (await tx.byUrn("rbac"))!;
+    const list = await tx.create({ parent_id: rbac.id, doc: { name: folder.id, type: "atom.rbac" } });
+    const ownerRole = (await tx.byUrn("role/owner"))!;
+    const pubRole = (await tx.byUrn("role/publisher"))!;
+    const adminGroup = (await tx.byUrn("group/administrators"))!;
+    await tx.create({ parent_id: list.id, doc: { name: owner.userId, type: "atom.rbac.user", role_id: ownerRole.id } });
+    await tx.create({ parent_id: list.id, doc: { name: other.userId, type: "atom.rbac.user", role_id: pubRole.id } });
+    await tx.create({ parent_id: list.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+    return folder.id;
+  });
+
+  // Publish flow package with `approver` mapped to `owner`.
+  const sent = archive([
+    { path: FLOW_FILE, content: FLOW_CODE },
+    { path: "package/VERSION", content: "1.0.0" },
+  ]);
+  expect(
+    (
+      await fetch(`http://127.0.0.1:${atom.port}/api/v1/registry/@acme/ops/files/${sent.digest}`, {
+        method: "PUT",
+        headers: {
+          cookie: `${atom.gate.cookie}=${admin.cookie}`,
+          origin: atom.origin,
+          "x-atom-guard": admin.guard,
+          "content-type": "application/gzip",
+          "content-length": String(sent.bytes.byteLength),
+        },
+        body: sent.bytes,
+      })
+    ).status,
+  ).toBeLessThan(202);
+  expect((await req("PUT", "/api/v1/registry/@acme/ops/1.0.0", { session: admin, body: { kind: "fnet.flow", files: { build: sent.digest } } })).status).toBe(201);
+  expect(
+    (
+      await req("PUT", "/api/v1/registry/@acme/ops/1.0.0/runs", {
+        session: admin,
+        body: { runs: true, file: FLOW_FILE, flows: ["askflow", "waitmsg"], roles: { approver: [`user:${owner.userId}`] }, current: PASSWORD },
+      })
+    ).status,
+  ).toBe(200);
+
+  const gw = (await atom.kernel.byUrn("gateway"))!;
+  const hostId = String((await req("POST", "/api/v1/atoms", { session: admin, body: { parent_id: gw.id, doc: { name: "api.localhost", type: "gateway.host" } } })).body.id);
+  await req("POST", "/api/v1/atoms", {
+    session: admin,
+    body: { parent_id: hostId, doc: { name: "ask", type: "gateway.address", serves: { flow: { of: "@acme/ops", version: "1.0.0", flow: "askflow", methods: ["POST"] } } } },
+  });
+  await req("POST", "/api/v1/atoms", {
+    session: admin,
+    body: { parent_id: hostId, doc: { name: "msg", type: "gateway.address", serves: { flow: { of: "@acme/ops", version: "1.0.0", flow: "waitmsg", methods: ["POST"] } } } },
+  });
+
+  // Grant `owner` `address.open` on `api.localhost` so owner and owner's agent can invoke gateway addresses.
+  await atom.kernel.transaction(async tx => {
+    const rbac = (await tx.byUrn("rbac"))!;
+    const list = await tx.create({ parent_id: rbac.id, doc: { name: hostId, type: "atom.rbac" } });
+    const visitor = (await tx.byUrn("role/visitor"))!;
+    const ownerRole = (await tx.byUrn("role/owner"))!;
+    const adminGroup = (await tx.byUrn("group/administrators"))!;
+    await tx.create({ parent_id: list.id, doc: { name: owner.userId, type: "atom.rbac.user", role_id: visitor.id } });
+    await tx.create({ parent_id: list.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+  });
+
+  let seq = 0;
+  const makeAgent = async (session: Session, opts: { name?: string; until?: string } = {}) => {
+    const a = await req("POST", "/api/v1/me/agents", {
+      session,
+      body: {
+        name: opts.name ?? `Code Agent ${++seq}`,
+        permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "address.open"],
+        ...(opts.until ? { until: opts.until } : {}),
+        current: PASSWORD,
+      },
+    });
+    expect(a.status).toBe(201);
+    const k = await req("POST", `/api/v1/me/agents/${a.body.id}/keys`, {
+      session,
+      body: { name: `key-${seq}`, current: PASSWORD },
+    });
+    expect(k.status).toBe(201);
+    return { id: String(a.body.id), token: String(k.body.token) };
+  };
+
+  return {
+    atom,
+    admin,
+    adminToken,
+    owner,
+    other,
+    ownerDir,
+    sharedDir,
+    clock,
+    advance: (ms: number) => {
+      nowMs += ms;
+    },
+    req,
+    makeAgent,
+  };
+}
+
+describe("Agents Part 2b (AG14): held calls in /me/asks and watch: { asks: true }", () => {
+  test("AG14: interleaved /me/asks pagination, v2 cursor rejecting v1 with 400 page.invalid, ?about=, /me/asks/:id, and 0s lapsed hiding", async () => {
+    const env = await makeEnv();
+    try {
+      const ag = await env.makeAgent(env.owner, { name: "Code Agent" });
+      const target = String((await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "Report", type: "atom", v: 1 } } })).body.id);
+
+      // Create 2 flow asks and 2 held calls with staggered `until` deadlines so they interleave cleanly!
+      const u1 = new Date(env.clock() + 10 * 60_000).toISOString();
+      const u2 = new Date(env.clock() + 20 * 60_000).toISOString();
+      const u3 = new Date(env.clock() + 30 * 60_000).toISOString();
+      const u4 = new Date(env.clock() + 40 * 60_000).toISOString();
+
+      const ask1 = await env.req("POST", "/ask", { token: env.adminToken, host: "api.localhost", body: { until: u1, say: "First flow ask", about: target } });
+      expect(ask1.status).toBe(202);
+      const ask1Id = String(ask1.body.run.id);
+
+      const hc1Res = await env.req("PATCH", `/api/v1/atoms/${target}`, {
+        token: ag.token,
+        body: { doc: { name: "Report", type: "atom", v: 2 }, reason: "Refresh Q4 numbers", until: u2 },
+      });
+      expect(hc1Res.status).toBe(202);
+      const hc1Id = String(hc1Res.body.held_call.id);
+
+      const ask2 = await env.req("POST", "/ask", { token: env.adminToken, host: "api.localhost", body: { until: u3, say: "Second flow ask" } });
+      expect(ask2.status).toBe(202);
+      const ask2Id = String(ask2.body.run.id);
+
+      const hc2Res = await env.req("POST", "/api/v1/atoms", {
+        token: ag.token,
+        body: { parent_id: env.sharedDir, doc: { name: "Draft", type: "atom" }, until: u4 },
+      });
+      expect(hc2Res.status).toBe(202);
+      const hc2Id = String(hc2Res.body.held_call.id);
+
+      // Paginate 2 at a time -> exact deadline-interleaved order [ask1, hc1, ask2, hc2] with no duplicates!
+      const p1 = await env.req("GET", "/api/v1/me/asks?limit=2", { session: env.owner });
+      expect(p1.status).toBe(200);
+      expect(p1.body.asks).toHaveLength(2);
+      expect(p1.body.asks[0].kind).toBe("ask");
+      expect(p1.body.asks[0].run.id).toBe(ask1Id);
+      expect(p1.body.asks[1].kind).toBe("held_call");
+      expect(p1.body.asks[1].id).toBe(hc1Id);
+      expect(p1.body.asks[1].agent).toEqual({ id: ag.id, name: "Code Agent" });
+      expect(p1.body.asks[1].reason).toBe("Refresh Q4 numbers");
+      expect(p1.body.asks[1].needs_proof).toBe(false);
+      expect(typeof p1.body.next).toBe("string");
+
+      const p2 = await env.req("GET", `/api/v1/me/asks?limit=2&after=${encodeURIComponent(p1.body.next)}`, { session: env.owner });
+      expect(p2.status).toBe(200);
+      expect(p2.body.asks).toHaveLength(2);
+      expect(p2.body.asks[0].kind).toBe("ask");
+      expect(p2.body.asks[0].run.id).toBe(ask2Id);
+      expect(p2.body.asks[1].kind).toBe("held_call");
+      expect(p2.body.asks[1].id).toBe(hc2Id);
+      expect(p2.body.next).toBeNull();
+
+      // Cursor v2: a v1 sealed cursor fails cleanly with 400 page.invalid (same as tampered), never 500 or silent restart.
+      const v1Plain = Buffer.alloc(39);
+      v1Plain[0] = 1;
+      v1Plain.writeBigInt64BE(BigInt(Date.parse(u1)), 1);
+      v1Plain.writeBigInt64BE(BigInt(env.clock()), 9);
+      v1Plain.write(ask1Id, 17, 22, "ascii");
+      const v1Cursor = seal(env.atom.key, `atom:asks:v1\0${env.owner.userId}\0`, v1Plain);
+      const v1Res = await env.req("GET", `/api/v1/me/asks?after=${encodeURIComponent(v1Cursor)}`, { session: env.owner });
+      expect(v1Res.status).toBe(400);
+      expect(v1Res.body).toEqual({ error: "page.invalid" });
+
+      // Foreign user's v2 cursor also fails cleanly with 400 page.invalid.
+      const foreignCur = await env.req("GET", `/api/v1/me/asks?after=${encodeURIComponent(p1.body.next)}`, { session: env.other });
+      expect(foreignCur.status).toBe(400);
+      expect(foreignCur.body).toEqual({ error: "page.invalid" });
+
+      // `?about=<target>` filters to ask1 (about target) + hc1 (updates target), excluding ask2 and hc2!
+      const aboutRes = await env.req("GET", `/api/v1/me/asks?about=${encodeURIComponent(target)}`, { session: env.owner });
+      expect(aboutRes.status).toBe(200);
+      expect(aboutRes.body.asks.map((a: any) => (a.kind === "held_call" ? a.id : a.run.id))).toEqual([ask1Id, hc1Id]);
+
+      // `GET /api/v1/me/asks/:id` returns owner's held call; foreign session gets 404; agent key gets 401 session.unknown.
+      const detail = await env.req("GET", `/api/v1/me/asks/${hc1Id}`, { session: env.owner });
+      expect(detail.status).toBe(200);
+      expect(detail.body.ask).toMatchObject({ kind: "held_call", id: hc1Id, action: "update", agent: { id: ag.id, name: "Code Agent" } });
+      expect((await env.req("GET", `/api/v1/me/asks/${hc1Id}`, { session: env.other })).status).toBe(404);
+      expect((await env.req("GET", `/api/v1/me/asks/${hc1Id}`, { token: ag.token })).status).toBe(401);
+
+      // 0-second lapsed-agent hiding: an agent whose `until` passed hides its waiting held calls immediately on read!
+      const shortUntil = new Date(env.clock() + 5 * 60_000).toISOString();
+      const shortAg = await env.makeAgent(env.owner, { name: "Temp Agent", until: shortUntil });
+      const shortHc = String(
+        (
+          await env.req("POST", "/api/v1/atoms", {
+            token: shortAg.token,
+            body: { parent_id: env.sharedDir, doc: { name: "TempNote", type: "atom" }, until: new Date(env.clock() + 60 * 60_000).toISOString() },
+          })
+        ).body.held_call.id,
+      );
+      expect((await env.req("GET", `/api/v1/me/asks/${shortHc}`, { session: env.owner })).status).toBe(200);
+      env.advance(6 * 60_000);
+      expect((await env.req("GET", `/api/v1/me/asks/${shortHc}`, { session: env.owner })).status).toBe(404);
+      const afterLapse = await env.req("GET", "/api/v1/me/asks", { session: env.owner });
+      expect(afterLapse.body.asks.some((a: any) => a.id === shortHc)).toBe(false);
+
+      // 0-second stopped-agent hiding: stopping an agent hides its waiting held calls immediately on read!
+      const stopAg = await env.makeAgent(env.owner, { name: "Stoppable Agent" });
+      const stopHc = String(
+        (
+          await env.req("POST", "/api/v1/atoms", {
+            token: stopAg.token,
+            body: { parent_id: env.sharedDir, doc: { name: "StopNote", type: "atom" } },
+          })
+        ).body.held_call.id,
+      );
+      expect((await env.req("GET", `/api/v1/me/asks/${stopHc}`, { session: env.owner })).status).toBe(200);
+      expect((await env.req("POST", `/api/v1/me/agents/${stopAg.id}/stop`, { session: env.owner })).status).toBe(200);
+      expect((await env.req("GET", `/api/v1/me/asks/${stopHc}`, { session: env.owner })).status).toBe(404);
+      const afterStop = await env.req("GET", "/api/v1/me/asks", { session: env.owner });
+      expect(afterStop.body.asks.some((a: any) => a.id === stopHc)).toBe(false);
+    } finally {
+      await env.atom.stop();
+    }
+  }, 30_000);
+
+  test("AG14 W3: delete counts ONLY readable descendants (up to 5 named), update hides before-values when unreadable, run/message redact unreadable entry and omit key_digest", async () => {
+    const env = await makeEnv();
+    try {
+      const ag = await env.makeAgent(env.owner, { name: "Vault Guard" });
+
+      // 1) Delete folder with 7 readable children + 1 subfolder (with 3 children) that becomes unreadable to owner after hold!
+      const delFolder = String((await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.ownerDir, doc: { name: "Invoices", type: "atom.folder" } } })).body.id);
+      for (let i = 1; i <= 7; i++) {
+        await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: delFolder, doc: { name: `inv-0${i}`, type: "atom" } } });
+      }
+      const hiddenSubId = await env.atom.kernel.transaction(async tx => {
+        const hiddenSub = await tx.create({ parent_id: delFolder, doc: { name: "SecretSub", type: "atom.folder" } });
+        for (let j = 1; j <= 3; j++) {
+          await tx.create({ parent_id: hiddenSub.id, doc: { name: `hidden-${j}`, type: "atom" } });
+        }
+        return hiddenSub.id;
+      });
+
+      const hcDel = String((await env.req("DELETE", `/api/v1/atoms/${delFolder}`, { token: ag.token })).body.held_call.id);
+      // Now revoke owner's `atom.get` on `SecretSub` (granting only administrators) so W3 must exclude SecretSub + its 3 children!
+      await env.atom.kernel.transaction(async tx => {
+        const rbac = (await tx.byUrn("rbac"))!;
+        const list = await tx.create({ parent_id: rbac.id, doc: { name: hiddenSubId, type: "atom.rbac" } });
+        const ownerRole = (await tx.byUrn("role/owner"))!;
+        const adminGroup = (await tx.byUrn("group/administrators"))!;
+        await tx.create({ parent_id: list.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+      });
+      const delDetail = await env.req("GET", `/api/v1/me/asks/${hcDel}`, { session: env.owner });
+      expect(delDetail.status).toBe(200);
+      expect(delDetail.body.ask.needs_proof).toBe(true);
+      expect(delDetail.body.ask.touch.atom).toMatchObject({ id: delFolder, name: "Invoices" });
+      // W3: ONLY the 7 readable children counted (NOT the 1 hiddenSub + 3 hidden children = 11 total in raw snapshot)!
+      expect(delDetail.body.ask.touch.descendants).toBe(7);
+      expect(delDetail.body.ask.touch.items).toHaveLength(5);
+      expect(delDetail.body.ask.touch.items.every((c: any) => !c.name.includes("Secret") && !c.name.includes("hidden"))).toBe(true);
+
+      // 2) Update: readable shows before -> after; once owner loses atom.get, atom & ALL before-values vanish!
+      const updAtom = String((await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "Plan", type: "atom", secretNote: "TOP-SECRET-BEFORE" } } })).body.id);
+      const hcUpd = String(
+        (
+          await env.req("PATCH", `/api/v1/atoms/${updAtom}`, {
+            token: ag.token,
+            body: { doc: { name: "Plan", type: "atom", secretNote: "AFTER-VAL" } },
+          })
+        ).body.held_call.id,
+      );
+      const readableUpd = await env.req("GET", `/api/v1/me/asks/${hcUpd}`, { session: env.owner });
+      expect(readableUpd.body.ask.touch.atom).toMatchObject({ id: updAtom, name: "Plan" });
+      expect(readableUpd.body.ask.touch.fields).toEqual([{ key: "secretNote", changed: "changed", before: "TOP-SECRET-BEFORE", after: "AFTER-VAL" }]);
+
+      // Revoke owner's read access to `updAtom` via a dedicated grant list granting only admin.
+      await env.atom.kernel.transaction(async tx => {
+        const rbac = (await tx.byUrn("rbac"))!;
+        const list = await tx.create({ parent_id: rbac.id, doc: { name: updAtom, type: "atom.rbac" } });
+        const ownerRole = (await tx.byUrn("role/owner"))!;
+        const adminGroup = (await tx.byUrn("group/administrators"))!;
+        await tx.create({ parent_id: list.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+      });
+      const redactedUpd = await env.req("GET", `/api/v1/me/asks/${hcUpd}`, { session: env.owner });
+      expect(redactedUpd.body.ask.touch.atom).toBeUndefined();
+      expect(JSON.stringify(redactedUpd.body.ask)).not.toContain("TOP-SECRET-BEFORE");
+      expect(redactedUpd.body.ask.touch.fields.every((f: any) => !("before" in f))).toBe(true);
+
+      // 3) Run + Message: entry redacted when owner lacks atom.get on registry entry; key_digest NEVER leaked!
+      const started = await env.req("POST", "/msg", { token: env.adminToken, host: "api.localhost", body: {} });
+      expect(started.status).toBe(202);
+      const hcRun = String((await env.req("POST", "/ask", { token: ag.token, host: "api.localhost", body: { foo: "bar" } })).body.held_call.id);
+      const hcMsg = String(
+        (
+          await env.req("POST", `/api/v1/runs/${started.body.run.id}/message`, {
+            token: ag.token,
+            body: { name: "go", key: started.body.tell.key, data: { note: "hi" } },
+          })
+        ).body.held_call.id,
+      );
+      const runDetail = await env.req("GET", `/api/v1/me/asks/${hcRun}`, { session: env.owner });
+      expect(runDetail.body.ask.touch.flow).toBe("askflow");
+      expect(runDetail.body.ask.touch.version).toBe("1.0.0");
+      expect(runDetail.body.ask.touch.params).toEqual([{ key: "foo", value: "bar" }]);
+      // Owner has no registry grant on `@acme/ops` -> `entry` omitted (W3)!
+      expect(runDetail.body.ask.touch.entry).toBeUndefined();
+
+      const msgDetail = await env.req("GET", `/api/v1/me/asks/${hcMsg}`, { session: env.owner });
+      expect(msgDetail.body.ask.touch.name).toBe("go");
+      expect(msgDetail.body.ask.touch.entry).toBeUndefined();
+      expect(JSON.stringify(msgDetail.body.ask)).not.toContain("key_digest");
+    } finally {
+      await env.atom.stop();
+    }
+  }, 30_000);
+
+  test("AG14 watch: { asks: true } notifies ONLY the owner on held call creation, answer, and agent rename/stop with zero cross-owner leaks, zero pruning noise, and W14 after exclusion", async () => {
+    const env = await makeEnv();
+    try {
+      const openWatch = async (session: Session, after?: string) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${env.atom.port}/api/v1/watch`, {
+          headers: { host: `localhost:${env.atom.port}`, cookie: `${env.atom.gate.cookie}=${session.cookie}`, origin: env.atom.origin },
+        } as unknown as string[]);
+        const msgs: any[] = [];
+        const ack = await new Promise<any>((resolve, reject) => {
+          ws.onopen = () => {
+            ws.send(JSON.stringify({ guard: session.guard, watch: { asks: true }, ...(after === undefined ? {} : { after }) }));
+          };
+          ws.onmessage = ev => {
+            const m = JSON.parse(String(ev.data));
+            msgs.push(m);
+            if (m.kind === "ready" || m.kind === "changed" || m.kind === "reset") resolve(m);
+          };
+          ws.onerror = e => reject(e);
+        });
+        return { ws, msgs, ack };
+      };
+
+      const wOwner = await openWatch(env.owner);
+      const wOther = await openWatch(env.other);
+      try {
+        const ag = await env.makeAgent(env.owner, { name: "Watch Agent" });
+        const ownerAsksBefore = wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length;
+        const otherAsksBefore = wOther.msgs.filter(m => m.kind === "changed" && m.asks === true).length;
+
+        // 1) Creating a held call notifies owner ONLY!
+        const hc = String(
+          (
+            await env.req("POST", "/api/v1/atoms", {
+              token: ag.token,
+              body: { parent_id: env.sharedDir, doc: { name: "watch-note", type: "atom" } },
+            })
+          ).body.held_call.id,
+        );
+        const deadline1 = Date.now() + 3000;
+        while (wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length <= ownerAsksBefore && Date.now() < deadline1) {
+          await Bun.sleep(40);
+        }
+        expect(wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length).toBeGreaterThan(ownerAsksBefore);
+        await Bun.sleep(250);
+        expect(wOther.msgs.filter(m => m.kind === "changed" && m.asks === true).length).toBe(otherAsksBefore);
+
+        // 2) Renaming the agent while it has a waiting held call notifies owner ONLY!
+        const ownerAsksBeforeRename = wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length;
+        expect((await env.req("PATCH", `/api/v1/me/agents/${ag.id}`, { session: env.owner, body: { name: "Renamed Agent" } })).status).toBe(200);
+        const deadline2 = Date.now() + 3000;
+        while (wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length <= ownerAsksBeforeRename && Date.now() < deadline2) {
+          await Bun.sleep(40);
+        }
+        expect(wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length).toBeGreaterThan(ownerAsksBeforeRename);
+
+        // 3) Refusing the held call notifies owner ONLY!
+        const ownerAsksBeforeRefuse = wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length;
+        expect((await env.req("POST", `/api/v1/held-calls/${hc}/answer`, { session: env.owner, body: { answer: "refuse" } })).status).toBe(200);
+        const deadline3 = Date.now() + 3000;
+        while (wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length <= ownerAsksBeforeRefuse && Date.now() < deadline3) {
+          await Bun.sleep(40);
+        }
+        expect(wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length).toBeGreaterThan(ownerAsksBeforeRefuse);
+        await Bun.sleep(250);
+        expect(wOther.msgs.filter(m => m.kind === "changed" && m.asks === true).length).toBe(otherAsksBefore);
+
+        // 4) Ended-call pruning emits ZERO `asks: true` noise!
+        const ownerAsksBeforePrune = wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length;
+        await env.atom.kernel.remove(hc);
+        await Bun.sleep(250);
+        expect(wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length).toBe(ownerAsksBeforePrune);
+
+        // 5) Stopping an agent while it has a waiting held call notifies owner ONLY; AND `after` catch-up never replays `held/` (W14)!
+        const cursorBeforeHeld2 = String(wOther.msgs.at(-1).cursor);
+        const hc2 = String(
+          (
+            await env.req("POST", "/api/v1/atoms", {
+              token: ag.token,
+              body: { parent_id: env.sharedDir, doc: { name: "watch-stop-note", type: "atom" } },
+            })
+          ).body.held_call.id,
+        );
+        expect(hc2.length).toBeGreaterThan(0);
+        const deadline4 = Date.now() + 3000;
+        while (wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length <= ownerAsksBeforePrune && Date.now() < deadline4) {
+          await Bun.sleep(40);
+        }
+        const ownerAsksBeforeStop = wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length;
+        expect((await env.req("POST", `/api/v1/me/agents/${ag.id}/stop`, { session: env.owner })).status).toBe(200);
+        const deadline5 = Date.now() + 3000;
+        while (wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length <= ownerAsksBeforeStop && Date.now() < deadline5) {
+          await Bun.sleep(40);
+        }
+        expect(wOwner.msgs.filter(m => m.kind === "changed" && m.asks === true).length).toBeGreaterThan(ownerAsksBeforeStop);
+        await Bun.sleep(200);
+        expect(wOther.msgs.filter(m => m.kind === "changed" && m.asks === true).length).toBe(otherAsksBefore);
+
+        // W14 `after` catch-up: reconnecting with `after` cursor from before `hc2` & stop must NEVER replay `held/` or `agents/` as `asks: true`.
+        const wCatchup = await openWatch(env.other, cursorBeforeHeld2);
+        try {
+          expect(wCatchup.ack.kind).toBe("ready");
+          expect(wCatchup.ack.asks).toBeUndefined();
+        } finally {
+          wCatchup.ws.close();
+        }
+      } finally {
+        wOwner.ws.close();
+        wOther.ws.close();
+      }
+    } finally {
+      await env.atom.stop();
+    }
+  }, 30_000);
+});

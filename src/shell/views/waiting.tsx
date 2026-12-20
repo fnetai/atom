@@ -14,21 +14,28 @@ import {
   asksError,
   asksList,
   asksNext,
+  isHeldCall,
   loadAsks,
+  waitingId,
+  waitingKey,
   type AskAnswer,
   type AskForm,
   type AskIssue,
-  type AskItem,
   type AskProperty,
+  type FlowAskItem,
+  type HeldCallItem,
+  type WaitingItem,
 } from "../asks";
-import { clearAskDraft, getAskDraft, loadMoreAsks, removeAskLocal, setAskDraft } from "../asks-more";
+import { clearAskDraft, getAskDraft, loadMoreAsks, removeAgentCallsLocal, removeAskLocal, setAskDraft } from "../asks-more";
 import { announce, plainShown } from "../announce";
+import { waitingTitle } from "../held-copy";
 import { isFolder } from "../kinds";
 import { focusViewTitle, nextSurvivingId, useListFocus } from "../live";
 import { nameOf } from "../names";
 import { remoteSignOut } from "../session";
 import { me, notice, openFind, seeking } from "../state";
 import {
+  AgentIcon,
   Banner,
   Button,
   Empty,
@@ -44,11 +51,13 @@ import { EmptyView } from "../ui/empty-view";
 import { Field } from "../ui/field";
 import { PickerField, RadioGroup, Toggle, type ChoiceOption } from "../ui/form-controls";
 import { columns, sideBar } from "../ui/layout";
+import { WAITING_WORDS } from "../waiting-words";
 import { saidUntilFully, saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";
 import { askIssueSentence } from "../ask-words";
 import { ASK_ANSWER_SENT, ASK_GONE_OPEN, said } from "../words";
 import { AskRow } from "./ask-row";
+import { HeldDetail } from "./held-detail";
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 const pad4 = (n: number) => String(n).padStart(4, "0");
@@ -173,7 +182,7 @@ function answerLabel(ans: AskAnswer, total: number, hasForm: boolean): string {
 }
 
 /** AS13, AS14: the ask detail & form view, rendered inside stack or desktop split pane. */
-function AskDetail({ ask, split, listRef }: { ask: AskItem; split: boolean; listRef: { current: HTMLElement | null } }) {
+function AskDetail({ ask, split, listRef }: { ask: FlowAskItem; split: boolean; listRef: { current: HTMLElement | null } }) {
   const runId = ask.run.id;
   const leg = ask.leg;
   const [values, setValues] = useState<Record<string, unknown>>(() => initialValues(runId, leg, ask.form));
@@ -290,7 +299,7 @@ function AskDetail({ ask, split, listRef }: { ask: AskItem; split: boolean; list
     }
 
     // Compute next surviving row BEFORE removing this ask from `asksList`.
-    const idsBefore = (asksList.value ?? []).map(a => a.run.id);
+    const idsBefore = (asksList.value ?? []).map(waitingId);
     const nextFocusId = nextSurvivingId(runId, idsBefore, idsBefore.filter(id => id !== runId));
 
     const res = await api<{ run?: { id: string }; leg?: number; error?: string; issues?: AskIssue[] }>(
@@ -301,7 +310,8 @@ function AskDetail({ ask, split, listRef }: { ask: AskItem; split: boolean; list
     submittingRef.current = false;
     if (!who || me.value?.id !== who) return;
 
-    const stillOpen = mountedRef.current && activeAsk.value?.run.id === runId && activeAsk.value?.leg === leg;
+    const currentOpen = activeAsk.value;
+    const stillOpen = mountedRef.current && currentOpen !== null && !isHeldCall(currentOpen) && currentOpen.run.id === runId && currentOpen.leg === leg;
 
     if (res.status === 202 || res.ok) {
       if (mountedRef.current) setSubmitting(null);
@@ -595,11 +605,47 @@ function DetailPane({ split, id, label, children }: { split: boolean; id: string
   );
 }
 
-/** AS11 to AS14: Waiting view (`/waiting` and `/waiting/<id>`). */
+type WaitingListEntry =
+  | { kind: "item"; item: WaitingItem }
+  | { kind: "group"; agent: { id: string; name: string }; items: HeldCallItem[] };
+
+/** AG14 ("What people see"): > 3 waiting requests from one agent collapse into one group row with Don't Allow All. */
+function groupWaitingItems(list: readonly WaitingItem[]): WaitingListEntry[] {
+  const byAgent = new Map<string, HeldCallItem[]>();
+  for (const item of list) {
+    if (!isHeldCall(item)) continue;
+    let bucket = byAgent.get(item.agent.id);
+    if (bucket === undefined) {
+      bucket = [];
+      byAgent.set(item.agent.id, bucket);
+    }
+    bucket.push(item);
+  }
+  const emittedGroups = new Set<string>();
+  const entries: WaitingListEntry[] = [];
+  for (const item of list) {
+    if (isHeldCall(item)) {
+      const bucket = byAgent.get(item.agent.id)!;
+      if (bucket.length > 3) {
+        if (!emittedGroups.has(item.agent.id)) {
+          emittedGroups.add(item.agent.id);
+          entries.push({ kind: "group", agent: item.agent, items: bucket });
+        }
+        continue;
+      }
+    }
+    entries.push({ kind: "item", item });
+  }
+  return entries;
+}
+
+/** AS11 to AS14, AG14: Waiting view (`/waiting` and `/waiting/<id>`). */
 export default function WaitingView() {
   const listRef = useRef<HTMLDivElement>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [refusingAgent, setRefusingAgent] = useState<string | null>(null);
 
   const list = asksList.value;
   const next = asksNext.value;
@@ -613,8 +659,15 @@ export default function WaitingView() {
     if (asksList.value === null && asksError.value === null) void loadAsks();
   }, []);
 
+  const entries = list !== null ? groupWaitingItems(list) : [];
+  const focusIds = entries.flatMap(e =>
+    e.kind === "item"
+      ? [waitingId(e.item)]
+      : [`group:${e.agent.id}`, ...(expandedGroups[e.agent.id] ? e.items.map(i => i.id) : [])],
+  );
+
   // LV6: recover focus inside the list when a focused row disappears live.
-  useListFocus(listRef, list?.map(a => a.run.id) ?? []);
+  useListFocus(listRef, focusIds);
 
   const handleLoadMore = async () => {
     if (loadingMore) return;
@@ -625,11 +678,114 @@ export default function WaitingView() {
     setMoreError(fail);
   };
 
-  // Stack detail view (the pane narrower than 62.5 rem) when an ask is open.
+  const toggleGroup = (agentId: string) => {
+    setExpandedGroups(prev => ({ ...prev, [agentId]: !prev[agentId] }));
+  };
+
+  const handleRefuseAll = async (agent: { id: string; name: string }, count: number) => {
+    if (refusingAgent !== null) return;
+    setRefusingAgent(agent.id);
+    const who = me.value?.id;
+    const res = await api<{ refused: number }>(`/api/v1/me/agents/${encodeURIComponent(agent.id)}/refuse-waiting`, { method: "POST" });
+    setRefusingAgent(null);
+    if (!who || me.value?.id !== who) return;
+
+    if (res.ok) {
+      removeAgentCallsLocal(agent.id);
+      if (activeAsk.value !== null && isHeldCall(activeAsk.value) && activeAsk.value.agent.id === agent.id) {
+        activeAskGone.value = true;
+      }
+      const refused = res.data?.refused ?? count;
+      announce(refused === 0 ? WAITING_WORDS.requestGone : WAITING_WORDS.requestRefusedAll(refused));
+      return;
+    }
+    if (res.status === 401) {
+      remoteSignOut();
+      return;
+    }
+    // AG14: concurrent stop/removal in another tab -> remove locally and show calm info banner, no error toast.
+    if (res.status === 404 || res.status === 410) {
+      removeAgentCallsLocal(agent.id);
+      if (activeAsk.value !== null && isHeldCall(activeAsk.value) && activeAsk.value.agent.id === agent.id) {
+        activeAskGone.value = true;
+      } else {
+        notice.value = { text: WAITING_WORDS.requestGone, tone: "info" };
+      }
+      return;
+    }
+    notice.value = { text: said(answerError(res)), tone: "failure" };
+  };
+
+  const renderEntries = (asSplit: boolean) =>
+    entries.map(entry => {
+      if (entry.kind === "item") {
+        const id = waitingId(entry.item);
+        return (
+          <AskRow
+            key={id}
+            ask={entry.item}
+            state={asSplit && open !== null && waitingId(open) === id ? "focus" : undefined}
+            onClick={() => go({ place: "waiting", id }, {}, !asSplit, asSplit ? null : "down")}
+          />
+        );
+      }
+      const isExpanded = Boolean(expandedGroups[entry.agent.id]);
+      const isRefusing = refusingAgent === entry.agent.id;
+      return (
+        <li class="row-item held-group-item" key={`group:${entry.agent.id}`}>
+          <div class="held-group-bar">
+            <button
+              class="row ask-row held-group-toggle"
+              type="button"
+              data-live-id={`group:${entry.agent.id}`}
+              aria-expanded={isExpanded ? "true" : "false"}
+              onClick={() => toggleGroup(entry.agent.id)}
+            >
+              <AgentIcon kind />
+              <span class="row-text">
+                <span class="ask-row-say">
+                  <bdi dir="auto">{plainShown(entry.agent.name)}</bdi> · {WAITING_WORDS.waitingCount(entry.items.length)}
+                </span>
+                <span class="row-detail">{isExpanded ? WAITING_WORDS.hideRequests : WAITING_WORDS.showRequests}</span>
+              </span>
+            </button>
+            <div class="held-group-action">
+              <Button
+                kind="plain"
+                busy={isRefusing}
+                disabled={refusingAgent !== null && !isRefusing}
+                label={`Don’t allow all requests from ${plainShown(entry.agent.name)}`}
+                onClick={() => void handleRefuseAll(entry.agent, entry.items.length)}
+              >
+                {WAITING_WORDS.dontAllowAll}
+              </Button>
+            </div>
+          </div>
+          {isExpanded ? (
+            <ul class="list held-group-children" aria-label={plainShown(entry.agent.name)}>
+              {entry.items.map(child => (
+                <AskRow
+                  key={child.id}
+                  ask={child}
+                  state={asSplit && open !== null && waitingId(open) === child.id ? "focus" : undefined}
+                  onClick={() => go({ place: "waiting", id: child.id }, {}, !asSplit, asSplit ? null : "down")}
+                />
+              ))}
+            </ul>
+          ) : null}
+        </li>
+      );
+    });
+
+  // Stack detail view (the pane narrower than 62.5 rem) when an ask or agent request is open.
   if (!split && open !== null) {
     return (
       <div class="waiting-view">
-        <AskDetail key={`${open.run.id}:${open.leg}`} ask={open} split={false} listRef={listRef} />
+        {isHeldCall(open) ? (
+          <HeldDetail key={waitingKey(open)} item={open} split={false} listRef={listRef} />
+        ) : (
+          <AskDetail key={waitingKey(open)} ask={open} split={false} listRef={listRef} />
+        )}
       </div>
     );
   }
@@ -680,8 +836,8 @@ export default function WaitingView() {
             {err}
           </Banner>
         ) : empty ? (
-          <EmptyView sign="waiting" title="Nothing is waiting for you">
-            Approvals and forms from flows will appear here.
+          <EmptyView sign="waiting" title={WAITING_WORDS.emptyTitle}>
+            {WAITING_WORDS.emptySubtitle}
           </EmptyView>
         ) : (
           <div class="waiting-split">
@@ -693,16 +849,7 @@ export default function WaitingView() {
                   {err}
                 </Banner>
               ) : list !== null && list.length > 0 ? (
-                <List label="Waiting">
-                  {list.map(ask => (
-                    <AskRow
-                      key={ask.run.id}
-                      ask={ask}
-                      state={open?.run.id === ask.run.id ? "focus" : undefined}
-                      onClick={() => go({ place: "waiting", id: ask.run.id }, {}, false)}
-                    />
-                  ))}
-                </List>
+                <List label="Waiting">{renderEntries(true)}</List>
               ) : (
                 <Empty>Nothing else is waiting.</Empty>
               )}
@@ -715,9 +862,13 @@ export default function WaitingView() {
                 </div>
               ) : null}
             </Pane>
-            <Pane id="waiting:detail" label={open !== null ? plainShown(open.say) : "Nothing chosen"} print={open !== null} class="waiting-detail-pane">
+            <Pane id="waiting:detail" label={open !== null ? plainShown(waitingTitle(open, me.value?.directory)) : "Nothing chosen"} print={open !== null} class="waiting-detail-pane">
               {open !== null ? (
-                <AskDetail key={`${open.run.id}:${open.leg}`} ask={open} split listRef={listRef} />
+                isHeldCall(open) ? (
+                  <HeldDetail key={waitingKey(open)} item={open} split listRef={listRef} />
+                ) : (
+                  <AskDetail key={waitingKey(open)} ask={open} split listRef={listRef} />
+                )
               ) : seeking.value ? (
                 <Spinner />
               ) : (
@@ -746,15 +897,13 @@ export default function WaitingView() {
             {err}
           </Banner>
         ) : list!.length === 0 ? (
-          <EmptyView sign="waiting" title="Nothing is waiting for you">
-            Approvals and forms from flows will appear here.
+          <EmptyView sign="waiting" title={WAITING_WORDS.emptyTitle}>
+            {WAITING_WORDS.emptySubtitle}
           </EmptyView>
         ) : (
           <div class="waiting-stack-list" ref={listRef}>
             <List label="Waiting" inset>
-              {list!.map(ask => (
-                <AskRow key={ask.run.id} ask={ask} onClick={() => go({ place: "waiting", id: ask.run.id }, {}, true, "down")} />
-              ))}
+              {renderEntries(false)}
             </List>
             {next !== null ? (
               <div class="waiting-more">

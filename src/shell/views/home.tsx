@@ -6,7 +6,7 @@ import type { ComponentType } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go } from "../address";
 import { api } from "../api";
-import { asksError, asksList, asksNext, loadAsks } from "../asks";
+import { asksError, asksList, asksNext, loadAsks, waitingId, waitingKey as itemKey } from "../asks";
 import { isFolder } from "../kinds";
 import { onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { apps, chosenApp, me, openFind, type App, type AtomSeen } from "../state";
@@ -146,7 +146,7 @@ export function Home() {
     if (asked !== null && known !== null && !known.some(a => a.id === asked.id)) ask(null);
   }, [asked, known]);
   // LV6: recover focus independently within each Home section (never jumping across sections or to document.body).
-  useListFocus(waitingRef, waitingShown.map(a => a.run.id));
+  useListFocus(waitingRef, waitingShown.map(waitingId));
   useListFocus(mineRef, mine?.shown.map(a => a.id) ?? []);
   useListFocus(listRef, known?.map(a => `app:${a.id}`) ?? []);
   const title = titleOf(me.value?.name);
@@ -154,7 +154,7 @@ export function Home() {
   // UX5, UX12, AS11: one waiting gate for Home (awaits `/me/asks` too so "Waiting for you" never shifts "In My Atoms").
   const asksSettled = waitingAll !== null || waitingErr !== null;
   const ready = known !== null && asksSettled && (directory === null || mine !== null);
-  const waitingKey = waitingShown.map(a => `${a.run.id}:${a.say}`).join("\0");
+  const waitingKey = waitingShown.map(a => itemKey(a)).join("\0");
   // AS14: anchor scroll across height changes of "Waiting for you" while the person is scrolled down on Home.
   useLayoutEffect(() => {
     if (!ready) {
@@ -226,13 +226,16 @@ export function Home() {
                     action={waitingMore ? { label: "See all", onClick: () => go({ place: "waiting", id: null }) } : undefined}
                   >
                     <List labelledby="waiting-heading" inset>
-                      {waitingShown.map(ask => (
-                        <AskRow
-                          key={ask.run.id}
-                          ask={ask}
-                          onClick={() => go({ place: "waiting", id: ask.run.id }, {}, true, !columns.value ? "down" : null)}
-                        />
-                      ))}
+                      {waitingShown.map(ask => {
+                        const id = waitingId(ask);
+                        return (
+                          <AskRow
+                            key={id}
+                            ask={ask}
+                            onClick={() => go({ place: "waiting", id }, {}, true, !columns.value ? "down" : null)}
+                          />
+                        );
+                      })}
                     </List>
                   </Section>
                 ) : waitingErr !== null ? (
