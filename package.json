@@ -11,6 +11,7 @@
     "test": "bun test",
     "test:fast": "bun scripts/ci/tier.ts --run",
     "test:cluster": "bun scripts/test-cluster.ts",
+    "preflight": "bun scripts/preflight/run.ts",
     "typecheck": "bun check && bun check -p src/shell",
     "oracle:up": "sh oracle/up.sh",
     "oracle:down": "sh oracle/down.sh"
