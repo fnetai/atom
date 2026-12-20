@@ -100,6 +100,8 @@ const VAULT_PATH = /^\/api\/v1\/vault(\/|$)/;
 const UPDATE_PATH = /^\/api\/v1\/system\/update(\/|$)/;
 /** OW1–OW14: Welcome, approval, and recovery-mark routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const WELCOME_APPROVAL_PATH = /^\/api\/v1\/(welcome|approvals|me\/recoveries)(\/|$)/;
+/** AG9, AG10: Held-call routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
+const HELD_CALL_PATH = /^\/api\/v1\/(held-calls(\/|$)|me\/agents\/[^/]+\/refuse-waiting$)/;
 
 /** GW3: what answers the requests that come under a name which is not Atom's own. */
 export interface Hosting {
@@ -113,6 +115,13 @@ export interface Hosting {
 const addresses = new WeakMap<Request, string>();
 /** CL16, A39, OW3: the direct TCP/Unix peer address of each request (never read from forwarded headers). */
 const peerAddresses = new WeakMap<Request, string>();
+/** F10, AG10: per-request Bun idle-timeout extension for handlers that start flows outside a store write. */
+const requestTimeouts = new WeakMap<Request, (seconds: number) => void>();
+
+/** F10, AG10: extend Bun's idle timeout on `req` (no-op if invoked outside `serve`). */
+export function extendRequestTimeout(req: Request, seconds: number): void {
+  requestTimeouts.get(req)?.(seconds);
+}
 /** OW1, OW13: requests received over the profile's Unix socket (never inferred from address or `Host`). */
 const socketRequests = new WeakSet<Request>();
 
@@ -284,9 +293,16 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     const again = typeof error === "object" && error !== null && logged.has(error);
     if (typeof error === "object" && error !== null) logged.add(error);
     if ((STATUS[name as ErrorCode] ?? 500) >= 500 && !again) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
-    // A15, LV1, SR11, VT16, MC10, OW13, AG17: a request that has to wait is told how long, in seconds.
+    // A15, LV1, SR11, VT16, MC10, OW13, AG9, AG17: a request that has to wait is told how long, in seconds.
     if (
-      (name === "sign_in.too_many" || name === "approval.slow_down" || name === "watch.too_many" || name === "search.too_many" || name === "vault.too_many" || name === "mcp.too_many" || name === "agent.too_fast") &&
+      (name === "sign_in.too_many" ||
+        name === "approval.slow_down" ||
+        name === "watch.too_many" ||
+        name === "search.too_many" ||
+        name === "vault.too_many" ||
+        name === "mcp.too_many" ||
+        name === "agent.too_fast" ||
+        name === "held_call.too_fast") &&
       error instanceof AtomError &&
       /^\d+$/.test(error.about ?? "")
     ) {
@@ -448,7 +464,8 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     const vaultPath = fromNowhere && VAULT_PATH.test(pathname);
     const updatePath = fromNowhere && UPDATE_PATH.test(pathname);
     const welcomeApprovalPath = fromNowhere && WELCOME_APPROVAL_PATH.test(pathname);
-    if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath) return failure("request.forged", { Vary: "Origin" });
+    const heldCallPath = fromNowhere && HELD_CALL_PATH.test(pathname);
+    if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath || heldCallPath) return failure("request.forged", { Vary: "Origin" });
     const byApp = fromNowhere && !framePath && !watchPath && req.method !== "OPTIONS" && ((await options.byApp?.(req)) ?? false);
     if (fromNowhere && !framePath && req.method !== "OPTIONS" && !byApp) return failure("request.forged", { Vary: "Origin" });
 
@@ -484,6 +501,7 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
               if (pathname === "/api/v1/watch" && want === "GET" && options.watch) {
                 answered = await options.watch.upgrade(req, server);
               } else {
+                requestTimeouts.set(req, seconds => server.timeout(req, seconds));
                 answered = await route.methods[want]!(req, route.params);
               }
             } else {
@@ -884,6 +902,10 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "agent.too_many": 409,
   "agent.stopped": 409,
   "agent.too_fast": 429,
+  "held_call.full": 409,
+  "held_call.too_fast": 429,
+  "held_call.stale": 409,
+  "held_call.ended": 410,
   "sign_in.refused": 401,
   "sign_in.again": 401,
   "sign_in.step_required": 401,

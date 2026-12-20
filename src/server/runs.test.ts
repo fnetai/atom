@@ -483,12 +483,12 @@ describe("runs: the run that is kept, and what is answered (RN3, RN4, RN5)", () 
 });
 
 describe("runs: what ends a wait (RN6, RN7, RN8)", () => {
-  test("AG7 AG8 RN6 Part 1a: an agent's message to a run is held by a new agent's { run }: refused, naming address.open, and the run still waits", async () => {
+  test("AG7 AG8 AG9 RN6: an agent's message to a run is held by a new agent's { run }: 202 waiting held_call, and the run still waits", async () => {
     const on = await mainOf();
     const made = await waiting(on);
     // an agent of root that keeps no hold rules Atom can read holds as a new agent does
-    const refused = await ask(on, "POST", `${RUNS}/${made.id}/message`, { as: on.root, token: { permissions: ["address.open"] }, agent: "no-such-agent", body: { name: "paid", key: made.key } });
-    expect([refused.status, refused.body]).toEqual([403, { error: "permission.denied", permission: "address.open" }]);
+    const held = await ask(on, "POST", `${RUNS}/${made.id}/message`, { as: on.root, token: { permissions: ["address.open"] }, agent: "no-such-agent", body: { name: "paid", key: made.key } });
+    expect([held.status, held.body]).toMatchObject([202, { status: "waiting", held_call: { id: expect.any(String), until: expect.any(String) } }]);
     expect((await state(on, made.id)).body).toMatchObject({ state: "waiting" });
     // the same message by root's own key is taken
     expect((await ask(on, "POST", `${RUNS}/${made.id}/message`, { as: on.root, token: { permissions: ["address.open"] }, body: { name: "paid", key: made.key } })).status).toBe(202);

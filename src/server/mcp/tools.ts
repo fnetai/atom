@@ -20,9 +20,9 @@ import { strip, wordsOf } from "../../kernel/fold";
 import type { Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { buildPassage, type SearchPath } from "../../kernel/text";
 import { AppRefusal } from "../apps/refusal";
-import { askedBy, may, within, type Asker, type Scope } from "../asker";
+import { askedBy, may, within, writingAs, type Asker, type Scope } from "../asker";
 import { out, readable, SECRET_FOLDERS } from "../atoms";
-import { createAtom, mayDo, moveAtom, removeAtom, updateAtom } from "../changes";
+import { createAtom, mayDo, moveAtom, removeAtom, updateAtom, type HoldContext } from "../changes";
 import { directoryOf } from "../directory";
 import type { Flows } from "../flows/pool";
 import { BODY_BYTES, NAME_BYTES, NAMES_AT_MOST, PARTS_AT_MOST, VALUE_BYTES } from "../flows/request";
@@ -40,7 +40,9 @@ import { STATUS } from "../serve";
 import { TriggerRefusal } from "../triggers/refusal";
 import { TypeRefusal } from "../types/refusal";
 import { VaultRefusal } from "../vault/refusal";
-import { refuseHeld } from "../agents/holds";
+import { isHeldNotice, keepHeldCall, parseHeldMeta, shownToAgent } from "../agents/held";
+import { readHeldCallForAgent } from "../agents/held-answer";
+import { matchesHold } from "../agents/holds";
 import { type Seen, seenBy } from "../agents/seen";
 import { assertNoProtectedDescendants, isSignInSettingsAtom, refuseCreate, refuseMove, refuseRemove, refuseUpdate, SIGN_IN_SETTINGS_URN } from "./bans";
 import {
@@ -180,6 +182,8 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
         doc: { type: "object", description: "Atom document object (must include name and type)." },
         urn: { type: ["string", "null"], description: "Optional non-reserved URN." },
         config: { type: ["object", "null"], description: "Optional Atom config object or null." },
+        reason: { type: "string", maxLength: 200, description: "Optional plain-text reason when an agent call may wait for approval." },
+        until: { type: "string", description: "Optional ISO-8601 wait deadline (5 minutes to 7 days) when an agent call is held." },
       },
       required: ["parent_id", "doc"],
       additionalProperties: false,
@@ -198,6 +202,8 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
         urn: { type: ["string", "null"], description: "Optional replacement URN or null." },
         config: { type: ["object", "null"], description: "Optional replacement config object or null." },
         revision: { type: "integer", minimum: 1, description: "Expected current revision for optimistic concurrency check." },
+        reason: { type: "string", maxLength: 200, description: "Optional plain-text reason when an agent call may wait for approval." },
+        until: { type: "string", description: "Optional ISO-8601 wait deadline (5 minutes to 7 days) when an agent call is held." },
       },
       required: ["id"],
       additionalProperties: false,
@@ -213,6 +219,8 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
       properties: {
         id: { type: "string", minLength: 1, maxLength: 255, description: "Atom ID to move." },
         parent_id: { type: "string", minLength: 1, maxLength: 255, description: "Destination parent Atom ID." },
+        reason: { type: "string", maxLength: 200, description: "Optional plain-text reason when an agent call may wait for approval." },
+        until: { type: "string", description: "Optional ISO-8601 wait deadline (5 minutes to 7 days) when an agent call is held." },
       },
       required: ["id", "parent_id"],
       additionalProperties: false,
@@ -227,6 +235,8 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
       type: "object",
       properties: {
         id: { type: "string", minLength: 1, maxLength: 255, description: "Atom ID to delete." },
+        reason: { type: "string", maxLength: 200, description: "Optional plain-text reason when an agent call may wait for approval." },
+        until: { type: "string", description: "Optional ISO-8601 wait deadline (5 minutes to 7 days) when an agent call is held." },
       },
       required: ["id"],
       additionalProperties: false,
@@ -259,6 +269,8 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
         method: { type: "string", enum: [...METHODS], description: "HTTP method for the flow (default POST)." },
         params: { type: "object", description: "JSON object parameters (up to 64 KiB; omitted or empty for GET/DELETE)." },
         query: { type: "object", additionalProperties: { type: "string" }, description: "Optional query string key/value pairs (at most 64 strings)." },
+        reason: { type: "string", maxLength: 200, description: "Optional plain-text reason when an agent call may wait for approval." },
+        until: { type: "string", description: "Optional ISO-8601 wait deadline (5 minutes to 7 days) when an agent call is held." },
       },
       required: ["host", "path"],
       additionalProperties: false,
@@ -266,12 +278,26 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
     outputSchema: FLOW_RUN_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
+  {
+    name: "held_call_get",
+    description: "Read the state and outcome of one of this agent's held calls.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", minLength: 1, maxLength: 255, description: "Held call ID to read." },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    outputSchema: UNTRUSTED_ENVELOPE_OUTPUT_SCHEMA,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
 ]);
 
 export const READ_TOOLS: readonly McpToolDefinition[] = Object.freeze(ALL_TOOLS.slice(0, 4));
 
-/** MC5: filters static tool definitions to those compatible with the token's declared permissions (respecting P18). */
-export function toolsForScope(scope: Scope): readonly McpToolDefinition[] {
+/** MC5, AG9: filters static tool definitions to those compatible with the token's declared permissions (respecting P18) and agent identity. */
+export function toolsForScope(scope: Scope, isAgent = false): readonly McpToolDefinition[] {
   const hasGet = scope.permissions.includes("atom.get") || scope.permissions.includes("system.get");
   const hasList = scope.permissions.includes("atom.list") || scope.permissions.includes("system.list");
   const hasCreate = scope.permissions.includes("atom.create") || scope.permissions.includes("system.create");
@@ -300,6 +326,8 @@ export function toolsForScope(scope: Scope): readonly McpToolDefinition[] {
         return hasGet && hasOpen;
       case "flow_run":
         return hasOpen;
+      case "held_call_get":
+        return isAgent;
       default:
         return false;
     }
@@ -447,8 +475,8 @@ function mapDomainError(error: unknown): McpToolResult {
     if (error.code === "permission.denied" && error.about !== undefined) {
       return toolDomainError("permission.denied", { permission: error.about });
     }
-    if (error.code === "search.too_many" && /^\d+$/.test(error.about ?? "")) {
-      return toolDomainError("search.too_many", { wait: Number(error.about) });
+    if (STATUS[error.code] === 429 && /^\d+$/.test(error.about ?? "")) {
+      return toolDomainError(error.code, { wait: Number(error.about) });
     }
     if (
       error instanceof TypeRefusal ||
@@ -471,6 +499,7 @@ export interface McpToolContext {
   flows?: Flows;
   runs?: Runs;
   flowSeconds: number;
+  now?: () => number;
 }
 
 async function listRunnableFlows(
@@ -739,10 +768,17 @@ export async function callTool(
       );
     }
 
-    // ---- Part 2: Write tools (MC5, MC8, MC9) ----
+    // ---- Part 2: Write tools (MC5, MC8, MC9, AG7–AG9) ----
+
+    const nowFn = ctx.now ?? (() => Date.now());
+    const holdCtxOf = (): HoldContext | undefined => {
+      if (asker.agent === undefined) return undefined;
+      const at = nowFn();
+      return { door: "mcp", meta: parseHeldMeta(args as JsonObject, undefined, at), now: at };
+    };
 
     if (name === "atom_create") {
-      assertOnlyKeys(args, ["parent_id", "doc", "urn", "config"]);
+      assertOnlyKeys(args, ["parent_id", "doc", "urn", "config", "reason", "until"]);
       if (args.parent_id === null) {
         return toolDomainError("permission.denied", { permission: "system.create" });
       }
@@ -767,24 +803,29 @@ export async function callTool(
         ...(args.urn !== undefined ? { urn: args.urn as string | null } : {}),
         ...(args.config !== undefined ? { config: args.config as JsonObject | null } : {}),
       };
+      const held = holdCtxOf();
 
-      const made = await kernel.transaction(async tx => {
+      const res = await kernel.transaction(async tx => {
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST (zero existence oracle).
         const parent = await readableForMcp(tx, asker, parentId);
         if (parent === null) throw new AtomError("atom.not_found");
         await refuseCreate(tx, parent, doc);
-        return await seenBy(tx, asker, await createAtom(tx, asker, gateway, body));
+        const created = await createAtom(tx, asker, gateway, body, held);
+        return isHeldNotice(created) ? created : await seenBy(tx, asker, created);
       }, askedBy(asker));
 
-      const untrusted = frameAtomPayload(made, READ_LIMIT_BYTES);
+      if (isHeldNotice(res)) {
+        return untrustedToolResult({ tool: "atom_create", status: "waiting", held_call: res.held_call }, {});
+      }
+      const untrusted = frameAtomPayload(res, READ_LIMIT_BYTES);
       return untrustedToolResult(
-        { tool: "atom_create", id: made.id, revision: made.revision, type: made.type },
+        { tool: "atom_create", id: res.id, revision: res.revision, type: res.type },
         untrusted,
       );
     }
 
     if (name === "atom_update") {
-      assertOnlyKeys(args, ["id", "doc", "urn", "config", "revision"]);
+      assertOnlyKeys(args, ["id", "doc", "urn", "config", "revision", "reason", "until"]);
       if (!validAtomId(args.id)) {
         throw new JsonRpcError(-32602, "id must be a non-empty valid atom ID");
       }
@@ -818,24 +859,29 @@ export async function callTool(
         ...(args.urn !== undefined ? { urn: args.urn as string | null } : {}),
         ...(args.config !== undefined ? { config: args.config as JsonObject | null } : {}),
       };
+      const held = holdCtxOf();
 
-      const changed = await kernel.transaction(async tx => {
+      const res = await kernel.transaction(async tx => {
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST (zero existence oracle).
         const target = await readableForMcp(tx, asker, id);
         if (target === null) throw new AtomError("atom.not_found");
         await refuseUpdate(tx, target, doc);
-        return await seenBy(tx, asker, await updateAtom(tx, asker, gateway, id, body, expecting));
+        const updated = await updateAtom(tx, asker, gateway, id, body, expecting, held);
+        return isHeldNotice(updated) ? updated : await seenBy(tx, asker, updated);
       }, askedBy(asker));
 
-      const untrusted = frameAtomPayload(changed, READ_LIMIT_BYTES);
+      if (isHeldNotice(res)) {
+        return untrustedToolResult({ tool: "atom_update", status: "waiting", held_call: res.held_call }, {});
+      }
+      const untrusted = frameAtomPayload(res, READ_LIMIT_BYTES);
       return untrustedToolResult(
-        { tool: "atom_update", id: changed.id, revision: changed.revision, type: changed.type },
+        { tool: "atom_update", id: res.id, revision: res.revision, type: res.type },
         untrusted,
       );
     }
 
     if (name === "atom_move") {
-      assertOnlyKeys(args, ["id", "parent_id"]);
+      assertOnlyKeys(args, ["id", "parent_id", "reason", "until"]);
       if (!validAtomId(args.id)) {
         throw new JsonRpcError(-32602, "id must be a non-empty valid atom ID");
       }
@@ -845,8 +891,9 @@ export async function callTool(
 
       const id = args.id as Id;
       const parentId = args.parent_id as Id | null;
+      const held = holdCtxOf();
 
-      const moved = await kernel.transaction(async tx => {
+      const res = await kernel.transaction(async tx => {
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST on both `id` and `parent_id`.
         const target = await readableForMcp(tx, asker, id);
         if (target === null) throw new AtomError("atom.not_found");
@@ -860,23 +907,28 @@ export async function callTool(
         await mayDo(tx, asker, "atom.create", dest);
         // MC8: refuse relocating any folder containing protected descendants.
         await assertNoProtectedDescendants(tx, target);
-        return await seenBy(tx, asker, await moveAtom(tx, asker, gateway, id, { parent_id: parentId }));
+        const moved = await moveAtom(tx, asker, gateway, id, { parent_id: parentId }, held);
+        return isHeldNotice(moved) ? moved : await seenBy(tx, asker, moved);
       }, askedBy(asker));
 
-      const untrusted = frameAtomPayload(moved, READ_LIMIT_BYTES);
+      if (isHeldNotice(res)) {
+        return untrustedToolResult({ tool: "atom_move", status: "waiting", held_call: res.held_call }, {});
+      }
+      const untrusted = frameAtomPayload(res, READ_LIMIT_BYTES);
       return untrustedToolResult(
-        { tool: "atom_move", id: moved.id, parent_id: moved.parent_id, revision: moved.revision, type: moved.type },
+        { tool: "atom_move", id: res.id, parent_id: res.parent_id, revision: res.revision, type: res.type },
         untrusted,
       );
     }
 
     if (name === "atom_delete") {
-      assertOnlyKeys(args, ["id"]);
+      assertOnlyKeys(args, ["id", "reason", "until"]);
       if (!validAtomId(args.id)) {
         throw new JsonRpcError(-32602, "id must be a non-empty valid atom ID");
       }
 
       const id = args.id as Id;
+      const held = holdCtxOf();
       const removed = await kernel.transaction(async tx => {
         // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST (zero existence oracle).
         const target = await readableForMcp(tx, asker, id);
@@ -885,10 +937,23 @@ export async function callTool(
         // Check `atom.delete` on target BEFORE scanning descendants (no read-only scan DoS or size oracle).
         await mayDo(tx, asker, "atom.delete", target);
         await assertNoProtectedDescendants(tx, target);
-        return await removeAtom(tx, asker, id);
+        return await removeAtom(tx, asker, id, held);
       }, askedBy(asker));
 
+      if (isHeldNotice(removed)) {
+        return untrustedToolResult({ tool: "atom_delete", status: "waiting", held_call: removed.held_call }, {});
+      }
       return untrustedToolResult({ tool: "atom_delete", removed: removed.removed }, { removed: removed.removed });
+    }
+
+    if (name === "held_call_get") {
+      assertOnlyKeys(args, ["id"]);
+      if (!validAtomId(args.id)) {
+        throw new JsonRpcError(-32602, "id must be a non-empty valid atom ID");
+      }
+      const found = await readHeldCallForAgent(kernel, asker, args.id as Id, nowFn());
+      if (found === null) return toolDomainError("atom.not_found");
+      return untrustedToolResult({ tool: "held_call_get", ...shownToAgent(found) }, {});
     }
 
     // ---- Part 2: Gateway flow discovery & execution (MC5, MC9) ----
@@ -919,7 +984,7 @@ export async function callTool(
     }
 
     if (name === "flow_run") {
-      assertOnlyKeys(args, ["host", "path", "method", "params", "query"]);
+      assertOnlyKeys(args, ["host", "path", "method", "params", "query", "reason", "until"]);
       if (typeof args.host !== "string") {
         throw new JsonRpcError(-32602, "host must be a string");
       }
@@ -953,18 +1018,112 @@ export async function callTool(
         return toolDomainError("address.unknown");
       }
 
-      // MC5: internal gateway flow resolver (never hostingOf.answer() or browser F8 fromElsewhere).
+      // MC5, AG7–AG9: resolve gateway flow; for an agent whose hold rules match, keep the held call in the same transaction.
+      const held = holdCtxOf();
+      if (asker.agent !== undefined && held !== undefined) {
+        const checked = await writingAs(kernel, asker, async tx => {
+          const again = await resolveGatewayFlow(tx, gateway.names, asker, host, rawPath, method);
+          if ("refusal" in again) return { kind: "refusal" as const };
+          const entryName = `${again.serves.scope}/${again.serves.name}`;
+          if ((await matchesHold(tx, asker, { action: "run", entry: entryName })) !== null) {
+            const addr = await tx.get(again.atom);
+            if (addr === null) throw new AtomError("address.unknown");
+            const notice = await keepHeldCall(
+              tx,
+              asker,
+              {
+                door: "mcp",
+                action: "run",
+                args: { host, pathname: rawPath, method, query, params },
+                snapshot: {
+                  address_id: again.atom,
+                  address_revision: addr.revision,
+                  entry_id: again.ran.entry,
+                  entry_name: entryName,
+                  scope: again.serves.scope,
+                  version: again.ran.version,
+                  digest: again.ran.digest,
+                  file: again.ran.file,
+                  flow: again.ran.flow,
+                },
+                meta: held.meta,
+              },
+              held.now,
+            );
+            return { kind: "held" as const, notice };
+          }
+          return { kind: "run" as const, resolved: again };
+        });
+        if (checked.kind === "refusal") return toolDomainError("method.unknown");
+        if (checked.kind === "held") {
+          return untrustedToolResult({ tool: "flow_run", status: "waiting", held_call: checked.notice.held_call }, null);
+        }
+        const exec = await runGatewayFlow(
+          { kernel, names: gateway.names, flows: ctx.flows, runs: ctx.runs, flowSeconds: ctx.flowSeconds },
+          asker,
+          host,
+          rawPath,
+          method,
+          checked.resolved,
+          query,
+          params,
+          hold,
+        );
+        if (exec.kind === "waiting") {
+          let tellVal: unknown = null;
+          if (exec.tell !== undefined) {
+            try {
+              tellVal = frameFlowValue(JSON.parse(exec.tell), LIST_LIMIT_BYTES);
+            } catch {
+              tellVal = frameFlowValue(exec.tell, LIST_LIMIT_BYTES);
+            }
+          }
+          return untrustedToolResult(
+            { tool: "flow_run", status: "waiting", run: { id: exec.runId }, waits: exec.waits },
+            tellVal,
+          );
+        }
+        if (exec.kind === "unkept") return toolDomainError(exec.why === "too_many" ? "run.too_many" : "flow.failed");
+        const outcome = exec.outcome;
+        switch (outcome.kind) {
+          case "value": {
+            let parsedVal: unknown;
+            try {
+              parsedVal = JSON.parse(outcome.text);
+            } catch {
+              return toolDomainError("flow.failed");
+            }
+            return untrustedToolResult({ tool: "flow_run", status: "ok" }, frameFlowValue(parsedVal, LIST_LIMIT_BYTES));
+          }
+          case "nothing":
+            return untrustedToolResult({ tool: "flow_run", status: "empty" }, null);
+          case "refused":
+            return toolDomainError("flow.refused", {
+              status: outcome.status,
+              ...(outcome.name !== undefined ? { name: mcpShown(outcome.name) } : {}),
+            });
+          case "failed":
+            return toolDomainError("flow.failed");
+          case "unknown":
+          case "unloadable":
+            return toolDomainError("flow.unloadable");
+          case "timeout":
+            return toolDomainError("flow.timeout");
+          case "busy":
+            return toolDomainError("flow.busy");
+          case "files.busy":
+            return toolDomainError("files.busy");
+          case "files.no_space":
+            return toolDomainError("files.no_space");
+          case "gone":
+            return toolDomainError("address.unknown");
+        }
+      }
+
+      // Non-agent personal token path: internal gateway flow resolver (never hostingOf.answer() or browser F8 fromElsewhere).
       const resolved = await kernel.reading(tx => resolveGatewayFlow(tx, gateway.names, asker, host, rawPath, method));
       if ("refusal" in resolved) {
         return toolDomainError("method.unknown");
-      }
-      // AG7, AG8: an agent's run that its hold rules hold is refused until held calls are built (Part 1a).
-      if (asker.agent !== undefined) {
-        try {
-          await kernel.reading(tx => refuseHeld(tx, asker, { action: "run", entry: `${resolved.serves.scope}/${resolved.serves.name}` }));
-        } catch (error) {
-          return mapDomainError(error);
-        }
       }
 
       const exec = await runGatewayFlow(

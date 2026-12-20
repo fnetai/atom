@@ -21,8 +21,8 @@ export interface Asker {
   session?: string;
   /** A33: with a token, what it may do; AG2, AG5: with an agent's key, what the key and the agent allow together. */
   scope?: Scope;
-  /** AG3, AG5: with an agent's key, the agent that asks, and its owner (`user`). An agent is never an administrator. */
-  agent?: { id: Id; owner: Id; revision?: number };
+  /** AG3, AG5, AG12: with an agent's key, the agent that asks, and its owner (`user`). An agent is never an administrator. */
+  agent?: { id: Id; owner: Id; revision?: number; allowed_by?: Id };
 }
 
 /**
@@ -59,9 +59,21 @@ export function recorded(asker: object): { user: Id; agent: boolean } | null {
   return RECORDED.get(asker) ?? null;
 }
 
-/** C3, AG12: who a request's writes are by: its user, or its agent acting for its owner. */
+/** AG3, AG10, AG12: an asker for a held call allowed by its owner; always recorded as an agent, never an administrator. */
+export function asAllowedAgent(owner: Id, agent: Id, scope: Scope, allowedBy: Id): Asker {
+  const asker: Asker = { user: owner, how: "token", scope, agent: Object.freeze({ id: agent, owner, allowed_by: allowedBy }) };
+  RECORDED.set(asker, { user: owner, agent: true });
+  return Object.freeze(asker);
+}
+
+/** C3, AG12: who a request's writes are by: its user, or its agent acting for its owner (and who allowed a held call). */
 export function askedBy(asker: Asker): Asked {
-  return asker.agent === undefined ? asker.user : { agent: asker.agent.id, for: asker.agent.owner };
+  if (asker.agent === undefined) return asker.user;
+  return {
+    agent: asker.agent.id,
+    for: asker.agent.owner,
+    ...(asker.agent.allowed_by === undefined ? {} : { allowed_by: asker.agent.allowed_by }),
+  };
 }
 
 /**

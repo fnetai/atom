@@ -23,11 +23,11 @@ const KEY_DAYS = 90;
  * agent does not name is `403 permission.denied` naming it; with no permissions said, the
  * agent's. Where the agent names atoms, each atom of the key lies at or below one of them.
  */
-async function keySpec(kernel: KernelReader, asker: Asker, agent: Atom, body: JsonObject): Promise<TokenSpec> {
+async function keySpec(kernel: KernelReader, asker: Asker, agent: Atom, body: JsonObject, now = Date.now()): Promise<TokenSpec> {
   const { name, days } = body;
   if (typeof name !== "string" || name.trim() === "" || [...name].length > 100) throw new AtomError("input.invalid", "name: 1 to 100 characters");
   // AG11: a stopped agent has no key; starting it again comes first.
-  if (stoppedAt(agent) !== null) throw new AtomError("agent.stopped");
+  if (stoppedAt(agent, now) !== null) throw new AtomError("agent.stopped");
   const named = namedBy(agent);
   const permissions = body.permissions === undefined ? named.permissions : await permissionsOf(kernel, body.permissions);
   for (const permission of permissions) if (!named.permissions.includes(permission)) throw new AtomError("permission.denied", permission);
@@ -43,25 +43,26 @@ async function keySpec(kernel: KernelReader, asker: Asker, agent: Atom, body: Js
 }
 
 /** AG5: `GET /api/v1/me/agents/:id/keys`, the agent's keys that have not ended. */
-export const listKeys = (gate: Gate): Handler => async (req, { id }) => {
+export const listKeys = (gate: Gate, clock: () => number = () => Date.now()): Handler => async (req, { id }) => {
   const asker = await withSession(gate, req, false);
   return gate.kernel.reading(async tx => {
     const agent = await ownAgent(tx, asker, id!);
-    const now = Date.now();
+    const now = clock();
     return answer({ keys: (await keysOf(tx, asker.user, agent.id)).filter(key => tokenEndedAt(key, now) === null).map(shownKey) });
   });
 };
 
 /** AG5, A27, A31: `POST /api/v1/me/agents/:id/keys`, a key of the agent, shown once, with fresh proof. */
-export const makeKey = (gate: Gate): Handler => async (req, { id }) => {
+export const makeKey = (gate: Gate, clock: () => number = () => Date.now()): Handler => async (req, { id }) => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  await kernel.reading(async tx => keySpec(tx, asker, await ownAgent(tx, asker, id!), body));
+  await kernel.reading(async tx => keySpec(tx, asker, await ownAgent(tx, asker, id!), body, clock()));
   await proven(gate, req, asker.user, body);
   const { token, atom } = await writingAs(kernel, asker, async tx => {
     const agent = await ownAgent(tx, asker, id!);
-    return makeAgentKey(tx, asker.user, agent, await keySpec(tx, asker, agent, body));
+    const now = clock();
+    return makeAgentKey(tx, asker.user, agent, await keySpec(tx, asker, agent, body, now), now);
   });
   return answer({ token, ...shownKey(atom) }, 201);
 };

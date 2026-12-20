@@ -205,11 +205,11 @@ describe("flows: a request runs the flow once (F7)", () => {
     expect(main.atom.flows.size()).toBe(1);
   });
 
-  test("AG7 AG8 F13 Part 1a: an agent's run is held by a new agent's { run }: refused before anything is run, naming address.open", async () => {
+  test("AG7 AG8 AG9 F13: an agent's run is held by a new agent's { run }: 202 waiting held_call before anything is run", async () => {
     const before = (await run(main, "/count")).body.count;
     // an agent of root that keeps no hold rules Atom can read holds as a new agent does
-    const refused = await ask(main, "POST", "/count", { name: "api.localhost", as: main.root, body: {}, headers: { "x-test-agent": "no-such-agent" } });
-    expect([refused.status, refused.body]).toEqual([403, { error: "permission.denied", permission: "address.open" }]);
+    const held = await ask(main, "POST", "/count", { name: "api.localhost", as: main.root, body: {}, headers: { "x-test-agent": "no-such-agent" } });
+    expect([held.status, held.body]).toMatchObject([202, { status: "waiting", held_call: { id: expect.any(String), until: expect.any(String) } }]);
     // F13: what is refused before it is held still is: a browser's request from elsewhere
     const elsewhere = await ask(main, "POST", "/count", { name: "api.localhost", as: main.root, body: {}, headers: { "x-test-agent": "no-such-agent", origin: "https://elsewhere.example", "sec-fetch-site": "cross-site" } });
     expect(elsewhere.status).toBe(403);

@@ -3,10 +3,11 @@
 // serves: a redirect (GW13), a file of a version, read out of its archive (GW9 to GW12), or
 // a flow of a version, run in the process of its file (F7 to F12).
 
-import { refuseHeld } from "../agents/holds";
+import { keepHeldCall, parseHeldMeta } from "../agents/held";
+import { matchesHold } from "../agents/holds";
 import { AtomError, type Atom, type Id, type JsonObject } from "../../../contract/model";
 import type { Kernel, KernelReader } from "../../kernel/kernel";
-import type { Asker } from "../asker";
+import { type Asker, askedBy, writingAs } from "../asker";
 import { answerTo } from "../flows/answer";
 import { fromElsewhere } from "../flows/origin";
 import type { Flows, Outcome } from "../flows/pool";
@@ -14,7 +15,7 @@ import { unkept, waiting } from "../runs/answer";
 import type { Runs, Unkept } from "../runs/open";
 import { askConfigOf } from "../runs/roles";
 import { paramsOf, pathOf, queryOf } from "../flows/request";
-import { failure, type Hosting } from "../serve";
+import { answer, failure, type Hosting } from "../serve";
 import { givenBy, namedBy, type Given } from "./files";
 import { ranBy, type Ran } from "./flow";
 import { isHostName, type Names } from "./names";
@@ -41,6 +42,8 @@ export interface Answering {
   flowSeconds: number;
   /** F8: whether Atom holds a certificate itself (A40). */
   tls: boolean;
+  /** Optional clock for deterministic held-call timestamps. */
+  now?: () => number;
 }
 
 /**
@@ -143,7 +146,18 @@ export async function runGatewayFlow(
     return { kind: "outcome", outcome };
   }
   const why = await ctx.runs.keep(
-    { first, source: running.atom, how: "address", ran, scope: serves.scope, params, request, by: asker.user, still },
+    {
+      first,
+      source: running.atom,
+      how: "address",
+      ran,
+      scope: serves.scope,
+      params,
+      request,
+      by: askedBy(asker),
+      ...(asker.agent?.allowed_by !== undefined ? { allowedAgent: asker.agent.id } : {}),
+      still,
+    },
     outcome,
   );
   if (why !== null) return { kind: "unkept", why };
@@ -183,18 +197,63 @@ export function hostingOf(at: Answering): Hosting {
       if (found instanceof Response) return found;
       // GW12: an archive is unpacked, and a flow run, while the store is not held.
       if (!("ran" in found)) return file(at, asker, req, url, found);
-      // AG7, AG8: an agent's run that its hold rules hold is refused until held calls are built (Part 1a), after F13's own refusals.
-      if (asker.agent !== undefined) await at.kernel.reading(tx => refuseHeld(tx, asker, { action: "run", entry: `${found.serves.scope}/${found.serves.name}` }));
+      // F7: parse query and body before holding so invalid/oversized inputs fail before anything is held.
+      const query = queryOf(url.search);
+      const params = await paramsOf(req);
+      // AG7, AG8, AG9: an agent's run that its hold rules match is kept in one transaction and answered `202` waiting, after F13's own refusals.
+      let running = found;
+      if (asker.agent !== undefined && asker.agent.allowed_by === undefined) {
+        const now = (at.now ?? (() => Date.now()))();
+        const meta = parseHeldMeta(undefined, req.headers, now);
+        const checked = await writingAs(at.kernel, asker, async tx => {
+          const again = await answered(tx, at, asker, req, name, url);
+          if (again instanceof Response) return { kind: "response" as const, res: again };
+          if (!("ran" in again)) return { kind: "file" as const, giving: again };
+          const entryName = `${again.serves.scope}/${again.serves.name}`;
+          if ((await matchesHold(tx, asker, { action: "run", entry: entryName })) === null) {
+            return { kind: "run" as const, running: again };
+          }
+          const addr = await tx.get(again.atom);
+          if (addr === null) throw unknown();
+          const notice = await keepHeldCall(
+            tx,
+            asker,
+            {
+              door: "gateway",
+              action: "run",
+              args: { host: name, pathname: url.pathname, method: req.method, query, params },
+              snapshot: {
+                address_id: again.atom,
+                address_revision: addr.revision,
+                entry_id: again.ran.entry,
+                entry_name: entryName,
+                scope: again.serves.scope,
+                version: again.ran.version,
+                digest: again.ran.digest,
+                file: again.ran.file,
+                flow: again.ran.flow,
+              },
+              meta,
+            },
+            now,
+          );
+          return { kind: "held" as const, notice };
+        });
+        if (checked.kind === "held") return answer(checked.notice, 202);
+        if (checked.kind === "response") return checked.res;
+        if (checked.kind === "file") return file(at, asker, req, url, checked.giving);
+        running = checked.running;
+      }
       // F4, F6: asked again as it was asked at first, of the store as it is then: the same address serving the same flow of the same version, for the one who asks.
       const still = async (): Promise<boolean> => {
         try {
           const again = await at.kernel.reading(tx => answered(tx, at, asker, req, name, url));
-          return !(again instanceof Response) && "ran" in again && again.atom === found.atom && (["digest", "file", "flow", "version", "entry"] as const).every(key => again.ran[key] === found.ran[key]);
+          return !(again instanceof Response) && "ran" in again && again.atom === running.atom && (["digest", "file", "flow", "version", "entry"] as const).every(key => again.ran[key] === running.ran[key]);
         } catch {
           return false;
         }
       };
-      return run(at, asker, req, url, found, hold, still);
+      return run(at, asker, req, url, running, hold, still, query, params);
     },
   };
 }
@@ -236,16 +295,16 @@ async function run(
   at: Answering,
   asker: Asker,
   req: Request,
-  url: URL,
+  _url: URL,
   running: RunningFlow,
   hold: (seconds: number) => void,
   still: () => boolean | Promise<boolean>,
+  query: Record<string, string>,
+  params: JsonObject,
 ): Promise<Response> {
   const { serves, ran, path } = running;
   // F10: Atom keeps the connection for the time of a run.
   hold(at.flowSeconds + BEFORE_A_RUN_SECONDS);
-  const query = queryOf(url.search);
-  const params = await paramsOf(req);
   const request = { method: req.method, path, query };
   // RN1, AS3: every run is a first leg, given the id of its run, the key of the leg, and the version's ask role names.
   const first = at.runs.first();
@@ -253,7 +312,7 @@ async function run(
   const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: serves.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params, request, run: first.run, ends: first.ends, ask });
   if (outcome.kind !== "wait") return answerTo(outcome);
   // RN3, RN5: the run is made now, in the name of the one who asked; where it cannot be kept, the leg has failed, though it ran.
-  const why = await at.runs.keep({ first, source: running.atom, how: "address", ran, scope: serves.scope, params, request, by: asker.user, still }, outcome);
+  const why = await at.runs.keep({ first, source: running.atom, how: "address", ran, scope: serves.scope, params, request, by: askedBy(asker), still }, outcome);
   return why === null ? waiting(first.run.id, outcome) : unkept(why);
 }
 

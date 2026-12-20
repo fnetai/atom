@@ -1,13 +1,18 @@
-// AG7, AG8 as Part 1a keeps them: an agent's hold rules are asked on every door, matched as AG8
-// says, and a call one of them would hold is refused (`403 permission.denied`, naming the
-// permission the call asks for). Held calls (AG9, AG10) are Part 2: until then Atom fails
-// closed, and Part 2 answers such a call `202` with a held call in place of the refusal.
+// AG7, AG8: hold rules on every door (API, `/mcp`, gateway addresses, messages to runs).
+// Hold rules are asked after AG2 and AG3; a call those refuse is refused, never held.
+// A call an agent's hold rules match is kept as a held call (AG9) and answered `202` waiting
+// until the owner allows or refuses it (AG10).
 
-import { administratorsGroup } from "../store/users";
 import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
 import type { Asker } from "../asker";
+import { readable } from "../atoms";
+import { readName, readScope } from "../registry/names";
+import { administratorsGroup } from "../store/users";
 import { NEW_HOLDS } from "./kept";
+
+/** AG7, AG17: an agent holds at most this many hold rules. */
+export const HOLDS_AT_MOST = 32;
 
 /** AG7: a hold rule, as an agent's doc keeps it. */
 export interface Hold {
@@ -26,19 +31,116 @@ export type Call =
   | { action: "run"; entry: string };
 
 const ACTIONS = ["create", "update", "move", "delete", "run"] as const;
+const OUTSIDE_ACTIONS = ["create", "update", "move"] as const;
+
+/** Canonical key for deduplicating and comparing hold rules. */
+function holdKey(rule: Hold): string {
+  return `${rule.action}|${rule.under ?? ""}|${rule.entry ?? ""}|${rule.outside ? "1" : "0"}`;
+}
 
 /**
- * AG7: an agent's hold rules. A rule that is not one AG7 takes holds every call of its action;
- * where the agent keeps none it can read, it holds as a new agent does: Atom fails closed.
+ * AG7: parse and validate an agent's hold rules from an API request (`POST`/`PATCH /api/v1/me/agents`).
+ * At most 32 rules; `under` must be an atom the owner may read (`404 atom.not_found`, W3);
+ * `outside: true` only with `create`/`update`/`move` and never with `under`; `entry` (`@scope/name`)
+ * only with `run`. Anything else is `400 input.invalid`.
  */
-export async function holdsOf(kernel: KernelReader, agent: Id): Promise<Hold[]> {
-  const said = (await kernel.get(agent))?.doc.holds;
-  const kept = Array.isArray(said) ? said : NEW_HOLDS;
+export async function holdsInput(kernel: KernelReader, owner: Asker, value: unknown): Promise<Hold[]> {
+  if (!Array.isArray(value) || value.length > HOLDS_AT_MOST) {
+    throw new AtomError("input.invalid", `holds: a list of at most ${HOLDS_AT_MOST} hold rules`);
+  }
+  const seen = new Set<string>();
   const holds: Hold[] = [];
-  for (const one of kept) {
-    if (typeof one !== "object" || one === null || Array.isArray(one)) continue;
+  for (const item of value) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new AtomError("input.invalid", "holds: each rule is an object");
+    }
+    const raw = item as JsonObject;
+    for (const key of Object.keys(raw)) {
+      if (key !== "action" && key !== "under" && key !== "entry" && key !== "outside") {
+        throw new AtomError("input.invalid", "holds: unknown field in hold rule");
+      }
+    }
+    if (!(ACTIONS as readonly unknown[]).includes(raw.action)) {
+      throw new AtomError("input.invalid", "holds: action must be create, update, move, delete or run");
+    }
+    const action = raw.action as Hold["action"];
+    const rule: Hold = { action };
+    if (action === "run") {
+      if (raw.under !== undefined || raw.outside !== undefined) {
+        throw new AtomError("input.invalid", "holds: run rules only take entry");
+      }
+      if (raw.entry !== undefined) {
+        if (typeof raw.entry !== "string") throw new AtomError("input.invalid", "holds: entry must be @scope/name");
+        const parts = raw.entry.split("/");
+        if (parts.length !== 2) throw new AtomError("input.invalid", "holds: entry must be @scope/name");
+        rule.entry = `${readScope(parts[0]!)}/${readName(parts[1]!)}`;
+      }
+    } else {
+      if (raw.entry !== undefined) {
+        throw new AtomError("input.invalid", "holds: entry is only for run rules");
+      }
+      if (raw.under !== undefined && raw.outside !== undefined) {
+        throw new AtomError("input.invalid", "holds: outside cannot be combined with under");
+      }
+      if (raw.outside !== undefined) {
+        if (raw.outside !== true || !(OUTSIDE_ACTIONS as readonly string[]).includes(action)) {
+          throw new AtomError("input.invalid", "holds: outside: true is only for create, update or move");
+        }
+        rule.outside = true;
+      }
+      if (raw.under !== undefined) {
+        if (typeof raw.under !== "string" || raw.under.length === 0) {
+          throw new AtomError("input.invalid", "holds: under must be an atom id");
+        }
+        const atom = await readable(kernel, owner, await kernel.get(raw.under));
+        if (atom === null) throw new AtomError("atom.not_found");
+        rule.under = atom.id;
+      }
+    }
+    const key = holdKey(rule);
+    if (!seen.has(key)) {
+      seen.add(key);
+      holds.push(rule);
+    }
+  }
+  return holds;
+}
+
+/**
+ * AG4: whether changing hold rules from `was` to `now` widens the agent (needs fresh proof A27).
+ * Fail-closed: every previous rule must be kept verbatim or strictly subsumed by blanket rules
+ * (accounting for AG8, where a rule with `under` also holds every `move` touching it).
+ */
+export function holdsWidens(was: readonly Hold[], now: readonly Hold[]): boolean {
+  const nowKeys = new Set(now.map(holdKey));
+  const blanket = new Set(now.filter(r => r.under === undefined && r.entry === undefined && r.outside === undefined).map(r => r.action));
+  for (const prev of was) {
+    if (nowKeys.has(holdKey(prev))) continue;
+    if (prev.under !== undefined) {
+      if (blanket.has(prev.action) && blanket.has("move")) continue;
+      return true;
+    }
+    if (blanket.has(prev.action)) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * AG7: read hold rules from an agent's doc; fails closed to `NEW_HOLDS` if missing or any rule is malformed.
+ */
+export function holdsFromDoc(doc: JsonObject | undefined): Hold[] {
+  const said = doc?.holds;
+  if (!Array.isArray(said)) return NEW_HOLDS.map(r => ({ ...(r as unknown as Hold) }));
+  const holds: Hold[] = [];
+  for (const one of said) {
+    if (typeof one !== "object" || one === null || Array.isArray(one)) {
+      return NEW_HOLDS.map(r => ({ ...(r as unknown as Hold) }));
+    }
     const rule = one as JsonObject;
-    if (!(ACTIONS as readonly unknown[]).includes(rule.action)) continue;
+    if (!(ACTIONS as readonly unknown[]).includes(rule.action)) {
+      return NEW_HOLDS.map(r => ({ ...(r as unknown as Hold) }));
+    }
     holds.push({
       action: rule.action as Hold["action"],
       ...(typeof rule.under === "string" ? { under: rule.under } : {}),
@@ -47,6 +149,13 @@ export async function holdsOf(kernel: KernelReader, agent: Id): Promise<Hold[]> 
     });
   }
   return holds;
+}
+
+/**
+ * AG7: an agent's hold rules. Where the agent keeps none it can read, it holds as a new agent does: Atom fails closed.
+ */
+export async function holdsOf(kernel: KernelReader, agent: Id): Promise<Hold[]> {
+  return holdsFromDoc((await kernel.get(agent))?.doc);
 }
 
 /** AG7: a place is the owner's own when the grant list that governs it grants no user but the owner and no group but the administrators. */
@@ -108,31 +217,16 @@ async function held(kernel: KernelReader, owner: Id, rule: Hold, call: Call): Pr
   return call.action === "create" ? "to" : "from";
 }
 
-/** W4: the permission a held call asked for, as it is named in its refusal. */
-function asked(call: Call, side: "from" | "to"): string {
-  const named = (permission: string, atom: Atom) => (atom.system && permission.startsWith("atom.") ? `system.${permission.slice(5)}` : permission);
-  switch (call.action) {
-    case "create":
-      return named("atom.create", call.parent);
-    case "update":
-      return named("atom.edit", call.atom);
-    case "delete":
-      return named("atom.delete", call.atom);
-    case "move":
-      return side === "from" ? named("atom.delete", call.atom) : named("atom.create", call.to);
-    case "run":
-      return "address.open";
-  }
-}
-
 /**
- * AG7, AG8, Part 1a: a call of an agent that one of its hold rules holds is refused, on every
- * door, after what AG2 and AG3 refuse. Nothing is done and nothing is kept.
+ * AG7, AG8: whether an agent's hold rules match `call`. Returns `"from" | "to"` when held, or
+ * `null` when not held, when no agent asks, or when the call is already executing as an
+ * owner-allowed held call (`asker.agent.allowed_by !== undefined`).
  */
-export async function refuseHeld(kernel: KernelReader, asker: Asker, call: Call): Promise<void> {
-  if (asker.agent === undefined) return;
+export async function matchesHold(kernel: KernelReader, asker: Asker, call: Call): Promise<"from" | "to" | null> {
+  if (asker.agent === undefined || asker.agent.allowed_by !== undefined) return null;
   for (const rule of await holdsOf(kernel, asker.agent.id)) {
     const side = await held(kernel, asker.agent.owner, rule, call);
-    if (side !== null) throw new AtomError("permission.denied", asked(call, side));
+    if (side !== null) return side;
   }
+  return null;
 }

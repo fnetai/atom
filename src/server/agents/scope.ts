@@ -14,11 +14,23 @@ import { namedBy } from "./kept";
  * narrows the key at once.
  */
 export async function agentScope(kernel: KernelReader, key: Atom, agent: Atom): Promise<Scope> {
-  const named = namedBy(agent);
   const keyPermissions = Array.isArray(key.doc.permissions) ? key.doc.permissions.map(String) : [];
   const keyAtoms = Array.isArray(key.doc.atoms) ? key.doc.atoms.map(String) : null;
-  const permissions = keyPermissions.filter(permission => named.permissions.includes(permission));
-  return { token: key.id, permissions, atoms: await bothReach(kernel, keyAtoms, named.atoms) };
+  return intersectScope(kernel, { token: key.id, permissions: keyPermissions, atoms: keyAtoms }, agent);
+}
+
+/**
+ * AG2, AG10: intersect a submitting key's scope with an agent's CURRENT permissions and atoms.
+ * Used both at request time (`agentScope`) and when replaying a held call on allow (`AG10`).
+ */
+export async function intersectScope(
+  kernel: KernelReader,
+  keyScope: { token: Id; permissions: readonly string[]; atoms: readonly Id[] | null },
+  agent: Atom,
+): Promise<Scope> {
+  const named = namedBy(agent);
+  const permissions = keyScope.permissions.filter(permission => named.permissions.includes(permission));
+  return { token: keyScope.token, permissions, atoms: await bothReach(kernel, keyScope.atoms === null ? null : [...keyScope.atoms], named.atoms) };
 }
 
 /** The atoms at or below an atom of each list (null: everything). An atom that is not there any more reaches nothing. */

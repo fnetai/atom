@@ -22,7 +22,8 @@ import { triggerAsLeft } from "./triggers/written";
 import { VaultRefusal } from "./vault/refusal";
 import { readConfig, readDoc } from "../kernel/rules";
 import { assertNoProtectedDescendants, refuseCreate, refuseMove, refuseRemove, refuseUpdate } from "./mcp/bans";
-import { refuseHeld } from "./agents/holds";
+import { type HeldCallNotice, type HeldDoor, type HeldMeta, HELD_SUBTREE_COUNT_CAP, isHeldNotice, keepHeldCall, parseHeldMeta } from "./agents/held";
+import { matchesHold } from "./agents/holds";
 
 /** W9: a body about an atom, and any other. */
 export const ATOM_BODY_LIMIT = 2.5 * 1024 * 1024;
@@ -72,11 +73,22 @@ export const ATOMS_URNS = ["type/", "role/", "group/", "user/", "permission/", "
 /** W11: what a change asked with a session carries against forgery; nothing to check by default. */
 export type Guard = (req: Request, asker: Asker) => void;
 
-export function changeRoutes(kernel: KernelWriter, askerOf: AskerOf, gateway: Gateway, guard: Guard = () => {}): Routes {
+export interface HoldContext {
+  door: HeldDoor;
+  meta: HeldMeta;
+  now: number;
+}
+
+export function changeRoutes(kernel: KernelWriter, askerOf: AskerOf, gateway: Gateway, guard: Guard = () => {}, now: () => number = () => Date.now()): Routes {
   const asking = async (req: Request): Promise<Asker> => {
     const asker = await askerOf(req);
     guard(req, asker);
     return asker;
+  };
+  const holdOf = (asker: Asker, body: JsonObject | undefined, req: Request): HoldContext | undefined => {
+    if (asker.agent === undefined || asker.agent.allowed_by !== undefined) return undefined;
+    const at = now();
+    return { door: "api", meta: parseHeldMeta(body, req.headers, at), now: at };
   };
   // W10: who asks is found first, whatever is asked; then what the request is.
   return {
@@ -84,25 +96,29 @@ export function changeRoutes(kernel: KernelWriter, askerOf: AskerOf, gateway: Ga
       POST: async req => {
         const asker = await asking(req);
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
-        return await changing(kernel, asker, tx => create(tx, asker, gateway, body));
+        const held = holdOf(asker, body, req);
+        return await changing(kernel, asker, tx => create(tx, asker, gateway, body, held));
       },
     },
     "/api/v1/atoms/:id": {
       PATCH: async (req, { id }) => {
         const asker = await asking(req);
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
-        return await changing(kernel, asker, tx => update(tx, asker, gateway, id!, body, expected(req)));
+        const held = holdOf(asker, body, req);
+        return await changing(kernel, asker, tx => update(tx, asker, gateway, id!, body, expected(req), held));
       },
       DELETE: async (req, { id }) => {
         const asker = await asking(req);
-        return await changing(kernel, asker, tx => remove(tx, asker, id!));
+        const held = holdOf(asker, undefined, req);
+        return await changing(kernel, asker, tx => remove(tx, asker, id!, held));
       },
     },
     "/api/v1/atoms/:id/move": {
       POST: async (req, { id }) => {
         const asker = await asking(req);
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-        return await changing(kernel, asker, tx => move(tx, asker, gateway, id!, body));
+        const held = holdOf(asker, body, req);
+        return await changing(kernel, asker, tx => move(tx, asker, gateway, id!, body, held));
       },
     },
   };
@@ -119,6 +135,11 @@ export async function changing(kernel: KernelWriter, asker: Asker, work: (tx: Wr
     return await kernel.transaction(work, askedBy(asker));
   } catch (error) {
     if (!(error instanceof AtomError) || (STATUS[error.code] ?? 500) >= 500) throw error;
+    if (STATUS[error.code] === 429) {
+      const parsed = error.about !== undefined ? Number(error.about) : Number.NaN;
+      const wait = Number.isInteger(parsed) && parsed > 0 ? parsed : 60;
+      return answer({ error: error.code, wait }, 429, { "Retry-After": String(wait) });
+    }
     if (error.code === "permission.denied") return failure("permission.denied", {}, { permission: error.about! });
     // T13: a type's refusal says the rule, and the field or the type that refused.
     if (error instanceof TypeRefusal) return failure(error.code, {}, error.said);
@@ -136,12 +157,13 @@ export async function changing(kernel: KernelWriter, asker: Asker, work: (tx: Wr
 
 // ---- What each request asks ----
 
-async function create(kernel: KernelWriter, asker: Asker, gateway: Gateway, body: JsonObject): Promise<Response> {
-  return shownTo(kernel, asker, await createAtom(kernel, asker, gateway, body), 201);
+async function create(kernel: KernelWriter, asker: Asker, gateway: Gateway, body: JsonObject, held?: HoldContext): Promise<Response> {
+  const res = await createAtom(kernel, asker, gateway, body, held);
+  return isHeldNotice(res) ? answer(res, 202) : shownTo(kernel, asker, res, 201);
 }
 
-/** W2, W3, T8, C3: shared domain helper for REST `POST /api/v1/atoms` and MCP `atom_create` (MC5). */
-export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, body: JsonObject): Promise<Atom> {
+/** W2, W3, T8, C3, AG7–AG9: shared domain helper for REST `POST /api/v1/atoms` and MCP `atom_create` (MC5). */
+export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, body: JsonObject, held?: HoldContext): Promise<Atom | HeldCallNotice> {
   const parent_id = body.parent_id === undefined ? null : body.parent_id;
   if (parent_id !== null && typeof parent_id !== "string") throw new AtomError("input.invalid", "parent_id");
   const doc = objectOf(body.doc, "doc");
@@ -201,8 +223,30 @@ export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
   // TR4: and a trigger what TR2 to TR4 ask of it.
   await triggerAsLeft(kernel, asker, String(doc.type), doc);
 
-  // AG7, AG8: what an agent's hold rules hold is refused until held calls are built (Part 1a); AG3 refused the roots already.
-  if (asker.agent !== undefined && into !== null) await refuseHeld(kernel, asker, { action: "create", parent: into });
+  // AG7, AG8, AG9: what an agent's hold rules match is kept in this transaction and answered `202` waiting; AG3 refused roots already.
+  if (asker.agent !== undefined && asker.agent.allowed_by === undefined && into !== null) {
+    if ((await matchesHold(kernel, asker, { action: "create", parent: into })) !== null) {
+      const ctx = held ?? { door: "api", meta: parseHeldMeta(body, undefined, Date.now()), now: Date.now() };
+      const args: JsonObject = {
+        parent_id,
+        doc,
+        ...(body.config !== undefined ? { config: body.config as JsonObject | null } : {}),
+        ...(body.urn !== undefined ? { urn: urn as string | null } : {}),
+      };
+      return await keepHeldCall(
+        kernel,
+        asker,
+        {
+          door: ctx.door,
+          action: "create",
+          args,
+          snapshot: { parent_id: into.id, parent_revision: into.revision, parent_path: into.path.join("/") },
+          meta: ctx.meta,
+        },
+        ctx.now,
+      );
+    }
+  }
   const made = await kernel.create({ parent_id, doc, config: body.config as NewAtom["config"], urn: urn as string | null }, askedBy(asker));
 
   if (made.type === GRANT_LIST && lists !== null && made.parent_id === lists.id) await administratorsIn(kernel, made, asker);
@@ -210,12 +254,13 @@ export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
   return made;
 }
 
-async function update(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined): Promise<Response> {
-  return shownTo(kernel, asker, await updateAtom(kernel, asker, gateway, id, body, expecting));
+async function update(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined, held?: HoldContext): Promise<Response> {
+  const res = await updateAtom(kernel, asker, gateway, id, body, expecting, held);
+  return isHeldNotice(res) ? answer(res, 202) : shownTo(kernel, asker, res);
 }
 
-/** W2, W3, W8, T8, C3: shared domain helper for REST `PATCH /api/v1/atoms/:id` and MCP `atom_update` (MC5). */
-export async function updateAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined): Promise<Atom> {
+/** W2, W3, W8, T8, C3, AG7–AG9: shared domain helper for REST `PATCH /api/v1/atoms/:id` and MCP `atom_update` (MC5). */
+export async function updateAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined, held?: HoldContext): Promise<Atom | HeldCallNotice> {
   // W2: what the request is, first.
   const change: AtomChange = {};
   if (body.doc !== undefined) change.doc = objectOf(body.doc, "doc");
@@ -287,20 +332,39 @@ export async function updateAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
   await addressAsLeft(kernel, asker, gateway, String((doc ?? atom.doc).type), doc ?? atom.doc);
   await triggerAsLeft(kernel, asker, String((doc ?? atom.doc).type), doc ?? atom.doc);
 
-  // AG7, AG8: what an agent's hold rules hold is refused until held calls are built (Part 1a).
-  await refuseHeld(kernel, asker, { action: "update", atom });
+  // AG7, AG8, AG9: what an agent's hold rules match is kept in this transaction and answered `202` waiting.
+  if (asker.agent !== undefined && asker.agent.allowed_by === undefined) {
+    if (expecting !== undefined && expecting !== atom.revision) throw new AtomError("atom.changed");
+    if ((await matchesHold(kernel, asker, { action: "update", atom })) !== null) {
+      const ctx = held ?? { door: "api", meta: parseHeldMeta(body, undefined, Date.now()), now: Date.now() };
+      const args: JsonObject = {
+        id,
+        ...(body.doc !== undefined ? { doc: change.doc! } : {}),
+        ...(body.config !== undefined ? { config: body.config as JsonObject | null } : {}),
+        ...(body.urn !== undefined ? { urn: body.urn as string | null } : {}),
+        ...(expecting !== undefined ? { expecting } : {}),
+      };
+      return await keepHeldCall(
+        kernel,
+        asker,
+        { door: ctx.door, action: "update", args, snapshot: { atom_id: atom.id, revision: atom.revision, path: atom.path.join("/") }, meta: ctx.meta },
+        ctx.now,
+      );
+    }
+  }
   const changed = await kernel.update(id, change, askedBy(asker));
   // A4: switching a user off ends its sessions at once; switching it back on brings none back.
   if (atom.type === USER && changed.doc.off === true && atom.doc.off !== true) await endAllOf(kernel, atom.id, "switched off", asker.user);
   return changed;
 }
 
-async function move(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject): Promise<Response> {
-  return shownTo(kernel, asker, await moveAtom(kernel, asker, gateway, id, body));
+async function move(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, held?: HoldContext): Promise<Response> {
+  const res = await moveAtom(kernel, asker, gateway, id, body, held);
+  return isHeldNotice(res) ? answer(res, 202) : shownTo(kernel, asker, res);
 }
 
-/** W2, W3, P21, T8, C3: shared domain helper for REST `POST /api/v1/atoms/:id/move` and MCP `atom_move` (MC5). */
-export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject): Promise<Atom> {
+/** W2, W3, P21, T8, C3, AG7–AG9: shared domain helper for REST `POST /api/v1/atoms/:id/move` and MCP `atom_move` (MC5). */
+export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, held?: HoldContext): Promise<Atom | HeldCallNotice> {
   // W2: what the request is, first.
   const parent_id = body.parent_id === undefined ? null : body.parent_id;
   if (parent_id !== null && typeof parent_id !== "string") throw new AtomError("input.invalid", "parent_id");
@@ -339,18 +403,43 @@ export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gate
   await triggerAsLeft(kernel, asker, atom.type, atom.doc);
   // AG3, MC8: and nothing is moved with what an agent may never move below it, asked after the permissions.
   if (asker.agent !== undefined) await assertNoProtectedDescendants(kernel, atom);
-  // AG7, AG8: what an agent's hold rules hold, either place of the move, is refused until held calls are built (Part 1a).
-  if (asker.agent !== undefined && to !== null) await refuseHeld(kernel, asker, { action: "move", atom, to });
+  // AG7, AG8, AG9: what an agent's hold rules match (either place of the move) is kept in this transaction and answered `202` waiting.
+  if (asker.agent !== undefined && asker.agent.allowed_by === undefined && to !== null) {
+    if ((await matchesHold(kernel, asker, { action: "move", atom, to })) !== null) {
+      const ctx = held ?? { door: "api", meta: parseHeldMeta(body, undefined, Date.now()), now: Date.now() };
+      return await keepHeldCall(
+        kernel,
+        asker,
+        {
+          door: ctx.door,
+          action: "move",
+          args: { id, parent_id: to.id },
+          snapshot: {
+            atom_id: atom.id,
+            atom_revision: atom.revision,
+            from_parent: atom.parent_id,
+            from_path: atom.path.join("/"),
+            to_parent: to.id,
+            to_revision: to.revision,
+            to_path: to.path.join("/"),
+          },
+          meta: ctx.meta,
+        },
+        ctx.now,
+      );
+    }
+  }
 
   return await kernel.move(id, parent_id, askedBy(asker));
 }
 
-async function remove(kernel: KernelWriter, asker: Asker, id: Id): Promise<Response> {
-  return answer(await removeAtom(kernel, asker, id));
+async function remove(kernel: KernelWriter, asker: Asker, id: Id, held?: HoldContext): Promise<Response> {
+  const res = await removeAtom(kernel, asker, id, held);
+  return isHeldNotice(res) ? answer(res, 202) : answer(res);
 }
 
-/** W2, W3, W23, P22, T10, C3: shared domain helper for REST `DELETE /api/v1/atoms/:id` and MCP `atom_delete` (MC5). */
-export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id): Promise<{ removed: Id }> {
+/** W2, W3, W23, P22, T10, C3, AG7–AG9: shared domain helper for REST `DELETE /api/v1/atoms/:id` and MCP `atom_delete` (MC5). */
+export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id, held?: HoldContext): Promise<{ removed: Id } | HeldCallNotice> {
   const atom = await reach(kernel, asker, await kernel.get(id));
   // AG3: an agent is refused what MCP refuses (MC8), on this door too.
   if (asker.agent !== undefined) await refuseRemove(kernel, atom);
@@ -393,9 +482,34 @@ export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id): Pr
   }
   // AG3, MC8: and nothing is removed with what an agent may never remove below it, asked after the permissions.
   if (asker.agent !== undefined) await assertNoProtectedDescendants(kernel, atom);
-  // AG7, AG8: what an agent's hold rules hold, the whole subtree it takes, is refused until held calls are built (Part 1a).
-  await refuseHeld(kernel, asker, { action: "delete", atom });
-  await kernel.remove(id);
+  // AG7, AG8, AG9: what an agent's hold rules match (the whole subtree it takes) is kept in this transaction and answered `202` waiting.
+  if (asker.agent !== undefined && asker.agent.allowed_by === undefined) {
+    if ((await matchesHold(kernel, asker, { action: "delete", atom })) !== null) {
+      const ctx = held ?? { door: "api", meta: parseHeldMeta(undefined, undefined, Date.now()), now: Date.now() };
+      const summary = await kernel.subtreeSummary(atom.id, HELD_SUBTREE_COUNT_CAP);
+      if (summary === null) throw new AtomError("atom.not_found");
+      return await keepHeldCall(
+        kernel,
+        asker,
+        {
+          door: ctx.door,
+          action: "delete",
+          args: { id },
+          snapshot: {
+            atom_id: atom.id,
+            revision: atom.revision,
+            path: atom.path.join("/"),
+            count: summary.count,
+            more: summary.more,
+            newest_change: summary.newestChange,
+          },
+          meta: ctx.meta,
+        },
+        ctx.now,
+      );
+    }
+  }
+  await kernel.remove(id, askedBy(asker));
   return { removed: id };
 }
 

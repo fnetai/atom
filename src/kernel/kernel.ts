@@ -144,6 +144,13 @@ export interface ImportOptions {
   onBeforeCommit?: (bulkInsert: (row: ExportRow) => void) => void | Promise<void>;
 }
 
+/** AG9, AG10: bounded summary of a subtree for held-delete snapshots: atom count (capped at `limit`) and newest C5 change number touching it. */
+export interface SubtreeSummary {
+  count: number;
+  more: boolean;
+  newestChange: number;
+}
+
 /** CL1: read-only kernel operations shared by `ReadTx`, `WriteTx`, and `Kernel`. */
 export interface KernelReader {
   get(id: Id): Promise<Atom | null>;
@@ -180,6 +187,8 @@ export interface KernelReader {
   placeByUrn(urn: string): Promise<Place | null>;
   childPlace(parent_id: Id | null, name: string): Promise<Place | null>;
   placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]>;
+  /** AG9, AG10: bounded subtree atom count (default cap 10,000) and newest change number touching it; null if not found. */
+  subtreeSummary(id: Id, limit?: number): Promise<SubtreeSummary | null>;
   isMember(user_id: Id, group_id: Id): Promise<boolean>;
   keyFingerprint(): Promise<string | null>;
   seedRevision(): Promise<number | null>;
@@ -403,6 +412,10 @@ export const STATEMENTS = {
   forget: "delete from change where number <= ?1",
   // C7: the changes after ?1, in the order of their numbers.
   changesAfter: "select * from change where number > ?1 order by number limit ?2",
+  // AG9, AG10: reverse primary-key search for the newest change touching a subtree (1 query, zero SCAN/TEMP B-TREE).
+  subtreeNewestChange: "select number from change where number < ?1 and (path = ?2 or (path >= ?3 and path < ?4) or from_path = ?2 or (from_path >= ?3 and from_path < ?4)) order by number desc limit 1",
+  // AG9, AG10: bounded covering-index scan of descendants below a path.
+  subtreeBelow: "select 1 as one from atom where path >= ?1 and path < ?2 limit ?3",
   lastChange: "select max(number) as n from change",
   // C7: the oldest change the record keeps.
   firstChange: "select min(number) as n from change",
@@ -587,6 +600,8 @@ export class SqliteKernel implements Kernel {
   readonly #record: Statement<unknown, Recorded>;
   readonly #forget: Statement<unknown, [number]>;
   readonly #changesAfter: Statement<ChangeRow, [number, number]>;
+  readonly #subtreeNewestChange: Statement<{ number: number }, [number, string, string, string]>;
+  readonly #subtreeBelow: Statement<{ one: number }, [string, string, number]>;
   readonly #lastChange: Statement<{ n: number | null }, []>;
   readonly #firstChange: Statement<{ n: number | null }, []>;
   readonly #nameKeyPut: Statement<unknown, [number, string, string]>;
@@ -694,6 +709,8 @@ export class SqliteKernel implements Kernel {
     this.#record = db.prepare(STATEMENTS.record);
     this.#forget = db.prepare(STATEMENTS.forget);
     this.#changesAfter = db.prepare(STATEMENTS.changesAfter);
+    this.#subtreeNewestChange = db.prepare(STATEMENTS.subtreeNewestChange);
+    this.#subtreeBelow = db.prepare(STATEMENTS.subtreeBelow);
     this.#lastChange = db.prepare(STATEMENTS.lastChange);
     this.#firstChange = db.prepare(STATEMENTS.firstChange);
     this.#nameKeyPut = db.prepare(STATEMENTS.nameKeyPut);
@@ -939,6 +956,11 @@ export class SqliteKernel implements Kernel {
   /** AC4: the metadata of a parent's children (without docs), in name order after `after`, at most `limit`. */
   placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]> {
     return this.#readOp(undefined, () => this.#placesOfChildrenSync(parent_id, limit, after));
+  }
+
+  /** AG9, AG10: bounded subtree atom count (default cap 10,000) and newest change number touching it. */
+  subtreeSummary(id: Id, limit?: number): Promise<SubtreeSummary | null> {
+    return this.#readOp(undefined, () => this.#subtreeSummarySync(id, limit));
   }
 
   /** LV5: whether `user_id` is a member of `group_id` (P12), without reading docs. */
@@ -1608,6 +1630,21 @@ export class SqliteKernel implements Kernel {
     const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
     const from = after === undefined ? "" : text(after, "after");
     return this.#look.all(parent, from, counted(limit));
+  }
+
+  #subtreeSummarySync(id: Id, limit = 10_000): SubtreeSummary | null {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100_000) {
+      throw new AtomError("input.invalid", "limit: a whole number from 1 to 100000");
+    }
+    const place = this.#placeSync(id);
+    if (place === null) return null;
+    const { lower, upper } = below(place.path);
+    const desc = this.#subtreeBelow.all(lower, upper, limit).length;
+    const more = desc >= limit;
+    const count = more ? limit : 1 + desc;
+    const last = this.#lastChange.get()?.n ?? 0;
+    const newest = last === 0 ? null : this.#subtreeNewestChange.get(last + 1, place.path, lower, upper);
+    return { count, more, newestChange: newest?.number ?? 0 };
   }
 
   #isMemberPublicSync(user_id: Id, group_id: Id): boolean {
@@ -2635,6 +2672,7 @@ export class SqliteKernel implements Kernel {
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
+      subtreeSummary: (id, limit) => this.#readOp(ctx, () => this.#subtreeSummarySync(id, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, () => this.#isMemberPublicSync(user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, () => this.#keyFingerprintSync()),
       seedRevision: () => this.#readOp(ctx, () => this.#seedRevisionSync()),
@@ -2670,6 +2708,7 @@ export class SqliteKernel implements Kernel {
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
+      subtreeSummary: (id, limit) => this.#readOp(ctx, () => this.#subtreeSummarySync(id, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, () => this.#isMemberPublicSync(user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, () => this.#keyFingerprintSync()),
       seedRevision: () => this.#readOp(ctx, () => this.#seedRevisionSync()),

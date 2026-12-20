@@ -2,6 +2,8 @@
 // Atom's zero-dependency MCP 2025-11-25 Streamable HTTP server endpoint (`/mcp`) and
 // sibling LV change-record follower for `atom://<id>` resource subscriptions.
 
+import { shownToAgent } from "../agents/held";
+import { readHeldCallForAgent } from "../agents/held-answer";
 import { seenBy } from "../agents/seen";
 import type { Server } from "bun";
 import { randomBytes } from "node:crypto";
@@ -51,6 +53,8 @@ const SUPPORTED_PROTOCOL_HEADERS = new Set(["2025-11-25", "2025-06-18", "2025-03
 
 /** MC6: strict `atom://<id>` resource URI pattern. */
 export const RESOURCE_URI_RE = /^atom:\/\/([A-Za-z0-9_-]{1,255})$/;
+/** AG9: strict `held-call://<id>` resource URI pattern. */
+export const HELD_CALL_URI_RE = /^held-call:\/\/([A-Za-z0-9_-]{1,255})$/;
 
 /** MC10: default bounds. */
 export const MAX_SESSIONS_PER_USER = 16;
@@ -82,6 +86,12 @@ const RESOURCE_TEMPLATES = Object.freeze([
     uriTemplate: "atom://{id}",
     name: "Atom",
     description: "Read an Atom record by ID.",
+    mimeType: "application/json",
+  }),
+  Object.freeze({
+    uriTemplate: "held-call://{id}",
+    name: "Held call",
+    description: "Read the state and outcome of one of this agent's held calls.",
     mimeType: "application/json",
   }),
 ]);
@@ -323,6 +333,7 @@ export function openMcp(options: McpOptions): McpHub {
     flows: options.flows,
     runs: options.runs,
     flowSeconds: options.flowSeconds ?? 30,
+    now,
   };
   const rate = new McpRate({ limit: options.rateLimit, windowMs: options.rateWindowMs, now });
   const maxSessionsPerUser = options.maxSessionsPerUser ?? MAX_SESSIONS_PER_USER;
@@ -1084,6 +1095,19 @@ export function openMcp(options: McpOptions): McpHub {
     if (!isPlainObject(params)) {
       throw new JsonRpcError(-32602, "params must be an object");
     }
+    if (typeof params.uri === "string") {
+      const heldMatch = HELD_CALL_URI_RE.exec(params.uri);
+      if (heldMatch !== null) {
+        const heldId = heldMatch[1]!;
+        const uri = `held-call://${heldId}`;
+        const found = await readHeldCallForAgent(kernel, session.asker, heldId, now());
+        if (found === null) {
+          throw new JsonRpcError(-32002, "Resource not found", { uri });
+        }
+        const text = untrustedResourceText({ resource: uri, ...shownToAgent(found) }, {});
+        return { contents: [{ uri, mimeType: "application/json", text }] };
+      }
+    }
     const id = parseResourceUri(params.uri);
     const uri = `atom://${id}`;
     // AG12: the agent in `*_via`, as the one who asks may know it.
@@ -1458,7 +1482,7 @@ export function openMcp(options: McpOptions): McpHub {
           if (parsed.params !== undefined && !isPlainObject(parsed.params)) {
             throw new JsonRpcError(-32602, "params must be an object");
           }
-          return jsonRpcResult(rpcId, { tools: toolsForScope(session.asker.scope) });
+          return jsonRpcResult(rpcId, { tools: toolsForScope(session.asker.scope, session.asker.agent !== undefined) });
         }
         case "tools/call": {
           if (!isPlainObject(parsed.params) || typeof parsed.params.name !== "string") {
@@ -1477,7 +1501,9 @@ export function openMcp(options: McpOptions): McpHub {
           if (parsed.params !== undefined && !isPlainObject(parsed.params)) {
             throw new JsonRpcError(-32602, "params must be an object");
           }
-          return jsonRpcResult(rpcId, { resourceTemplates: RESOURCE_TEMPLATES });
+          return jsonRpcResult(rpcId, {
+            resourceTemplates: session.asker.agent !== undefined ? RESOURCE_TEMPLATES : RESOURCE_TEMPLATES.slice(0, 1),
+          });
         }
         case "resources/list":
           return jsonRpcResult(rpcId, await handleResourcesList(session, parsed.params));

@@ -310,6 +310,11 @@ describe("kernel: store", () => {
     // CL6 (ST8): exportBatch keyset-paginates strictly by path index with no TEMP B-TREE.
     expect(plan(STATEMENTS.exportBatch)).toContain("USING INDEX atom_ix_path");
     expect(plan(STATEMENTS.exportBatch)).not.toContain("TEMP B-TREE");
+    // AG9, AG10: subtree summary statements use covering path index and reverse PK scan with no TEMP B-TREE.
+    expect(plan(STATEMENTS.subtreeBelow)).toContain("USING COVERING INDEX atom_ix_path");
+    expect(plan(STATEMENTS.subtreeBelow)).not.toContain("TEMP B-TREE");
+    expect(plan(STATEMENTS.subtreeNewestChange)).toContain("USING INTEGER PRIMARY KEY (rowid<?)");
+    expect(plan(STATEMENTS.subtreeNewestChange)).not.toContain("TEMP B-TREE");
     db.close(true);
   });
 

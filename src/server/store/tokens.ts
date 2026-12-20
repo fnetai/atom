@@ -74,8 +74,7 @@ export async function keysOf(kernel: KernelReader, owner: Id, agent: Id): Promis
  * not ended; of those that ended, what ended longer ago than it is remembered goes, and past 8,
  * the one that ended longest ago.
  */
-export async function makeAgentKey(kernel: KernelWriter, owner: Id, agent: Atom, spec: TokenSpec): Promise<{ token: string; atom: Atom }> {
-  const now = Date.now();
+export async function makeAgentKey(kernel: KernelWriter, owner: Id, agent: Atom, spec: TokenSpec, now = Date.now()): Promise<{ token: string; atom: Atom }> {
   const folder = await folderOf(kernel, "tokens", owner, true);
   let on = 0;
   const gone: { token: Atom; ended: number }[] = [];
@@ -165,10 +164,10 @@ export async function tokenStandsById(kernel: KernelReader, tokenId: Id, now = D
 }
 
 /** A32: a token ends, and is remembered as ended. Whether it ended one; one past its end is written as ended then. */
-export async function endToken(kernel: KernelWriter, token: Atom, why: string): Promise<boolean> {
+export async function endToken(kernel: KernelWriter, token: Atom, why: string, by?: Id): Promise<boolean> {
   if (typeof token.doc.ended === "string") return false;
   const lapsed = tokenEndedAt(token);
   const at = lapsed === null || Number.isNaN(lapsed) ? Date.now() : lapsed;
-  await kernel.update(token.id, { doc: { ...token.doc, ended: iso(at), why } });
+  await kernel.update(token.id, { doc: { ...token.doc, ended: iso(at), why } }, by);
   return lapsed === null;
 }

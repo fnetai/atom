@@ -49,6 +49,7 @@ import type {
   Kernel,
   Place,
   ReadTx,
+  SubtreeSummary,
   WriteTx,
 } from "./kernel";
 import {
@@ -956,6 +957,10 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after));
   }
 
+  subtreeSummary(id: Id, limit?: number): Promise<SubtreeSummary | null> {
+    return this.#readOp(undefined, pg => this.#subtreeSummaryPg(pg, id, limit));
+  }
+
   isMember(user_id: Id, group_id: Id): Promise<boolean> {
     return this.#readOp(undefined, pg => this.#isMemberPublicPg(pg, user_id, group_id));
   }
@@ -1773,6 +1778,7 @@ export class PostgresKernel implements Kernel {
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, pg => this.#childPlacePg(pg, parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after)),
+      subtreeSummary: (id, limit) => this.#readOp(ctx, pg => this.#subtreeSummaryPg(pg, id, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, pg => this.#keyFingerprintPg(pg)),
       seedRevision: () => this.#readOp(ctx, pg => this.#seedRevisionPg(pg)),
@@ -1808,6 +1814,7 @@ export class PostgresKernel implements Kernel {
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, pg => this.#childPlacePg(pg, parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after)),
+      subtreeSummary: (id, limit) => this.#readOp(ctx, pg => this.#subtreeSummaryPg(pg, id, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, pg => this.#keyFingerprintPg(pg)),
       seedRevision: () => this.#readOp(ctx, pg => this.#seedRevisionPg(pg)),
@@ -2469,6 +2476,36 @@ export class PostgresKernel implements Kernel {
       LIMIT ${counted(limit)}
     `;
     return rows.map(normalizePlace);
+  }
+
+  async #subtreeSummaryPg(pg: TransactionSQL, id: Id, limit = 10_000): Promise<SubtreeSummary | null> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100_000) {
+      throw new AtomError("input.invalid", "limit: a whole number from 1 to 100000");
+    }
+    const place = await this.#placePg(pg, id);
+    if (place === null) return null;
+    const { lower, upper } = below(place.path);
+    const [descRow] = await pg<{ n: number | string }[]>`
+      SELECT count(*)::int AS n FROM (
+        SELECT 1 FROM atom
+        WHERE path >= ${lower} AND path < ${upper}
+        LIMIT ${limit}
+      ) sub
+    `;
+    const desc = Number(descRow?.n ?? 0);
+    const more = desc >= limit;
+    const count = more ? limit : 1 + desc;
+    const [newestRow] = await pg<{ number: number | string }[]>`
+      SELECT number
+      FROM change
+      WHERE path = ${place.path}
+        OR (path >= ${lower} AND path < ${upper})
+        OR from_path = ${place.path}
+        OR (from_path >= ${lower} AND from_path < ${upper})
+      ORDER BY number DESC
+      LIMIT 1
+    `;
+    return { count, more, newestChange: newestRow ? Number(newestRow.number) : 0 };
   }
 
   async #isMemberPublicPg(pg: TransactionSQL, user_id: Id, group_id: Id): Promise<boolean> {
