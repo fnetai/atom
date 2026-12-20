@@ -133,7 +133,9 @@ describe("server: the gateway answers", () => {
       const answered = await raw(["GET / HTTP/1.1", `Host: ${header}`]);
       expect({ header, status: answered.status, text: answered.text }).toEqual({ header, status: 421, text: JSON.stringify({ error: "request.misdirected" }) });
     }
-    expect((await raw(["GET / HTTP/1.1", "Host: gw3.localhost", "Host: gw3.localhost"])).status).toBe(421);
+    // RFC 9112 §3.2: two Host header lines are rejected at the HTTP/1.1 parser layer (400) before
+    // the handler runs; a single Host with two comma-separated names is covered above (421).
+    expect((await raw(["GET / HTTP/1.1", "Host: gw3.localhost", "Host: gw3.localhost"])).status).toBe(400);
     expect((await raw(["GET / HTTP/1.0"])).status).toBe(421);
     expect(["gw3.localhost:80", "GW3.Localhost", "a.b:65535"].map(nameUnder)).toEqual(["gw3.localhost", "gw3.localhost", "a.b"]);
     expect(["localhost", "gw3.localhost:080", "gw3.localhost:65536", "gw3.localhost.", "a b.localhost", "[::1]:80", ":80"].map(nameUnder)).toEqual([null, null, null, null, null, null, null]);

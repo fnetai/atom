@@ -6,8 +6,8 @@
 # Both base images are pinned by digest, so a re-run of the release's `container` job rebuilds the
 # same image (DI12). BUN_VERSION must equal `.bun-version`, and BUN_IMAGE_DIGEST is the digest of
 # `oven/bun:<BUN_VERSION>-debian` (checked by release.test.ts): change them together.
-ARG BUN_VERSION=1.4.5
-ARG BUN_IMAGE_DIGEST=sha256:3dddea58e1f8f2240eca906b023fedb944f9a8352515a35309fd0c879fe00aaa
+ARG BUN_VERSION=1.5.0
+ARG BUN_IMAGE_DIGEST=sha256:5093ee12bc622d7a9bff71ead39a6f248e68d4161646ed6a208daa9464464709
 
 # Run the builder natively on $BUILDPLATFORM and cross-compile via `bun build --target`
 # so multi-arch arm64 builds never execute Bun's JSC engine under QEMU emulation.

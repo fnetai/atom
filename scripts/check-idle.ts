@@ -102,20 +102,24 @@ async function waitForHealth(): Promise<void> {
   let buf = "";
   let listenUrl: string | null = null;
   const deadline = Date.now() + 10_000;
+  let pending: ReturnType<typeof reader.read> | null = null;
   try {
     while (Date.now() < deadline && listenUrl === null) {
       assertAlive("startup");
+      if (pending === null) pending = reader.read();
       const chunk = await Promise.race([
-        reader.read(),
+        pending,
         Bun.sleep(200).then(() => null),
       ]);
       if (chunk === null) continue;
+      pending = null;
       if (chunk.done) break;
       buf += decoder.decode(chunk.value, { stream: true });
       const m = buf.match(/https?:\/\/(?:localhost|127\.0\.0\.1):\d+/);
       if (m) listenUrl = m[0];
     }
   } finally {
+    if (pending !== null) await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
   if (listenUrl === null) {

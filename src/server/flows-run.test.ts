@@ -95,7 +95,11 @@ const FILES: Record<string, string> = {
   "package/broken.js": 'throw new Error("at its loading");\n',
   "package/arrow.js": "export default () => 1;\n",
   "package/none.js": "export const Engine = class {};\n",
-  "package/never.js": "await new Promise(() => {});\nexport default class Engine {}\n",
+  // Keep an active timer so Bun's event loop stays alive and Atom's load timeout (not idle-exit) ends it.
+  "package/never.js": "await new Promise(resolve => setTimeout(resolve, 60_000));\nexport default class Engine {}\n",
+  // Unsettled top-level await with no active handles: Bun 1.5.0 exits immediately instead of hanging;
+  // Atom must still answer 502 flow.unloadable and hold it unloadable for a minute (F6, F9, F11).
+  "package/unsettled.js": "await new Promise(() => {});\nexport default class Engine {}\n",
   "package/early.js": 'process.send({ id: 1, kind: "nothing" });\nexport default class Engine { flow() { return { run: async () => 1 }; } }\n',
 };
 
@@ -849,7 +853,7 @@ describe("flows: what bounds a process (F11, F12)", () => {
   test("F6 F9 F11 a file that does not load is 502 flow.unloadable, and is not started again for a minute", async () => {
     const one = await served();
     try {
-      const files = ["broken", "arrow", "none", "never", "early"];
+      const files = ["broken", "arrow", "none", "never", "unsettled", "early"];
       for (const [i, file] of files.entries()) {
         await publish(one, `2.0.${i}`, `package/${file}.js`);
         await address(one, file, "count", { version: `2.0.${i}` });
@@ -857,8 +861,10 @@ describe("flows: what bounds a process (F11, F12)", () => {
       for (const file of files) {
         const began = Date.now();
         expect([file, ...(await run(one, `/${file}`).then(a => [a.status, a.body]))]).toEqual([file, 502, { error: "flow.unloadable" }]);
-        // One that does not say in time that it loaded is ended: the time is the one this test gave it.
+        // One that keeps the event loop alive without loading is ended by Atom's load timeout;
+        // an unsettled handle-less top-level await exits immediately in Bun 1.5.0 with the same 502 flow.unloadable.
         if (file === "never") expect(Date.now() - began).toBeGreaterThanOrEqual(1400);
+        if (file === "unsettled") expect(Date.now() - began).toBeLessThan(1000);
         expect(await until(() => one.atom.flows.size() === 0)).toBe(true);
         expect((await ask(one, "GET", `/api/v1/gateway/served?at=api.localhost/${file}`, { as: one.root })).body.nothing).toBe("unloadable");
         // Asked again within the minute, nothing is started for it.
