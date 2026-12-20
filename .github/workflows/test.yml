@@ -107,7 +107,7 @@ jobs:
       - run: bun run typecheck
       - env:
           ATOM_TEST_TIER: full
-        run: bun test
+        run: bun scripts/preflight/inner.ts --tests-only --no-typecheck --suite-jobs 2 --format-jobs 4
       # The measurement, small: 30,000 atoms. It shows the numbers of this system in the log.
       - run: bun bench/targets.ts 3
       # DI14, RT3: measure idle CPU time and child-process count on the compiled program.

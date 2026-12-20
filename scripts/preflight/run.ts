@@ -38,6 +38,7 @@ sent to GitHub knowing it will pass.
 
 Options:
   --os <list>           Comma-separated OSes from ${ALL_OSES.join(",")} (default: ${DEFAULT_OSES.join(",")})
+  --suite-jobs <n>      Parallel non-kernel test suite shards per OS, 1..8 (default: 2)
   --format-jobs <n>     Parallel kernel format workers per OS, 1..16 (default: 4)
   --image <tag>         Linux Docker image tag (default: atom-preflight:bun${bunVersion})
   --build-image         Rebuild the Linux preflight image from scripts/preflight/Dockerfile
@@ -167,7 +168,7 @@ async function runMacOsLeg(opts: PreflightOptions): Promise<OsPreflightResult> {
     };
   }
   const res = await runSimple(
-    ["bun", "scripts/preflight/inner.ts", "--os", "macos", "--format-jobs", String(opts.formatJobs)],
+    ["bun", "scripts/preflight/inner.ts", "--os", "macos", "--suite-jobs", String(opts.suiteJobs), "--format-jobs", String(opts.formatJobs)],
     { streamStderr: true, trackChild: true },
   );
   const parsed = extractPreflightJson(res.stdout);
@@ -206,8 +207,9 @@ async function runLinuxLeg(opts: PreflightOptions, activeContainers: Set<string>
         "-euo",
         "pipefail",
         "-c",
-        'mkdir -p /work && tar -C /src --exclude=.git --exclude=./avioos -cf - . | tar -C /work -xf - && cd /work && bun scripts/preflight/inner.ts --os linux --format-jobs "$1"',
+        'mkdir -p /work && tar -C /src --exclude=.git --exclude=./avioos -cf - . | tar -C /work -xf - && cd /work && bun scripts/preflight/inner.ts --os linux --suite-jobs "$1" --format-jobs "$2"',
         "_",
+        String(opts.suiteJobs),
         String(opts.formatJobs),
       ],
       { streamStderr: true, trackChild: true },

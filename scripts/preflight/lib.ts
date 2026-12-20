@@ -15,6 +15,7 @@ export const JSON_END = "__ATOM_PREFLIGHT_JSON_END__";
 
 export interface PreflightOptions {
   oses: PreflightOs[];
+  suiteJobs: number;
   formatJobs: number;
   image: string;
   buildImage: boolean;
@@ -91,6 +92,7 @@ export function defaultImageTag(bunVersion: string): string {
 export function parsePreflightArgs(argv: readonly string[], bunVersion: string): PreflightOptions {
   const opts: PreflightOptions = {
     oses: [...DEFAULT_OSES],
+    suiteJobs: 2,
     formatJobs: 4,
     image: defaultImageTag(bunVersion),
     buildImage: false,
@@ -148,6 +150,14 @@ export function parsePreflightArgs(argv: readonly string[], bunVersion: string):
       opts.oses = parsed;
       continue;
     }
+    if (arg === "--suite-jobs") {
+      const raw = nextValue("--suite-jobs");
+      if (!/^\d+$/.test(raw)) throw new Error(`Invalid --suite-jobs '${raw}' (expected integer 1..8)`);
+      const n = Number(raw);
+      if (n < 1 || n > 8) throw new Error(`Invalid --suite-jobs '${raw}' (expected integer 1..8)`);
+      opts.suiteJobs = n;
+      continue;
+    }
     if (arg === "--format-jobs") {
       const raw = nextValue("--format-jobs");
       if (!/^\d+$/.test(raw)) throw new Error(`Invalid --format-jobs '${raw}' (expected integer 1..16)`);
@@ -170,6 +180,129 @@ export function parsePreflightArgs(argv: readonly string[], bunVersion: string):
   }
 
   return opts;
+}
+
+export interface InnerPreflightOptions {
+  os: PreflightOs;
+  suiteJobs: number;
+  formatJobs: number;
+  testsOnly: boolean;
+  noTypecheck: boolean;
+}
+
+export function defaultPreflightOs(platform: NodeJS.Platform = process.platform): PreflightOs {
+  return platform === "darwin" ? "macos" : platform === "win32" ? "windows" : "linux";
+}
+
+/**
+ * Returns a short temporary-directory base safe for nested Unix domain sockets.
+ * macOS's `tmpdir()` (`/var/folders/xx/<30-char>/T`, 56 bytes realpath) leaves too little headroom
+ * under macOS's 103-byte `sun_path` cap once a shard subdirectory is appended; `/tmp` keeps nested
+ * socket paths well under the cap.
+ */
+export function shortTmpRoot(platform: NodeJS.Platform, fallback: string): string {
+  return platform === "darwin" ? "/tmp" : fallback;
+}
+
+export function parseInnerArgs(
+  argv: readonly string[],
+  defaultOs: PreflightOs = defaultPreflightOs(),
+): InnerPreflightOptions {
+  const opts: InnerPreflightOptions = {
+    os: defaultOs,
+    suiteJobs: 2,
+    formatJobs: 4,
+    testsOnly: false,
+    noTypecheck: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--tests-only") {
+      opts.testsOnly = true;
+      continue;
+    }
+    if (arg === "--no-typecheck") {
+      opts.noTypecheck = true;
+      continue;
+    }
+    const nextValue = (flag: string): string => {
+      const val = argv[++i];
+      if (val === undefined || val.startsWith("-")) {
+        throw new Error(`Missing value for ${flag}`);
+      }
+      return val;
+    };
+    if (arg === "--os") {
+      const raw = nextValue("--os").trim().toLowerCase();
+      if (!(ALL_OSES as readonly string[]).includes(raw)) {
+        throw new Error(`Unknown OS '${raw}' (expected one of ${ALL_OSES.join(",")})`);
+      }
+      opts.os = raw as PreflightOs;
+      continue;
+    }
+    if (arg === "--suite-jobs") {
+      const raw = nextValue("--suite-jobs");
+      if (!/^\d+$/.test(raw)) throw new Error(`Invalid --suite-jobs '${raw}' (expected integer 1..8)`);
+      const n = Number(raw);
+      if (n < 1 || n > 8) throw new Error(`Invalid --suite-jobs '${raw}' (expected integer 1..8)`);
+      opts.suiteJobs = n;
+      continue;
+    }
+    if (arg === "--format-jobs") {
+      const raw = nextValue("--format-jobs");
+      if (!/^\d+$/.test(raw)) throw new Error(`Invalid --format-jobs '${raw}' (expected integer 1..16)`);
+      const n = Number(raw);
+      if (n < 1 || n > 16) throw new Error(`Invalid --format-jobs '${raw}' (expected integer 1..16)`);
+      opts.formatJobs = n;
+      continue;
+    }
+    throw new Error(`Unknown option '${arg}'`);
+  }
+  return opts;
+}
+
+/** Known slowest non-kernel test files (ordering hint only — never filters or requires presence). */
+const SLOW_SUITE_HINTS: readonly string[] = [
+  "src/server/flows-run.test.ts",
+  "src/kernel/store.test.ts",
+  "src/server/vault.test.ts",
+  "src/server/agents.test.ts",
+  "src/server/triggers.test.ts",
+  "src/server/shell-live.test.ts",
+  "src/server/shell-reading.test.ts",
+  "src/server/shell-people.test.ts",
+  "src/server/runs.test.ts",
+  "src/server/activity.test.ts",
+];
+
+/**
+ * Distributes `files` into at most `shardCount` non-empty buckets using snake-order assignment,
+ * placing known heaviest files first so parallel `bun test` shards finish at similar wall times.
+ */
+export function shardTestFiles(files: readonly string[], shardCount: number): string[][] {
+  const count = Math.max(1, Math.min(Math.floor(shardCount) || 1, files.length));
+  if (files.length === 0) return [];
+  if (count === 1) return [[...files]];
+
+  const rank = new Map<string, number>();
+  SLOW_SUITE_HINTS.forEach((f, idx) => rank.set(f, idx));
+  const ordered = [...files].sort((a, b) => {
+    const ra = rank.get(a);
+    const rb = rank.get(b);
+    if (ra !== undefined && rb !== undefined) return ra - rb;
+    if (ra !== undefined) return -1;
+    if (rb !== undefined) return 1;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+
+  const shards: string[][] = Array.from({ length: count }, () => []);
+  for (let i = 0; i < ordered.length; i++) {
+    const round = Math.floor(i / count);
+    const pos = i % count;
+    const bucket = round % 2 === 0 ? pos : count - 1 - pos;
+    shards[bucket]!.push(ordered[i]!);
+  }
+  return shards.filter(s => s.length > 0);
 }
 
 /** Encodes a PowerShell script as UTF-16LE base64 for `powershell.exe -EncodedCommand`. */
@@ -216,7 +349,7 @@ export function parseBunTestOutput(output: string): {
   let currentFile: string | null = null;
   for (const rawLine of clean.split("\n")) {
     const line = rawLine.trim();
-    const header = /^([^\s:]+\.test\.tsx?):$/.exec(line);
+    const header = /^([^\s:]+(?:\.(?:test|spec)|_test)\.[jt]sx?):$/.exec(line);
     if (header) {
       currentFile = header[1]!;
       if (!byFile.has(currentFile)) byFile.set(currentFile, { ms: 0, tests: 0 });
