@@ -288,8 +288,9 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
 
     // Explicit Stop -> Stopped.
     await p.evaluate(`[...document.querySelectorAll(".agent-foot-danger button")].find(b => b.textContent.includes("Stop")).click()`);
-    expect(await p.until(`document.querySelector('dialog[open] button[type="submit"]') !== null`)).toBe(true);
-    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector('dialog[open] button.danger') !== null`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.querySelector('dialog[open] button[type="submit"]') === null`)).toBe(true);
+    await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".agent-pill")?.textContent?.trim() === "Stopped"`)).toBe(true);
 
     // Start again with proof -> Active again!
@@ -457,7 +458,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     await p.evaluate(`[...document.querySelectorAll(".activity-detail button")].find(b => b.textContent.includes("Stop")).click()`);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
     expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim()`)).toBe("Cancel");
-    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".activity-detail .agent-pill")?.textContent?.trim() === "Stopped"`)).toBe(true);
 
     // Live removal by Alice while Admin views `/activity/agents/${helperId}` steps up calmly to `/activity/agents`!
@@ -520,16 +521,87 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       }
     }
 
-    // 3. Stop all agents from You › Agents foot (no proof) -> stops both agents and revokes keys immediately!
+    // 3. #161: You › Keys for programs AND You › Agents key row Remove both open RemoveKeySheet with #160 safety.
     await resize(p, 1280, 800, false, "light");
+    const progKeyRes = await apiReq("POST", "/api/v1/me/tokens", {
+      cookie: aliceCookie,
+      guard: aliceGuard,
+      body: { name: "CI Deploy", permissions: ["atom.get", "atom.list"], days: 7, current: ALICE.password },
+    });
+    expect(progKeyRes.status).toBe(201);
+    const progToken = String(progKeyRes.data.token);
+
+    // 3a. You › Keys for programs › Remove opens confirmation sheet; Enter closes without removing; explicit Remove ends key!
+    await p.go(`${origin}/you`);
+    expect(await p.until(`document.querySelector('[aria-labelledby="you-program-keys"] .you-list-title')?.textContent?.includes("CI Deploy") ?? false`)).toBe(true);
+    await p.evaluate(`document.querySelector('[aria-labelledby="you-program-keys"] button.danger').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() === "Remove key “CI Deploy”?"`)).toBe(true);
+    expect(await p.evaluate<string>(`document.querySelector("dialog[open] .sheet-words")?.textContent?.trim() ?? ""`)).toBe("Programs using it stop working now.");
+    expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("Cancel");
+    expect(await p.evaluate<boolean>(`document.querySelector('dialog[open] button[type="submit"]') === null`)).toBe(true);
+    await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+    await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+    expect((await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: progToken })).status).toBe(200);
+
+    await p.evaluate(`document.querySelector('[aria-labelledby="you-program-keys"] button.danger').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] button.danger") !== null`)).toBe(true);
+    // Network failure keeps RemoveKeySheet open with an inline failure banner; retrying then succeeds!
+    await p.evaluate(`(() => {
+      const orig = window.fetch;
+      let failOnce = true;
+      window.fetch = (input, init) => {
+        const u = typeof input === "string" ? input : input.url;
+        if (failOnce && init?.method === "DELETE" && u.includes("/api/v1/me/tokens/")) {
+          failOnce = false;
+          return Promise.reject(new TypeError("offline"));
+        }
+        return orig(input, init);
+      };
+    })()`);
+    await p.evaluate(`document.querySelector("dialog[open] button.danger").click()`);
+    expect(await p.until(`document.querySelector("dialog[open] .banner.failure") !== null`)).toBe(true);
+    expect((await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: progToken })).status).toBe(200);
+    await p.evaluate(`document.querySelector("dialog[open] button.danger").click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector('ul[aria-labelledby="you-program-keys"]') === null`)).toBe(true);
+    expect((await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: progToken })).status).toBe(401);
+
+    // 3b. You › Agents › Agent detail › Keys › Remove uses the exact same confirmation sheet!
+    await p.go(`${origin}/you/agents/${rtlId}`);
+    expect(await p.until(`document.querySelector('[aria-labelledby="agent-keys"] .you-list-title')?.textContent?.includes("RTL Key") ?? false`)).toBe(true);
+    await p.evaluate(`document.querySelector('[aria-labelledby="agent-keys"] button.danger').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() === "Remove key “RTL Key”?"`)).toBe(true);
+    expect(await p.evaluate<string>(`document.querySelector("dialog[open] .sheet-words")?.textContent?.trim() ?? ""`)).toBe("Programs using it stop working now.");
+    expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("Cancel");
+    await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+    await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+    expect((await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: rtlToken })).status).toBe(200);
+
+    await p.evaluate(`document.querySelector('[aria-labelledby="agent-keys"] button.danger').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] button.danger") !== null`)).toBe(true);
+    await p.evaluate(`document.querySelector("dialog[open] button.danger").click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector('ul[aria-labelledby="agent-keys"]') === null`)).toBe(true);
+    expect((await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: rtlToken })).status).toBe(401);
+
+    // Mint a fresh key on the agent so step 4 still verifies Stop all revokes active agent keys too.
+    const freshKeyRes = await apiReq("POST", `/api/v1/me/agents/${rtlId}/keys`, {
+      cookie: aliceCookie,
+      guard: aliceGuard,
+      body: { name: "StopAll Key", current: ALICE.password },
+    });
+    expect(freshKeyRes.status).toBe(201);
+    const freshRtlToken = String(freshKeyRes.data.token);
+
+    // 4. Stop all agents from You › Agents foot (no proof) -> stops both agents and revokes keys immediately!
     await p.go(`${origin}/you`);
     expect(await p.until(`document.querySelector(".you-agents-foot button") !== null`)).toBe(true);
     await p.evaluate(`document.querySelector(".you-agents-foot button").click()`);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.includes("Stop all 2 agents?") ?? false`)).toBe(true);
-    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".you-agents-foot") === null`)).toBe(true);
     // Key now fails with 401 token.ended!
-    const afterStop = await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: rtlToken });
+    const afterStop = await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: freshRtlToken });
     expect(afterStop.status).toBe(401);
     expect(afterStop.data.error).toBe("token.ended");
   }, 60_000);

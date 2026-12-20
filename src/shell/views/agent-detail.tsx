@@ -29,6 +29,7 @@ import { locale, saidWhen } from "../when";
 import { saidUntil } from "../when";
 import { permissionWords, said } from "../words";
 import { AgentKeyRevealSheet, EditAgentSheet, ExtendAgentSheet, NewAgentKeySheet, StartAgentSheet } from "./agent-sheets";
+import { RemoveKeySheet } from "./remove-key-sheet";
 
 function formatDate(iso: string): string {
   const d = new Date(iso);
@@ -42,7 +43,7 @@ export function AgentDetailView({ id }: { id: string }) {
   const [agent, setAgent] = useState<AgentDetailData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [removingKey, setRemovingKey] = useState<{ id: string; name: string } | null>(null);
   const [editing, setEditing] = useState(false);
   const [extending, setExtending] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -64,6 +65,7 @@ export function AgentDetailView({ id }: { id: string }) {
     setExtending(false);
     setStarting(false);
     setMakingKey(false);
+    setRemovingKey(null);
     setStopOpen(false);
     setRemoveOpen(false);
     setActionErr(null);
@@ -138,25 +140,23 @@ export function AgentDetailView({ id }: { id: string }) {
     };
   }, [id, refresh]);
 
-  const handleRemoveKey = async (keyId: string) => {
+  const handleRemoveKey = async (keyId: string): Promise<string | null> => {
     const who = me.value?.id;
-    if (!who) return;
-    setBusyKey(keyId);
-    setError(null);
+    if (!who) return null;
     const res = await removeMyAgentKey(id, keyId);
-    if (!mountedRef.current || me.value?.id !== who || youAgent.value !== id) return;
-    setBusyKey(null);
+    if (!mountedRef.current || me.value?.id !== who || youAgent.value !== id) return null;
     if (res.status === 401) {
-      await signOutIfSessionEnded(res.data?.error);
-      return;
+      const ended = await signOutIfSessionEnded(res.data?.error);
+      if (!mountedRef.current || me.value?.id !== who || youAgent.value !== id) return null;
+      return ended ? null : said(res.data?.error);
     }
     if (!res.ok) {
-      setError(said(res.status === 0 ? "network.failed" : res.data?.error));
-      return;
+      return said(res.status === 0 ? "network.failed" : res.data?.error);
     }
     refreshGenRef.current++;
     setAgent(prev => (prev === null ? null : { ...prev, keys: prev.keys.filter(k => k.id !== keyId) }));
     bumpAgentsChanged();
+    return null;
   };
 
   const handleStop = async () => {
@@ -322,7 +322,7 @@ export function AgentDetailView({ id }: { id: string }) {
                             {AGENT_WORDS.worksUntil(formatDate(k.ends))}
                           </span>
                         </div>
-                        <Button kind="danger" busy={busyKey === k.id} onClick={() => void handleRemoveKey(k.id)}>
+                        <Button kind="danger" onClick={() => setRemovingKey({ id: k.id, name: k.name })}>
                           Remove
                         </Button>
                       </li>
@@ -432,6 +432,14 @@ export function AgentDetailView({ id }: { id: string }) {
         />
       ) : null}
 
+      {removingKey && agent ? (
+        <RemoveKeySheet
+          keyName={removingKey.name}
+          onClose={() => setRemovingKey(null)}
+          onConfirm={() => handleRemoveKey(removingKey.id)}
+        />
+      ) : null}
+
       {stopOpen && agent ? (
         <Sheet
           shown
@@ -441,7 +449,6 @@ export function AgentDetailView({ id }: { id: string }) {
             </>
           }
           label={AGENT_WORDS.stopOneTitle(plainShown(agent.name))}
-          focus="cancel"
           cancel="Cancel"
           primary={{ label: AGENT_WORDS.stopOneConfirm, danger: true, busy: actionBusy, onClick: () => void handleStop() }}
           onClose={() => setStopOpen(false)}
@@ -460,7 +467,6 @@ export function AgentDetailView({ id }: { id: string }) {
             </>
           }
           label={AGENT_WORDS.removeTitle(plainShown(agent.name))}
-          focus="cancel"
           cancel="Cancel"
           primary={{ label: AGENT_WORDS.removeConfirm, danger: true, busy: actionBusy, onClick: () => void handleRemove() }}
           onClose={() => setRemoveOpen(false)}

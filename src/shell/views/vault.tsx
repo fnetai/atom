@@ -437,7 +437,7 @@ function NewVersionSheet({
   );
 }
 
-/** VT11, MK7: Delete secret sheet (`DELETE /api/v1/vault/:name`) with `focus="cancel"` and A27 proof. */
+/** VT11, MK7: Delete secret sheet (`DELETE /api/v1/vault/:name`) with danger Cancel focus and A27 proof. */
 function DeleteSecretSheet({
   secret,
   onClose,
@@ -507,7 +507,6 @@ function DeleteSecretSheet({
       label={`Delete “${asShown(secret.name)}”?`}
       shown
       cancel="Cancel"
-      focus="cancel"
       primary={{ label: retry ? "Try again" : "Delete", danger: true, onClick: () => void submit(), busy }}
       onClose={closeClean}
     >
@@ -607,7 +606,6 @@ function DeleteVersionSheet({
       shown
       under={<bdi dir="auto">{plainShown(secret.name)}</bdi>}
       cancel="Cancel"
-      focus="cancel"
       primary={{ label: retry ? "Try again" : "Remove", danger: true, onClick: () => void submit(), busy }}
       onClose={closeClean}
     >

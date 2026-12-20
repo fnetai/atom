@@ -18,9 +18,10 @@ export interface SheetAction {
 
 /**
  * A dialog over the view: from the bottom on a phone, in the middle wider. MK12: a modal dialog
- * of the browser's (the page behind it inert), a form whose action alone submits it (Enter in
- * its field is its action; Enter on a focused button presses that button), giving the focus as
- * it opens to its field (selected), to Cancel, or to its first button; at most the height of
+ * of the browser's (the page behind it inert), a form whose non-danger action submits it (Enter
+ * in its field is its action; a danger action is never the default button — it opens with focus
+ * on Cancel and Enter never submits it), giving the focus as it opens to Cancel (always when
+ * primary is danger), to its field (selected), or to its first button; at most the height of
  * what is seen of the page, above the screen's keyboard, its title and actions held while what
  * is between them scrolls. Esc, Cancel and a press outside close it.
  */
@@ -56,11 +57,18 @@ export function Sheet({
   /** Held just above the actions while the body scrolls: a line about the action (MK6, MK12). */
   note?: ComponentChildren;
 }) {
+  const danger = primary?.danger === true;
   const dialog = useRef<HTMLDialogElement>(null);
+  const wasDanger = useRef(danger);
   const close = useRef(onClose);
   // MK11: while its action's answer is on its way, the sheet stays: a change is never made behind a closed sheet.
   close.current = () => {
     if (!primary?.busy) onClose();
+  };
+  const focusCancelOrSafe = (shown: HTMLDialogElement) => {
+    const safe = shown.querySelector<HTMLElement>(".sheet-cancel") ?? shown.querySelector<HTMLElement>("button:not(.danger)");
+    if (safe !== null) safe.focus();
+    else shown.focus();
   };
   useLayoutEffect(() => {
     const before = document.activeElement as HTMLElement | null;
@@ -68,11 +76,17 @@ export function Sheet({
     if (shown === null) return;
     if (!shown.open) shown.showModal();
     const field = shown.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
-    if (focus === "field" && field !== null) {
+    const cancelButton = shown.querySelector<HTMLElement>(".sheet-cancel");
+    if (danger) {
+      focusCancelOrSafe(shown);
+    } else if (focus === "field" && field !== null) {
       field.focus();
       field.select();
-    } else if (focus === "cancel") shown.querySelector<HTMLElement>(".sheet-cancel")?.focus();
-    else shown.querySelector<HTMLElement>("button")?.focus();
+    } else if (focus === "cancel" && cancelButton !== null) {
+      cancelButton.focus();
+    } else {
+      shown.querySelector<HTMLElement>("button")?.focus();
+    }
     // Above the screen's keyboard, and no taller than what is seen of the page.
     const viewport = window.visualViewport;
     const fit = () => {
@@ -91,10 +105,17 @@ export function Sheet({
       else focusViewTitle();
     };
   }, []);
+  useLayoutEffect(() => {
+    const prev = wasDanger.current;
+    wasDanger.current = danger;
+    if (!prev && danger && dialog.current !== null) {
+      focusCancelOrSafe(dialog.current);
+    }
+  }, [danger]);
   const act = (event: Event) => {
     event.preventDefault();
     event.stopPropagation();
-    if (primary !== undefined && !primary.disabled && !primary.busy) primary.onClick();
+    if (primary !== undefined && !primary.danger && !primary.disabled && !primary.busy) primary.onClick();
   };
   const content = (
     <>
@@ -106,7 +127,20 @@ export function Sheet({
       {cancel || primary ? (
         <div class="sheet-actions">
           {primary ? (
-            <Button type="submit" kind={primary.danger ? "danger" : "primary"} disabled={primary.disabled} busy={primary.busy} label={primary.name}>
+            <Button
+              type={danger ? "button" : "submit"}
+              kind={danger ? "danger" : "primary"}
+              disabled={primary.disabled}
+              busy={primary.busy}
+              label={primary.name}
+              onClick={
+                danger
+                  ? () => {
+                      if (!primary.disabled && !primary.busy) primary.onClick();
+                    }
+                  : undefined
+              }
+            >
               {primary.label}
             </Button>
           ) : null}
@@ -131,13 +165,9 @@ export function Sheet({
       }}
       onClick={event => event.target === event.currentTarget && close.current()}
     >
-      {primary !== undefined ? (
-        <form class={tall ? "sheet tall" : "sheet"} method="dialog" noValidate onSubmit={act}>
-          {content}
-        </form>
-      ) : (
-        <div class={tall ? "sheet tall" : "sheet"}>{content}</div>
-      )}
+      <form class={tall ? "sheet tall" : "sheet"} method="dialog" noValidate onSubmit={act}>
+        {content}
+      </form>
     </dialog>
   );
 }

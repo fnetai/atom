@@ -384,7 +384,6 @@ function AgentActivityDetailBody({
             </>
           }
           label={AGENT_WORDS.stopOneTitle(plainShown(agent.name))}
-          focus="cancel"
           cancel="Cancel"
           primary={{ label: AGENT_WORDS.stopOneConfirm, danger: true, busy: stopBusy, onClick: () => void handleStop() }}
           onClose={() => setStopOpen(false)}

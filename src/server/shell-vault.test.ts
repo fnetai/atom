@@ -537,7 +537,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.activeElement?.classList.contains("sheet-cancel")`)).toBe(true);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
-    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open] .vault-sheet-error")?.textContent?.includes(${JSON.stringify(SAID["vault.bound"])}) ?? false`)).toBe(true);
     await p.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector('button[aria-label="Remove version 1"]') !== null`)).toBe(true);
@@ -547,7 +547,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.activeElement?.classList.contains("sheet-cancel")`)).toBe(true);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
-    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open] .vault-sheet-error")?.textContent?.includes(${JSON.stringify(SAID["vault.bound"])}) ?? false`)).toBe(true);
     await p.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
@@ -735,7 +735,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     await p.evaluate(`document.querySelector('button[aria-label="Remove version 1"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("only version left") ?? false`)).toBe(true);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
-    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && location.pathname === "/vault" && document.querySelector('[data-live-id="vault:solo_key"]') === null`)).toBe(true);
 
     // 11. Stop running on `1.0.0`, remove `v1`, then delete `service_key` (via `/vault` -> click `service_key` to exercise `canGoBackTo("/vault")`!) and verify Back never returns to `/vault/service_key`!
@@ -751,13 +751,25 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     await p.evaluate(`document.querySelector('button[aria-label="Remove version 1"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
-    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    // #160: pressing Enter inside an input in a danger sheet MUST NOT submit the destructive action!
+    const delCountBeforeEnter = await p.evaluate<number>(`performance.getEntriesByType("resource").filter(e => e.name.includes("/api/v1/vault/service_key/versions/1")).length`);
+    await p.evaluate(`document.querySelector("dialog[open] #vault-proof-password").focus()`);
+    await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+    await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    expect(await p.evaluate<{ open: boolean; busy: string | null; hasSubmit: boolean; delCount: number }>(`({
+      open: document.querySelector("dialog[open]") !== null,
+      busy: document.querySelector("dialog[open] button.danger")?.getAttribute("aria-busy") ?? null,
+      hasSubmit: document.querySelector('dialog[open] button[type="submit"]') !== null,
+      delCount: performance.getEntriesByType("resource").filter(e => e.name.includes("/api/v1/vault/service_key/versions/1")).length,
+    })`)).toEqual({ open: true, busy: null, hasSubmit: false, delCount: delCountBeforeEnter });
+    await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector('button[aria-label="Remove version 1"]') === null`)).toBe(true);
 
     expect(await p.press("Delete secret")).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
-    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && location.pathname === "/vault" && document.querySelector('[data-live-id="vault:service_key"]') === null`)).toBe(true);
 
     // MK7: pressing Back after deleting a secret does NOT return to `/vault/service_key`!
