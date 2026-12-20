@@ -18,6 +18,7 @@ export function Toggle({
   description,
   checked,
   disabled,
+  busy,
   error,
   onChange,
 }: {
@@ -26,6 +27,7 @@ export function Toggle({
   description?: ComponentChildren;
   checked: boolean;
   disabled?: boolean;
+  busy?: boolean;
   error?: string;
   onChange: (next: boolean) => void;
 }) {
@@ -41,8 +43,13 @@ export function Toggle({
         aria-labelledby={`${id}-label`}
         aria-invalid={error ? "true" : undefined}
         aria-describedby={descIds}
+        aria-disabled={busy ? "true" : undefined}
+        aria-busy={busy ? "true" : undefined}
         disabled={disabled}
-        onClick={() => onChange(!checked)}
+        onClick={() => {
+          if (busy || disabled) return;
+          onChange(!checked);
+        }}
       >
         <span class="toggle-text">
           <span class="toggle-label" id={`${id}-label`}>

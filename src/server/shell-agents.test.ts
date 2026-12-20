@@ -3,8 +3,16 @@
 // requests, W3/admin redaction, live updates), and Stop all agents (You + ⌘K, focus=cancel, Enter guard).
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Id } from "../../contract/model";
 import { AGENT_WORDS } from "../shell/agent-words";
+import { WAITING_WORDS } from "../shell/waiting-words";
+import { keepHeldCall } from "./agents/held";
+import { AGENT, ownerFolderOf } from "./agents/kept";
+import type { Asker } from "./asker";
+import type { HelperRequest, NotificationPermission } from "./notifications/macos";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -524,5 +532,151 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     const afterStop = await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: rtlToken });
     expect(afterStop.status).toBe(401);
     expect(afterStop.data.error).toBe("token.ended");
+  }, 60_000);
+
+  test("AG15: Waiting contextual notification prompt and You › Notifications toggle on local Mac profile", async () => {
+    const p = page!;
+    const tmpDir = mkdtempSync(join(tmpdir(), "avioos-shell-notif-"));
+    const profileDir = join(tmpDir, "maclocal");
+    mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+    const settingsPath = join(profileDir, "settings.json");
+    writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        store: join(profileDir, "store.sqlite"),
+        files: join(profileDir, "files"),
+        key_file: join(profileDir, "store.key"),
+        port: 0,
+        profile_name: "maclocal",
+        updates: false,
+      }),
+      { mode: 0o600 },
+    );
+
+    const helperCalls: HelperRequest[] = [];
+    let perm: NotificationPermission = "not_asked";
+    let denyNextRequest = false;
+    const macAtom = await start(readSettings({ AVIOOS_SETTINGS: settingsPath }), log, {
+      notifications: {
+        platform: "darwin",
+        runner: async req => {
+          helperCalls.push(req);
+          if (req.op === "status") return { ok: true, status: perm, outcome: "ok" };
+          if (req.op === "request") {
+            perm = denyNextRequest ? "denied" : "allowed";
+            return { ok: true, status: perm, outcome: "ok" };
+          }
+          return { ok: true, outcome: "ok" };
+        },
+      },
+    });
+
+    try {
+      const macOrigin = `http://localhost:${macAtom.port}`;
+      const macCode = macAtom.gate.setup!.code;
+      const macSetup = await fetch(`${macOrigin}/api/v1/setup`, {
+        method: "POST",
+        headers: { host: `localhost:${macAtom.port}`, origin: macOrigin, "content-type": "application/json" },
+        body: JSON.stringify({ code: macCode, name: "macowner", password: "mac-owner-pass-12345" }),
+      });
+      expect(macSetup.status).toBe(201);
+      const macCookie = macSetup.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+      const meRes = await fetch(`${macOrigin}/api/v1/me`, {
+        headers: { host: `localhost:${macAtom.port}`, origin: macOrigin, cookie: macCookie },
+      });
+      const ownerId = String(((await meRes.json()) as { user: { id: string } }).user.id);
+
+      // Seed 1 waiting held call so Waiting shows the contextual macOS notification prompt.
+      await macAtom.kernel.transaction(async tx => {
+        const users = (await tx.byUrn("users"))!;
+        const note = await tx.create({ parent_id: users.id, doc: { name: "Budget", type: "atom.note" } });
+        const folder = await ownerFolderOf(tx, ownerId, true);
+        const created = await tx.create({
+          parent_id: folder.id,
+          doc: {
+            name: "pending",
+            type: AGENT,
+            label: "Mac Helper Agent",
+            permissions: ["atom.get", "atom.delete"],
+            holds: [{ action: "delete" }],
+            made: new Date().toISOString(),
+            until: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+          },
+        });
+        const agent = await tx.update(created.id, { doc: { ...created.doc, name: created.id } });
+        const agentAsker: Asker = {
+          user: ownerId,
+          how: "token",
+          agent: { id: agent.id, owner: ownerId },
+          scope: { token: "tok", permissions: ["atom.get", "atom.delete"], atoms: null },
+        };
+        await keepHeldCall(
+          tx,
+          agentAsker,
+          {
+            door: "api",
+            action: "delete",
+            args: { id: note.id },
+            snapshot: { target: { id: note.id, name: "Budget", type: "atom.note" } },
+            meta: { reason: "Clean up old budget", untilMs: Date.now() + 86_400_000 },
+          },
+          Date.now(),
+        );
+      });
+
+      // Sign in as the Mac owner in Chrome.
+      await resize(p, 1280, 800, false, "light");
+      await p.send("Network.clearBrowserCookies");
+      await p.go(`${macOrigin}/`);
+      expect(await p.until(`document.querySelector(".sign-in") !== null`)).toBe(true);
+      await showPasswordSignIn(p);
+      await setInput(p, '.sign-in input[name="name"]', "macowner");
+      await setInput(p, '.sign-in input[name="password"]', "mac-owner-pass-12345");
+      await p.evaluate(`document.querySelector('.sign-in button[type="submit"]').click()`);
+      expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+
+      // 1. Open /waiting -> contextual macOS notification prompt Banner appears with "Turn on" and "Not now"!
+      await p.go(`${macOrigin}/waiting`);
+      expect(
+        await p.until(`document.body.textContent.includes(${JSON.stringify(WAITING_WORDS.notifyPrompt)})`),
+      ).toBe(true);
+
+      // Click "Turn on" -> requests permission, delivers count=1, hides prompt!
+      await p.evaluate(`[...document.querySelectorAll(".banner-action")].find(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyTurnOn)}).click()`);
+      expect(
+        await p.until(`!document.body.textContent.includes(${JSON.stringify(WAITING_WORDS.notifyPrompt)})`),
+      ).toBe(true);
+      expect(helperCalls.some(c => c.op === "request")).toBe(true);
+      expect(helperCalls.some(c => c.op === "notify" && c.count === 1 && c.profile === "maclocal")).toBe(true);
+
+      // 2. Navigate to /you -> You › Notifications section shows "Notify me on this Mac" switch ON!
+      await p.go(`${macOrigin}/you`);
+      expect(await p.until(`document.querySelector("#you-notify-mac") !== null`)).toBe(true);
+      expect(await p.evaluate<string>(`document.querySelector("#you-notify-mac")?.getAttribute("aria-checked")`)).toBe("true");
+      expect(await p.evaluate<boolean>(`document.body.textContent.includes(${JSON.stringify(AGENT_WORDS.notifyOnThisMac)})`)).toBe(true);
+
+      // 3. Toggle switch OFF via keyboard Space -> retains focus on #you-notify-mac, calls clear-all, aria-checked="false"!
+      helperCalls.length = 0;
+      await p.evaluate(`document.querySelector("#you-notify-mac").focus()`);
+      await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+      expect(await p.until(`document.querySelector("#you-notify-mac")?.getAttribute("aria-checked") === "false"`)).toBe(true);
+      expect(await p.evaluate<string>(`document.activeElement?.id`)).toBe("you-notify-mac");
+      expect(helperCalls).toEqual([{ op: "clear-all" }]);
+
+      // 4. Toggle switch ON when macOS permission is denied -> shows calm System Settings note & zero overflow on phone dark!
+      denyNextRequest = true;
+      await p.evaluate(`document.querySelector("#you-notify-mac").click()`);
+      expect(await p.until(`document.querySelector("#you-notify-mac")?.getAttribute("aria-checked") === "true"`)).toBe(true);
+      expect(
+        await p.until(`document.body.textContent.includes(${JSON.stringify(AGENT_WORDS.notifyDeniedHint)})`),
+      ).toBe(true);
+      await resize(p, 390, 844, true, "dark");
+      await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      expect(await p.evaluate<boolean>(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`)).toBe(false);
+    } finally {
+      await macAtom.stop();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   }, 60_000);
 });

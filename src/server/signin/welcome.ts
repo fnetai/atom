@@ -325,6 +325,7 @@ export const takeWelcome = (gate: Gate): Handler => async req => {
   let sessionWay: SessionWay = {};
   let recoverExtras: { stays?: Awaited<ReturnType<typeof staysAfterRecovery>>; way_enabled?: boolean } = {};
   let recoverStaysIds: Id[] = [];
+  let initialOwnerId: Id | null = null;
 
   const status = link.purpose === "first" ? 201 : 200;
   return signedIn(
@@ -339,6 +340,7 @@ export const takeWelcome = (gate: Gate): Handler => async req => {
       if (link.purpose === "first") {
         if (!(await nobodyCanSignIn(tx))) throw new AtomError("setup.refused");
         const userId = await setupUser(tx, firstName!);
+        initialOwnerId = userId;
         if (kind === "password") {
           const at = await keepPassword(tx, userId, passwordHash!);
           sessionWay = { way_id: "password", way_at: at };
@@ -426,6 +428,7 @@ export const takeWelcome = (gate: Gate): Handler => async req => {
         if (gate.ephemeral !== null) {
           void gate.ephemeral.delete("setup", digestOf("cluster-setup")).catch(() => {});
         }
+        if (initialOwnerId !== null) gate.onOwnerSetup?.(initialOwnerId);
       }
     },
     undefined,

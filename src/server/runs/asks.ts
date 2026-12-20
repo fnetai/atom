@@ -7,7 +7,7 @@ import { collectWaitingHeldHeaders, formatHeldAskItem, getWaitingHeldAsk, type H
 import { parseHeldDoc } from "../agents/held";
 import { authorOf } from "../agents/seen";
 import { AtomError, PAGE_BYTES, type Atom, type Id, type Json, type JsonObject } from "../../../contract/model";
-import type { Kernel, KernelReader } from "../../kernel/kernel";
+import type { Kernel, KernelReader, ReadTx } from "../../kernel/kernel";
 import { writingAs, type Asker } from "../asker";
 import { out, readable, SECRET_FOLDERS, type AskerOf } from "../atoms";
 import { bodyOf, type Guard } from "../changes";
@@ -305,6 +305,77 @@ function firstHeldAfter(sorted: readonly HeldAskHeader[], cursor: AskCursor): nu
     else hi = mid;
   }
   return lo;
+}
+
+/**
+ * AG15: counts all currently waiting items for `userId` (agent held calls + flow asks together)
+ * inside one read snapshot, matching `GET /api/v1/me/asks` eligibility and standing checks.
+ */
+export async function countWaitingForUser(
+  tx: ReadTx,
+  runs: Runs,
+  userId: Id,
+  now: number,
+): Promise<number> {
+  const asker: Asker = { user: userId, how: "session" };
+  await runs.sync(tx);
+  const heldHeaders = await collectWaitingHeldHeaders(tx, asker, now, null);
+  let total = heldHeaders.length;
+
+  const sorted = runs.sortedAsks();
+  if (sorted.length === 0) return total;
+
+  const bounds = await principalBounds(tx);
+  const memberCache = new Map<Id, boolean>();
+  const rolesCache = new Map<string, RunRoles | null>();
+  const lookups = { left: LOOKUPS_AT_MOST };
+  let budgetHit = false;
+
+  const matchCache: MatchCache = {
+    bounds,
+    async isMember(groupId) {
+      const hit = memberCache.get(groupId);
+      if (hit !== undefined) return hit;
+      if (lookups.left <= 0) {
+        budgetHit = true;
+        return false;
+      }
+      lookups.left--;
+      const held = await tx.isMember(userId, groupId);
+      memberCache.set(groupId, held);
+      return held;
+    },
+    async rolesOf(entry, version) {
+      const k = `${entry}\0${version}`;
+      if (rolesCache.has(k)) return rolesCache.get(k)!;
+      const v = await readRunRoles(tx, entry, version);
+      rolesCache.set(k, v);
+      return v;
+    },
+  };
+
+  const stopsState = {
+    sources: new Map<Id, boolean>(),
+    versions: new Map<string, boolean>(),
+    stopsLeft: STOPS_AT_MOST,
+    lookups,
+    canCache: new Map<string, boolean>(),
+  };
+
+  let scanned = 0;
+  for (const one of sorted) {
+    if (scanned >= SCAN_AT_MOST) break;
+    scanned++;
+    if (one.ask === undefined || !waits(one, now) || one.ends <= now) continue;
+    const matched = await mayAnswerTargets(tx, userId, one.entry, one.version, one.ask.of, matchCache);
+    if (budgetHit) break;
+    if (!matched) continue;
+    const stands = await standsBudgeted(tx, one, stopsState, total === heldHeaders.length);
+    if (stands === null) break;
+    if (!stands) continue;
+    total++;
+  }
+  return total;
 }
 
 /** `GET /api/v1/me/asks` (AS5, AS6). */

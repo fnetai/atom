@@ -180,6 +180,7 @@ export const setUp = (gate: Gate): Handler => async req => {
   const password = checkPassword(body.password);
   const hash = await hashOf(gate.key, password);
   let pwAt: string | undefined;
+  let initialOwnerId: Id | null = null;
   return signedIn(gate, null, "setup", 201, async tx => {
     // One transaction: a second one, or one after an administrator has a way, is refused.
     if (gate.ephemeral === null && gate.setup !== setup) throw new AtomError("setup.refused");
@@ -201,6 +202,7 @@ export const setUp = (gate: Gate): Handler => async req => {
     }
     if (!(await nobodyCanSignIn(tx))) throw new AtomError("setup.refused");
     const user = await setupUser(tx, name);
+    initialOwnerId = user;
     pwAt = await keepPassword(tx, user, hash);
     if (gate.ephemeral !== null) {
       const consumed = await gate.ephemeral.consume<StoredSetup>("setup", CLUSTER_SETUP_KEY);
@@ -211,7 +213,10 @@ export const setUp = (gate: Gate): Handler => async req => {
     // Once the transaction holds: the code is taken, its file goes, and waiting `first` welcome links end (OW2).
     gate.setup = null;
     if (localFile !== null) rmSync(localFile, { force: true });
-    if (setup.for === undefined) clearFirstWelcomes(gate);
+    if (setup.for === undefined) {
+      clearFirstWelcomes(gate);
+      if (initialOwnerId !== null) gate.onOwnerSetup?.(initialOwnerId);
+    }
   }, undefined, async (who, _digest, tx) => (setup.for === undefined ? {} : { stays: await staysAfterRecovery(tx, who) }), () => ({ way_id: "password", way_at: pwAt }));
 };
 

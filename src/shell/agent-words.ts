@@ -149,6 +149,12 @@ export const AGENT_WORDS = {
   trailFullBanner: "Your 30-day agent history is full, so agents can’t make more changes until older records clear.",
   agentsUnavailable: "Agents activity is shown once you have an agent.",
   agentGone: "That agent is no longer here.",
+  notificationsTitle: "Notifications",
+  notifyOnThisMac: "Notify me on this Mac",
+  notifyOnThisMacDesc: "Show a notification when a request is waiting for you.",
+  notifyDeniedHint: "Notifications are turned off in System Settings.",
+  notifyTurnedOn: "Notifications are on for this Mac.",
+  notifyTurnedOff: "Notifications are off for this Mac.",
 } as const;
 
 export function detectPreset(permissions: readonly string[]): PermissionPreset {

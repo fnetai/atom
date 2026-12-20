@@ -96,8 +96,8 @@ const ASK_PATH = /^\/api\/v1\/(me\/asks(\/[^/]+)?|runs\/[^/]+\/answer)$/;
 const ACTIVITY_PATH = /^\/api\/v1\/(activity\/(runs(\/[^/]+)?|triggers(\/[^/]+)?|processes|agents(\/[^/]+)?)|runs\/[^/]+\/cancel)$/;
 /** VT3: Vault routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const VAULT_PATH = /^\/api\/v1\/vault(\/|$)/;
-/** DI9, DI10: System update routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
-const UPDATE_PATH = /^\/api\/v1\/system\/update(\/|$)/;
+/** DI9, DI10, AG15: System update and notification routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
+const UPDATE_PATH = /^\/api\/v1\/system\/(update|notifications)(\/|$)/;
 /** OW1–OW14: Welcome, approval, and recovery-mark routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const WELCOME_APPROVAL_PATH = /^\/api\/v1\/(welcome|approvals|me\/recoveries)(\/|$)/;
 /** AG9, AG10, AG13: Held-call and agent put-back routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */

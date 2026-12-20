@@ -11,6 +11,8 @@ import { MIN_MACOS_VERSION } from "../../src/server/system";
 
 const ROOT = resolve(import.meta.dir, "..", "..");
 const DEFAULT_PLIST_TEMPLATE = join(ROOT, "packaging", "macos", "Info.plist.in");
+const DEFAULT_NOTIFY_PLIST_TEMPLATE = join(ROOT, "packaging", "macos", "notify", "Info.plist.in");
+const DEFAULT_NOTIFY_SOURCE = join(ROOT, "packaging", "macos", "notify", "main.swift");
 const DEFAULT_ICNS = join(ROOT, "packaging", "macos", "avioos.icns");
 const DEFAULT_ASSETS_CAR = join(ROOT, "packaging", "macos", "Assets.car");
 
@@ -54,6 +56,47 @@ export function renderInfoPlist(
     .replace("__MIN_MACOS_VERSION__", xmlEscape(MIN_MACOS_VERSION));
 }
 
+/** AG15, DI15: renders `Contents/Helpers/avioos-notify.app/Contents/Info.plist`. */
+export function renderNotifyInfoPlist(
+  version: string,
+  options: { hasAssetsCar?: boolean; templatePath?: string } = {},
+): string {
+  return renderInfoPlist(version, {
+    hasAssetsCar: options.hasAssetsCar,
+    templatePath: options.templatePath ?? DEFAULT_NOTIFY_PLIST_TEMPLATE,
+  });
+}
+
+/** AG15, DI15: compiles `packaging/macos/notify/main.swift` via `/usr/bin/swiftc` for macOS arm64. */
+export function compileNotifyHelper(
+  outBinaryPath: string,
+  options: { sourcePath?: string; target?: string } = {},
+): void {
+  const sourcePath = options.sourcePath ?? DEFAULT_NOTIFY_SOURCE;
+  if (!existsSync(sourcePath)) {
+    throw new Error(`Notification helper source not found: ${sourcePath}`);
+  }
+  const target = options.target ?? `arm64-apple-macos${MIN_MACOS_VERSION}`;
+  mkdirSync(dirname(resolve(outBinaryPath)), { recursive: true, mode: 0o755 });
+  runStrict(
+    [
+      "/usr/bin/swiftc",
+      "-O",
+      "-target",
+      target,
+      "-framework",
+      "Cocoa",
+      "-framework",
+      "UserNotifications",
+      sourcePath,
+      "-o",
+      resolve(outBinaryPath),
+    ],
+    "swiftc avioos-notify",
+  );
+  chmodSync(resolve(outBinaryPath), 0o755);
+}
+
 function runStrict(cmd: string[], label: string): string {
   const res = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
   if (res.exitCode !== 0) {
@@ -70,12 +113,19 @@ export interface AssembleBundleInput {
   icnsPath?: string;
   assetsCarPath?: string;
   templatePath?: string;
+  /** AG15: precompiled `avioos-notify` binary (when omitted on macOS, compiled from `main.swift`). */
+  notifyBinaryPath?: string;
+  notifySourcePath?: string;
+  notifyTemplatePath?: string;
+  /** AG15: embed `Contents/Helpers/avioos-notify.app` (enabled when `true` or when `notifyBinaryPath` is passed; Part 4b enables by default alongside inside-out workflow signing). */
+  includeNotifyHelper?: boolean;
 }
 
 /**
- * DI15: builds `avioos.app/` (`Contents/MacOS/avioos`, `Contents/Info.plist`,
- * `Contents/Resources/avioos.icns`, and `Contents/Resources/Assets.car` if present),
- * validates `Info.plist` with `plutil -lint` on macOS, and strips extended attributes (`xattr -cr`).
+ * DI15, AG15: builds `avioos.app/` (`Contents/MacOS/avioos`, `Contents/Info.plist`,
+ * `Contents/Resources/avioos.icns`, optional `Assets.car`, and optional nested
+ * `Contents/Helpers/avioos-notify.app`), validates `Info.plist` with `plutil -lint` on macOS,
+ * and strips extended attributes (`xattr -cr`).
  */
 export function assembleMacBundle(input: AssembleBundleInput): void {
   if (!existsSync(input.binaryPath)) {
@@ -87,6 +137,7 @@ export function assembleMacBundle(input: AssembleBundleInput): void {
   }
   const assetsCarPath = input.assetsCarPath ?? (existsSync(DEFAULT_ASSETS_CAR) ? DEFAULT_ASSETS_CAR : undefined);
   const hasAssetsCar = assetsCarPath !== undefined && existsSync(assetsCarPath);
+  const includeNotify = input.includeNotifyHelper ?? input.notifyBinaryPath !== undefined;
 
   const appPath = resolve(input.outAppPath);
   rmSync(appPath, { recursive: true, force: true });
@@ -123,8 +174,57 @@ export function assembleMacBundle(input: AssembleBundleInput): void {
     chmodSync(dstCar, 0o644);
   }
 
+  let notifyPlistPath: string | null = null;
+  if (includeNotify) {
+    const helpersDir = join(contentsDir, "Helpers");
+    const helperAppDir = join(helpersDir, "avioos-notify.app");
+    const helperContentsDir = join(helperAppDir, "Contents");
+    const helperMacosDir = join(helperContentsDir, "MacOS");
+    const helperResourcesDir = join(helperContentsDir, "Resources");
+
+    mkdirSync(helperMacosDir, { recursive: true, mode: 0o755 });
+    mkdirSync(helperResourcesDir, { recursive: true, mode: 0o755 });
+    chmodSync(helpersDir, 0o755);
+    chmodSync(helperAppDir, 0o755);
+    chmodSync(helperContentsDir, 0o755);
+    chmodSync(helperMacosDir, 0o755);
+    chmodSync(helperResourcesDir, 0o755);
+
+    const dstHelperBin = join(helperMacosDir, "avioos-notify");
+    if (input.notifyBinaryPath !== undefined) {
+      if (!existsSync(input.notifyBinaryPath)) {
+        throw new Error(`Notification helper binary not found: ${input.notifyBinaryPath}`);
+      }
+      copyFileSync(input.notifyBinaryPath, dstHelperBin);
+      chmodSync(dstHelperBin, 0o755);
+    } else {
+      compileNotifyHelper(dstHelperBin, { sourcePath: input.notifySourcePath });
+    }
+
+    notifyPlistPath = join(helperContentsDir, "Info.plist");
+    writeFileSync(
+      notifyPlistPath,
+      renderNotifyInfoPlist(input.version, { hasAssetsCar, templatePath: input.notifyTemplatePath }),
+      { encoding: "utf8", mode: 0o644 },
+    );
+    chmodSync(notifyPlistPath, 0o644);
+
+    const dstHelperIcns = join(helperResourcesDir, "avioos.icns");
+    copyFileSync(icnsPath, dstHelperIcns);
+    chmodSync(dstHelperIcns, 0o644);
+
+    if (hasAssetsCar && assetsCarPath) {
+      const dstHelperCar = join(helperResourcesDir, "Assets.car");
+      copyFileSync(assetsCarPath, dstHelperCar);
+      chmodSync(dstHelperCar, 0o644);
+    }
+  }
+
   if (process.platform === "darwin") {
     runStrict(["/usr/bin/plutil", "-lint", plistPath], "plutil -lint");
+    if (notifyPlistPath !== null) {
+      runStrict(["/usr/bin/plutil", "-lint", notifyPlistPath], "plutil -lint (notify)");
+    }
     // DI15: strip any extended attributes / provenance detritus before signing or zipping.
     runStrict(["/usr/bin/xattr", "-cr", appPath], "xattr -cr");
   }
@@ -183,10 +283,13 @@ if (import.meta.main) {
   const outZip = getFlag("--out-zip");
   const icns = getFlag("--icns");
   const assetsCar = getFlag("--assets-car");
+  const notifyBinary = getFlag("--notify-binary");
+  const withNotifyHelper = args.includes("--with-notify-helper");
+  const noNotifyHelper = args.includes("--no-notify-helper");
 
   if (!binary || !version || !outApp) {
     console.error(
-      "Usage: bun scripts/release/build-macos-bundle.ts --binary <path> --version <ver> --out-app <avioos.app> [--out-zip <avioos.zip>]",
+      "Usage: bun scripts/release/build-macos-bundle.ts --binary <path> --version <ver> --out-app <avioos.app> [--out-zip <avioos.zip>] [--with-notify-helper] [--notify-binary <path>] [--no-notify-helper]",
     );
     process.exit(2);
   }
@@ -197,6 +300,8 @@ if (import.meta.main) {
     version,
     icnsPath: icns,
     assetsCarPath: assetsCar,
+    notifyBinaryPath: notifyBinary,
+    ...(noNotifyHelper ? { includeNotifyHelper: false } : withNotifyHelper ? { includeNotifyHelper: true } : {}),
   });
   if (outZip) {
     zipMacBundle(outApp, outZip);

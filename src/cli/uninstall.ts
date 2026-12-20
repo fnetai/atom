@@ -7,7 +7,7 @@
 
 import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { resolveMacBundle, unregisterBundleWithLaunchServices } from "./bundle";
+import { clearMacNotificationsOnUninstall, resolveMacBundle, unregisterBundleWithLaunchServices } from "./bundle";
 import {
   channelFilePath,
   dataDir,
@@ -201,6 +201,10 @@ export function performUninstall(ctx: UninstallContext): UninstallOutcome {
 
   // 3. Remove `avioos` and its previous version (bundle on macOS, flat binary on Linux; unless Homebrew-installed).
   const macBundle = ctx.platform === "darwin" ? resolveMacBundle(ctx.execPath) : null;
+  if (macBundle !== null && isRealOwnedDir(macBundle.bundlePath)) {
+    // AG15, DI13: clear any delivered macOS notifications while the helper bundle is still intact.
+    clearMacNotificationsOnUninstall(macBundle.bundlePath, ctx.serviceCtx.runner);
+  }
   let homebrewProgram: string | undefined;
   if (homebrew) {
     homebrewProgram = macBundle !== null ? macBundle.bundlePath : ctx.execPath;

@@ -110,14 +110,21 @@ function sanitizeZipEntryMode(path: string, isDir: boolean, versionMadeBy: numbe
     if (ifmt !== 0 && ifmt !== S_IFREG) {
       throw zipDigestError(`zip entry is not a regular file (e.g. symlink/device/FIFO): ${path}`);
     }
-    if (path === "avioos.app/Contents/MacOS/avioos" || (unixMode & 0o100) !== 0) {
+    if (
+      path === "avioos.app/Contents/MacOS/avioos" ||
+      path === "avioos.app/Contents/Helpers/avioos-notify.app/Contents/MacOS/avioos-notify" ||
+      (unixMode & 0o100) !== 0
+    ) {
       return 0o755;
     }
     return 0o644;
   }
 
   if (isDir) return 0o755;
-  return path === "avioos.app/Contents/MacOS/avioos" ? 0o755 : 0o644;
+  return path === "avioos.app/Contents/MacOS/avioos" ||
+    path === "avioos.app/Contents/Helpers/avioos-notify.app/Contents/MacOS/avioos-notify"
+    ? 0o755
+    : 0o644;
 }
 
 /**
