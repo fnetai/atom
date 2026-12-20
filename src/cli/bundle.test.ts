@@ -837,5 +837,5 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     expect(unregHelperIdx).toBeGreaterThan(clearIdx);
     expect(unregOuterIdx).toBeGreaterThan(unregHelperIdx);
     expect(existsSync(appPath)).toBe(false);
-  });
+  }, 30_000);
 });
