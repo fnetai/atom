@@ -229,8 +229,17 @@ const PG_OPERATIONAL_DDL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS agent_rate (
     bucket     text COLLATE "C" PRIMARY KEY,
     count      integer NOT NULL,
+    prev_count integer NOT NULL DEFAULT 0,
     expires_at bigint NOT NULL
   )`,
+  `DO $$ BEGIN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_attribute
+      WHERE attrelid = 'agent_rate'::regclass AND attname = 'prev_count' AND NOT attisdropped
+    ) THEN
+      ALTER TABLE agent_rate ADD COLUMN IF NOT EXISTS prev_count integer NOT NULL DEFAULT 0;
+    END IF;
+  END $$`,
   `CREATE INDEX IF NOT EXISTS agent_rate_ix_expires ON agent_rate (expires_at)`,
 ];
 
@@ -694,7 +703,8 @@ export class PostgresKernel implements Kernel {
                 ON CONFLICT (name) DO NOTHING
               `;
             } else {
-              // Ensure derived operational tables and indexes exist idempotently (`ST3`).
+              // Ensure derived operational tables and indexes exist idempotently (`ST3`, `CL5`).
+              await pgTx`SELECT set_config('lock_timeout', ${`${upgradeSeconds * 1000}ms`}, true)`;
               for (const ddl of PG_OPERATIONAL_DDL) await pgTx.unsafe(ddl);
               for (const ddl of PG_INDEX_DDL) await pgTx.unsafe(ddl);
             }
@@ -3848,11 +3858,14 @@ export class PostgresKernel implements Kernel {
   }
 
   /**
-   * AG17: atomic cross-replica rate limiting for agents in the unsealed `agent_rate` table.
-   * Uses one atomic CTE statement (`a_try` -> `o_try`, strict `a:*` before `o:*` lock order)
-   * inside a short rollback-on-reject transaction (never taking `STORE_WRITE_LOCK`), so rejected
-   * calls never burn either bucket under concurrency. Periodically sweeps expired windows and
-   * enforces a hard row cap with `FOR UPDATE SKIP LOCKED` in an isolated best-effort pass.
+   * AG17: atomic cross-replica approximate sliding-window rate limiting for agents in the unsealed
+   * `agent_rate` table. Each bucket tracks its current aligned window (`count`, ending at `expires_at`)
+   * and immediately preceding window (`prev_count`), checking the weighted trailing-window count
+   * `prev_count * (remMs / windowMs) + count <= limit` in exact integer arithmetic inside one atomic
+   * CTE statement (`a_try -> o_try`, strict `a:*` before `o:*` lock order, zero `STORE_WRITE_LOCK`).
+   * Rejections roll back the short transaction so neither bucket is spent under concurrency; expired
+   * windows (`expires_at <= curStart - windowMs`) and excess rows are swept opportunistically with
+   * `FOR UPDATE SKIP LOCKED` in an isolated best-effort pass.
    */
   #makeAgentRateBackend(): AgentRateBackend {
     const MAX_ROWS = 50_000;
@@ -3866,67 +3879,104 @@ export class PostgresKernel implements Kernel {
       constructor(readonly waitSeconds: number) {}
     }
 
+    const waitSecondsFor = (curStored: number, prevCount: number, remMs: number, limit: number, windowMs: number): number => {
+      if (curStored < limit && prevCount > 0) {
+        const allowedPrevMs = ((limit - curStored - 1) * windowMs) / prevCount;
+        return Math.max(1, Math.ceil((remMs - allowedPrevMs) / 1000));
+      }
+      const nextNeedMs = curStored > 0 ? ((curStored - limit + 1) * windowMs) / curStored : 0;
+      return Math.max(1, Math.ceil((remMs + nextNeedMs) / 1000));
+    };
+
     return {
       take: async (agentId, ownerId, nowMs, agentLimit, ownerLimit, windowMs) => {
         if (this.#isClosed) throw new AtomError("store.closed");
+        const now = Math.floor(nowMs);
         const agentBucket = `a:${agentId}`;
         const ownerBucket = `o:${ownerId}`;
-        const nextExp = nowMs + windowMs;
+        const curStart = Math.floor(now / windowMs) * windowMs;
+        const curEnd = curStart + windowMs;
         let result: { allowed: true } | { allowed: false; waitSeconds: number };
         try {
           await this.#sql.begin(async pg => {
             const [row] = await pg<{
               a_count: number | string;
+              a_prev: number | string;
               a_exp: number | string;
               o_count: number | string | null;
+              o_prev: number | string | null;
               o_exp: number | string | null;
             }[]>`
               WITH a_try AS (
-                INSERT INTO agent_rate (bucket, count, expires_at)
-                VALUES (${agentBucket}, 1, ${nextExp}::bigint)
+                INSERT INTO agent_rate (bucket, count, prev_count, expires_at)
+                VALUES (${agentBucket}, 1, 0, ${curEnd}::bigint)
                 ON CONFLICT (bucket) DO UPDATE SET
+                  prev_count = CASE
+                    WHEN agent_rate.expires_at >= ${curEnd} THEN agent_rate.prev_count
+                    WHEN agent_rate.expires_at >= ${curStart} THEN agent_rate.count
+                    ELSE 0
+                  END,
                   count = CASE
-                    WHEN agent_rate.expires_at <= ${nowMs} THEN 1
-                    ELSE LEAST(agent_rate.count + 1, ${agentLimit + 1})
+                    WHEN agent_rate.expires_at >= ${curEnd} THEN agent_rate.count + 1
+                    ELSE 1
                   END,
                   expires_at = CASE
-                    WHEN agent_rate.expires_at <= ${nowMs} THEN ${nextExp}::bigint
-                    ELSE agent_rate.expires_at
+                    WHEN agent_rate.expires_at > ${curEnd} THEN agent_rate.expires_at
+                    ELSE ${curEnd}::bigint
                   END
-                RETURNING count, expires_at
+                RETURNING count, prev_count, expires_at
               ),
               o_try AS (
-                INSERT INTO agent_rate (bucket, count, expires_at)
-                SELECT ${ownerBucket}, 1, ${nextExp}::bigint
+                INSERT INTO agent_rate (bucket, count, prev_count, expires_at)
+                SELECT ${ownerBucket}, 1, 0, ${curEnd}::bigint
                 FROM a_try
-                WHERE a_try.count <= ${agentLimit}
+                WHERE (
+                  a_try.prev_count::bigint * GREATEST(0, LEAST(${windowMs}::bigint, a_try.expires_at - ${now}::bigint))
+                  + a_try.count::bigint * ${windowMs}::bigint
+                ) <= (${agentLimit}::bigint * ${windowMs}::bigint)
                 ON CONFLICT (bucket) DO UPDATE SET
+                  prev_count = CASE
+                    WHEN agent_rate.expires_at >= ${curEnd} THEN agent_rate.prev_count
+                    WHEN agent_rate.expires_at >= ${curStart} THEN agent_rate.count
+                    ELSE 0
+                  END,
                   count = CASE
-                    WHEN agent_rate.expires_at <= ${nowMs} THEN 1
-                    ELSE LEAST(agent_rate.count + 1, ${ownerLimit + 1})
+                    WHEN agent_rate.expires_at >= ${curEnd} THEN agent_rate.count + 1
+                    ELSE 1
                   END,
                   expires_at = CASE
-                    WHEN agent_rate.expires_at <= ${nowMs} THEN ${nextExp}::bigint
-                    ELSE agent_rate.expires_at
+                    WHEN agent_rate.expires_at > ${curEnd} THEN agent_rate.expires_at
+                    ELSE ${curEnd}::bigint
                   END
-                RETURNING count, expires_at
+                RETURNING count, prev_count, expires_at
               )
               SELECT
                 a_try.count AS a_count,
+                a_try.prev_count AS a_prev,
                 a_try.expires_at AS a_exp,
                 o_try.count AS o_count,
+                o_try.prev_count AS o_prev,
                 o_try.expires_at AS o_exp
               FROM a_try
               LEFT JOIN o_try ON true
             `;
             if (!row) throw new AtomError("store.failed", "agent_rate returned no row");
             const aCount = Number(row.a_count);
-            if (aCount > agentLimit) {
-              throw new RateRejected(Math.max(1, Math.ceil((Number(row.a_exp) - nowMs) / 1000)));
+            const aPrev = Number(row.a_prev);
+            const aRawRem = Math.max(0, Number(row.a_exp) - now);
+            const aRem = Math.min(windowMs, aRawRem);
+            if (aPrev * aRem + aCount * windowMs > agentLimit * windowMs) {
+              throw new RateRejected(waitSecondsFor(aCount - 1, aPrev, aRawRem, agentLimit, windowMs));
             }
-            if (row.o_count === null || Number(row.o_count) > ownerLimit) {
-              const exp = row.o_exp !== null ? Number(row.o_exp) : Number(row.a_exp);
-              throw new RateRejected(Math.max(1, Math.ceil((exp - nowMs) / 1000)));
+            if (row.o_count === null || row.o_prev === null || row.o_exp === null) {
+              throw new RateRejected(waitSecondsFor(aCount - 1, aPrev, aRawRem, agentLimit, windowMs));
+            }
+            const oCount = Number(row.o_count);
+            const oPrev = Number(row.o_prev);
+            const oRawRem = Math.max(0, Number(row.o_exp) - now);
+            const oRem = Math.min(windowMs, oRawRem);
+            if (oPrev * oRem + oCount * windowMs > ownerLimit * windowMs) {
+              throw new RateRejected(waitSecondsFor(oCount - 1, oPrev, oRawRem, ownerLimit, windowMs));
             }
           });
           result = { allowed: true };
@@ -3939,15 +3989,17 @@ export class PostgresKernel implements Kernel {
         }
 
         callsSinceSweep++;
-        if (!this.#isClosed && (callsSinceSweep >= SWEEP_EVERY_CALLS || nowMs - lastSweepMs >= SWEEP_EVERY_MS)) {
+        if (!this.#isClosed && (callsSinceSweep >= SWEEP_EVERY_CALLS || now - lastSweepMs >= SWEEP_EVERY_MS)) {
           callsSinceSweep = 0;
-          lastSweepMs = nowMs;
+          lastSweepMs = now;
+          // Keep rows alive through the immediately following window (where their `count` serves as `prev_count`).
+          const staleCutoff = curStart - windowMs;
           try {
             await this.#sql`
               DELETE FROM agent_rate
               WHERE bucket IN (
                 SELECT bucket FROM agent_rate
-                WHERE expires_at <= ${nowMs}
+                WHERE expires_at <= ${staleCutoff}
                 ORDER BY expires_at ASC
                 LIMIT ${SWEEP_BATCH}
                 FOR UPDATE SKIP LOCKED
