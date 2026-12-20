@@ -9,7 +9,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { assembleMacBundle, compileNotifyHelper, zipMacBundle } from "../../scripts/release/build-macos-bundle";
+import { assembleMacBundle, compileNotifyHelperCached, zipMacBundle } from "../../scripts/release/build-macos-bundle";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { makeReleaseKeys } from "../../scripts/release/make-keys";
 import { renderHomebrewFormula } from "../../scripts/release/render-homebrew";
@@ -39,14 +39,8 @@ const repoRoot = realpathSync(join(dirname(import.meta.path), "../.."));
 const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "av-rel-")));
 afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }));
 
-let cachedReleaseNotifyBin: string | null = null;
 function releaseNotifyBin(): string {
-  if (cachedReleaseNotifyBin === null || !existsSync(cachedReleaseNotifyBin)) {
-    const out = join(tmpRoot, ".compiled-release-notify");
-    compileNotifyHelper(out);
-    cachedReleaseNotifyBin = out;
-  }
-  return cachedReleaseNotifyBin;
+  return compileNotifyHelperCached();
 }
 
 function makeArtifactDir(label: string, payloadSeed = "avioos-binary-bytes"): {

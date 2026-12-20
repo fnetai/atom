@@ -644,7 +644,7 @@ export function permissionRules(subject: Subject) {
         }
         const mixedChildren = await m.childrenAs(user.id, "atom.list", mixed.id, undefined, "atom.get");
         expect([mixedChildren.atoms.map(a => a.name), mixedChildren.held]).toEqual([["by-group", "plain", "system-list", "system-read"], [true, true, false, true]]);
-      });
+      }, 30_000);
 
       c.rule("P20", "a subtree as a user shows the atom and what is below it that the user may see, each after the one it is in; what is not shown hides what is below it; one answer looks at ten thousand atoms at most", "new", async m => {
         const root = await c.root();

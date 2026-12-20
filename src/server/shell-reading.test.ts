@@ -13,7 +13,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX12: CI has no Chrome to check the shell with");
@@ -436,10 +436,15 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
         // A press whose view is left before the apps answer is done with: Home stays Home.
         await page!.go(`${origin}/atoms/${ids.place}`);
         expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "memo")`)).toBe(true);
-        await page!.evaluate(`(() => { const fetched = window.fetch; window.fetch = (url, ...rest) => String(url).includes("/api/v1/apps?for=") ? new Promise(r => setTimeout(r, 600)).then(() => fetched(url, ...rest)) : fetched(url, ...rest); })()`);
+        await page!.evaluate(`(() => { window.__delayedAppsStarted = false; window.__delayedAppsDone = false; const gate = new Promise(r => { window.__releaseApps = r; }); const fetched = window.fetch; window.fetch = (url, ...rest) => String(url).includes("/api/v1/apps?for=") ? (window.__delayedAppsStarted = true, gate.then(() => fetched(url, ...rest)).finally(() => { window.__delayedAppsDone = true; })) : fetched(url, ...rest); })()`);
         expect(await page!.press("memo")).toBe(true);
+        expect(await page!.until(`window.__delayedAppsStarted === true`)).toBe(true);
         expect(await page!.press("Home")).toBe(true);
-        await Bun.sleep(1000);
+        expect(await page!.until(`location.pathname === "/" && !!document.querySelector(".home")`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`window.__delayedAppsDone`)).toBe(false);
+        await page!.evaluate(`window.__releaseApps()`);
+        expect(await page!.until(`window.__delayedAppsDone === true`)).toBe(true);
+        await nextFrames(page!);
         expect(await page!.evaluate<[string, boolean, boolean]>(`[location.pathname, !!document.querySelector(".home"), !document.querySelector(".app-view, .consent-actions")]`)).toEqual(["/", true, true]);
         // An app that could not open a document pressed: its inspector, saying why (UX6).
         await page!.go(`${origin}/atoms/${ids.place}`);
@@ -630,10 +635,10 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       };
       await page!.evaluate(`document.querySelectorAll(".atoms-stack .row").forEach(r => { if (r.textContent.startsWith("sub")) r.id = "tap-sub"; })`);
       await tap("#tap-sub");
-      await Bun.sleep(50);
-      expect(await page!.evaluate<boolean>("!!document.documentElement.dataset.move")).toBe(true);
+      expect(await page!.until("!!document.documentElement.dataset.move")).toBe(true);
       await tap(".main .back");
       expect(await page!.until(`location.pathname === "/atoms/${ids.place}" && ${list("sub")}`)).toBe(true);
+      // timer-wait: past view-transition duration to confirm aborted slide stays at place
       await Bun.sleep(400);
       expect(await page!.evaluate<string>("location.pathname")).toBe(`/atoms/${ids.place}`);
       // A swipe the browser drew itself (hasUAVisualTransition): no slide.

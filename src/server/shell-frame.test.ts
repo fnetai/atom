@@ -9,7 +9,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX20: CI has no Chrome to check the frame with");
@@ -366,7 +366,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await page!.evaluate(`window.__stacked = false; new MutationObserver(() => { if (document.querySelector(".atoms-stack") || !document.querySelector(".atoms-columns")) window.__stacked = true; }).observe(document.body, { subtree: true, childList: true })`);
     const pdf = await page!.send("Page.printToPDF", { paperWidth: 8.5, paperHeight: 11 });
     expect(String(pdf.data).length).toBeGreaterThan(1000);
-    await Bun.sleep(300);
+    await nextFrames(page!, 4);
     expect(await page!.evaluate<boolean>("window.__stacked")).toBe(false);
     expect(await page!.evaluate<number>(`document.querySelectorAll('${many()} .row').length`)).toBe(100);
     // What the print stylesheet lays out.
@@ -400,7 +400,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await page!.go(`${origin}/sites/${ids.host}`);
     expect(await page!.until(`document.querySelectorAll('${pane("sites:addresses")} a').length >= 30`)).toBe(true);
     await page!.send("Page.printToPDF", { paperWidth: 8.5, paperHeight: 11 });
-    await Bun.sleep(300);
+    await nextFrames(page!, 4);
     expect(await page!.evaluate<number>(`document.querySelectorAll('${pane("sites:addresses")} a').length`)).toBeGreaterThanOrEqual(30);
     const sites = await printedPanes();
     expect(sites["sites:hosts"]).toBe("none");
@@ -408,7 +408,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await page!.go(`${origin}/waiting/${ids.run}`);
     expect(await page!.until(`document.querySelector('${pane("waiting:detail")} .ask-title')`)).toBe(true);
     await page!.send("Page.printToPDF", { paperWidth: 8.5, paperHeight: 11 });
-    await Bun.sleep(300);
+    await nextFrames(page!, 4);
     expect(await page!.evaluate<boolean>(`!!document.querySelector('${pane("waiting:detail")} .ask-title')`)).toBe(true);
     const waiting = await printedPanes();
     expect(waiting["waiting:list"]).toBe("none");
@@ -501,9 +501,10 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect((await box(".side-bar"))!.width).toBe(railWidth);
     // From one control to the next, at once (well within the rest).
     const home = await centre(place("Home"));
+    const movedAt = Date.now();
     await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: home.x, y: home.y });
-    await Bun.sleep(80);
-    expect(await hint()).toBe("Home");
+    expect(await page!.until(`document.querySelector(".hint")?.textContent === "Home"`)).toBe(true);
+    expect(Date.now() - movedAt).toBeLessThan(400);
     await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 900, y: 400 });
     expect(await page!.until(`!document.querySelector(".hint")`)).toBe(true);
     // The key in its own quieter words; Escape hides the hint.
@@ -519,6 +520,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: toggle.x, y: toggle.y, button: "left", clickCount: 1 });
     await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: toggle.x, y: toggle.y, button: "left", clickCount: 1 });
     expect(await page!.until(`!document.querySelector(".side-bar.rail") && !document.querySelector(".hint")`)).toBe(true);
+    // timer-wait: past 500ms hover-rest delay to confirm clicked toggle does not re-show hint
     await Bun.sleep(700);
     expect(await hint()).toBe(null);
     // At the next hover it names what a press does now, beside the button (whole: not at the side bar's edge).
@@ -576,7 +578,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await page!.evaluate(`document.querySelector(".side-search").click()`);
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
     await key("s", "KeyS", 83, 2 | 4);
-    await Bun.sleep(100);
+    await nextFrames(page!);
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".side-bar.rail")`)).toBe(true);
     await key("Escape", "Escape", 27);
     expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
@@ -585,7 +587,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await page!.evaluate(`[...document.querySelectorAll(".main .top-bar button")].find(b => b.textContent.trim() === "New folder").click()`);
     expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
     await key("s", "KeyS", 83, 2 | 4);
-    await Bun.sleep(100);
+    await nextFrames(page!);
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".side-bar.rail")`)).toBe(true);
     await key("Escape", "Escape", 27);
     expect(await page!.until(`!document.querySelector("dialog[open]")`)).toBe(true);
@@ -595,7 +597,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await key("s", "KeyO", 79, 2 | 4);
     expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
     await key("o", "KeyS", 83, 2 | 4);
-    await Bun.sleep(100);
+    await nextFrames(page!);
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".side-bar.rail")`)).toBe(true);
     await key("s", "KeyS", 83, 2 | 4);
     expect(await page!.until(`!document.querySelector(".side-bar.rail")`)).toBe(true);
@@ -623,7 +625,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.until(`document.querySelector(".side-bar")`)).toBe(true);
     expect(await page!.evaluate<string | null>(`document.querySelector(".side-toggle").getAttribute("aria-keyshortcuts")`)).toBe(null);
     await key("s", "KeyS", 83, 2 | 4);
-    await Bun.sleep(100);
+    await nextFrames(page!);
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".side-bar.rail")`)).toBe(false);
     await size(1280, 800, { motion: "no-preference" });
     expect(await page!.until(`getComputedStyle(document.querySelector(".shell.wide")).transitionDuration === "0.16s"`)).toBe(true);
@@ -692,8 +694,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
       if (choice !== null) await page!.evaluate(`localStorage.setItem("atom.side-bar", "${choice}")`);
       await size(width, height);
       await page!.go(`${origin}/atoms/${ids.deepDoc}`);
-      expect(await page!.until(`document.querySelectorAll(".columns > .column").length >= 9 && document.querySelector(".columns").scrollLeft > 0`)).toBe(true);
-      await Bun.sleep(200);
+      expect(await page!.until(`(() => { const columns = document.querySelector(".columns"); if (!columns || columns.scrollLeft <= 0) return false; const all = [...columns.querySelectorAll(":scope > .column")]; if (all.length < 9) return false; const box = columns.getBoundingClientRect(); const leading = all.find(c => c.getBoundingClientRect().right > box.left + 1); const end = all.at(-1); return Boolean(leading && leading.querySelector(".row .icon") && Math.abs(leading.getBoundingClientRect().left - box.left) <= 1 && end.getBoundingClientRect().right <= box.left + columns.clientWidth + 1); })()`)).toBe(true);
       expect([width, choice, await rest()]).toEqual([width, choice, want]);
     }
     // All the columns fit: no scroll, no sideways scroll bar.

@@ -12,6 +12,8 @@ import { createServer } from "node:net";
 export const POSTGRES_IMAGE =
   "postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a";
 
+export const DOCKER_TEST_LABEL = "com.avioos.test=1";
+
 function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = createServer();
@@ -85,7 +87,7 @@ async function main(): Promise<void> {
           }
           activeTestProc = null;
         }
-        await runChecked(["docker", "rm", "-f", containerName]).catch(() => {});
+        await runChecked(["docker", "rm", "-fv", containerName]).catch(() => {});
         needsCleanup = false;
       })();
     }
@@ -113,6 +115,10 @@ async function main(): Promise<void> {
       "--rm",
       "--name",
       containerName,
+      "--label",
+      DOCKER_TEST_LABEL,
+      "--tmpfs",
+      "/var/lib/postgresql/data",
       "-p",
       `127.0.0.1:${port}:5432`,
       "-e",
@@ -136,41 +142,77 @@ async function main(): Promise<void> {
     if (launch.code !== 0) {
       console.error(`Failed to start PostgreSQL container: ${launch.stderr.trim()}`);
       exitCode = 1;
-      return;
-    }
-
-    const deadline = Date.now() + 30_000;
-    let ready = false;
-    while (Date.now() < deadline) {
-      const probe = await runChecked(["docker", "exec", containerName, "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "atom", "-d", "atom"]);
-      if (probe.code === 0) {
-        ready = true;
-        break;
+    } else {
+      const deadline = Date.now() + 30_000;
+      let ready = false;
+      while (Date.now() < deadline) {
+        const probe = await runChecked(["docker", "exec", containerName, "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "atom", "-d", "atom"]);
+        if (probe.code === 0) {
+          ready = true;
+          break;
+        }
+        await Bun.sleep(250);
       }
-      await Bun.sleep(250);
+      if (!ready) {
+        const logs = await runChecked(["docker", "logs", containerName]);
+        console.error("PostgreSQL did not become ready within 30 seconds.");
+        if (logs.stderr.trim()) console.error(logs.stderr.trim());
+        exitCode = 1;
+      } else {
+        const testProc = Bun.spawn(["bun", "test", ...testTargets], {
+          stdout: "inherit",
+          stderr: "inherit",
+          env: {
+            ...process.env,
+            AVIOOS_TEST_POSTGRES: pgUrl,
+            AVIOOS_TEST_CLUSTER: "1",
+          },
+        });
+        activeTestProc = testProc;
+        exitCode = await testProc.exited;
+        activeTestProc = null;
+      }
     }
-    if (!ready) {
-      const logs = await runChecked(["docker", "logs", containerName]);
-      console.error("PostgreSQL did not become ready within 30 seconds.");
-      if (logs.stderr.trim()) console.error(logs.stderr.trim());
-      exitCode = 1;
-      return;
-    }
-
-    const testProc = Bun.spawn(["bun", "test", ...testTargets], {
-      stdout: "inherit",
-      stderr: "inherit",
-      env: {
-        ...process.env,
-        AVIOOS_TEST_POSTGRES: pgUrl,
-        AVIOOS_TEST_CLUSTER: "1",
-      },
-    });
-    activeTestProc = testProc;
-    exitCode = await testProc.exited;
-    activeTestProc = null;
   } finally {
     await cleanup();
+  }
+  const leftoverContainers = await runChecked([
+    "docker",
+    "ps",
+    "-a",
+    "--filter",
+    `name=^/${containerName}$`,
+    "--format",
+    "{{.ID}} {{.Names}}",
+  ]);
+  const leftoverVolumes = await runChecked([
+    "docker",
+    "volume",
+    "ls",
+    "--filter",
+    `label=${DOCKER_TEST_LABEL}`,
+    "--format",
+    "{{.Name}}",
+  ]);
+  if (leftoverContainers.code !== 0 || leftoverVolumes.code !== 0) {
+    console.error(
+      `Docker hygiene query failed (ps=${leftoverContainers.code}, volume=${leftoverVolumes.code}): ${leftoverContainers.stderr.trim()} ${leftoverVolumes.stderr.trim()}`.trim(),
+    );
+    process.exit(1);
+  }
+  const lingering = leftoverContainers.stdout
+    .split("\n")
+    .map(l => l.trim())
+    .filter(Boolean);
+  const lingeringVols = leftoverVolumes.stdout
+    .split("\n")
+    .map(l => l.trim())
+    .filter(Boolean);
+  if (lingering.length > 0 || lingeringVols.length > 0) {
+    console.error(
+      `Docker hygiene failure: lingering test artifacts (${[...lingering, ...lingeringVols].join(", ")})`,
+    );
+    process.exit(1);
   }
   process.exit(exitCode);
 }

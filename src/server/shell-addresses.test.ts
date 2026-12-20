@@ -11,7 +11,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 import { LINK_GONE, SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -228,8 +228,8 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     // A row chosen in a column keeps the focus (UX4).
     expect(await page!.until(`[...document.querySelectorAll(".columns button")].some(b => b.textContent.trim().startsWith("2026"))`)).toBe(true);
     await page!.evaluate(`(() => { const row = [...document.querySelectorAll(".columns button")].find(b => b.textContent.trim().startsWith("2026")); row.focus(); row.click(); })()`);
-    expect(await page!.until(`location.pathname === "/atoms/${ids.year}"`)).toBe(true);
-    await Bun.sleep(100);
+    expect(await page!.until(`location.pathname === "/atoms/${ids.year}" && document.querySelector(".inspector-name")?.textContent === "2026"`)).toBe(true);
+    await nextFrames(page!);
     expect(await page!.evaluate<string>(`document.activeElement?.closest(".columns") ? document.activeElement.textContent.trim().slice(0, 4) : "elsewhere"`)).toBe("2026");
     // A crumb is a way to its atom; the focus goes to the view's title.
     expect(await page!.press("projects")).toBe(true);

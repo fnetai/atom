@@ -54,7 +54,7 @@ function countChildProcesses(pid: number): number {
     }
     return count;
   }
-  const res = Bun.spawnSync(["ps", "-axo", "ppid="], { stdout: "pipe", stderr: "pipe" });
+  const res = Bun.spawnSync(["ps", "-axo", "ppid="], { stdout: "pipe", stderr: "pipe", maxBuffer: 32 * 1024 * 1024 });
   if (res.exitCode !== 0) {
     throw new Error(`failed to inspect child processes via ps (exit ${res.exitCode})`);
   }

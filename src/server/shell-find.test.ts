@@ -12,7 +12,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { askerOf } from "./signin/who";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 import { SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -139,7 +139,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     await page!.go(origin);
     expect(await page!.until(`document.querySelector(".sign-in")`)).toBe(true);
     await key("k", mod, true);
-    await Bun.sleep(50);
+    await nextFrames(page!);
     expect(await page!.evaluate<boolean>(`!document.querySelector(".find-box")`)).toBe(true);
 
     await as("root");
@@ -151,7 +151,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     // Wrong modifier and Shift+modifier do NOT open the box.
     await key("k", wrongMod, true);
     await key("k", { ...mod, shiftKey: true }, true);
-    await Bun.sleep(50);
+    await nextFrames(page!);
     expect(await page!.evaluate<boolean>(`!document.querySelector(".find-box")`)).toBe(true);
 
     // Platform shortcut opens the box.
@@ -212,7 +212,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
 
     // Clicking INSIDE `.find-box` does NOT close it.
     await page!.evaluate(`document.querySelector(".find-box").dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
-    await Bun.sleep(30);
+    await nextFrames(page!);
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".find-box")`)).toBe(true);
 
     // Escape closes and restores focus to the sidebar button.
@@ -317,11 +317,14 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     // Rapid typing within 120 ms: still 0 requests at 70 ms, then exactly one request after 120 ms for the final text.
     const startedAt = await page!.evaluate<number>(`performance.now()`);
     await typeInFind("q");
+    // timer-wait: simulate rapid keystrokes inside the 120ms debounce window
     await Bun.sleep(40);
     await typeInFind("qu");
+    // timer-wait: simulate rapid keystrokes inside the 120ms debounce window
     await Bun.sleep(40);
     const typedAt = await page!.evaluate<number>(`performance.now()`);
     await typeInFind("quart");
+    // timer-wait: assert 0 searches fired at 70ms before the 120ms debounce expires
     await Bun.sleep(70);
     expect(await page!.evaluate<number>(`window.__searches.length`)).toBe(0);
     expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Quarterly Report")`)).toBe(true);

@@ -152,7 +152,13 @@ export async function openChrome(chrome: string): Promise<Page> {
       send,
       evaluate,
       async until(expression: string): Promise<boolean> {
-        for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(25)) if (await evaluate<boolean>(`!!(${expression})`)) return true;
+        for (const end = Date.now() + 5_000; Date.now() < end; await Bun.sleep(25)) {
+          try {
+            if (await evaluate<boolean>(`!!(${expression})`)) return true;
+          } catch (error) {
+            if (!(error instanceof Error) || !error.message.includes("Execution context was destroyed")) throw error;
+          }
+        }
         return false;
       },
       press: (text: string) =>
@@ -188,4 +194,11 @@ export async function showPasswordSignIn(page: Page): Promise<void> {
     await page.press("Use your password instead");
     await page.until(`document.querySelector('.sign-in input[name="name"]') !== null`);
   }
+}
+
+/** Flushes `count` browser animation frames so synchronous/microtask/paint effects settle deterministically. */
+export async function nextFrames(page: Page, count = 2): Promise<void> {
+  await page.evaluate(
+    `new Promise(resolve => { let n = ${Math.max(1, Math.floor(count))}; const step = () => (--n <= 0 ? resolve(true) : requestAnimationFrame(step)); requestAnimationFrame(step); })`,
+  );
 }
