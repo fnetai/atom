@@ -21,6 +21,7 @@ Fixes: #160, #161
 - avioos can now run on PostgreSQL 16+ across multiple replicas with coordinated startup upgrades (`AVIOOS_UPGRADE_COPY`), shared sign-in/approval/MCP sessions, cluster-wide Activity process visibility, `/health/live` and `/health/ready` probes, and SQLite-to-PostgreSQL store migration via `avioos export` and `avioos import`.
 - `avioos export` and `avioos import` move an avioos store out as a verified snapshot and back into an empty store, keeping atom IDs and leaving secrets, sessions, and recovery records out (`--archives` moves published version archives alongside it).
 - An AI agent can be someone of its own in avioos, under you: you make it, say what it may do and where, give it its own keys, and stop one agent or all of them at once. An agent never does more than you may, is never an administrator, and what it changes is recorded as your agent's, not as you.
+- The avioos program's size grew (about 146 MB on a Mac and 163 MB on Linux x64, up from 91 MB and 111 MB) because it now carries the Bun 1.5.0 runtime, which alone is about 139 MB; avioos's own code grew by only a few megabytes.
 
 ## 0.1.0-beta.5
 
