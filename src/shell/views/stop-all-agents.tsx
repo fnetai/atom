@@ -76,7 +76,6 @@ export function StopAllAgentsSheet() {
       shown
       title={title}
       label={title}
-      focus="cancel"
       cancel={count !== null && activeCount === 0 ? "Close" : "Cancel"}
       primary={
         count === null || activeCount > 0

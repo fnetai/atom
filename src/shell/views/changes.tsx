@@ -231,7 +231,7 @@ export function DeleteSheet({ atom, path, onClose }: { atom: AtomSeen; path: rea
   };
   if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;
   return (
-    <Sheet title={`Delete “${name}”?`} shown cancel={failure?.final ? "OK" : "Cancel"} focus="cancel" primary={failure?.final ? undefined : { label: failure?.retry ? "Try again" : "Delete", danger: true, onClick: () => void del(), busy, disabled: below === null }} onClose={onClose}>
+    <Sheet title={`Delete “${name}”?`} shown cancel={failure?.final ? "OK" : "Cancel"} primary={failure?.final ? undefined : { label: failure?.retry ? "Try again" : "Delete", danger: true, onClick: () => void del(), busy, disabled: below === null }} onClose={onClose}>
       {failure?.final ? null : <p class="sheet-words">{words}</p>}
       {failure !== null ? (
         <p class="sheet-line failure" role="alert">

@@ -916,7 +916,6 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
             </>
           }
           label={plainShown(WAITING_WORDS.stopTitle(item.agent.name))}
-          focus="cancel"
           cancel={WAITING_WORDS.confirmCancel}
           primary={{
             label: WAITING_WORDS.stopConfirm,

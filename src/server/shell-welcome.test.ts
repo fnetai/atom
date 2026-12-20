@@ -159,7 +159,7 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(polled.status).toBe(200);
     expect(polled.body.token).toStartWith("atom_");
 
-    // Open You › Signing in -> shows passkey + "Agent Helper" key, and lets us remove the key!
+    // Open You › Keys for programs -> shows passkey + "Agent Helper" key, and Remove opens #161 confirmation sheet!
     await page.go(`${atom.origin}/you`);
     expect(await page.until(`document.body.textContent.includes("Signing in") && document.body.textContent.includes("Agent Helper")`)).toBe(true);
     await page.evaluate(`(() => {
@@ -167,7 +167,10 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
       const row = items.find(li => li.textContent?.includes("Agent Helper"));
       row?.querySelector("button")?.click();
     })()`);
-    expect(await page.until(`!document.body.textContent.includes("Agent Helper")`)).toBe(true);
+    expect(await page.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() === "Remove key “Agent Helper”?"`)).toBe(true);
+    expect(await page.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("Cancel");
+    await page.evaluate(`document.querySelector("dialog[open] button.danger").click()`);
+    expect(await page.until(`document.querySelector("dialog[open]") === null && !document.body.textContent.includes("Agent Helper")`)).toBe(true);
 
     // AG16: `/approve` door for `kind: "agent"` shows plain-English agent summary (no `not an agent` notice) and approves with passkey proof!
     const agentReq = await socketPost("/api/v1/approvals", {

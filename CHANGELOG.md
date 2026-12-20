@@ -5,6 +5,7 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 
 ## Unreleased
 
+- Confirmation sheets whose action removes, deletes, or stops something now always open with focus on **Cancel** and ignore **Enter**, and removing a key in **You** or **You › Agents** now asks for confirmation first.
 - The package registry now accepts only `bun` and `rust` runtimes (an omitted `runtime` means `bun`), refusing `node` and other runtimes with `422 registry.runtime_unsupported` and a hint to rebuild on Bun.
 - On a Mac, avioos can now show a quiet native notification (`"1 request is waiting"` / `"N requests are waiting"`, with no agent, flow, or atom names on the lock screen) whenever a request waits for your local profile — clicking it opens **Waiting**, and you can turn notifications on or off anytime in **You › Notifications**.
 - You can now create, edit, extend, stop, start, and remove your AI agents right in **You › Agents** — with plain-English permissions and "Asks you first" switches, a 7-day expiring reminder with **Extend**, a one-time key reveal that clears itself automatically and copies MCP host settings without the key, and **Stop all agents** from both **You › Agents** and `⌘K`. **Activity › Agents** now shows each agent's 30-day changes with one-click **Put back**, its requests, and a quiet count of approximate reads.

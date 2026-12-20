@@ -494,7 +494,6 @@ function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean }) {
           title={`Cancel “${asShown(title)}”?`}
           label={`Cancel ${plainShown(title)}?`}
           shown
-          focus="cancel"
           cancel={cancelForbidden ? "OK" : run.state === "waiting" ? "Keep waiting" : "Keep running"}
           primary={
             cancelForbidden

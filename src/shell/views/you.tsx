@@ -13,6 +13,7 @@ import {
   myAgentsError,
   myAgentsList,
   myAgentsSeq,
+  signOutIfSessionEnded,
   type AgentSummary,
   type CreatedAgentResult,
 } from "../agents-data";
@@ -31,6 +32,7 @@ import { createPasskeyResponse, webAuthnSupported, type CreationOptionsJson } fr
 import { locale, saidUntil, saidWhen } from "../when";
 import { permissionWords, said } from "../words";
 import { ProofFields, proofIssueForCode, useProofState, type ProofIssue } from "./proof-fields";
+import { RemoveKeySheet } from "./remove-key-sheet";
 
 interface WayItem {
   id: string;
@@ -281,9 +283,8 @@ function YouOverview() {
   const [ways, setWays] = useState<WayItem[] | null>(null);
   const [keys, setKeys] = useState<KeyItem[] | null>(null);
   const [removingWay, setRemovingWay] = useState<WayItem | null>(null);
+  const [removingKey, setRemovingKey] = useState<KeyItem | null>(null);
   const [addingPasskey, setAddingPasskey] = useState(false);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [error, setError] = useState("");
   const [sheets, setSheets] = useState<SheetsMod | null>(() => cachedSheets);
   const [sheetsErr, setSheetsErr] = useState<string | null>(null);
   const [creatingAgent, setCreatingAgent] = useState(false);
@@ -390,18 +391,23 @@ function YouOverview() {
     }
   };
 
-  const removeKey = async (id: string) => {
-    setBusyKey(id);
-    setError("");
+  const removeKey = async (id: string): Promise<string | null> => {
+    const who = me.value?.id;
+    if (!who) return null;
     const res = await api<{ ended?: number; error?: string }>(`/api/v1/me/tokens/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
-    setBusyKey(null);
+    if (!mountedRef.current || me.value?.id !== who) return null;
+    if (res.status === 401) {
+      const ended = await signOutIfSessionEnded(res.data?.error);
+      if (!mountedRef.current || me.value?.id !== who) return null;
+      return ended ? null : said(res.data?.error);
+    }
     if (!res.ok) {
-      setError(said(res.data?.error));
-      return;
+      return said(res.status === 0 ? "network.failed" : res.data?.error);
     }
     setKeys(prev => (prev === null ? null : prev.filter(k => k.id !== id)));
+    return null;
   };
 
   return (
@@ -423,7 +429,6 @@ function YouOverview() {
               title="Signing in"
               action={webAuthnSupported() ? { label: "Add a passkey", onClick: () => setAddingPasskey(true) } : undefined}
             >
-              {error ? <Banner tone="failure">{error}</Banner> : null}
               <ul class="you-list" aria-labelledby="you-signing-in">
                 {signInWays.map(way => {
                   const title =
@@ -561,7 +566,7 @@ function YouOverview() {
                             {`${k.permissions.map(permissionWords).join(", ")} · Works until ${formatDate(k.ends)}`}
                           </span>
                         </div>
-                        <Button kind="danger" busy={busyKey === k.id} onClick={() => void removeKey(k.id)}>
+                        <Button kind="danger" onClick={() => setRemovingKey(k)}>
                           Remove
                         </Button>
                       </li>
@@ -596,6 +601,13 @@ function YouOverview() {
             setRemovingWay(null);
             void loadSignIn();
           }}
+        />
+      ) : null}
+      {removingKey ? (
+        <RemoveKeySheet
+          keyName={removingKey.name}
+          onClose={() => setRemovingKey(null)}
+          onConfirm={() => removeKey(removingKey.id)}
         />
       ) : null}
       {addingPasskey ? (
