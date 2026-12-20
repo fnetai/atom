@@ -4,13 +4,12 @@
 // tokens (`typeof doc.app === "string"`) BEFORE writing `used`.
 
 import type { ErrorCode, Id } from "../../../contract/model";
-import type { KernelWriter } from "../../kernel/kernel";
-import { type Asker, recordAsker, type Scope } from "../asker";
+import type { Kernel } from "../../kernel/kernel";
+import type { Asker, Scope } from "../asker";
 import { appTokenStands, forget } from "../apps/tokens";
 import { digestOf } from "../secrets";
-import { used } from "../store/sessions";
+import { recordTokenAsker } from "../signin/who";
 import { tokenOf } from "../store/tokens";
-import { agentScope } from "../agents/scope";
 import { endFound } from "../agents/stop";
 
 export const WWW_AUTHENTICATE = 'Bearer realm="atom"';
@@ -42,7 +41,7 @@ export interface McpAuth {
  * - Live app token -> `403 permission.denied` naming `atom.get` BEFORE writing `used`.
  * - Valid personal token -> updates `used` unless `quiet` (`GET /mcp` SSE is read-only).
  */
-export async function authenticateMcp(kernel: KernelWriter, req: Request, quiet: boolean): Promise<McpAuth> {
+export async function authenticateMcp(kernel: Kernel, req: Request, quiet: boolean): Promise<McpAuth> {
   const authorization = req.headers.get("authorization") ?? "";
   if (!/^bearer\s+/i.test(authorization)) {
     throw new McpHttpError("token.unknown", 401, { "WWW-Authenticate": WWW_AUTHENTICATE });
@@ -58,7 +57,10 @@ export async function authenticateMcp(kernel: KernelWriter, req: Request, quiet:
   }
   if (found.state === "ended") {
     await endFound(kernel, found);
-    throw new McpHttpError("token.ended", 401, { "WWW-Authenticate": WWW_AUTHENTICATE });
+    throw new McpHttpError("token.ended", 401, {
+      "WWW-Authenticate": WWW_AUTHENTICATE,
+      ...(found.agentStopped ? { "X-Atom-Agent": "stopped" } : {}),
+    });
   }
 
   // SH10, SH18, MC4: refuse app frame tokens before writing `used` (401 token.ended if ended, 403 permission.denied if live).
@@ -72,28 +74,10 @@ export async function authenticateMcp(kernel: KernelWriter, req: Request, quiet:
     throw new McpHttpError("permission.denied", 403, {}, { permission: "atom.get" });
   }
 
-  if (!quiet) {
-    await kernel.transaction(tx => used(tx, found.token));
-  }
-
-  // MC4, AG5: `/mcp` takes an agent's key beside a personal one, asked as the agent (AG2).
-  const agent = found.agent;
-  if (agent !== undefined) {
-    const scope = await kernel.reading(tx => agentScope(tx, found.token, agent));
-    return {
-      asker: recordAsker({ user: found.user.id, how: "token" as const, scope, agent: { id: agent.id, owner: found.user.id, revision: agent.revision } }, found.token),
-      tokenId: found.token.id,
-      tokenDigest: digestOf(raw),
-    };
-  }
-  const { permissions, atoms } = found.token.doc;
-  const scope: Scope = {
-    token: found.token.id,
-    permissions: Array.isArray(permissions) ? permissions.map(String) : [],
-    atoms: Array.isArray(atoms) ? atoms.map(String) : null,
-  };
+  // MC4, AG5, AG17: `/mcp` shares the unified token-asker recorder & AG17 rate counter with every door.
+  const asker = await recordTokenAsker(kernel, found, quiet);
   return {
-    asker: recordAsker({ user: found.user.id, how: "token" as const, scope }, found.token),
+    asker,
     tokenId: found.token.id,
     tokenDigest: digestOf(raw),
   };

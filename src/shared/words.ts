@@ -43,6 +43,7 @@ export const SAID: Record<string, string> = {
   "agent.exists": "That name is taken.",
   "agent.too_many": "You have as many agents as you may. Remove one first.",
   "agent.stopped": "This agent is stopped.",
+  "agent.too_fast": "This agent is making too many requests right now. Wait a moment, then try again.",
   "sign_in.refused": "That did not sign you in. Check the name and the password.",
   "sign_in.again": "Sign in again to do that.",
   "sign_in.step_required": "Enter the code of your second step.",

@@ -4,6 +4,8 @@
 
 import { randomBytes, randomInt } from "node:crypto";
 import { AtomError, type Id, type JsonObject } from "../../../contract/model";
+import { makeAgent } from "../agents/agents";
+import { descriptionOf, nameOf, newAgentSpec, permissionsOf as agentPermissionsOf } from "../agents/spec";
 import { writingAs } from "../asker";
 import { readable } from "../atoms";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
@@ -11,7 +13,7 @@ import { digestOf, same } from "../secrets";
 import { addressOf, answer, type Handler, isSocketRequest } from "../serve";
 import { isLoopback } from "../settings";
 import { DAY, iso, TOKEN } from "../store/folders";
-import { endToken, makeToken, TOKEN_DAYS_AT_MOST } from "../store/tokens";
+import { endToken, makeAgentKey, makeToken, TOKEN_DAYS_AT_MOST } from "../store/tokens";
 import { addressKey, triesOf } from "../throttle";
 import { proven } from "../yours/proof";
 import { own, withSession } from "../yours/shared";
@@ -89,11 +91,12 @@ export const createApproval = (gate: Gate): Handler => async req => {
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
 
   const kind = body.kind;
-  if (kind !== "login" && kind !== "key" && kind !== "key_list" && kind !== "key_revoke") {
+  if (kind !== "login" && kind !== "key" && kind !== "key_list" && kind !== "key_revoke" && kind !== "agent") {
     throw new AtomError("input.invalid", "kind");
   }
 
-  const name = validateLabel(body.name, kind === "login" || kind === "key");
+  const name = kind === "agent" ? nameOf(body.name) : validateLabel(body.name, kind === "login" || kind === "key");
+  const description = kind === "agent" ? descriptionOf(body.description) : undefined;
   let tokenId: Id | undefined;
   if (kind === "key_revoke") {
     if (typeof body.token_id !== "string" || body.token_id.trim() === "" || hasControlOrBidi(body.token_id)) {
@@ -106,24 +109,30 @@ export const createApproval = (gate: Gate): Handler => async req => {
   let atoms: Id[] | null = null;
   let days = DEFAULT_DAYS;
 
-  if (kind === "login" || kind === "key") {
+  if (kind === "login" || kind === "key" || kind === "agent") {
     const rawPerms = body.permissions === undefined ? DEFAULT_PERMISSIONS : body.permissions;
-    if (!Array.isArray(rawPerms) || rawPerms.length === 0 || rawPerms.length > 100) {
-      throw new AtomError("input.invalid", "permissions");
-    }
-    const uniquePerms: string[] = [];
-    for (const p of rawPerms) {
-      if (typeof p !== "string") throw new AtomError("input.invalid", "permissions");
-      if (!uniquePerms.includes(p)) uniquePerms.push(p);
-    }
-    await gate.kernel.reading(async tx => {
-      for (const p of uniquePerms) {
-        if ((await tx.byUrn(`permission/${p}`))?.type !== "atom.permission") {
-          throw new AtomError("permission.unknown", p);
-        }
+    let uniquePerms: string[];
+    if (kind === "agent") {
+      // AG2: an agent may name only `AGENT_PERMISSIONS`.
+      uniquePerms = await gate.kernel.reading(tx => agentPermissionsOf(tx, rawPerms));
+    } else {
+      if (!Array.isArray(rawPerms) || rawPerms.length === 0 || rawPerms.length > 100) {
+        throw new AtomError("input.invalid", "permissions");
       }
-    });
-    // OW14: off-socket requests are refused forbidden permissions before queuing.
+      uniquePerms = [];
+      for (const p of rawPerms) {
+        if (typeof p !== "string") throw new AtomError("input.invalid", "permissions");
+        if (!uniquePerms.includes(p)) uniquePerms.push(p);
+      }
+      await gate.kernel.reading(async tx => {
+        for (const p of uniquePerms) {
+          if ((await tx.byUrn(`permission/${p}`))?.type !== "atom.permission") {
+            throw new AtomError("permission.unknown", p);
+          }
+        }
+      });
+    }
+    // OW14, AG16: off-socket requests are refused forbidden permissions (including `system.*`) before queuing.
     if (!onSocket) {
       for (const p of uniquePerms) {
         if (isOffSocketForbidden(p)) throw new AtomError("permission.denied", p);
@@ -181,6 +190,7 @@ export const createApproval = (gate: Gate): Handler => async req => {
     code: codeRaw,
     kind: kind as ApprovalKind,
     name,
+    ...(description !== undefined ? { description } : {}),
     permissions,
     atoms,
     days,
@@ -255,6 +265,7 @@ export const inspectApproval = (gate: Gate): Handler => async (req, { id }) => {
     until: iso(entry.until),
     ends: iso(now + entry.days * DAY),
     state: displayState,
+    ...(entry.description ? { description: entry.description } : {}),
     ...(entry.tokenId !== undefined ? { token_id: entry.tokenId } : {}),
   });
 };
@@ -401,6 +412,12 @@ async function executeApprovalAction(
   entry: ApprovalRequest,
 ): Promise<Record<string, unknown>> {
   return writingAs(kernel, asker, async (tx): Promise<Record<string, unknown>> => {
+    // OW14, AG16: enforce off-socket permission caps uniformly on allow for login, key, and agent.
+    if ((entry.kind === "login" || entry.kind === "key" || entry.kind === "agent") && !entry.onSocket) {
+      for (const p of entry.permissions) {
+        if (isOffSocketForbidden(p)) throw new AtomError("permission.denied", p);
+      }
+    }
     if (entry.kind === "login" || entry.kind === "key") {
       if (entry.atoms !== null) {
         for (const atomId of entry.atoms) {
@@ -422,6 +439,46 @@ async function executeApprovalAction(
         permissions: entry.permissions,
         atoms: entry.atoms,
         ends: atom.doc.ends,
+      };
+    }
+    if (entry.kind === "agent") {
+      // AG1, AG2, AG4, AG5, AG16: create the agent and its first key atomically in one transaction.
+      const now = Date.now();
+      const spec = await newAgentSpec(
+        tx,
+        asker,
+        {
+          name: entry.name,
+          ...(entry.description ? { description: entry.description } : {}),
+          permissions: entry.permissions,
+          ...(entry.atoms !== null ? { atoms: entry.atoms } : {}),
+          until: iso(now + entry.days * DAY),
+        },
+        now,
+      );
+      const agent = await makeAgent(tx, asker.user, spec);
+      const { token, atom: keyAtom } = await makeAgentKey(tx, asker.user, agent, {
+        label: spec.label,
+        permissions: spec.permissions,
+        atoms: spec.atoms,
+        days: entry.days,
+      });
+      return {
+        status: "approved",
+        user: { id: asker.user, name: userName },
+        agent: {
+          id: agent.id,
+          name: spec.label,
+          permissions: spec.permissions,
+          atoms: spec.atoms,
+          until: agent.doc.until,
+        },
+        token,
+        id: keyAtom.id,
+        name: spec.label,
+        permissions: spec.permissions,
+        atoms: spec.atoms,
+        ends: keyAtom.doc.ends,
       };
     }
     if (entry.kind === "key_list") {
@@ -478,7 +535,7 @@ export const denyApproval = (gate: Gate): Handler => async (req, { id }) => {
  * and reports `403 approval.denied` or `410 approval.ended`.
  */
 export const pollApproval = (gate: Gate): Handler => async (req, { id }) => {
-  checkApprovalTransport(gate, req);
+  const onSocket = checkApprovalTransport(gate, req);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
   if (typeof body.secret !== "string" || body.secret === "") throw new AtomError("atom.not_found");
 
@@ -500,6 +557,10 @@ export const pollApproval = (gate: Gate): Handler => async (req, { id }) => {
         return { action: "keep", result: { kind: "not_found" } };
       }
       const e = current.data;
+      // OW13, AG16: an approval requested on the profile's socket is collected over the socket only.
+      if (e.onSocket && !onSocket) {
+        return { action: "keep", result: { kind: "not_found" } };
+      }
       if (e.state === "ended" || (e.state === "pending" && now > e.until)) {
         return { action: "delete", result: { kind: "ended" } };
       }
@@ -524,7 +585,7 @@ export const pollApproval = (gate: Gate): Handler => async (req, { id }) => {
   }
 
   const entry = gate.approvals.get(digest);
-  if (entry === undefined || !same(secretDigest, entry.secretDigest)) {
+  if (entry === undefined || !same(secretDigest, entry.secretDigest) || (entry.onSocket && !onSocket)) {
     throw new AtomError("atom.not_found");
   }
 

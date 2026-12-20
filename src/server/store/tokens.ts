@@ -104,7 +104,10 @@ export async function makeAgentKey(kernel: KernelWriter, owner: Id, agent: Atom,
  * A31 to A33, AG5. With an agent's key: `agent`, the agent it is of, which works. `lapsed`: the
  * agent of a key whose `until` passed and that nobody has stopped yet (AG11: it is stopped by nobody).
  */
-export type FoundToken = { state: "on"; user: Atom; token: Atom; agent?: Atom } | { state: "ended"; token?: Atom; lapsed?: Atom } | { state: "unknown" };
+export type FoundToken =
+  | { state: "on"; user: Atom; token: Atom; agent?: Atom }
+  | { state: "ended"; token?: Atom; lapsed?: Atom; agentStopped?: boolean }
+  | { state: "unknown" };
 
 /**
  * A31, A32: the token text is the token of. One whose shape or check fails is unknown before
@@ -119,13 +122,27 @@ export async function tokenOf(kernel: KernelReader, text: string): Promise<Found
   const owner = folder === null || folder.parent_id !== (await kernel.byUrn("tokens"))?.id ? null : await kernel.get(folder.name);
   if (owner === null || owner.type !== USER) return { state: "unknown" };
   // A4: a token of a user found switched off is ended there and then (askerOf writes it).
-  if (owner.doc.off === true && typeof token.doc.ended !== "string") return { state: "ended", token };
-  if (tokenEndedAt(token) !== null) return { state: "ended" };
+  if (owner.doc.off === true && typeof token.doc.ended !== "string") {
+    return { state: "ended", token, ...(typeof token.doc.agent === "string" ? { agentStopped: true } : {}) };
+  }
+  if (tokenEndedAt(token) !== null) {
+    if (typeof token.doc.agent === "string") {
+      const of = await agentOf(kernel, token.doc.agent);
+      if (of !== null && of.owner.id === owner.id && stoppedAt(of.agent) !== null) {
+        return { state: "ended", agentStopped: true };
+      }
+    }
+    return { state: "ended" };
+  }
   if (typeof token.doc.agent !== "string") return { state: "on", user: owner, token };
   // AG5, AG11: an agent's key is its agent's: unknown without it, ended once it stopped.
   const of = await agentOf(kernel, token.doc.agent);
   if (of === null || of.owner.id !== owner.id) return { state: "unknown" };
-  if (stoppedAt(of.agent) !== null) return typeof of.agent.doc.stopped === "object" && of.agent.doc.stopped !== null ? { state: "ended", token } : { state: "ended", token, lapsed: of.agent };
+  if (stoppedAt(of.agent) !== null) {
+    return typeof of.agent.doc.stopped === "object" && of.agent.doc.stopped !== null
+      ? { state: "ended", token, agentStopped: true }
+      : { state: "ended", token, lapsed: of.agent, agentStopped: true };
+  }
   return { state: "on", user: owner, token, agent: of.agent };
 }
 

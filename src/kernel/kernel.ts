@@ -59,7 +59,7 @@ import {
   wordsOf,
 } from "./fold";
 import { Marks } from "./mark";
-import type { EphemeralBackend, ProcessStateBackend } from "./operational";
+import type { AgentRateBackend, EphemeralBackend, ProcessStateBackend } from "./operational";
 import { isPostgresUrl } from "./pg-url";
 import { PostgresKernel } from "./postgres";
 import {
@@ -216,6 +216,8 @@ export interface Kernel extends ReadTx, WriteTx {
   readonly ephemeral: EphemeralBackend | null;
   /** CL10: PostgreSQL operational `process_state` backend (`null` on SQLite). */
   readonly processState: ProcessStateBackend | null;
+  /** AG17: PostgreSQL operational `agent_rate` backend (`null` on SQLite, which counts in-process). */
+  readonly agentRate: AgentRateBackend | null;
   onCommit(listener: (paths: readonly string[]) => void): () => void;
   onTypeChange(listener: () => void): () => void;
   sweepPending(): Promise<string[]>;
@@ -508,6 +510,7 @@ export class SqliteKernel implements Kernel {
   readonly kind = "sqlite" as const;
   readonly ephemeral: EphemeralBackend | null = null;
   readonly processState: ProcessStateBackend | null = null;
+  readonly agentRate: AgentRateBackend | null = null;
   /** Where the copy of the store went, when opening it meant an upgrade. */
   readonly copy: string | null;
   readonly #db: Database;

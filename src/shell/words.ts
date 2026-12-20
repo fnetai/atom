@@ -123,11 +123,12 @@ export const DOOR_WORDS = {
   noOneCanSignInTitle: "No one can sign in to avioos right now",
   noOneCanSignInLead: (where: string, term: string) => `To get back in, run this in ${term} on ${where}:`,
 
-  // Approval door (OW11, OW13, OW14, OW15)
+  // Approval door (OW11, OW13, OW14, OW15, AG6, AG16)
   approveLoginTitle: "Allow the command line?",
   approveKeyTitle: (name: string) => `Give "${name}" a key?`,
   approveKeyListTitle: "Let the command line list your keys?",
   approveKeyRevokeTitle: (name: string) => `Remove key "${name}"?`,
+  approveAgentTitle: (name: string) => `Create agent "${name}" and give it a key?`,
   approveSourceSocket: (where: string, when: string) => `Asked from the command line on ${where}, ${when}.`,
   approveSourceSameNetwork: (when: string) => `Asked from this browser's network, ${when}.`,
   approveSourceOtherNetwork: (when: string) => `Asked from a different network, ${when}.`,
@@ -138,11 +139,17 @@ export const DOOR_WORDS = {
   approveCodeHint: (command: string) => `It's in the terminal where you ran ${command}.`,
   approveWrongCode: "That code doesn't match. Check your terminal and try again.",
   approveSectionTitle: "This key can",
+  approveAgentSectionTitle: "This agent can",
   approveOnlyIn: (places: string) => `Only in: ${places}`,
   approveSelectedItem: "Selected item",
   approveConfirmYou: "Confirm it's you before continuing.",
+  approveNotAnAgent:
+    "This is a key for a program, not an agent. Nothing it does asks you first, and its changes are recorded as yours.",
+  approveAgentAsksFirst:
+    "By default, it asks you first before deleting, moving, running a flow, or changing shared places.",
   approveCantSignIn: "It can't change how anyone signs in or reveal your secrets.",
   approveWorksUntil: (date: string) => `It works until ${date}. You can take it back in You › Signing in.`,
+  approveAgentWorksUntil: (date: string) => `It works until ${date}. You can stop it anytime in You › Agents.`,
   approveAllow: "Allow",
   approveDeny: "Don't Allow",
   approveDone: "Done. You can go back to your terminal.",

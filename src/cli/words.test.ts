@@ -19,7 +19,7 @@ function allFailureCodes(): string[] {
   return [...codes];
 }
 
-const FORBIDDEN_RE = /\b(setup code|token|tokens|session|sessions|socket|sockets|administrator|administrators|welcome link)\b/i;
+const FORBIDDEN_RE = /\b(setup code|token|tokens|session|sessions|socket|sockets|administrator|administrators|welcome link|held call|held calls|hold rule|hold rules)\b/i;
 const LONG_PATH_RE = /\/(?:Users|home|var|etc|tmp|opt|Library)\/[^\s]+/;
 
 describe("CLI words (OW15)", () => {
@@ -61,6 +61,13 @@ describe("CLI words (OW15)", () => {
       { key: "keyCreated", text: CLI_WORDS.keyCreated("agent") },
       { key: "keyListEmpty", text: CLI_WORDS.keyListEmpty },
       { key: "keyRevoked", text: CLI_WORDS.keyRevoked("abc123") },
+      { key: "agentCreated", text: CLI_WORDS.agentCreated("Code Agent", "Ada") },
+      { key: "agentNextConnect", text: CLI_WORDS.agentNextConnect("Code Agent", "default") },
+      { key: "agentNextConnect", text: CLI_WORDS.agentNextConnect("Code Agent", "work") },
+      { key: "agentConnectIntro", text: CLI_WORDS.agentConnectIntro("your MCP host") },
+      { key: "agentHostWarning", text: CLI_WORDS.agentHostWarning },
+      { key: "agentNotFound", text: CLI_WORDS.agentNotFound("Code Agent") },
+      { key: "agentStopped", text: CLI_WORDS.agentStopped("Code Agent") },
       // DI15 macOS-only Finder/Spotlight dialog copy ("Terminal" is macOS's own app name, OW8/OW15).
       { key: "finderDialogTitle", text: CLI_WORDS.finderDialogTitle, macOnly: true },
       { key: "finderStoppedBody", text: CLI_WORDS.finderStoppedBody, macOnly: true },

@@ -2,6 +2,7 @@
 // a CLI or agent request in the browser with an 8-character code and A27 proof.
 
 import { useEffect, useState } from "preact/hooks";
+import { asShown } from "../announce";
 import { api } from "../api";
 import { clearApproveId, getApproveId } from "../door-token";
 import { Banner, Button, Section, Waiting } from "../ui/components";
@@ -14,8 +15,9 @@ import { ProofFields, proofIssueForCode, useProofState, type ProofIssue } from "
 
 interface ApprovalInfo {
   id: string;
-  kind: "login" | "key" | "key_list" | "key_revoke";
+  kind: "login" | "key" | "key_list" | "key_revoke" | "agent";
   name: string | null;
+  description?: string | null;
   permissions: string[];
   atoms: Array<{ id: string; name?: string }> | null;
   days: number;
@@ -33,14 +35,16 @@ function commandNameFor(kind: ApprovalInfo["kind"]): string {
   if (kind === "login") return "avioos login";
   if (kind === "key") return "avioos key create";
   if (kind === "key_list") return "avioos key list";
+  if (kind === "agent") return "avioos agent create";
   return "avioos key revoke";
 }
 
 function titleFor(info: ApprovalInfo): string {
   if (info.kind === "login") return DOOR_WORDS.approveLoginTitle;
-  if (info.kind === "key") return DOOR_WORDS.approveKeyTitle(info.name ?? "this program");
+  if (info.kind === "key") return DOOR_WORDS.approveKeyTitle(info.name ? asShown(info.name) : "this program");
   if (info.kind === "key_list") return DOOR_WORDS.approveKeyListTitle;
-  return DOOR_WORDS.approveKeyRevokeTitle(info.name ?? info.token_id ?? "this key");
+  if (info.kind === "agent") return DOOR_WORDS.approveAgentTitle(info.name ? asShown(info.name) : "this agent");
+  return DOOR_WORDS.approveKeyRevokeTitle(info.name ? asShown(info.name) : info.token_id ? asShown(info.token_id) : "this key");
 }
 
 function formatExpiryDate(iso: string): string {
@@ -211,12 +215,37 @@ export function Approve() {
               ))}
               {info.atoms && info.atoms.length > 0 ? (
                 <li class="door-perm-row">
-                  {DOOR_WORDS.approveOnlyIn(info.atoms.map(a => a.name ?? DOOR_WORDS.approveSelectedItem).join(", "))}
+                  {DOOR_WORDS.approveOnlyIn(info.atoms.map(a => (a.name ? asShown(a.name) : DOOR_WORDS.approveSelectedItem)).join(", "))}
                 </li>
               ) : null}
             </ul>
+            <p class="door-section-foot">{DOOR_WORDS.approveNotAnAgent}</p>
             <p class="door-section-foot">{DOOR_WORDS.approveCantSignIn}</p>
             <p class="door-section-foot">{DOOR_WORDS.approveWorksUntil(formatExpiryDate(info.ends))}</p>
+          </Section>
+        ) : null}
+
+        {info.kind === "agent" && info.description ? (
+          <p class="door-agent-desc">{asShown(info.description)}</p>
+        ) : null}
+
+        {info.kind === "agent" ? (
+          <Section id="approve-perms" title={DOOR_WORDS.approveAgentSectionTitle}>
+            <ul class="door-perm-list" aria-labelledby="approve-perms">
+              {info.permissions.map(p => (
+                <li class="door-perm-row" key={p}>
+                  {permissionWords(p)}
+                </li>
+              ))}
+              {info.atoms && info.atoms.length > 0 ? (
+                <li class="door-perm-row">
+                  {DOOR_WORDS.approveOnlyIn(info.atoms.map(a => (a.name ? asShown(a.name) : DOOR_WORDS.approveSelectedItem)).join(", "))}
+                </li>
+              ) : null}
+            </ul>
+            <p class="door-section-foot">{DOOR_WORDS.approveAgentAsksFirst}</p>
+            <p class="door-section-foot">{DOOR_WORDS.approveCantSignIn}</p>
+            <p class="door-section-foot">{DOOR_WORDS.approveAgentWorksUntil(formatExpiryDate(info.ends))}</p>
           </Section>
         ) : null}
 

@@ -22,6 +22,7 @@ import { newChallenge, takeChallenge } from "./signin/passkey";
 import { newProof } from "./signin/proof";
 import { start, type Started } from "./start";
 import { codeAt, stepOf } from "./steps";
+import { hashOf, keepPassword } from "./store/passwords";
 import { makeToken } from "./store/tokens";
 
 const PG_URL = process.env.AVIOOS_TEST_POSTGRES?.trim() ?? "";
@@ -651,6 +652,8 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
         sseAbort.abort();
 
         // 8b. AG2 / AG11 / CL9: Cross-replica agent MCP session handoff & agentRevision staleness refusal!
+        // Step 7b's intentional wrong codes bring repA to A15's 5-try threshold (1s cooldown); wait for it if Step 8 finished under 1s.
+        await Bun.sleep(1_050);
         const agentProof = await newProof(repA.gate, adminId, sessionDigest);
         const createdAgent = await reqJson(repA, "POST", "/api/v1/me/agents", {
           headers: sessionHeadersA,
@@ -937,4 +940,143 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
       }
     });
   }, 30_000);
+
+  test("AG17: two PostgreSQL replicas share one atomic agent and owner-agents rate count in agent_rate", async () => {
+    await withFreshDb(async url => {
+      const dir = mkdtempSync(join(tmpdir(), "atom-cl-ag17-"));
+      const keyFile = makeKeyFile(dir);
+      const logA = makeLog().log;
+      const logB = makeLog().log;
+      let clock = 1_700_000_000_000;
+      const now = () => clock;
+      const repA = await start(
+        readSettings({
+          AVIOOS_STORE: url,
+          AVIOOS_FILES: join(dir, "files-a"),
+          AVIOOS_KEY_FILE: keyFile,
+          AVIOOS_PORT: "0",
+        }),
+        logA,
+        { agents: { now }, mcp: { now } },
+      );
+      const repB = await start(
+        readSettings({
+          AVIOOS_STORE: url,
+          AVIOOS_FILES: join(dir, "files-b"),
+          AVIOOS_KEY_FILE: keyFile,
+          AVIOOS_PORT: "0",
+        }),
+        logB,
+        { agents: { now }, mcp: { now } },
+      );
+
+      try {
+        // Set up an owner with password + personal token + three agents.
+        const users = (await repA.kernel.byUrn("users"))!;
+        const pw = "cluster-agent-rate-password-123";
+        const hash = await hashOf(repA.key, pw);
+        const ownerId = await repA.kernel.transaction(async tx => {
+          const user = await tx.create({ parent_id: users.id, doc: { name: "owner-rate", type: "atom.user" } });
+          await keepPassword(tx, user.id, hash);
+          return user.id;
+        });
+        const ownTok = await repA.kernel.transaction(async tx =>
+          (await makeToken(tx, ownerId, { label: "owner-own", permissions: ["atom.get", "atom.list"], atoms: null, days: 30 })).token,
+        );
+
+        const login = await reqJson(repA, "POST", "/api/v1/sign-in/password", { body: { name: "owner-rate", password: pw } });
+        expect(login.status).toBe(200);
+        const cookieVal = login.headers.getSetCookie()[0]!.split(";")[0]!.split("=").slice(1).join("=");
+        const guard = String(login.body.guard);
+        const sessionHeaders = {
+          cookie: `${repA.gate.cookie}=${cookieVal}`,
+          origin: repA.origin,
+          "x-atom-guard": guard,
+        };
+
+        const makeAgentKey = async (name: string): Promise<string> => {
+          const a = await reqJson(repA, "POST", "/api/v1/me/agents", {
+            headers: sessionHeaders,
+            body: { name, permissions: ["atom.get", "atom.list"], current: pw },
+          });
+          expect(a.status).toBe(201);
+          const k = await reqJson(repA, "POST", `/api/v1/me/agents/${a.body.id}/keys`, {
+            headers: sessionHeaders,
+            body: { name: `${name}-k`, current: pw },
+          });
+          expect(k.status).toBe(201);
+          return String(k.body.token);
+        };
+
+        const key1 = await makeAgentKey("cl-agent-1");
+        const key2 = await makeAgentKey("cl-agent-2");
+        const key3 = await makeAgentKey("cl-agent-3");
+
+        // Agent 1 splits 120 calls across Replica A (60) and Replica B (60) -> all 120 succeed!
+        for (let i = 0; i < 60; i++) {
+          expect((await reqJson(repA, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key1}` } })).status).toBe(200);
+          expect((await reqJson(repB, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key1}` } })).status).toBe(200);
+        }
+        // Call #121 on Replica B -> `429 agent.too_fast` with Retry-After and `{ error, wait }`!
+        const over1 = await reqJson(repB, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key1}` } });
+        expect(over1.status).toBe(429);
+        expect(over1.body).toEqual({ error: "agent.too_fast", wait: 60 });
+        expect(over1.headers.get("retry-after")).toBe("60");
+
+        // Agent 2 (same owner) still gets all 120 calls split across A & B (owner total reaches 240)!
+        for (let i = 0; i < 60; i++) {
+          expect((await reqJson(repA, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key2}` } })).status).toBe(200);
+          expect((await reqJson(repB, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key2}` } })).status).toBe(200);
+        }
+
+        // Agent 3 (0 calls of its own) hits Replica A -> immediately `429 agent.too_fast` (shared 240/min owner cap)!
+        const over3 = await reqJson(repA, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key3}` } });
+        expect(over3.status).toBe(429);
+        expect(over3.body).toEqual({ error: "agent.too_fast", wait: 60 });
+        expect(over3.headers.get("retry-after")).toBe("60");
+
+        // Owner's own token succeeds on both replicas!
+        expect((await reqJson(repA, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${ownTok}` } })).status).toBe(200);
+        expect((await reqJson(repB, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${ownTok}` } })).status).toBe(200);
+
+        // Advance clock past the 60s window: both replicas immediately allow calls again!
+        clock += 60_000;
+        expect((await reqJson(repA, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key3}` } })).status).toBe(200);
+        expect((await reqJson(repB, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key1}` } })).status).toBe(200);
+
+        // Concurrent race across Replica A and Replica B at exact `ownerLimit - 1` (239):
+        // Bring owner total to 239 (key1: 119, key2: 119, key3: 1 already counted above -> add 118 to key1 and 119 to key2).
+        for (let i = 0; i < 118; i++) {
+          expect((await reqJson(repA, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key1}` } })).status).toBe(200);
+        }
+        for (let i = 0; i < 119; i++) {
+          expect((await reqJson(repB, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key2}` } })).status).toBe(200);
+        }
+        // Race 4 concurrent requests across both replicas (key2 on A, key3 on B, key2 on B, key3 on A) for the 1 remaining owner slot!
+        const race = await Promise.all([
+          reqJson(repA, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key2}` } }),
+          reqJson(repB, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key3}` } }),
+          reqJson(repB, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key2}` } }),
+          reqJson(repA, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key3}` } }),
+        ]);
+        const allowedCount = race.filter(r => r.status === 200).length;
+        const rejectedCount = race.filter(r => r.status === 429 && r.body.error === "agent.too_fast").length;
+        expect(allowedCount).toBe(1);
+        expect(rejectedCount).toBe(3);
+
+        // Verify rollback on rejection left zero burned budget for key3 when the next window begins!
+        clock += 60_000;
+        for (let i = 0; i < 120; i++) {
+          expect((await reqJson(i % 2 === 0 ? repA : repB, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key3}` } })).status).toBe(200);
+        }
+        const k3Over = await reqJson(repA, "GET", "/api/v1/me", { headers: { authorization: `Bearer ${key3}` } });
+        expect(k3Over.status).toBe(429);
+        expect(k3Over.body.error).toBe("agent.too_fast");
+      } finally {
+        await repB.stop();
+        await repA.stop();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }, 60_000);
 });

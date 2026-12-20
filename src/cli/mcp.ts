@@ -4,9 +4,11 @@
 
 import { MCP_BODY_LIMIT, MCP_PROTOCOL_VERSION } from "../shared/mcp";
 import { escapeWireJson, plainShown } from "../shared/shown";
+import { resolveStoredAgent } from "./agent";
 import { clientFor, verifySocketOwner } from "./client";
 import { asCliError, EXIT_FAIL, EXIT_OK } from "./errors";
 import { readProfileToken, type Profile } from "./profiles";
+import { CLI_WORDS } from "./words";
 
 /** MC3: maximum bytes for a single newline-delimited JSON-RPC frame on `stdin` (matches MC10). */
 export const MAX_STDIO_LINE_BYTES = MCP_BODY_LIMIT;
@@ -18,6 +20,8 @@ const SSE_RECONNECT_MAX_MS = 5_000;
 
 export interface McpBridgeOptions {
   platform?: NodeJS.Platform;
+  /** AG16: connect using this stored agent's key file instead of the profile's personal token. */
+  agent?: string;
   stdin?: NodeJS.ReadableStream;
   stdout?: NodeJS.WritableStream;
   stderr?: NodeJS.WritableStream;
@@ -53,9 +57,17 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
   const stderr: NodeJS.WritableStream = options.stderr ?? process.stderr;
   const attachSignals = options.signals ?? true;
 
-  // MC3: eager token & socket-ownership validation BEFORE reading stdin (`token.missing` -> exit 1, empty stdout).
-  readProfileToken(profile);
-  const client = clientFor(profile, platform);
+  // MC3, AG16: eager token/agent-key & socket-ownership validation BEFORE reading stdin (`token.missing`/unknown/bad-perms -> exit 1, empty stdout).
+  let agentName: string | null = null;
+  let bearerToken: string | undefined;
+  if (options.agent !== undefined) {
+    const stored = resolveStoredAgent(profile, options.agent);
+    agentName = stored.name;
+    bearerToken = stored.key;
+  } else {
+    readProfileToken(profile);
+  }
+  const client = clientFor(profile, platform, bearerToken !== undefined ? { token: bearerToken } : {});
   if (client.socketPath !== null) {
     verifySocketOwner(client.socketPath, profile.kind, platform);
   }
@@ -79,6 +91,11 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
       // Ignore stderr write failures.
     }
   };
+
+  // AG6, AG16: warn on stderr (never stdout) when bridging an agent on a local or unix: profile (host runs under the profile's account).
+  if (agentName !== null && (profile.kind === "local" || profile.origin.startsWith("unix:"))) {
+    writeStderr(CLI_WORDS.agentHostWarning);
+  }
 
   // Serialized, backpressure-aware `stdout` writer with clean EPIPE/close/shutdown handling (MC3).
   let writeChain = Promise.resolve();
@@ -225,9 +242,14 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
           });
 
           if (res.status === 401) {
+            const agentStopped = agentName !== null && res.headers.get("x-atom-agent") === "stopped";
             await res.body?.cancel().catch(() => {});
             markHeadersReady();
-            writeStderr("authentication failed on SSE stream (HTTP 401)");
+            writeStderr(
+              agentStopped
+                ? `agent.stopped: ${CLI_WORDS.agentStopped(agentName!)}`
+                : "authentication failed on SSE stream (HTTP 401)",
+            );
             beginShutdown(EXIT_FAIL);
             return;
           }
@@ -413,9 +435,20 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
       const bodyText = await res.text();
 
       if (res.status === 401) {
-        writeStderr(`authentication failed (HTTP 401): ${safeSnippet(bodyText) || "unauthorized"}`);
+        const agentStopped = agentName !== null && res.headers.get("x-atom-agent") === "stopped";
+        if (agentStopped) {
+          writeStderr(`agent.stopped: ${CLI_WORDS.agentStopped(agentName!)}`);
+        } else {
+          writeStderr(`authentication failed (HTTP 401): ${safeSnippet(bodyText) || "unauthorized"}`);
+        }
         if (rpcId !== undefined) {
-          await writeStdoutLine(safeJsonLine({ jsonrpc: "2.0", id: rpcId, error: { code: -32001, message: "Authentication failed" } }));
+          await writeStdoutLine(
+            safeJsonLine({
+              jsonrpc: "2.0",
+              id: rpcId,
+              error: { code: -32001, message: agentStopped ? "agent.stopped" : "Authentication failed" },
+            }),
+          );
         }
         beginShutdown(EXIT_FAIL);
         return;

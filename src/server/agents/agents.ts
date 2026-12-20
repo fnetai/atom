@@ -65,7 +65,7 @@ async function shownWhole(kernel: KernelReader, owner: Id, agent: Atom) {
  * AG1: an agent made: an atom of `atom.agent` at `agents/<owner>/<its own id>`, at most 32 of
  * an owner's. Made under a name of its own first, then named by its id, in one transaction.
  */
-async function makeAgent(kernel: KernelWriter, owner: Id, spec: AgentSpec): Promise<Atom> {
+export async function makeAgent(kernel: KernelWriter, owner: Id, spec: AgentSpec): Promise<Atom> {
   if ((await agentsOf(kernel, owner)).length >= AGENTS_AT_MOST) throw new AtomError("agent.too_many", String(AGENTS_AT_MOST));
   await nameFree(kernel, owner, spec.label);
   const folder = await ownerFolderOf(kernel, owner, true);

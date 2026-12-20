@@ -37,6 +37,7 @@
   text-align: center;
   font-size: var(--text-title);
   line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 .door-title:focus {
   outline: none;
@@ -133,13 +134,22 @@
 .door-card .section-head {
   padding-inline: 0;
 }
+.door-agent-desc {
+  color: var(--soft);
+  font-size: var(--text-small);
+  line-height: 1.45;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .door-perm-row {
   font-size: var(--text-small);
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .door-section-foot {
   color: var(--soft);
   font-size: var(--text-small);
   line-height: 1.4;
   margin: var(--space-2) 0 0;
+  overflow-wrap: anywhere;
 }

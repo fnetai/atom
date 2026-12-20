@@ -1516,8 +1516,8 @@ export function openMcp(options: McpOptions): McpHub {
         return httpErrorResponse("input.invalid", 400);
       }
 
-      // MC4 step 7: per-user sliding-window rate limit across all tokens (60 req/min, A54-safe).
-      rate.take(auth.asker.user);
+      // MC4 step 7, AG17: per-principal sliding-window rate limit (60 req/min; each agent counted apart from its owner).
+      rate.take(principalOf(auth.asker));
 
       // MC4 step 8–9: method-specific validation, session verification, and dispatch.
       if (req.method === "GET") return await handleGetSse(req, auth, server);
@@ -1527,8 +1527,8 @@ export function openMcp(options: McpOptions): McpHub {
       if (error instanceof McpHttpError) {
         return httpErrorResponse(error.code, error.status, error.headers, error.extra);
       }
-      if (error instanceof AtomError && error.code === "mcp.too_many" && /^\d+$/.test(error.about ?? "")) {
-        return httpErrorResponse("mcp.too_many", 429, { "Retry-After": error.about! }, { wait: Number(error.about) });
+      if (error instanceof AtomError && (error.code === "mcp.too_many" || error.code === "agent.too_fast") && /^\d+$/.test(error.about ?? "")) {
+        return httpErrorResponse(error.code, 429, { "Retry-After": error.about! }, { wait: Number(error.about) });
       }
       if (error instanceof AtomError && error.code === "store.too_new") {
         options.onTooNew?.();

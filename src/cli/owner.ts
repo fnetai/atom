@@ -4,6 +4,7 @@
 import { hostname } from "node:os";
 import { passkeysOffered } from "../server/passkeys";
 import { hasControlOrBidi } from "../server/signin/welcome";
+import { AGENT_ID_RE, saveStoredAgentKey } from "./agent";
 import { clientFor, mergeCookies, type ApiResponse } from "./client";
 import { CliError, EXIT_FAIL, EXIT_USAGE } from "./errors";
 import { DEFAULT_PROFILE, type EnvMap } from "./paths";
@@ -485,7 +486,8 @@ export type ApprovalCommand =
   | { kind: "login"; name: string; permissions?: string[]; days?: number }
   | { kind: "key"; name: string; permissions: string[]; days?: number; atoms?: string[] }
   | { kind: "key_list" }
-  | { kind: "key_revoke"; tokenId: string };
+  | { kind: "key_revoke"; tokenId: string }
+  | { kind: "agent"; name: string; description?: string; permissions?: string[]; days?: number; atoms?: string[] };
 
 interface CreatedApproval {
   id?: unknown;
@@ -497,6 +499,7 @@ interface CreatedApproval {
 interface ApprovedResult {
   status?: string;
   user?: { id: string; name: string };
+  agent?: { id?: unknown; name?: unknown; permissions?: unknown; atoms?: unknown; until?: unknown };
   token?: unknown;
   id?: string;
   name?: string;
@@ -537,6 +540,12 @@ export async function runApprovalFlow(
     if (command.atoms !== undefined) reqBody.atoms = command.atoms;
   } else if (command.kind === "key_revoke") {
     reqBody.token_id = command.tokenId;
+  } else if (command.kind === "agent") {
+    reqBody.name = command.name;
+    if (command.description !== undefined) reqBody.description = command.description;
+    if (command.permissions !== undefined) reqBody.permissions = command.permissions;
+    if (command.days !== undefined) reqBody.days = command.days;
+    if (command.atoms !== undefined) reqBody.atoms = command.atoms;
   }
 
   const created = await client.json<CreatedApproval>({
@@ -675,6 +684,50 @@ export async function runApprovalFlow(
     if (tokens.length === 0) return { stdout: `${CLI_WORDS.keyListEmpty}\n` };
     const rows = tokens.map(t => `${t.id}\t${t.name}\t${t.permissions.join(",")}\t${t.ends}`).join("\n");
     return { stdout: `${rows}\n` };
+  }
+
+  if (command.kind === "agent") {
+    const key = validateProgramKey(approved.token);
+    const rawAgent = approved.agent;
+    const agentId = typeof rawAgent?.id === "string" && AGENT_ID_RE.test(rawAgent.id) ? rawAgent.id : null;
+    if (agentId === null) {
+      throw new CliError("response.invalid", "server returned an invalid agent id", { exitCode: EXIT_FAIL });
+    }
+    const agentName = rawAgent?.name === undefined ? command.name : safeText(rawAgent.name, "agent name", 64);
+    if (agentName.trim() === "") {
+      throw new CliError("response.invalid", "server returned an invalid agent name", { exitCode: EXIT_FAIL });
+    }
+    const perms = safePerms(rawAgent?.permissions ?? approved.permissions);
+    const rawAtoms = rawAgent?.atoms ?? approved.atoms;
+    const atoms = Array.isArray(rawAtoms) ? rawAtoms.map(a => safeText(a, "atom id", 255)) : null;
+    const until = rawAgent?.until === undefined ? "" : safeText(rawAgent.until, "until", 64);
+    const ends = approved.ends === undefined ? until : safeText(approved.ends, "ends", 64);
+    const keyId = approved.id === undefined ? "" : safeText(approved.id, "id", 128);
+    // AG16: keep the key in the profile's folder, mode 0600, named by the agent's id (never printing it).
+    saveStoredAgentKey(profile, agentId, agentName, key);
+    const sameAccount = profile.kind === "local";
+    const out = {
+      profile: profile.name,
+      done: true as const,
+      user: userName,
+      agent: {
+        id: agentId,
+        name: agentName,
+        permissions: perms,
+        ...(atoms !== null ? { atoms } : {}),
+        until,
+      },
+      key_id: keyId,
+      ends,
+      ...(sameAccount ? { warning: CLI_WORDS.agentHostWarning } : {}),
+    };
+    if (json) return { stdout: `${JSON.stringify(out)}\n` };
+    const lines = [
+      CLI_WORDS.agentCreated(agentName, userName),
+      CLI_WORDS.agentNextConnect(agentName, profile.name),
+    ];
+    if (sameAccount) lines.push("", CLI_WORDS.agentHostWarning);
+    return { stdout: `${lines.join("\n")}\n` };
   }
 
   // key_revoke
