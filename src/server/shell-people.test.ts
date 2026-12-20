@@ -14,7 +14,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX8: CI has no Chrome to check the shell with");
@@ -195,7 +195,8 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         await page.go(origin);
         // The way to sign in is drawn before the shell knows who asks: it must still be there once it does.
         expect(await page.evaluate<boolean>(`fetch("/api/v1/me").then(r => r.json()).then(me => me.guest === true)`)).toBe(true);
-        await Bun.sleep(150);
+        expect(await until(`performance.getEntriesByType("resource").filter(e => e.name.endsWith("/api/v1/me")).length >= 2`)).toBe(true);
+        await nextFrames(page);
         expect(await page.evaluate<boolean>(`!!document.querySelector(".sign-in") && !document.querySelector(".home")`)).toBe(true);
         await check("sign-in");
 

@@ -136,6 +136,9 @@ describe("server: the gateway answers", () => {
     // RFC 9112 §3.2: two Host header lines are rejected at the HTTP/1.1 parser layer (400) before
     // the handler runs; a single Host with two comma-separated names is covered above (421).
     expect((await raw(["GET / HTTP/1.1", "Host: gw3.localhost", "Host: gw3.localhost"])).status).toBe(400);
+    // Unregistered HTTP methods are rejected at the HTTP/1.1 parser layer (501); registered ones reach the gateway.
+    expect((await raw(["BREW / HTTP/1.1", "Host: gw3.localhost"])).status).toBe(501);
+    expect((await raw(["PROPFIND / HTTP/1.1", "Host: gw3.localhost"])).status).toBe(302);
     expect((await raw(["GET / HTTP/1.0"])).status).toBe(421);
     expect(["gw3.localhost:80", "GW3.Localhost", "a.b:65535"].map(nameUnder)).toEqual(["gw3.localhost", "gw3.localhost", "a.b"]);
     expect(["localhost", "gw3.localhost:080", "gw3.localhost:65536", "gw3.localhost.", "a b.localhost", "[::1]:80", ":80"].map(nameUnder)).toEqual([null, null, null, null, null, null, null]);

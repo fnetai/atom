@@ -51,7 +51,7 @@ beforeAll(async () => {
   // The build script as package.json says it, run by this Bun, into this folder.
   const script = ((await Bun.file(join(ROOT, "package.json")).json()) as { scripts: { build: string } }).scripts.build.split(" ");
   expect([script[0], script.at(-2), script.at(-1)]).toEqual(["bun", "--outfile", "avioos"]);
-  const built = Bun.spawnSync([process.execPath, ...script.slice(1, -1), program], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+  const built = Bun.spawnSync([process.execPath, ...script.slice(1, -1), program], { cwd: ROOT, stdout: "pipe", stderr: "pipe", maxBuffer: 32 * 1024 * 1024 });
   if (built.exitCode !== 0) throw new Error(`The build failed: ${built.stderr.toString()}`);
   // Files that Bun reads where a program it built starts, unless it was built not to: here, the one would stop Atom (`AVIOOS_RUNS` is
   // no number) and the other would run a file of the folder inside it. Atom reads neither.

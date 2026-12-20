@@ -14,7 +14,8 @@ port=${ATOM_ORACLE_PORT:-54329}
 [ -f "$queries/01-setup.sql" ] || { echo "No queries/default in $atom_db; set ATOM_DB_DIR" >&2; exit 1; }
 
 if ! docker ps -a --format '{{.Names}}' | grep -qx "$name"; then
-  docker run -d --name "$name" -e POSTGRES_PASSWORD=oracle -e POSTGRES_DB=atom_oracle \
+  docker run -d --name "$name" --label com.avioos.test=1 --tmpfs /var/lib/postgresql/data \
+    -e POSTGRES_PASSWORD=oracle -e POSTGRES_DB=atom_oracle \
     -p "127.0.0.1:$port:5432" postgres:16-alpine >/dev/null
 else
   docker start "$name" >/dev/null

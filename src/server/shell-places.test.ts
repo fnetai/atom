@@ -234,20 +234,23 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "tomorrow")`)).toBe(true);
     const said = await page!.evaluate<Record<string, string | null>>(`Object.fromEntries([...document.querySelectorAll(".column:last-child .row")].map(r => [r.querySelector(".row-title").textContent, r.querySelector(".row-detail")?.textContent ?? null]))`);
     const expected = await page!.evaluate<Record<string, string>>(`(() => {
+      const region = new Intl.Locale(navigator.language).maximize().region;
+      const at = region ? "en-" + region : "en";
+      const fmt = (date, opts) => new Intl.DateTimeFormat(at, opts).format(date);
       const cap = t => t.charAt(0).toLocaleUpperCase() + t.slice(1);
       const d = (y, m, dd, h) => new Date(y, m, dd, h);
       const n = new Date();
-      const yesterday = cap(new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(-1, "day"));
+      const yesterday = cap(new Intl.RelativeTimeFormat(at, { numeric: "auto" }).format(-1, "day"));
       return {
-        "today": d(n.getFullYear(), n.getMonth(), n.getDate(), 8).toLocaleTimeString(undefined, { timeStyle: "short" }),
+        "today": fmt(d(n.getFullYear(), n.getMonth(), n.getDate(), 8), { timeStyle: "short" }),
         "late yesterday": yesterday,
         "early yesterday": yesterday,
-        "four days": d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12).toLocaleDateString(undefined, { weekday: "long" }),
-        "seven days": d(n.getFullYear(), n.getMonth(), n.getDate() - 7, 12).toLocaleDateString(undefined, { day: "numeric", month: "long" }),
-        "last year": d(n.getFullYear() - 1, 2, 3, 12).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }),
-        "tomorrow": d(n.getFullYear(), n.getMonth(), n.getDate() + 1, 12).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }),
+        "four days": fmt(d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12), { weekday: "long" }),
+        "seven days": fmt(d(n.getFullYear(), n.getMonth(), n.getDate() - 7, 12), { day: "numeric", month: "long" }),
+        "last year": fmt(d(n.getFullYear() - 1, 2, 3, 12), { day: "numeric", month: "long", year: "numeric" }),
+        "tomorrow": fmt(d(n.getFullYear(), n.getMonth(), n.getDate() + 1, 12), { day: "numeric", month: "short", year: "numeric" }),
         // UX14: the inspector says it in full, with its time.
-        "four days in full": d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12).toLocaleDateString(undefined, { weekday: "long" }) + " at " + d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12).toLocaleTimeString(undefined, { timeStyle: "short" }),
+        "four days in full": fmt(d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12), { weekday: "long" }) + " at " + fmt(d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12), { timeStyle: "short" }),
       };
     })()`);
     for (const [name, words] of Object.entries(expected)) if (!name.endsWith(" in full")) expect([name, said[name]]).toEqual([name, words]);

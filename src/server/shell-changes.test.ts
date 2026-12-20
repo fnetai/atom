@@ -8,7 +8,7 @@ import type { Asker } from "./asker";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "MK: CI has no Chrome to check the shell with");
@@ -142,7 +142,8 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       for (const id of [(await atom!.kernel.byUrn("system"))!.id, ids.underTriggers!, ids.mine!, ids.stray!]) {
         await visit("root", `/atoms/${id}`);
         expect(await page!.until(`document.querySelector(".inspector-name")`)).toBe(true);
-        await Bun.sleep(300);
+        await nextFrames(page!);
+        expect(await page!.evaluate<number>(`performance.getEntriesByType("resource").filter(e => e.name.includes("/api/v1/atoms/${id}/can/")).length`)).toBe(0);
         expect(await actions()).toEqual([]);
         expect(await page!.evaluate<boolean>(`![...document.querySelectorAll(".top-bar button")].some(b => b.textContent === "New folder")`)).toBe(true);
       }
@@ -164,13 +165,15 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "closed")`)).toBe(true);
       expect(await page!.press("closed")).toBe(true);
       expect(await page!.until(inspected("closed"))).toBe(true);
-      await Bun.sleep(300);
+      await nextFrames(page!);
+      expect(await page!.evaluate<number>(`performance.getEntriesByType("resource").filter(e => e.name.includes("/api/v1/atoms/${ids.closed}/can/")).length`)).toBe(0);
       expect(await actions()).toEqual([]);
       // Below a root that is not the seed's: who may only read, none; who may edit, Rename alone; who may also share, all.
       const offered = async (who: string) => {
         await visit(who, `/atoms/${ids.plans}`);
         expect(await page!.until(inspected("Plans"))).toBe(true);
-        await Bun.sleep(400);
+        expect(await page!.until(`(() => { const names = performance.getEntriesByType("resource").map(e => e.name); return ["atom.edit", "atom.delete", "atom.share"].every(p => names.some(n => n.includes("/api/v1/atoms/${ids.plans}/can/" + p))); })()`)).toBe(true);
+        await nextFrames(page!);
         return actions();
       };
       expect(await offered("bob")).toEqual([]);
@@ -179,11 +182,14 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       // One's own directory: none (A49), though Ada holds every permission on it.
       await visit("ada", `/atoms`);
       expect(await page!.until(`document.querySelector(".inspector-pane .inspector-name")`)).toBe(true);
-      await Bun.sleep(400);
+      await nextFrames(page!);
+      expect(await page!.evaluate<number>(`performance.getEntriesByType("resource").filter(e => /\\/can\\/(atom\\.edit|atom\\.delete|atom\\.share)$/.test(e.name)).length`)).toBe(0);
       expect(await actions()).toEqual([]);
       // New folder: in the columns' top bar for one who may create; never for one who may only read.
       await visit("bob", `/atoms/${ids.plans}`);
-      await Bun.sleep(400);
+      expect(await page!.until(inspected("Plans"))).toBe(true);
+      expect(await page!.until(`performance.getEntriesByType("resource").some(e => e.name.includes("/api/v1/atoms/${ids.plans}/can/atom.create"))`)).toBe(true);
+      await nextFrames(page!);
       expect(await page!.evaluate<boolean>(`![...document.querySelectorAll(".top-bar button")].some(b => b.textContent === "New folder")`)).toBe(true);
       await visit("ada", `/atoms`);
       expect(await page!.until(`[...document.querySelectorAll(".top-bar button")].some(b => b.textContent === "New folder")`)).toBe(true);
@@ -348,7 +354,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       // Pressed, it opens nothing: the sheet stays where it is.
       const where = await page!.evaluate<string>(`document.querySelector("dialog[open] .move-heading").textContent`);
       await page!.evaluate(`[...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("moving")).click()`);
-      await Bun.sleep(200);
+      await nextFrames(page!);
       expect(await page!.evaluate<string>(`document.querySelector("dialog[open] .move-heading").textContent`)).toBe(where);
       expect(await page!.evaluate<boolean>(`([...document.querySelectorAll("dialog[open] .row")].find(r => r.textContent.includes("Trip")) === undefined)`)).toBe(true);
     } finally {
@@ -388,8 +394,9 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await page!.until(`location.pathname === "/atoms/${ids.trip}"`)).toBe(true);
       expect(await atom!.kernel.get(day)).toBeNull();
       expect(await page!.until(`[...document.querySelectorAll(".banner-text, [role=status]")].some(s => s.textContent.includes("was deleted."))`)).toBe(true);
-      await page!.evaluate("history.back()");
-      await Bun.sleep(400);
+      await page!.evaluate(`window.__beforeBack = true; window.__backPop = false; window.addEventListener("popstate", () => { window.__backPop = true; }, { once: true }); history.back()`);
+      expect(await page!.until(`(!window.__beforeBack && document.readyState === "complete") || window.__backPop`)).toBe(true);
+      await nextFrames(page!);
       expect(await page!.evaluate<string>("location.pathname")).not.toBe(`/atoms/${day}`);
       // A document with atoms below it gets the folder's words.
       await page!.go(`${origin}/atoms/${ids.letters}`);

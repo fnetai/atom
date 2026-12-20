@@ -4,7 +4,9 @@
 // strips extended attributes (`xattr -cr`), and optionally packages a clean `.zip` via
 // `ditto -c -k --keepParent --norsrc --noextattr` (asserting zero `__MACOSX/` or `._*` entries).
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseVersion } from "../../src/cli/release";
 import { MIN_MACOS_VERSION } from "../../src/server/system";
@@ -97,8 +99,66 @@ export function compileNotifyHelper(
   chmodSync(resolve(outBinaryPath), 0o755);
 }
 
+/**
+ * AG15: compiles `avioos-notify` once per `(target, source SHA-256)` into a deterministic cache
+ * path via atomic rename so test files never depend on execution order or recompile redundantly.
+ */
+export function compileNotifyHelperCached(options: { sourcePath?: string; target?: string; cacheDir?: string } = {}): string {
+  const sourcePath = options.sourcePath ?? DEFAULT_NOTIFY_SOURCE;
+  if (!existsSync(sourcePath)) {
+    throw new Error(`Notification helper source not found: ${sourcePath}`);
+  }
+  const target = options.target ?? `arm64-apple-macos${MIN_MACOS_VERSION}`;
+  const hasher = new Bun.CryptoHasher("sha256");
+  hasher.update(target);
+  hasher.update("\0");
+  hasher.update(readFileSync(sourcePath));
+  const digest = hasher.digest("hex").slice(0, 16);
+
+  const cacheDir = resolve(options.cacheDir ?? join(tmpdir(), `avioos-notify-cache-${process.getuid?.() ?? "user"}`));
+  let existingStat: ReturnType<typeof lstatSync> | null = null;
+  try {
+    existingStat = lstatSync(cacheDir);
+  } catch {
+    existingStat = null;
+  }
+  if (existingStat !== null && (existingStat.isSymbolicLink() || !existingStat.isDirectory())) {
+    throw new Error(`Unsafe notify helper cache directory: ${cacheDir}`);
+  }
+  if (existingStat === null) {
+    mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+  }
+  const dirStat = lstatSync(cacheDir);
+  const expectedUid = process.getuid?.();
+  if (
+    dirStat.isSymbolicLink() ||
+    !dirStat.isDirectory() ||
+    (expectedUid !== undefined && dirStat.uid !== expectedUid) ||
+    (dirStat.mode & 0o077) !== 0
+  ) {
+    throw new Error(`Unsafe notify helper cache directory: ${cacheDir}`);
+  }
+
+  const cachedPath = join(cacheDir, `avioos-notify-${digest}`);
+  if (existsSync(cachedPath)) {
+    const st = lstatSync(cachedPath);
+    if (!st.isSymbolicLink() && st.isFile() && st.size > 0) {
+      return cachedPath;
+    }
+  }
+
+  const tmpOut = join(cacheDir, `avioos-notify-${digest}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+  try {
+    compileNotifyHelper(tmpOut, { sourcePath, target });
+    renameSync(tmpOut, cachedPath);
+    return cachedPath;
+  } finally {
+    rmSync(tmpOut, { force: true });
+  }
+}
+
 function runStrict(cmd: string[], label: string): string {
-  const res = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
+  const res = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe", maxBuffer: 32 * 1024 * 1024 });
   if (res.exitCode !== 0) {
     const err = res.stderr.toString().trim() || res.stdout.toString().trim() || `exit ${res.exitCode}`;
     throw new Error(`${label} failed: ${err}`);

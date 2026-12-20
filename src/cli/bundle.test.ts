@@ -22,7 +22,7 @@ import { join } from "node:path";
 import {
   assembleMacBundle,
   bundleVersionsFor,
-  compileNotifyHelper,
+  compileNotifyHelperCached,
   renderInfoPlist,
   renderNotifyInfoPlist,
   zipMacBundle,
@@ -73,14 +73,8 @@ function expectCliCode(fn: () => unknown, code: CliCode): void {
   throw new Error(`Expected CliError(${code})`);
 }
 
-let cachedCompiledNotifyBin: string | null = null;
 function compiledNotifyBinForTests(): string {
-  if (cachedCompiledNotifyBin === null || !existsSync(cachedCompiledNotifyBin)) {
-    const out = join(tmpRoot, ".compiled-avioos-notify");
-    compileNotifyHelper(out);
-    cachedCompiledNotifyBin = out;
-  }
-  return cachedCompiledNotifyBin;
+  return compileNotifyHelperCached();
 }
 
 function adHocSignInsideOut(appPath: string): void {
@@ -732,11 +726,12 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     writeFileSync(dummyBin, "#!/bin/sh\necho ok\n", { mode: 0o755 });
 
     if (process.platform === "darwin") {
-      // Compile real Swift helper and embed Contents/Helpers/avioos-notify.app.
+      // Reuse hash-keyed compiled Swift helper and embed Contents/Helpers/avioos-notify.app.
       assembleMacBundle({
         binaryPath: dummyBin,
         outAppPath: appPath,
         version: "0.2.0-beta.4",
+        notifyBinaryPath: compiledNotifyBinForTests(),
         includeNotifyHelper: true,
       });
     } else {

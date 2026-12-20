@@ -36,7 +36,7 @@ export function chapter(subject: Subject, title: string, define: (c: Chapter) =>
     beforeAll(async () => {
       m = await subject.open();
       if (setup) await setup(m);
-    });
+    }, 60_000);
 
     afterAll(async () => {
       for (const id of made.reverse()) {

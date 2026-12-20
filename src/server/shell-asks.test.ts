@@ -11,7 +11,7 @@ import { runOf } from "./runs/places";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AS11: CI has no Chrome to check Waiting with");
@@ -528,8 +528,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
     // Selecting a row in desktop split renders h2.ask-title and RETAINS focus on the chosen list row (AS12).
     await page!.evaluate(`(() => { const r = document.querySelectorAll(".waiting-list-pane .ask-row")[1]; r.focus(); r.click(); })()`);
-    expect(await page!.until(`location.pathname === "/waiting/${secondId}" && document.querySelector("h2.ask-title")`)).toBe(true);
-    await Bun.sleep(60);
+    expect(await page!.until(`location.pathname === "/waiting/${secondId}" && document.querySelector("h2.ask-title")?.textContent?.trim() === "Later deadline"`)).toBe(true);
+    await nextFrames(page!);
     const desktopSelect = await page!.evaluate<{ h1Count: number; h2Text: string; activeRowId: string | null }>(`({
       h1Count: document.querySelectorAll("h1").length,
       h2Text: document.querySelector("h2.ask-title")?.textContent?.trim() ?? "",
@@ -743,7 +743,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       const form = document.querySelector(".ask-form");
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     })()`);
-    await Bun.sleep(80);
+    await nextFrames(page!);
+    expect(await page!.evaluate<number>(`performance.getEntriesByType("resource").filter(e => e.name.includes("/api/v1/runs/${formAskId}/answer")).length`)).toBe(0);
     expect(await page!.evaluate<string>(`location.pathname`)).toBe(`/waiting/${formAskId}`);
     expect(await page!.evaluate<number>(`[...document.querySelectorAll(".field-error")].filter(e => e.textContent.trim() !== "").length`)).toBe(0);
 
@@ -897,10 +898,11 @@ run("Waiting in the shell (AS11 to AS14)", () => {
   test("AS14 live arrival, passive session used preservation, live disappearance & 409 non-yanking banner, stale & offline deep links, sign-in redirect", async () => {
     await clearOpenAsks();
     await resize(page!, 1280, 800, false, "light");
+    const watchBeforeHome = atom!.watch.watchCount;
     await page!.go(`${origin}/`);
     expect(await page!.until(`document.querySelector(".home-title")`)).toBe(true);
-    await waitFor(async () => atom!.watch.openCount, n => n >= 1, 5000, "live websocket");
-    await Bun.sleep(80);
+    await waitFor(async () => atom!.watch.watchCount, n => n > watchBeforeHome, 5000, "live watch handshake on Home");
+    await nextFrames(page!);
 
     // Capture Alice's session `used` timestamp BEFORE passive live refresh.
     const usedBefore = (await userSessions(aliceId)).map(s => s.doc.used);
@@ -931,10 +933,11 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     // Open the ask on phone stack, type a draft, then let Bob answer it concurrently:
     // non-yanking ASK_GONE_OPEN banner appears, typed draft stays visible, buttons disabled, "Back to Waiting" replaces URL!
     await resize(page!, 390, 844, true, "light");
+    const watchBeforeAsk = atom!.watch.watchCount;
     await page!.go(`${origin}/waiting/${liveId}`);
     expect(await page!.until(`document.querySelector("#ask-field-code")`)).toBe(true);
-    await waitFor(async () => atom!.watch.openCount, n => n >= 1, 5000, "live ws on ask");
-    await Bun.sleep(60);
+    await waitFor(async () => atom!.watch.watchCount, n => n > watchBeforeAsk, 5000, "live watch handshake on ask");
+    await nextFrames(page!);
     await page!.evaluate(`(() => {
       const el = document.querySelector("#ask-field-code");
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, "MY-TYPED-CODE");
@@ -1007,7 +1010,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     } finally {
       await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     }
-    await Bun.sleep(50);
+    expect(await page!.until(`navigator.onLine === true`)).toBe(true);
     expect(await page!.press("Try again")).toBe(true);
     expect(await page!.until(`location.pathname === "/waiting/${deepOfflineId}" && document.querySelector("h1.ask-title")?.textContent?.trim() === "Cold offline ask"`)).toBe(true);
 
@@ -1221,8 +1224,9 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     // and verify: (a) live arrival via `watch: { asks: true }`, (b) `/api/v1/me/proof/passkey/options`
     // is prefetched on view open BEFORE clicking Delete, and (c) clicking Delete invokes
     // `navigator.credentials.get()` synchronously on one press and falls back cleanly to password on cancel!
+    // Step 3 already completed `watchCount > watchBeforeStep3` on this open WebSocket; confirm still open and settled.
     await waitFor(async () => atom!.watch.openCount, n => n >= 1, 5000, "live websocket on waiting");
-    await Bun.sleep(80);
+    await nextFrames(page!);
     await page!.evaluate(`(() => {
       window.__pkLog = [];
       window.__origFetchPk = window.fetch;

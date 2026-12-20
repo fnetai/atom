@@ -13,7 +13,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "LV6: CI has no Chrome to check live updates with");
@@ -131,6 +131,7 @@ async function browserSignIn(p: Page, creds: { name: string; password: string })
   );
   if (alreadyIn === "shell") await browserSignOut(p);
   await showPasswordSignIn(p);
+  const watchBefore = atom!.watch.watchCount;
   await p.evaluate(`(() => {
     const n = document.querySelector('input[name="name"]');
     const pw = document.querySelector('input[name="password"]');
@@ -144,8 +145,8 @@ async function browserSignIn(p: Page, creds: { name: string; password: string })
     5000,
     "signed-in shell",
   );
-  await waitFor(async () => atom!.watch.openCount, n => n >= 1, 5000, "live websocket open");
-  await Bun.sleep(50);
+  await waitFor(async () => atom!.watch.watchCount, n => n > watchBefore, 5000, "live watch handshake");
+  await nextFrames(p);
 }
 
 /** Signs out inside the browser page by clearing the session cookie and reloading `/`. */
@@ -396,6 +397,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.find-results .row-title')].map(e => e.textContent)`), list => list.includes("Note pad"), 3000, "find shows Note pad");
     // Publish a second app while ⌘K is open -> must stay frozen!
     await publishApp("note-book");
+    // timer-wait: past live-update coalescing window to confirm open ⌘K stays frozen
     await Bun.sleep(450);
     const frozenFind = await p.evaluate<{ value: string; titles: string[] }>(`({
       value: document.querySelector('.find-input')?.value ?? "",
@@ -418,6 +420,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     await p.send("Network.setBlockedURLs", { urls: [`*/api/v1/atoms/${folder}/children*`] });
     try {
       await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "blocked-refresh", type: "atom" } });
+      // timer-wait: past live-update coalescing window so blocked background refresh runs and settles silently
       await Bun.sleep(500);
       const stillShown = await p.evaluate<{ hasKeep: boolean; failureBanners: number }>(`({
         hasKeep: Boolean(document.querySelector('[data-live-id="${keep}"]')),
@@ -761,8 +764,9 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     // LV7: deleted atom (even when arrived at directly and then opened in an app overlay) is NOT one step behind in Back history!
     const histLenBeforeBack = await p.evaluate<number>(`history.length`);
     if (histLenBeforeBack > 1) {
-      await p.evaluate(`history.back()`);
-      await Bun.sleep(150);
+      await p.evaluate(`window.__beforeBack = true; window.__backPop = false; window.addEventListener("popstate", () => { window.__backPop = true; }, { once: true }); history.back()`);
+      expect(await p.until(`!window.__beforeBack || window.__backPop`)).toBe(true);
+      await nextFrames(p);
       expect(await p.evaluate<string>(`location.pathname`)).not.toBe(`/atoms/${doc}`);
     }
   }, 35_000);
@@ -871,6 +875,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         3000,
         "4403 paused banner",
       );
+      // timer-wait: verify 4403 permanent stop schedules no reconnect under accelerated timers
       await Bun.sleep(250);
       expect(await p2.evaluate<number>(`window.__wsLog.length`)).toBe(sendsBefore4403);
 
@@ -880,7 +885,9 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
       // Brief disconnect (< 30 s) stays silent; past 30 s shows LIVE_PAUSED banner; reconnecting clears it.
       await p2.evaluate(`(() => { window.__blockWS = true; window.__forceCloseCode = 1001; window.__lastWS.onclose(new CloseEvent("close", { code: 1001 })); })()`);
+      // timer-wait: confirm brief disconnect (<30s) stays silent before advancing simulated clock
       await Bun.sleep(60);
+      expect(await p2.evaluate<boolean>(`!document.querySelector('.banner.info')`)).toBe(true);
       // After accelerated 30 s (~300 ms + offset), banner appears.
       await p2.evaluate(`window.__nowOffset += 31000`);
       await waitFor(

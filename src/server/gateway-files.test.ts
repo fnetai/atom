@@ -185,7 +185,7 @@ describe("server: the gateway serves files", () => {
     // Files are answered to GET and HEAD; another method is refused by name.
     const head = await at("/index.js", { method: "HEAD" });
     expect({ status: head.status, length: head.headers.get("content-length"), type: head.headers.get("content-type"), bytes: head.bytes.length }).toEqual({ status: 200, length: String(SITE["site/index.js"].length), type: "text/javascript; charset=utf-8", bytes: 0 });
-    for (const method of ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"]) {
+    for (const method of ["POST", "PUT", "DELETE", "PATCH", "OPTIONS", "PROPFIND"]) {
       const answered = await at("/index.js", { method });
       expect({ method, status: answered.status, body: answered.body, allow: answered.headers.get("allow") }).toEqual({ method, status: 405, body: { error: "method.unknown" }, allow: "GET, HEAD" });
     }
@@ -613,6 +613,11 @@ describe("server: the gateway serves files", () => {
       expect((await ask("disk.localhost", "/", { on: disk })).text).toBe("on disk");
       expect(disk.unpacked.has(digest)).toBe(true);
       expect({ ino: statSync(one).ino, mtime: statSync(one).mtimeMs }).toEqual({ ino: before.ino, mtime: before.mtimeMs });
+      // If an unpacked file vanishes on disk while the server is live, intact() detects it and re-unpacks cleanly (never returning a bare 404).
+      rmSync(one);
+      expect(existsSync(one)).toBe(false);
+      expect(await ask("disk.localhost", "/", { on: disk })).toMatchObject({ status: 200, text: "on disk" });
+      expect(existsSync(one)).toBe(true);
       // One whose bytes are not the bytes its name says is not taken, though it reads as a tar (zeros do) and is as long: it is made again.
       for (const lost of [new Uint8Array(whole), new Uint8Array(whole - 512), readFileSync(one).fill(0x58, 600, 601)]) {
         await disk.stop();

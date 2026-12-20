@@ -12,7 +12,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "VT11: CI has no Chrome to check Vault in the shell");
@@ -761,8 +761,9 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(await p.until(`document.querySelector("dialog[open]") === null && location.pathname === "/vault" && document.querySelector('[data-live-id="vault:service_key"]') === null`)).toBe(true);
 
     // MK7: pressing Back after deleting a secret does NOT return to `/vault/service_key`!
-    await p.evaluate(`history.back()`);
-    await Bun.sleep(150);
+    await p.evaluate(`window.__beforeBack = true; window.__backPop = false; window.addEventListener("popstate", () => { window.__backPop = true; }, { once: true }); history.back()`);
+    expect(await p.until(`!window.__beforeBack || window.__backPop`)).toBe(true);
+    await nextFrames(p);
     expect(await p.evaluate<string>(`location.pathname`)).not.toBe("/vault/service_key");
 
     // Final invariant: neither secret value ever appeared in server logs!

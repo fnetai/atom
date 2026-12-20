@@ -118,7 +118,7 @@ export function planFor(event: CiEvent, changedFiles: readonly string[], availab
 }
 
 function runGit(args: string[], cwd: string): { exitCode: number; stdout: string; stderr: string } {
-  const res = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  const res = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe", maxBuffer: 32 * 1024 * 1024 });
   return {
     exitCode: res.exitCode,
     stdout: res.stdout.toString("utf8"),

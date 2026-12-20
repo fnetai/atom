@@ -126,12 +126,22 @@ async function ensureDockerReady(opts: PreflightOptions): Promise<void> {
 }
 
 async function listLeftoverTestContainers(): Promise<string[]> {
-  const res = await runSimple(["docker", "ps", "-a", "--filter", `label=${DOCKER_TEST_LABEL}`, "--format", "{{.ID}} {{.Names}}"]);
-  if (res.code !== 0) return [];
-  return res.stdout
-    .split("\n")
-    .map(l => l.trim())
-    .filter(Boolean);
+  const [containers, volumes] = await Promise.all([
+    runSimple(["docker", "ps", "-a", "--filter", `label=${DOCKER_TEST_LABEL}`, "--format", "{{.ID}} {{.Names}}"]),
+    runSimple(["docker", "volume", "ls", "--filter", `label=${DOCKER_TEST_LABEL}`, "--format", "volume:{{.Name}}"]),
+  ]);
+  const out: string[] = [];
+  if (containers.code !== 0) {
+    out.push(`docker-ps-failed(code=${containers.code})`);
+  } else {
+    out.push(...containers.stdout.split("\n").map(l => l.trim()).filter(Boolean));
+  }
+  if (volumes.code !== 0) {
+    out.push(`docker-volume-ls-failed(code=${volumes.code})`);
+  } else {
+    out.push(...volumes.stdout.split("\n").map(l => l.trim()).filter(Boolean));
+  }
+  return out;
 }
 
 async function runPrlctlWithRetry(args: string[], attempts = 3): Promise<{ code: number; stdout: string; stderr: string; ms: number }> {
@@ -442,7 +452,7 @@ async function main(): Promise<void> {
     console.log(`${`${g.name}:`.padEnd(9)}${g.ok ? "PASS" : "FAIL"}  tests=${g.pass}/${g.pass + g.fail} (${formatDuration(g.ms)})`);
   }
   if (!report.dockerHygieneOk) {
-    console.log(`docker:  FAIL  leftover ${DOCKER_TEST_LABEL} containers: ${report.dockerLeftovers.join(", ")}`);
+    console.log(`docker:  FAIL  leftover ${DOCKER_TEST_LABEL} resources: ${report.dockerLeftovers.join(", ")}`);
   }
 
   for (const res of report.results) {

@@ -39,7 +39,12 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
 
   test("every Chrome shell test file guards CI throws through requireChromeInCi", () => {
     const files = chromeShellTestFiles();
-    expect(files.length).toBe(14);
+    const importingChrome = readdirSync(SERVER_DIR)
+      .filter(name => /^shell-.*\.test\.ts$/.test(name))
+      .filter(name => readFileSync(join(SERVER_DIR, name), "utf8").includes("./testing/chrome"))
+      .sort();
+    expect(files.length).toBeGreaterThan(0);
+    expect(files).toEqual(importingChrome);
     for (const file of files) {
       const content = readFileSync(join(SERVER_DIR, file), "utf8");
       expect(content).toContain("requireChromeInCi(");
@@ -54,6 +59,7 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
       env: { ...process.env, CI: "true", ATOM_TEST_TIER: "fast", CHROME_BIN: "/nonexistent/chrome" },
       stdout: "pipe",
       stderr: "pipe",
+      maxBuffer: 32 * 1024 * 1024,
     });
     if (ran.exitCode !== 0) {
       throw new Error(`Fast-tier Chrome skip failed:\n${ran.stderr.toString("utf8")}\n${ran.stdout.toString("utf8")}`);
