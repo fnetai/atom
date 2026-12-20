@@ -11,7 +11,7 @@ tags:
   - security
 
 summary: |
-  Chapter 1 (Agents), designed (rules AG1 to AG17); Parts 1a, 1b, 2a, 2b, and 3a built (AG1 to AG14,
+  Chapter 1 (Agents), designed (rules AG1 to AG17); Parts 1a, 1b, 2a, 2b, 3a, 3b, and 3c built (AG1 to AG14,
   AG16, AG17: agents and their keys over the API and browser-approved `avioos agent create`,
   `avioos agent connect`, `avioos mcp --agent`, AG6's words on `/approve` and the CLI, AG17's
   rates of 120/min per agent and 240/min per owner's agents across every door — atomic approximate
@@ -19,13 +19,18 @@ summary: |
   server-side held calls on every door, AG7 to AG10, with agent reads, owner session-only single
   and batch answers, `refuse-waiting`, staleness checks, and DI14 zero-timer-at-idle expiry/lost
   sweeping, Part 2b's AG14 Waiting integration in `/me/asks`, `/me/asks/:id`, `watch: { asks: true }`,
-  and the shell's Waiting and Home views, and Part 3a's store format 11 + server backend for AG13:
+  and the shell's Waiting and Home views, Part 3a's store format 11 + server backend for AG13:
   30-day `agent_trail` with 10,000-entry / 256 MiB per-owner cap (`409 agent.trail_full`), exact
   R12 put-back (`409 atom.changed`), approximate daily `agent_reads` flushed at most once a minute
   with DI14 zero timers at idle, session-only `GET /api/v1/activity/agents` and `/:id` with strict
   owner-vs-admin W3 redaction, `can_see_agents`, `key_name` single-proof creation, and
-  `watch: { activity: true }`; store format 11 and seed revision 14; Part 3b lazy view CSS and
-  Part 3c shell You › Agents & Activity › Agents are next; AG15 Mac notification helper is Part 4). An AI agent becomes
+  `watch: { activity: true }`, Part 3b's lazy view CSS (`ensureCss`) keeping Home well under `SH4`'s
+  150 KiB ceiling, and Part 3c's shell `You › Agents` (`/you`, `/you/agents/:id`, create walkthrough,
+  narrow-no-proof / widen-proof edit, 7-day expiring Extend, one-time key reveal & 8-trigger synchronous
+  wipe + MCP host settings copy without key, Stop/Start/Remove), `Activity › Agents` (`/activity/agents`,
+  `/activity/agents/:id`, bounded diffs + owner Put back, quiet approximate reads, W3/admin redaction,
+  and live updates), and global **Stop all agents** sheet from `You › Agents` and `⌘K`; store format 11
+  and seed revision 14; AG15 Mac notification helper is Part 4). An AI agent becomes
   someone of its own in Atom, under one person, its owner (not the owner of the installation,
   OW). What an agent may do is what its key, the agent and its owner allow together, asked at
   every call; it holds no grants of its own, names only permissions about atoms and opening
@@ -206,14 +211,10 @@ it pass unchanged. This is said here so that the first part of the build carries
 
 ## The rules
 
-Decided for the new Atom (kind new). **Built in Parts 1a, 1b, 2a, 2b, and 3a:** AG1 to AG14,
-AG16, and AG17's limits and rates (of AG4 and AG13, the store format 11 `agent_trail`/`agent_reads`,
-put-back, `Activity › Agents` API, `key_name`, and `watch: { activity: true }` are built in Part 3a,
-while the shell's You › Agents and Activity › Agents views are Part 3c after Part 3b's lazy view CSS;
-store format 11, ST4; seed revision 14, SU5). **Not built yet:** shell You › Agents and Activity ›
-Agents (Part 3b/3c); and AG15 (macOS notification helper, Part 4). How each built rule is answered
-is in "As built (Part 1a)", "As built (Part 1b)", "As built (Part 2a)", "As built (Part 2b)", and
-"As built (Part 3a)" below.
+Decided for the new Atom (kind new). **Built in Parts 1a, 1b, 2a, 2b, 3a, 3b, and 3c:** AG1 to AG14,
+AG16, and AG17's limits and rates (store format 11, ST4; seed revision 14, SU5). **Not built yet:** AG15
+(macOS notification helper, Part 4). How each built rule is answered is in "As built (Part 1a)" through
+"As built (Part 3c)" below.
 
 ### The agent
 
@@ -301,6 +302,21 @@ is in "As built (Part 1a)", "As built (Part 1b)", "As built (Part 2a)", "As buil
 | Put-back (`R12`, `409 atom.changed`) | `src/server/agents/put-back.ts`: `POST /api/v1/me/agents/:id/changes/:changeId/put-back`, owner session-only (no proof, CSRF guard, pre-auth `Origin: null` `403 request.forged`). Exact `canPutBackTrailEntry` check via `live.updated_via` + `countAgentTrailRevisions` allows put-back across multiple consecutive writes by the *same* agent (independent of `C6` 100k `change` pruning) and returns explicit HTTP `409 { error: "atom.changed" }` whenever anyone else modified the atom since (leaving global `412 atom.changed` untouched for `If-Match` `PATCH /atoms/:id`). Restores `was_doc`, `was_config`, and `was_urn` through `updateAtom` as the owner's session. |
 | `Activity › Agents` API & `key_name` | `src/server/activity/agents.ts`, `access.ts`, `runs.ts`, `triggers.ts`, `routes.ts`, `src/server/agents/agents.ts`, `src/server/watch/activity-watch.ts`: adds `can_see_agents` to `/activity/runs` and `/activity/triggers`; adds session-only `GET /api/v1/activity/agents` (owner's agents or all agents for active admins; `403` otherwise; pre-auth `Origin: null` `403`) and `GET /api/v1/activity/agents/:id` (cursor-paginated `changes`, `held_calls`, approximate `reads`, owner `trail_usage`). Strictly W3-filtered per viewer: raw `was_doc`/`was_config`/`was_urn` are never returned over HTTP (owner gets bounded diff previews only on readable put-back-eligible updates); non-owner admins never receive held-call arguments, params, fields, touch details, or reasons. `POST /api/v1/me/agents` accepts optional `key_name` (and `key_days`) to create an agent and its first key in one transaction under a single A27 proof. `watch: { activity: true }` notifies the owner and active admins (bare `{ kind: "changed", activity: true }`) on `agents/<owner>`, `held/<owner>`, and agent-authored writes (`change.for`). |
 
+## As built (Part 3b)
+
+| | |
+| --- | --- |
+| Lazy view CSS (`SH4`, `SH3`) | `src/shell/ui/css.ts` (`ensureCss`), `src/shell/views/shell.tsx`, `src/shell/ui/door.css`, `src/shell/views/{activity,app-view,atoms,changes,consent,find,inspector,proof-fields,sites,vault,waiting,you}.css` (and `agents.css` in Part 3c): splits non-Home view stylesheets out of Home's entry CSS via static `import ... with { type: "file" }` assets loaded on demand with `ensureCss`, keeping `style-src 'self'` CSP, zero orphaned stylesheets, and entry CSS (≤ 32 KiB), per-file lazy CSS (≤ 16 KiB), and per-route incremental JS (≤ 96 KiB) budgets enforced in `src/server/shell.test.ts` and compiled single-binary embedding verified in `src/server/one-program.test.ts`. Reclaimed ~25 KiB from Home's compiled payload under `SH4`'s 150 KiB ceiling. |
+
+## As built (Part 3c)
+
+| | |
+| --- | --- |
+| `You › Agents` & `/you/agents/<id>` (`AG4`, `AG5`, `AG11`, `AG16`, `OW15`) | `src/shell/views/you.tsx`, `agent-detail.tsx`, `agent-sheets.tsx`, `agents.css`, `src/shell/agents-data.ts`, `src/shell/agent-words.ts`, `src/shell/address.ts`, `src/shell/state.ts`, `src/shell/live.ts`: `You` is organized into three sections (`Signing in`, `Agents`, `Keys for programs`) with zero Home footprint (`SH4`). Each agent row shows status / last used / `Works until`, or `Stops working …` with a ≥ 44 px sibling **Extend** button (zero nested buttons) within 7 days of expiry. **New agent…** walks through name, description, plain-English permissions (`Read only`, `Read and change`, `Read, change and delete`, `Choose…`), scope, five default `Asks you first` switches, duration (default 90 days), optional first key name, and one `A27` proof. `/you/agents/<id>` shows plain-English permissions and hold rules, active keys (**New key…** with proof, **Remove** without proof), **Edit…** (narrowing with no proof; widening with `A27` proof while preserving custom `under`/`entry` hold rules), **Extend** / **Start again** (with proof; never reviving old keys), **What it did ›** → `/activity/agents/<id>`, and **Stop** / **Remove** confirmation sheets (`focus="cancel"`, Enter never acts). Live updates subscribe `activity: true` on `/you*` to refresh agent lists/details passively. |
+| One-time key reveal & 8-trigger synchronous wipe (`AG5`, `AG16`) | `AgentKeyRevealSheet` (`src/shell/views/agent-sheets.tsx`, `agents.css`): opens with screen-reader-safe focus on **Done** (never selecting the key), never writes browser storage, suppresses printing via `@media print { .agent-revealed-key { display: none !important; visibility: hidden !important; } }`, offers **Copy key** (with manual fallback hint if clipboard is blocked) and **Copy settings for…** (`Claude Desktop`, `Claude Code`, `Other MCP host`) producing the exact `avioos mcp --agent <name>` JSON without ever embedding the key, and arms all wipe triggers synchronously in `useLayoutEffect` (zero-frame gap): 60-second countdown, Done/Close/Esc/scrim, `window.blur`, `visibilitychange` (`document.hidden`), `beforeprint`, `pagehide`/`pageshow(persisted)`, `⌘K` open (`finding.value`), and unmount/route change — setting `textarea.value = ""` synchronously before closing. |
+| `Activity › Agents` (`AG13`, `AC8`–`AC12`) | `src/shell/views/activity-agents.tsx`, `activity.tsx`, `src/shell/activity-data.ts`, `src/server/activity/agents.ts`: adds the `Agents` segment after `Triggers` only when `can_see_agents === true` (and returns `can_see_processes` on `GET /api/v1/activity/agents` so direct admin deep links to `/activity/agents/:id` keep the `Processes` tab without extra requests); unauthorized direct visits to `/activity/agents*` resolve silently via `replaceState` to `/activity`. Renders split/stack agent list + detail, `trail_usage.full` banner, quiet `"About N reads in the last 30 days"`, 30-day changes with bounded diff previews + owner **Put back** (`200` `"Put back."` / `409 atom.changed` calm info banner) + `Load more`, requests (`"You didn’t allow it"` for owners, `"Not allowed"` for non-owner admins), `"an atom you can’t see"` for W3-unreadable atoms, strict non-owner admin redaction + **Stop** confirmation sheet, and live removal step-up via `watch: { activity: true }`. |
+| Global **Stop all agents** (`AG11`) | `src/shell/views/stop-all-agents.tsx`, `you.tsx`, `find.tsx`, `shell.tsx`: lazily loaded confirmation sheet reachable from the foot of `You › Agents` and from `⌘K` (`Actions` group, fetched passively only when ⌘K opens — zero Home requests). Shows live active count (`"Stop all N agents?"`), requires no proof, lands focus on **Cancel** (`focus="cancel"`), ensures Enter never stops, and immediately revokes all active agent keys (`401 token.ended`) and refreshes `You` and `Waiting`. |
+
 ## What people see
 
 What the design director set down for the build, so that people decide in two seconds and
@@ -376,7 +392,7 @@ words stay a person's (UX1 to UX22):
    zero-timer-at-idle expiry/lost look; format stays 10). **2b** (built): AG14 (held calls in
    `/me/asks`, `/me/asks/:id`, `watch: { asks: true }`, and the shell's Waiting and Home views;
    format stays 10, seed rev stays 14).
-3. **The shell's You › Agents and Activity › Agents:** AG13 (with putting back) and "What people see". Built in three slices: **3a** (built): store format 11 (`agent_trail` + `agent_reads` on SQLite and PostgreSQL, `format-10.sqlite` fixture, `ST7` upgrade tests), trail hooks, approximate daily reads (`DI14`), exact `R12` put-back (`409 atom.changed`), `Activity › Agents` API with strict owner-vs-admin W3 redaction, `key_name` single-proof agent creation, and `watch: { activity: true }`. **3b** (next): lazy view CSS (`ensureCss`) to reclaim Home payload headroom under `SH4`. **3c** (next): shell `You › Agents`, `Activity › Agents`, ⌘K `Stop all agents`, and real-Chrome tests (read by the design director).
+3. **The shell's You › Agents and Activity › Agents:** AG13 (with putting back) and "What people see". Built in three slices: **3a** (built): store format 11 (`agent_trail` + `agent_reads` on SQLite and PostgreSQL, `format-10.sqlite` fixture, `ST7` upgrade tests), trail hooks, approximate daily reads (`DI14`), exact `R12` put-back (`409 atom.changed`), `Activity › Agents` API with strict owner-vs-admin W3 redaction, `key_name` single-proof agent creation, and `watch: { activity: true }`. **3b** (built): lazy view CSS (`ensureCss`) reclaiming ~25 KiB of Home payload headroom under `SH4`. **3c** (built): shell `You › Agents`, `Activity › Agents`, one-time key reveal & 8-trigger synchronous wipe, global **Stop all agents** (`You › Agents` and `⌘K`), and real-Chrome tests (read by all five roles).
 4. **The notification on the Mac:** AG15, the helper in `avioos.app` and the release job. The
    platform verifier reads it.
 
@@ -418,7 +434,14 @@ Built (Part 3a):
 - `src/server/agent-activity.test.ts`: `POST /me/agents` `key_name` single-proof creation (and pre-proof validation); trail recording across REST API, `/mcp`, and held-call allow (`allowed_by_owner: true`); put-back restoring `doc`/`config`/`urn` as owner across multiple same-agent edits and moves even past `C6` pruning, returning `409 atom.changed` on owner/other-agent/replay conflict (while `If-Match` stays `412`), and working on held-call-allowed updates; `409 agent.trail_full` count and byte caps rolling back REST/MCP writes and rolling back held-call allow nested savepoints (`failed: "agent.trail_full"`) with 30-day expiry freeing capacity; approximate daily read counts across REST, search, `/mcp` (excluding `held_call_get`/`held-call://`), and gateway with `DI14` `timerCount === 0` at idle, zero `C1` changes, and cleanup on agent and owner removal (`AG11`); `can_see_agents`, `GET /api/v1/activity/agents` & `/:id` pagination, pre-auth `Origin: null` `403`, W3 revocation hiding, strict owner-vs-admin held-call redaction, and `watch: { activity: true }` owner/admin-only notices;
 - `src/server/activity.test.ts`, `src/server/shell-design.test.ts`, and `src/server/shell-words.test.ts`: `can_see_agents` parity, `UX6` plain-English `SAID["agent.trail_full"]` coverage (`shell-design.test.ts`), and door/waiting jargon guard (`shell-words.test.ts`).
 
-Planned: Part 3b lazy view CSS, `src/server/shell-agents.test.ts` (Part 3c: You › Agents and Activity › Agents, AG13), and `src/cli/bundle.test.ts` for the helper in `avioos.app` (Part 4: AG15).
+Built (Part 3b):
+- `src/server/shell.test.ts` and `src/server/one-program.test.ts`: `SH3`/`SH4` lazy view CSS (`ensureCss` path validation, deduplication, listener cleanup, sync/async retry), zero orphaned CSS check, entry CSS (≤ 32 KiB), per-file lazy CSS (≤ 16 KiB), and per-route incremental JS (≤ 96 KiB) budgets, Home compiled payload ≤ 150 KiB, and compiled single-binary embedding of lazy CSS/JS.
+
+Built (Part 3c):
+- `src/server/shell-agents.test.ts` (`AG4`, `AG5`, `AG11`, `AG13`, `AG16` real Chrome): `You › Agents` 3 sections (`Signing in`, `Agents`, `Keys for programs`), create walkthrough with single `A27` proof + 5 default `Asks you first` switches, one-time key reveal (`focus` on **Done**, zero browser storage leak, `@media print` suppression, **Copy key** and **Copy settings for Claude Code** without key, synchronous `.value = ""` wipe on Done, `blur`, `beforeprint`, `pagehide`, and `⌘K`), `/you/agents/<id>` narrow-without-proof vs widen-with-proof edit, Stop (`focus="cancel"`, Enter guard) & Start again with proof, 7-day expiring row with ≥ 44 px sibling **Extend** (zero nested buttons), `Activity › Agents` segment gating (0-agent non-admin silent redirect, 3-tab owner, 4-tab admin even on direct `/activity/agents/:id`), approximate reads (`"About 2 reads in the last 30 days"`), bounded diff + owner **Put back** (`200` restore + `409 atom.changed` calm info banner), `"You didn’t allow it"` vs admin `"Not allowed"` + zero reason/Put-back leakage, admin Stop sheet + live removal step-up to `/activity/agents`, global **Stop all agents** from `⌘K` and `You › Agents` (no proof, Enter guard, `401 token.ended`), and 3-viewport (`390×844`, `820×1180`, `1280×800`) × light/dark RTL zero-overflow layout checks;
+- `src/server/shell-words.test.ts`, `src/server/shell-design.test.ts`, `src/server/shell-activity.test.ts`, `src/server/shell.test.ts`, and `src/server/one-program.test.ts`: `AGENT_WORDS` forbidden-jargon guard, `agents.css` token/rem-only & WCAG AA contrast checks, 4-tab admin Activity parity, and `SH4` Home/per-route payload budgets.
+
+Planned: `src/cli/bundle.test.ts` for the helper in `avioos.app` (Part 4: AG15).
 
 ## Related
 

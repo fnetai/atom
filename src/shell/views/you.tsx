@@ -1,20 +1,33 @@
-// UX1, SC1, AC8, OW14: the place of who signed in: their name, how they sign in (passkeys,
-// password, providers, and keys of the command line and agents, each removable), updates, and
-// the way out.
+// UX1, SC1, AC8, OW14, AG4, AG11: the place of who signed in: Signing in, Agents, Keys for
+// programs, updates, and the way out.
 
-import { useCallback, useEffect, useState } from "preact/hooks";
-import { up } from "../address";
+import type { ComponentType } from "preact";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { go, up } from "../address";
+import { plainShown } from "../announce";
 import { api } from "../api";
+import { AGENT_WORDS, isExpiringWithinDays } from "../agent-words";
+import {
+  bumpAgentsChanged,
+  loadMyAgents,
+  myAgentsError,
+  myAgentsList,
+  myAgentsSeq,
+  type AgentSummary,
+  type CreatedAgentResult,
+} from "../agents-data";
+import { NETWORK_FAILED } from "../common-words";
 import { levels } from "../first-level";
+import { onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
 import { signOut } from "../session";
-import { me, openFind } from "../state";
-import { Avatar, Banner, Button, Empty, LiveBanner, Pane, Section, TopBar } from "../ui/components";
+import { me, notice, openFind, stopAllOpen, youAgent } from "../state";
+import { AgentIcon, Avatar, Banner, Button, Chevron, Empty, LiveBanner, Pane, Section, TopBar, Waiting } from "../ui/components";
 import { Field } from "../ui/field";
 import { sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { FRESHNESS_NOTICE_TEXT, UpdateSheet, useSystemUpdate } from "../update-data";
 import { createPasskeyResponse, webAuthnSupported, type CreationOptionsJson } from "../webauthn";
-import { locale, saidWhen } from "../when";
+import { locale, saidUntil, saidWhen } from "../when";
 import { permissionWords, said } from "../words";
 import { ProofFields, proofIssueForCode, useProofState, type ProofIssue } from "./proof-fields";
 
@@ -39,6 +52,47 @@ function formatDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleDateString(locale(), { day: "numeric", month: "long", year: "numeric" });
+}
+
+type SheetsMod = typeof import("./agent-sheets");
+let cachedSheets: SheetsMod | null = null;
+let cachedDetail: ComponentType<{ id: string }> | null = null;
+
+function LazyAgentDetail({ id }: { id: string }) {
+  const [Comp, setComp] = useState<ComponentType<{ id: string }> | null>(() => cachedDetail);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (cachedDetail !== null) {
+      if (Comp === null) setComp(() => cachedDetail);
+      return;
+    }
+    setFailed(false);
+    let gone = false;
+    void import("./agent-detail").then(
+      m => {
+        cachedDetail = m.AgentDetailView;
+        if (!gone) setComp(() => cachedDetail);
+      },
+      () => {
+        if (!gone) setFailed(true);
+      },
+    );
+    return () => {
+      gone = true;
+    };
+  }, [attempt]);
+  if (Comp !== null) return <Comp key={id} id={id} />;
+  if (failed) {
+    return (
+      <Pane id={`you:agent:${id}`} label="Agent" main print>
+        <Banner tone="failure" action={{ label: "Try again", onClick: () => setAttempt(a => a + 1) }}>
+          {NETWORK_FAILED}
+        </Banner>
+      </Pane>
+    );
+  }
+  return <Waiting />;
 }
 
 function RemoveWaySheet({
@@ -202,8 +256,20 @@ function AddPasskeySheet({ onClose, onAdded }: { onClose: () => void; onAdded: (
 }
 
 export function You() {
+  const selectedAgent = youAgent.value;
+  if (selectedAgent !== null) return <LazyAgentDetail key={selectedAgent} id={selectedAgent} />;
+  return <YouOverview />;
+}
+
+function YouOverview() {
   const wide = sideBar.value;
   const update = useSystemUpdate(levels.value === null || levels.value.vault);
+  const agents = myAgentsList.value;
+  const agentsErr = myAgentsError.value;
+  const seq = myAgentsSeq.value;
+  const noticeVal = notice.value;
+  const prevSeqRef = useRef(seq);
+
   const [updating, setUpdating] = useState(false);
   const [ways, setWays] = useState<WayItem[] | null>(null);
   const [keys, setKeys] = useState<KeyItem[] | null>(null);
@@ -211,6 +277,28 @@ export function You() {
   const [addingPasskey, setAddingPasskey] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [sheets, setSheets] = useState<SheetsMod | null>(() => cachedSheets);
+  const [sheetsErr, setSheetsErr] = useState<string | null>(null);
+  const [creatingAgent, setCreatingAgent] = useState(false);
+  const [extendingAgent, setExtendingAgent] = useState<AgentSummary | null>(null);
+  const [revealedKey, setRevealedKey] = useState<{ name: string; token: string } | null>(null);
+
+  const ensureSheets = useCallback(async () => {
+    setSheetsErr(null);
+    if (cachedSheets !== null) {
+      if (sheets === null) setSheets(cachedSheets);
+      return;
+    }
+    try {
+      const mod = await import("./agent-sheets");
+      cachedSheets = mod;
+      setSheets(mod);
+    } catch {
+      setCreatingAgent(false);
+      setExtendingAgent(null);
+      setSheetsErr(NETWORK_FAILED);
+    }
+  }, [sheets]);
 
   const loadSignIn = useCallback(async () => {
     const [wRes, tRes] = await Promise.all([
@@ -223,10 +311,39 @@ export function You() {
 
   useEffect(() => {
     void loadSignIn();
+    void loadMyAgents(false);
   }, [loadSignIn]);
+
+  useEffect(() => {
+    if (seq === prevSeqRef.current) return;
+    prevSeqRef.current = seq;
+    scheduleRefresh("you:agents", async () => {
+      await loadMyAgents(true);
+    });
+  }, [seq]);
+
+  useEffect(() => {
+    const unsubNotice = onLiveNotice(ev => {
+      if (ev.kind !== "reset" && !ev.activity) return;
+      scheduleRefresh("you:agents", async () => {
+        await loadMyAgents(true);
+      });
+    });
+    const unsubReconnect = onLiveReconnect(reconnect => {
+      if (!reconnect) return;
+      scheduleRefresh("you:agents", async () => {
+        await loadMyAgents(true);
+      });
+    });
+    return () => {
+      unsubNotice();
+      unsubReconnect();
+    };
+  }, []);
 
   const signInWays = (ways ?? []).filter(w => w.kind === "passkey" || w.kind === "password" || w.kind === "provider");
   const canRemoveAlone = signInWays.length > 1;
+  const activeAgents = (agents ?? []).filter(a => a.stopped === null);
 
   const removeKey = async (id: string) => {
     setBusyKey(id);
@@ -248,6 +365,7 @@ export function You() {
       <LiveBanner />
       <Pane id="you" label="You" main print>
         <div class="you">
+          {noticeVal ? <Banner tone={noticeVal.tone}>{noticeVal.text}</Banner> : null}
           <Avatar name={me.value?.name} />
           <p class="you-name">{me.value?.name}</p>
           <Button kind="plain" onClick={() => void signOut()}>
@@ -286,15 +404,96 @@ export function You() {
                   );
                 })}
               </ul>
+            </Section>
+
+            <Section
+              id="you-agents"
+              title={AGENT_WORDS.sectionTitle}
+              action={{
+                label: AGENT_WORDS.newAgent,
+                onClick: () => {
+                  setCreatingAgent(true);
+                  void ensureSheets();
+                },
+              }}
+            >
+              {sheetsErr ? <Banner tone="failure">{sheetsErr}</Banner> : null}
+              {agentsErr ? (
+                <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadMyAgents(false) }}>
+                  {said(agentsErr)}
+                </Banner>
+              ) : null}
+              {agents === null ? (
+                agentsErr ? null : <Waiting />
+              ) : agents.length === 0 ? (
+                <Empty>{AGENT_WORDS.noAgents}</Empty>
+              ) : (
+                <>
+                  <ul class="you-list" aria-labelledby="you-agents">
+                    {agents.map(agent => {
+                      const isStopped = agent.stopped !== null;
+                      const expiring = !isStopped && isExpiringWithinDays(agent.until);
+                      const detail = isStopped
+                        ? AGENT_WORDS.statusStopped
+                        : expiring
+                          ? AGENT_WORDS.stopsWorkingSoon(saidUntil(agent.until))
+                          : `${agent.used ? AGENT_WORDS.lastUsed(saidWhen(agent.used)) : AGENT_WORDS.neverUsed} · ${AGENT_WORDS.worksUntil(formatDate(agent.until))}`;
+                      return (
+                        <li class="you-agent-row" key={agent.id} data-agent-id={agent.id}>
+                          <button
+                            type="button"
+                            class={isStopped ? "you-agent-link stopped" : "you-agent-link"}
+                            onClick={() => go({ place: "you", agent: agent.id }, {}, true, "down")}
+                          >
+                            <AgentIcon />
+                            <span class="you-list-text">
+                              <span class="you-list-title">
+                                <bdi dir="auto">{plainShown(agent.name)}</bdi>
+                              </span>
+                              <span class="you-list-detail">{detail}</span>
+                            </span>
+                            {!expiring ? <Chevron /> : null}
+                          </button>
+                          {expiring ? (
+                            <div class="you-agent-actions">
+                              <Button
+                                kind="plain"
+                                onClick={() => {
+                                  setExtendingAgent(agent);
+                                  void ensureSheets();
+                                }}
+                              >
+                                {AGENT_WORDS.extendButton}
+                              </Button>
+                            </div>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {activeAgents.length > 0 ? (
+                    <div class="you-agents-foot">
+                      <Button kind="quiet" onClick={() => (stopAllOpen.value = true)}>
+                        {AGENT_WORDS.stopAllButton}
+                      </Button>
+                    </div>
+                  ) : null}
+                </>
+              )}
+            </Section>
+
+            <Section id="you-program-keys" title={AGENT_WORDS.keysForProgramsTitle}>
               {keys !== null ? (
                 keys.length === 0 ? (
-                  <Empty>No keys for programs or agents.</Empty>
+                  <Empty>{AGENT_WORDS.noProgramKeys}</Empty>
                 ) : (
-                  <ul class="you-list" aria-label="Keys">
+                  <ul class="you-list" aria-labelledby="you-program-keys">
                     {keys.map(k => (
                       <li class="you-list-item" key={k.id}>
                         <div class="you-list-text">
-                          <span class="you-list-title">{k.name}</span>
+                          <span class="you-list-title">
+                            <bdi dir="auto">{plainShown(k.name)}</bdi>
+                          </span>
                           <span class="you-list-detail">
                             {`${k.permissions.map(permissionWords).join(", ")} · Works until ${formatDate(k.ends)}`}
                           </span>
@@ -343,6 +542,35 @@ export function You() {
             setAddingPasskey(false);
             void loadSignIn();
           }}
+        />
+      ) : null}
+      {creatingAgent && sheets ? (
+        <sheets.CreateAgentSheet
+          onClose={() => setCreatingAgent(false)}
+          onCreated={(created: CreatedAgentResult) => {
+            setCreatingAgent(false);
+            bumpAgentsChanged();
+            if (created.key !== undefined) {
+              setRevealedKey({ name: created.name, token: created.key.token });
+            }
+          }}
+        />
+      ) : null}
+      {extendingAgent && sheets ? (
+        <sheets.ExtendAgentSheet
+          agent={extendingAgent}
+          onClose={() => setExtendingAgent(null)}
+          onExtended={() => {
+            setExtendingAgent(null);
+            bumpAgentsChanged();
+          }}
+        />
+      ) : null}
+      {revealedKey && sheets ? (
+        <sheets.AgentKeyRevealSheet
+          agentName={revealedKey.name}
+          keyValue={revealedKey.token}
+          onClose={() => setRevealedKey(null)}
         />
       ) : null}
       {updating && update?.available ? <UpdateSheet available={update.available} notice={update.notice} onClose={() => setUpdating(false)} /> : null}

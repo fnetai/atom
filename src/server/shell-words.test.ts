@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { snapshotOf } from "../../contract/snapshot";
+import { AGENT_WORDS, changeVerb, describeHolds, heldOutcomeLabel } from "../shell/agent-words";
 import { heldCallSentence, heldCallSubline } from "../shell/held-copy";
 import { heldCallPrimaryLabel, WAITING_WORDS } from "../shell/waiting-words";
 import { DOOR_WORDS, PERMISSION_WORDS, terminalName, whereAvioosRuns } from "../shell/words";
@@ -61,6 +62,36 @@ function collectDoorSentences(): Array<{ key: string; text: string; nonMac?: boo
     out.push({ key: `held:subline:${hc.action}`, text: heldCallSubline(hc) });
     out.push({ key: `held:primary:${hc.action}`, text: heldCallPrimaryLabel(hc) });
   }
+  for (const [k, v] of Object.entries(AGENT_WORDS)) {
+    if (typeof v === "string") {
+      out.push({ key: `agent:${k}`, text: v });
+    } else if (typeof v === "function") {
+      const fn = v as (...args: unknown[]) => string;
+      const sample =
+        k === "stopAllTitle" || k === "stopAllDone" || k === "keyRevealTimer" || k === "aboutReads" || k === "aboutReadsShort"
+          ? [3]
+          : ["Code Agent"];
+      out.push({ key: `agent:${k}`, text: fn(...sample) });
+    }
+  }
+  for (const line of describeHolds([{ action: "delete" }, { action: "move" }, { action: "run" }, { action: "create", outside: true }, { action: "update", outside: true }])) {
+    out.push({ key: "agent:describeHolds", text: line });
+  }
+  for (const [state, outcome] of [
+    ["waiting", undefined],
+    ["ended", "done"],
+    ["ended", "not_allowed"],
+    ["ended", "expired"],
+    ["ended", "stale"],
+    ["ended", "lost"],
+    ["ended", "failed"],
+  ] as const) {
+    out.push({ key: `agent:outcome:${state}:${outcome ?? ""}`, text: heldOutcomeLabel(state, outcome, true) });
+    out.push({ key: `agent:outcome-admin:${state}:${outcome ?? ""}`, text: heldOutcomeLabel(state, outcome, false) });
+  }
+  for (const kind of ["created", "updated", "moved", "removed"] as const) {
+    out.push({ key: `agent:verb:${kind}`, text: changeVerb(kind) });
+  }
   return out;
 }
 
@@ -92,7 +123,7 @@ describe("shell words and permissions (OW14, OW15)", () => {
         expect([key, prose.includes(code)]).toEqual([key, false]);
       }
       expect([key, FORBIDDEN_RE.test(prose)]).toEqual([key, false]);
-      if (key.startsWith("waiting:") || key.startsWith("held:")) {
+      if (key.startsWith("waiting:") || key.startsWith("held:") || key.startsWith("agent:")) {
         expect([key, WAITING_FORBIDDEN_RE.test(prose)]).toEqual([key, false]);
       }
       // Product name is "avioos", never "Atom" (lowercase "atoms" as the noun for items is fine).

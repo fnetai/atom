@@ -103,7 +103,7 @@ export function computeWatch(): WatchPayload {
   if (roots) payload.roots = true;
   if (apps) payload.apps = true;
   if (me.value !== null) payload.asks = true;
-  if (me.value !== null && open === null && view === "activity") payload.activity = true;
+  if (me.value !== null && open === null && (view === "activity" || view === "you")) payload.activity = true;
   return payload;
 }
 
@@ -519,7 +519,7 @@ export function retryLive(): void {
 export function focusViewTitle(): void {
   setTimeout(() => {
     const target =
-      document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title") ??
+      document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title") ??
       document.querySelector<HTMLElement>(".main h1.top-bar-title");
     target?.focus({ preventScroll: true });
   });
