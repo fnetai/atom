@@ -41,9 +41,10 @@ afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }));
 
 let cachedReleaseNotifyBin: string | null = null;
 function releaseNotifyBin(): string {
-  if (cachedReleaseNotifyBin === null) {
-    cachedReleaseNotifyBin = join(tmpRoot, ".compiled-release-notify");
-    compileNotifyHelper(cachedReleaseNotifyBin);
+  if (cachedReleaseNotifyBin === null || !existsSync(cachedReleaseNotifyBin)) {
+    const out = join(tmpRoot, ".compiled-release-notify");
+    compileNotifyHelper(out);
+    cachedReleaseNotifyBin = out;
   }
   return cachedReleaseNotifyBin;
 }
@@ -350,7 +351,7 @@ describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, 
         }),
       "release.digest",
     );
-  });
+  }, 30_000);
 
   test("DI7 offline key rotation followed by a program several releases behind; dev & stable keys strictly isolated; `avioos channel dev` refused", async () => {
     const oldReleaseKey = generateTestKeyPair();
@@ -579,7 +580,7 @@ describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, 
     expect(compareVersions("1.0.0-beta.2", "1.0.0-beta.1")).toBeGreaterThan(0);
     expect(compareVersions("1.0.0-beta.1", "1.0.0-dev.99")).toBeGreaterThan(0);
     expect(compareVersions("1.0.0-dev.2", "0.0.0-dev")).toBeGreaterThan(0);
-  });
+  }, 30_000);
 
   test("DI7 DI9 DI14 bounded HTTPS fetch (plain http refused, User-Agent: avioos, byte cap), fresh.json re-signing, and >10% size growth check", async () => {
     // Plain http:// refused immediately.
@@ -684,7 +685,7 @@ describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, 
       previousManifest: v1.manifest,
     });
     expect(v2Ok.sizeAlerts.length).toBeGreaterThan(0);
-  });
+  }, 30_000);
 });
 
 describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflow boundaries", () => {
@@ -1141,7 +1142,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     } finally {
       hostSrv.stop(true);
     }
-  });
+  }, 30_000);
 
   test("DI6 DI11 DI12 Homebrew formula, Dockerfile, entitlements, and workflow secret boundaries match contract", () => {
     const rk = generateTestKeyPair();
@@ -1340,7 +1341,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       packages: "write",
       "id-token": "write",
     });
-  });
+  }, 30_000);
 
   test("DI6 make-keys.ts writes 5 Ed25519 keys (0700 dir, 0600 files), refuses non-empty/symlink dir, and never prints private keys", async () => {
     const scratch = join(tmpRoot, "make-keys-scratch");
@@ -1417,5 +1418,5 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

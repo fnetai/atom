@@ -75,9 +75,10 @@ function expectCliCode(fn: () => unknown, code: CliCode): void {
 
 let cachedCompiledNotifyBin: string | null = null;
 function compiledNotifyBinForTests(): string {
-  if (cachedCompiledNotifyBin === null) {
-    cachedCompiledNotifyBin = join(tmpRoot, ".compiled-avioos-notify");
-    compileNotifyHelper(cachedCompiledNotifyBin);
+  if (cachedCompiledNotifyBin === null || !existsSync(cachedCompiledNotifyBin)) {
+    const out = join(tmpRoot, ".compiled-avioos-notify");
+    compileNotifyHelper(out);
+    cachedCompiledNotifyBin = out;
   }
   return cachedCompiledNotifyBin;
 }
