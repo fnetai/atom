@@ -47,6 +47,8 @@ queries:
   - "version.exists"
   - "registry.kind_unknown"
   - "registry.kind_mismatch"
+  - "registry.runtime_unsupported"
+  - "422 registry.runtime_unsupported"
   - "files.unknown"
   - "files.invalid"
   - "files.too_many"
@@ -244,6 +246,7 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `version.exists` | publishing a version of the registry that is there, when it is not the same publish (G6) and nothing before it in G7's order refuses: with another doc, or with other files that are waiting: `409`. Another kind is `registry.kind_mismatch`, and files that are not waiting `files.unknown` | G6, G7 |
 | `registry.kind_unknown` | publishing as a kind that is none: no type that extends `registry.entry` with a `<kind>.version` that extends `registry.version`; or into an entry whose kind is none any more: `400` | G2, G5, G23 |
 | `registry.kind_mismatch` | publishing into an entry as another kind than it is of: `409` | G5 |
+| `registry.runtime_unsupported` | publishing a version whose `doc.runtime` is present and neither `"bun"` nor `"rust"` (including `"node"`, omitted means `"bun"`): `422`, with a fixed `hint` to rebuild on Bun, checked in G7's request-shape stage before store lookups | G4, G7 |
 | `files.unknown` | publishing a new version that names an archive the same user did not send for that name within the hour: `400` | G17 |
 | `files.invalid` | an archive sent under a digest it is not; one that is not gzip of one tar, one whose headers are not those of POSIX (GNU tar's own among them), one with something after the gzip that is no gzip, or that holds what an archive may not (a link, a device, a path out of it or that a system would not take, two paths that are one, a pax header that names a link, another size, or a key that is not taken, something after the tar's end); an upload that did not end within ten minutes: `400` | G16, G17, G18 |
 | `files.too_many` | an archive of more than ten thousand entries, headers among them, or whose paths, with the folders they lie in, are more than 4 MiB together: `400` | G18 |

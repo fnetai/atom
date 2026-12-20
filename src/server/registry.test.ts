@@ -254,7 +254,7 @@ describe("server: the registry", () => {
     expect((await publish("@g6/once", "1.0.0", "alice", { kind: "fnet.flow", doc, files: {} })).status).toBe(200);
     expect((await versionOf("@g6", "once", "1.0.0"))!.revision).toBe(revision);
     // Anything else is version.exists: another doc, a list in another order, another kind, a field more, a field fewer.
-    for (const other of [{ doc: { ...doc, runtime: "node" } }, { doc: { ...doc, tags: ["b", "a"] } }, { doc: { ...doc, more: 1 } }, { doc: { runtime: "bun" } }, { doc: {} }, {}]) {
+    for (const other of [{ doc: { ...doc, runtime: "rust" } }, { doc: { ...doc, tags: ["b", "a"] } }, { doc: { ...doc, more: 1 } }, { doc: { runtime: "bun" } }, { doc: {} }, {}]) {
       expect({ other, ...(await publish("@g6/once", "1.0.0", "alice", other)) }).toEqual({ other, status: 409, body: { error: "version.exists" } } as never);
     }
     expect((await publish("@g6/once", "1.0.0", "alice", { kind: "fnet.node", doc })).body).toEqual({ error: "registry.kind_mismatch" });
@@ -277,6 +277,40 @@ describe("server: the registry", () => {
     await grant((await scopeOf("@g6"))!, users.carol!, "owner");
     expect((await publish("@g6/once", "1.0.0", "carol", { doc })).status).toBe(200);
     expect(await publish("@g6/once", "1.0.0", "carol", { doc: { guess: "wrong" } })).toEqual({ status: 409, body: { error: "version.exists" } });
+  });
+
+  test("G4, G7 only bun and rust runtimes (or omitted runtime, meaning bun) may be published; node and others are refused 422 registry.runtime_unsupported", async () => {
+    // Omitted runtime (means bun), explicit bun, and explicit rust are accepted without mutating doc.
+    const omitted = await publish("@g4-rt/app", "1.0.0", "alice", { kind: "fnet.flow", doc: { tags: ["default"] } });
+    expect(omitted.status).toBe(201);
+    expect(omitted.body.version.doc).toEqual({ tags: ["default"] });
+
+    const bun = await publish("@g4-rt/app", "1.0.1", "alice", { doc: { runtime: "bun" } });
+    expect(bun.status).toBe(201);
+    expect(bun.body.version.doc).toEqual({ runtime: "bun" });
+
+    const rust = await publish("@g4-rt/app", "1.0.2", "alice", { doc: { runtime: "rust" } });
+    expect(rust.status).toBe(201);
+    expect(rust.body.version.doc).toEqual({ runtime: "rust" });
+
+    // node, python, unknown strings, empty string, and non-strings are refused 422 with a fixed Bun rebuild hint (W5: never echoing input), leaving nothing written.
+    const bad: unknown[] = ["node", "python", "deno", "BUN", "Rust", "", null, 123, true, {}, ["bun"]];
+    for (const [i, runtime] of bad.entries()) {
+      const answered = await publish("@g4-rt/rejected", `1.0.${i}`, "alice", { kind: "fnet.flow", doc: { runtime } });
+      expect({ runtime, status: answered.status, error: answered.body.error }).toEqual({ runtime, status: 422, error: "registry.runtime_unsupported" });
+      expect(Object.keys(answered.body).sort()).toEqual(["error", "hint"]);
+      expect(typeof answered.body.hint).toBe("string");
+      expect((answered.body.hint as string).toLowerCase()).toContain("bun");
+      expect((answered.body.hint as string).toLowerCase()).not.toContain("python");
+      expect((answered.body.hint as string).toLowerCase()).not.toContain("deno");
+    }
+    expect(await entryOf("@g4-rt", "rejected")).toBeNull();
+
+    // G7 order: malformed body/files/digest (400 input.invalid) precedes runtime check (422),
+    // and runtime check precedes store visibility/permissions/version.exists so unauthorized callers learn nothing of the store.
+    expect(await publish("@g4-rt/app", "1.0.0", "alice", { doc: { runtime: "node" }, files: { build: "bad" } })).toEqual({ status: 400, body: { error: "input.invalid" } } as never);
+    expect((await publish("@g4-rt/app", "1.0.0", "bob", { doc: { runtime: "node" } })).status).toBe(422);
+    expect((await publish("@g4-rt/app", "1.0.0", "alice", { doc: { runtime: "node" } })).status).toBe(422);
   });
 
   test("G7 what a registry request is, is asked first; what is there, last", async () => {

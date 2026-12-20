@@ -18,6 +18,10 @@ import { publishedDoc, RESERVED, shownWhole } from "./shown";
 /** G4: the files a version may name. */
 const FILES = ["build"] as const;
 
+/** G4: runtimes a published version may declare (omitted means "bun"). */
+const SUPPORTED_RUNTIMES = new Set(["bun", "rust"]);
+const RUNTIME_HINT = "Only bun and rust runtimes are supported. Rebuild on Bun and publish again.";
+
 interface Publish {
   scope: string;
   name: string;
@@ -27,7 +31,7 @@ interface Publish {
   files: Record<string, string>;
 }
 
-/** G1, G3, G4: what a publish says, or `input.invalid`. */
+/** G1, G3, G4, G7: what a publish says (`input.invalid`), then runtime (`registry.runtime_unsupported`). */
 function readPublish(params: Params, body: JsonObject): Publish {
   onlyKeys(body, ["kind", "doc", "files"]);
   if (body.kind !== undefined && (typeof body.kind !== "string" || body.kind === "")) throw new AtomError("input.invalid", "kind: the name of a kind");
@@ -36,6 +40,11 @@ function readPublish(params: Params, body: JsonObject): Publish {
   const files = body.files === undefined ? {} : objectOr(body.files, "files");
   onlyKeys(files, FILES);
   for (const digest of Object.values(files)) if (typeof digest !== "string" || !DIGEST.test(digest)) throw new AtomError("input.invalid", "files: sha256-<64 hex, lower case>");
+  if (Object.hasOwn(doc, "runtime") && doc.runtime !== undefined) {
+    if (typeof doc.runtime !== "string" || !SUPPORTED_RUNTIMES.has(doc.runtime)) {
+      throw new AtomError("registry.runtime_unsupported", RUNTIME_HINT);
+    }
+  }
   return { ...namedBy(params), version: versionBy(params), kind: (body.kind as string | undefined) ?? null, doc, files: files as Record<string, string> };
 }
 

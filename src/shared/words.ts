@@ -64,6 +64,7 @@ export const SAID: Record<string, string> = {
   "version.exists": "That version is published already.",
   "registry.kind_unknown": "That kind of package is not known.",
   "registry.kind_mismatch": "That package is of another kind.",
+  "registry.runtime_unsupported": "That runtime is not supported. Rebuild on Bun and publish again.",
   "files.unknown": "Those files are not here.",
   "files.invalid": "Those files could not be read.",
   "files.too_many": "There are too many files.",

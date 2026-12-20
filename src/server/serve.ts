@@ -314,6 +314,8 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     }
     // W4: what may be seen and not done is refused with the permission that was asked for.
     if (name === "permission.denied" && error instanceof AtomError && error.about !== undefined) return failure(name, {}, { permission: error.about });
+    // G4: unsupported package runtime tells the publisher to rebuild on Bun (fixed text, never echoing input).
+    if (name === "registry.runtime_unsupported" && error instanceof AtomError && error.about !== undefined) return failure(name, {}, { hint: error.about });
     // VT3, VT5: vault refusals carry safe identifiers (never a secret value).
     if (error instanceof VaultRefusal) return failure(error.code, {}, error.said);
     // A8: a session that ended or is unknown clears the cookie.
@@ -922,6 +924,7 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "version.exists": 409,
   "registry.kind_unknown": 400,
   "registry.kind_mismatch": 409,
+  "registry.runtime_unsupported": 422,
   "files.unknown": 400,
   "files.invalid": 400,
   "files.too_many": 400,

@@ -57,6 +57,8 @@ queries:
   - "What is role/publisher?"
   - "How do I let someone else make scopes?"
   - "Why tgz and not zip?"
+  - "Which runtimes can be published to the registry?"
+  - "Can I publish a Node.js package to Atom?"
 
   # Noun/keyword phrases
   - "registry"
@@ -70,6 +72,8 @@ queries:
   - "sha256 digest archive tgz"
   - "PUT /api/v1/registry"
   - "version.exists"
+  - "registry.runtime_unsupported"
+  - "422 registry.runtime_unsupported"
   - "files.unknown files.invalid files.too_large files.too_many files.withdrawn"
   - "files.busy files.no_space"
   - "withdraw a version"
@@ -91,6 +95,7 @@ queries:
   - "a version is refused because it is not exact"
   - "a range that is not a range matches everything"
   - "an archive is refused"
+  - "Only bun and rust runtimes are supported"
 ---
 
 # The registry
@@ -164,10 +169,10 @@ with the version that is there (G6).
 
 | Rule | |
 | --- | --- |
-| G4 | **Publishing is one request, and whole.** `PUT /api/v1/registry/@scope/name/<version>` with a JSON body of at most 2.5 MiB, `{ kind?, doc?, files? }` and nothing else, makes the scope when it is not there, the entry when it is not there, and the version, in one transaction: refused, it leaves nothing. `doc` is an object, what the version says of itself; `files` is `{ build: "sha256-<hex>" }`, an archive sent before (G16). The version's atom is named by the version, of the type `<kind>.version`, and its doc is `doc` with `name`, `type` and `files` (G12) that Atom sets; it is never changed after (G15). A `doc` that holds one of those, or `yanked`, `withdrawn`, `runs` or `system`, is `input.invalid`. It answers `201` with `{ scope, entry, version }` (G12). A scope alone is made by `PUT /api/v1/registry/@scope`, which has no body (one that is sent is not read), answered `201 { scope }`, or `200` when it is there and may be got. |
+| G4 | **Publishing is one request, and whole.** `PUT /api/v1/registry/@scope/name/<version>` with a JSON body of at most 2.5 MiB, `{ kind?, doc?, files? }` and nothing else, makes the scope when it is not there, the entry when it is not there, and the version, in one transaction: refused, it leaves nothing. `doc` is an object, what the version says of itself; `files` is `{ build: "sha256-<hex>" }`, an archive sent before (G16). The version's atom is named by the version, of the type `<kind>.version`, and its doc is `doc` with `name`, `type` and `files` (G12) that Atom sets; it is never changed after (G15). A `doc` that holds one of those, or `yanked`, `withdrawn`, `runs` or `system`, is `input.invalid`. When `doc` says `runtime`, it must be `"bun"` or `"rust"`; an omitted `runtime` means `"bun"`, and any other value (including `"node"`) is refused `422 registry.runtime_unsupported` with a fixed `hint` to rebuild on Bun. It answers `201` with `{ scope, entry, version }` (G12). A scope alone is made by `PUT /api/v1/registry/@scope`, which has no body (one that is sent is not read), answered `201 { scope }`, or `200` when it is there and may be got. |
 | G5 | **An entry keeps its kind, and has at most ten thousand versions.** The first version says the kind and makes the entry of it: without `kind` it is `input.invalid`. A later one may leave `kind` out, and one that says another is `409 registry.kind_mismatch`. One version more than ten thousand is `atom.too_many`. |
 | G6 | **A version is published once, and the same publish may be sent again.** Publishing a version that is there with the same kind or none, a `doc` equal as JSON values (the keys of an object in any order, a list in its order) and the same `files`, answers `200` with `{ scope, entry, version }` as they are now, and changes nothing: a client that lost the answer asks again, an hour later too, as the archives a version holds need not be waiting (G17). This is asked after who may and before anything else of what is there (G7). Publishing it with anything else is `409 version.exists`, in its place in G7's order: what comes before it there is answered first, so another kind is `registry.kind_mismatch` and files that are not waiting `files.unknown`. A version's atom, its doc, files, name and place, never changes after: that it was taken back or withdrawn is said beside it (G15). |
-| G7 | **What a registry request is, is asked first; what is there, last.** In W2's order: a name, a version, a range, a digest or a body that is not one (`input.invalid`), and a body too long (W9), first; then what may be seen (`404`, W3), and the permissions (`403`, W4); then, of an upload, whether it may come now (`files.busy`, `files.no_space`) and whether it is as long as an archive may be (`files.too_large`, G19), which is asked only of who may send one, so that nobody else has Atom read a body, and then what it is as it is read (`files.invalid`, `files.too_many`, `files.too_large`); then the same publish sent again (G6); then the kind (`registry.kind_unknown`, `registry.kind_mismatch`, and a first version that says none: `input.invalid` here and not first, as whether a name is there is not said to who may not see it), the archive (`files.unknown`), and what the kind's type says (`type.refused`) with what a doc of an atom may be (R13: `atom.too_large` for one of more than a mebibyte or nested too deep); and what is there last: a scope or an entry of that name that the one who asks may not get, and a scope that is another's look-alike (`atom.name_taken`, G1), a version that is there (`version.exists`), an entry that is full (`atom.too_many`, G5). A scope or an entry that is there and may not be got is asked as one that is not there: what may be seen and the permissions are asked of the atom above it, as of a new name, so one who may not create there is answered what a new name would answer, and only who may is told, last, that the name is taken, as W6 accepts of names. So no refusal tells one who may not see an entry that it, its kind or a version of it is there. |
+| G7 | **What a registry request is, is asked first; what is there, last.** In W2's order: a name, a version, a range, a digest or a body that is not one (`input.invalid`), an unsupported `doc.runtime` (`422 registry.runtime_unsupported`, G4), and a body too long (W9), first; then what may be seen (`404`, W3), and the permissions (`403`, W4); then, of an upload, whether it may come now (`files.busy`, `files.no_space`) and whether it is as long as an archive may be (`files.too_large`, G19), which is asked only of who may send one, so that nobody else has Atom read a body, and then what it is as it is read (`files.invalid`, `files.too_many`, `files.too_large`); then the same publish sent again (G6); then the kind (`registry.kind_unknown`, `registry.kind_mismatch`, and a first version that says none: `input.invalid` here and not first, as whether a name is there is not said to who may not see it), the archive (`files.unknown`), and what the kind's type says (`type.refused`) with what a doc of an atom may be (R13: `atom.too_large` for one of more than a mebibyte or nested too deep); and what is there last: a scope or an entry of that name that the one who asks may not get, and a scope that is another's look-alike (`atom.name_taken`, G1), a version that is there (`version.exists`), an entry that is full (`atom.too_many`, G5). A scope or an entry that is there and may not be got is asked as one that is not there: what may be seen and the permissions are asked of the atom above it, as of a new name, so one who may not create there is answered what a new name would answer, and only who may is told, last, that the name is taken, as W6 accepts of names. So no refusal tells one who may not see an entry that it, its kind or a version of it is there. |
 
 ### Who may
 
@@ -214,6 +219,7 @@ They are in `failures.md`, as every name is.
 | `version.exists` | publishing a version that is there, when it is not the same publish and nothing before it in G7's order refuses: with another doc, or with other files that are waiting (G6). Another kind is `registry.kind_mismatch`, and files that are not waiting `files.unknown`, which come before it | 409 |
 | `registry.kind_unknown` | a kind that is no kind (G2) | 400 |
 | `registry.kind_mismatch` | another kind than the entry is of (G5) | 409 |
+| `registry.runtime_unsupported` | publishing a version whose `doc.runtime` is present and neither `"bun"` nor `"rust"` (including `"node"`, G4), answered with a fixed `hint` to rebuild on Bun | 422 |
 | `files.unknown` | a new version naming a digest the same user did not send for the same name within the hour (G17) | 400 |
 | `files.invalid` | an archive that is not its digest (G16), not gzip of one tar of POSIX, or holds what G18 does not allow; an upload that did not end in time (G17) | 400 |
 | `files.too_many` | an archive of more than ten thousand entries, or whose paths are more than 4 MiB together (G18) | 400 |
@@ -235,7 +241,7 @@ at first. What the Flownet CLI sends, so that the types can come to ask it:
 | Field | Of | Holds |
 | --- | --- | --- |
 | `flownet` | every kind | `{ cli }`: the version of the CLI that built it |
-| `runtime` | every kind | `bun`, `node` or `python` |
+| `runtime` | every kind | `bun` or `rust` (omitted means `bun`; any other value, including `node`, is refused `422 registry.runtime_unsupported`, G4) |
 | `entries` | every kind | where things are in the archive, those that were built: `library: { esm, cjs?, types? }`, `cli?`, `app?`, each a path. What built it (bun, rollup) shows here and nowhere else: Atom assumes no build system |
 | `description`, `repository` | every kind | from the project, when it has them |
 | `input`, `output` | `fnet.node` | the JSON schemas of what it takes and gives, so that it can be called without being fetched |

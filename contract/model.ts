@@ -301,6 +301,7 @@ export type ErrorCode =
   | "version.exists"
   | "registry.kind_unknown"
   | "registry.kind_mismatch"
+  | "registry.runtime_unsupported"
   | "files.unknown"
   | "files.invalid"
   | "files.too_many"
