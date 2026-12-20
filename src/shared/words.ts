@@ -44,6 +44,7 @@ export const SAID: Record<string, string> = {
   "agent.too_many": "You have as many agents as you may. Remove one first.",
   "agent.stopped": "This agent is stopped.",
   "agent.too_fast": "This agent is making too many requests right now. Wait a moment, then try again.",
+  "agent.trail_full": "Your agents have reached the 30-day change history limit. Changes can resume once older entries age out.",
   "held_call.full": "Too many agent requests are waiting for your approval. Answer or refuse some first.",
   "held_call.too_fast": "This agent is asking for approval too often right now. Wait a moment, then try again.",
   "held_call.stale": "Something changed while this request was waiting, so it was not done.",

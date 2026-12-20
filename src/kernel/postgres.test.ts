@@ -301,12 +301,13 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       await k.create({ parent_id: null, doc: { name: "existing", type: "atom.folder" } });
       await k.close();
 
-      // Simulate an older format store (FORMAT - 1) on a non-empty database: format 9, without the
-      // columns of who an agent wrote for (AG12), which format 10 adds.
-      const oldFormat = FORMAT - 1;
+      // Simulate an older format store (format 9) on a non-empty database, without format 10's
+      // agent columns (AG12) or format 11's `agent_trail`/`agent_reads` tables (AG13).
+      const oldFormat = 9;
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
+        await raw.unsafe("DROP TABLE IF EXISTS agent_trail, agent_reads");
         await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via");
         await raw.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
       } finally {
@@ -372,6 +373,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       const stray = new SQL(parsePostgresUrl(url));
       try {
         await stray`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
+        await stray.unsafe("DROP TABLE IF EXISTS agent_trail, agent_reads");
         await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via");
         await stray.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
         expect(await catchCode(() => Kernel.open(url, { upgradeCopy: oldFormat }))).toBe("store.failed");
@@ -379,6 +381,154 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
         expect(left!.value).toBe(String(oldFormat));
       } finally {
         await stray.close();
+      }
+    });
+  });
+
+  test("AG13: format 10 -> 11 upgrade, agent_trail (caps, 30d expiry, revision counts), and lock-free agent_reads on PostgreSQL", async () => {
+    await withFreshDb(async url => {
+      const k0 = await Kernel.open(url);
+      const root = await k0.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
+      const agentAtom = await k0.create({ parent_id: root.id, doc: { name: "agent-row", type: "atom.agent" } });
+      await k0.close();
+
+      // Simulate format 10 (no agent_trail or agent_reads).
+      const raw = new SQL(parsePostgresUrl(url));
+      try {
+        await raw`UPDATE store SET value = '10' WHERE name = 'format'`;
+        await raw.unsafe("DROP TABLE IF EXISTS agent_trail, agent_reads");
+      } finally {
+        await raw.close();
+      }
+
+      const k = await Kernel.open(url, { upgradeCopy: 10 });
+      try {
+        const baseNow = 1_750_000_000_000;
+        const changesBefore = (await k.changes(Number.MAX_SAFE_INTEGER)).last;
+
+        // Record two updates in agent_trail with a 2-row cap; third refuses `agent.trail_full`.
+        const seq1 = await k.transaction(tx =>
+          tx.recordAgentTrail(
+            {
+              ownerId: "owner-1",
+              agentId: agentAtom.id,
+              atomId: root.id,
+              kind: "updated",
+              atMs: baseNow,
+              at: new Date(baseNow).toISOString(),
+              allowedBy: null,
+              revision: 2,
+              name: "root",
+              type: "atom.folder",
+              parentId: null,
+              fromParent: null,
+              atoms: null,
+              wasDoc: JSON.stringify({ name: "root", type: "atom.folder" }),
+              wasConfig: null,
+              wasUrn: null,
+            },
+            { maxCount: 2, maxBytes: 1024 * 1024 },
+          ),
+        );
+        const seq2 = await k.transaction(tx =>
+          tx.recordAgentTrail(
+            {
+              ownerId: "owner-1",
+              agentId: agentAtom.id,
+              atomId: root.id,
+              kind: "updated",
+              atMs: baseNow + 1000,
+              at: new Date(baseNow + 1000).toISOString(),
+              allowedBy: "owner-1",
+              revision: 3,
+              name: "root",
+              type: "atom.folder",
+              parentId: null,
+              fromParent: null,
+              atoms: null,
+              wasDoc: JSON.stringify({ name: "root", type: "atom.folder" }),
+              wasConfig: null,
+              wasUrn: null,
+            },
+            { maxCount: 2, maxBytes: 1024 * 1024 },
+          ),
+        );
+        expect(seq2).toBeGreaterThan(seq1);
+        expect(
+          await catchCode(() =>
+            k.transaction(tx =>
+              tx.recordAgentTrail(
+                {
+                  ownerId: "owner-1",
+                  agentId: agentAtom.id,
+                  atomId: root.id,
+                  kind: "created",
+                  atMs: baseNow + 2000,
+                  at: new Date(baseNow + 2000).toISOString(),
+                  allowedBy: null,
+                  revision: 1,
+                  name: "x",
+                  type: "atom",
+                  parentId: root.id,
+                  fromParent: null,
+                  atoms: null,
+                  wasDoc: null,
+                  wasConfig: null,
+                  wasUrn: null,
+                },
+                { maxCount: 2, maxBytes: 1024 * 1024 },
+              ),
+            ),
+          ),
+        ).toBe("agent.trail_full");
+
+        // Zero C1 changes emitted by agent_trail writes.
+        expect((await k.changes(Number.MAX_SAFE_INTEGER)).last).toBe(changesBefore);
+
+        // Queries: usage, list, point get, revision counts, per-agent counts.
+        expect((await k.agentTrailUsage("owner-1", baseNow + 2000, { maxCount: 2 })).full).toBe(true);
+        const page = await k.listAgentTrail(agentAtom.id, baseNow + 2000, { limit: 1 });
+        expect(page.entries.map(e => e.seq)).toEqual([seq2]);
+        expect(page.nextSeq).toBe(seq2);
+        const page2 = await k.listAgentTrail(agentAtom.id, baseNow + 2000, { limit: 10, afterSeq: page.nextSeq! });
+        expect(page2.entries.map(e => e.seq)).toEqual([seq1]);
+        expect((await k.getAgentTrailEntry(agentAtom.id, seq1, baseNow + 2000))?.revision).toBe(2);
+        expect(await k.countAgentTrailRevisions(agentAtom.id, root.id, 1, 3)).toBe(2);
+        expect((await k.agentTrailCountsByAgent("owner-1", baseNow + 2000)).get(agentAtom.id)?.count).toBe(2);
+
+        // Additive agent_reads skips non-existent agents and emits zero C1 changes.
+        await k.addAgentReads(
+          [
+            { agentId: agentAtom.id, ownerId: "owner-1", day: "2026-12-20", count: 3 },
+            { agentId: "deleted-agent-id", ownerId: "owner-1", day: "2026-12-20", count: 9 },
+          ],
+          "2026-11-20",
+        );
+        await k.addAgentReads([{ agentId: agentAtom.id, ownerId: "owner-1", day: "2026-12-20", count: 4 }], "2026-11-20");
+        expect(await k.listAgentReads(agentAtom.id, "2026-11-20")).toEqual([{ day: "2026-12-20", count: 7 }]);
+        expect(await k.listAgentReads("deleted-agent-id", "2026-11-20")).toEqual([]);
+        expect((await k.agentReadTotalsByAgent("owner-1", "2026-11-20")).get(agentAtom.id)).toBe(7);
+        expect((await k.changes(Number.MAX_SAFE_INTEGER)).last).toBe(changesBefore);
+
+        // Cleanup removes trail & reads.
+        await k.transaction(tx => tx.deleteAgentTrailAndReads({ agentId: agentAtom.id }));
+        expect((await k.listAgentTrail(agentAtom.id, baseNow + 2000)).entries).toEqual([]);
+        expect(await k.listAgentReads(agentAtom.id, "2026-11-20")).toEqual([]);
+
+        // ST12: addAgentReads refuses with `store.too_new` when the store advances past FORMAT.
+        const bump = new SQL(parsePostgresUrl(url));
+        try {
+          await bump`UPDATE store SET value = ${String(FORMAT + 1)} WHERE name = 'format'`;
+        } finally {
+          await bump.close();
+        }
+        expect(
+          await catchCode(() =>
+            k.addAgentReads([{ agentId: agentAtom.id, ownerId: "owner-1", day: "2026-12-20", count: 1 }], "2026-11-20"),
+          ),
+        ).toBe("store.too_new");
+      } finally {
+        await k.close();
       }
     });
   });

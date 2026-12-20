@@ -4,12 +4,13 @@
 
 import { shownToAgent } from "../agents/held";
 import { readHeldCallForAgent } from "../agents/held-answer";
+import type { AgentReads } from "../agents/reads";
 import { seenBy } from "../agents/seen";
 import type { Server } from "bun";
 import { randomBytes } from "node:crypto";
 import { AtomError, PAGE, type Change, type ErrorCode, type Id } from "../../../contract/model";
 import { versionInfo } from "../../cli/version";
-import type { Kernel, KernelReader } from "../../kernel/kernel";
+import type { AgentTrailLimits, Kernel, KernelReader } from "../../kernel/kernel";
 import { MCP_PROTOCOL_VERSION } from "../../shared/mcp";
 import type { Asker, Scope } from "../asker";
 import { ATOM_BODY_LIMIT, OTHER_BODY_LIMIT } from "../changes";
@@ -120,6 +121,8 @@ export interface McpOptions {
   /** CL5, CL14: notified when `/mcp` observes `store.too_new` so `/health/ready` flips to 503 immediately. */
   onTooNew?: () => void;
   /** Test overrides (deterministic clocks and bounds). */
+  agentReads?: AgentReads;
+  agentTrailLimits?: AgentTrailLimits;
   rateLimit?: number;
   rateWindowMs?: number;
   maxSessionsPerUser?: number;
@@ -334,6 +337,8 @@ export function openMcp(options: McpOptions): McpHub {
     runs: options.runs,
     flowSeconds: options.flowSeconds ?? 30,
     now,
+    agentReads: options.agentReads,
+    agentTrailLimits: options.agentTrailLimits,
   };
   const rate = new McpRate({ limit: options.rateLimit, windowMs: options.rateWindowMs, now });
   const maxSessionsPerUser = options.maxSessionsPerUser ?? MAX_SESSIONS_PER_USER;
@@ -1081,6 +1086,7 @@ export function openMcp(options: McpOptions): McpHub {
       throw error;
     }
 
+    options.agentReads?.record(session.asker);
     const resources = listed.atoms
       .filter(atom => RESOURCE_URI_RE.test(`atom://${atom.id}`))
       .map(atom => ({
@@ -1119,6 +1125,7 @@ export function openMcp(options: McpOptions): McpHub {
       // MC6, W3: JSON-RPC -32002 alike for missing, secret, hidden, or unreadable atoms.
       throw new JsonRpcError(-32002, "Resource not found", { uri });
     }
+    options.agentReads?.record(session.asker);
     const untrusted = frameAtomPayload(atom, READ_LIMIT_BYTES);
     const text = untrustedResourceText(
       { resource: uri, id: atom.id, revision: atom.revision, type: atom.type },

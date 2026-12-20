@@ -36,13 +36,14 @@ export async function stopAllOf(kernel: KernelWriter, owner: Id, by: Id | null, 
   return stopped;
 }
 
-/** AG11, A4: a removed user's agents go with it, with their keys (its tokens go with it) and their held calls. */
+/** AG11, AG13, A4: a removed user's agents go with it, with their keys (its tokens go with it), their held calls, and their trail/read counts. */
 export async function forgetAgentsOf(kernel: KernelWriter, owner: Id): Promise<void> {
   const folder = await ownerFolderOf(kernel, owner);
   if (folder !== null) await kernel.remove(folder.id);
   const held = await kernel.byUrn("held");
   const own = held === null ? null : await kernel.child(held.id, owner);
   if (own !== null) await kernel.remove(own.id);
+  await kernel.deleteAgentTrailAndReads({ ownerId: owner });
 }
 
 /**

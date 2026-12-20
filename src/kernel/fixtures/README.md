@@ -14,6 +14,7 @@ by the Atom of that time, and `../store.test.ts` and `../kernel.test.ts` open a 
 | `format-7.sqlite` | 7 | commit `72972dd` | 178 atoms on the seed of format 7 (with `vault`): `notes` holds `first`, `Quarterly Report`, `Ağaç çizimleri`, `Café Résumé`, `leaf`, and `Field Notes` of a custom type `note` (`body` with `search: true` and `author` with `ref: true, search: true`, which format 7 takes and ignores); `sessions` holds `0123456789abcdef` |
 | `format-8.sqlite` | 8 | commit `0c94067` | 178 atoms on seed revision 12 (`vault`, `run.secrets`, `run.secret`), written by the kernel of format 8 with accent-stripped trigram keys, deletion keys, and `atom_text` FTS5 word index; lacks `system/recoveries` (added at format 9 / seed revision 13) |
 | `format-9.sqlite` | 9 | commit `eac199e` | 180 atoms on seed revision 13 (`system/recoveries`), the same script's atoms, with `seed_revision` 13 written; its atoms and changes say no agent, which came with format 10 (`created_via`, `updated_via`, `for_user`, `allowed_by`) and seed revision 14 (`agents`, `held`) |
+| `format-10.sqlite` | 10 | commit `fc74108` | 189 atoms on seed revision 14 (`system/agents`, `system/held`), the same script's atoms plus one atom `by-agent` written by `fixture-agent` for `user/root` (exercising format 10's `created_via`/`for_user`), with `seed_revision` 14 written; lacks `agent_trail` and `agent_reads`, which came with format 11 (AG13) |
 
 A fixture is never written again. A new format gets a new file, made by the Atom that
 writes that format, with a script like these (run in a checkout of that commit). The store of
@@ -98,3 +99,4 @@ The store of format 7 was made with the kernel of 72972dd, adding `Café Résum�
 
 The store of format 8 was made with the same script on the kernel and revision-12 seed of 0c94067.
 The store of format 9 was made with the same script on the asynchronous kernel and revision-13 seed of eac199e (each operation awaited), with `await kernel.setSeedRevision(13)` after the fingerprint.
+The store of format 10 was made with the same script on the kernel and revision-14 seed of fc74108, adding one atom `by-agent` created by `{ agent: "fixture-agent", for: rootUser }` and `await kernel.setSeedRevision(14)`.

@@ -8,6 +8,7 @@ import { AtomError, type FoundAtom, type FoundHow, type Id, type JsonObject, typ
 import { strip, wordsOf } from "../../kernel/fold";
 import type { Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { buildPassage, type SearchPath } from "../../kernel/text";
+import type { AgentReads } from "../agents/reads";
 import type { Asker } from "../asker";
 import { SECRET_FOLDERS, type AskerOf } from "../atoms";
 import { bodyOf, type Guard, OTHER_BODY_LIMIT } from "../changes";
@@ -131,7 +132,7 @@ async function seenOf(kernel: KernelReader, atoms: FoundAtom[], own: Id | undefi
 }
 
 /** `POST /api/v1/search`. */
-export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard, now?: () => number, sharedRate?: SearchRate): Handler {
+export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard, now?: () => number, sharedRate?: SearchRate, agentReads?: AgentReads): Handler {
   const rate = sharedRate ?? new SearchRate(now);
   return async req => {
     const asker = await askerOf(req);
@@ -177,6 +178,7 @@ export function search(kernel: Kernel, askerOf: AskerOf, guard: Guard, now?: () 
       const qWords = wordsOf(strip(said.q.trim()));
       return { atoms: await seenOf(tx, atoms, own, qWords), more };
     });
+    agentReads?.record(asker);
     return answer(found);
   };
 }

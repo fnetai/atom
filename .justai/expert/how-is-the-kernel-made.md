@@ -195,12 +195,22 @@ operation.
 
 Each operation writes its row with one statement, and with one more takes away the row
 that it puts out of the last hundred thousand (`CHANGES_KEPT`): the record is bounded, and
-so is what a write does for it. It has no index but its key: what one asker changed (AG13) is
-to be read by a derived index made then, not by the format; `kernel.changes(after, limit)`
+so is what a write does for it. It has no index but its key (`kernel.changes(after, limit)`
 reads the rows after a number in their order, and the numbers of the oldest row kept and
-of the newest (`first`, `last`), each a search in the key. `changes` is one of the reads of a `kernel.reading`, and is refused inside
+of the newest (`first`, `last`), each a search in the key). `changes` is one of the reads of a `kernel.reading`, and is refused inside
 `kernel.transaction` (`input.invalid`): there it would give numbers that are not there when
 the transaction is undone.
+
+From format 11 (`contract/the-agents.md`, AG13), two operational non-atom tables sit beside
+the atoms on both SQLite (`STEPS[11]`) and PostgreSQL (`PG_STEPS[11]`, `PG_CORE_DDL`, `PG_INDEX_DDL`):
+`agent_trail` (keyed by monotonic `seq`, recording each agent's 30-day writes with the replaced
+`was_doc`, `was_config`, and `was_urn` for put-back, bounded at 10,000 entries and 256 MiB per owner
+via `agent_trail_ix_owner_at` on `(owner_id, at_ms)`, paginated newest-first via
+`agent_trail_ix_agent_seq` on `(agent_id, seq desc)`, and checked for R12 put-back via covering
+`agent_trail_ix_agent_atom_rev` on `(agent_id, atom_id, revision)`) and `agent_reads` (primary key
+`(agent_id, day)` plus `agent_reads_ix_owner_day` on `(owner_id, day)`, holding approximate daily
+UTC read counts flushed additively without emitting `C1` changes, and on PostgreSQL outside
+`STORE_WRITE_LOCK`). Both tables are excluded from `ST8` export/import (`CL6`).
 
 `name_key`, `name_del`, `name_text`, `name_row`, `atom_text`, `atom_text_row`, and `type_search` are the search tables (SC12 in
 `contract/the-shell-screens.md`, SR1 to SR10 in `contract/the-search.md`), introduced in format 4 (format 5 made `name_text` contentless) and extended to format 8. `name_key` is one tree, without rowid,
@@ -311,7 +321,7 @@ changes what a mark holds also gives the store a new `mark_key` in its steps.) N
 that is on `main`; a test keeps the fingerprint of each. Then write a store with the Atom
 of the format before, put it in `src/kernel/fixtures/`, and add the format to the lists in
 `store.test.ts` and `kernel.test.ts`. The formats so far: 1 the table of atoms; 2 the count
-of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names; 6 the folding that composes first and knows Turkish's i (a change of the folding is a format); 7 `vault` excluded from the name index (VT13 in `contract/the-vault.md`, fixture `format-6.sqlite`); 8 accent-stripped name keys and trigrams, deletion keys (`name_del`), the word index of atoms' text (`atom_text`, `atom_text_row`), and per-type search-path fingerprints (`type_search`) (SR1 to SR12 in `contract/the-search.md`, fixture `format-7.sqlite`, derived indexes `atom_ix_text_row` and `atom_ix_type_at`); 9 `system/recoveries` kept seed folder for `atom.recovery` marks (OW9 in `contract/the-owner.md`, `W17`, `SU8`, empty SQL step, fixture `format-8.sqlite`); 10 who an agent wrote for (AG12 in `contract/the-agents.md`): `atom.created_via`, `atom.updated_via`, `change.for_user` and `change.allowed_by`, columns only (fixture `format-9.sqlite`); an index for reading by `by` comes as a derived index when something reads it (AG13). On PostgreSQL the same format is `PG_STEPS[10]` in `src/kernel/postgres.ts` (plain `ALTER TABLE … ADD COLUMN`, so that a store with a stray column fails at the upgrade), run on the upgrade `AVIOOS_UPGRADE_COPY` lets; it waits for the readings of other replicas no longer than `AVIOOS_UPGRADE_SECONDS` (`lock_timeout`), past which the upgrade fails `store.busy` and leaves the store at its format for the next start, and a new store has the columns in `PG_CORE_DDL`; both kernels read who asked with `makerOf` (`src/kernel/rules.ts`). To change an index: put it in `DERIVED` under a new
+of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names; 6 the folding that composes first and knows Turkish's i (a change of the folding is a format); 7 `vault` excluded from the name index (VT13 in `contract/the-vault.md`, fixture `format-6.sqlite`); 8 accent-stripped name keys and trigrams, deletion keys (`name_del`), the word index of atoms' text (`atom_text`, `atom_text_row`), and per-type search-path fingerprints (`type_search`) (SR1 to SR12 in `contract/the-search.md`, fixture `format-7.sqlite`, derived indexes `atom_ix_text_row` and `atom_ix_type_at`); 9 `system/recoveries` kept seed folder for `atom.recovery` marks (OW9 in `contract/the-owner.md`, `W17`, `SU8`, empty SQL step, fixture `format-8.sqlite`); 10 who an agent wrote for (AG12 in `contract/the-agents.md`): `atom.created_via`, `atom.updated_via`, `change.for_user` and `change.allowed_by`, columns only (fixture `format-9.sqlite`); 11 operational `agent_trail` and `agent_reads` tables with their four indexes for 30-day per-agent write history, put-back snapshots, and approximate daily read counts (AG13 in `contract/the-agents.md`, fixture `format-10.sqlite`). On PostgreSQL formats 10 and 11 are `PG_STEPS[10]` (plain `ALTER TABLE … ADD COLUMN`, so that a store with a stray column fails at the upgrade) and `PG_STEPS[11]` (`CREATE TABLE agent_trail` / `agent_reads`, followed by `PG_INDEX_DDL`), run on the upgrade `AVIOOS_UPGRADE_COPY` lets; it waits for the readings of other replicas no longer than `AVIOOS_UPGRADE_SECONDS` (`lock_timeout`), past which the upgrade fails `store.busy` and leaves the store at its format for the next start, and a new store has the columns and tables in `PG_CORE_DDL`; both kernels read who asked with `makerOf` (`src/kernel/rules.ts`). To change an index: put it in `DERIVED` under a new
 name and its old name in `RETIRED`; that is not a format.
 
 Opening a store goes in this order:
@@ -451,8 +461,9 @@ overlap; no difference could be told from the noise:
 - `bench/creates.ts`: 124.6 and 121.6 µs each (`main`: 150.0 and 119.7 µs).
 
 An earlier measurement of format 10 with an index on `change (by, number desc)` found that
-index to cost about 5 to 6% of a write; it was taken out of the format: AG13 adds a derived
-index when it reads by `by`.
+index to cost about 5 to 6% of a write; it was taken out of the format, and AG13 instead
+uses the dedicated `agent_trail` table added in format 11 (keeping `change` unindexed and
+zero-overhead for non-agent writes).
 
 What the registry asks of the kernel is not in that command. It was measured once each, when
 it was made (2026-12-12, the same machine): the names of ten thousand children whose docs

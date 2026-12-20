@@ -6,6 +6,7 @@ import type { Atom, Id, PageAs, PageRequest } from "../../contract/model";
 import type { Kernel, KernelReader, ReadTx } from "../kernel/kernel";
 import { may, within, type Asker } from "./asker";
 import { answer, failure, type Params, type Routes } from "./serve";
+import { type AgentReads } from "./agents/reads";
 import { type Seen, seenBy } from "./agents/seen";
 
 /** A35, W14: the folders whose content no request about atoms reaches, by their urns. */
@@ -20,7 +21,7 @@ const GRANT_LIST = "atom.rbac";
 /** Who asks a request: the guest until sign-in is built (A1). */
 export type AskerOf = (req: Request) => Asker | Promise<Asker>;
 
-export function atomRoutes(kernel: Kernel, askerOf: AskerOf): Routes {
+export function atomRoutes(kernel: Kernel, askerOf: AskerOf, agentReads?: AgentReads): Routes {
   const asked = (work: (tx: ReadTx, asker: Asker, params: Params, req: Request) => Promise<Response>) => async (req: Request, params: Params) => {
     // W10: who asks is found first; then one reading: what was asked and what is answered
     // come from one state of the store.
@@ -29,14 +30,14 @@ export function atomRoutes(kernel: Kernel, askerOf: AskerOf): Routes {
   };
 
   return {
-    "/api/v1/atoms/:id": { GET: asked(async (tx, asker, { id }) => await one(tx, asker, await tx.get(id!))) },
+    "/api/v1/atoms/:id": { GET: asked(async (tx, asker, { id }) => await one(tx, asker, await tx.get(id!), agentReads)) },
     // W14: a child of what is out of reach is out of reach itself; the parent needs no look of its own.
-    "/api/v1/atoms/:id/child/:name": { GET: asked(async (tx, asker, { id, name }) => await one(tx, asker, await tx.child(id!, name!))) },
-    "/api/v1/roots/:name": { GET: asked(async (tx, asker, { name }) => await one(tx, asker, await tx.child(null, name!))) },
-    "/api/v1/urn/:urn": { GET: asked(async (tx, asker, { urn }) => await one(tx, asker, await tx.byUrn(urn!))) },
-    "/api/v1/atoms/:id/children": { GET: asked((tx, asker, { id }, req) => children(tx, asker, id!, req)) },
-    "/api/v1/roots": { GET: asked((tx, asker, _, req) => roots(tx, asker, req)) },
-    "/api/v1/atoms/:id/subtree": { GET: asked((tx, asker, { id }, req) => subtree(tx, asker, id!, req)) },
+    "/api/v1/atoms/:id/child/:name": { GET: asked(async (tx, asker, { id, name }) => await one(tx, asker, await tx.child(id!, name!), agentReads)) },
+    "/api/v1/roots/:name": { GET: asked(async (tx, asker, { name }) => await one(tx, asker, await tx.child(null, name!), agentReads)) },
+    "/api/v1/urn/:urn": { GET: asked(async (tx, asker, { urn }) => await one(tx, asker, await tx.byUrn(urn!), agentReads)) },
+    "/api/v1/atoms/:id/children": { GET: asked((tx, asker, { id }, req) => children(tx, asker, id!, req, agentReads)) },
+    "/api/v1/roots": { GET: asked((tx, asker, _, req) => roots(tx, asker, req, agentReads)) },
+    "/api/v1/atoms/:id/subtree": { GET: asked((tx, asker, { id }, req) => subtree(tx, asker, id!, req, agentReads)) },
     "/api/v1/atoms/:id/can/:permission": { GET: asked((tx, asker, { id, permission }) => can(tx, asker, id!, permission!)) },
   };
 }
@@ -69,9 +70,11 @@ export async function readable(kernel: KernelReader, asker: Asker, atom: Atom | 
   return allowed ? atom : null;
 }
 
-async function one(kernel: KernelReader, asker: Asker, atom: Atom | null): Promise<Response> {
+async function one(kernel: KernelReader, asker: Asker, atom: Atom | null, agentReads?: AgentReads): Promise<Response> {
   const found = await readable(kernel, asker, atom);
-  return found === null ? failure("atom.not_found") : await shownTo(kernel, asker, found);
+  if (found === null) return failure("atom.not_found");
+  agentReads?.record(asker);
+  return await shownTo(kernel, asker, found);
 }
 
 /**
@@ -80,7 +83,7 @@ async function one(kernel: KernelReader, asker: Asker, atom: Atom | null): Promi
  * every atom between it and the atom asked about (`top`, null for the roots), and shown whole
  * only when the token may also read it.
  */
-async function listed(page: PageAs, kernel: KernelReader, asker: Asker, top: Id | null): Promise<Response> {
+async function listed(page: PageAs, kernel: KernelReader, asker: Asker, top: Id | null, agentReads?: AgentReads): Promise<Response> {
   const hidden = await out(kernel);
   const scope = asker.scope;
   const lists = new Map<Id, boolean>();
@@ -105,6 +108,7 @@ async function listed(page: PageAs, kernel: KernelReader, asker: Asker, top: Id 
     const whole = page.held![i] && (scope === undefined || (await within(kernel, scope, "atom.get", atom, bound)));
     atoms.push(whole ? await seenBy(kernel, asker, atom, admin) : { id: atom.id, name: atom.name, type: atom.type });
   }
+  agentReads?.record(asker);
   return answer({ atoms, next: page.next });
 }
 
@@ -116,17 +120,17 @@ async function listable(kernel: KernelReader, asker: Asker, id: Id): Promise<Res
   return null;
 }
 
-async function children(kernel: KernelReader, asker: Asker, id: Id, req: Request): Promise<Response> {
+async function children(kernel: KernelReader, asker: Asker, id: Id, req: Request, agentReads?: AgentReads): Promise<Response> {
   const refused = await listable(kernel, asker, id);
   if (refused !== null) return refused;
-  return await listed(await kernel.childrenAs(asker.user, "atom.list", id, pageOf(req), "atom.get"), kernel, asker, id);
+  return await listed(await kernel.childrenAs(asker.user, "atom.list", id, pageOf(req), "atom.get"), kernel, asker, id, agentReads);
 }
 
-async function roots(kernel: KernelReader, asker: Asker, req: Request): Promise<Response> {
-  return await listed(await kernel.childrenAs(asker.user, "atom.list", null, pageOf(req), "atom.get"), kernel, asker, null);
+async function roots(kernel: KernelReader, asker: Asker, req: Request, agentReads?: AgentReads): Promise<Response> {
+  return await listed(await kernel.childrenAs(asker.user, "atom.list", null, pageOf(req), "atom.get"), kernel, asker, null, agentReads);
 }
 
-async function subtree(kernel: KernelReader, asker: Asker, id: Id, req: Request): Promise<Response> {
+async function subtree(kernel: KernelReader, asker: Asker, id: Id, req: Request, agentReads?: AgentReads): Promise<Response> {
   const refused = await listable(kernel, asker, id);
   if (refused !== null) return refused;
   // W7, P23: the folders of signing in are shown where they lie, closed: nothing in them is
@@ -136,7 +140,7 @@ async function subtree(kernel: KernelReader, asker: Asker, id: Id, req: Request)
     const folder = await kernel.byUrn(urn);
     if (folder !== null) closing.push(folder.id);
   }
-  return await listed(await kernel.subtreeAs(asker.user, "atom.list", id, pageOf(req), "atom.get", closing), kernel, asker, id);
+  return await listed(await kernel.subtreeAs(asker.user, "atom.list", id, pageOf(req), "atom.get", closing), kernel, asker, id, agentReads);
 }
 
 async function can(kernel: KernelReader, asker: Asker, id: Id, permission: string): Promise<Response> {

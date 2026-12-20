@@ -17,7 +17,7 @@ import { mayAnswerTargets } from "../runs/roles";
 import { isOver, isProblem, runIn, type Run } from "../runs/said";
 import { answer, type Handler } from "../serve";
 import { triggersOf } from "../triggers/places";
-import { canCancelAsReader, canSeeProcesses, createBudgetedAccess, isActiveAdministrator, requireActivityReader, type BudgetedAccess } from "./access";
+import { canCancelAsReader, canSeeAgents, canSeeProcesses, createBudgetedAccess, isActiveAdministrator, requireActivityReader, type BudgetedAccess } from "./access";
 import { sealRunCursor, unsealRunCursor, type ActivityRunStateFilter, type RunActivityCursor } from "./cursor";
 
 export const RUNS_PAGE_DEFAULT = 20;
@@ -164,13 +164,14 @@ export function listActivityRuns(at: RunsActivityDeps): Handler {
     const body = await at.kernel.reading(async tx => {
       const admin = await isActiveAdministrator(tx, asker);
       const canProcesses = canSeeProcesses(asker, admin);
+      const canAgents = await canSeeAgents(tx, asker, admin);
       const triggersRoot = await triggersOf(tx);
       const canListTriggers =
         triggersRoot !== null && (await may(tx, asker, "atom.get", triggersRoot.id)) && (await may(tx, asker, "atom.list", triggersRoot.id));
 
       // AC1: non-admin without triggers root read+list immediately returns empty without touching Memory (zero W14 oracle).
       if (!admin && !canListTriggers) {
-        return { runs: [] as JsonObject[], next: null as string | null, can_see_processes: false };
+        return { runs: [] as JsonObject[], next: null as string | null, can_see_processes: false, can_see_agents: canAgents };
       }
 
       const access: BudgetedAccess = await createBudgetedAccess(tx, asker, LOOKUPS_AT_MOST);
@@ -179,14 +180,14 @@ export function listActivityRuns(at: RunsActivityDeps): Handler {
       if (sourceFilter !== null) {
         const srcPlace = await access.getPlace(sourceFilter);
         if (srcPlace === null || (await access.isSecretPlace(srcPlace))) {
-          return { runs: [] as JsonObject[], next: null as string | null, can_see_processes: canProcesses };
+          return { runs: [] as JsonObject[], next: null as string | null, can_see_processes: canProcesses, can_see_agents: canAgents };
         }
         const isTriggerSource = triggersRoot !== null && srcPlace.parent_id === triggersRoot.id;
         const okSource = isTriggerSource
           ? canListTriggers && (await access.canPlace(srcPlace, "atom.get", true)) === true
           : admin && (await access.canPlace(srcPlace, "atom.get", true)) === true;
         if (!okSource) {
-          return { runs: [] as JsonObject[], next: null as string | null, can_see_processes: canProcesses };
+          return { runs: [] as JsonObject[], next: null as string | null, can_see_processes: canProcesses, can_see_agents: canAgents };
         }
       }
 
@@ -333,6 +334,7 @@ export function listActivityRuns(at: RunsActivityDeps): Handler {
         runs: runsOut,
         next: nextCursor === null ? null : sealRunCursor(at.key, asker.user, stateFilter, sourceFilter ?? "", nextCursor),
         can_see_processes: canProcesses,
+        can_see_agents: canAgents,
       };
     });
 

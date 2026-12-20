@@ -17,7 +17,7 @@ import {
   type SearchIn,
 } from "../../../contract/model";
 import { strip, wordsOf } from "../../kernel/fold";
-import type { Kernel, KernelReader, Place } from "../../kernel/kernel";
+import type { AgentTrailLimits, Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { buildPassage, type SearchPath } from "../../kernel/text";
 import { AppRefusal } from "../apps/refusal";
 import { askedBy, may, within, writingAs, type Asker, type Scope } from "../asker";
@@ -43,6 +43,7 @@ import { VaultRefusal } from "../vault/refusal";
 import { isHeldNotice, keepHeldCall, parseHeldMeta, shownToAgent } from "../agents/held";
 import { readHeldCallForAgent } from "../agents/held-answer";
 import { matchesHold } from "../agents/holds";
+import type { AgentReads } from "../agents/reads";
 import { type Seen, seenBy } from "../agents/seen";
 import { assertNoProtectedDescendants, isSignInSettingsAtom, refuseCreate, refuseMove, refuseRemove, refuseUpdate, SIGN_IN_SETTINGS_URN } from "./bans";
 import {
@@ -500,6 +501,8 @@ export interface McpToolContext {
   runs?: Runs;
   flowSeconds: number;
   now?: () => number;
+  agentReads?: AgentReads;
+  agentTrailLimits?: AgentTrailLimits;
 }
 
 async function listRunnableFlows(
@@ -695,6 +698,7 @@ export async function callTool(
         return { atoms: await searchSeenOf(tx, atoms, own, qWords), more };
       });
 
+      ctx.agentReads?.record(asker);
       const untrusted = frameListPayload(found.atoms, { more: found.more }, LIST_LIMIT_BYTES);
       return untrustedToolResult(
         { tool: "atom_search", count: untrusted.atoms.length, more: untrusted.more ?? false },
@@ -713,6 +717,7 @@ export async function callTool(
         return found === null ? null : await seenBy(tx, asker, found);
       });
       if (atom === null) return toolDomainError("atom.not_found");
+      ctx.agentReads?.record(asker);
       const untrusted = frameAtomPayload(atom, READ_LIMIT_BYTES);
       return untrustedToolResult(
         { tool: "atom_get", id: atom.id, revision: atom.revision, type: atom.type },
@@ -726,6 +731,7 @@ export async function callTool(
       const listed = await kernel.reading(async tx =>
         await shapeListedPage(await tx.childrenAs(asker.user, "atom.list", null, pageReq, "atom.get"), tx, asker, null),
       );
+      ctx.agentReads?.record(asker);
       const untrusted = frameListPayload(listed.atoms, { next: listed.next }, LIST_LIMIT_BYTES);
       return untrustedToolResult(
         { tool: "atom_list_roots", count: untrusted.atoms.length, has_next: listed.next !== null },
@@ -761,6 +767,7 @@ export async function callTool(
           ? toolDomainError("permission.denied", { permission: result.permission })
           : toolDomainError("atom.not_found");
       }
+      ctx.agentReads?.record(asker);
       const untrusted = frameListPayload(result.listed.atoms, { next: result.listed.next }, LIST_LIMIT_BYTES);
       return untrustedToolResult(
         { tool: "atom_list_children", parent_id: args.id, count: untrusted.atoms.length, has_next: result.listed.next !== null },
@@ -810,7 +817,7 @@ export async function callTool(
         const parent = await readableForMcp(tx, asker, parentId);
         if (parent === null) throw new AtomError("atom.not_found");
         await refuseCreate(tx, parent, doc);
-        const created = await createAtom(tx, asker, gateway, body, held);
+        const created = await createAtom(tx, asker, gateway, body, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits });
         return isHeldNotice(created) ? created : await seenBy(tx, asker, created);
       }, askedBy(asker));
 
@@ -866,7 +873,7 @@ export async function callTool(
         const target = await readableForMcp(tx, asker, id);
         if (target === null) throw new AtomError("atom.not_found");
         await refuseUpdate(tx, target, doc);
-        const updated = await updateAtom(tx, asker, gateway, id, body, expecting, held);
+        const updated = await updateAtom(tx, asker, gateway, id, body, expecting, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits });
         return isHeldNotice(updated) ? updated : await seenBy(tx, asker, updated);
       }, askedBy(asker));
 
@@ -907,7 +914,7 @@ export async function callTool(
         await mayDo(tx, asker, "atom.create", dest);
         // MC8: refuse relocating any folder containing protected descendants.
         await assertNoProtectedDescendants(tx, target);
-        const moved = await moveAtom(tx, asker, gateway, id, { parent_id: parentId }, held);
+        const moved = await moveAtom(tx, asker, gateway, id, { parent_id: parentId }, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits });
         return isHeldNotice(moved) ? moved : await seenBy(tx, asker, moved);
       }, askedBy(asker));
 
@@ -937,7 +944,7 @@ export async function callTool(
         // Check `atom.delete` on target BEFORE scanning descendants (no read-only scan DoS or size oracle).
         await mayDo(tx, asker, "atom.delete", target);
         await assertNoProtectedDescendants(tx, target);
-        return await removeAtom(tx, asker, id, held);
+        return await removeAtom(tx, asker, id, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits });
       }, askedBy(asker));
 
       if (isHeldNotice(removed)) {
@@ -976,6 +983,7 @@ export async function callTool(
       }
 
       const flowsList = await kernel.reading(tx => listRunnableFlows(tx, gateway.names, asker, hostFilter, limit));
+      ctx.agentReads?.record(asker);
       const untrusted = frameFlowsPayload(flowsList, LIST_LIMIT_BYTES);
       return untrustedToolResult(
         { tool: "flow_list", count: untrusted.flows.length },

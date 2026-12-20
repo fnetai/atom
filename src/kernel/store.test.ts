@@ -446,8 +446,11 @@ describe("kernel: store", () => {
     db.close(true);
 
     // C9: beside the atoms, the record of what changed; and the little the store knows of itself;
-    // SC12, SR1, SR2, SR5: name keys, deletion keys, full-text tables and per-type search fingerprints
+    // SC12, SR1, SR2, SR5: name keys, deletion keys, full-text tables and per-type search fingerprints;
+    // AG13: operational per-agent trail and approximate daily read counts (beside atoms, apart from `change`).
     expect(tables).toEqual([
+      "agent_reads",
+      "agent_trail",
       "atom",
       "atom_text",
       "atom_text_config",
@@ -464,6 +467,7 @@ describe("kernel: store", () => {
       "name_text_data",
       "name_text_docsize",
       "name_text_idx",
+      "sqlite_sequence",
       "store",
       "type_search",
     ]);
@@ -884,6 +888,92 @@ describe("kernel: store", () => {
     expect(astray(file)).toBe(0);
   });
 
+  test("AG13 ST7 a store of format 10 is brought to format 11 with its copy: gains agent_trail and agent_reads; an Atom of format 10 stops", async () => {
+    const file = newFile();
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-10.sqlite", import.meta.url)), file);
+    expect(formatOf(file)).toBe(10);
+    const olderPlan: Plan = { format: 10, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 10)) };
+    const openOlder = new Database(file);
+    const before = openOlder.query("select count(*) as atoms, (select count(*) from change) as changes from atom").get() as { atoms: number; changes: number };
+
+    const upgraded = await Kernel.open(file, { unindexed: ["sessions", "vault", "agents", "held"] });
+    expect(upgraded.pragma("user_version")).toBe(FORMAT);
+    expect(upgraded.copy).toBe(`${file}.format-10.copy`);
+    expect(formatOf(upgraded.copy!)).toBe(10);
+    // ST12: an Atom of format 10 sees a newer format and stops with store.too_new
+    expect((openOlder.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(FORMAT);
+    openOlder.close(true);
+    expect(await codeOf(() => Kernel.open(file, { plan: olderPlan }))).toBe("store.too_new");
+
+    // Existing format-10 agent-created atom stays intact
+    const notes = (await upgraded.child(null, "notes"))!;
+    const byAgent = (await upgraded.child(notes.id, "by-agent"))!;
+    expect(byAgent.created_via).toBe("fixture-agent");
+
+    // `agent_trail` records atomically, rolls back with savepoints, enforces cap (`agent.trail_full`), and expires strictly >30d rows
+    const owner = (await upgraded.byUrn("user/root"))!.id;
+    const t0 = Date.parse("2026-12-20T00:00:00Z");
+    const seq1 = await upgraded.recordAgentTrail({
+      ownerId: owner,
+      agentId: "ag-1",
+      atomId: byAgent.id,
+      kind: "updated",
+      atMs: t0,
+      at: new Date(t0).toISOString(),
+      allowedBy: null,
+      revision: 2,
+      name: "by-agent",
+      type: "atom",
+      parentId: notes.id,
+      fromParent: null,
+      atoms: null,
+      wasDoc: JSON.stringify({ name: "by-agent", type: "atom" }),
+      wasConfig: null,
+      wasUrn: null,
+    });
+    expect(seq1).toBeGreaterThan(0);
+    expect(await upgraded.countAgentTrailRevisions("ag-1", byAgent.id, 1, 2)).toBe(1);
+    expect((await upgraded.agentTrailUsage(owner, t0)).count).toBe(1);
+
+    // Cap enforcement (`maxCount: 1` refuses 2nd write with `agent.trail_full` and writes nothing)
+    expect(
+      await codeOf(() =>
+        upgraded.recordAgentTrail(
+          {
+            ownerId: owner,
+            agentId: "ag-1",
+            atomId: byAgent.id,
+            kind: "updated",
+            atMs: t0 + 1000,
+            at: new Date(t0 + 1000).toISOString(),
+            allowedBy: null,
+            revision: 3,
+            name: "by-agent",
+            type: "atom",
+            parentId: notes.id,
+            fromParent: null,
+            atoms: null,
+            wasDoc: JSON.stringify({ name: "by-agent", type: "atom" }),
+            wasConfig: null,
+            wasUrn: null,
+          },
+          { maxCount: 1 },
+        ),
+      ),
+    ).toBe("agent.trail_full");
+
+    // `agent_reads` skips nonexistent agent IDs and emits zero `C1` changes
+    await upgraded.addAgentReads([{ agentId: "not-a-real-agent", ownerId: owner, day: "2026-12-20", count: 5 }], "2026-11-20");
+    expect(await upgraded.listAgentReads("not-a-real-agent", "2026-11-20")).toEqual([]);
+    await upgraded.close();
+
+    const db = new Database(file);
+    const counted = db.query("select count(*) as atoms, (select count(*) from change) as changes from atom").get() as { atoms: number; changes: number };
+    expect(counted).toEqual(before);
+    db.close(true);
+    expect(astray(file)).toBe(0);
+  });
+
   test("ST7 the steps of a format that is on main are what they were", () => {
     // The fingerprint of the steps of each format, taken when the format went to main.
     // A step is never edited: a change to what is stored is a new format, with a new line here
@@ -899,6 +989,7 @@ describe("kernel: store", () => {
       8: "f5888c3269123236fbbdc1967ecde1d61c05774132c207abe219daee4934de64",
       9: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       10: "6d61af5805ce75f1dcc1683540bb10f52aa65747eb17cb123d9846dde453c07a",
+      11: "7afc055251dae4e2a85bbf6c28f74005412e821e1ef93bbcc9712bbee64d0849",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);

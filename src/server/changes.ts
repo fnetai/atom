@@ -5,7 +5,7 @@
 // A3, A49).
 
 import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type NewAtom } from "../../contract/model";
-import { LOOK_AT_MOST, type KernelReader, type KernelWriter, type WriteTx } from "../kernel/kernel";
+import { LOOK_AT_MOST, type AgentTrailLimits, type KernelReader, type KernelWriter, type WriteTx } from "../kernel/kernel";
 import { askedBy, may, type Asker } from "./asker";
 import { administratorsGroup, endAllOf, forgetUser, isAdministrator, KEPT_OF_ADMINISTRATORS } from "./store/users";
 import { out, readable, shownTo, type AskerOf } from "./atoms";
@@ -24,6 +24,8 @@ import { readConfig, readDoc } from "../kernel/rules";
 import { assertNoProtectedDescendants, refuseCreate, refuseMove, refuseRemove, refuseUpdate } from "./mcp/bans";
 import { type HeldCallNotice, type HeldDoor, type HeldMeta, HELD_SUBTREE_COUNT_CAP, isHeldNotice, keepHeldCall, parseHeldMeta } from "./agents/held";
 import { matchesHold } from "./agents/holds";
+import type { AgentReads } from "./agents/reads";
+import { recordAgentWrite, type TrailContext } from "./agents/trail";
 
 /** W9: a body about an atom, and any other. */
 export const ATOM_BODY_LIMIT = 2.5 * 1024 * 1024;
@@ -79,7 +81,15 @@ export interface HoldContext {
   now: number;
 }
 
-export function changeRoutes(kernel: KernelWriter, askerOf: AskerOf, gateway: Gateway, guard: Guard = () => {}, now: () => number = () => Date.now()): Routes {
+export function changeRoutes(
+  kernel: KernelWriter,
+  askerOf: AskerOf,
+  gateway: Gateway,
+  guard: Guard = () => {},
+  now: () => number = () => Date.now(),
+  agentTrailLimits?: AgentTrailLimits,
+  agentReads?: AgentReads,
+): Routes {
   const asking = async (req: Request): Promise<Asker> => {
     const asker = await askerOf(req);
     guard(req, asker);
@@ -90,6 +100,7 @@ export function changeRoutes(kernel: KernelWriter, askerOf: AskerOf, gateway: Ga
     const at = now();
     return { door: "api", meta: parseHeldMeta(body, req.headers, at), now: at };
   };
+  const trailOf = (held?: HoldContext): TrailContext => ({ now: held?.now ?? now(), limits: agentTrailLimits });
   // W10: who asks is found first, whatever is asked; then what the request is.
   return {
     "/api/v1/atoms": {
@@ -97,7 +108,7 @@ export function changeRoutes(kernel: KernelWriter, askerOf: AskerOf, gateway: Ga
         const asker = await asking(req);
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
         const held = holdOf(asker, body, req);
-        return await changing(kernel, asker, tx => create(tx, asker, gateway, body, held));
+        return await changing(kernel, asker, tx => create(tx, asker, gateway, body, held, trailOf(held)));
       },
     },
     "/api/v1/atoms/:id": {
@@ -105,12 +116,19 @@ export function changeRoutes(kernel: KernelWriter, askerOf: AskerOf, gateway: Ga
         const asker = await asking(req);
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
         const held = holdOf(asker, body, req);
-        return await changing(kernel, asker, tx => update(tx, asker, gateway, id!, body, expected(req), held));
+        return await changing(kernel, asker, tx => update(tx, asker, gateway, id!, body, expected(req), held, trailOf(held)));
       },
       DELETE: async (req, { id }) => {
         const asker = await asking(req);
         const held = holdOf(asker, undefined, req);
-        return await changing(kernel, asker, tx => remove(tx, asker, id!, held));
+        let removedUser: Id | null = null;
+        const res = await changing(kernel, asker, async tx => {
+          const out = await remove(tx, asker, id!, held, trailOf(held));
+          if (out.removedUser !== null) removedUser = out.removedUser;
+          return out.response;
+        });
+        if (removedUser !== null) agentReads?.dropOwner(removedUser);
+        return res;
       },
     },
     "/api/v1/atoms/:id/move": {
@@ -118,7 +136,7 @@ export function changeRoutes(kernel: KernelWriter, askerOf: AskerOf, gateway: Ga
         const asker = await asking(req);
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
         const held = holdOf(asker, body, req);
-        return await changing(kernel, asker, tx => move(tx, asker, gateway, id!, body, held));
+        return await changing(kernel, asker, tx => move(tx, asker, gateway, id!, body, held, trailOf(held)));
       },
     },
   };
@@ -157,13 +175,13 @@ export async function changing(kernel: KernelWriter, asker: Asker, work: (tx: Wr
 
 // ---- What each request asks ----
 
-async function create(kernel: KernelWriter, asker: Asker, gateway: Gateway, body: JsonObject, held?: HoldContext): Promise<Response> {
-  const res = await createAtom(kernel, asker, gateway, body, held);
+async function create(kernel: KernelWriter, asker: Asker, gateway: Gateway, body: JsonObject, held?: HoldContext, trail?: TrailContext): Promise<Response> {
+  const res = await createAtom(kernel, asker, gateway, body, held, trail);
   return isHeldNotice(res) ? answer(res, 202) : shownTo(kernel, asker, res, 201);
 }
 
-/** W2, W3, T8, C3, AG7–AG9: shared domain helper for REST `POST /api/v1/atoms` and MCP `atom_create` (MC5). */
-export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, body: JsonObject, held?: HoldContext): Promise<Atom | HeldCallNotice> {
+/** W2, W3, T8, C3, AG7–AG9, AG13: shared domain helper for REST `POST /api/v1/atoms` and MCP `atom_create` (MC5). */
+export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, body: JsonObject, held?: HoldContext, trail?: TrailContext): Promise<Atom | HeldCallNotice> {
   const parent_id = body.parent_id === undefined ? null : body.parent_id;
   if (parent_id !== null && typeof parent_id !== "string") throw new AtomError("input.invalid", "parent_id");
   const doc = objectOf(body.doc, "doc");
@@ -248,19 +266,34 @@ export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
     }
   }
   const made = await kernel.create({ parent_id, doc, config: body.config as NewAtom["config"], urn: urn as string | null }, askedBy(asker));
+  await recordAgentWrite(
+    kernel,
+    asker,
+    {
+      kind: "created",
+      atomId: made.id,
+      revision: made.revision,
+      name: made.name,
+      type: made.type,
+      parentId: made.parent_id,
+      atomPath: made.path,
+      parentPath: into?.path ?? null,
+    },
+    trail,
+  );
 
   if (made.type === GRANT_LIST && lists !== null && made.parent_id === lists.id) await administratorsIn(kernel, made, asker);
   if (made.type === USER && made.parent_id === (await kernel.byUrn("users"))?.id) await welcome(kernel, made, asker);
   return made;
 }
 
-async function update(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined, held?: HoldContext): Promise<Response> {
-  const res = await updateAtom(kernel, asker, gateway, id, body, expecting, held);
+async function update(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined, held?: HoldContext, trail?: TrailContext): Promise<Response> {
+  const res = await updateAtom(kernel, asker, gateway, id, body, expecting, held, trail);
   return isHeldNotice(res) ? answer(res, 202) : shownTo(kernel, asker, res);
 }
 
-/** W2, W3, W8, T8, C3, AG7–AG9: shared domain helper for REST `PATCH /api/v1/atoms/:id` and MCP `atom_update` (MC5). */
-export async function updateAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined, held?: HoldContext): Promise<Atom | HeldCallNotice> {
+/** W2, W3, W8, T8, C3, AG7–AG9, AG13: shared domain helper for REST `PATCH /api/v1/atoms/:id` and MCP `atom_update` (MC5). */
+export async function updateAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined, held?: HoldContext, trail?: TrailContext): Promise<Atom | HeldCallNotice> {
   // W2: what the request is, first.
   const change: AtomChange = {};
   if (body.doc !== undefined) change.doc = objectOf(body.doc, "doc");
@@ -352,19 +385,39 @@ export async function updateAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
       );
     }
   }
+  const wasDoc = atom.doc;
+  const wasConfig = atom.config;
+  const wasUrn = atom.urn;
   const changed = await kernel.update(id, change, askedBy(asker));
+  await recordAgentWrite(
+    kernel,
+    asker,
+    {
+      kind: "updated",
+      atomId: changed.id,
+      revision: changed.revision,
+      name: changed.name,
+      type: changed.type,
+      parentId: changed.parent_id,
+      wasDoc,
+      wasConfig,
+      wasUrn,
+      atomPath: changed.path,
+    },
+    trail,
+  );
   // A4: switching a user off ends its sessions at once; switching it back on brings none back.
   if (atom.type === USER && changed.doc.off === true && atom.doc.off !== true) await endAllOf(kernel, atom.id, "switched off", asker.user);
   return changed;
 }
 
-async function move(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, held?: HoldContext): Promise<Response> {
-  const res = await moveAtom(kernel, asker, gateway, id, body, held);
+async function move(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, held?: HoldContext, trail?: TrailContext): Promise<Response> {
+  const res = await moveAtom(kernel, asker, gateway, id, body, held, trail);
   return isHeldNotice(res) ? answer(res, 202) : shownTo(kernel, asker, res);
 }
 
-/** W2, W3, P21, T8, C3, AG7–AG9: shared domain helper for REST `POST /api/v1/atoms/:id/move` and MCP `atom_move` (MC5). */
-export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, held?: HoldContext): Promise<Atom | HeldCallNotice> {
+/** W2, W3, P21, T8, C3, AG7–AG9, AG13: shared domain helper for REST `POST /api/v1/atoms/:id/move` and MCP `atom_move` (MC5). */
+export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, held?: HoldContext, trail?: TrailContext): Promise<Atom | HeldCallNotice> {
   // W2: what the request is, first.
   const parent_id = body.parent_id === undefined ? null : body.parent_id;
   if (parent_id !== null && typeof parent_id !== "string") throw new AtomError("input.invalid", "parent_id");
@@ -430,16 +483,35 @@ export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gate
     }
   }
 
-  return await kernel.move(id, parent_id, askedBy(asker));
+  const fromParent = atom.parent_id;
+  const moved = await kernel.move(id, parent_id, askedBy(asker));
+  await recordAgentWrite(
+    kernel,
+    asker,
+    {
+      kind: "moved",
+      atomId: moved.id,
+      revision: moved.revision,
+      name: moved.name,
+      type: moved.type,
+      parentId: moved.parent_id,
+      fromParent,
+      atomPath: moved.path,
+      parentPath: to?.path ?? null,
+    },
+    trail,
+  );
+  return moved;
 }
 
-async function remove(kernel: KernelWriter, asker: Asker, id: Id, held?: HoldContext): Promise<Response> {
-  const res = await removeAtom(kernel, asker, id, held);
-  return isHeldNotice(res) ? answer(res, 202) : answer(res);
+async function remove(kernel: KernelWriter, asker: Asker, id: Id, held?: HoldContext, trail?: TrailContext): Promise<{ response: Response; removedUser: Id | null }> {
+  const res = await removeAtom(kernel, asker, id, held, trail);
+  if (isHeldNotice(res)) return { response: answer(res, 202), removedUser: null };
+  return { response: answer({ removed: res.removed }), removedUser: res.removedUser ?? null };
 }
 
-/** W2, W3, W23, P22, T10, C3, AG7–AG9: shared domain helper for REST `DELETE /api/v1/atoms/:id` and MCP `atom_delete` (MC5). */
-export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id, held?: HoldContext): Promise<{ removed: Id } | HeldCallNotice> {
+/** W2, W3, W23, P22, T10, C3, AG7–AG9, AG13: shared domain helper for REST `DELETE /api/v1/atoms/:id` and MCP `atom_delete` (MC5). */
+export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id, held?: HoldContext, trail?: TrailContext): Promise<{ removed: Id; removedUser?: Id } | HeldCallNotice> {
   const atom = await reach(kernel, asker, await kernel.get(id));
   // AG3: an agent is refused what MCP refuses (MC8), on this door too.
   if (asker.agent !== undefined) await refuseRemove(kernel, atom);
@@ -509,8 +581,23 @@ export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id, hel
       );
     }
   }
-  await kernel.remove(id, askedBy(asker));
-  return { removed: id };
+  const removedCount = await kernel.remove(id, askedBy(asker));
+  await recordAgentWrite(
+    kernel,
+    asker,
+    {
+      kind: "removed",
+      atomId: atom.id,
+      revision: atom.revision,
+      name: atom.name,
+      type: atom.type,
+      parentId: atom.parent_id,
+      atoms: removedCount,
+      atomPath: atom.path,
+    },
+    trail,
+  );
+  return atom.type === USER ? { removed: id, removedUser: atom.id } : { removed: id };
 }
 
 // ---- What the requests share ----

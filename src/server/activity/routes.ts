@@ -1,12 +1,13 @@
-// AC1 to AC5: HTTP routes for Activity and manual run cancellation.
+// AC1 to AC5, AG13: HTTP routes for Activity and manual run cancellation.
 
 import type { Routes } from "../serve";
+import { getActivityAgent, listActivityAgents, type AgentsActivityDeps } from "./agents";
 import { cancelRun, type CancelDeps } from "./cancel";
 import { listActivityProcesses, type ProcessesActivityDeps } from "./processes";
 import { getActivityRun, listActivityRuns, type RunsActivityDeps } from "./runs";
 import { getActivityTrigger, listActivityTriggers, type TriggersActivityDeps } from "./triggers";
 
-export type ActivityRouting = RunsActivityDeps & CancelDeps & TriggersActivityDeps & ProcessesActivityDeps;
+export type ActivityRouting = RunsActivityDeps & CancelDeps & TriggersActivityDeps & ProcessesActivityDeps & AgentsActivityDeps;
 
 export function activityRoutes(at: ActivityRouting): Routes {
   return {
@@ -16,5 +17,7 @@ export function activityRoutes(at: ActivityRouting): Routes {
     "/api/v1/activity/triggers": { GET: listActivityTriggers(at) },
     "/api/v1/activity/triggers/:id": { GET: getActivityTrigger(at) },
     "/api/v1/activity/processes": { GET: listActivityProcesses(at) },
+    "/api/v1/activity/agents": { GET: listActivityAgents(at) },
+    "/api/v1/activity/agents/:id": { GET: getActivityAgent(at) },
   };
 }

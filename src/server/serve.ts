@@ -92,16 +92,16 @@ export interface ServeOptions {
 const FRAME_PATH = /^\/api\/v1\/apps\/([^/]+\/frames\/|frame\.js$)/;
 /** AS5, AS7: session-only ask routes that refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const ASK_PATH = /^\/api\/v1\/(me\/asks(\/[^/]+)?|runs\/[^/]+\/answer)$/;
-/** AC1 to AC5: Activity read routes and manual cancel route refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
-const ACTIVITY_PATH = /^\/api\/v1\/(activity\/(runs(\/[^/]+)?|triggers(\/[^/]+)?|processes)|runs\/[^/]+\/cancel)$/;
+/** AC1 to AC5, AG13: Activity read routes and manual cancel route refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
+const ACTIVITY_PATH = /^\/api\/v1\/(activity\/(runs(\/[^/]+)?|triggers(\/[^/]+)?|processes|agents(\/[^/]+)?)|runs\/[^/]+\/cancel)$/;
 /** VT3: Vault routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const VAULT_PATH = /^\/api\/v1\/vault(\/|$)/;
 /** DI9, DI10: System update routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const UPDATE_PATH = /^\/api\/v1\/system\/update(\/|$)/;
 /** OW1–OW14: Welcome, approval, and recovery-mark routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const WELCOME_APPROVAL_PATH = /^\/api\/v1\/(welcome|approvals|me\/recoveries)(\/|$)/;
-/** AG9, AG10: Held-call routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
-const HELD_CALL_PATH = /^\/api\/v1\/(held-calls(\/|$)|me\/agents\/[^/]+\/refuse-waiting$)/;
+/** AG9, AG10, AG13: Held-call and agent put-back routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
+const HELD_CALL_PATH = /^\/api\/v1\/(held-calls(\/|$)|me\/agents\/[^/]+\/(refuse-waiting|changes\/[^/]+\/put-back)$)/;
 
 /** GW3: what answers the requests that come under a name which is not Atom's own. */
 export interface Hosting {
@@ -902,6 +902,7 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "agent.too_many": 409,
   "agent.stopped": 409,
   "agent.too_fast": 429,
+  "agent.trail_full": 409,
   "held_call.full": 409,
   "held_call.too_fast": 429,
   "held_call.stale": 409,

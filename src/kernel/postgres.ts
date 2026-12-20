@@ -43,6 +43,13 @@ import {
   wordsOf,
 } from "./fold";
 import type {
+  AgentReadBatch,
+  AgentReadDay,
+  AgentTrailEntry,
+  AgentTrailInput,
+  AgentTrailKind,
+  AgentTrailLimits,
+  AgentTrailUsage,
   ExportMeta,
   ExportRow,
   ImportOptions,
@@ -53,6 +60,10 @@ import type {
   WriteTx,
 } from "./kernel";
 import {
+  AGENT_TRAIL_MAX_BYTES,
+  AGENT_TRAIL_MAX_COUNT,
+  AGENT_TRAIL_RETENTION_MS,
+  agentTrailEntryBytes,
   ASK_AT_MOST,
   CLOSING_AT_MOST,
   COUNTED_AT_MOST,
@@ -196,12 +207,39 @@ const PG_CORE_DDL: readonly string[] = [
     type        text COLLATE "C" PRIMARY KEY,
     fingerprint text COLLATE "C" NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS agent_trail (
+    seq         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    owner_id    text COLLATE "C" NOT NULL,
+    agent_id    text COLLATE "C" NOT NULL,
+    atom_id     text COLLATE "C" NOT NULL,
+    kind        text COLLATE "C" NOT NULL,
+    at_ms       bigint NOT NULL,
+    at          text COLLATE "C" NOT NULL,
+    allowed_by  text COLLATE "C",
+    revision    integer NOT NULL,
+    name        text COLLATE "C" NOT NULL,
+    type        text COLLATE "C" NOT NULL,
+    parent_id   text COLLATE "C",
+    from_parent text COLLATE "C",
+    atoms       integer,
+    was_doc     text,
+    was_config  text,
+    was_urn     text COLLATE "C",
+    bytes       integer NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS agent_reads (
+    agent_id text COLLATE "C" NOT NULL,
+    owner_id text COLLATE "C" NOT NULL,
+    day      text COLLATE "C" NOT NULL,
+    count    bigint NOT NULL,
+    PRIMARY KEY (agent_id, day)
+  )`,
 ];
 
 /**
- * ST5, AG12: what a PostgreSQL store of the format before is brought to, by the format it leads
- * to; the tables of a new store are made whole by `PG_CORE_DDL`. Format 10: who an agent wrote for.
- * Plain `ADD COLUMN`, as on SQLite: a store that already has such a column fails at the upgrade, loudly.
+ * ST5, AG12, AG13: what a PostgreSQL store of the format before is brought to, by the format it
+ * leads to; the tables of a new store are made whole by `PG_CORE_DDL`. Plain DDL, as on SQLite:
+ * a store that already has such a column or table fails at the upgrade, loudly.
  */
 const PG_STEPS: Record<number, readonly string[]> = {
   10: [
@@ -209,6 +247,35 @@ const PG_STEPS: Record<number, readonly string[]> = {
     `ALTER TABLE atom ADD COLUMN updated_via text COLLATE "C"`,
     `ALTER TABLE change ADD COLUMN for_user text COLLATE "C"`,
     `ALTER TABLE change ADD COLUMN allowed_by text COLLATE "C"`,
+  ],
+  11: [
+    `CREATE TABLE agent_trail (
+      seq         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      owner_id    text COLLATE "C" NOT NULL,
+      agent_id    text COLLATE "C" NOT NULL,
+      atom_id     text COLLATE "C" NOT NULL,
+      kind        text COLLATE "C" NOT NULL,
+      at_ms       bigint NOT NULL,
+      at          text COLLATE "C" NOT NULL,
+      allowed_by  text COLLATE "C",
+      revision    integer NOT NULL,
+      name        text COLLATE "C" NOT NULL,
+      type        text COLLATE "C" NOT NULL,
+      parent_id   text COLLATE "C",
+      from_parent text COLLATE "C",
+      atoms       integer,
+      was_doc     text,
+      was_config  text,
+      was_urn     text COLLATE "C",
+      bytes       integer NOT NULL
+    )`,
+    `CREATE TABLE agent_reads (
+      agent_id text COLLATE "C" NOT NULL,
+      owner_id text COLLATE "C" NOT NULL,
+      day      text COLLATE "C" NOT NULL,
+      count    bigint NOT NULL,
+      PRIMARY KEY (agent_id, day)
+    )`,
   ],
 };
 
@@ -255,6 +322,11 @@ const PG_INDEX_DDL: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS name_text_ix_plain_trgm ON name_text USING gin (plain_trgm)`,
   // CL4: GIN (tsv) alone — NO competing `seq DESC` B-tree index that invites backward full-table scans.
   `CREATE INDEX IF NOT EXISTS atom_text_ix_tsv ON atom_text USING gin (tsv)`,
+  // AG13: operational per-agent trail & approximate daily reads indexes.
+  `CREATE INDEX IF NOT EXISTS agent_trail_ix_owner_at ON agent_trail (owner_id COLLATE "C", at_ms)`,
+  `CREATE INDEX IF NOT EXISTS agent_trail_ix_agent_seq ON agent_trail (agent_id COLLATE "C", seq DESC)`,
+  `CREATE INDEX IF NOT EXISTS agent_trail_ix_agent_atom_rev ON agent_trail (agent_id COLLATE "C", atom_id COLLATE "C", revision)`,
+  `CREATE INDEX IF NOT EXISTS agent_reads_ix_owner_day ON agent_reads (owner_id COLLATE "C", day COLLATE "C")`,
 ];
 
 interface Row {
@@ -668,21 +740,23 @@ export class PostgresKernel implements Kernel {
               currentFormat = liveFmt;
             }
 
-            if (isBrandNew || (currentFormat !== null && currentFormat < targetFormat)) {
+            if (isBrandNew) {
+              for (const ddl of PG_CORE_DDL) await pgTx.unsafe(ddl);
+              for (const ddl of PG_OPERATIONAL_DDL) await pgTx.unsafe(ddl);
+              for (const ddl of PG_INDEX_DDL) await pgTx.unsafe(ddl);
+            } else if (currentFormat !== null && currentFormat < targetFormat) {
               // CL5, ST11: a step that changes a table waits for every reading of it (another replica's, an
               // ST8 export) and, while it waits, holds back every read of it on every replica. It waits no
               // longer than the upgrade's bound: past it the upgrade fails `store.busy` (55P03), the store
               // stays at its format, and the next start tries again.
-              if (!isBrandNew) await pgTx`SELECT set_config('lock_timeout', ${`${upgradeSeconds * 1000}ms`}, true)`;
-              for (const ddl of PG_CORE_DDL) await pgTx.unsafe(ddl);
-              for (const ddl of PG_OPERATIONAL_DDL) await pgTx.unsafe(ddl);
-              for (const ddl of PG_INDEX_DDL) await pgTx.unsafe(ddl);
-
-              // ST5, AG12: the format's own steps on PostgreSQL, then what a test's plan says.
-              if (currentFormat !== null && currentFormat < targetFormat) {
-                for (let step = currentFormat + 1; step <= targetFormat; step++) for (const stmt of PG_STEPS[step] ?? []) await pgTx.unsafe(stmt);
+              await pgTx`SELECT set_config('lock_timeout', ${`${upgradeSeconds * 1000}ms`}, true)`;
+              // ST5, AG12, AG13: run format steps BEFORE operational DDL and derived indexes so new tables
+              // (such as format 11's `agent_trail` and `agent_reads`) are created by their step and fail
+              // loudly if a stray table already exists, then indexed idempotently.
+              for (let step = currentFormat + 1; step <= targetFormat; step++) {
+                for (const stmt of PG_STEPS[step] ?? []) await pgTx.unsafe(stmt);
               }
-              if (options.plan?.steps && currentFormat !== null && currentFormat < targetFormat) {
+              if (options.plan?.steps) {
                 for (let step = currentFormat + 1; step <= targetFormat; step++) {
                   const stmts = options.plan.steps[step];
                   if (stmts) {
@@ -690,7 +764,16 @@ export class PostgresKernel implements Kernel {
                   }
                 }
               }
+              for (const ddl of PG_OPERATIONAL_DDL) await pgTx.unsafe(ddl);
+              for (const ddl of PG_INDEX_DDL) await pgTx.unsafe(ddl);
+            } else {
+              // Ensure derived operational tables and indexes exist idempotently (`ST3`, `CL5`).
+              await pgTx`SELECT set_config('lock_timeout', ${`${upgradeSeconds * 1000}ms`}, true)`;
+              for (const ddl of PG_OPERATIONAL_DDL) await pgTx.unsafe(ddl);
+              for (const ddl of PG_INDEX_DDL) await pgTx.unsafe(ddl);
+            }
 
+            if (isBrandNew || (currentFormat !== null && currentFormat < targetFormat)) {
               await pgTx`
                 INSERT INTO store (name, value) VALUES ('format', ${String(targetFormat)})
                 ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
@@ -703,11 +786,6 @@ export class PostgresKernel implements Kernel {
                 INSERT INTO store (name, value) VALUES ('text_seq', '0')
                 ON CONFLICT (name) DO NOTHING
               `;
-            } else {
-              // Ensure derived operational tables and indexes exist idempotently (`ST3`, `CL5`).
-              await pgTx`SELECT set_config('lock_timeout', ${`${upgradeSeconds * 1000}ms`}, true)`;
-              for (const ddl of PG_OPERATIONAL_DDL) await pgTx.unsafe(ddl);
-              for (const ddl of PG_INDEX_DDL) await pgTx.unsafe(ddl);
             }
 
             // Ensure mark_key exists (`ST3`).
@@ -959,6 +1037,72 @@ export class PostgresKernel implements Kernel {
 
   subtreeSummary(id: Id, limit?: number): Promise<SubtreeSummary | null> {
     return this.#readOp(undefined, pg => this.#subtreeSummaryPg(pg, id, limit));
+  }
+
+  agentTrailUsage(ownerId: Id, nowMs: number, limits?: AgentTrailLimits): Promise<AgentTrailUsage> {
+    return this.#readOp(undefined, pg => this.#agentTrailUsagePg(pg, ownerId, nowMs, limits));
+  }
+
+  listAgentTrail(agentId: Id, nowMs: number, options?: { afterSeq?: number; limit?: number }): Promise<{ entries: AgentTrailEntry[]; nextSeq: number | null }> {
+    return this.#readOp(undefined, pg => this.#listAgentTrailPg(pg, agentId, nowMs, options));
+  }
+
+  getAgentTrailEntry(agentId: Id, seq: number, nowMs: number): Promise<AgentTrailEntry | null> {
+    return this.#readOp(undefined, pg => this.#getAgentTrailEntryPg(pg, agentId, seq, nowMs));
+  }
+
+  countAgentTrailRevisions(agentId: Id, atomId: Id, afterRevision: number, upToRevision: number): Promise<number> {
+    return this.#readOp(undefined, pg => this.#countAgentTrailRevisionsPg(pg, agentId, atomId, afterRevision, upToRevision));
+  }
+
+  agentTrailCountsByAgent(ownerId: Id | null, nowMs: number): Promise<Map<Id, { count: number; lastAt: string | null }>> {
+    return this.#readOp(undefined, pg => this.#agentTrailCountsByAgentPg(pg, ownerId, nowMs));
+  }
+
+  listAgentReads(agentId: Id, cutoffDay: string): Promise<AgentReadDay[]> {
+    return this.#readOp(undefined, pg => this.#listAgentReadsPg(pg, agentId, cutoffDay));
+  }
+
+  agentReadTotalsByAgent(ownerId: Id | null, cutoffDay: string): Promise<Map<Id, number>> {
+    return this.#readOp(undefined, pg => this.#agentReadTotalsByAgentPg(pg, ownerId, cutoffDay));
+  }
+
+  recordAgentTrail(entry: AgentTrailInput, limits?: AgentTrailLimits): Promise<number> {
+    return this.#writeOp(undefined, pg => this.#recordAgentTrailPg(pg, entry, limits));
+  }
+
+  deleteAgentTrailAndReads(filter: { agentId: Id } | { ownerId: Id }): Promise<void> {
+    return this.#writeOp(undefined, pg => this.#deleteAgentTrailAndReadsPg(pg, filter));
+  }
+
+  /** AG13, ST12, ST13: operational daily read count upsert outside `STORE_WRITE_LOCK` (zero C1 changes, skips deleted agents). */
+  async addAgentReads(batch: readonly AgentReadBatch[], cutoffDay: string): Promise<void> {
+    if (this.#closed || this.#closing) throw new AtomError("store.closed");
+    if (batch.length === 0) return;
+    // Deterministic lock order across replicas to prevent 40P01 deadlocks on overlapping (agent_id, day) upserts.
+    const ordered = [...batch].sort((a, b) => (a.agentId !== b.agentId ? (a.agentId < b.agentId ? -1 : 1) : a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+    this.#activeTx++;
+    try {
+      await this.#sql.begin(async pg => {
+        await this.#currentPg(pg);
+        for (const item of ordered) {
+          if (!Number.isInteger(item.count) || item.count <= 0) continue;
+          await pg`
+            INSERT INTO agent_reads (agent_id, owner_id, day, count)
+            SELECT ${item.agentId}, ${item.ownerId}, ${item.day}, ${item.count}
+            WHERE EXISTS (SELECT 1 FROM atom WHERE id = ${item.agentId} AND type = 'atom.agent' FOR KEY SHARE)
+            ON CONFLICT (agent_id, day) DO UPDATE SET count = agent_reads.count + EXCLUDED.count
+          `;
+        }
+        await pg`DELETE FROM agent_reads WHERE day < ${cutoffDay}`;
+      });
+    } catch (error) {
+      if (error instanceof AtomError) throw error;
+      if (this.#closed || this.#closing) throw new AtomError("store.closed");
+      throw nameOf(error, "postgres");
+    } finally {
+      this.#activeTx--;
+    }
   }
 
   isMember(user_id: Id, group_id: Id): Promise<boolean> {
@@ -1779,6 +1923,14 @@ export class PostgresKernel implements Kernel {
       childPlace: (parent_id, name) => this.#readOp(ctx, pg => this.#childPlacePg(pg, parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, pg => this.#subtreeSummaryPg(pg, id, limit)),
+      agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, pg => this.#agentTrailUsagePg(pg, ownerId, nowMs, limits)),
+      listAgentTrail: (agentId, nowMs, options) => this.#readOp(ctx, pg => this.#listAgentTrailPg(pg, agentId, nowMs, options)),
+      getAgentTrailEntry: (agentId, seq, nowMs) => this.#readOp(ctx, pg => this.#getAgentTrailEntryPg(pg, agentId, seq, nowMs)),
+      countAgentTrailRevisions: (agentId, atomId, afterRevision, upToRevision) =>
+        this.#readOp(ctx, pg => this.#countAgentTrailRevisionsPg(pg, agentId, atomId, afterRevision, upToRevision)),
+      agentTrailCountsByAgent: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#agentTrailCountsByAgentPg(pg, ownerId, nowMs)),
+      listAgentReads: (agentId, cutoffDay) => this.#readOp(ctx, pg => this.#listAgentReadsPg(pg, agentId, cutoffDay)),
+      agentReadTotalsByAgent: (ownerId, cutoffDay) => this.#readOp(ctx, pg => this.#agentReadTotalsByAgentPg(pg, ownerId, cutoffDay)),
       isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, pg => this.#keyFingerprintPg(pg)),
       seedRevision: () => this.#readOp(ctx, pg => this.#seedRevisionPg(pg)),
@@ -1815,6 +1967,14 @@ export class PostgresKernel implements Kernel {
       childPlace: (parent_id, name) => this.#readOp(ctx, pg => this.#childPlacePg(pg, parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, pg => this.#subtreeSummaryPg(pg, id, limit)),
+      agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, pg => this.#agentTrailUsagePg(pg, ownerId, nowMs, limits)),
+      listAgentTrail: (agentId, nowMs, options) => this.#readOp(ctx, pg => this.#listAgentTrailPg(pg, agentId, nowMs, options)),
+      getAgentTrailEntry: (agentId, seq, nowMs) => this.#readOp(ctx, pg => this.#getAgentTrailEntryPg(pg, agentId, seq, nowMs)),
+      countAgentTrailRevisions: (agentId, atomId, afterRevision, upToRevision) =>
+        this.#readOp(ctx, pg => this.#countAgentTrailRevisionsPg(pg, agentId, atomId, afterRevision, upToRevision)),
+      agentTrailCountsByAgent: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#agentTrailCountsByAgentPg(pg, ownerId, nowMs)),
+      listAgentReads: (agentId, cutoffDay) => this.#readOp(ctx, pg => this.#listAgentReadsPg(pg, agentId, cutoffDay)),
+      agentReadTotalsByAgent: (ownerId, cutoffDay) => this.#readOp(ctx, pg => this.#agentReadTotalsByAgentPg(pg, ownerId, cutoffDay)),
       isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, pg => this.#keyFingerprintPg(pg)),
       seedRevision: () => this.#readOp(ctx, pg => this.#seedRevisionPg(pg)),
@@ -1826,6 +1986,8 @@ export class PostgresKernel implements Kernel {
       remove: (id, by) => this.#writeOp(ctx, (pg, ws) => this.#removePg(pg, ws, id, by)),
       setKeyFingerprint: fingerprint => this.#writeOp(ctx, pg => this.#setKeyFingerprintPg(pg, fingerprint)),
       setSeedRevision: revision => this.#writeOp(ctx, pg => this.#setSeedRevisionPg(pg, revision)),
+      recordAgentTrail: (entry, limits) => this.#writeOp(ctx, pg => this.#recordAgentTrailPg(pg, entry, limits)),
+      deleteAgentTrailAndReads: filter => this.#writeOp(ctx, pg => this.#deleteAgentTrailAndReadsPg(pg, filter)),
       transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
       tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),
     };
@@ -2506,6 +2668,223 @@ export class PostgresKernel implements Kernel {
       LIMIT 1
     `;
     return { count, more, newestChange: newestRow ? Number(newestRow.number) : 0 };
+  }
+
+  #mapAgentTrailRowPg(row: {
+    seq: number | string;
+    owner_id: string;
+    agent_id: string;
+    atom_id: string;
+    kind: string;
+    at_ms: number | string;
+    at: string;
+    allowed_by: string | null;
+    revision: number | string;
+    name: string;
+    type: string;
+    parent_id: string | null;
+    from_parent: string | null;
+    atoms: number | string | null;
+    was_doc: string | null;
+    was_config: string | null;
+    was_urn: string | null;
+    bytes: number | string;
+  }): AgentTrailEntry {
+    return {
+      seq: Number(row.seq),
+      ownerId: row.owner_id,
+      agentId: row.agent_id,
+      atomId: row.atom_id,
+      kind: row.kind as AgentTrailKind,
+      atMs: Number(row.at_ms),
+      at: row.at,
+      allowedBy: row.allowed_by,
+      revision: Number(row.revision),
+      name: row.name,
+      type: row.type,
+      parentId: row.parent_id,
+      fromParent: row.from_parent,
+      atoms: row.atoms === null ? null : Number(row.atoms),
+      wasDoc: row.was_doc,
+      wasConfig: row.was_config,
+      wasUrn: row.was_urn,
+      bytes: Number(row.bytes),
+    };
+  }
+
+  async #agentTrailUsagePg(pg: TransactionSQL, ownerId: Id, nowMs: number, limits?: AgentTrailLimits): Promise<AgentTrailUsage> {
+    const countLimit = limits?.maxCount ?? AGENT_TRAIL_MAX_COUNT;
+    const bytesLimit = limits?.maxBytes ?? AGENT_TRAIL_MAX_BYTES;
+    const cutoff = nowMs - AGENT_TRAIL_RETENTION_MS;
+    const [row] = await pg<{ n: number | string; total: number | string }[]>`
+      SELECT count(*)::bigint AS n, coalesce(sum(bytes), 0)::bigint AS total
+      FROM agent_trail
+      WHERE owner_id = ${text(ownerId, "owner_id")} AND at_ms > ${cutoff}
+    `;
+    const count = Number(row?.n ?? 0);
+    const bytes = Number(row?.total ?? 0);
+    return { count, bytes, countLimit, bytesLimit, full: count >= countLimit || bytes >= bytesLimit };
+  }
+
+  async #listAgentTrailPg(
+    pg: TransactionSQL,
+    agentId: Id,
+    nowMs: number,
+    options?: { afterSeq?: number; limit?: number },
+  ): Promise<{ entries: AgentTrailEntry[]; nextSeq: number | null }> {
+    const limit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? 50)));
+    const cutoff = nowMs - AGENT_TRAIL_RETENTION_MS;
+    const id = text(agentId, "agent_id");
+    const rows =
+      options?.afterSeq !== undefined
+        ? await pg<any[]>`
+            SELECT seq, owner_id, agent_id, atom_id, kind, at_ms, at, allowed_by, revision, name, type, parent_id, from_parent, atoms, was_doc, was_config, was_urn, bytes
+            FROM agent_trail
+            WHERE agent_id = ${id} AND at_ms > ${cutoff} AND seq < ${options.afterSeq}
+            ORDER BY seq DESC
+            LIMIT ${limit + 1}
+          `
+        : await pg<any[]>`
+            SELECT seq, owner_id, agent_id, atom_id, kind, at_ms, at, allowed_by, revision, name, type, parent_id, from_parent, atoms, was_doc, was_config, was_urn, bytes
+            FROM agent_trail
+            WHERE agent_id = ${id} AND at_ms > ${cutoff}
+            ORDER BY seq DESC
+            LIMIT ${limit + 1}
+          `;
+    const hasMore = rows.length > limit;
+    const slice = hasMore ? rows.slice(0, limit) : rows;
+    const entries = slice.map(r => this.#mapAgentTrailRowPg(r));
+    return { entries, nextSeq: hasMore && entries.length > 0 ? entries.at(-1)!.seq : null };
+  }
+
+  async #getAgentTrailEntryPg(pg: TransactionSQL, agentId: Id, seq: number, nowMs: number): Promise<AgentTrailEntry | null> {
+    if (!Number.isSafeInteger(seq) || seq < 1) return null;
+    const cutoff = nowMs - AGENT_TRAIL_RETENTION_MS;
+    const [row] = await pg<any[]>`
+      SELECT seq, owner_id, agent_id, atom_id, kind, at_ms, at, allowed_by, revision, name, type, parent_id, from_parent, atoms, was_doc, was_config, was_urn, bytes
+      FROM agent_trail
+      WHERE seq = ${seq} AND agent_id = ${text(agentId, "agent_id")} AND at_ms > ${cutoff}
+    `;
+    return row ? this.#mapAgentTrailRowPg(row) : null;
+  }
+
+  async #countAgentTrailRevisionsPg(
+    pg: TransactionSQL,
+    agentId: Id,
+    atomId: Id,
+    afterRevision: number,
+    upToRevision: number,
+  ): Promise<number> {
+    if (upToRevision <= afterRevision) return 0;
+    const [row] = await pg<{ n: number | string }[]>`
+      SELECT count(DISTINCT revision)::int AS n
+      FROM agent_trail
+      WHERE agent_id = ${text(agentId, "agent_id")}
+        AND atom_id = ${text(atomId, "atom_id")}
+        AND revision > ${afterRevision}
+        AND revision <= ${upToRevision}
+    `;
+    return Number(row?.n ?? 0);
+  }
+
+  async #agentTrailCountsByAgentPg(
+    pg: TransactionSQL,
+    ownerId: Id | null,
+    nowMs: number,
+  ): Promise<Map<Id, { count: number; lastAt: string | null }>> {
+    const cutoff = nowMs - AGENT_TRAIL_RETENTION_MS;
+    const rows =
+      ownerId !== null
+        ? await pg<{ agent_id: string; n: number | string; last_at: string | null }[]>`
+            SELECT agent_id, count(*)::bigint AS n, max(at) AS last_at
+            FROM agent_trail
+            WHERE owner_id = ${text(ownerId, "owner_id")} AND at_ms > ${cutoff}
+            GROUP BY agent_id
+          `
+        : await pg<{ agent_id: string; n: number | string; last_at: string | null }[]>`
+            SELECT agent_id, count(*)::bigint AS n, max(at) AS last_at
+            FROM agent_trail
+            WHERE at_ms > ${cutoff}
+            GROUP BY agent_id
+          `;
+    const out = new Map<Id, { count: number; lastAt: string | null }>();
+    for (const r of rows) out.set(r.agent_id, { count: Number(r.n), lastAt: r.last_at });
+    return out;
+  }
+
+  async #listAgentReadsPg(pg: TransactionSQL, agentId: Id, cutoffDay: string): Promise<AgentReadDay[]> {
+    const rows = await pg<{ day: string; count: number | string }[]>`
+      SELECT day, count
+      FROM agent_reads
+      WHERE agent_id = ${text(agentId, "agent_id")} AND day >= ${text(cutoffDay, "cutoff_day")}
+      ORDER BY day DESC
+    `;
+    return rows.map(r => ({ day: r.day, count: Number(r.count) }));
+  }
+
+  async #agentReadTotalsByAgentPg(pg: TransactionSQL, ownerId: Id | null, cutoffDay: string): Promise<Map<Id, number>> {
+    const day = text(cutoffDay, "cutoff_day");
+    const rows =
+      ownerId !== null
+        ? await pg<{ agent_id: string; total: number | string }[]>`
+            SELECT agent_id, coalesce(sum(count), 0)::bigint AS total
+            FROM agent_reads
+            WHERE owner_id = ${text(ownerId, "owner_id")} AND day >= ${day}
+            GROUP BY agent_id
+          `
+        : await pg<{ agent_id: string; total: number | string }[]>`
+            SELECT agent_id, coalesce(sum(count), 0)::bigint AS total
+            FROM agent_reads
+            WHERE day >= ${day}
+            GROUP BY agent_id
+          `;
+    const out = new Map<Id, number>();
+    for (const r of rows) out.set(r.agent_id, Number(r.total));
+    return out;
+  }
+
+  async #recordAgentTrailPg(pg: TransactionSQL, entry: AgentTrailInput, limits?: AgentTrailLimits): Promise<number> {
+    const maxCount = limits?.maxCount ?? AGENT_TRAIL_MAX_COUNT;
+    const maxBytes = limits?.maxBytes ?? AGENT_TRAIL_MAX_BYTES;
+    const ownerId = text(entry.ownerId, "owner_id");
+    const agentId = text(entry.agentId, "agent_id");
+    const atomId = text(entry.atomId, "atom_id");
+    const cutoff = entry.atMs - AGENT_TRAIL_RETENTION_MS;
+    await pg`DELETE FROM agent_trail WHERE owner_id = ${ownerId} AND at_ms <= ${cutoff}`;
+    const entryBytes = agentTrailEntryBytes(entry);
+    const [cur] = await pg<{ n: number | string; total: number | string }[]>`
+      SELECT count(*)::bigint AS n, coalesce(sum(bytes), 0)::bigint AS total
+      FROM agent_trail
+      WHERE owner_id = ${ownerId}
+    `;
+    const count = Number(cur?.n ?? 0);
+    const bytes = Number(cur?.total ?? 0);
+    if (count + 1 > maxCount || bytes + entryBytes > maxBytes) {
+      throw new AtomError("agent.trail_full");
+    }
+    const [inserted] = await pg<{ seq: number | string }[]>`
+      INSERT INTO agent_trail (
+        owner_id, agent_id, atom_id, kind, at_ms, at, allowed_by, revision,
+        name, type, parent_id, from_parent, atoms, was_doc, was_config, was_urn, bytes
+      ) VALUES (
+        ${ownerId}, ${agentId}, ${atomId}, ${entry.kind}, ${entry.atMs}, ${entry.at}, ${entry.allowedBy}, ${entry.revision},
+        ${entry.name}, ${entry.type}, ${entry.parentId}, ${entry.fromParent}, ${entry.atoms}, ${entry.wasDoc}, ${entry.wasConfig}, ${entry.wasUrn}, ${entryBytes}
+      )
+      RETURNING seq
+    `;
+    return Number(inserted!.seq);
+  }
+
+  async #deleteAgentTrailAndReadsPg(pg: TransactionSQL, filter: { agentId: Id } | { ownerId: Id }): Promise<void> {
+    if ("agentId" in filter) {
+      const id = text(filter.agentId, "agent_id");
+      await pg`DELETE FROM agent_trail WHERE agent_id = ${id}`;
+      await pg`DELETE FROM agent_reads WHERE agent_id = ${id}`;
+    } else {
+      const id = text(filter.ownerId, "owner_id");
+      await pg`DELETE FROM agent_trail WHERE owner_id = ${id}`;
+      await pg`DELETE FROM agent_reads WHERE owner_id = ${id}`;
+    }
   }
 
   async #isMemberPublicPg(pg: TransactionSQL, user_id: Id, group_id: Id): Promise<boolean> {
