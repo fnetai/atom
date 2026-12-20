@@ -3,7 +3,7 @@
 // `avioos login` / `avioos key create|list|revoke` (`token` alias).
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KeychainStore } from "../server/keychain";
@@ -120,6 +120,9 @@ async function bootProfile(platform: NodeJS.Platform = "darwin", extraEnv: EnvMa
     profile_name?: string;
   };
   expect(settingsObj.profile_name).toBe("default");
+  // Bind an ephemeral port (0) so parallel test shards never collide on DEFAULT_PORT (4280).
+  settingsObj.port = 0;
+  writeFileSync(settingsPath, `${JSON.stringify(settingsObj, null, 2)}\n`, { mode: 0o600 });
   const keyHex = "55".repeat(32);
   keychain.add("default", keyHex);
   const atom = await start(
@@ -134,6 +137,9 @@ async function bootProfile(platform: NodeJS.Platform = "darwin", extraEnv: EnvMa
     silentLog,
     { terminal: false, keychain, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
   );
+  // Write the actual bound port back so CLI commands send a matching Host/Origin over the Unix socket.
+  settingsObj.port = atom.port;
+  writeFileSync(settingsPath, `${JSON.stringify(settingsObj, null, 2)}\n`, { mode: 0o600 });
   return {
     atom,
     home,

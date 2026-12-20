@@ -17,7 +17,10 @@ import {
   parseBunTestOutput,
   parseDockerFreeMb,
   parseIdleOutput,
+  parseInnerArgs,
   parsePreflightArgs,
+  shardTestFiles,
+  shortTmpRoot,
   topSlowestFiles,
   type OsPreflightResult,
   type PreflightReport,
@@ -29,6 +32,7 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
   test("parsePreflightArgs defaults to macos+linux, validates 3-OS seam and flags", () => {
     const def = parsePreflightArgs([], "1.5.0");
     expect(def.oses).toEqual([...DEFAULT_OSES]);
+    expect(def.suiteJobs).toBe(2);
     expect(def.formatJobs).toBe(4);
     expect(def.image).toBe("atom-preflight:bun1.5.0");
     expect(def.vmName).toBe("Windows 11");
@@ -36,10 +40,11 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
     expect(def.cluster).toBe(false);
 
     const all = parsePreflightArgs(
-      ["--os", "macos,linux,windows", "--format-jobs", "6", "--image", "atom-preflight:custom", "--build-image", "--vm", "Win11", "--pg", "--cluster", "--json"],
+      ["--os", "macos,linux,windows", "--suite-jobs", "3", "--format-jobs", "6", "--image", "atom-preflight:custom", "--build-image", "--vm", "Win11", "--pg", "--cluster", "--json"],
       "1.5.0",
     );
     expect(all.oses).toEqual([...ALL_OSES]);
+    expect(all.suiteJobs).toBe(3);
     expect(all.formatJobs).toBe(6);
     expect(all.image).toBe("atom-preflight:custom");
     expect(all.buildImage).toBe(true);
@@ -49,10 +54,48 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
     expect(all.json).toBe(true);
 
     expect(() => parsePreflightArgs(["--os", "freebsd"], "1.5.0")).toThrow(/Unknown OS/);
+    expect(() => parsePreflightArgs(["--suite-jobs", "0"], "1.5.0")).toThrow(/Invalid --suite-jobs/);
+    expect(() => parsePreflightArgs(["--suite-jobs", "9"], "1.5.0")).toThrow(/Invalid --suite-jobs/);
     expect(() => parsePreflightArgs(["--format-jobs", "0"], "1.5.0")).toThrow(/Invalid --format-jobs/);
     expect(() => parsePreflightArgs(["--format-jobs", "99"], "1.5.0")).toThrow(/Invalid --format-jobs/);
     expect(() => parsePreflightArgs(["--unknown"], "1.5.0")).toThrow(/Unknown option/);
     expect(defaultImageTag("1.5.0\n")).toBe("atom-preflight:bun1.5.0");
+
+    // parseInnerArgs strict validation & shortTmpRoot macOS sun_path guard
+    const innerDef = parseInnerArgs([], "linux");
+    expect(innerDef).toEqual({ os: "linux", suiteJobs: 2, formatJobs: 4, testsOnly: false, noTypecheck: false });
+    const innerCi = parseInnerArgs(["--os", "macos", "--suite-jobs", "4", "--format-jobs", "6", "--tests-only", "--no-typecheck"], "linux");
+    expect(innerCi).toEqual({ os: "macos", suiteJobs: 4, formatJobs: 6, testsOnly: true, noTypecheck: true });
+    expect(() => parseInnerArgs(["--os"], "linux")).toThrow(/Missing value for --os/);
+    expect(() => parseInnerArgs(["--os", "--tests-only"], "linux")).toThrow(/Missing value for --os/);
+    expect(() => parseInnerArgs(["--os", "freebsd"], "linux")).toThrow(/Unknown OS/);
+    expect(() => parseInnerArgs(["--test-only"], "linux")).toThrow(/Unknown option/);
+    expect(() => parseInnerArgs(["--suite-jobs", "0"], "linux")).toThrow(/Invalid --suite-jobs/);
+    expect(() => parseInnerArgs(["--format-jobs", "17"], "linux")).toThrow(/Invalid --format-jobs/);
+
+    expect(shortTmpRoot("darwin", "/var/folders/xx/long/T")).toBe("/tmp");
+    expect(shortTmpRoot("linux", "/tmp")).toBe("/tmp");
+  });
+
+  test("shardTestFiles balances heavy files across shards without dropping or duplicating any file", () => {
+    const files = [
+      "src/server/a.test.ts",
+      "src/server/b.test.ts",
+      "src/server/flows-run.test.ts",
+      "src/kernel/store.test.ts",
+      "src/server/vault.test.ts",
+      "src/server/agents.test.ts",
+    ];
+    const shards = shardTestFiles(files, 2);
+    expect(shards.length).toBe(2);
+    // Every file appears exactly once.
+    expect(shards.flat().sort()).toEqual([...files].sort());
+    // Top two heaviest files land in different shards.
+    expect(shards[0]!.includes("src/server/flows-run.test.ts")).toBe(true);
+    expect(shards[1]!.includes("src/kernel/store.test.ts")).toBe(true);
+    // Sharding with count > files.length clamps to files.length non-empty shards.
+    expect(shardTestFiles(["a.test.ts", "b.test.ts"], 8)).toEqual([["a.test.ts"], ["b.test.ts"]]);
+    expect(shardTestFiles([], 4)).toEqual([]);
   });
 
   test("PowerShell UTF-16LE encoding and transient prlctl error matching", () => {

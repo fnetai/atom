@@ -4,7 +4,7 @@
 // unknown name, wrong key-file permissions / symlinks, and stopped agent (`agent.stopped`).
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { Log } from "../server/serve";
@@ -94,17 +94,21 @@ async function bootLocalProfile(profileName = "default"): Promise<{
   const env = makeEnv(home);
   const profileEnv: ProfileEnv = { env, platform: "linux", channel: "dev" };
   const profile = await createLocalProfile(profileEnv, profileName);
+  // Bind an ephemeral port (0) so parallel test shards never collide on DEFAULT_PORT (4280).
   const atom = await start(
     readSettings({
       AVIOOS_STORE: profile.settings.store,
       AVIOOS_FILES: profile.settings.files,
       AVIOOS_KEY_FILE: profile.settings.key_file ?? undefined,
-      AVIOOS_PORT: String(profile.settings.port),
+      AVIOOS_PORT: "0",
       AVIOOS_SOCKET: profile.settings.socket,
     }),
     quietLog,
     { mcp: { lookMs: 50, batchMs: 15, keepaliveMs: 500 } },
   );
+  profile.settings.port = atom.port;
+  profile.origin = `http://localhost:${atom.port}`;
+  writeFileSync(profile.settingsPath, `${JSON.stringify(profile.settings, null, 2)}\n`, { mode: 0o600 });
 
   // Create an owner user with password + userdir + a note atom inside it.
   const k = atom.kernel;

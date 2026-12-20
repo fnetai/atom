@@ -230,6 +230,13 @@ export interface Model {
    * Atom has no search.
    */
   findAs(user_id: Id, permission: string, text: string, limit?: number, from?: Id, within?: SearchIn): Promise<Found>;
+  /**
+   * Optional setup/cleanup batching hook for contract suites (omitted by the oracle).
+   * SQLite and PostgreSQL kernels execute `work` inside a single `transaction()` so large
+   * test setups keep the exact same observable state without per-atom transaction overhead.
+   * Contract assertions must never run inside `batch`.
+   */
+  batch?<T>(work: (m: Model) => Promise<T>): Promise<T>;
 
   close(): Promise<void>;
 }

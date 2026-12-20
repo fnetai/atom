@@ -10,6 +10,12 @@ export interface Subject {
    * asked about the rules of kind "new", which the old Atom does not keep.
    */
   oracle: boolean;
+  /**
+   * True only for disposable per-chapter stores (in-memory or temp files unlinked after close)
+   * where skipping per-atom `afterAll` removal is safe. Shared stores (oracle) and suites that
+   * also exercise batched `afterAll` cleanup (PostgreSQL) leave this false/unset.
+   */
+  ephemeral?: boolean;
 }
 
 /**
@@ -39,12 +45,16 @@ export function chapter(subject: Subject, title: string, define: (c: Chapter) =>
     }, 60_000);
 
     afterAll(async () => {
-      for (const id of made.reverse()) {
-        try {
-          await m.remove(id);
-        } catch {
-          // already gone with its parent
-        }
+      if (!subject.ephemeral && made.length > 0) {
+        await batch(m, async b => {
+          for (const id of made.reverse()) {
+            try {
+              await b.remove(id);
+            } catch {
+              // already gone with its parent
+            }
+          }
+        });
       }
       await m.close();
       // What a chapter made can be tens of thousands of atoms; taking them away is not a rule's time.
@@ -96,6 +106,11 @@ export async function all(read: (page: PageRequest) => Promise<Page>, limit?: nu
     if (page.next === null) return atoms;
     after = page.next;
   }
+}
+
+/** Runs setup/cleanup writes in one transaction when supported by the model; passthrough on oracle. */
+export async function batch<T>(m: Model, work: (m: Model) => Promise<T>): Promise<T> {
+  return m.batch ? m.batch(work) : work(m);
 }
 
 /** H19. What the atoms of a page weigh: the bytes of their docs and configs as JSON. */

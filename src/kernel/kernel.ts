@@ -3917,30 +3917,56 @@ export function later(previous: string): string {
 }
 
 /** The kernel in the shape the contract is written against. */
-export function asModel(kernel: Kernel): Model {
+function modelFromWriter(
+  writer: KernelWriter,
+  close: () => Promise<void>,
+  changes: (after?: number, limit?: number) => Promise<Changes>,
+): Model {
   return {
-    create: async (atom, by) => kernel.create(atom, by),
-    get: async id => kernel.get(id),
-    child: async (parent_id, name) => kernel.child(parent_id, name),
-    children: async (parent_id, page) => kernel.children(parent_id, page),
-    subtree: async (id, page) => kernel.subtree(id, page),
-    byUrn: async urn => kernel.byUrn(urn),
-    update: async (id, change, by) => kernel.update(id, change, by),
-    move: async (id, parent_id, by) => kernel.move(id, parent_id, by),
-    remove: async (id, by) => kernel.remove(id, by),
-    changes: async (after, limit) => kernel.changes(after, limit),
-    can: async (user_id, permission, atom_id) => kernel.can(user_id, permission, atom_id),
-    governing: async atom_id => kernel.governing(atom_id),
-    listedBelow: async (atom_id, limit) => kernel.listedBelow(atom_id, limit),
-    ofTypeAtLeast: async (type, n) => kernel.ofTypeAtLeast(type, n),
-    childrenOfTypeAtLeast: async (parent_id, type, n) => kernel.childrenOfTypeAtLeast(parent_id, type, n),
-    typesOfChildren: async (parent_id, limit) => kernel.typesOfChildren(parent_id, limit),
-    namesOfChildren: async (parent_id, limit, after) => kernel.namesOfChildren(parent_id, limit, after),
-    childrenAs: async (user_id, permission, parent_id, page, also) => kernel.childrenAs(user_id, permission, parent_id, page, also),
-    subtreeAs: async (user_id, permission, id, page, also, closing) => kernel.subtreeAs(user_id, permission, id, page, also, closing),
-    findAs: async (user_id, permission, text, limit, from, within) => kernel.findAs(user_id, permission, text, limit, undefined, from, within),
-    close: async () => kernel.close(),
+    create: async (atom, by) => writer.create(atom, by),
+    get: async id => writer.get(id),
+    child: async (parent_id, name) => writer.child(parent_id, name),
+    children: async (parent_id, page) => writer.children(parent_id, page),
+    subtree: async (id, page) => writer.subtree(id, page),
+    byUrn: async urn => writer.byUrn(urn),
+    update: async (id, change, by) => writer.update(id, change, by),
+    move: async (id, parent_id, by) => writer.move(id, parent_id, by),
+    remove: async (id, by) => writer.remove(id, by),
+    changes,
+    can: async (user_id, permission, atom_id) => writer.can(user_id, permission, atom_id),
+    governing: async atom_id => writer.governing(atom_id),
+    listedBelow: async (atom_id, limit) => writer.listedBelow(atom_id, limit),
+    ofTypeAtLeast: async (type, n) => writer.ofTypeAtLeast(type, n),
+    childrenOfTypeAtLeast: async (parent_id, type, n) => writer.childrenOfTypeAtLeast(parent_id, type, n),
+    typesOfChildren: async (parent_id, limit) => writer.typesOfChildren(parent_id, limit),
+    namesOfChildren: async (parent_id, limit, after) => writer.namesOfChildren(parent_id, limit, after),
+    childrenAs: async (user_id, permission, parent_id, page, also) => writer.childrenAs(user_id, permission, parent_id, page, also),
+    subtreeAs: async (user_id, permission, id, page, also, closing) => writer.subtreeAs(user_id, permission, id, page, also, closing),
+    findAs: async (user_id, permission, text, limit, from, within) => writer.findAs(user_id, permission, text, limit, undefined, from, within),
+    batch: async work =>
+      writer.transaction(tx =>
+        work(
+          modelFromWriter(
+            tx,
+            async () => {
+              throw new AtomError("store.busy", "close: not inside a transaction");
+            },
+            async () => {
+              throw new AtomError("input.invalid", "changes: not inside a transaction");
+            },
+          ),
+        ),
+      ),
+    close,
   };
+}
+
+export function asModel(kernel: Kernel): Model {
+  return modelFromWriter(
+    kernel,
+    async () => kernel.close(),
+    async (after, limit) => kernel.changes(after, limit),
+  );
 }
 
 /** SR6: maps a name-tier match (`needle` in folded or stripped form) back to UTF-16 ranges in `name`. */

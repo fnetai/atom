@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { DOC_LIMIT, GRANT_LIMIT, GROUP_GRANTS_LIMIT, PAGE_BYTES, PAGE_LIMIT, type Atom, type Model } from "../model";
-import { all, bytesOf, chapter, fails, names, unique, type Chapter, type Subject } from "../rule";
+import { all, batch, bytesOf, chapter, fails, names, unique, type Chapter, type Subject } from "../rule";
 import { loadSnapshot, readSnapshot } from "../snapshot";
 import { seedFile } from "./snapshot";
 
@@ -172,12 +172,14 @@ export function permissionRules(subject: Subject) {
         // the child at place 9,999 is in the first answer, the one at 10,000 in the second.
         const shown = [40, 9_999, 10_000, 10_400];
         const names_of_all: string[] = [];
-        for (let i = 0; i < 10_500; i++) {
-          const name = `person-${String(i).padStart(5, "0")}${"x".repeat(i % 97)}@example.com`;
-          names_of_all.push(name);
-          const atom = await m.create({ parent_id: root.id, doc: { name, type: "atom" } });
-          if (shown.includes(i)) await grant(c, atom, { user }, reader);
-        }
+        await batch(m, async b => {
+          for (let i = 0; i < 10_500; i++) {
+            const name = `person-${String(i).padStart(5, "0")}${"x".repeat(i % 97)}@example.com`;
+            names_of_all.push(name);
+            const atom = await b.create({ parent_id: root.id, doc: { name, type: "atom" } });
+            if (shown.includes(i)) await grant(c, atom, { user }, reader, b);
+          }
+        });
 
         // who may see nothing gets nothing, in two answers
         const nothing = await m.childrenAs(stranger.id, "atom.list", root.id, { limit: 1000 });
@@ -198,7 +200,9 @@ export function permissionRules(subject: Subject) {
         // place is 13 bytes long. The two marks are of one length, and neither holds the
         // name it stands for, as it is or in any plain writing of its bytes.
         const short = await m.create({ parent_id: root.id, doc: { name: "folder-of-short-names", type: "atom.folder" } });
-        for (let i = 0; i < 10_001; i++) await m.create({ parent_id: short.id, doc: { name: `c-${String(i).padStart(5, "0")}`, type: "atom" } });
+        await batch(m, async b => {
+          for (let i = 0; i < 10_001; i++) await b.create({ parent_id: short.id, doc: { name: `c-${String(i).padStart(5, "0")}`, type: "atom" } });
+        });
         const other = await m.childrenAs(stranger.id, "atom.list", short.id, { limit: 1000 });
         expect(other.atoms).toEqual([]);
 
@@ -322,10 +326,12 @@ export function permissionRules(subject: Subject) {
         const first = await grant(c, leaf, { user }, reader);
         const list = first.parent_id!;
         // the last of the thousand is a group the member is in: every one of them is asked
-        for (let i = 0; i < GROUP_GRANTS_LIMIT - 1; i++) {
-          await m.create({ parent_id: list, doc: { name: `group-${String(i).padStart(4, "0")}`, type: "atom.rbac.group", role_id: reader.id } });
-        }
-        await m.create({ parent_id: list, doc: { name: group.id, type: "atom.rbac.group", role_id: reader.id } });
+        await batch(m, async b => {
+          for (let i = 0; i < GROUP_GRANTS_LIMIT - 1; i++) {
+            await b.create({ parent_id: list, doc: { name: `group-${String(i).padStart(4, "0")}`, type: "atom.rbac.group", role_id: reader.id } });
+          }
+          await b.create({ parent_id: list, doc: { name: group.id, type: "atom.rbac.group", role_id: reader.id } });
+        });
         expect(await m.can(member.id, "atom.get", leaf.id)).toBe(true);
 
         // There is no room for one more. A grant comes into a list only by being made there
@@ -351,17 +357,19 @@ export function permissionRules(subject: Subject) {
         const count = 21;
         const direct = [3, 10, 20];
         const made: string[] = [];
-        for (let i = 0; i < count; i++) {
-          const name = `c-${String(i).padStart(2, "0")}`;
-          made.push(name);
-          const child = await m.create({ parent_id: root.id, doc: { name, type: "atom" } });
-          const list = await m.create({ parent_id: lists.id, doc: { name: child.id, type: "atom.rbac" } });
-          c.discard(list);
-          for (let g = 0; g < GROUP_GRANTS_LIMIT - 1; g++) {
-            await m.create({ parent_id: list.id, doc: { name: `group-${String(g).padStart(4, "0")}`, type: "atom.rbac.group", role_id: reader.id } });
+        await batch(m, async b => {
+          for (let i = 0; i < count; i++) {
+            const name = `c-${String(i).padStart(2, "0")}`;
+            made.push(name);
+            const child = await b.create({ parent_id: root.id, doc: { name, type: "atom" } });
+            const list = await b.create({ parent_id: lists.id, doc: { name: child.id, type: "atom.rbac" } });
+            c.discard(list);
+            for (let g = 0; g < GROUP_GRANTS_LIMIT - 1; g++) {
+              await b.create({ parent_id: list.id, doc: { name: `group-${String(g).padStart(4, "0")}`, type: "atom.rbac.group", role_id: reader.id } });
+            }
+            if (direct.includes(i)) await b.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: reader.id } });
           }
-          if (direct.includes(i)) await m.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: reader.id } });
-        }
+        });
         const answers = async (who: Atom) => {
           const pages: [string[], boolean][] = [];
           for (let after: string | undefined; ; ) {
@@ -390,16 +398,18 @@ export function permissionRules(subject: Subject) {
         await grant(c, top, { user }, reader);
         let at = top;
         const chain: string[] = [top.name];
-        for (let i = 0; i < 21; i++) {
-          at = await m.create({ parent_id: at.id, doc: { name: `link-${String(i).padStart(2, "0")}`, type: "atom.folder" } });
-          chain.push(at.name);
-          const list = await m.create({ parent_id: lists.id, doc: { name: at.id, type: "atom.rbac" } });
-          c.discard(list);
-          await m.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: reader.id } });
-          for (let g = 0; g < GROUP_GRANTS_LIMIT - 1; g++) {
-            await m.create({ parent_id: list.id, doc: { name: `group-${String(g).padStart(4, "0")}`, type: "atom.rbac.group", role_id: reader.id } });
+        await batch(m, async b => {
+          for (let i = 0; i < 21; i++) {
+            at = await b.create({ parent_id: at.id, doc: { name: `link-${String(i).padStart(2, "0")}`, type: "atom.folder" } });
+            chain.push(at.name);
+            const list = await b.create({ parent_id: lists.id, doc: { name: at.id, type: "atom.rbac" } });
+            c.discard(list);
+            await b.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: reader.id } });
+            for (let g = 0; g < GROUP_GRANTS_LIMIT - 1; g++) {
+              await b.create({ parent_id: list.id, doc: { name: `group-${String(g).padStart(4, "0")}`, type: "atom.rbac.group", role_id: reader.id } });
+            }
           }
-        }
+        });
         const pages: string[][] = [];
         for (let after: string | undefined; ; ) {
           const page = await m.subtreeAs(user.id, "atom.list", top.id, { after }, "atom.get");
@@ -673,7 +683,9 @@ export function permissionRules(subject: Subject) {
         expect(await m.can(user.id, "atom.list", b1.id)).toBe(true);
         // and what is below it is passed over, not looked at: ten thousand more atoms under b
         // do not make the answer longer
-        for (let i = 0; i < 10_001; i++) await m.create({ parent_id: b1.id, doc: { name: `below-${i}`, type: "atom" } });
+        await batch(m, async b => {
+          for (let i = 0; i < 10_001; i++) await b.create({ parent_id: b1.id, doc: { name: `below-${i}`, type: "atom" } });
+        });
         const whole = await m.subtreeAs(user.id, "atom.list", root.id, { limit: 1000 });
         expect([names(whole.atoms), whole.next]).toEqual([shown, null]);
 
@@ -694,11 +706,13 @@ export function permissionRules(subject: Subject) {
         // may not see, each by a grant list of its own, and one at the end that it may.
         const wide = await m.create({ parent_id: root.id, doc: { name: "wide", type: "atom.folder" } });
         const lists = (await m.byUrn("rbac"))!;
-        for (let i = 0; i < 10_001; i++) {
-          const child = await m.create({ parent_id: wide.id, doc: { name: `h-${String(i).padStart(5, "0")}`, type: "atom" } });
-          c.discard(await m.create({ parent_id: lists.id, doc: { name: child.id, type: "atom.rbac" } }));
-        }
-        await m.create({ parent_id: wide.id, doc: { name: "z-shown", type: "atom" } });
+        await batch(m, async b => {
+          for (let i = 0; i < 10_001; i++) {
+            const child = await b.create({ parent_id: wide.id, doc: { name: `h-${String(i).padStart(5, "0")}`, type: "atom" } });
+            c.discard(await b.create({ parent_id: lists.id, doc: { name: child.id, type: "atom.rbac" } }));
+          }
+          await b.create({ parent_id: wide.id, doc: { name: "z-shown", type: "atom" } });
+        });
         // A subtree comes in the order of its paths, so the one that is shown can be anywhere
         // among them. The first answer looks at the top and the 9,999 atoms after it: the one
         // that is shown is in it exactly when it is among those.
@@ -785,7 +799,9 @@ export function permissionRules(subject: Subject) {
           after = await m.create({ parent_id: root.id, doc: { name: "after", type: "atom" } });
         }
         // A thousand atoms below what is closed (eleven closed with a thousand each are below).
-        for (let i = 0; i < 1000; i++) await m.create({ parent_id: inside.id, doc: { name: `below-${i}`, type: "atom" } });
+        await batch(m, async b => {
+          for (let i = 0; i < 1000; i++) await b.create({ parent_id: inside.id, doc: { name: `below-${i}`, type: "atom" } });
+        });
 
         const shown = [root.name, "after", "shut"].sort();
         for (const limit of [1, 2, 100]) {
@@ -807,13 +823,17 @@ export function permissionRules(subject: Subject) {
         // In the order of the subtree: one shown, the closed one, ninety-nine hidden with ninety-nine
         // atoms below each (more than one answer looks at), one shown.
         const made: Atom[] = [];
-        for (let i = 0; i < 102; i++) made.push(await m.create({ parent_id: tree.id, doc: { name: `n-${i}`, type: "atom.folder" } }));
+        await batch(m, async b => {
+          for (let i = 0; i < 102; i++) made.push(await b.create({ parent_id: tree.id, doc: { name: `n-${i}`, type: "atom.folder" } }));
+        });
         made.sort((a, b) => (a.id < b.id ? -1 : 1));
         const box = made[1]!;
-        for (const hiddenFolder of made.slice(2, 101)) {
-          await grant(c, hiddenFolder, { user: await makeUser(c) }, lister);
-          for (let i = 0; i < 99; i++) await m.create({ parent_id: hiddenFolder.id, doc: { name: `x-${i}`, type: "atom" } });
-        }
+        await batch(m, async b => {
+          for (const hiddenFolder of made.slice(2, 101)) {
+            await grant(c, hiddenFolder, { user: await makeUser(c, b) }, lister, b);
+            for (let i = 0; i < 99; i++) await b.create({ parent_id: hiddenFolder.id, doc: { name: `x-${i}`, type: "atom" } });
+          }
+        });
         const lengths = async () => {
           const found: number[] = [];
           for (let after: string | undefined; ; ) {
@@ -825,7 +845,9 @@ export function permissionRules(subject: Subject) {
           return found;
         };
         const empty = await lengths();
-        for (let i = 0; i < 99; i++) await m.create({ parent_id: box.id, doc: { name: `in-${i}`, type: "atom" } });
+        await batch(m, async b => {
+          for (let i = 0; i < 99; i++) await b.create({ parent_id: box.id, doc: { name: `in-${i}`, type: "atom" } });
+        });
         expect(await lengths()).toEqual(empty);
 
         // Shown as it would be: one the user may not see is not shown, and hides what is below it;
@@ -853,11 +875,13 @@ export function permissionRules(subject: Subject) {
         // not use up what one answer looks at.
         const many = await m.create({ parent_id: root.id, doc: { name: "many", type: "atom.folder" } });
         const boxes: Atom[] = [];
-        for (let b = 0; b < 11; b++) {
-          const one = await m.create({ parent_id: many.id, doc: { name: `box-${b}`, type: "atom.folder" } });
-          boxes.push(one);
-          for (let i = 0; i < 1000; i++) await m.create({ parent_id: one.id, doc: { name: `in-${i}`, type: "atom" } });
-        }
+        await batch(m, async b => {
+          for (let bl = 0; bl < 11; bl++) {
+            const one = await b.create({ parent_id: many.id, doc: { name: `box-${bl}`, type: "atom.folder" } });
+            boxes.push(one);
+            for (let i = 0; i < 1000; i++) await b.create({ parent_id: one.id, doc: { name: `in-${i}`, type: "atom" } });
+          }
+        });
         const whole = await m.subtreeAs(user.id, "atom.list", many.id, { limit: 1000 }, undefined, boxes.map(b => b.id));
         expect([whole.atoms.length, whole.next]).toEqual([12, null]);
         // The same atoms closed, in any order and named twice, are the same list (H18).
@@ -904,8 +928,7 @@ async function at(m: Model, urn: string): Promise<Atom> {
   return atom;
 }
 
-async function makeUser(c: Chapter): Promise<Atom> {
-  const m = c.model();
+async function makeUser(c: Chapter, m: Model = c.model()): Promise<Atom> {
   const name = `${unique("user")}@example.com`;
   const user = await m.create({ parent_id: (await at(m, "users")).id, doc: { name, type: "atom.user", email: name } });
   c.discard(user);
@@ -940,8 +963,7 @@ async function makeGroup(c: Chapter, members: Atom[]): Promise<Atom> {
  * The grant list of an atom is an atom under `rbac`, named by the id of the atom. A grant
  * is a child of the list, named by the id of the user or the group, with the role in its doc.
  */
-async function grant(c: Chapter, resource: Atom, to: { user: Atom } | { group: Atom }, role: Atom): Promise<Atom> {
-  const m = c.model();
+async function grant(c: Chapter, resource: Atom, to: { user: Atom } | { group: Atom }, role: Atom, m: Model = c.model()): Promise<Atom> {
   const lists = await at(m, "rbac");
   let list = await m.child(lists.id, resource.id);
   if (!list) {

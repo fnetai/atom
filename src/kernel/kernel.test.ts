@@ -53,7 +53,7 @@ const selected = selectKernelRuns(process.env, ALL_FORMATS);
 
 if (selected.fresh) {
   // on a new store, in memory
-  contract({ name: "kernel", oracle: false, open: async () => asModel(await Kernel.open()) });
+  contract({ name: "kernel", oracle: false, ephemeral: true, open: async () => asModel(await Kernel.open()) });
 
   describe("RT1, RT2: kernel test tier selection", () => {
     test("full/default asks fresh store and every format fixture", () => {
@@ -89,6 +89,7 @@ if (selected.formats.length > 0) {
     contract({
       name: `kernel, on a store of format ${format}`,
       oracle: false,
+      ephemeral: true,
       open: async () => {
         const file = join(folder, `format-${format}-${++copies}.sqlite`);
         copyFileSync(fixture, file);
