@@ -97,6 +97,8 @@ export interface StartSettings {
   keyInEnvironment: boolean;
   /** A47, OW12: the profile's name (when started by a profile), used for non-`default` passkey display names; null otherwise. */
   profileName: string | null;
+  /** AG15: local SQLite profile directory (dirname of `AVIOOS_SETTINGS` when `profileName` is set); null for PG/memory/unprofiled starts. */
+  profileDir: string | null;
   /** CL5: explicit one-shot pre-upgrade copy acknowledgement for PostgreSQL format upgrades (env-only, `AVIOOS_UPGRADE_COPY`). */
   upgradeCopy: number | null;
   /** CL5: maximum seconds to wait for PostgreSQL's startup upgrade advisory lock (`1..3600`, default `300`, `AVIOOS_UPGRADE_SECONDS`). */
@@ -475,6 +477,10 @@ export function readSettings(env: Environment = process.env, options: { platform
   const updates = yesOrNo(said("updates") ?? true, "updates");
   const profileNameSaid = said("profile_name");
   const profileName = profileNameSaid === undefined ? null : readProfileName(profileNameSaid);
+  const profileDir =
+    profileName !== null && !pgStore && store !== ":memory:" && env.AVIOOS_SETTINGS !== undefined && env.AVIOOS_SETTINGS !== ""
+      ? dirname(resolve(env.AVIOOS_SETTINGS))
+      : null;
 
   // CL11, CL16: optional isolated `avioos runner` endpoint and 32-byte secret (must differ from `AVIOOS_KEY`).
   const flowRunnerSaid = said("flow_runner");
@@ -534,6 +540,7 @@ export function readSettings(env: Environment = process.env, options: { platform
     updates,
     keyInEnvironment,
     profileName,
+    profileDir,
     upgradeCopy,
     upgradeSeconds,
     shutdownSeconds,

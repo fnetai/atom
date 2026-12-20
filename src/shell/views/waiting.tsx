@@ -639,13 +639,36 @@ function groupWaitingItems(list: readonly WaitingItem[]): WaitingListEntry[] {
   return entries;
 }
 
-/** AS11 to AS14, AG14: Waiting view (`/waiting` and `/waiting/<id>`). */
+/** AG15: dismissed once per tab session when the user clicks "Not now" on the Waiting notification prompt. */
+let notifPromptDismissed = false;
+
+interface WaitingNotifStatus {
+  supported: boolean;
+  enabled?: boolean;
+  permission?: "allowed" | "not_asked" | "denied";
+}
+
+/** AS11 to AS14, AG14, AG15: Waiting view (`/waiting` and `/waiting/<id>`). */
 export default function WaitingView() {
   const listRef = useRef<HTMLDivElement>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [refusingAgent, setRefusingAgent] = useState<string | null>(null);
+  const [notif, setNotif] = useState<WaitingNotifStatus | null>(null);
+  const [notifDismissed, setNotifDismissed] = useState(() => notifPromptDismissed);
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [notifError, setNotifError] = useState<string | null>(null);
+  const notifCheckedRef = useRef(false);
+  const notifWrapRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const list = asksList.value;
   const next = asksNext.value;
@@ -654,10 +677,101 @@ export default function WaitingView() {
   const wide = sideBar.value;
   const split = columns.value;
   const banner = notice.value;
+  const hasWaiting = list !== null && list.length > 0;
 
   useEffect(() => {
     if (asksList.value === null && asksError.value === null) void loadAsks();
   }, []);
+
+  // AG15: ask for macOS notification permission once, in context, when an item is waiting.
+  useEffect(() => {
+    if (!hasWaiting || notifDismissed || notifCheckedRef.current) return;
+    notifCheckedRef.current = true;
+    let gone = false;
+    void api<WaitingNotifStatus>("/api/v1/system/notifications", { passive: true }).then(res => {
+      if (!gone && res.ok && res.data) setNotif(res.data);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [hasWaiting, notifDismissed]);
+
+  const recoverBannerFocus = () => {
+    const wrap = notifWrapRef.current;
+    const active = document.activeElement;
+    if (wrap !== null && active !== null && wrap.contains(active)) {
+      queueMicrotask(() => focusViewTitle());
+    }
+  };
+
+  const handleTurnOnNotifications = async () => {
+    if (notifBusy) return;
+    const who = me.value?.id;
+    setNotifBusy(true);
+    setNotifError(null);
+    const res = await api<WaitingNotifStatus & { error?: string }>("/api/v1/system/notifications", {
+      method: "POST",
+      body: { enabled: true },
+    });
+    if (!mountedRef.current || !who || me.value?.id !== who) return;
+    setNotifBusy(false);
+    if (!res.ok || !res.data) {
+      setNotifError(said(res.data?.error));
+      return;
+    }
+    recoverBannerFocus();
+    setNotif(res.data);
+    if (res.data.permission === "allowed") {
+      announce(WAITING_WORDS.notifyEnabled);
+    } else if (res.data.permission === "denied") {
+      announce(WAITING_WORDS.notifyDenied);
+      notice.value = { text: WAITING_WORDS.notifyDenied, tone: "info" };
+    }
+  };
+
+  const showNotifPrompt =
+    hasWaiting &&
+    !notifDismissed &&
+    notif?.supported === true &&
+    notif.enabled === true &&
+    notif.permission === "not_asked";
+
+  const notifBanner = notifError ? (
+    <div ref={notifWrapRef}>
+      <Banner
+        tone="failure"
+        action={{ label: "Try again", onClick: () => void handleTurnOnNotifications() }}
+        secondAction={{
+          label: WAITING_WORDS.notifyNotNow,
+          onClick: () => {
+            recoverBannerFocus();
+            setNotifError(null);
+            notifPromptDismissed = true;
+            setNotifDismissed(true);
+          },
+        }}
+      >
+        {notifError}
+      </Banner>
+    </div>
+  ) : showNotifPrompt ? (
+    <div ref={notifWrapRef}>
+      <Banner
+        tone="info"
+        action={{ label: WAITING_WORDS.notifyTurnOn, onClick: () => void handleTurnOnNotifications() }}
+        secondAction={{
+          label: WAITING_WORDS.notifyNotNow,
+          onClick: () => {
+            recoverBannerFocus();
+            notifPromptDismissed = true;
+            setNotifDismissed(true);
+          },
+        }}
+      >
+        {WAITING_WORDS.notifyPrompt}
+      </Banner>
+    </div>
+  ) : null;
 
   const entries = list !== null ? groupWaitingItems(list) : [];
   const focusIds = entries.flatMap(e =>
@@ -824,6 +938,7 @@ export default function WaitingView() {
       <div class="waiting-view">
         <TopBar title="Waiting" lead />
         <LiveBanner />
+        {notifBanner}
         {banner ? (
           <Banner tone={banner.tone} action={banner.tone === "failure" ? { label: "Try again", onClick: () => void again() } : undefined}>
             {banner.text}
@@ -889,6 +1004,7 @@ export default function WaitingView() {
       <TopBar title="Waiting" search={!wide ? openFind : undefined} />
       <Pane id="waiting" label="Waiting" main print>
         <LiveBanner />
+        {notifBanner}
         {banner ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
         {list === null && err === null ? (
           <Spinner />

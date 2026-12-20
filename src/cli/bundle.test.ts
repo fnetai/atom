@@ -19,7 +19,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { assembleMacBundle, bundleVersionsFor, renderInfoPlist, zipMacBundle } from "../../scripts/release/build-macos-bundle";
+import {
+  assembleMacBundle,
+  bundleVersionsFor,
+  renderInfoPlist,
+  renderNotifyInfoPlist,
+  zipMacBundle,
+} from "../../scripts/release/build-macos-bundle";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { FORMAT } from "../kernel/store";
 import {
@@ -28,10 +34,16 @@ import {
   MACOS_CP,
   MACOS_LAUNCHCTL,
   MACOS_LSREGISTER,
+  MACOS_NOTIFY_BUNDLE_ID,
   MACOS_OPEN,
   MACOS_OSASCRIPT,
+  notifyExecPathOf,
+  notifyHelperPathOf,
+  registerBundleWithLaunchServices,
   resolveMacBundle,
+  resolveSafeNotifyExec,
   resolveStableLaunchdExecPath,
+  unregisterBundleWithLaunchServices,
   withUpdateLock,
   withUpdateLockSync,
 } from "./bundle";
@@ -670,5 +682,160 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     const ran = withUpdateLockSync(env, "darwin", () => "acquired");
     expect(ran).toBe("acquired");
     expect(existsSync(lockPath)).toBe(false);
+  });
+
+  test("AG15, DI15: nested avioos-notify.app bundle, inside-out codesign, stdin validation, LaunchServices helper registration, and uninstall clear-all", async () => {
+    const notifyPlist = renderNotifyInfoPlist("0.2.0-beta.4", { hasAssetsCar: true });
+    expect(notifyPlist).toContain(`<string>${MACOS_NOTIFY_BUNDLE_ID}</string>`);
+    expect(notifyPlist).toContain("<string>avioos-notify</string>");
+    expect(notifyPlist).toContain("<key>CFBundleDisplayName</key>");
+    expect(notifyPlist).toContain("<string>avioos</string>");
+    expect(notifyPlist).toContain("<key>LSUIElement</key>");
+    expect(notifyPlist).toContain("<string>0.2.0.4</string>");
+    expect(notifyPlist).toContain("<key>CFBundleIconName</key>");
+
+    const work = mkdtempSync(join(tmpRoot, "notify-helper-"));
+    const appDir = join(work, "Applications");
+    const appPath = join(appDir, "avioos.app");
+    const dummyBin = join(work, "avioos-dummy");
+    mkdirSync(appDir, { recursive: true, mode: 0o755 });
+    writeFileSync(dummyBin, "#!/bin/sh\necho ok\n", { mode: 0o755 });
+
+    if (process.platform === "darwin") {
+      // Compile real Swift helper and embed Contents/Helpers/avioos-notify.app.
+      assembleMacBundle({
+        binaryPath: dummyBin,
+        outAppPath: appPath,
+        version: "0.2.0-beta.4",
+        includeNotifyHelper: true,
+      });
+    } else {
+      const fakeHelperBin = join(work, "fake-notify");
+      writeFileSync(fakeHelperBin, "#!/bin/sh\necho '{\"ok\":true}'\n", { mode: 0o755 });
+      assembleMacBundle({
+        binaryPath: dummyBin,
+        outAppPath: appPath,
+        version: "0.2.0-beta.4",
+        notifyBinaryPath: fakeHelperBin,
+        includeNotifyHelper: true,
+      });
+    }
+
+    const helperApp = notifyHelperPathOf(appPath);
+    const helperExec = notifyExecPathOf(appPath);
+    const mainExec = join(appPath, "Contents", "MacOS", "avioos");
+    expect(existsSync(helperApp)).toBe(true);
+    expect(existsSync(helperExec)).toBe(true);
+    expect(existsSync(join(helperApp, "Contents", "Info.plist"))).toBe(true);
+    expect(existsSync(join(helperApp, "Contents", "Resources", "avioos.icns"))).toBe(true);
+    expect(resolveSafeNotifyExec(mainExec)).toBe(helperExec);
+
+    // Register & unregister both outer avioos.app and nested avioos-notify.app with LaunchServices.
+    const lsCalls: Array<{ cmd: string; args: string[]; stdin?: string }> = [];
+    const mockRunner: CommandRunner = (cmd, args, stdin) => {
+      lsCalls.push({ cmd, args, stdin });
+      return { exitCode: 0, stdout: '{"ok":true}\n', stderr: "" };
+    };
+    registerBundleWithLaunchServices(appPath, mockRunner);
+    expect(lsCalls).toEqual([
+      { cmd: MACOS_LSREGISTER, args: ["-f", appPath], stdin: undefined },
+      { cmd: MACOS_LSREGISTER, args: ["-f", helperApp], stdin: undefined },
+    ]);
+    lsCalls.length = 0;
+    unregisterBundleWithLaunchServices(appPath, mockRunner);
+    expect(lsCalls).toEqual([
+      { cmd: MACOS_LSREGISTER, args: ["-u", helperApp], stdin: undefined },
+      { cmd: MACOS_LSREGISTER, args: ["-u", appPath], stdin: undefined },
+    ]);
+
+    if (process.platform === "darwin") {
+      // Inside-out codesign (helper first, then outer avioos.app) + strict deep verify!
+      const signHelper = Bun.spawnSync([MACOS_CODESIGN, "--force", "--sign", "-", "--options", "runtime", helperApp], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(signHelper.exitCode).toBe(0);
+      const signOuter = Bun.spawnSync([MACOS_CODESIGN, "--force", "--sign", "-", "--options", "runtime", appPath], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(signOuter.exitCode).toBe(0);
+
+      const verifyHelper = Bun.spawnSync(
+        [MACOS_CODESIGN, "--verify", "--strict", "-R", `=identifier "${MACOS_NOTIFY_BUNDLE_ID}"`, helperApp],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      expect(verifyHelper.exitCode).toBe(0);
+      const verifyOuter = Bun.spawnSync(
+        [MACOS_CODESIGN, "--verify", "--deep", "--strict", "-R", '=identifier "com.avioos.avioos"', appPath],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      expect(verifyOuter.exitCode).toBe(0);
+
+      // Zip & strict in-process extract preserves executable bit on nested avioos-notify binary.
+      const outZip = join(work, "avioos-darwin-arm64.zip");
+      zipMacBundle(appPath, outZip);
+      const zipBytes = new Uint8Array(readFileSync(outZip));
+      const parsed = parseAndVerifyMacBundleZip(zipBytes);
+      expect(parsed.entries.some(e => e.path === "avioos.app/Contents/Helpers/avioos-notify.app/Contents/MacOS/avioos-notify" && e.mode === 0o755)).toBe(true);
+
+      // Real compiled helper binary strictly rejects malformed stdin payloads (no free text, no extra fields, no bad profile/count).
+      const badPayloads = [
+        "not json",
+        JSON.stringify({ op: "unknown" }),
+        JSON.stringify({ op: "status", extra: 1 }),
+        JSON.stringify({ op: "notify", count: 1, profile: "default", title: "spoof" }),
+        JSON.stringify({ op: "notify", count: 1, profile: "default", body: "spoof" }),
+        JSON.stringify({ op: "notify", count: 1, profile: "default", url: "https://evil.example" }),
+        JSON.stringify({ op: "notify", count: 1, profile: "../escape" }),
+        JSON.stringify({ op: "notify", count: 1, profile: "UPPER" }),
+        JSON.stringify({ op: "notify", count: 0, profile: "default" }),
+        JSON.stringify({ op: "notify", count: -5, profile: "default" }),
+        JSON.stringify({ op: "notify", count: 1.5, profile: "default" }),
+        JSON.stringify({ op: "notify", count: true, profile: "default" }),
+        JSON.stringify({ op: "notify", count: 1, profile: "default", silent: "yes" }),
+        JSON.stringify({ op: "notify", count: 1, profile: "default", silent: 1 }),
+        JSON.stringify({ op: "notify", count: 1, profile: "default", silent: 0 }),
+      ];
+      for (const bad of badPayloads) {
+        const res = Bun.spawnSync([helperExec, "--stdin"], {
+          stdin: new Response(bad),
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect([bad, res.exitCode]).toEqual([bad, 1]);
+        const out = JSON.parse(res.stdout.toString().trim()) as { ok?: unknown };
+        expect(out.ok).toBe(false);
+      }
+    }
+
+    // Unsafe group-writable helper directory is rejected by resolveSafeNotifyExec.
+    chmodSync(helperApp, 0o775);
+    expect(resolveSafeNotifyExec(mainExec)).toBeNull();
+    chmodSync(helperApp, 0o755);
+    expect(resolveSafeNotifyExec(mainExec)).toBe(helperExec);
+
+    // Uninstall calls clear-all on avioos-notify BEFORE unregistering & deleting avioos.app.
+    const uninstallCalls: Array<{ cmd: string; args: string[]; stdin?: string }> = [];
+    const uninstallCtx: DispatchContext = {
+      env: { HOME: work, USER: "alice" },
+      platform: "darwin",
+      execPath: mainExec,
+      isHomebrew: false,
+      uid: process.getuid ? process.getuid() : 501,
+      runner: (cmd, args, stdin) => {
+        uninstallCalls.push({ cmd, args, stdin });
+        return { exitCode: 0, stdout: '{"ok":true}\n', stderr: "" };
+      },
+    };
+    const uRes = await dispatch(["uninstall", "--json"], uninstallCtx);
+    expect(uRes.exitCode).toBe(EXIT_OK);
+    const clearIdx = uninstallCalls.findIndex(c => c.cmd === helperExec && c.args[0] === "--stdin" && c.stdin === '{"op":"clear-all"}');
+    const unregHelperIdx = uninstallCalls.findIndex(c => c.cmd === MACOS_LSREGISTER && c.args[0] === "-u" && c.args[1] === helperApp);
+    const unregOuterIdx = uninstallCalls.findIndex(c => c.cmd === MACOS_LSREGISTER && c.args[0] === "-u" && c.args[1] === appPath);
+    expect(clearIdx).toBeGreaterThanOrEqual(0);
+    expect(unregHelperIdx).toBeGreaterThan(clearIdx);
+    expect(unregOuterIdx).toBeGreaterThan(unregHelperIdx);
+    expect(existsSync(appPath)).toBe(false);
   });
 });

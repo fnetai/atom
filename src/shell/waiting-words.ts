@@ -69,4 +69,9 @@ export const WAITING_WORDS = {
   paramsLabel: "Details",
   changesLabel: "Changes",
   insideLabel: "Inside",
+  notifyPrompt: "Get a notification on this Mac when something is waiting for you.",
+  notifyTurnOn: "Turn on",
+  notifyNotNow: "Not now",
+  notifyEnabled: "Notifications are on for this Mac.",
+  notifyDenied: "Notifications are turned off in System Settings.",
 } as const;

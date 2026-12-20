@@ -46,6 +46,8 @@ export interface Gate {
   recoverySessions: Map<string, RecoverySession>;
   /** OW13: waiting program approval requests in memory, by the SHA-256 digest of their 128-bit id. */
   approvals: Map<string, ApprovalRequest>;
+  /** AG15: post-commit hook fired when the initial local owner completes setup (`setUp` or `first` welcome). */
+  onOwnerSetup?: (userId: Id) => void;
 }
 
 /** OW2: a waiting welcome link, good once for ten minutes. */

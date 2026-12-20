@@ -4,7 +4,7 @@
 import type { ComponentType } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { go, up } from "../address";
-import { plainShown } from "../announce";
+import { announce, plainShown } from "../announce";
 import { api } from "../api";
 import { AGENT_WORDS, isExpiringWithinDays } from "../agent-words";
 import {
@@ -23,6 +23,7 @@ import { signOut } from "../session";
 import { me, notice, openFind, stopAllOpen, youAgent } from "../state";
 import { AgentIcon, Avatar, Banner, Button, Chevron, Empty, LiveBanner, Pane, Section, TopBar, Waiting } from "../ui/components";
 import { Field } from "../ui/field";
+import { Toggle } from "../ui/form-controls";
 import { sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { FRESHNESS_NOTICE_TEXT, UpdateSheet, useSystemUpdate } from "../update-data";
@@ -46,6 +47,12 @@ interface KeyItem {
   permissions: string[];
   ends: string;
   made?: string | null;
+}
+
+interface NotificationStatus {
+  supported: boolean;
+  enabled?: boolean;
+  permission?: "allowed" | "not_asked" | "denied";
 }
 
 function formatDate(iso: string): string {
@@ -282,6 +289,17 @@ function YouOverview() {
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [extendingAgent, setExtendingAgent] = useState<AgentSummary | null>(null);
   const [revealedKey, setRevealedKey] = useState<{ name: string; token: string } | null>(null);
+  const [notif, setNotif] = useState<NotificationStatus | null>(null);
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [notifError, setNotifError] = useState("");
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const ensureSheets = useCallback(async () => {
     setSheetsErr(null);
@@ -301,12 +319,14 @@ function YouOverview() {
   }, [sheets]);
 
   const loadSignIn = useCallback(async () => {
-    const [wRes, tRes] = await Promise.all([
+    const [wRes, tRes, nRes] = await Promise.all([
       api<{ ways: WayItem[] }>("/api/v1/me/ways", { passive: true }),
       api<{ tokens: KeyItem[] }>("/api/v1/me/tokens", { passive: true }),
+      api<NotificationStatus>("/api/v1/system/notifications", { passive: true }),
     ]);
     if (wRes.ok && wRes.data) setWays(wRes.data.ways);
     if (tRes.ok && tRes.data) setKeys(tRes.data.tokens);
+    if (nRes.ok && nRes.data) setNotif(nRes.data);
   }, []);
 
   useEffect(() => {
@@ -344,6 +364,31 @@ function YouOverview() {
   const signInWays = (ways ?? []).filter(w => w.kind === "passkey" || w.kind === "password" || w.kind === "provider");
   const canRemoveAlone = signInWays.length > 1;
   const activeAgents = (agents ?? []).filter(a => a.stopped === null);
+
+  const toggleNotifications = async (next: boolean) => {
+    if (notifBusy) return;
+    const who = me.value?.id;
+    setNotifBusy(true);
+    setNotifError("");
+    const res = await api<NotificationStatus & { error?: string }>("/api/v1/system/notifications", {
+      method: "POST",
+      body: { enabled: next },
+    });
+    if (!mountedRef.current || !who || me.value?.id !== who) return;
+    setNotifBusy(false);
+    if (!res.ok || !res.data) {
+      setNotifError(said(res.data?.error));
+      return;
+    }
+    setNotif(res.data);
+    if (res.data.enabled && res.data.permission === "denied") {
+      announce(AGENT_WORDS.notifyDeniedHint);
+    } else if (res.data.enabled) {
+      announce(AGENT_WORDS.notifyTurnedOn);
+    } else {
+      announce(AGENT_WORDS.notifyTurnedOff);
+    }
+  };
 
   const removeKey = async (id: string) => {
     setBusyKey(id);
@@ -405,6 +450,24 @@ function YouOverview() {
                 })}
               </ul>
             </Section>
+
+            {notif?.supported ? (
+              <Section id="you-notifications" title={AGENT_WORDS.notificationsTitle}>
+                <Toggle
+                  id="you-notify-mac"
+                  label={AGENT_WORDS.notifyOnThisMac}
+                  description={
+                    notif.enabled && notif.permission === "denied"
+                      ? AGENT_WORDS.notifyDeniedHint
+                      : AGENT_WORDS.notifyOnThisMacDesc
+                  }
+                  checked={notif.enabled === true && notif.permission !== "not_asked"}
+                  busy={notifBusy}
+                  error={notifError || undefined}
+                  onChange={next => void toggleNotifications(next)}
+                />
+              </Section>
+            ) : null}
 
             <Section
               id="you-agents"

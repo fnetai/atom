@@ -28,7 +28,11 @@ import type { CommandRunner } from "./service";
 import type { ReleaseChannel } from "./version";
 
 export const MACOS_BUNDLE_ID = "com.avioos.avioos";
+export const MACOS_NOTIFY_BUNDLE_ID = "com.avioos.avioos.notify";
 export const MACOS_BUNDLE_NAME = "avioos.app";
+/** AG15, DI15: nested macOS notification helper bundle inside `avioos.app`. */
+export const MACOS_NOTIFY_HELPER_REL = join("Contents", "Helpers", "avioos-notify.app");
+export const MACOS_NOTIFY_EXEC_REL = join(MACOS_NOTIFY_HELPER_REL, "Contents", "MacOS", "avioos-notify");
 /** DI15: hidden non-`.app` sibling backup directory so Finder/Spotlight/LaunchServices never see duplicates. */
 export const MACOS_PREVIOUS_BUNDLE_NAME = ".avioos.previous";
 
@@ -278,21 +282,117 @@ export function cloneBundleDirectory(srcBundle: string, dstBundle: string, runne
   }
 }
 
-/** DI5, DI15: best-effort LaunchServices registration (`lsregister -f <bundlePath>`). */
+/** AG15, DI15: returns `<bundlePath>/Contents/Helpers/avioos-notify.app`. */
+export function notifyHelperPathOf(bundlePath: string): string {
+  return join(bundlePath, MACOS_NOTIFY_HELPER_REL);
+}
+
+/** AG15, DI15: returns `<bundlePath>/Contents/Helpers/avioos-notify.app/Contents/MacOS/avioos-notify`. */
+export function notifyExecPathOf(bundlePath: string): string {
+  return join(bundlePath, MACOS_NOTIFY_EXEC_REL);
+}
+
+function isSafeOwnedBundleDir(dirPath: string): boolean {
+  try {
+    const st = lstatSync(dirPath);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    if (process.getuid && st.uid !== process.getuid()) return false;
+    if ((st.mode & 0o022) !== 0) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * AG15, DI15: resolves and validates `avioos-notify` inside a real, user-owned, non-group/world-writable
+ * `avioos.app` bundle without following symlinks. Returns `null` for bare binaries or missing/unsafe helpers.
+ */
+export function resolveSafeNotifyExecFromBundle(bundlePath: string): string | null {
+  const dirs = [
+    bundlePath,
+    join(bundlePath, "Contents"),
+    join(bundlePath, "Contents", "Helpers"),
+    notifyHelperPathOf(bundlePath),
+    join(notifyHelperPathOf(bundlePath), "Contents"),
+    join(notifyHelperPathOf(bundlePath), "Contents", "MacOS"),
+  ];
+  for (const dir of dirs) {
+    if (!isSafeOwnedBundleDir(dir)) return null;
+  }
+  const execPath = notifyExecPathOf(bundlePath);
+  try {
+    const st = lstatSync(execPath);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    if (process.getuid && st.uid !== process.getuid()) return null;
+    if ((st.mode & 0o022) !== 0) return null;
+    if ((st.mode & 0o100) === 0) return null;
+    return execPath;
+  } catch {
+    return null;
+  }
+}
+
+/** AG15, DI15: resolves a safe `avioos-notify` executable from the running `avioos` binary path (`process.execPath`). */
+export function resolveSafeNotifyExec(execPath: string): string | null {
+  const layout = resolveMacBundle(execPath);
+  if (layout === null) return null;
+  return resolveSafeNotifyExecFromBundle(layout.bundlePath);
+}
+
+function isSafeNotifyHelperBundle(bundlePath: string): boolean {
+  return (
+    isSafeOwnedBundleDir(bundlePath) &&
+    isSafeOwnedBundleDir(join(bundlePath, "Contents")) &&
+    isSafeOwnedBundleDir(join(bundlePath, "Contents", "Helpers")) &&
+    isSafeOwnedBundleDir(notifyHelperPathOf(bundlePath))
+  );
+}
+
+/**
+ * DI5, DI15, AG15: best-effort LaunchServices registration for `avioos.app` and its nested
+ * `Contents/Helpers/avioos-notify.app` (macOS does not auto-register nested `.app` helpers on
+ * outer `lsregister -f`).
+ */
 export function registerBundleWithLaunchServices(bundlePath: string, runner: CommandRunner): void {
   try {
     runner(MACOS_LSREGISTER, ["-f", bundlePath]);
   } catch {
     // Non-fatal: LaunchServices registration is best-effort.
   }
+  if (isSafeNotifyHelperBundle(bundlePath)) {
+    try {
+      runner(MACOS_LSREGISTER, ["-f", notifyHelperPathOf(bundlePath)]);
+    } catch {
+      // Non-fatal.
+    }
+  }
 }
 
-/** DI13, DI15: best-effort LaunchServices unregistration (`lsregister -u <bundlePath>`). */
+/** DI13, DI15, AG15: best-effort LaunchServices unregistration for nested helper and `avioos.app`. */
 export function unregisterBundleWithLaunchServices(bundlePath: string, runner: CommandRunner): void {
+  if (isSafeNotifyHelperBundle(bundlePath)) {
+    try {
+      runner(MACOS_LSREGISTER, ["-u", notifyHelperPathOf(bundlePath)]);
+    } catch {
+      // Non-fatal.
+    }
+  }
   try {
     runner(MACOS_LSREGISTER, ["-u", bundlePath]);
   } catch {
     // Non-fatal.
+  }
+}
+
+/** AG15, DI13: best-effort clears delivered macOS notifications before uninstalling `avioos.app`. */
+export function clearMacNotificationsOnUninstall(bundlePath: string, runner: CommandRunner): void {
+  const helperExec = resolveSafeNotifyExecFromBundle(bundlePath);
+  if (helperExec === null) return;
+  try {
+    runner(helperExec, ["--stdin"], JSON.stringify({ op: "clear-all" }));
+  } catch {
+    // Non-fatal: uninstall must proceed even if Notification Center is unavailable.
   }
 }
 

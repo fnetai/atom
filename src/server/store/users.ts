@@ -81,6 +81,23 @@ export async function anAdministratorBesides(kernel: KernelReader, user: Id | un
   return (await administrators(kernel)).some(id => id !== user);
 }
 
+/**
+ * AG15: returns the sole active non-root administrator when strictly 1 exists; returns `null` when
+ * 0 or >1 exist (ambiguous multi-admin store). Kept in `store/users.ts` to preserve AG3's `KNOWERS` boundary.
+ */
+export async function soleActiveAdministrator(kernel: KernelReader): Promise<Id | null> {
+  const rootId = (await kernel.byUrn("user/root"))?.id;
+  let sole: Id | null = null;
+  for (const id of await administrators(kernel)) {
+    if (id === rootId) continue;
+    const atom = await kernel.get(id);
+    if (atom === null || atom.type !== USER || atom.doc.off === true) continue;
+    if (sole !== null) return null;
+    sole = id;
+  }
+  return sole;
+}
+
 /** A38: whether no administrator has a way to sign in. */
 export async function nobodyCanSignIn(kernel: KernelReader): Promise<boolean> {
   for (const user of await administrators(kernel)) if (await hasWay(kernel, user)) return false;

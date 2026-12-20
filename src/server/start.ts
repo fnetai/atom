@@ -71,6 +71,8 @@ import { openWatch, type WatchHub } from "./watch/hub";
 import { hasVersionSecrets, readSecretForLeg, recordSecretRead } from "./vault/bindings";
 import { vaultRoutes } from "./vault/routes";
 import { openUpdates, updateRoutes, type UpdatesController, type UpdatesOptions } from "./updates";
+import { openMacNotifications, type MacNotifications, type NotificationsOptions } from "./notifications/macos";
+import { notificationRoutes } from "./notifications/routes";
 import { proven } from "./yours/proof";
 import { AT_ONCE, KEEP_MINUTES, openUnpacked, type Unpacked } from "./gateway/unpacked";
 
@@ -115,6 +117,8 @@ export interface Started extends Serving {
   heldCalls: HeldCalls;
   /** AG13, DI14: approximate daily agent read counter (0 timers at idle). */
   agentReads: AgentReads;
+  /** AG15, DI14: macOS local notification controller (0 timers at idle; no-op outside local Mac profiles). */
+  notifications: MacNotifications;
 }
 
 /**
@@ -150,6 +154,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   keychain?: KeychainStore;
   /** For tests: injectable update check/apply options (DI9, DI10). */
   updates?: UpdatesOptions;
+  /** For tests: injectable macOS notification helper options (AG15). */
+  notifications?: NotificationsOptions;
   /** For tests: callback fired right after binding starting-mode listener on PostgreSQL (CL5). */
   onStarting?: (serving: Pick<Serving, "port" | "origin" | "urls">) => void | Promise<void>;
 }
@@ -398,6 +404,17 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       flushMs: options.agentTrail?.readsFlushMs,
     });
     cleanup.push(() => agentReads.stop());
+    // AG15, DI14: macOS local notification controller (0 timers at idle; local SQLite owner-only).
+    const notifications = openMacNotifications({
+      kernel,
+      runs,
+      settings,
+      log,
+      now: clock,
+      options: options.notifications,
+    });
+    gate.onOwnerSetup = userId => notifications.recordOwner(userId);
+    cleanup.push(() => notifications.stop());
     // GW2: the names the gateway may answer, and never one of Atom's own.
     const gateway: Gateway = { names: namesOf(settings.gatewayHosts, ownNames(settings)) };
     const passiveAsking = recordedBy(options.askedBy) ?? ((req: Request) => askerOf(gate, req, true));
@@ -448,6 +465,13 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         guard: (req, asker) => guarded(gate, req, asker),
         proof: (req, user, body) => proven(gate, req, user, body),
         options: options.updates,
+      }),
+      notificationRoutes({
+        gate,
+        notifications,
+        askerOf: asking,
+        passiveAskerOf: passiveAsking,
+        guard: (req, asker) => guarded(gate, req, asker),
       }),
       appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker), options.flows?.now, searchRate, agentReads),
@@ -561,6 +585,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       processStateSync,
       heldCalls,
       agentReads,
+      notifications,
       async stop() {
         // CL14, TR13, RN18, SR5, DI9: flip `/health/ready` and `/health` to `503` IMMEDIATELY,
         // stop claiming new trigger firings & waiting-run legs, close WS (1001) & MCP SSE,
@@ -573,6 +598,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
           following.stop(),
           runs.stop(),
           heldCalls.stop(),
+          notifications.stop(),
           serving.stop(settings.shutdownSeconds * 1000),
         ]);
         await agentReads.stop();

@@ -395,6 +395,9 @@ main() {
       exit 1
     fi
     chmod 0755 "${STAGE_DIR}/avioos.app" "${STAGE_DIR}/avioos.app/Contents/MacOS/avioos"
+    if [ -f "${STAGE_DIR}/avioos.app/Contents/Helpers/avioos-notify.app/Contents/MacOS/avioos-notify" ]; then
+      chmod 0755 "${STAGE_DIR}/avioos.app/Contents/Helpers/avioos-notify.app/Contents/MacOS/avioos-notify"
+    fi
 
     # DI15: verify designated Apple Developer ID code signature via absolute /usr/bin/codesign (no CLT needed).
     if ! match_re "$APPLE_TEAM_ID" '^[A-Z0-9]{10}$'; then
@@ -441,10 +444,14 @@ main() {
       rm -f "${INSTALL_DIR}/avioos.previous"
     fi
 
-    # Best-effort LaunchServices registration so Login Items immediately recognizes `com.avioos.avioos`.
+    # Best-effort LaunchServices registration so Login Items immediately recognizes `com.avioos.avioos`
+    # and Notification Center recognizes nested `com.avioos.avioos.notify` (AG15, DI15).
     LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
     if [ -x "$LSREGISTER" ]; then
       "$LSREGISTER" -f "$APP_PATH" >/dev/null 2>&1 || true
+      if [ -d "${APP_PATH}/Contents/Helpers/avioos-notify.app" ] && [ ! -L "${APP_PATH}/Contents/Helpers/avioos-notify.app" ]; then
+        "$LSREGISTER" -f "${APP_PATH}/Contents/Helpers/avioos-notify.app" >/dev/null 2>&1 || true
+      fi
     fi
 
     # Atomically place the CLI symlink `~/.local/bin/avioos -> ~/Applications/avioos.app/Contents/MacOS/avioos`.
