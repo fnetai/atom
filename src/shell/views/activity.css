@@ -1,4 +1,71 @@
-/* AC8 to AC12: Activity scope bar, filter bar, tones, and static process rows. */
+/* AC8 to AC12: Activity layouts, scope bar, filter bar, tones, and static process rows. */
+.activity-view,
+.activity-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.activity-stack,
+.activity-detail {
+  width: 100%;
+  max-width: var(--readable);
+  margin: 0 auto;
+  padding: var(--space-3) var(--space-4) var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.activity-stack .banner,
+.activity-detail .banner {
+  margin: 0;
+}
+.activity-more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+}
+.activity-split {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.activity-list-pane {
+  width: var(--inspector-width);
+  flex: none;
+  border-right: var(--hairline) solid var(--line);
+  background: var(--pane);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.activity-list-pane .row:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.activity-detail-pane {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  background: var(--ground);
+}
+.activity-title {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: 700;
+  line-height: var(--line-height);
+  overflow-wrap: anywhere;
+}
+.activity-title:focus {
+  outline: none;
+}
+.activity-title:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: var(--space-1);
+  border-radius: var(--radius-small);
+}
 .activity-sticky {
   flex: none;
   position: sticky;

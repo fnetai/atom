@@ -80,8 +80,15 @@ async function apiReq(
 }
 
 async function setViewport(p: Page, width: number, height: number, scheme: "light" | "dark"): Promise<void> {
-  await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: width < 600 });
+  const mobile = width < 600;
+  await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile });
   await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+  const expectWide = width >= 700 && (height >= 500 || !mobile);
+  expect(
+    await p.until(
+      `innerWidth === ${width} && innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+    ),
+  ).toBe(true);
 }
 
 async function browserSignIn(p: Page, creds: { name: string; password: string }): Promise<void> {
@@ -623,6 +630,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
       await p.evaluate(`window.dispatchEvent(new Event(${JSON.stringify(evName)}))`);
       expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
       expect(await p.evaluate<string>(`window.__revEvTa.value`)).toBe("");
+      if (evName === "beforeprint") await p.evaluate(`window.dispatchEvent(new Event("afterprint"))`);
     }
     // (b2) Opening ⌘K immediately wipes & closes a revealed secret sheet!
     await p.evaluate(`document.querySelector('button[aria-label="Show version 1"]').click()`);

@@ -1,0 +1,49 @@
+/* A27, DI9, VT9: shared proof fields and update release-notes styles loaded lazily by views
+   that ask for proof (Approve, Atoms, Vault, You) without adding bytes to Home (SH4, UX7). */
+
+.vault-proof {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: var(--hairline) solid var(--line);
+}
+
+.vault-proof-title {
+  margin: 0;
+  font-size: var(--text-small);
+  font-weight: 600;
+  color: var(--soft);
+}
+
+.vault-proof-done-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.vault-proof-done {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--accent-ink);
+}
+
+.vault-passkey-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.vault-reveal-note {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+}
+
+.update-changes {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}

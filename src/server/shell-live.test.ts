@@ -99,6 +99,12 @@ async function publishApp(
 
 async function resize(p: Page, width: number, height: number, mobile: boolean): Promise<void> {
   await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+  const expectWide = width >= 700 && (height >= 500 || !mobile);
+  expect(
+    await p.until(
+      `innerWidth === ${width} && innerHeight === ${height} && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+    ),
+  ).toBe(true);
 }
 
 /** Returns all session atoms belonging to `userId` (stored under `sessions/<userId>`, A6). */

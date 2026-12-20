@@ -136,6 +136,12 @@ async function startRunAt(addrPath: string, params: Record<string, unknown> = {}
 async function resize(p: Page, width: number, height: number, mobile: boolean, scheme: "light" | "dark" = "light"): Promise<void> {
   await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
   await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+  const expectWide = width >= 700 && (height >= 500 || !mobile);
+  expect(
+    await p.until(
+      `innerWidth === ${width} && innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+    ),
+  ).toBe(true);
 }
 
 async function browserSignIn(p: Page, creds: { name: string; password: string }): Promise<void> {

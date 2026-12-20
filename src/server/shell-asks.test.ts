@@ -182,6 +182,12 @@ async function triggerAsk(flowPath: string, params: Record<string, unknown> = {}
 async function resize(p: Page, width: number, height: number, mobile: boolean, scheme: "light" | "dark" = "light"): Promise<void> {
   await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
   await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+  const expectWide = width >= 700 && (height >= 500 || !mobile);
+  expect(
+    await p.until(
+      `innerWidth === ${width} && innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+    ),
+  ).toBe(true);
 }
 
 async function userSessions(userId: Id) {
@@ -1173,7 +1179,13 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     for (const [w, h, mobile] of [[390, 844, true], [820, 1180, true], [1280, 800, false]] as const) {
       for (const scheme of ["light", "dark"] as const) {
         await resize(page!, w, h, mobile, scheme);
-        await Bun.sleep(40);
+        const expectSplit = w >= 1200;
+        expect(
+          await page!.until(
+            `${expectSplit ? "!!" : "!"}document.querySelector(".waiting-split") && !!document.querySelector(".held-detail")`,
+          ),
+        ).toBe(true);
+        await page!.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
         const overflow = await page!.evaluate<{ docOverflow: boolean; reasonOverflow: boolean; detailOverflow: boolean }>(`(() => {
           const reason = document.querySelector(".held-reason");
           const detail = document.querySelector(".held-detail");

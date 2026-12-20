@@ -59,7 +59,3 @@
   color: var(--soft);
   font-size: var(--text-small);
 }
-.update-changes {
-  white-space: pre-line;
-  overflow-wrap: anywhere;
-}
