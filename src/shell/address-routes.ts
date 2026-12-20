@@ -8,7 +8,7 @@ import { clearAskDraftsForRun, fetchAskById } from "./asks-more";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { focusViewTitle } from "./live";
 import { activity, activityTitle, asking, gatewayId, inspecting, looking, me, notice, opened, seeking, site, way, type AtomSeen } from "./state";
-import { ASK_LINK_GONE, LINK_GONE, said } from "./common-words";
+import { ASK_LINK_GONE, LINK_GONE, said } from "./words";
 
 /**
  * SC4, SC5: a host under `gateway` that the one who signed in may get; null where none is there,

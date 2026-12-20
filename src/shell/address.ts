@@ -11,7 +11,7 @@ import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { activity, activityTitle, asking, chosenApp, finding, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, vaultSecret, way, type ActivityTab, type AtomSeen } from "./state";
-import { said } from "./common-words";
+import { NETWORK_FAILED } from "./common-words";
 
 /** A view an address says. */
 export type View =
@@ -214,7 +214,7 @@ async function loadRoutes(now: number, who: string | null, first: boolean, finis
     pendingFocus = false;
     seeking.value = false;
     onFail?.();
-    notice.value = { text: said("network.failed"), tone: "failure" };
+    notice.value = { text: NETWORK_FAILED, tone: "failure" };
     finish(first);
     return null;
   }

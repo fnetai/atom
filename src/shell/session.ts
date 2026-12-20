@@ -8,7 +8,7 @@ import { clearApproveId, clearWelcomeToken, isDoorRoute } from "./door-token";
 import { onLiveReconnect, startLive, stopLive } from "./live";
 import { forgetNames } from "./names";
 import { doorRoute, expiredWelcome, forget as forgetState, guestSetup, me, signedOutNotice, told, unreached } from "./state";
-import { said } from "./common-words";
+import { SESSION_ENDED } from "./common-words";
 
 let liveSyncMod: typeof import("./live-sync") | null = null;
 let liveSyncGen = 0;
@@ -100,7 +100,7 @@ function refreshGuestSetup(): void {
 export function remoteSignOut(): void {
   forget();
   keepGuard(null);
-  signedOutNotice.value = said("session.ended");
+  signedOutNotice.value = SESSION_ENDED;
   history.replaceState(null, "", "/");
   document.title = "avioos";
   refreshGuestSetup();

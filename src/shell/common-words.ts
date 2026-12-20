@@ -1,8 +1,10 @@
 // Shell-wide messages used by Home and the shell frame, kept separate from `words.ts`
-// (which re-exports them alongside `DOOR_WORDS` and `PERMISSION_WORDS`) so Home's entry
-// bundle stays within SH4's 150 KiB budget.
+// (which re-exports them alongside `SAID`, `DOOR_WORDS`, and `PERMISSION_WORDS`) so Home's entry
+// bundle stays well within SH4's 150 KiB budget.
 
-export { SAID, said } from "../shared/words";
+/** UX6: shell-entry subset of `SAID` (network unreachable and ended session), avoiding pulling the full failure map into Home's entry chunk. */
+export const NETWORK_FAILED = "avioos can’t be reached. Check your connection, then try again.";
+export const SESSION_ENDED = "You were signed out. Sign in again.";
 
 /** SC2: what Atoms says where a link led to an atom that is not there, or that one may not see: the same words for both. */
 export const LINK_GONE = "That link doesn’t open anything avioos can show you here. It may have been removed, or you may not have access to it.";

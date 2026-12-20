@@ -13,7 +13,7 @@ import { apps, chosenApp, me, openFind, type App, type AtomSeen } from "../state
 import { Avatar, Banner, Empty, IconButton, List, LiveBanner, Pane, SearchIcon, Section, TopBar, Waiting } from "../ui/components";
 import { columns, sideBar } from "../ui/layout";
 import { asWords } from "../wording";
-import { said } from "../common-words";
+import { NETWORK_FAILED } from "../common-words";
 import { AskRow } from "./ask-row";
 import { AtomRow } from "./atom-row";
 import type { RecoveryMark } from "./recovery-banners";
@@ -271,7 +271,7 @@ export function Home() {
                       },
                     }}
                   >
-                    {said("network.failed")}
+                    {NETWORK_FAILED}
                   </Banner>
                 ) : null}
                 {known!.length === 0 ? (

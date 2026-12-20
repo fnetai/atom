@@ -9,7 +9,7 @@ import { nameOf } from "./names";
 import { scrolled } from "./panes";
 import { asking, me, opened, way, type App, type AtomSeen } from "./state";
 import { asWords } from "./wording";
-import { appGone, said } from "./common-words";
+import { appGone, said } from "./words";
 
 /** Opens the atom in the app; asks first where the app needs consent; says why where it fails. */
 export async function openIn(app: App, atom: AtomSeen, consent?: string): Promise<string | null> {

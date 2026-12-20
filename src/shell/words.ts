@@ -2,14 +2,13 @@
 // seed permission, and every sentence shown by the doors. Shell-wide Home strings live in
 // `common-words.ts` and are re-exported here so Home stays within SH4's 150 KiB budget.
 
+export { SAID, said } from "../shared/words";
 export {
   ASK_ANSWER_SENT,
   ASK_GONE_OPEN,
   ASK_LINK_GONE,
   LINK_GONE,
   LIVE_PAUSED,
-  SAID,
-  said,
   VIEW_GONE,
   appGone,
 } from "./common-words";
