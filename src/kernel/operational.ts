@@ -67,12 +67,12 @@ export interface ProcessStateBackend {
 /** AG17: result of one atomic shared agent/owner rate check on PostgreSQL. */
 export type AgentRateResult = { allowed: true } | { allowed: false; waitSeconds: number };
 
-/** AG17: atomic per-agent and per-owner-agents rate counter in PostgreSQL's `agent_rate` table. */
+/** AG17: atomic per-agent and per-owner-agents approximate sliding-window rate counter in PostgreSQL's `agent_rate` table. */
 export interface AgentRateBackend {
   /**
    * Atomically checks and increments both the agent's window and the owner's combined-agents window
-   * in one statement without taking `STORE_WRITE_LOCK`. A call rejected by the agent limit does not
-   * consume the owner's budget, and a call rejected by the owner limit does not consume the agent's budget.
+   * (weighted with the immediately preceding window's remaining overlap) in one statement without
+   * taking `STORE_WRITE_LOCK`. A call rejected by either limit rolls back so neither bucket is spent.
    */
   take(
     agentId: string,
