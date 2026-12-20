@@ -7,6 +7,7 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { compileNotifyHelperCached } from "../release/build-macos-bundle";
+import { parseLaunchServicesBundlePaths } from "../macos/clean-launchservices";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 
@@ -185,4 +186,55 @@ describe("P3 determinism and hygiene guards", () => {
       rmSync(sandbox, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("#188: tests never pollute macOS LaunchServices with production com.avioos.avioos* registrations", () => {
+    const testFiles = [
+      ...walkFiles(join(REPO_ROOT, "src"), rel => rel.endsWith(".test.ts")),
+      ...walkFiles(join(REPO_ROOT, "scripts"), rel => rel.endsWith(".test.ts") && rel !== "scripts/ci/hygiene.test.ts"),
+    ];
+    const offenders: string[] = [];
+    for (const rel of testFiles) {
+      const text = readFileSync(join(REPO_ROOT, rel), "utf8");
+      if (/\bassembleMacBundle\s*\(/.test(text) && !text.includes("unregisterTestBundlesUnder(")) {
+        offenders.push(`${rel}: calls assembleMacBundle() without unregisterTestBundlesUnder() cleanup`);
+      }
+      if (text.includes("install.sh") && /Bun\.spawn(?:Sync)?\s*\(\s*\[\s*["']sh["']/.test(text) && !text.includes("AVIOOS_LSREGISTER")) {
+        offenders.push(`${rel}: executes install.sh without injecting AVIOOS_LSREGISTER`);
+      }
+    }
+    expect(offenders).toEqual([]);
+
+    // Verify maintainer LaunchServices dump parser extracts only com.avioos.avioos* bundle blocks,
+    // strips hex flags, and ignores non-bundle blocks or non-absolute/control-char paths.
+    const sampleDump = [
+      "--------------------------------------------------------------------------------",
+      "bundle id:              1234",
+      "path:                   /tmp/av-rel-abc/clean-apps/avioos.app (0x10)",
+      "identifier:             com.avioos.avioos",
+      "--------------------------------------------------------------------------------",
+      "bundle id:              1235",
+      "path:                   /Users/alice/Applications/avioos.app/Contents/Helpers/avioos-notify.app (0x11)",
+      "identifier:             com.avioos.avioos.notify",
+      "--------------------------------------------------------------------------------",
+      "claim id:               9999",
+      "path:                   /tmp/not-a-bundle/avioos.app",
+      "identifier:             com.avioos.avioos",
+      "--------------------------------------------------------------------------------",
+      "bundle id:              1238",
+      "path:                   relative/avioos.app",
+      "identifier:             com.avioos.avioos",
+      "--------------------------------------------------------------------------------",
+      "bundle id:              1236",
+      "path:                   /Applications/Safari.app",
+      "identifier:             com.apple.Safari",
+      "--------------------------------------------------------------------------------",
+      "bundle id:              1237",
+      "path:                   /tmp/av-rel-abc/clean-apps/avioos.app (0x10)",
+      "identifier:             com.avioos.avioos",
+    ].join("\n");
+    expect(parseLaunchServicesBundlePaths(sampleDump)).toEqual([
+      { bundleId: "com.avioos.avioos", path: "/tmp/av-rel-abc/clean-apps/avioos.app" },
+      { bundleId: "com.avioos.avioos.notify", path: "/Users/alice/Applications/avioos.app/Contents/Helpers/avioos-notify.app" },
+    ]);
+  });
 });

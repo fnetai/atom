@@ -5,6 +5,8 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 
 ## Unreleased
 
+- On a Mac, installing, updating, or rolling back avioos now registers both `avioos.app` and its notification helper with macOS so notifications work right away, and if macOS can’t turn notifications on, **You › Notifications** and **Waiting** now explain why instead of quietly turning the switch back off.
+
 ## 0.1.0-beta.6
 
 Fixes: #160, #161

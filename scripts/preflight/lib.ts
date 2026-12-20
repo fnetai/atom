@@ -61,6 +61,7 @@ export interface OsPreflightResult {
   bench?: StepResult;
   build?: StepResult;
   idle?: StepResult & { cpuSeconds?: number; childrenStart?: number; childrenEnd?: number };
+  notifySmoke?: StepResult;
   slowestFiles: FileTiming[];
   error?: string;
 }
@@ -459,6 +460,9 @@ export function formatOsSummaryLine(res: OsPreflightResult): string {
     const cpu = res.idle.cpuSeconds !== undefined ? `${res.idle.cpuSeconds.toFixed(2)}s` : res.idle.ok ? "ok" : "fail";
     parts.push(`idle=${res.idle.ok ? cpu : "fail"}`);
   }
+  if (res.notifySmoke) {
+    parts.push(`notify=${res.notifySmoke.ok ? "ok" : "fail"}`);
+  }
   if (!res.ok && res.error) {
     parts.push(`err=${res.error}`);
   }
@@ -480,7 +484,8 @@ export function formatPrSummaryLine(report: PreflightReport): string {
         : res.idle && !res.idle.ok
           ? ", idle FAIL"
           : "";
-    return `${res.os} ${res.ok ? "PASS" : "FAIL"} (${pass}/${pass + fail}${fmt}${idle}, ${formatDuration(res.ms)})`;
+    const notify = res.notifySmoke && !res.notifySmoke.ok ? ", notify FAIL" : "";
+    return `${res.os} ${res.ok ? "PASS" : "FAIL"} (${pass}/${pass + fail}${fmt}${idle}${notify}, ${formatDuration(res.ms)})`;
   });
   if (report.gated) {
     const g = report.gated;

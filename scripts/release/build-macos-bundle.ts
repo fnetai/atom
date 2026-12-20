@@ -5,7 +5,7 @@
 // `ditto -c -k --keepParent --norsrc --noextattr` (asserting zero `__MACOSX/` or `._*` entries).
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseVersion } from "../../src/cli/release";
@@ -41,32 +41,89 @@ export function bundleVersionsFor(version: string): { shortVersion: string; bund
   return { shortVersion, bundleVersion };
 }
 
+const BUNDLE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{1,127}$/;
+const MACOS_LSREGISTER_BIN =
+  "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+function validateBundleId(id: string): string {
+  if (!BUNDLE_ID_RE.test(id)) {
+    throw new Error(`Invalid macOS CFBundleIdentifier: ${id}`);
+  }
+  return id;
+}
+
 /** DI15: renders `Contents/Info.plist` from `packaging/macos/Info.plist.in`. */
 export function renderInfoPlist(
   version: string,
-  options: { hasAssetsCar?: boolean; templatePath?: string } = {},
+  options: { hasAssetsCar?: boolean; templatePath?: string; bundleId?: string } = {},
 ): string {
   const { shortVersion, bundleVersion } = bundleVersionsFor(version);
   const template = readFileSync(options.templatePath ?? DEFAULT_PLIST_TEMPLATE, "utf8");
   const iconNameEntry = options.hasAssetsCar
     ? "  <key>CFBundleIconName</key>\n  <string>avioos</string>\n"
     : "";
-  return template
+  let rendered = template
     .replace("__SHORT_VERSION__", xmlEscape(shortVersion))
     .replace("__BUNDLE_VERSION__", xmlEscape(bundleVersion))
     .replace("__ICON_NAME_ENTRY__", iconNameEntry)
     .replace("__MIN_MACOS_VERSION__", xmlEscape(MIN_MACOS_VERSION));
+  if (options.bundleId !== undefined) {
+    const id = validateBundleId(options.bundleId);
+    rendered = rendered.replace(
+      /(<key>CFBundleIdentifier<\/key>\s*<string>)[^<]+(<\/string>)/,
+      `$1${xmlEscape(id)}$2`,
+    );
+  }
+  return rendered;
 }
 
 /** AG15, DI15: renders `Contents/Helpers/avioos-notify.app/Contents/Info.plist`. */
 export function renderNotifyInfoPlist(
   version: string,
-  options: { hasAssetsCar?: boolean; templatePath?: string } = {},
+  options: { hasAssetsCar?: boolean; templatePath?: string; bundleId?: string } = {},
 ): string {
   return renderInfoPlist(version, {
     hasAssetsCar: options.hasAssetsCar,
     templatePath: options.templatePath ?? DEFAULT_NOTIFY_PLIST_TEMPLATE,
+    bundleId: options.bundleId,
   });
+}
+
+/**
+ * #188: best-effort LaunchServices cleanup for test-created `.app` bundles under `rootDir`.
+ * Walks deepest-first so nested helpers (`avioos-notify.app`) unregister before their outer app.
+ */
+export function unregisterTestBundlesUnder(rootDir: string): void {
+  if (process.platform !== "darwin" || !existsSync(MACOS_LSREGISTER_BIN)) return;
+  try {
+    const st = lstatSync(rootDir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return;
+  } catch {
+    return;
+  }
+  const bundles: string[] = [];
+  const walk = (dir: string) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      const full = join(dir, entry.name);
+      walk(full);
+      if (entry.name.endsWith(".app")) bundles.push(full);
+    }
+  };
+  walk(rootDir);
+  for (const app of bundles) {
+    try {
+      Bun.spawnSync([MACOS_LSREGISTER_BIN, "-u", app], { stdout: "ignore", stderr: "ignore" });
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
 }
 
 /** AG15, DI15: compiles `packaging/macos/notify/main.swift` via `/usr/bin/swiftc` for macOS arm64. */
@@ -179,6 +236,10 @@ export interface AssembleBundleInput {
   notifyTemplatePath?: string;
   /** AG15: embed `Contents/Helpers/avioos-notify.app` (defaults to true on macOS or when `notifyBinaryPath` is passed). */
   includeNotifyHelper?: boolean;
+  /** Test-only override for outer `CFBundleIdentifier` (defaults to `com.avioos.avioos`). */
+  bundleId?: string;
+  /** Test-only override for nested helper `CFBundleIdentifier` (defaults to `com.avioos.avioos.notify` or `<bundleId>.notify`). */
+  notifyBundleId?: string;
 }
 
 /**
@@ -219,10 +280,14 @@ export function assembleMacBundle(input: AssembleBundleInput): void {
   chmodSync(dstBin, 0o755);
 
   const plistPath = join(contentsDir, "Info.plist");
-  writeFileSync(plistPath, renderInfoPlist(input.version, { hasAssetsCar, templatePath: input.templatePath }), {
-    encoding: "utf8",
-    mode: 0o644,
-  });
+  writeFileSync(
+    plistPath,
+    renderInfoPlist(input.version, { hasAssetsCar, templatePath: input.templatePath, bundleId: input.bundleId }),
+    {
+      encoding: "utf8",
+      mode: 0o644,
+    },
+  );
   chmodSync(plistPath, 0o644);
 
   const dstIcns = join(resourcesDir, "avioos.icns");
@@ -263,9 +328,15 @@ export function assembleMacBundle(input: AssembleBundleInput): void {
     }
 
     notifyPlistPath = join(helperContentsDir, "Info.plist");
+    const effectiveNotifyBundleId =
+      input.notifyBundleId ?? (input.bundleId !== undefined ? `${input.bundleId}.notify` : undefined);
     writeFileSync(
       notifyPlistPath,
-      renderNotifyInfoPlist(input.version, { hasAssetsCar, templatePath: input.notifyTemplatePath }),
+      renderNotifyInfoPlist(input.version, {
+        hasAssetsCar,
+        templatePath: input.notifyTemplatePath,
+        bundleId: effectiveNotifyBundleId,
+      }),
       { encoding: "utf8", mode: 0o644 },
     );
     chmodSync(notifyPlistPath, 0o644);

@@ -628,6 +628,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     const helperCalls: HelperRequest[] = [];
     let perm: NotificationPermission = "not_asked";
     let denyNextRequest = false;
+    let failNextRequest = false;
     const macAtom = await start(readSettings({ AVIOOS_SETTINGS: settingsPath }), log, {
       notifications: {
         platform: "darwin",
@@ -635,6 +636,10 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
           helperCalls.push(req);
           if (req.op === "status") return { ok: true, status: perm, outcome: "ok" };
           if (req.op === "request") {
+            if (failNextRequest) {
+              failNextRequest = false;
+              return { ok: false, outcome: "request_failed" };
+            }
             perm = denyNextRequest ? "denied" : "allowed";
             return { ok: true, status: perm, outcome: "ok" };
           }
@@ -713,11 +718,31 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
         await p.until(`document.body.textContent.includes(${JSON.stringify(WAITING_WORDS.notifyPrompt)})`),
       ).toBe(true);
 
-      // Click "Turn on" -> requests permission, delivers count=1, hides prompt!
+      // 1a. #188: when macOS helper fails `request`, Waiting shows a plain-English failure banner (role="alert")
+      // with "Try again" + "Not now", keeps the waiting list intact, and retries cleanly!
+      failNextRequest = true;
       await p.evaluate(`[...document.querySelectorAll(".banner-action")].find(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyTurnOn)}).click()`);
       expect(
-        await p.until(`!document.body.textContent.includes(${JSON.stringify(WAITING_WORDS.notifyPrompt)})`),
+        await p.until(`document.querySelector('.banner.failure[role="alert"]')?.textContent?.includes(${JSON.stringify(WAITING_WORDS.notifyRequestFailed)}) ?? false`),
       ).toBe(true);
+      expect(
+        await p.evaluate<boolean>(`document.querySelector(".ask-row")?.textContent?.includes("Mac Helper Agent") ?? false`),
+      ).toBe(true);
+      expect(
+        await p.evaluate<boolean>(`[...document.querySelectorAll(".banner.failure .banner-action")].some(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyTryAgain)})`),
+      ).toBe(true);
+
+      // Focus and activate "Try again" -> banner stays mounted while retrying, succeeds, hides failure banner,
+      // and UX4 recovers focus to the view title instead of dropping it to document.body!
+      await p.evaluate(`(() => {
+        const btn = [...document.querySelectorAll(".banner.failure .banner-action")].find(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyTryAgain)});
+        btn.focus();
+        btn.click();
+      })()`);
+      expect(
+        await p.until(`document.querySelector(".banner.failure") === null && !document.body.textContent.includes(${JSON.stringify(WAITING_WORDS.notifyPrompt)})`),
+      ).toBe(true);
+      expect(await p.until(`document.activeElement?.classList?.contains("top-bar-title") === true`)).toBe(true);
       expect(helperCalls.some(c => c.op === "request")).toBe(true);
       expect(helperCalls.some(c => c.op === "notify" && c.count === 1 && c.profile === "maclocal")).toBe(true);
 
@@ -736,10 +761,27 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       expect(await p.evaluate<string>(`document.activeElement?.id`)).toBe("you-notify-mac");
       expect(helperCalls).toEqual([{ op: "clear-all" }]);
 
-      // 4. Toggle switch ON when macOS permission is denied -> shows calm System Settings note & zero overflow on phone dark!
+      // 3b. #188: Toggle switch ON when macOS helper fails `request` -> stays aria-checked="false",
+      // displays plain-English error under #you-notify-mac-error, and keeps focus on #you-notify-mac!
+      perm = "not_asked";
+      failNextRequest = true;
+      await p.evaluate(`document.querySelector("#you-notify-mac").focus()`);
+      await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+      expect(
+        await p.until(`document.querySelector("#you-notify-mac-error")?.textContent?.includes(${JSON.stringify(AGENT_WORDS.notifyRequestFailed)}) ?? false`),
+      ).toBe(true);
+      expect(await p.evaluate<string>(`document.querySelector("#you-notify-mac")?.getAttribute("aria-checked")`)).toBe("false");
+      expect(await p.evaluate<string>(`document.activeElement?.id`)).toBe("you-notify-mac");
+
+      // 4. Toggle switch ON when macOS permission is denied -> clears error, shows calm System Settings note & zero overflow on phone dark!
       denyNextRequest = true;
       await p.evaluate(`document.querySelector("#you-notify-mac").click()`);
-      expect(await p.until(`document.querySelector("#you-notify-mac")?.getAttribute("aria-checked") === "true"`)).toBe(true);
+      expect(
+        await p.until(
+          `document.querySelector("#you-notify-mac")?.getAttribute("aria-checked") === "true" && (document.querySelector("#you-notify-mac-error")?.textContent?.trim() ?? "") === ""`,
+        ),
+      ).toBe(true);
       expect(
         await p.until(`document.body.textContent.includes(${JSON.stringify(AGENT_WORDS.notifyDeniedHint)})`),
       ).toBe(true);

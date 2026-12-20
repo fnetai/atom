@@ -177,6 +177,12 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
     expect(formatDuration(12_340)).toBe("12.3s");
     expect(formatDuration(372_000)).toBe("6m12s");
     expect(formatOsSummaryLine(mac)).toBe("macos:   PASS  tests=1703/1703 | formats=10/10 | bench=ok | idle=0.00s (6m12s)");
+    expect(formatOsSummaryLine({ ...mac, notifySmoke: { ok: true, ms: 900, detail: "not_asked" } })).toBe(
+      "macos:   PASS  tests=1703/1703 | formats=10/10 | bench=ok | idle=0.00s | notify=ok (6m12s)",
+    );
+    expect(formatOsSummaryLine({ ...mac, ok: false, error: "notify-smoke", notifySmoke: { ok: false, ms: 900 } })).toBe(
+      "macos:   FAIL  tests=1703/1703 | formats=10/10 | bench=ok | idle=0.00s | notify=fail | err=notify-smoke (6m12s)",
+    );
 
     const report: PreflightReport = {
       ok: true,

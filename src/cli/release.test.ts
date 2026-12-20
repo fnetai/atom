@@ -6,10 +6,11 @@
 // All cryptographic tests strictly use ephemeral Ed25519 keys generated in memory / temp dirs.
 
 import { afterAll, describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { assembleMacBundle, compileNotifyHelperCached, zipMacBundle } from "../../scripts/release/build-macos-bundle";
+import { assembleMacBundle, compileNotifyHelperCached, unregisterTestBundlesUnder, zipMacBundle } from "../../scripts/release/build-macos-bundle";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { makeReleaseKeys } from "../../scripts/release/make-keys";
 import { renderHomebrewFormula } from "../../scripts/release/render-homebrew";
@@ -37,7 +38,13 @@ import { buildTestMacBundleZip } from "./testing-zip";
 
 const repoRoot = realpathSync(join(dirname(import.meta.path), "../.."));
 const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "av-rel-")));
-afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }));
+// #188: never register production `com.avioos.avioos*` bundle IDs from tests.
+const TEST_BUNDLE_ID = `com.avioos.test.${randomBytes(4).toString("hex")}`;
+const TEST_NOTIFY_BUNDLE_ID = `${TEST_BUNDLE_ID}.notify`;
+afterAll(() => {
+  unregisterTestBundlesUnder(tmpRoot);
+  rmSync(tmpRoot, { recursive: true, force: true });
+});
 
 function releaseNotifyBin(): string {
   return compileNotifyHelperCached();
@@ -64,7 +71,14 @@ function makeArtifactDir(label: string, payloadSeed = "avioos-binary-bytes"): {
         const appTmp = join(dir, `.app-${target}`, "avioos.app");
         const zipOut = join(dir, asset);
         writeFileSync(binTmp, raw, { mode: 0o755 });
-        assembleMacBundle({ binaryPath: binTmp, outAppPath: appTmp, version: "1.0.0", notifyBinaryPath: releaseNotifyBin() });
+        assembleMacBundle({
+          binaryPath: binTmp,
+          outAppPath: appTmp,
+          version: "1.0.0",
+          notifyBinaryPath: releaseNotifyBin(),
+          bundleId: TEST_BUNDLE_ID,
+          notifyBundleId: TEST_NOTIFY_BUNDLE_ID,
+        });
         const helperTmp = join(appTmp, "Contents", "Helpers", "avioos-notify.app");
         const hcs = Bun.spawnSync(["/usr/bin/codesign", "--force", "--sign", "-", helperTmp], { stdout: "pipe", stderr: "pipe" });
         if (hcs.exitCode !== 0) throw new Error(`ad-hoc helper codesign failed: ${hcs.stderr.toString()}`);
@@ -926,13 +940,29 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       };
       const installBin = join(tmpRoot, "clean-bin");
       const installAppDir = join(tmpRoot, "clean-apps");
-      // On macOS, install.sh fails closed when APPLE_TEAM_ID is empty (DI15).
+      const lsregisterLog = join(tmpRoot, "lsregister.log");
+      const fakeLsregister = join(tmpRoot, "fake-lsregister");
+      writeFileSync(fakeLsregister, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${lsregisterLog}"\nexit 0\n`, { mode: 0o755 });
+      // On macOS, install.sh fails closed when APPLE_TEAM_ID is empty (DI15) or AVIOOS_LSREGISTER is invalid (#188).
       let runScriptPath = scriptPath;
       if (process.platform === "darwin") {
+        const badLsr = await runAsync(["sh", scriptPath], {
+          ...process.env,
+          AVIOOS_LSREGISTER: "relative/lsregister",
+          AVIOOS_INSTALL_DIR: join(tmpRoot, "bad-lsr-bin"),
+          AVIOOS_APP_DIR: join(tmpRoot, "bad-lsr-apps"),
+          AVIOOS_DOWNLOAD_BASE: `https://127.0.0.1:${srv.port}`,
+          CURL_CA_BUNDLE: certPath,
+          PATH: "/usr/bin:/bin:/usr/sbin",
+        });
+        expect(badLsr.exitCode).not.toBe(0);
+        expect(badLsr.stderr).toContain("AVIOOS_LSREGISTER must be an absolute path");
+
         const unpinnedPath = join(tmpRoot, "install-unpinned.sh");
         writeFileSync(unpinnedPath, scriptText.replace(`APPLE_TEAM_ID="${BUILTIN_APPLE_TEAM_ID}"`, 'APPLE_TEAM_ID=""'), { mode: 0o755 });
         const failUnpinned = await runAsync(["sh", unpinnedPath], {
           ...process.env,
+          AVIOOS_LSREGISTER: fakeLsregister,
           AVIOOS_INSTALL_DIR: installBin,
           AVIOOS_APP_DIR: installAppDir,
           AVIOOS_DOWNLOAD_BASE: `https://127.0.0.1:${srv.port}`,
@@ -949,17 +979,18 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
           .replace(`APPLE_TEAM_ID="${BUILTIN_APPLE_TEAM_ID}"`, 'APPLE_TEAM_ID="TESTTEAM01"')
           .replace(
             `CODESIGN_REQ='=anchor apple generic and identifier "com.avioos.avioos" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "'"$APPLE_TEAM_ID"'"'`,
-            `CODESIGN_REQ='=identifier "com.avioos.avioos"'`,
+            `CODESIGN_REQ='=identifier "${TEST_BUNDLE_ID}"'`,
           )
           .replace(
             `HELPER_CODESIGN_REQ='=anchor apple generic and identifier "com.avioos.avioos.notify" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "'"$APPLE_TEAM_ID"'"'`,
-            `HELPER_CODESIGN_REQ='=identifier "com.avioos.avioos.notify"'`,
+            `HELPER_CODESIGN_REQ='=identifier "${TEST_NOTIFY_BUNDLE_ID}"'`,
           );
         writeFileSync(runScriptPath, patched, { mode: 0o755 });
       }
       const okRun = await runAsync(["sh", runScriptPath], {
         ...process.env,
         HOME: join(tmpRoot, "clean-home"),
+        AVIOOS_LSREGISTER: fakeLsregister,
         AVIOOS_INSTALL_DIR: installBin,
         AVIOOS_APP_DIR: installAppDir,
         AVIOOS_DOWNLOAD_BASE: `https://127.0.0.1:${srv.port}`,
@@ -973,10 +1004,15 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       if (process.platform === "darwin") {
         expect(existsSync(join(installAppDir, "avioos.app/Contents/MacOS/avioos"))).toBe(true);
         expect(okRun.stdout).toContain("~/.zshrc");
+        // #188: install.sh registers BOTH avioos.app and nested Contents/Helpers/avioos-notify.app!
+        const lsrLines = readFileSync(lsregisterLog, "utf8").trim().split("\n");
+        expect(lsrLines).toContain(`-f ${join(installAppDir, "avioos.app")}`);
+        expect(lsrLines).toContain(`-f ${join(installAppDir, "avioos.app", "Contents", "Helpers", "avioos-notify.app")}`);
         // Re-install over existing avioos.app must NOT nest avioos.app/avioos.app!
         const reinstallRun = await runAsync(["sh", runScriptPath], {
           ...process.env,
           HOME: join(tmpRoot, "clean-home"),
+          AVIOOS_LSREGISTER: fakeLsregister,
           AVIOOS_INSTALL_DIR: installBin,
           AVIOOS_APP_DIR: installAppDir,
           AVIOOS_DOWNLOAD_BASE: `https://127.0.0.1:${srv.port}`,
@@ -994,6 +1030,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       const badBin = join(tmpRoot, "bad-sha-bin");
       const badRun = await runAsync(["sh", runScriptPath], {
         ...process.env,
+        AVIOOS_LSREGISTER: fakeLsregister,
         AVIOOS_INSTALL_DIR: badBin,
         AVIOOS_APP_DIR: join(tmpRoot, "bad-sha-apps"),
         AVIOOS_DOWNLOAD_BASE: `https://127.0.0.1:${srv.port}`,
@@ -1082,12 +1119,14 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       };
       const releaseHost = `https://127.0.0.1:${hostSrv.port}`;
       const betaScriptPath = process.platform === "darwin" ? join(tmpRoot, "install-mac-test.sh") : scriptPath;
+      const betaLsregister = join(tmpRoot, "fake-lsregister");
 
       // Auto-fallback to beta when /releases/latest redirects to /releases and stable is absent.
       const betaBin = join(tmpRoot, "beta-fallback-bin");
       const betaRun = await runAsync(["sh", betaScriptPath], {
         ...process.env,
         HOME: join(tmpRoot, "beta-home"),
+        AVIOOS_LSREGISTER: betaLsregister,
         AVIOOS_INSTALL_DIR: betaBin,
         AVIOOS_APP_DIR: join(tmpRoot, "beta-apps"),
         AVIOOS_RELEASE_HOST: releaseHost,
@@ -1107,6 +1146,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       const explicitBetaRun = await runAsync(["sh", betaScriptPath], {
         ...process.env,
         HOME: join(tmpRoot, "explicit-beta-home"),
+        AVIOOS_LSREGISTER: betaLsregister,
         AVIOOS_CHANNEL: "beta",
         AVIOOS_INSTALL_DIR: explicitBetaBin,
         AVIOOS_APP_DIR: join(tmpRoot, "explicit-beta-apps"),
@@ -1123,6 +1163,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
         const failBin = join(tmpRoot, `beta-fail-${mode}`);
         const failRun = await runAsync(["sh", scriptPath], {
           ...process.env,
+          AVIOOS_LSREGISTER: betaLsregister,
           AVIOOS_INSTALL_DIR: failBin,
           AVIOOS_RELEASE_HOST: releaseHost,
           CURL_CA_BUNDLE: certPath,
@@ -1159,6 +1200,8 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(formula).toContain('bin.install binary => "avioos"');
     expect(formula).toContain("def post_install");
     expect(formula).toContain("lsregister");
+    expect(formula).toContain('quiet_system lsregister, "-f", "#{opt_prefix}/avioos.app"');
+    expect(formula).toContain("avioos.app/Contents/Helpers/avioos-notify.app");
     expect(formula).toContain("avioos start");
     expect(formula).not.toContain("service do"); // DI11: never starts a service automatically.
     const templateFormula = readFileSync(join(repoRoot, "packaging/homebrew/avioos.rb"), "utf8");

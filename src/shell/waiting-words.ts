@@ -71,7 +71,9 @@ export const WAITING_WORDS = {
   insideLabel: "Inside",
   notifyPrompt: "Get a notification on this Mac when something is waiting for you.",
   notifyTurnOn: "Turn on",
+  notifyTryAgain: "Try again",
   notifyNotNow: "Not now",
   notifyEnabled: "Notifications are on for this Mac.",
   notifyDenied: "Notifications are turned off in System Settings.",
+  notifyRequestFailed: "macOS couldn’t turn on notifications for avioos. Check System Settings › Notifications, or reinstall avioos.",
 } as const;

@@ -663,4 +663,65 @@ describe("AG15: macOS local notification controller and routes", () => {
 
     await atom.stop();
   });
+
+  test("#188: macOS request_failed / timeout / spawn_failed reverts persisted enabled=false, returns request_failed=true, and retries cleanly", async () => {
+    const calls: HelperRequest[] = [];
+    let failOutcome: "request_failed" | "timeout" | "spawn_failed" | null = "request_failed";
+    let permission: NotificationPermission = "not_asked";
+
+    const runner = async (req: HelperRequest): Promise<HelperResult> => {
+      calls.push(req);
+      if (req.op === "status") return { ok: true, status: permission, outcome: "ok" };
+      if (req.op === "request") {
+        if (failOutcome !== null) {
+          return { ok: false, outcome: failOutcome };
+        }
+        permission = "allowed";
+        return { ok: true, status: "allowed", outcome: "ok" };
+      }
+      return { ok: true, outcome: "ok" };
+    };
+    const silentLog: Log = { info: () => {}, error: () => {} };
+
+    const prof = createLocalProfileDir("macfail");
+    const atom = await start(readSettings({ AVIOOS_SETTINGS: prof.settingsPath }), silentLog, {
+      notifications: { platform: "darwin", runner, rateCapMs: 80 },
+    });
+    startedAtoms.push(atom);
+    const owner = await completeSetup(atom, "ada", "ada-pass-12345");
+
+    for (const outcome of ["request_failed", "timeout", "spawn_failed"] as const) {
+      failOutcome = outcome;
+      const res = await apiJson(owner.origin, "POST", "/api/v1/system/notifications", {
+        cookie: owner.cookie,
+        guard: owner.guard,
+        body: { enabled: true },
+      });
+      expect(res.status).toBe(200);
+      expect(res.data).toEqual({
+        supported: true,
+        enabled: false,
+        permission: "not_asked",
+        request_failed: true,
+      });
+      // Persisted state reverted so subsequent GET stays clean and honest.
+      expect(readNotificationProfileState(prof.profileDir)).toEqual({ owner: owner.userId, enabled: false });
+      const getAfter = await apiJson(owner.origin, "GET", "/api/v1/system/notifications", { cookie: owner.cookie });
+      expect(getAfter.status).toBe(200);
+      expect(getAfter.data).toEqual({ supported: true, enabled: false, permission: "not_asked" });
+    }
+
+    // Retry after LaunchServices/usernoted recovers succeeds cleanly without request_failed!
+    failOutcome = null;
+    const retry = await apiJson(owner.origin, "POST", "/api/v1/system/notifications", {
+      cookie: owner.cookie,
+      guard: owner.guard,
+      body: { enabled: true },
+    });
+    expect(retry.status).toBe(200);
+    expect(retry.data).toEqual({ supported: true, enabled: true, permission: "allowed" });
+    expect(readNotificationProfileState(prof.profileDir)).toEqual({ owner: owner.userId, enabled: true });
+
+    await atom.stop();
+  });
 });
