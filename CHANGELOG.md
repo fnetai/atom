@@ -5,6 +5,10 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 
 ## Unreleased
 
+## 0.1.0-beta.6
+
+Fixes: #160, #161
+
 - Confirmation sheets whose action removes, deletes, or stops something now always open with focus on **Cancel** and ignore **Enter**, and removing a key in **You** or **You › Agents** now asks for confirmation first.
 - The package registry now accepts only `bun` and `rust` runtimes (an omitted `runtime` means `bun`), refusing `node` and other runtimes with `422 registry.runtime_unsupported` and a hint to rebuild on Bun.
 - On a Mac, avioos can now show a quiet native notification (`"1 request is waiting"` / `"N requests are waiting"`, with no agent, flow, or atom names on the lock screen) whenever a request waits for your local profile — clicking it opens **Waiting**, and you can turn notifications on or off anytime in **You › Notifications**.
