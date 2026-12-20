@@ -48,6 +48,7 @@ queries:
   - "merge queue"
   - "gh pr merge --auto --squash"
   - "bun run test:fast"
+  - "bun run preflight"
   - "fast tier"
   - "full tier"
   - "ATOM_TEST_TIER"
@@ -106,14 +107,17 @@ A change is merged when its tests pass and what the roles found is fixed or answ
 - **On a pull request (`pull_request`)**: `scripts/ci/tier.ts` plans the fast tier on Ubuntu (`ATOM_TEST_TIER=fast`, under five minutes: typecheck + tests on a new store, skipping Chrome). Changes to the kernel, store, fixtures, `contract/**`, `.bun-version`, `bun.lock`, or `package.json` widen it with one Ubuntu leg per store format (`ATOM_TEST_FORMATS=<n> bun test src/kernel/kernel.test.ts`, RT2). Docs-only changes (`.justai/**`, `**/*.md` other than `CHANGELOG.md`, `LICENSE`) skip all legs. A new push cancels the pull request's earlier in-flight run.
 - **In the merge queue (`merge_group`), nightly (`schedule`), and on demand (`workflow_dispatch`)**: the full tier runs on Ubuntu and macOS (`ATOM_TEST_TIER=full`: typecheck, every test across every store format and Chrome, `bun bench/targets.ts 3`, and DI14's idle bound `bun run build` + `bun scripts/check-idle.ts --bin ./avioos`). A failure on `main` (`schedule` or `workflow_dispatch`) opens or updates a `main-red` issue (RT4). macOS runs on `macos-26` (or `vars.RUNNER_MACOS` when set), matching the macOS 26 (Tahoe) Apple silicon floor (A56).
 
-Before pushing, run the fast tier locally (RT6):
+Before opening a pull request, run the full local preflight across macOS and Linux Docker in parallel (every PR body carries the printed `Preflight PASS (...)` summary line so the merge queue confirms rather than discovers):
 
 ```sh
 bun install --frozen-lockfile
-bun run test:fast          # same tier.ts plan as a pull request (typecheck + fast tests + any widened formats)
+bun run preflight          # full suite on macOS + Linux Docker (all store formats in parallel, Chrome, bench, build, idle)
+bun run preflight --pg     # also run gated PostgreSQL kernel tests (or --cluster for the full cluster suite)
 ```
 
-To run the full suite locally:
+For quick iteration before preflight, `bun run test:fast` runs the same `tier.ts` plan as a pull request (`RT6`). `scripts/preflight/run.ts` accepts `--os macos,linux,windows` (the `windows` seam probes the shared Windows 11 VM lock/workdir and turns on in full in the Windows 11 chapter) and checks that no `com.avioos.test=1` Docker containers remain afterward.
+
+To run the full suite steps manually on one machine:
 
 ```sh
 bun run typecheck          # bun check, then bun check -p src/shell

@@ -1,0 +1,171 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import {
+  ALL_OSES,
+  DEFAULT_OSES,
+  defaultImageTag,
+  encodePowerShellCommand,
+  extractPreflightJson,
+  formatDuration,
+  formatOsSummaryLine,
+  formatPrSummaryLine,
+  isTransientPrlctlError,
+  JSON_BEGIN,
+  JSON_END,
+  MIN_DOCKER_FREE_MB,
+  parseBunTestOutput,
+  parseDockerFreeMb,
+  parseIdleOutput,
+  parsePreflightArgs,
+  topSlowestFiles,
+  type OsPreflightResult,
+  type PreflightReport,
+} from "./lib";
+
+const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+
+describe("P2: scripts/preflight harness helpers and image parity", () => {
+  test("parsePreflightArgs defaults to macos+linux, validates 3-OS seam and flags", () => {
+    const def = parsePreflightArgs([], "1.5.0");
+    expect(def.oses).toEqual([...DEFAULT_OSES]);
+    expect(def.formatJobs).toBe(4);
+    expect(def.image).toBe("atom-preflight:bun1.5.0");
+    expect(def.vmName).toBe("Windows 11");
+    expect(def.pg).toBe(false);
+    expect(def.cluster).toBe(false);
+
+    const all = parsePreflightArgs(
+      ["--os", "macos,linux,windows", "--format-jobs", "6", "--image", "atom-preflight:custom", "--build-image", "--vm", "Win11", "--pg", "--cluster", "--json"],
+      "1.5.0",
+    );
+    expect(all.oses).toEqual([...ALL_OSES]);
+    expect(all.formatJobs).toBe(6);
+    expect(all.image).toBe("atom-preflight:custom");
+    expect(all.buildImage).toBe(true);
+    expect(all.vmName).toBe("Win11");
+    expect(all.pg).toBe(true);
+    expect(all.cluster).toBe(true);
+    expect(all.json).toBe(true);
+
+    expect(() => parsePreflightArgs(["--os", "freebsd"], "1.5.0")).toThrow(/Unknown OS/);
+    expect(() => parsePreflightArgs(["--format-jobs", "0"], "1.5.0")).toThrow(/Invalid --format-jobs/);
+    expect(() => parsePreflightArgs(["--format-jobs", "99"], "1.5.0")).toThrow(/Invalid --format-jobs/);
+    expect(() => parsePreflightArgs(["--unknown"], "1.5.0")).toThrow(/Unknown option/);
+    expect(defaultImageTag("1.5.0\n")).toBe("atom-preflight:bun1.5.0");
+  });
+
+  test("PowerShell UTF-16LE encoding and transient prlctl error matching", () => {
+    const b64 = encodePowerShellCommand("Write-Output 'ok'");
+    expect(Buffer.from(b64, "base64").toString("utf16le")).toBe("Write-Output 'ok'");
+    expect(isTransientPrlctlError("Failed to execute the operation: Unable to open new session")).toBe(true);
+    expect(isTransientPrlctlError("PrlJob_GetResult failed")).toBe(true);
+    expect(isTransientPrlctlError("GetRetCode: Invalid argument")).toBe(true);
+    expect(isTransientPrlctlError("exit code 1: assertion failed")).toBe(false);
+  });
+
+  test("parseBunTestOutput extracts counts and per-file timings from both TTY and CI formats", () => {
+    const sample = [
+      "src/server/a.test.ts:",
+      "✓ suite > test 1 [120.50ms]",
+      "✓ suite > test 2 [80.00ms]",
+      "",
+      "src/server/b.test.ts:",
+      "(pass) suite > test 3 [500.25ms]",
+      "(fail) suite > test 4 [15.00ms]",
+      "",
+      " 3 pass",
+      " 1 fail",
+      " 2 skip",
+    ].join("\n");
+    const parsed = parseBunTestOutput(sample);
+    expect(parsed.pass).toBe(3);
+    expect(parsed.fail).toBe(1);
+    expect(parsed.skip).toBe(2);
+    const top = topSlowestFiles(parsed.files, 2);
+    expect(top).toEqual([
+      { file: "src/server/b.test.ts", ms: 515.25, tests: 2 },
+      { file: "src/server/a.test.ts", ms: 200.5, tests: 2 },
+    ]);
+
+    // FORCE_COLOR=1 ANSI SGR escape sequences must be stripped cleanly.
+    const colored = [
+      "\x1b[1msrc/server/c.test.ts:\x1b[0m",
+      "\x1b[0m\x1b[32m✓\x1b[0m suite > colored test \x1b[2m[42.50ms\x1b[0m\x1b[2m]\x1b[0m",
+      "\x1b[32m 1 pass\x1b[0m",
+      "\x1b[31m 0 fail\x1b[0m",
+    ].join("\n");
+    const parsedColored = parseBunTestOutput(colored);
+    expect(parsedColored.pass).toBe(1);
+    expect(parsedColored.fail).toBe(0);
+    expect(parsedColored.files).toEqual([{ file: "src/server/c.test.ts", ms: 42.5, tests: 1 }]);
+  });
+
+  test("parseIdleOutput, extractPreflightJson, parseDockerFreeMb, and summary formatting", () => {
+    expect(parseIdleOutput('noise\n{"platform":"linux","cpuSeconds":0.01,"childrenStart":0,"childrenEnd":0}\n')).toEqual({
+      cpuSeconds: 0.01,
+      childrenStart: 0,
+      childrenEnd: 0,
+    });
+    expect(parseIdleOutput("no json")).toBeNull();
+
+    expect(
+      parseDockerFreeMb("Filesystem     1048576-blocks      Used Available Capacity Mounted on\noverlay                 59998     12000     44900      22% /\n"),
+    ).toBe(44900);
+    expect(MIN_DOCKER_FREE_MB).toBe(2048);
+
+    const mac: OsPreflightResult = {
+      os: "macos",
+      ok: true,
+      ms: 372_000,
+      suite: { ok: true, ms: 200_000, pass: 940, fail: 0, skip: 17 },
+      kernelFresh: { ok: true, ms: 16_000, pass: 73, fail: 0, skip: 0 },
+      formats: { ok: true, ms: 150_000, passed: 10, total: 10, pass: 690, fail: 0, failedFormats: [] },
+      bench: { ok: true, ms: 25_000 },
+      build: { ok: true, ms: 300 },
+      idle: { ok: true, ms: 90_000, cpuSeconds: 0, childrenStart: 0, childrenEnd: 0 },
+      slowestFiles: [],
+    };
+    const wrapped = `logs...\n${JSON_BEGIN}\n${JSON.stringify(mac)}\n${JSON_END}\n`;
+    expect(extractPreflightJson(wrapped)).toEqual(mac);
+    expect(extractPreflightJson(`${JSON_BEGIN}\n{"truncated":\n${JSON_END}\n`)).toBeNull();
+
+    expect(formatDuration(450)).toBe("450ms");
+    expect(formatDuration(12_340)).toBe("12.3s");
+    expect(formatDuration(372_000)).toBe("6m12s");
+    expect(formatOsSummaryLine(mac)).toBe("macos:   PASS  tests=1703/1703 | formats=10/10 | bench=ok | idle=0.00s (6m12s)");
+
+    const report: PreflightReport = {
+      ok: true,
+      bunVersion: "1.5.0",
+      ms: 390_000,
+      results: [mac, { ...mac, os: "linux", ms: 385_000, idle: { ok: true, ms: 90_000, cpuSeconds: 0.01 } }],
+      dockerHygieneOk: true,
+      dockerLeftovers: [],
+    };
+    expect(formatPrSummaryLine(report)).toBe(
+      "Preflight PASS (Bun 1.5.0, 6m30s): macos PASS (1703/1703, 10/10 formats, idle 0.00s, 6m12s) | linux PASS (1703/1703, 10/10 formats, idle 0.01s, 6m25s)",
+    );
+  });
+
+  test("scripts/preflight/Dockerfile stays pinned to the same Bun version and base digest as root Dockerfile and .bun-version", () => {
+    const bunVersion = readFileSync(join(REPO_ROOT, ".bun-version"), "utf8").trim();
+    const rootDockerfile = readFileSync(join(REPO_ROOT, "Dockerfile"), "utf8");
+    const preflightDockerfile = readFileSync(join(REPO_ROOT, "scripts", "preflight", "Dockerfile"), "utf8");
+    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { scripts?: Record<string, string> };
+
+    const rootDigestMatch = /^ARG\s+BUN_IMAGE_DIGEST=(sha256:[0-9a-f]{64})\s*$/m.exec(rootDockerfile);
+    expect(rootDigestMatch).not.toBeNull();
+    const expectedFrom = `FROM oven/bun:${bunVersion}-debian@${rootDigestMatch![1]!}`;
+    expect(preflightDockerfile).toContain(expectedFrom);
+    expect(preflightDockerfile).toContain("CHROME_BIN=/usr/bin/chromium");
+    expect(pkg.scripts?.preflight).toBe("bun scripts/preflight/run.ts");
+
+    // Ensure inner.ts single-binary build flags stay aligned with package.json "build".
+    const innerSrc = readFileSync(join(REPO_ROOT, "scripts", "preflight", "inner.ts"), "utf8");
+    const buildFlags = (pkg.scripts?.build ?? "").match(/--[a-z-]+/g) ?? [];
+    for (const flag of buildFlags) {
+      expect(innerSrc).toContain(`"${flag}"`);
+    }
+  });
+});
