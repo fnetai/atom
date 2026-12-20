@@ -11,7 +11,7 @@ tags:
   - security
 
 summary: |
-  Chapter 1 (Agents), designed (rules AG1 to AG17); Parts 1a, 1b, 2a, 2b, 3a, 3b, 3c, and 4a built (AG1 to AG17:
+  Chapter 1 (Agents), built (rules AG1 to AG17, Parts 1a, 1b, 2a, 2b, 3a, 3b, 3c, 4a, and 4b):
   agents and their keys over the API and browser-approved `avioos agent create`,
   `avioos agent connect`, `avioos mcp --agent`, AG6's words on `/approve` and the CLI, AG17's
   rates of 120/min per agent and 240/min per owner's agents across every door — atomic approximate
@@ -33,8 +33,8 @@ summary: |
   AG15 macOS notification helper (`Contents/Helpers/avioos-notify.app`, fixed wording with zero names,
   profile-slug-only click-to-open `/waiting` without a LaunchAgent, local SQLite owner-only server
   controller with 10 s rate cap & immediate lower/clear, `You › Notifications` switch, and contextual
-  `Waiting` prompt; store format 11 and seed revision 14; Part 4b turns on inside-out helper signing in
-  release workflows). An AI agent becomes
+  `Waiting` prompt; store format 11 and seed revision 14), and Part 4b's default-on helper bundling plus
+  inside-out signing, zero-entitlement verification, and outer-only stapling in `.github/workflows/{release,dev-release}.yml`. An AI agent becomes
   someone of its own in Atom, under one person, its owner (not the owner of the installation,
   OW). What an agent may do is what its key, the agent and its owner allow together, asked at
   every call; it holds no grants of its own, names only permissions about atoms and opening
@@ -218,10 +218,9 @@ it pass unchanged. This is said here so that the first part of the build carries
 
 ## The rules
 
-Decided for the new Atom (kind new). **Built in Parts 1a, 1b, 2a, 2b, 3a, 3b, 3c, and 4a:** AG1 to AG17
-(store format 11, ST4; seed revision 14, SU5), with **Part 4b** remaining to turn on inside-out
-signing and verification for the nested macOS notification helper in `.github/workflows/{release,dev-release}.yml`.
-How each built rule is answered is in "As built (Part 1a)" through "As built (Part 4a)" below.
+Decided for the new Atom (kind new). **Built (Parts 1a, 1b, 2a, 2b, 3a, 3b, 3c, 4a, and 4b):** AG1 to AG17
+(store format 11, ST4; seed revision 14, SU5). How each built rule is answered is in "As built (Part 1a)"
+through "As built (Part 4b)" below.
 
 ### The agent
 
@@ -332,6 +331,12 @@ How each built rule is answered is in "As built (Part 1a)" through "As built (Pa
 | Server notification controller & routes (`AG15`, `DI14`) | `src/server/notifications/{profile,macos,routes}.ts`, `src/server/runs/asks.ts` (`countWaitingForUser`), `src/server/settings.ts` (`profileDir`), `src/server/signin/{gate,setup,welcome}.ts`, `src/server/start.ts`: records the profile owner on initial setup (`setUp` or `first` welcome) in owner-only `0600` non-symlink `<profileDir>/notifications.json`. Strictly gates delivery to macOS + local SQLite + loopback-only profile + safe helper inside `avioos.app` + active recorded owner + `enabled: true` (unrecorded or ambiguous >1-admin profiles stay silent; upgraded sole-admin local profiles may explicitly opt in via `You › Notifications`). Subscribes to `kernel.onCommit` (zero timers and zero helper spawns at idle, `DI14`), counts waiting held calls and flow asks together via `countWaitingForUser`, enforces a 10 s rate cap on increasing counts (coalesced; last count wins), sends count-lowering updates (`silent: true`) and `clear` immediately, clears all and stops spawning when switched off, uses minimal child env (`A37`) with 5 s timeout + `SIGKILL`, and logs count and fixed outcome enum only (zero IDs or names). Session-only, loopback-only `GET`/`POST /api/v1/system/notifications` enforces pre-auth `Origin: null` `403`, bearer `401`, `W11` guard, strict `{ enabled: boolean }` body, and `Cache-Control: no-store`. |
 | Shell `You › Notifications` & `Waiting` prompt (`AG15`, `OW15`, `SH4`) | `src/shell/views/you.tsx`, `src/shell/views/waiting.tsx`, `src/shell/ui/form-controls.tsx`, `src/shell/agent-words.ts`, `src/shell/waiting-words.ts`: adds a lazy `You › Notifications` section (`"Notify me on this Mac"` `<Toggle busy={...}>` retaining keyboard focus and announcing state changes, with a quiet `"Notifications are turned off in System Settings."` hint when enabled while denied) shown only to the eligible local Mac owner, plus a dismissible contextual `Waiting` banner (`"Get a notification on this Mac when something is waiting for you."` with `"Turn on"` / `"Not now"`, local error banner leaving the list intact, and focus recovery on dismissal) shown only when at least one item waits, notifications are enabled, and macOS permission is `not_asked`. Zero Home bytes or Home requests (`SH4`); all copy guarded in `src/server/shell-words.test.ts`. |
 
+## As built (Part 4b)
+
+| | |
+| --- | --- |
+| Default-on helper bundling & inside-out release signing (`AG15`, `DI6`, `DI15`) | `scripts/release/build-macos-bundle.ts`, `.github/workflows/release.yml`, `.github/workflows/dev-release.yml`, `src/cli/bundle.ts`, `install.sh`, `scripts/ci/workflows.test.ts`: enables `Contents/Helpers/avioos-notify.app` bundling by default on macOS (`--no-notify-helper` opt-out). In `release.yml`, signs nested `avioos-notify.app` FIRST with Developer ID, Hardened Runtime, secure timestamp, and **zero** entitlements (verified via `codesign --verify --strict -R` against pinned `com.avioos.avioos.notify` + `BUILTIN_APPLE_TEAM_ID`, `Identifier=com.avioos.avioos.notify`, `flags=.*(runtime)`, and `0` entitlement `<key>`s), then signs outer `avioos.app` SECOND (`allow-jit` only), re-verifies both, notarizes the whole outer `.zip`, staples and `spctl`-assesses outer `avioos.app` only (preserving the outer seal), and re-verifies both signatures before final zipping. In `dev-release.yml`, signs ad-hoc inside-out (`avioos-notify.app` then `avioos.app`), verifies both bundle IDs, and smoke-tests both binaries. `verifyMacBundleSignature` (`src/cli/bundle.ts`) and `install.sh` verify both `com.avioos.avioos` and nested `com.avioos.avioos.notify` against the pinned Team ID. |
+
 ## What people see
 
 What the design director set down for the build, so that people decide in two seconds and
@@ -412,8 +417,10 @@ words stay a person's (UX1 to UX22):
    `avioos.app/Contents/Helpers/avioos-notify.app`, LaunchServices helper registration & uninstall
    cleanup, server controller + profile metadata + `/api/v1/system/notifications`, and shell
    `You › Notifications` switch + `Waiting` contextual prompt (read by all five roles; zero
-   `.github/` edits). **4b** (next): inside-out signing, verification, and enabling the nested
-   helper by default in `.github/workflows/{release,dev-release}.yml` (read by the platform verifier).
+   `.github/` edits). **4b** (built): default-on helper bundling, inside-out Developer ID and
+   ad-hoc signing with zero helper entitlements, outer-only notarization stapling, pinned helper
+   signature verification in `bundle.ts` and `install.sh`, and `workflows.test.ts` guards (read by
+   the platform verifier and security reviewer).
 
 Each part is read by the roles `CLAUDE.md` names: contract, security, kernel (the store and the
 interface change), platform (where the bundle or a workflow changes), knowledge, and design
@@ -465,7 +472,9 @@ Built (Part 4a):
 - `src/cli/bundle.test.ts`: `AG15`, `DI15` `renderNotifyInfoPlist`, real macOS `swiftc` compile + embed of `Contents/Helpers/avioos-notify.app`, inside-out `codesign --verify --deep --strict`, ZIP extraction preserving `0755`, real compiled binary stdin rejection of malformed JSON / unknown ops / extra fields / bad profiles / bad counts / bad `silent`, explicit LaunchServices registration/unregistration of both outer and nested bundles, unsafe helper permission rejection, and `uninstall` `clear-all` before unregistration/removal;
 - `src/server/shell-agents.test.ts`, `src/server/shell-words.test.ts`, `src/server/shell-design.test.ts`, and `src/server/shell.test.ts`: real Chrome `Waiting` contextual notification prompt (`"Turn on"` -> requests permission & delivers count) and `You › Notifications` switch (on/off/`clear-all`/denied System Settings note), `OW15` wording guard, and `SH4` zero Home payload growth.
 
-Planned (Part 4b): inside-out helper signing & verification in `.github/workflows/{release,dev-release}.yml`.
+Built (Part 4b):
+- `scripts/ci/workflows.test.ts`: `AG15`, `DI15` enforces inside-out helper-first signing order in both `release.yml` and `dev-release.yml`, zero entitlements on `avioos-notify.app`, pinned `com.avioos.avioos.notify` verification, and outer-only stapling;
+- `src/cli/bundle.test.ts`: inside-out ad-hoc signing in `makeSignedBundleRelease` with default-on nested helper bundling, plus `verifyMacBundleSignature` enforcement of both outer `com.avioos.avioos` and nested `com.avioos.avioos.notify`.
 
 ## Related
 

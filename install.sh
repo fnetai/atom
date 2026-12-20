@@ -409,6 +409,23 @@ main() {
       printf 'avioos install: avioos.app failed macOS code-signature verification. Nothing was installed.\n' >&2
       exit 1
     fi
+    HELPERS_STAGE="${STAGE_DIR}/avioos.app/Contents/Helpers"
+    HELPER_STAGE="${HELPERS_STAGE}/avioos-notify.app"
+    if [ -L "$HELPERS_STAGE" ] || { [ -e "$HELPERS_STAGE" ] && [ ! -d "$HELPERS_STAGE" ]; }; then
+      printf 'avioos install: avioos.app Contents/Helpers failed integrity checks. Nothing was installed.\n' >&2
+      exit 1
+    fi
+    if [ -L "$HELPER_STAGE" ] || { [ -e "$HELPER_STAGE" ] && [ ! -d "$HELPER_STAGE" ]; }; then
+      printf 'avioos install: avioos-notify.app failed integrity checks. Nothing was installed.\n' >&2
+      exit 1
+    fi
+    if [ -d "$HELPER_STAGE" ]; then
+      HELPER_CODESIGN_REQ='=anchor apple generic and identifier "com.avioos.avioos.notify" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "'"$APPLE_TEAM_ID"'"'
+      if ! /usr/bin/codesign --verify --strict -R "$HELPER_CODESIGN_REQ" "$HELPER_STAGE" >/dev/null 2>&1; then
+        printf 'avioos install: avioos-notify.app failed macOS code-signature verification. Nothing was installed.\n' >&2
+        exit 1
+      fi
+    fi
 
     APP_PATH="${APP_DIR}/avioos.app"
     if [ -L "$APP_PATH" ] || { [ -e "$APP_PATH" ] && [ ! -d "$APP_PATH" ]; }; then

@@ -121,7 +121,7 @@ jobs:
             --define "__AVIOOS_COMMIT__=\"${AVIOOS_COMMIT}\"" \
             src/cli/main.ts --outfile "dist/avioos-${TARGET}"
           chmod 0755 "dist/avioos-${TARGET}"
-      - name: Assemble, ad-hoc sign, and zip macOS dev avioos.app (DI6, DI15)
+      - name: Assemble, ad-hoc sign, and zip macOS dev avioos.app (DI6, DI15, AG15)
         if: ${{ startsWith(matrix.target, 'darwin-') }}
         env:
           TARGET: ${{ matrix.target }}
@@ -132,8 +132,17 @@ jobs:
             --binary "dist/avioos-${TARGET}" \
             --version "${AVIOOS_VERSION}" \
             --out-app "dist/avioos.app"
+          HELPER_APP="dist/avioos.app/Contents/Helpers/avioos-notify.app"
+          if [ ! -x "${HELPER_APP}/Contents/MacOS/avioos-notify" ]; then
+            echo "Missing nested notification helper executable: ${HELPER_APP}/Contents/MacOS/avioos-notify" >&2
+            exit 1
+          fi
+          # Inside-out ad-hoc signing: nested avioos-notify.app FIRST, outer avioos.app SECOND.
+          /usr/bin/codesign --force --sign - "${HELPER_APP}"
+          /usr/bin/codesign --verify --strict -R '=identifier "com.avioos.avioos.notify"' "${HELPER_APP}"
           /usr/bin/codesign --force --sign - "dist/avioos.app"
           /usr/bin/codesign --verify --deep --strict -R '=identifier "com.avioos.avioos"' "dist/avioos.app"
+          /usr/bin/codesign --verify --strict -R '=identifier "com.avioos.avioos.notify"' "${HELPER_APP}"
           bun scripts/release/build-macos-bundle.ts \
             --zip-only "dist/avioos.app" \
             --out-zip "dist/avioos-${TARGET}.zip"
@@ -145,6 +154,13 @@ jobs:
           set -euo pipefail
           if [[ "${TARGET}" == darwin-* ]]; then
             "./dist/avioos.app/Contents/MacOS/avioos" --version --json
+            HELPER_RC=0
+            HELPER_OUT="$(printf '{"op":"unknown"}\n' | "./dist/avioos.app/Contents/Helpers/avioos-notify.app/Contents/MacOS/avioos-notify" --stdin)" || HELPER_RC=$?
+            if [ "${HELPER_RC}" -ne 1 ]; then
+              echo "Expected avioos-notify exit 1 for unknown op, got ${HELPER_RC}" >&2
+              exit 1
+            fi
+            printf '%s\n' "${HELPER_OUT}" | grep -q '"unknown_op"'
           else
             "./dist/avioos-${TARGET}" --version --json
           fi

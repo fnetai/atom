@@ -9,7 +9,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { assembleMacBundle, zipMacBundle } from "../../scripts/release/build-macos-bundle";
+import { assembleMacBundle, compileNotifyHelper, zipMacBundle } from "../../scripts/release/build-macos-bundle";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { makeReleaseKeys } from "../../scripts/release/make-keys";
 import { renderHomebrewFormula } from "../../scripts/release/render-homebrew";
@@ -39,6 +39,16 @@ const repoRoot = realpathSync(join(dirname(import.meta.path), "../.."));
 const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "av-rel-")));
 afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }));
 
+let cachedReleaseNotifyBin: string | null = null;
+function releaseNotifyBin(): string {
+  if (cachedReleaseNotifyBin === null || !existsSync(cachedReleaseNotifyBin)) {
+    const out = join(tmpRoot, ".compiled-release-notify");
+    compileNotifyHelper(out);
+    cachedReleaseNotifyBin = out;
+  }
+  return cachedReleaseNotifyBin;
+}
+
 function makeArtifactDir(label: string, payloadSeed = "avioos-binary-bytes"): {
   dir: string;
   rawByTarget: Record<ReleaseTarget, Uint8Array>;
@@ -54,12 +64,16 @@ function makeArtifactDir(label: string, payloadSeed = "avioos-binary-bytes"): {
     let archive: Uint8Array;
     if (isBundleTarget(target)) {
       if (process.platform === "darwin") {
-        // On macOS, assemble and ad-hoc sign a real `avioos.app` bundle so `install.sh` + `/usr/bin/codesign` runs end-to-end!
+        // On macOS, assemble and inside-out ad-hoc sign a real `avioos.app` bundle (with nested helper)
+        // so `install.sh` + `/usr/bin/codesign` runs end-to-end!
         const binTmp = join(dir, `.raw-${target}`);
         const appTmp = join(dir, `.app-${target}`, "avioos.app");
         const zipOut = join(dir, asset);
         writeFileSync(binTmp, raw, { mode: 0o755 });
-        assembleMacBundle({ binaryPath: binTmp, outAppPath: appTmp, version: "1.0.0" });
+        assembleMacBundle({ binaryPath: binTmp, outAppPath: appTmp, version: "1.0.0", notifyBinaryPath: releaseNotifyBin() });
+        const helperTmp = join(appTmp, "Contents", "Helpers", "avioos-notify.app");
+        const hcs = Bun.spawnSync(["/usr/bin/codesign", "--force", "--sign", "-", helperTmp], { stdout: "pipe", stderr: "pipe" });
+        if (hcs.exitCode !== 0) throw new Error(`ad-hoc helper codesign failed: ${hcs.stderr.toString()}`);
         const cs = Bun.spawnSync(["/usr/bin/codesign", "--force", "--sign", "-", appTmp], { stdout: "pipe", stderr: "pipe" });
         if (cs.exitCode !== 0) throw new Error(`ad-hoc codesign failed: ${cs.stderr.toString()}`);
         zipMacBundle(appTmp, zipOut);
@@ -337,7 +351,7 @@ describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, 
         }),
       "release.digest",
     );
-  });
+  }, 30_000);
 
   test("DI7 offline key rotation followed by a program several releases behind; dev & stable keys strictly isolated; `avioos channel dev` refused", async () => {
     const oldReleaseKey = generateTestKeyPair();
@@ -566,7 +580,7 @@ describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, 
     expect(compareVersions("1.0.0-beta.2", "1.0.0-beta.1")).toBeGreaterThan(0);
     expect(compareVersions("1.0.0-beta.1", "1.0.0-dev.99")).toBeGreaterThan(0);
     expect(compareVersions("1.0.0-dev.2", "0.0.0-dev")).toBeGreaterThan(0);
-  });
+  }, 30_000);
 
   test("DI7 DI9 DI14 bounded HTTPS fetch (plain http refused, User-Agent: avioos, byte cap), fresh.json re-signing, and >10% size growth check", async () => {
     // Plain http:// refused immediately.
@@ -671,7 +685,7 @@ describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, 
       previousManifest: v1.manifest,
     });
     expect(v2Ok.sizeAlerts.length).toBeGreaterThan(0);
-  });
+  }, 30_000);
 });
 
 describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflow boundaries", () => {
@@ -935,13 +949,17 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
         expect(failUnpinned.stderr).toContain("Team ID is not configured");
         expect(existsSync(join(installAppDir, "avioos.app"))).toBe(false);
 
-        // Test copy exercising real `/usr/bin/codesign -R 'identifier "com.avioos.avioos"'` against ad-hoc test bundle.
+        // Test copy exercising real `/usr/bin/codesign -R` on BOTH outer avioos.app and nested avioos-notify.app!
         runScriptPath = join(tmpRoot, "install-mac-test.sh");
         const patched = scriptText
           .replace(`APPLE_TEAM_ID="${BUILTIN_APPLE_TEAM_ID}"`, 'APPLE_TEAM_ID="TESTTEAM01"')
           .replace(
             `CODESIGN_REQ='=anchor apple generic and identifier "com.avioos.avioos" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "'"$APPLE_TEAM_ID"'"'`,
             `CODESIGN_REQ='=identifier "com.avioos.avioos"'`,
+          )
+          .replace(
+            `HELPER_CODESIGN_REQ='=anchor apple generic and identifier "com.avioos.avioos.notify" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "'"$APPLE_TEAM_ID"'"'`,
+            `HELPER_CODESIGN_REQ='=identifier "com.avioos.avioos.notify"'`,
           );
         writeFileSync(runScriptPath, patched, { mode: 0o755 });
       }
@@ -1124,7 +1142,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     } finally {
       hostSrv.stop(true);
     }
-  });
+  }, 30_000);
 
   test("DI6 DI11 DI12 Homebrew formula, Dockerfile, entitlements, and workflow secret boundaries match contract", () => {
     const rk = generateTestKeyPair();
@@ -1323,7 +1341,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       packages: "write",
       "id-token": "write",
     });
-  });
+  }, 30_000);
 
   test("DI6 make-keys.ts writes 5 Ed25519 keys (0700 dir, 0600 files), refuses non-empty/symlink dir, and never prints private keys", async () => {
     const scratch = join(tmpRoot, "make-keys-scratch");
@@ -1400,5 +1418,5 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

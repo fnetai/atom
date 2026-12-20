@@ -29,6 +29,7 @@ import type { ReleaseChannel } from "./version";
 
 export const MACOS_BUNDLE_ID = "com.avioos.avioos";
 export const MACOS_NOTIFY_BUNDLE_ID = "com.avioos.avioos.notify";
+export type MacBundleId = typeof MACOS_BUNDLE_ID | typeof MACOS_NOTIFY_BUNDLE_ID;
 export const MACOS_BUNDLE_NAME = "avioos.app";
 /** AG15, DI15: nested macOS notification helper bundle inside `avioos.app`. */
 export const MACOS_NOTIFY_HELPER_REL = join("Contents", "Helpers", "avioos-notify.app");
@@ -141,13 +142,24 @@ export function bundlePathFromExec(execPath: string): string | null {
 }
 
 /**
- * DI15: builds the `/usr/bin/codesign -R` designated requirement for `channel`.
- * - `stable` / `beta`: requires Apple Developer ID chain + `com.avioos.avioos` + pinned `subject.OU`.
- * - `dev`: requires `identifier "com.avioos.avioos"` (accepts ad-hoc dev bundles; never accepted by stable/beta).
+ * DI15, AG15: builds the `/usr/bin/codesign -R` designated requirement for `channel` and `bundleId`.
+ * - `stable` / `beta`: requires Apple Developer ID chain + `bundleId` + pinned `subject.OU`.
+ * - `dev`: requires `identifier "<bundleId>"` (accepts ad-hoc dev bundles; never accepted by stable/beta).
  */
-export function designatedRequirementFor(channel: ReleaseChannel, teamId: string = BUILTIN_APPLE_TEAM_ID): string {
+export function designatedRequirementFor(
+  channel: ReleaseChannel,
+  teamId: string = BUILTIN_APPLE_TEAM_ID,
+  bundleId: MacBundleId = MACOS_BUNDLE_ID,
+): string {
+  if (bundleId !== MACOS_BUNDLE_ID && bundleId !== MACOS_NOTIFY_BUNDLE_ID) {
+    throw new CliError(
+      "release.unsigned",
+      `Unsupported macOS bundle identifier: ${String(bundleId)}`,
+      { exitCode: EXIT_FAIL },
+    );
+  }
   if (channel === "dev") {
-    return `=identifier "${MACOS_BUNDLE_ID}"`;
+    return `=identifier "${bundleId}"`;
   }
   const cleanTeam = teamId.trim();
   if (!APPLE_TEAM_ID_RE.test(cleanTeam)) {
@@ -158,21 +170,78 @@ export function designatedRequirementFor(channel: ReleaseChannel, teamId: string
     );
   }
   return (
-    `=anchor apple generic and identifier "${MACOS_BUNDLE_ID}" ` +
+    `=anchor apple generic and identifier "${bundleId}" ` +
     `and certificate 1[field.1.2.840.113635.100.6.2.6] ` +
     `and certificate leaf[field.1.2.840.113635.100.6.1.13] ` +
     `and certificate leaf[subject.OU] = "${cleanTeam}"`
   );
 }
 
-/** DI15: verifies a macOS `avioos.app` bundle via absolute `/usr/bin/codesign --verify --deep --strict -R ...`. */
+/**
+ * Inspects nested `Contents/Helpers/avioos-notify.app` strictly without following symlinks:
+ * - Returns `"absent"` ONLY when `Contents/Helpers` or `avioos-notify.app` is genuinely `ENOENT`.
+ * - Returns `"present"` when every component (`bundlePath` -> `Contents` -> `Helpers` -> `avioos-notify.app`)
+ *   is a real, user-owned, non-group/world-writable directory.
+ * - Throws `release.unsigned` (fail closed) if any required or present component is a symlink,
+ *   non-directory, owned by another user, or group/world-writable.
+ */
+function inspectNestedNotifyHelperForVerify(bundlePath: string): "present" | "absent" {
+  const mustBeSafeDir = (p: string, label: string): void => {
+    if (!isSafeOwnedBundleDir(p)) {
+      throw new CliError("release.unsigned", `macOS bundle component ${label} (${p}) failed safety verification`, {
+        exitCode: EXIT_FAIL,
+      });
+    }
+  };
+  const inspectOptionalDir = (p: string, label: string): "present" | "absent" => {
+    let st;
+    try {
+      st = lstatSync(p);
+    } catch (error) {
+      if ((error as { code?: unknown }).code === "ENOENT") return "absent";
+      throw new CliError("release.unsigned", `macOS bundle component ${label} (${p}) could not be inspected`, {
+        exitCode: EXIT_FAIL,
+        cause: error,
+      });
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new CliError("release.unsigned", `macOS bundle component ${label} (${p}) is not a real directory`, {
+        exitCode: EXIT_FAIL,
+      });
+    }
+    if (process.getuid && st.uid !== process.getuid()) {
+      throw new CliError("release.unsigned", `macOS bundle component ${label} (${p}) belongs to another user`, {
+        exitCode: EXIT_FAIL,
+      });
+    }
+    if ((st.mode & 0o022) !== 0) {
+      throw new CliError("release.unsigned", `macOS bundle component ${label} (${p}) is writable by group or others`, {
+        exitCode: EXIT_FAIL,
+      });
+    }
+    return "present";
+  };
+
+  mustBeSafeDir(bundlePath, "avioos.app");
+  mustBeSafeDir(join(bundlePath, "Contents"), "avioos.app/Contents");
+  if (inspectOptionalDir(join(bundlePath, "Contents", "Helpers"), "avioos.app/Contents/Helpers") === "absent") {
+    return "absent";
+  }
+  return inspectOptionalDir(notifyHelperPathOf(bundlePath), "avioos-notify.app");
+}
+
+/**
+ * DI15, AG15: verifies a macOS `avioos.app` bundle via absolute `/usr/bin/codesign --verify --deep --strict -R ...`,
+ * and also verifies the nested `Contents/Helpers/avioos-notify.app` designated requirement when present
+ * (failing closed on any symlinked, non-directory, or unsafe helper path).
+ */
 export function verifyMacBundleSignature(
   bundlePath: string,
   channel: ReleaseChannel,
   runner: CommandRunner,
   teamId?: string,
 ): void {
-  const req = designatedRequirementFor(channel, teamId);
+  const req = designatedRequirementFor(channel, teamId, MACOS_BUNDLE_ID);
   const res = runner(MACOS_CODESIGN, ["--verify", "--deep", "--strict", "-R", req, bundlePath]);
   if (res.exitCode !== 0) {
     throw new CliError(
@@ -180,6 +249,18 @@ export function verifyMacBundleSignature(
       `macOS bundle signature verification failed for ${bundlePath}: ${res.stderr.trim() || `exit ${res.exitCode}`}`,
       { exitCode: EXIT_FAIL },
     );
+  }
+  if (inspectNestedNotifyHelperForVerify(bundlePath) === "present") {
+    const helperPath = notifyHelperPathOf(bundlePath);
+    const helperReq = designatedRequirementFor(channel, teamId, MACOS_NOTIFY_BUNDLE_ID);
+    const helperRes = runner(MACOS_CODESIGN, ["--verify", "--strict", "-R", helperReq, helperPath]);
+    if (helperRes.exitCode !== 0) {
+      throw new CliError(
+        "release.unsigned",
+        `macOS notification helper signature verification failed for ${helperPath}: ${helperRes.stderr.trim() || `exit ${helperRes.exitCode}`}`,
+        { exitCode: EXIT_FAIL },
+      );
+    }
   }
 }
 

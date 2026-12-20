@@ -117,13 +117,13 @@ export interface AssembleBundleInput {
   notifyBinaryPath?: string;
   notifySourcePath?: string;
   notifyTemplatePath?: string;
-  /** AG15: embed `Contents/Helpers/avioos-notify.app` (enabled when `true` or when `notifyBinaryPath` is passed; Part 4b enables by default alongside inside-out workflow signing). */
+  /** AG15: embed `Contents/Helpers/avioos-notify.app` (defaults to true on macOS or when `notifyBinaryPath` is passed). */
   includeNotifyHelper?: boolean;
 }
 
 /**
  * DI15, AG15: builds `avioos.app/` (`Contents/MacOS/avioos`, `Contents/Info.plist`,
- * `Contents/Resources/avioos.icns`, optional `Assets.car`, and optional nested
+ * `Contents/Resources/avioos.icns`, optional `Assets.car`, and nested
  * `Contents/Helpers/avioos-notify.app`), validates `Info.plist` with `plutil -lint` on macOS,
  * and strips extended attributes (`xattr -cr`).
  */
@@ -137,7 +137,8 @@ export function assembleMacBundle(input: AssembleBundleInput): void {
   }
   const assetsCarPath = input.assetsCarPath ?? (existsSync(DEFAULT_ASSETS_CAR) ? DEFAULT_ASSETS_CAR : undefined);
   const hasAssetsCar = assetsCarPath !== undefined && existsSync(assetsCarPath);
-  const includeNotify = input.includeNotifyHelper ?? input.notifyBinaryPath !== undefined;
+  const includeNotify =
+    input.includeNotifyHelper ?? (process.platform === "darwin" || input.notifyBinaryPath !== undefined);
 
   const appPath = resolve(input.outAppPath);
   rmSync(appPath, { recursive: true, force: true });

@@ -207,13 +207,39 @@ jobs:
           )
 
           umask 022
-          # DI15: assemble minimal avioos.app bundle, lint Info.plist, and strip xattrs (`xattr -cr`).
+          # DI15, AG15: assemble avioos.app with nested Contents/Helpers/avioos-notify.app, lint both Info.plists, and strip xattrs (`xattr -cr`).
           bun scripts/release/build-macos-bundle.ts \
             --binary "${BIN}" \
             --version "${VERSION}" \
             --out-app "${APP}"
 
-          # DI6, DI15: Hardened Runtime, secure timestamp, com.avioos.avioos (Info.plist), allow-jit ONLY.
+          HELPER_APP="${APP}/Contents/Helpers/avioos-notify.app"
+          if [ ! -x "${HELPER_APP}/Contents/MacOS/avioos-notify" ]; then
+            echo "Missing nested notification helper executable: ${HELPER_APP}/Contents/MacOS/avioos-notify" >&2
+            exit 1
+          fi
+
+          # AG15, DI6, DI15: inside-out signing — sign nested avioos-notify.app FIRST with Hardened Runtime,
+          # secure timestamp, com.avioos.avioos.notify (Info.plist), and ZERO entitlements.
+          /usr/bin/codesign --force --sign "${APPLE_DEVELOPER_ID_IDENTITY}" \
+            --keychain "${KEYCHAIN}" \
+            --options runtime \
+            --timestamp \
+            "${HELPER_APP}"
+          /usr/bin/codesign --verify --strict --verbose=2 "${HELPER_APP}"
+          HELPER_PINNED_REQ="$(bun -e 'import { designatedRequirementFor, MACOS_NOTIFY_BUNDLE_ID } from "./src/cli/bundle.ts"; console.log(designatedRequirementFor("stable", undefined, MACOS_NOTIFY_BUNDLE_ID))')"
+          /usr/bin/codesign --verify --strict -R "${HELPER_PINNED_REQ}" "${HELPER_APP}"
+          HELPER_CS_INFO="$(/usr/bin/codesign -dv "${HELPER_APP}" 2>&1)"
+          printf '%s\n' "${HELPER_CS_INFO}" | grep -q '^Identifier=com\.avioos\.avioos\.notify$'
+          printf '%s\n' "${HELPER_CS_INFO}" | grep -q 'flags=.*(runtime)'
+          HELPER_ENT_XML="$(/usr/bin/codesign -d --entitlements :- "${HELPER_APP}" 2>/dev/null)"
+          HELPER_KEY_COUNT="$(printf '%s\n' "${HELPER_ENT_XML}" | { grep -o '<key>' || [ "$?" -eq 1 ]; } | wc -l | tr -d '[:space:]')"
+          if [ "${HELPER_KEY_COUNT}" -ne 0 ]; then
+            echo "Unexpected entitlements on ${HELPER_APP} (${HELPER_KEY_COUNT} keys): ${HELPER_ENT_XML}" >&2
+            exit 1
+          fi
+
+          # DI6, DI15: sign outer avioos.app SECOND with Hardened Runtime, secure timestamp, com.avioos.avioos (Info.plist), allow-jit ONLY.
           /usr/bin/codesign --force --sign "${APPLE_DEVELOPER_ID_IDENTITY}" \
             --keychain "${KEYCHAIN}" \
             --options runtime \
@@ -221,10 +247,11 @@ jobs:
             --entitlements scripts/release/entitlements.plist \
             "${APP}"
           /usr/bin/codesign --verify --deep --strict --verbose=2 "${APP}"
-          # DI15: the signature must satisfy the same pinned requirement every install and update checks
+          # DI15: both outer and nested signatures must satisfy the exact pinned requirements every install and update checks
           # (install.sh and BUILTIN_APPLE_TEAM_ID), so a certificate of another team never gets published.
           PINNED_REQ="$(bun -e 'import { designatedRequirementFor } from "./src/cli/bundle.ts"; console.log(designatedRequirementFor("stable"))')"
           /usr/bin/codesign --verify --deep --strict -R "${PINNED_REQ}" "${APP}"
+          /usr/bin/codesign --verify --strict -R "${HELPER_PINNED_REQ}" "${HELPER_APP}"
 
           # Verify identifier, hardened runtime flag, and allow-jit-only entitlements explicitly.
           CS_INFO="$(/usr/bin/codesign -dv "${APP}" 2>&1)"
@@ -238,7 +265,7 @@ jobs:
             exit 1
           fi
 
-          # Notarize clean zip, staple ticket onto avioos.app, assess with spctl, then re-zip stapled bundle.
+          # Notarize clean zip (covers both outer avioos.app and nested avioos-notify.app), staple ticket onto outer avioos.app only, assess with spctl, then re-zip stapled bundle.
           /usr/bin/ditto -c -k --keepParent --norsrc --noextattr "${APP}" "${NOTARY_ZIP}"
           NOTARY_OUT="$(xcrun notarytool submit "${NOTARY_ZIP}" \
             --key "${NOTARY_KEY}" \
@@ -262,6 +289,8 @@ jobs:
           xcrun stapler staple "${APP}"
           xcrun stapler validate "${APP}"
           /usr/sbin/spctl --assess --type execute --verbose=2 "${APP}"
+          /usr/bin/codesign --verify --deep --strict -R "${PINNED_REQ}" "${APP}"
+          /usr/bin/codesign --verify --strict -R "${HELPER_PINNED_REQ}" "${HELPER_APP}"
 
           bun scripts/release/build-macos-bundle.ts --zip-only "${APP}" --out-zip "${OUT_ZIP}"
       - name: Gather the signed macOS archive beside the four Linux targets
