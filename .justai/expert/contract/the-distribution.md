@@ -132,7 +132,7 @@ The same program serves all three.
 | | |
 | --- | --- |
 | The desktop GUI app | A full windowed desktop app on macOS and Linux (for example built with Tauri on the system's own web view, no browser engine of its own): a menu bar sign, start and stop controls, the shell in its own window, "Update available", and self-removal. A part of its own, building on top of DI1 to DI15's minimal `avioos.app` background-identity bundle. |
-| Windows, Intel Macs, and macOS below 26 | Atom runs on macOS 26 (Tahoe) or later on Apple silicon, and on Linux (A56). |
+| Intel Macs, Windows 10 / older Windows 11, and macOS below 26 | Atom runs on Linux, on macOS 26 (Tahoe) or later on Apple silicon, and on 64-bit Windows 11 build `26100`+ (`A56`, `the-windows.md`, `WN1`–`WN12`, designed). |
 | avioos.com | The feed's address is a setting (DI9); the site and a catalogue of apps come later. |
 | Apps' updates | Installing, updating and removing the apps and flows inside an Atom, from a catalogue: a part of its own, on the registry (G1 to G23). |
 | Backups | Export and import of a whole store (ST8). |
@@ -209,3 +209,4 @@ The same program serves all three.
 - `the-store-and-its-upgrades.md`: ST5, ST6, ST12
 - `the-seed-upgrades.md`: SU1 to SU9, what an update brings to the seed
 - `who-is-asking.md`: A10, A23, A27, A33, A34, A37, A38, A40 to A43, A47, A55, A56
+- `the-windows.md`: WN1 to WN12 (Windows 11 profile paths, ACLs, `AF_UNIX`, Job Objects, update swap, per-user task, Store MSIX & Direct/`winget`, designed)

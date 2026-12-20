@@ -77,6 +77,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The seed's upgrades](the-seed-upgrades.md) | SU1 to SU9 | `src/server/seed-upgrades.test.ts` |
 | [Search, made excellent](the-search.md) | SR1 to SR12 | `src/kernel/fold.test.ts`, `src/kernel/find.test.ts`, `src/kernel/text.test.ts`, `src/server/search.test.ts`, `src/server/shell-find.test.ts`, `src/server/shell-design.test.ts`, `src/kernel/store.test.ts` |
 | [Installing, updating and removing avioos](the-distribution.md) | DI1 to DI15 (built) | `src/cli/*.test.ts`, `src/server/updates.test.ts` |
+| [Windows 11](the-windows.md) | WN1 to WN12 (designed; Part 1 design only) | Planned across Parts 2–7 (see `the-windows.md`) |
 | [The release trains](the-release-trains.md) | RT1 to RT12 (built; merge queue on since 2026-12-17) | `scripts/ci/{tier,workflows}.test.ts`, `scripts/release/{dev-due,train}.test.ts`, `src/kernel/kernel.test.ts`, `src/server/testing/chrome.test.ts` |
 | [The owner](the-owner.md) | OW1 to OW15 (built) | `src/server/{welcome,approvals,shell-welcome,shell-words}.test.ts`, `src/cli/{cli,owner,words}.test.ts` |
 | [Agents](the-agents.md) | AG1 to AG17 (built) | `src/server/{agents,agent-rate,agent-activity,approvals,held-calls,held-asks,notifications,shell-asks,shell-agents,shell-words,cluster}.test.ts`, `src/cli/{agent,bundle}.test.ts`, `scripts/ci/workflows.test.ts`, `contract/rules/changes.ts` |
