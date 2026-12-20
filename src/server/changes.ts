@@ -347,7 +347,7 @@ export async function updateAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
       return await keepHeldCall(
         kernel,
         asker,
-        { door: ctx.door, action: "update", args, snapshot: { atom_id: atom.id, revision: atom.revision }, meta: ctx.meta },
+        { door: ctx.door, action: "update", args, snapshot: { atom_id: atom.id, revision: atom.revision, path: atom.path.join("/") }, meta: ctx.meta },
         ctx.now,
       );
     }

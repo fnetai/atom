@@ -964,23 +964,27 @@ describe("Agents Part 2a: held calls on the server (AG7–AG10, AG11, DI14)", ()
       expect(allowRevoked.body).toMatchObject({ state: "ended", outcome: "failed", failure: "token.ended" });
       expect(await env.atom.kernel.child(env.sharedDir, "must-not-exist")).toBeNull();
 
-      // 5) Ancestor move causes 409 held_call.stale on held create, move, AND delete!
+      // 5) Ancestor move causes 409 held_call.stale on held create, update, move, AND delete!
       const agAnc = await env.makeAgent(env.owner, { name: "ancestor-agent" });
       const ancA = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "anc-a", type: "atom.folder" } } })).body.id;
       const ancB = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "anc-b", type: "atom.folder" } } })).body.id;
-      // Put a nested folder inside sharedDir so creates/moves/deletes under it are held, then move that ancestor folder!
+      // Put a nested folder inside sharedDir so creates/updates/moves/deletes under it are held, then move that ancestor folder!
       const wrap1 = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "wrap-1", type: "atom.folder" } } })).body.id;
       const wrap2 = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: env.sharedDir, doc: { name: "wrap-2", type: "atom.folder" } } })).body.id;
       const inner = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: wrap1, doc: { name: "inner", type: "atom.folder" } } })).body.id;
+      const targetUpd = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: inner, doc: { name: "leaf-upd", type: "atom", v: "before" } } })).body.id;
       const targetDel = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: inner, doc: { name: "leaf-del", type: "atom" } } })).body.id;
       const targetMov = (await env.req("POST", "/api/v1/atoms", { session: env.owner, body: { parent_id: inner, doc: { name: "leaf-mov", type: "atom" } } })).body.id;
 
       const hcAncCreate = (await env.req("POST", "/api/v1/atoms", { token: agAnc.token, body: { parent_id: inner, doc: { name: "anc-new", type: "atom" } } })).body.held_call.id;
+      const hcAncUpdate = (await env.req("PATCH", `/api/v1/atoms/${targetUpd}`, { token: agAnc.token, body: { doc: { name: "leaf-upd", type: "atom", v: "after" } } })).body.held_call.id;
       const hcAncMove = (await env.req("POST", `/api/v1/atoms/${targetMov}/move`, { token: agAnc.token, body: { parent_id: ancB } })).body.held_call.id;
       const hcAncDelete = (await env.req("DELETE", `/api/v1/atoms/${targetDel}`, { token: agAnc.token })).body.held_call.id;
-      // Move ancestor `inner` from `wrap1` to `wrap2` (revisions of `inner`, `targetDel`, `targetMov` unchanged, but ancestor path changed!)
+      // Move ancestor `inner` from `wrap1` to `wrap2` (revisions of `inner`, `targetUpd`, `targetDel`, `targetMov` unchanged, but ancestor path changed!)
       expect((await env.req("POST", `/api/v1/atoms/${inner}/move`, { session: env.owner, body: { parent_id: wrap2 } })).status).toBe(200);
       expect(await env.req("POST", `/api/v1/held-calls/${hcAncCreate}/answer`, { session: env.owner, body: { answer: "allow" } })).toMatchObject({ status: 409, body: { error: "held_call.stale" } });
+      expect(await env.req("POST", `/api/v1/held-calls/${hcAncUpdate}/answer`, { session: env.owner, body: { answer: "allow" } })).toMatchObject({ status: 409, body: { error: "held_call.stale" } });
+      expect((await env.atom.kernel.get(targetUpd))?.doc.v).toBe("before");
       expect(await env.req("POST", `/api/v1/held-calls/${hcAncMove}/answer`, { session: env.owner, body: { answer: "allow" } })).toMatchObject({ status: 409, body: { error: "held_call.stale" } });
       expect(await env.req("POST", `/api/v1/held-calls/${hcAncDelete}/answer`, { session: env.owner, body: { answer: "allow", current: PASSWORD } })).toMatchObject({ status: 409, body: { error: "held_call.stale" } });
       // Also test move destination ancestor move!

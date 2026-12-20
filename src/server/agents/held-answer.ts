@@ -240,7 +240,7 @@ async function executeOneAnswer(
     if (found.doc.action === "update") {
       const atomId = String(snap.atom_id);
       const atom = await tx.get(atomId);
-      if (atom === null || atom.revision !== Number(snap.revision)) {
+      if (atom === null || atom.revision !== Number(snap.revision) || (snap.path !== undefined && atom.path.join("/") !== String(snap.path))) {
         return { kind: "stale", body: await markEnd("stale") };
       }
       const expecting = typeof args.expecting === "number" ? args.expecting : atom.revision;
