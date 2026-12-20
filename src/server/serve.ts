@@ -284,13 +284,17 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     const again = typeof error === "object" && error !== null && logged.has(error);
     if (typeof error === "object" && error !== null) logged.add(error);
     if ((STATUS[name as ErrorCode] ?? 500) >= 500 && !again) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
-    // A15, LV1, SR11, VT16, MC10, OW13: a request that has to wait is told how long, in seconds.
+    // A15, LV1, SR11, VT16, MC10, OW13, AG17: a request that has to wait is told how long, in seconds.
     if (
-      (name === "sign_in.too_many" || name === "approval.slow_down" || name === "watch.too_many" || name === "search.too_many" || name === "vault.too_many" || name === "mcp.too_many") &&
+      (name === "sign_in.too_many" || name === "approval.slow_down" || name === "watch.too_many" || name === "search.too_many" || name === "vault.too_many" || name === "mcp.too_many" || name === "agent.too_fast") &&
       error instanceof AtomError &&
       /^\d+$/.test(error.about ?? "")
     ) {
       return answer({ error: name, wait: Number(error.about) }, 429, { "Retry-After": error.about! });
+    }
+    // AG11, AG16: mark ended agent keys belonging to a stopped agent via header while preserving `401 { error: "token.ended" }`.
+    if (name === "token.ended" && error instanceof AtomError && error.about === "agent.stopped") {
+      return failure(name, { "X-Atom-Agent": "stopped" });
     }
     // W4: what may be seen and not done is refused with the permission that was asked for.
     if (name === "permission.denied" && error instanceof AtomError && error.about !== undefined) return failure(name, {}, { permission: error.about });
@@ -879,6 +883,7 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "agent.exists": 409,
   "agent.too_many": 409,
   "agent.stopped": 409,
+  "agent.too_fast": 429,
   "sign_in.refused": 401,
   "sign_in.again": 401,
   "sign_in.step_required": 401,

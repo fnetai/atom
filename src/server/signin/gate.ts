@@ -63,15 +63,16 @@ export interface RecoverySession {
   staysWays: Set<Id>;
 }
 
-/** OW13: the four kinds of program approval requests. */
-export type ApprovalKind = "login" | "key" | "key_list" | "key_revoke";
+/** OW13, AG16: the five kinds of program/agent approval requests. */
+export type ApprovalKind = "login" | "key" | "key_list" | "key_revoke" | "agent";
 
-/** OW13: a waiting program approval request, kept in memory by the digest of its id. */
+/** OW13, AG16: a waiting program or agent approval request, kept in memory (or PG `ephemeral`) by the digest of its id. */
 export interface ApprovalRequest {
   secretDigest: string;
   code: string;
   kind: ApprovalKind;
   name: string | null;
+  description?: string | null;
   permissions: string[];
   atoms: Id[] | null;
   days: number;

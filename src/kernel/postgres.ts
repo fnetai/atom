@@ -66,7 +66,7 @@ import {
   TYPE_READS_AT_MOST,
 } from "./kernel";
 import { Marks, newKey } from "./mark";
-import type { EphemeralBackend, EphemeralRow, ProcessStateBackend, ProcessStateRow } from "./operational";
+import type { AgentRateBackend, EphemeralBackend, EphemeralRow, ProcessStateBackend, ProcessStateRow } from "./operational";
 import { createPostgresSql, parsePostgresUrl } from "./pg-url";
 import {
   asked,
@@ -226,6 +226,12 @@ const PG_OPERATIONAL_DDL: readonly string[] = [
     expires_at bigint NOT NULL,
     payload    text NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS agent_rate (
+    bucket     text COLLATE "C" PRIMARY KEY,
+    count      integer NOT NULL,
+    expires_at bigint NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS agent_rate_ix_expires ON agent_rate (expires_at)`,
 ];
 
 const PG_INDEX_DDL: readonly string[] = [
@@ -463,6 +469,7 @@ export class PostgresKernel implements Kernel {
   readonly copy: string | null = null;
   readonly ephemeral: EphemeralBackend;
   readonly processState: ProcessStateBackend;
+  readonly agentRate: AgentRateBackend;
 
   readonly #sql: SQL;
   readonly #format: number;
@@ -503,6 +510,7 @@ export class PostgresKernel implements Kernel {
     this.#upgradeSeconds = upgradeSeconds;
     this.ephemeral = this.#makeEphemeralBackend();
     this.processState = this.#makeProcessStateBackend();
+    this.agentRate = this.#makeAgentRateBackend();
   }
 
   /**
@@ -3835,6 +3843,135 @@ export class PostgresKernel implements Kernel {
         } catch (error) {
           throw nameOf(error);
         }
+      },
+    };
+  }
+
+  /**
+   * AG17: atomic cross-replica rate limiting for agents in the unsealed `agent_rate` table.
+   * Uses one atomic CTE statement (`a_try` -> `o_try`, strict `a:*` before `o:*` lock order)
+   * inside a short rollback-on-reject transaction (never taking `STORE_WRITE_LOCK`), so rejected
+   * calls never burn either bucket under concurrency. Periodically sweeps expired windows and
+   * enforces a hard row cap with `FOR UPDATE SKIP LOCKED` in an isolated best-effort pass.
+   */
+  #makeAgentRateBackend(): AgentRateBackend {
+    const MAX_ROWS = 50_000;
+    const SWEEP_BATCH = 1_000;
+    const SWEEP_EVERY_CALLS = 64;
+    const SWEEP_EVERY_MS = 30_000;
+    let callsSinceSweep = 0;
+    let lastSweepMs = 0;
+
+    class RateRejected {
+      constructor(readonly waitSeconds: number) {}
+    }
+
+    return {
+      take: async (agentId, ownerId, nowMs, agentLimit, ownerLimit, windowMs) => {
+        if (this.#isClosed) throw new AtomError("store.closed");
+        const agentBucket = `a:${agentId}`;
+        const ownerBucket = `o:${ownerId}`;
+        const nextExp = nowMs + windowMs;
+        let result: { allowed: true } | { allowed: false; waitSeconds: number };
+        try {
+          await this.#sql.begin(async pg => {
+            const [row] = await pg<{
+              a_count: number | string;
+              a_exp: number | string;
+              o_count: number | string | null;
+              o_exp: number | string | null;
+            }[]>`
+              WITH a_try AS (
+                INSERT INTO agent_rate (bucket, count, expires_at)
+                VALUES (${agentBucket}, 1, ${nextExp}::bigint)
+                ON CONFLICT (bucket) DO UPDATE SET
+                  count = CASE
+                    WHEN agent_rate.expires_at <= ${nowMs} THEN 1
+                    ELSE LEAST(agent_rate.count + 1, ${agentLimit + 1})
+                  END,
+                  expires_at = CASE
+                    WHEN agent_rate.expires_at <= ${nowMs} THEN ${nextExp}::bigint
+                    ELSE agent_rate.expires_at
+                  END
+                RETURNING count, expires_at
+              ),
+              o_try AS (
+                INSERT INTO agent_rate (bucket, count, expires_at)
+                SELECT ${ownerBucket}, 1, ${nextExp}::bigint
+                FROM a_try
+                WHERE a_try.count <= ${agentLimit}
+                ON CONFLICT (bucket) DO UPDATE SET
+                  count = CASE
+                    WHEN agent_rate.expires_at <= ${nowMs} THEN 1
+                    ELSE LEAST(agent_rate.count + 1, ${ownerLimit + 1})
+                  END,
+                  expires_at = CASE
+                    WHEN agent_rate.expires_at <= ${nowMs} THEN ${nextExp}::bigint
+                    ELSE agent_rate.expires_at
+                  END
+                RETURNING count, expires_at
+              )
+              SELECT
+                a_try.count AS a_count,
+                a_try.expires_at AS a_exp,
+                o_try.count AS o_count,
+                o_try.expires_at AS o_exp
+              FROM a_try
+              LEFT JOIN o_try ON true
+            `;
+            if (!row) throw new AtomError("store.failed", "agent_rate returned no row");
+            const aCount = Number(row.a_count);
+            if (aCount > agentLimit) {
+              throw new RateRejected(Math.max(1, Math.ceil((Number(row.a_exp) - nowMs) / 1000)));
+            }
+            if (row.o_count === null || Number(row.o_count) > ownerLimit) {
+              const exp = row.o_exp !== null ? Number(row.o_exp) : Number(row.a_exp);
+              throw new RateRejected(Math.max(1, Math.ceil((exp - nowMs) / 1000)));
+            }
+          });
+          result = { allowed: true };
+        } catch (error) {
+          if (error instanceof RateRejected) {
+            result = { allowed: false, waitSeconds: error.waitSeconds };
+          } else {
+            throw nameOf(error);
+          }
+        }
+
+        callsSinceSweep++;
+        if (!this.#isClosed && (callsSinceSweep >= SWEEP_EVERY_CALLS || nowMs - lastSweepMs >= SWEEP_EVERY_MS)) {
+          callsSinceSweep = 0;
+          lastSweepMs = nowMs;
+          try {
+            await this.#sql`
+              DELETE FROM agent_rate
+              WHERE bucket IN (
+                SELECT bucket FROM agent_rate
+                WHERE expires_at <= ${nowMs}
+                ORDER BY expires_at ASC
+                LIMIT ${SWEEP_BATCH}
+                FOR UPDATE SKIP LOCKED
+              )
+            `;
+            const [cnt] = await this.#sql<{ n: number | string }[]>`SELECT count(*)::int AS n FROM agent_rate`;
+            const excess = Number(cnt?.n ?? 0) - MAX_ROWS;
+            if (excess > 0) {
+              await this.#sql`
+                DELETE FROM agent_rate
+                WHERE bucket IN (
+                  SELECT bucket FROM agent_rate
+                  ORDER BY expires_at ASC
+                  LIMIT ${Math.min(excess, SWEEP_BATCH)}
+                  FOR UPDATE SKIP LOCKED
+                )
+              `;
+            }
+          } catch {
+            // Best-effort maintenance must never turn an already-decided rate check into an error.
+          }
+        }
+
+        return result;
       },
     };
   }

@@ -5,7 +5,7 @@
 import { signal } from "@preact/signals";
 import { api, type Answer } from "./api";
 import { me } from "./state";
-import { said } from "./common-words";
+import { NETWORK_FAILED, SESSION_ENDED } from "./common-words";
 export { askAttribution, askRowTime } from "./when";
 
 export interface AskAnswer {
@@ -154,7 +154,15 @@ export function loadAsks(passive = false): Promise<void> {
     const res = await api<{ asks: AskItem[]; next: string | null }>(`/api/v1/me/asks?limit=${PAGE_LIMIT}`, passive ? { passive: true } : {});
     if (gen !== myGen || me.value?.id !== who) return;
     if (!res.ok || res.data === null) {
-      if (!passive) asksError.value = said(answerError(res));
+      if (!passive) {
+        const code = answerError(res);
+        if (code === "network.failed") asksError.value = NETWORK_FAILED;
+        else if (code === "session.ended") asksError.value = SESSION_ENDED;
+        else {
+          const { said } = await import("./words");
+          if (gen === myGen && me.value?.id === who) asksError.value = said(code);
+        }
+      }
       return;
     }
     const items = dropRemoved(res.data.asks, readSeq);

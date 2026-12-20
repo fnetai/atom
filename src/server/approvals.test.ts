@@ -312,4 +312,81 @@ describe("the owner: program approvals (OW13, OW14)", () => {
       await env.stop();
     }
   });
+
+  test("AG4 AG16 OW14: kind 'agent' approval creates agent + key atomically, enforces socket-only poll, off-socket system.* cap, and AG2 permissions", async () => {
+    const env = await boot();
+    try {
+      const { atom, sock, cookie, guard } = env;
+
+      // Off-socket `kind: "agent"` refuses `system.get` / `system.list` (OW14 / AG16).
+      for (const perm of ["system.get", "system.list"]) {
+        const offSock = await ask(atom, "POST", "/api/v1/approvals", {
+          body: { kind: "agent", name: "remote-sys", permissions: ["atom.get", perm] },
+        });
+        expect(offSock.status).toBe(403);
+        expect(offSock.body).toEqual({ error: "permission.denied", permission: perm });
+      }
+
+      // Non-agent permission (e.g. `vault.read`) refused even on the socket (AG2).
+      const nonAgentPerm = await ask(atom, "POST", "/api/v1/approvals", {
+        socket: sock,
+        body: { kind: "agent", name: "bad-perm", permissions: ["atom.get", "vault.read"] },
+      });
+      expect(nonAgentPerm.status).toBe(403);
+      expect(nonAgentPerm.body).toEqual({ error: "permission.denied", permission: "vault.read" });
+
+      // On-socket `kind: "agent"` MAY ask for `system.get` and creates agent + key on approval.
+      const created = await ask(atom, "POST", "/api/v1/approvals", {
+        socket: sock,
+        body: { kind: "agent", name: "Code Helper", description: "Reads notes", permissions: ["atom.get", "atom.list", "system.get"], days: 30 },
+      });
+      expect(created.status).toBe(201);
+      const { id, secret, code } = created.body as { id: string; secret: string; code: string };
+
+      const inspected = await ask(atom, "GET", `/api/v1/approvals/${id}`, { cookie });
+      expect(inspected.status).toBe(200);
+      expect(inspected.body.kind).toBe("agent");
+      expect(inspected.body.name).toBe("Code Helper");
+      expect(inspected.body.description).toBe("Reads notes");
+
+      const allowed = await ask(atom, "POST", `/api/v1/approvals/${id}/allow`, {
+        cookie,
+        guard,
+        body: { verify: code, current: "owner-password-123" },
+      });
+      expect(allowed.status).toBe(200);
+
+      // AG16: socket-created approval MUST NOT be collectible off-socket over TCP!
+      const tcpPoll = await ask(atom, "POST", `/api/v1/approvals/${id}/poll`, { body: { secret } });
+      expect(tcpPoll.status).toBe(404);
+
+      // Socket poll succeeds once and delivers agent + key!
+      const sockPoll = await ask(atom, "POST", `/api/v1/approvals/${id}/poll`, { socket: sock, body: { secret } });
+      expect(sockPoll.status).toBe(200);
+      expect(sockPoll.body.status).toBe("approved");
+      expect(sockPoll.body.agent.name).toBe("Code Helper");
+      expect(sockPoll.body.agent.permissions).toEqual(["atom.get", "atom.list", "system.get"]);
+      expect(sockPoll.body.token).toStartWith("atom_");
+
+      // Key works on the API as that agent (never as an administrator!).
+      expect((await ask(atom, "GET", "/api/v1/me", { token: sockPoll.body.token })).status).toBe(200);
+      expect((await ask(atom, "GET", "/api/v1/agents", { token: sockPoll.body.token })).status).toBe(401);
+
+      // Duplicate agent name -> `409 agent.exists` on allow.
+      const dup = await ask(atom, "POST", "/api/v1/approvals", {
+        socket: sock,
+        body: { kind: "agent", name: "Code Helper", permissions: ["atom.get"] },
+      });
+      expect(dup.status).toBe(201);
+      const dupAllow = await ask(atom, "POST", `/api/v1/approvals/${dup.body.id}/allow`, {
+        cookie,
+        guard,
+        body: { verify: dup.body.code, current: "owner-password-123" },
+      });
+      expect(dupAllow.status).toBe(409);
+      expect(dupAllow.body.error).toBe("agent.exists");
+    } finally {
+      await env.stop();
+    }
+  });
 });

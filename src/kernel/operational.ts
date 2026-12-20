@@ -1,6 +1,6 @@
-// CL9, CL10: PostgreSQL-only operational table interfaces (`ephemeral` and `process_state`).
-// Both tables are non-atom operational tables that never acquire `STORE_WRITE_LOCK` and emit
-// zero `C1` changes; SQLite kernels expose `null` for both and keep in-memory state unchanged.
+// CL9, CL10, AG17: PostgreSQL-only operational table interfaces (`ephemeral`, `process_state`, `agent_rate`).
+// These non-atom operational tables never acquire `STORE_WRITE_LOCK` and emit zero `C1` changes;
+// SQLite kernels expose `null` and keep in-memory state unchanged.
 
 /** CL9: raw row operations on PostgreSQL's `ephemeral` table (sealed payloads managed by `src/server/ephemeral.ts`). */
 export interface EphemeralRow {
@@ -62,4 +62,24 @@ export interface ProcessStateBackend {
   listActive(nowMs: number): Promise<ProcessStateRow[]>;
   /** Returns `MAX(updated_at)` among non-expired rows (`null` when empty) for active-admin `AC6` watch ticks. */
   maxUpdatedAt(nowMs: number): Promise<number | null>;
+}
+
+/** AG17: result of one atomic shared agent/owner rate check on PostgreSQL. */
+export type AgentRateResult = { allowed: true } | { allowed: false; waitSeconds: number };
+
+/** AG17: atomic per-agent and per-owner-agents rate counter in PostgreSQL's `agent_rate` table. */
+export interface AgentRateBackend {
+  /**
+   * Atomically checks and increments both the agent's window and the owner's combined-agents window
+   * in one statement without taking `STORE_WRITE_LOCK`. A call rejected by the agent limit does not
+   * consume the owner's budget, and a call rejected by the owner limit does not consume the agent's budget.
+   */
+  take(
+    agentId: string,
+    ownerId: string,
+    nowMs: number,
+    agentLimit: number,
+    ownerLimit: number,
+    windowMs: number,
+  ): Promise<AgentRateResult>;
 }

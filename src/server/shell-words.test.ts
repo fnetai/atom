@@ -39,7 +39,7 @@ function collectDoorSentences(): Array<{ key: string; text: string; nonMac?: boo
   return out;
 }
 
-const FORBIDDEN_RE = /\b(setup code|token|tokens|session|sessions|socket|sockets|administrator|administrators|welcome link)\b/i;
+const FORBIDDEN_RE = /\b(setup code|token|tokens|session|sessions|socket|sockets|administrator|administrators|welcome link|held call|held calls|hold rule|hold rules)\b/i;
 const LONG_PATH_RE = /\/(?:Users|home|var|etc|tmp|opt|Library)\/[^\s]+/;
 
 describe("shell words and permissions (OW14, OW15)", () => {

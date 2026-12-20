@@ -47,12 +47,16 @@
   border-radius: var(--radius-small);
 }
 .door-lead,
-.door-note {
-  text-align: center;
+.door-note,
+.door-agent-desc {
   color: var(--soft);
   font-size: var(--text-small);
   line-height: 1.45;
   margin: 0;
+}
+.door-lead,
+.door-note {
+  text-align: center;
 }
 .door-body,
 .door-body form {
@@ -132,6 +136,12 @@
 }
 .door-card .section-head {
   padding-inline: 0;
+}
+.door-title,
+.door-agent-desc,
+.door-perm-row,
+.door-section-foot {
+  overflow-wrap: anywhere;
 }
 .door-perm-row {
   font-size: var(--text-small);

@@ -122,6 +122,8 @@ queries:
   - "agent.too_many"
   - "agent.stopped"
   - "409 agent.stopped"
+  - "agent.too_fast"
+  - "429 agent.too_fast"
   - "my agent gets 403 permission.denied on delete"
   - "404 mcp.session_unknown after I narrowed my agent"
   - "sign_in.too_many"
@@ -217,7 +219,8 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `token.too_many` | making a token when its user has a hundred on, or a key of an agent when it has eight on: `409` | A54, AG5 |
 | `agent.exists` | making an agent, or renaming one, to a name another of its owner's agents has: `409` | AG1 |
 | `agent.too_many` | making an agent when its owner has 32: `409` | AG1, AG17 |
-| `agent.stopped` | making a key for an agent that is stopped (by a request, by its owner switched off, or its time having ended): `409`; it is started again first | AG5, AG11 |
+| `agent.stopped` | making a key for an agent that is stopped (by a request, by its owner switched off, or its time having ended): `409`; it is started again first. Also reported by `avioos agent connect` and `avioos mcp --agent` when connecting a stopped agent | AG5, AG11, AG16 |
+| `agent.too_fast` | an agent exceeding 120 calls a minute, or an owner's agents together exceeding 240 calls a minute, counted across every door (API, `/mcp`, gateway; atomic across PostgreSQL replicas in `agent_rate`, in-process per Atom on SQLite): `429`, with `Retry-After` and `{ error, wait }`; takes precedence over `mcp.too_many` where both are passed | AG17 |
 | `sign_in.refused` | a wrong password, a name that is no user's, a user without a password or switched off, a wrong setup code, a password changed while it was checked; a step with a wrong code, a handle that is not there, of another browser or late, or a password changed or a user switched off since the password; a wrong code confirming an app; a provider's return without the browser's cookie, late, used before, for another provider, with an error, with a code the provider refuses, or with a token that is not what A23 asks, of a user switched off, of an address that is an existing user's without a link, of an address the provider does not let in or does not say is verified, to link or to prove while the session that asked is no longer on, or for a provider removed while the browser was away; to prove by another identity than the user's own or by a sign-in the provider did not make after the browser left; a passkey's answer to prove that is not for a challenge to prove of this user and session, or by another's passkey; a passkey's answer for a challenge not given, of another browser or late, for another origin, relying party or type, without the user present and verified, not signed by the key Atom keeps, of another user or of none (no `userHandle`), of a passkey Atom does not keep, or with a counter that does not grow: one answer, `401` | A13, A18, A19, A21, A22, A23 to A25, A27, A28, A46 |
 | `sign_in.again` | a change of how one signs in (a new password, one set for another, a new token), letting a version be run by Atom in a session (F2), writing, removing, or revealing a vault secret or version in a session (VT3, VT14), or applying a system update from the shell (`POST /api/v1/system/update`, DI10), without the proof of the one who asks, or with a wrong one, or, for a user with a second step, without a code of it; a ticket of proof (`proof`) that is not one, was used, is late, or is another session's: `401`; making an agent, widening it, making its key, or starting it again without fresh proof (AG4, AG5, AG11) | A27, F2, VT3, VT14, DI10, AG4, AG5, AG11 |
 | `sign_in.step_required` | a password that holds, for a user with a second step: `401`, with the handle of the step | A21 |

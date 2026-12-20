@@ -9,6 +9,7 @@ import type { Atom, Found, Page } from "../../contract/model";
 import { MACOS_OSASCRIPT, resolveMacBundle } from "./bundle";
 import type { KeychainStore } from "../server/keychain";
 import { readDailyLogs } from "../server/logs";
+import { runAgentConnect } from "./agent";
 import { clientFor, probeProfileHealth, seg, throwApiError, type ProfileClient } from "./client";
 import { asCliError, CliError, EXIT_FAIL, EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "./errors";
 import type { TrustRoots } from "./keys";
@@ -80,7 +81,7 @@ export interface DispatchContext {
   /** Injected handler for `avioos runner` in tests; defaults to running the isolated flow runner. */
   runnerServe?: (env: EnvMap) => Promise<number>;
   /** Injected handler for `avioos mcp` in tests; defaults to running the real stdio bridge. */
-  mcp?: (profile: Profile, platform: NodeJS.Platform) => Promise<number>;
+  mcp?: (profile: Profile, platform: NodeJS.Platform, agent?: string) => Promise<number>;
   /** Optional overrides for update/rollback/uninstall tests (DI9, DI10, DI13). */
   roots?: TrustRoots;
   ca?: string;
@@ -135,6 +136,8 @@ const VALUE_FLAGS = new Set([
   "atoms",
   "places",
   "user",
+  "agent",
+  "host",
 ]);
 
 /** Detects the primary subcommand before full flag parsing so `--store` can be value-taking for `export`/`import` and boolean for `rollback`. */
@@ -241,7 +244,9 @@ const HELP_TEXT = `Usage: avioos [--profile <name>] [--json] <command>
 Commands:
   serve                        Run Atom as a server (reads AVIOOS_* settings, or --profile <name>)
   runner                       Run an isolated flow runner service (reads AVIOOS_RUNNER_* settings)
-  mcp                          Bridge stdio JSON-RPC to the profile's MCP server (/mcp)
+  mcp [--agent <name>]         Bridge stdio JSON-RPC to the profile's MCP server (/mcp)
+  agent create <name>          Create an agent and save its key (browser approval)
+  agent connect <name>         Print MCP host settings for a saved agent (--host generic|claude-desktop|claude-code)
   profile create <name>        Create a local profile
   profile add <name> <origin>  Add a remote profile (--token-file <file|-> [--ca-file <path>])
   profile remove <name>        Stop & remove profile service (--remove-data to delete data & key)
@@ -619,14 +624,67 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       return { exitCode, stdout: "", stderr: "" };
     }
 
-    // `avioos mcp [--profile <name>]` — MC3: stdio bridge to `/mcp`, refuses `--json` (exit 2).
+    // `avioos mcp [--profile <name>] [--agent <name>]` — MC3, AG16: stdio bridge to `/mcp`, refuses `--json` (exit 2).
     if (cmd === "mcp") {
       if (json) throw new CliError("input.invalid", "mcp does not support --json", { exitCode: EXIT_USAGE });
-      if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos mcp [--profile <name>]", { exitCode: EXIT_USAGE });
+      if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos mcp [--profile <name>] [--agent <name>]", { exitCode: EXIT_USAGE });
+      const agent = stringFlag(flags, "agent");
       const profile = await resolveProfile(profileEnv, parsed.profile, { createDefault: true });
-      const run = ctx.mcp ?? (async (p, plat) => (await import("./mcp")).runMcpBridge(p, { platform: plat }));
-      const exitCode = await run(profile, platform);
+      const run = ctx.mcp ?? (async (p, plat, ag) => (await import("./mcp")).runMcpBridge(p, { platform: plat, ...(ag !== undefined ? { agent: ag } : {}) }));
+      const exitCode = await run(profile, platform, agent);
       return { exitCode, stdout: "", stderr: "" };
+    }
+
+    // `avioos agent <create|connect> <name> ...` — AG4, AG6, AG16
+    if (cmd === "agent") {
+      const sub = rest[0];
+      if (sub === "create") {
+        const agentName = rest[1] ?? stringFlag(flags, "name");
+        if (!agentName || rest.length > 2) {
+          throw new CliError(
+            "input.invalid",
+            "usage: avioos agent create <name> [--description text] [--permissions p1,p2] [--places id1,id2] [--days N]",
+            { exitCode: EXIT_USAGE },
+          );
+        }
+        const profile = await resolveProfile(profileEnv, parsed.profile, { createDefault: true });
+        const description = stringFlag(flags, "description");
+        const permRaw = stringFlag(flags, "permissions");
+        const permissions = permRaw === undefined ? undefined : permRaw.split(",").map(s => s.trim()).filter(s => s !== "");
+        if (permissions !== undefined && permissions.length === 0) {
+          throw new CliError("input.invalid", "--permissions must name at least one permission", { exitCode: EXIT_USAGE });
+        }
+        const atomsRaw = stringFlag(flags, "places") ?? stringFlag(flags, "atoms");
+        const atoms = atomsRaw === undefined ? undefined : atomsRaw.split(",").map(s => s.trim()).filter(s => s !== "");
+        if (atoms !== undefined && atoms.length === 0) {
+          throw new CliError("input.invalid", "--places must name at least one atom", { exitCode: EXIT_USAGE });
+        }
+        const days = wholeFlag(flags, "days", 1, 365);
+        const out = await runApprovalFlow(
+          profile,
+          { kind: "agent", name: agentName, description, permissions, days, atoms },
+          json,
+          ownerCtx,
+        );
+        return ok(out.stdout);
+      }
+
+      if (sub === "connect") {
+        const agentName = rest[1] ?? stringFlag(flags, "name");
+        if (!agentName || rest.length > 2) {
+          throw new CliError(
+            "input.invalid",
+            "usage: avioos agent connect <name> [--host generic|claude-desktop|claude-code]",
+            { exitCode: EXIT_USAGE },
+          );
+        }
+        const profile = await resolveProfile(profileEnv, parsed.profile, { createDefault: false });
+        const host = stringFlag(flags, "host");
+        const out = await runAgentConnect(profile, agentName, { host, json, platform });
+        return ok(out.stdout);
+      }
+
+      throw new CliError("input.invalid", "usage: avioos agent <create|connect> <name> ...", { exitCode: EXIT_USAGE });
     }
 
     // `avioos profile <create|add|remove>`

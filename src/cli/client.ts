@@ -115,8 +115,13 @@ export interface ProfileClient {
   json<T = unknown>(options: RequestOptions): Promise<T>;
 }
 
-/** DI4, DI8: builds a client pinned to `profile`'s Unix socket or HTTPS origin. */
-export function clientFor(profile: Profile, platform: NodeJS.Platform = process.platform): ProfileClient {
+export interface ClientOptions {
+  /** AG16: explicit bearer token (e.g. an agent's key) used instead of the profile's personal token. */
+  token?: string;
+}
+
+/** DI4, DI8, AG16: builds a client pinned to `profile`'s Unix socket or HTTPS origin. */
+export function clientFor(profile: Profile, platform: NodeJS.Platform = process.platform, clientOptions: ClientOptions = {}): ProfileClient {
   let socketPath: string | null = null;
   let hostHeader: string;
   let originHeader: string;
@@ -180,7 +185,7 @@ export function clientFor(profile: Profile, platform: NodeJS.Platform = process.
     };
 
     if (options.auth !== false) {
-      const token = readProfileToken(profile);
+      const token = clientOptions.token ?? readProfileToken(profile);
       headers.authorization = `Bearer ${token}`;
     }
     if (options.cookie !== undefined) headers.cookie = options.cookie;
@@ -266,7 +271,7 @@ export function clientFor(profile: Profile, platform: NodeJS.Platform = process.
     }
 
     if (options.auth !== false) {
-      const token = readProfileToken(profile);
+      const token = clientOptions.token ?? readProfileToken(profile);
       headers.authorization = `Bearer ${token}`;
     }
 

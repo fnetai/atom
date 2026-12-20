@@ -50,6 +50,7 @@ import { SearchRate } from "./search/find";
 import { searchRoutes } from "./search/routes";
 import { openSweeper, type Sweeper } from "./search/sweep";
 import { openMcp, type McpHub, type McpOptions } from "./mcp/server";
+import { configureAgentRate, type AgentRateOptions } from "./agents/rate";
 import { framed } from "./apps/frames";
 import { answerOfShell, shellOf } from "./shell/files";
 import { SECRET_FOLDERS } from "./atoms";
@@ -130,6 +131,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   watch?: { lookMs?: number; heartbeatMs?: number; batchMs?: number; activityThrottleMs?: number; guardMs?: number; stallMs?: number; maxConnsPerUser?: number; maxConnsTotal?: number };
   /** For tests: MCP timing, rate, and cap overrides (MC1 to MC12). */
   mcp?: Omit<McpOptions, "kernel" | "log" | "searchRate">;
+  /** For tests: AG17 agent rate clock and limit overrides. */
+  agents?: AgentRateOptions;
   /** For tests: a seed snapshot in place of `seed/system.yaml` (SU1 to SU9). */
   seed?: Snapshot;
   /** For tests: injectable keychain backend so tests never touch the host's login keychain (DI3). */
@@ -173,6 +176,10 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
   } catch (error) {
     if (startingServer !== null) await startingServer.stop();
     throw error;
+  }
+
+  if (options.agents !== undefined) {
+    configureAgentRate(kernel, options.agents);
   }
 
   let cleanup: Array<() => void | Promise<void>> = [];

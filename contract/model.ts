@@ -279,6 +279,7 @@ export type ErrorCode =
   | "agent.exists"
   | "agent.too_many"
   | "agent.stopped"
+  | "agent.too_fast"
   | "sign_in.refused"
   | "sign_in.again"
   | "sign_in.step_required"

@@ -2,14 +2,15 @@
 
 import { directoryOf } from "../directory";
 import { AtomError, type Id } from "../../../contract/model";
-import type { KernelReader } from "../../kernel/kernel";
-import { type Asker, recordAsker, guest } from "../asker";
+import type { Kernel, KernelReader } from "../../kernel/kernel";
+import { type Asker, recordAsker, guest, type Scope } from "../asker";
 import { type AskerOf, readable } from "../atoms";
 import { guardOf } from "../secrets";
 import { addressOf, answer, type Handler, isSocketRequest } from "../serve";
 import { isLoopback } from "../settings";
 import { endSession, sessionOf, used } from "../store/sessions";
-import { tokenOf } from "../store/tokens";
+import { type FoundToken, tokenOf } from "../store/tokens";
+import { countAgentCall } from "../agents/rate";
 import { agentScope } from "../agents/scope";
 import { endFound } from "../agents/stop";
 import { anAdministratorBesides, nobodyCanSignIn } from "../store/users";
@@ -52,6 +53,37 @@ export async function askerOnHost(gate: Gate, req: Request): Promise<Asker> {
   return guest(gate.kernel);
 }
 
+/**
+ * AG2, AG5, AG17: records a verified bearer token (personal or agent) as the asker, counts
+ * every agent call in one shared place across every door (API, `/mcp`, gateway), and updates `used`.
+ */
+export async function recordTokenAsker(
+  kernel: Kernel,
+  found: FoundToken & { state: "on" },
+  quiet: boolean,
+): Promise<Asker & { how: "token"; scope: Scope }> {
+  const agent = found.agent;
+  let asker: Asker & { how: "token"; scope: Scope };
+  if (agent !== undefined) {
+    const scope = await kernel.reading(tx => agentScope(tx, found.token, agent));
+    asker = recordAsker(
+      { user: found.user.id, how: "token" as const, scope, agent: { id: agent.id, owner: found.user.id, revision: agent.revision } },
+      found.token,
+    );
+    await countAgentCall(kernel, asker);
+  } else {
+    const { permissions, atoms } = found.token.doc;
+    const scope: Scope = {
+      token: found.token.id,
+      permissions: Array.isArray(permissions) ? permissions.map(String) : [],
+      atoms: Array.isArray(atoms) ? atoms.map(String) : null,
+    };
+    asker = recordAsker({ user: found.user.id, how: "token" as const, scope }, found.token);
+  }
+  if (!quiet) await kernel.transaction(tx => used(tx, found.token));
+  return asker;
+}
+
 /** A31 to A33: the user of a token, with what the token may do. */
 async function bearer(gate: Gate, text: string, quiet = false): Promise<Asker> {
   const { kernel } = gate;
@@ -59,7 +91,7 @@ async function bearer(gate: Gate, text: string, quiet = false): Promise<Asker> {
   if (found.state === "unknown") throw new AtomError("token.unknown");
   if (found.state === "ended") {
     await endFound(kernel, found);
-    throw new AtomError("token.ended");
+    throw new AtomError("token.ended", found.agentStopped ? "agent.stopped" : undefined);
   }
   // SH10, SH16: an app's token stands while its session is on and its app is an app.
   if (typeof found.token.doc.app === "string" && !(await kernel.reading(tx => appTokenStands(tx, found.token)))) {
@@ -68,19 +100,7 @@ async function bearer(gate: Gate, text: string, quiet = false): Promise<Asker> {
     await kernel.transaction(tx => forget(tx, owner, found.token));
     throw new AtomError("token.ended");
   }
-  if (!quiet) await kernel.transaction(tx => used(tx, found.token));
-  // AG2, AG5: an agent's key is asked as the agent: of the key, the agent and its owner together.
-  const agent = found.agent;
-  if (agent !== undefined) {
-    const scope = await kernel.reading(tx => agentScope(tx, found.token, agent));
-    return recordAsker({ user: found.user.id, how: "token", scope, agent: { id: agent.id, owner: found.user.id, revision: agent.revision } }, found.token);
-  }
-  const { permissions, atoms } = found.token.doc;
-  return recordAsker({
-    user: found.user.id,
-    how: "token",
-    scope: { token: found.token.id, permissions: Array.isArray(permissions) ? permissions.map(String) : [], atoms: Array.isArray(atoms) ? atoms.map(String) : null },
-  }, found.token);
+  return recordTokenAsker(kernel, found, quiet);
 }
 
 /** W15: `GET /api/v1/me`, asked as `asking` says: Atom's own way, or the one the tests choose. */

@@ -10,7 +10,7 @@ import { me } from "./state";
 import type { ProofPayload } from "./vault-data";
 import { Banner } from "./ui/components";
 import { Sheet } from "./ui/sheet";
-import { said } from "./common-words";
+import { said } from "./words";
 import { ProofFields, proofIssueForCode, useProofState, type ProofIssue } from "./views/proof-fields";
 
 export interface SystemUpdateInfo {

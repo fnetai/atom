@@ -129,9 +129,9 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(req.status).toBe(201);
     const { id, secret, code } = req.body as { id: string; secret: string; code: string };
 
-    // Open `/approve#<id>` while signed in.
+    // Open `/approve#<id>` while signed in (`asShown` wraps name with FSI/PDI isolation).
     await page.go(`${atom.origin}/approve#${id}`);
-    expect(await page.until(`document.querySelector("h1")?.textContent === 'Give "Agent Helper" a key?'`)).toBe(true);
+    expect(await page.until(`document.querySelector("h1")?.textContent === 'Give "\u2068Agent Helper\u2069" a key?'`)).toBe(true);
     expect(await page.evaluate<string>(`location.hash`)).toBe("");
     // Plain-English permissions, NEVER raw ids!
     const text = await page.evaluate<string>(`document.body.textContent ?? ""`);
@@ -139,6 +139,8 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(text).toContain("Read your atoms");
     expect(text).toContain("See what atoms you have");
     expect(text).not.toContain("atom.get");
+    // AG6: program-key approval page says plainly that a key is not an agent.
+    expect(text).toContain("This is a key for a program, not an agent. Nothing it does asks you first, and its changes are recorded as yours.");
     expect(text).toContain("It can't change how anyone signs in or reveal your secrets.");
 
     // Confirm with passkey proof + enter code + click Allow!
@@ -166,6 +168,61 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
       row?.querySelector("button")?.click();
     })()`);
     expect(await page.until(`!document.body.textContent.includes("Agent Helper")`)).toBe(true);
+
+    // AG16: `/approve` door for `kind: "agent"` shows plain-English agent summary (no `not an agent` notice) and approves with passkey proof!
+    const agentReq = await socketPost("/api/v1/approvals", {
+      kind: "agent",
+      name: "Browser Agent",
+      description: "Reads project notes",
+      permissions: ["atom.get", "atom.list"],
+      days: 30,
+    });
+    expect(agentReq.status).toBe(201);
+    const { id: agentReqId, secret: agentReqSecret, code: agentReqCode } = agentReq.body as {
+      id: string;
+      secret: string;
+      code: string;
+    };
+    await page.go(`${atom.origin}/approve#${agentReqId}`);
+    expect(await page.until(`document.querySelector("h1")?.textContent === 'Create agent "\u2068Browser Agent\u2069" and give it a key?'`)).toBe(true);
+    const agentText = await page.evaluate<string>(`document.body.textContent ?? ""`);
+    expect(agentText).toContain("This agent can");
+    expect(agentText).toContain("Reads project notes");
+    expect(agentText).toContain("By default, it asks you first before deleting, moving, running a flow, or changing shared places.");
+    expect(agentText).toContain("You can stop it anytime in You › Agents.");
+    expect(agentText).not.toContain("This is a key for a program, not an agent.");
+    // Requester description sits outside the trusted "This agent can" section!
+    expect(await page.evaluate<boolean>(`document.querySelector("#approve-perms")?.closest("section")?.querySelector(".door-agent-desc") === null && document.querySelector(".door-agent-desc") !== null`)).toBe(true);
+    expect(await page.press("Confirm with passkey")).toBe(true);
+    expect(await page.until(`document.body.textContent.includes("Identity confirmed with passkey")`)).toBe(true);
+    await page.evaluate(`(() => {
+      const input = document.querySelector('input[name="verify"]');
+      input.value = ${JSON.stringify(agentReqCode)};
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    expect(await page.press("Allow")).toBe(true);
+    expect(await page.until(`document.querySelector("h1")?.textContent === "Done. You can go back to your terminal."`)).toBe(true);
+    const agentPolled = await socketPost(`/api/v1/approvals/${agentReqId}/poll`, { secret: agentReqSecret });
+    expect(agentPolled.status).toBe(200);
+    expect(agentPolled.body.agent.name).toBe("Browser Agent");
+    expect(agentPolled.body.token).toStartWith("atom_");
+    // Remove the test agent & its key so the following recovery test sees only Ada's passkey.
+    await atom.kernel.transaction(async tx => {
+      await tx.remove(agentPolled.body.id as string);
+      await tx.remove(agentPolled.body.agent.id as string);
+    });
+
+    // AG6: `kind: "login"` also displays the plain-English "not an agent" notice on `/approve`.
+    await page.go(`${atom.origin}/you`);
+    const loginReq = await socketPost("/api/v1/approvals", { kind: "login", name: "avioos-cli-default" });
+    expect(loginReq.status).toBe(201);
+    await page.go(`${atom.origin}/approve#${(loginReq.body as { id: string }).id}`);
+    expect(await page.until(`document.querySelector("h1")?.textContent === "Allow the command line?"`)).toBe(true);
+    expect(await page.evaluate<string>(`document.body.textContent ?? ""`)).toContain(
+      "This is a key for a program, not an agent. Nothing it does asks you first, and its changes are recorded as yours.",
+    );
+    expect(await page.press("Don't Allow")).toBe(true);
+    expect(await page.until(`document.querySelector("h1")?.textContent === "Nothing was allowed. You can close this page."`)).toBe(true);
   }, 30_000);
 
   test("OW9: Recovery door lists old passkey in 'These can still sign in', removes it within 60s without proof, and shows recovery Banner on Home", async () => {

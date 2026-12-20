@@ -10,6 +10,11 @@ export function whereOnMachine(platform: NodeJS.Platform, host?: string): string
   return platform === "darwin" ? "this Mac" : "this computer";
 }
 
+/** Quotes a CLI argument when it contains whitespace or shell metacharacters so suggested commands copy-paste cleanly. */
+function quoteArg(value: string): string {
+  return /[\s"'\\$`|&;<>()!*?[\]{}~#]/.test(value) ? JSON.stringify(value) : value;
+}
+
 export const CLI_WORDS = {
   // OW15: `avioos start`
   startFirstMac: "avioos is running. Finish setting it up in your browser.",
@@ -62,6 +67,20 @@ export const CLI_WORDS = {
   keyCreated: (name: string) => `Here is the key for "${name}". It's shown only once:`,
   keyListEmpty: "You have no keys.",
   keyRevoked: (id: string) => `Removed key ${id}.`,
+
+  // AG6, AG16: `avioos agent create`, `avioos agent connect`, and `avioos mcp --agent`
+  agentCreated: (name: string, user: string) => `Created agent "${name}" for ${user} and saved its key.`,
+  agentNextConnect: (name: string, profile?: string) =>
+    profile && profile !== DEFAULT_PROFILE
+      ? `Connect it to a host with: avioos --profile ${quoteArg(profile)} agent connect ${quoteArg(name)}`
+      : `Connect it to a host with: avioos agent connect ${quoteArg(name)}`,
+  agentConnectIntro: (host: string) => `Paste these settings into ${host}:`,
+  agentHostWarning:
+    "Warning: A host running under your user account can do anything your account can, and avioos's checks end there. Run the host in a sandbox or under a separate user account.",
+  agentNotFound: (name: string) =>
+    `No agent named "${name}" is saved for this profile. Create it first with: avioos agent create ${quoteArg(name)}`,
+  agentStopped: (name: string) =>
+    `Agent "${name}" is stopped. Start it again and make a new key before connecting.`,
 
   // DI15, OW15: macOS Finder/Spotlight launch dialogs (passed as static AppleScript literals on stdin)
   finderDialogTitle: "avioos",
