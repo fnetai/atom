@@ -47,7 +47,11 @@ class Avioos < Formula
   def post_install
     if OS.mac?
       lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-      quiet_system lsregister, "-f", "#{opt_prefix}/avioos.app" if File.executable?(lsregister)
+      if File.executable?(lsregister)
+        quiet_system lsregister, "-f", "#{opt_prefix}/avioos.app"
+        helper = "#{opt_prefix}/avioos.app/Contents/Helpers/avioos-notify.app"
+        quiet_system lsregister, "-f", helper if File.directory?(helper) && !File.symlink?(helper)
+      end
     end
   end
 

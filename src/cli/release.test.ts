@@ -9,7 +9,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { assembleMacBundle, zipMacBundle } from "../../scripts/release/build-macos-bundle";
+import { assembleMacBundle, compileNotifyHelper, zipMacBundle } from "../../scripts/release/build-macos-bundle";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { makeReleaseKeys } from "../../scripts/release/make-keys";
 import { renderHomebrewFormula } from "../../scripts/release/render-homebrew";
@@ -39,6 +39,15 @@ const repoRoot = realpathSync(join(dirname(import.meta.path), "../.."));
 const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "av-rel-")));
 afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }));
 
+let cachedReleaseNotifyBin: string | null = null;
+function releaseNotifyBin(): string {
+  if (cachedReleaseNotifyBin === null) {
+    cachedReleaseNotifyBin = join(tmpRoot, ".compiled-release-notify");
+    compileNotifyHelper(cachedReleaseNotifyBin);
+  }
+  return cachedReleaseNotifyBin;
+}
+
 function makeArtifactDir(label: string, payloadSeed = "avioos-binary-bytes"): {
   dir: string;
   rawByTarget: Record<ReleaseTarget, Uint8Array>;
@@ -54,12 +63,16 @@ function makeArtifactDir(label: string, payloadSeed = "avioos-binary-bytes"): {
     let archive: Uint8Array;
     if (isBundleTarget(target)) {
       if (process.platform === "darwin") {
-        // On macOS, assemble and ad-hoc sign a real `avioos.app` bundle so `install.sh` + `/usr/bin/codesign` runs end-to-end!
+        // On macOS, assemble and inside-out ad-hoc sign a real `avioos.app` bundle (with nested helper)
+        // so `install.sh` + `/usr/bin/codesign` runs end-to-end!
         const binTmp = join(dir, `.raw-${target}`);
         const appTmp = join(dir, `.app-${target}`, "avioos.app");
         const zipOut = join(dir, asset);
         writeFileSync(binTmp, raw, { mode: 0o755 });
-        assembleMacBundle({ binaryPath: binTmp, outAppPath: appTmp, version: "1.0.0" });
+        assembleMacBundle({ binaryPath: binTmp, outAppPath: appTmp, version: "1.0.0", notifyBinaryPath: releaseNotifyBin() });
+        const helperTmp = join(appTmp, "Contents", "Helpers", "avioos-notify.app");
+        const hcs = Bun.spawnSync(["/usr/bin/codesign", "--force", "--sign", "-", helperTmp], { stdout: "pipe", stderr: "pipe" });
+        if (hcs.exitCode !== 0) throw new Error(`ad-hoc helper codesign failed: ${hcs.stderr.toString()}`);
         const cs = Bun.spawnSync(["/usr/bin/codesign", "--force", "--sign", "-", appTmp], { stdout: "pipe", stderr: "pipe" });
         if (cs.exitCode !== 0) throw new Error(`ad-hoc codesign failed: ${cs.stderr.toString()}`);
         zipMacBundle(appTmp, zipOut);
@@ -935,13 +948,17 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
         expect(failUnpinned.stderr).toContain("Team ID is not configured");
         expect(existsSync(join(installAppDir, "avioos.app"))).toBe(false);
 
-        // Test copy exercising real `/usr/bin/codesign -R 'identifier "com.avioos.avioos"'` against ad-hoc test bundle.
+        // Test copy exercising real `/usr/bin/codesign -R` on BOTH outer avioos.app and nested avioos-notify.app!
         runScriptPath = join(tmpRoot, "install-mac-test.sh");
         const patched = scriptText
           .replace(`APPLE_TEAM_ID="${BUILTIN_APPLE_TEAM_ID}"`, 'APPLE_TEAM_ID="TESTTEAM01"')
           .replace(
             `CODESIGN_REQ='=anchor apple generic and identifier "com.avioos.avioos" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "'"$APPLE_TEAM_ID"'"'`,
             `CODESIGN_REQ='=identifier "com.avioos.avioos"'`,
+          )
+          .replace(
+            `HELPER_CODESIGN_REQ='=anchor apple generic and identifier "com.avioos.avioos.notify" and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "'"$APPLE_TEAM_ID"'"'`,
+            `HELPER_CODESIGN_REQ='=identifier "com.avioos.avioos.notify"'`,
           );
         writeFileSync(runScriptPath, patched, { mode: 0o755 });
       }

@@ -22,6 +22,7 @@ import { join } from "node:path";
 import {
   assembleMacBundle,
   bundleVersionsFor,
+  compileNotifyHelper,
   renderInfoPlist,
   renderNotifyInfoPlist,
   zipMacBundle,
@@ -44,6 +45,7 @@ import {
   resolveSafeNotifyExec,
   resolveStableLaunchdExecPath,
   unregisterBundleWithLaunchServices,
+  verifyMacBundleSignature,
   withUpdateLock,
   withUpdateLockSync,
 } from "./bundle";
@@ -71,6 +73,25 @@ function expectCliCode(fn: () => unknown, code: CliCode): void {
   throw new Error(`Expected CliError(${code})`);
 }
 
+let cachedCompiledNotifyBin: string | null = null;
+function compiledNotifyBinForTests(): string {
+  if (cachedCompiledNotifyBin === null) {
+    cachedCompiledNotifyBin = join(tmpRoot, ".compiled-avioos-notify");
+    compileNotifyHelper(cachedCompiledNotifyBin);
+  }
+  return cachedCompiledNotifyBin;
+}
+
+function adHocSignInsideOut(appPath: string): void {
+  const helperApp = notifyHelperPathOf(appPath);
+  if (existsSync(helperApp)) {
+    const hcs = Bun.spawnSync([MACOS_CODESIGN, "--force", "--sign", "-", helperApp], { stdout: "pipe", stderr: "pipe" });
+    if (hcs.exitCode !== 0) throw new Error(`ad-hoc sign helper failed: ${hcs.stderr.toString()}`);
+  }
+  const cs = Bun.spawnSync([MACOS_CODESIGN, "--force", "--sign", "-", appPath], { stdout: "pipe", stderr: "pipe" });
+  if (cs.exitCode !== 0) throw new Error(`ad-hoc sign failed: ${cs.stderr.toString()}`);
+}
+
 function makeSignedBundleRelease(
   dir: string,
   version: string,
@@ -89,9 +110,13 @@ function makeSignedBundleRelease(
         const binTmp = join(dir, `.bin-${target}`);
         const appTmp = join(dir, `.app-${target}`, "avioos.app");
         writeFileSync(binTmp, raw, { mode: 0o755 });
-        assembleMacBundle({ binaryPath: binTmp, outAppPath: appTmp, version });
-        const cs = Bun.spawnSync([MACOS_CODESIGN, "--force", "--sign", "-", appTmp], { stdout: "pipe", stderr: "pipe" });
-        if (cs.exitCode !== 0) throw new Error(`ad-hoc sign failed: ${cs.stderr.toString()}`);
+        assembleMacBundle({
+          binaryPath: binTmp,
+          outAppPath: appTmp,
+          version,
+          notifyBinaryPath: compiledNotifyBinForTests(),
+        });
+        adHocSignInsideOut(appTmp);
         zipMacBundle(appTmp, join(dir, asset));
         rmSync(binTmp, { force: true });
         rmSync(join(dir, `.app-${target}`), { recursive: true, force: true });
@@ -160,7 +185,7 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     const dummyBin = join(tmpRoot, "dummy-icon-bin");
     const builtApp = join(tmpRoot, "icon-check", "avioos.app");
     writeFileSync(dummyBin, "#!/bin/sh\necho ok\n", { mode: 0o755 });
-    assembleMacBundle({ binaryPath: dummyBin, outAppPath: builtApp, version: "0.1.0-beta.6" });
+    assembleMacBundle({ binaryPath: dummyBin, outAppPath: builtApp, version: "0.1.0-beta.6", includeNotifyHelper: false });
     expect(existsSync(join(builtApp, "Contents", "Resources", "Assets.car"))).toBe(true);
     expect(existsSync(join(builtApp, "Contents", "Resources", "avioos.icns"))).toBe(true);
     const builtPlist = readFileSync(join(builtApp, "Contents", "Info.plist"), "utf8");
@@ -304,10 +329,14 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     const prevApp = join(appDir, ".avioos.previous");
     const v1Raw = join(home, ".v1-raw");
     writeFileSync(v1Raw, "#!/bin/sh\necho v1-bundle\n", { mode: 0o755 });
-    assembleMacBundle({ binaryPath: v1Raw, outAppPath: liveApp, version: "1.0.0-dev.1" });
+    assembleMacBundle({
+      binaryPath: v1Raw,
+      outAppPath: liveApp,
+      version: "1.0.0-dev.1",
+      ...(process.platform === "darwin" ? { notifyBinaryPath: compiledNotifyBinForTests() } : {}),
+    });
     if (process.platform === "darwin") {
-      const cs = Bun.spawnSync([MACOS_CODESIGN, "--force", "--sign", "-", liveApp], { stdout: "pipe", stderr: "pipe" });
-      expect(cs.exitCode).toBe(0);
+      adHocSignInsideOut(liveApp);
     }
     const cliLink = join(binDir, "avioos");
     symlinkSync(join(liveApp, "Contents/MacOS/avioos"), cliLink);
@@ -343,7 +372,7 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
       calls.push({ cmd, args });
       if (cmd === MACOS_CODESIGN) {
         codesignCount++;
-        if (failSecondCodesign && codesignCount === 2) {
+        if (failSecondCodesign && args.at(-1) === liveApp) {
           return { exitCode: 1, stdout: "", stderr: "simulated post-swap codesign failure" };
         }
         return process.platform === "darwin"
@@ -499,7 +528,7 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     expect(existsSync(liveApp)).toBe(false);
     expect(unJson.kept).toContain(defDir);
     expect(calls.some(c => c.cmd === MACOS_LSREGISTER && c.args[0] === "-u" && c.args[1] === liveApp)).toBe(true);
-  });
+  }, 30_000);
 
   test("DI5 DI15 Finder/Spotlight LaunchServices gating, zero silent writes, explicit Start consent, and Homebrew opt/avioos path parity", async () => {
     const home = join(tmpRoot, "mac-finder-home");
@@ -772,6 +801,24 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
       );
       expect(verifyOuter.exitCode).toBe(0);
 
+      // verifyMacBundleSignature checks BOTH outer avioos.app AND nested avioos-notify.app!
+      const verifiedCalls: Array<{ cmd: string; args: string[] }> = [];
+      verifyMacBundleSignature(appPath, "dev", (cmd, args, stdin, extraEnv) => {
+        verifiedCalls.push({ cmd, args });
+        return defaultCommandRunner(cmd, args, stdin, extraEnv);
+      });
+      expect(verifiedCalls.some(c => c.args.includes(appPath) && c.args.includes('=identifier "com.avioos.avioos"'))).toBe(true);
+      expect(verifiedCalls.some(c => c.args.includes(helperApp) && c.args.includes(`=identifier "${MACOS_NOTIFY_BUNDLE_ID}"`))).toBe(true);
+      expectCliCode(
+        () =>
+          verifyMacBundleSignature(appPath, "dev", (cmd, args) =>
+            args.includes(helperApp)
+              ? { exitCode: 1, stdout: "", stderr: "nested helper mismatch" }
+              : { exitCode: 0, stdout: "", stderr: "" },
+          ),
+        "release.unsigned",
+      );
+
       // Zip & strict in-process extract preserves executable bit on nested avioos-notify binary.
       const outZip = join(work, "avioos-darwin-arm64.zip");
       zipMacBundle(appPath, outZip);
@@ -809,11 +856,39 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
       }
     }
 
-    // Unsafe group-writable helper directory is rejected by resolveSafeNotifyExec.
+    // Unsafe group-writable helper directory is rejected by BOTH resolveSafeNotifyExec and verifyMacBundleSignature (fail closed)!
     chmodSync(helperApp, 0o775);
     expect(resolveSafeNotifyExec(mainExec)).toBeNull();
+    expectCliCode(
+      () => verifyMacBundleSignature(appPath, "dev", () => ({ exitCode: 0, stdout: "", stderr: "" })),
+      "release.unsigned",
+    );
     chmodSync(helperApp, 0o755);
     expect(resolveSafeNotifyExec(mainExec)).toBe(helperExec);
+
+    // designatedRequirementFor rejects unsupported bundleId values at runtime (prevents requirement injection).
+    expectCliCode(
+      () => designatedRequirementFor("stable", "MWDNLBPYH3", 'com.evil" or always' as unknown as typeof MACOS_NOTIFY_BUNDLE_ID),
+      "release.unsigned",
+    );
+
+    // Symlinked or regular-file nested helper fails closed in verifyMacBundleSignature!
+    const badBundle = join(work, "bad-symlink.app");
+    mkdirSync(join(badBundle, "Contents", "Helpers"), { recursive: true, mode: 0o755 });
+    writeFileSync(join(badBundle, "Contents", "Helpers", "avioos-notify.app"), "not-a-dir", { mode: 0o644 });
+    expectCliCode(
+      () => verifyMacBundleSignature(badBundle, "dev", () => ({ exitCode: 0, stdout: "", stderr: "" })),
+      "release.unsigned",
+    );
+    rmSync(join(badBundle, "Contents", "Helpers", "avioos-notify.app"));
+    symlinkSync(helperApp, join(badBundle, "Contents", "Helpers", "avioos-notify.app"));
+    expectCliCode(
+      () => verifyMacBundleSignature(badBundle, "dev", () => ({ exitCode: 0, stdout: "", stderr: "" })),
+      "release.unsigned",
+    );
+    // Genuine ENOENT (pre-Part-4b bundle without Contents/Helpers) still passes outer verification cleanly.
+    rmSync(join(badBundle, "Contents", "Helpers"), { recursive: true, force: true });
+    verifyMacBundleSignature(badBundle, "dev", () => ({ exitCode: 0, stdout: "", stderr: "" }));
 
     // Uninstall calls clear-all on avioos-notify BEFORE unregistering & deleting avioos.app.
     const uninstallCalls: Array<{ cmd: string; args: string[]; stdin?: string }> = [];

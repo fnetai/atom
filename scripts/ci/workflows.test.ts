@@ -258,6 +258,15 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(devWf.stripped).not.toContain("darwin-x64");
     expect(devWf.stripped).not.toContain("macos-15-intel");
     expect(devWf.stripped).toContain("macos-26");
+
+    // AG15, DI15: dev-release.yml signs nested avioos-notify.app FIRST (inside-out) and verifies both bundle IDs.
+    const devBuildRuns = allStepRuns(devWf.parsed.jobs?.build);
+    const devHelperSignIdx = devBuildRuns.indexOf('/usr/bin/codesign --force --sign - "${HELPER_APP}"');
+    const devOuterSignIdx = devBuildRuns.indexOf('/usr/bin/codesign --force --sign - "dist/avioos.app"');
+    expect(devHelperSignIdx).toBeGreaterThanOrEqual(0);
+    expect(devOuterSignIdx).toBeGreaterThan(devHelperSignIdx);
+    expect(devBuildRuns).toContain('=identifier "com.avioos.avioos.notify"');
+    expect(devBuildRuns).toContain("avioos-notify");
   });
 
   test("RT8, RT9, RT10, RT12: release.yml triggers only on v* tags, calls train.ts first, refuses bad tags, and publishes with --notes-file", () => {
@@ -306,6 +315,48 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(signMacRuns).toContain("xcrun stapler staple");
     expect(signMacRuns).toContain('codesign --verify --deep --strict -R "${PINNED_REQ}"');
     expect(signMacRuns).toContain("/usr/sbin/spctl --assess");
+
+    // AG15, DI15: release.yml signs nested avioos-notify.app FIRST (inside-out) with Hardened Runtime,
+    // secure timestamp, and ZERO entitlements, verifies pinned com.avioos.avioos.notify requirement,
+    // guards zero-match grep under pipefail, and staples ONLY outer avioos.app.
+    const signMacJoined = joinedCommands(signMacRuns);
+    const helperSignRe = /\/usr\/bin\/codesign --force --sign "\$\{APPLE_DEVELOPER_ID_IDENTITY\}"[^\n]*--options runtime[^\n]*--timestamp[^\n]*"\$\{HELPER_APP\}"/;
+    const outerSignRe = /\/usr\/bin\/codesign --force --sign "\$\{APPLE_DEVELOPER_ID_IDENTITY\}"[^\n]*--options runtime[^\n]*--timestamp[^\n]*--entitlements scripts\/release\/entitlements\.plist[^\n]*"\$\{APP\}"/;
+    const helperSignIdx = signMacJoined.search(helperSignRe);
+    const outerSignIdx = signMacJoined.search(outerSignRe);
+    expect(helperSignIdx).toBeGreaterThanOrEqual(0);
+    expect(outerSignIdx).toBeGreaterThan(helperSignIdx);
+    // Helper signing command must NOT carry --entitlements, and codesign -d must NOT mask errors with || true!
+    expect(signMacJoined).not.toMatch(/\/usr\/bin\/codesign --force --sign [^\n]*--entitlements[^\n]*"\$\{HELPER_APP\}"/);
+    expect(signMacRuns).not.toContain('codesign -d --entitlements :- "${HELPER_APP}" 2>/dev/null || true');
+    expect(signMacRuns).toContain("MACOS_NOTIFY_BUNDLE_ID");
+    expect(signMacRuns).toContain('codesign --verify --strict -R "${HELPER_PINNED_REQ}" "${HELPER_APP}"');
+    expect(signMacRuns).toContain("^Identifier=com\\.avioos\\.avioos\\.notify$");
+    expect(signMacRuns).toContain('{ grep -o \'<key>\' || [ "$?" -eq 1 ]; }');
+    expect(signMacRuns).toContain('if [ "${HELPER_KEY_COUNT}" -ne 0 ]');
+    expect(signMacRuns).not.toContain('xcrun stapler staple "${HELPER_APP}"');
+
+    // Execute the exact HELPER_KEY_COUNT pipeline under `bash -euo pipefail` on empty, <dict/>, and <key> inputs.
+    for (const [sample, want] of [
+      ["", "0"],
+      ["<plist><dict/></plist>", "0"],
+      ["<plist><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>", "1"],
+    ] as const) {
+      const pipeCheck = Bun.spawnSync(
+        [
+          "bash",
+          "-euo",
+          "pipefail",
+          "-c",
+          'HELPER_ENT_XML="$1"; printf "%s\n" "${HELPER_ENT_XML}" | { grep -o \'<key>\' || [ "$?" -eq 1 ]; } | wc -l | tr -d "[:space:]"',
+          "--",
+          sample,
+        ],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      expect(pipeCheck.exitCode).toBe(0);
+      expect(pipeCheck.stdout.toString("utf8").trim()).toBe(want);
+    }
 
     // `sign-and-publish` extracts notes via train.ts, re-fetches & guards tag commit against GITHUB_SHA, and passes --verify-tag + --notes-file (no --target).
     const publishRuns = allStepRuns(jobs["sign-and-publish"]);
