@@ -280,6 +280,7 @@ export type ErrorCode =
   | "agent.too_many"
   | "agent.stopped"
   | "agent.too_fast"
+  | "agent.trail_full"
   | "held_call.full"
   | "held_call.too_fast"
   | "held_call.stale"

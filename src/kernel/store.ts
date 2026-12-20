@@ -10,7 +10,7 @@ import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 10;
+export const FORMAT = 11;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -158,6 +158,43 @@ export const STEPS: Record<number, string[]> = {
     `alter table atom add column updated_via text`,
     `alter table change add column for_user text`,
     `alter table change add column allowed_by text`,
+  ],
+  11: [
+    // AG13: operational per-agent change history (with replaced doc/config/urn for put-back,
+    // 30-day retention, 256 MiB / 10,000 changes per owner) and approximate daily read counts,
+    // kept beside the atoms apart from `change` (C1, C6) and outside ST8 exports. An Atom of
+    // format 10 would let agents write without recording undo history or enforcing the cap (ST12).
+    `create table agent_trail (
+       seq          integer primary key autoincrement,
+       owner_id     text not null,
+       agent_id     text not null,
+       atom_id      text not null,
+       kind         text not null,
+       at_ms        integer not null,
+       at           text not null,
+       allowed_by   text,
+       revision     integer not null,
+       name         text not null,
+       type         text not null,
+       parent_id    text,
+       from_parent  text,
+       atoms        integer,
+       was_doc      text,
+       was_config   text,
+       was_urn      text,
+       bytes        integer not null
+     ) strict`,
+    `create index agent_trail_ix_owner_at on agent_trail (owner_id, at_ms)`,
+    `create index agent_trail_ix_agent_seq on agent_trail (agent_id, seq desc)`,
+    `create index agent_trail_ix_agent_atom_rev on agent_trail (agent_id, atom_id, revision)`,
+    `create table agent_reads (
+       agent_id  text not null,
+       owner_id  text not null,
+       day       text not null,
+       count     integer not null,
+       primary key (agent_id, day)
+     ) strict, without rowid`,
+    `create index agent_reads_ix_owner_day on agent_reads (owner_id, day)`,
   ],
 };
 

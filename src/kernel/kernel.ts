@@ -151,6 +151,73 @@ export interface SubtreeSummary {
   newestChange: number;
 }
 
+/** AG13: per-owner retention and bounds on `agent_trail` (kept beside atoms, immune to C6). */
+export const AGENT_TRAIL_MAX_COUNT = 10_000;
+export const AGENT_TRAIL_MAX_BYTES = 256 * 1024 * 1024;
+export const AGENT_TRAIL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+export type AgentTrailKind = "created" | "updated" | "moved" | "removed";
+
+export interface AgentTrailInput {
+  ownerId: Id;
+  agentId: Id;
+  atomId: Id;
+  kind: AgentTrailKind;
+  atMs: number;
+  at: string;
+  allowedBy: Id | null;
+  revision: number;
+  name: string;
+  type: string;
+  parentId: Id | null;
+  fromParent: Id | null;
+  atoms: number | null;
+  wasDoc: string | null;
+  wasConfig: string | null;
+  wasUrn: string | null;
+}
+
+export interface AgentTrailEntry extends AgentTrailInput {
+  seq: number;
+  bytes: number;
+}
+
+export interface AgentTrailLimits {
+  maxCount?: number;
+  maxBytes?: number;
+}
+
+export interface AgentTrailUsage {
+  count: number;
+  bytes: number;
+  countLimit: number;
+  bytesLimit: number;
+  full: boolean;
+}
+
+export interface AgentReadBatch {
+  agentId: Id;
+  ownerId: Id;
+  day: string;
+  count: number;
+}
+
+export interface AgentReadDay {
+  day: string;
+  count: number;
+}
+
+/** AG13: deterministic UTF-8 byte cost of one `agent_trail` row toward the owner's 256 MiB cap. */
+export function agentTrailEntryBytes(entry: AgentTrailInput): number {
+  let total = 128;
+  total += Buffer.byteLength(entry.name, "utf8");
+  total += Buffer.byteLength(entry.type, "utf8");
+  if (entry.wasDoc !== null) total += Buffer.byteLength(entry.wasDoc, "utf8");
+  if (entry.wasConfig !== null) total += Buffer.byteLength(entry.wasConfig, "utf8");
+  if (entry.wasUrn !== null) total += Buffer.byteLength(entry.wasUrn, "utf8");
+  return total;
+}
+
 /** CL1: read-only kernel operations shared by `ReadTx`, `WriteTx`, and `Kernel`. */
 export interface KernelReader {
   get(id: Id): Promise<Atom | null>;
@@ -189,6 +256,20 @@ export interface KernelReader {
   placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]>;
   /** AG9, AG10: bounded subtree atom count (default cap 10,000) and newest change number touching it; null if not found. */
   subtreeSummary(id: Id, limit?: number): Promise<SubtreeSummary | null>;
+  /** AG13: per-owner 30-day `agent_trail` usage (count and bytes) against limits. */
+  agentTrailUsage(ownerId: Id, nowMs: number, limits?: AgentTrailLimits): Promise<AgentTrailUsage>;
+  /** AG13: newest-first paginated 30-day trail entries for one agent (`seq < afterSeq`). */
+  listAgentTrail(agentId: Id, nowMs: number, options?: { afterSeq?: number; limit?: number }): Promise<{ entries: AgentTrailEntry[]; nextSeq: number | null }>;
+  /** AG13: point lookup of one unexpired `agent_trail` entry by `(agentId, seq)`. */
+  getAgentTrailEntry(agentId: Id, seq: number, nowMs: number): Promise<AgentTrailEntry | null>;
+  /** AG13: counts distinct post-write revisions recorded by `agentId` on `atomId` in `(afterRevision, upToRevision]`. */
+  countAgentTrailRevisions(agentId: Id, atomId: Id, afterRevision: number, upToRevision: number): Promise<number>;
+  /** AG13: per-agent 30-day change counts (and latest timestamp) for one owner, or all agents when `ownerId === null`. */
+  agentTrailCountsByAgent(ownerId: Id | null, nowMs: number): Promise<Map<Id, { count: number; lastAt: string | null }>>;
+  /** AG13: persisted approximate daily read counts (`day >= cutoffDay`) for one agent, newest day first. */
+  listAgentReads(agentId: Id, cutoffDay: string): Promise<AgentReadDay[]>;
+  /** AG13: persisted 30-day total read counts per agent (`day >= cutoffDay`) for one owner, or all agents when `ownerId === null`. */
+  agentReadTotalsByAgent(ownerId: Id | null, cutoffDay: string): Promise<Map<Id, number>>;
   isMember(user_id: Id, group_id: Id): Promise<boolean>;
   keyFingerprint(): Promise<string | null>;
   seedRevision(): Promise<number | null>;
@@ -209,6 +290,10 @@ export interface KernelWriter extends KernelReader {
   remove(id: Id, by?: Asked): Promise<number>;
   setKeyFingerprint(fingerprint: string): Promise<void>;
   setSeedRevision(revision: number): Promise<void>;
+  /** AG13: records one agent write into `agent_trail` inside the active write tx (expires >30d rows, enforces 10,000 / 256 MiB cap -> `agent.trail_full`). */
+  recordAgentTrail(entry: AgentTrailInput, limits?: AgentTrailLimits): Promise<number>;
+  /** AG11, AG13: removes all `agent_trail` and `agent_reads` rows for an agent or owner inside the active write tx. */
+  deleteAgentTrailAndReads(filter: { agentId: Id } | { ownerId: Id }): Promise<void>;
   transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
   tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
 }
@@ -227,6 +312,8 @@ export interface Kernel extends ReadTx, WriteTx {
   readonly processState: ProcessStateBackend | null;
   /** AG17: PostgreSQL operational `agent_rate` backend (`null` on SQLite, which counts in-process). */
   readonly agentRate: AgentRateBackend | null;
+  /** AG13: atomically adds approximate daily read counts into `agent_reads` (zero C1 changes, skips deleted agents, no `STORE_WRITE_LOCK` on PostgreSQL). */
+  addAgentReads(batch: readonly AgentReadBatch[], cutoffDay: string): Promise<void>;
   onCommit(listener: (paths: readonly string[]) => void): () => void;
   onTypeChange(listener: () => void): () => void;
   sweepPending(): Promise<string[]>;
@@ -963,6 +1050,62 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#subtreeSummarySync(id, limit));
   }
 
+  agentTrailUsage(ownerId: Id, nowMs: number, limits?: AgentTrailLimits): Promise<AgentTrailUsage> {
+    return this.#readOp(undefined, () => this.#agentTrailUsageSync(ownerId, nowMs, limits));
+  }
+
+  listAgentTrail(agentId: Id, nowMs: number, options?: { afterSeq?: number; limit?: number }): Promise<{ entries: AgentTrailEntry[]; nextSeq: number | null }> {
+    return this.#readOp(undefined, () => this.#listAgentTrailSync(agentId, nowMs, options));
+  }
+
+  getAgentTrailEntry(agentId: Id, seq: number, nowMs: number): Promise<AgentTrailEntry | null> {
+    return this.#readOp(undefined, () => this.#getAgentTrailEntrySync(agentId, seq, nowMs));
+  }
+
+  countAgentTrailRevisions(agentId: Id, atomId: Id, afterRevision: number, upToRevision: number): Promise<number> {
+    return this.#readOp(undefined, () => this.#countAgentTrailRevisionsSync(agentId, atomId, afterRevision, upToRevision));
+  }
+
+  agentTrailCountsByAgent(ownerId: Id | null, nowMs: number): Promise<Map<Id, { count: number; lastAt: string | null }>> {
+    return this.#readOp(undefined, () => this.#agentTrailCountsByAgentSync(ownerId, nowMs));
+  }
+
+  listAgentReads(agentId: Id, cutoffDay: string): Promise<AgentReadDay[]> {
+    return this.#readOp(undefined, () => this.#listAgentReadsSync(agentId, cutoffDay));
+  }
+
+  agentReadTotalsByAgent(ownerId: Id | null, cutoffDay: string): Promise<Map<Id, number>> {
+    return this.#readOp(undefined, () => this.#agentReadTotalsByAgentSync(ownerId, cutoffDay));
+  }
+
+  recordAgentTrail(entry: AgentTrailInput, limits?: AgentTrailLimits): Promise<number> {
+    return this.#writeOp(undefined, () => this.#recordAgentTrailSync(entry, limits));
+  }
+
+  deleteAgentTrailAndReads(filter: { agentId: Id } | { ownerId: Id }): Promise<void> {
+    return this.#writeOp(undefined, () => this.#deleteAgentTrailAndReadsSync(filter));
+  }
+
+  async addAgentReads(batch: readonly AgentReadBatch[], cutoffDay: string): Promise<void> {
+    if (batch.length === 0 || this.#closed || this.#closing) return;
+    await this.#writeOp(undefined, () => {
+      const upsert = this.#db.query<
+        unknown,
+        [string, string, string, number, string]
+      >(
+        `insert into agent_reads (agent_id, owner_id, day, count)
+         select ?, ?, ?, ?
+         where exists (select 1 from atom where id = ? and type = 'atom.agent')
+         on conflict (agent_id, day) do update set count = agent_reads.count + excluded.count`,
+      );
+      for (const item of batch) {
+        if (!Number.isInteger(item.count) || item.count <= 0) continue;
+        upsert.run(item.agentId, item.ownerId, item.day, item.count, item.agentId);
+      }
+      this.#db.query(`delete from agent_reads where day < ?`).run(cutoffDay);
+    });
+  }
+
   /** LV5: whether `user_id` is a member of `group_id` (P12), without reading docs. */
   isMember(user_id: Id, group_id: Id): Promise<boolean> {
     return this.#readOp(undefined, () => this.#isMemberPublicSync(user_id, group_id));
@@ -1645,6 +1788,262 @@ export class SqliteKernel implements Kernel {
     const last = this.#lastChange.get()?.n ?? 0;
     const newest = last === 0 ? null : this.#subtreeNewestChange.get(last + 1, place.path, lower, upper);
     return { count, more, newestChange: newest?.number ?? 0 };
+  }
+
+  #mapAgentTrailRow(row: {
+    seq: number;
+    owner_id: string;
+    agent_id: string;
+    atom_id: string;
+    kind: string;
+    at_ms: number;
+    at: string;
+    allowed_by: string | null;
+    revision: number;
+    name: string;
+    type: string;
+    parent_id: string | null;
+    from_parent: string | null;
+    atoms: number | null;
+    was_doc: string | null;
+    was_config: string | null;
+    was_urn: string | null;
+    bytes: number;
+  }): AgentTrailEntry {
+    return {
+      seq: row.seq,
+      ownerId: row.owner_id,
+      agentId: row.agent_id,
+      atomId: row.atom_id,
+      kind: row.kind as AgentTrailKind,
+      atMs: row.at_ms,
+      at: row.at,
+      allowedBy: row.allowed_by,
+      revision: row.revision,
+      name: row.name,
+      type: row.type,
+      parentId: row.parent_id,
+      fromParent: row.from_parent,
+      atoms: row.atoms,
+      wasDoc: row.was_doc,
+      wasConfig: row.was_config,
+      wasUrn: row.was_urn,
+      bytes: row.bytes,
+    };
+  }
+
+  #agentTrailUsageSync(ownerId: Id, nowMs: number, limits?: AgentTrailLimits): AgentTrailUsage {
+    const countLimit = limits?.maxCount ?? AGENT_TRAIL_MAX_COUNT;
+    const bytesLimit = limits?.maxBytes ?? AGENT_TRAIL_MAX_BYTES;
+    const cutoff = nowMs - AGENT_TRAIL_RETENTION_MS;
+    const row = this.#db
+      .query<{ n: number; total: number }, [string, number]>(
+        `select count(*) as n, coalesce(sum(bytes), 0) as total from agent_trail where owner_id = ? and at_ms > ?`,
+      )
+      .get(text(ownerId, "owner_id"), cutoff);
+    const count = row?.n ?? 0;
+    const bytes = row?.total ?? 0;
+    return { count, bytes, countLimit, bytesLimit, full: count >= countLimit || bytes >= bytesLimit };
+  }
+
+  #listAgentTrailSync(
+    agentId: Id,
+    nowMs: number,
+    options?: { afterSeq?: number; limit?: number },
+  ): { entries: AgentTrailEntry[]; nextSeq: number | null } {
+    const limit = Math.max(1, Math.min(200, Math.floor(options?.limit ?? 50)));
+    const cutoff = nowMs - AGENT_TRAIL_RETENTION_MS;
+    const id = text(agentId, "agent_id");
+    const rows =
+      options?.afterSeq !== undefined
+        ? this.#db
+            .query<any, [string, number, number, number]>(
+              `select seq, owner_id, agent_id, atom_id, kind, at_ms, at, allowed_by, revision, name, type, parent_id, from_parent, atoms, was_doc, was_config, was_urn, bytes
+               from agent_trail
+               where agent_id = ? and at_ms > ? and seq < ?
+               order by seq desc
+               limit ?`,
+            )
+            .all(id, cutoff, options.afterSeq, limit + 1)
+        : this.#db
+            .query<any, [string, number, number]>(
+              `select seq, owner_id, agent_id, atom_id, kind, at_ms, at, allowed_by, revision, name, type, parent_id, from_parent, atoms, was_doc, was_config, was_urn, bytes
+               from agent_trail
+               where agent_id = ? and at_ms > ?
+               order by seq desc
+               limit ?`,
+            )
+            .all(id, cutoff, limit + 1);
+    const hasMore = rows.length > limit;
+    const slice = hasMore ? rows.slice(0, limit) : rows;
+    const entries = slice.map(r => this.#mapAgentTrailRow(r));
+    return { entries, nextSeq: hasMore && entries.length > 0 ? entries.at(-1)!.seq : null };
+  }
+
+  #getAgentTrailEntrySync(agentId: Id, seq: number, nowMs: number): AgentTrailEntry | null {
+    if (!Number.isSafeInteger(seq) || seq < 1) return null;
+    const cutoff = nowMs - AGENT_TRAIL_RETENTION_MS;
+    const row = this.#db
+      .query<any, [number, string, number]>(
+        `select seq, owner_id, agent_id, atom_id, kind, at_ms, at, allowed_by, revision, name, type, parent_id, from_parent, atoms, was_doc, was_config, was_urn, bytes
+         from agent_trail
+         where seq = ? and agent_id = ? and at_ms > ?`,
+      )
+      .get(seq, text(agentId, "agent_id"), cutoff);
+    return row ? this.#mapAgentTrailRow(row) : null;
+  }
+
+  #countAgentTrailRevisionsSync(agentId: Id, atomId: Id, afterRevision: number, upToRevision: number): number {
+    if (upToRevision <= afterRevision) return 0;
+    const row = this.#db
+      .query<{ n: number }, [string, string, number, number]>(
+        `select count(distinct revision) as n
+         from agent_trail
+         where agent_id = ? and atom_id = ? and revision > ? and revision <= ?`,
+      )
+      .get(text(agentId, "agent_id"), text(atomId, "atom_id"), afterRevision, upToRevision);
+    return row?.n ?? 0;
+  }
+
+  #agentTrailCountsByAgentSync(ownerId: Id | null, nowMs: number): Map<Id, { count: number; lastAt: string | null }> {
+    const cutoff = nowMs - AGENT_TRAIL_RETENTION_MS;
+    const rows =
+      ownerId !== null
+        ? this.#db
+            .query<{ agent_id: string; n: number; last_at: string | null }, [string, number]>(
+              `select agent_id, count(*) as n, max(at) as last_at
+               from agent_trail
+               where owner_id = ? and at_ms > ?
+               group by agent_id`,
+            )
+            .all(text(ownerId, "owner_id"), cutoff)
+        : this.#db
+            .query<{ agent_id: string; n: number; last_at: string | null }, [number]>(
+              `select agent_id, count(*) as n, max(at) as last_at
+               from agent_trail
+               where at_ms > ?
+               group by agent_id`,
+            )
+            .all(cutoff);
+    const out = new Map<Id, { count: number; lastAt: string | null }>();
+    for (const r of rows) out.set(r.agent_id, { count: r.n, lastAt: r.last_at });
+    return out;
+  }
+
+  #listAgentReadsSync(agentId: Id, cutoffDay: string): AgentReadDay[] {
+    const rows = this.#db
+      .query<{ day: string; count: number }, [string, string]>(
+        `select day, count from agent_reads where agent_id = ? and day >= ? order by day desc`,
+      )
+      .all(text(agentId, "agent_id"), text(cutoffDay, "cutoff_day"));
+    return rows.map(r => ({ day: r.day, count: r.count }));
+  }
+
+  #agentReadTotalsByAgentSync(ownerId: Id | null, cutoffDay: string): Map<Id, number> {
+    const day = text(cutoffDay, "cutoff_day");
+    const rows =
+      ownerId !== null
+        ? this.#db
+            .query<{ agent_id: string; total: number }, [string, string]>(
+              `select agent_id, coalesce(sum(count), 0) as total
+               from agent_reads
+               where owner_id = ? and day >= ?
+               group by agent_id`,
+            )
+            .all(text(ownerId, "owner_id"), day)
+        : this.#db
+            .query<{ agent_id: string; total: number }, [string]>(
+              `select agent_id, coalesce(sum(count), 0) as total
+               from agent_reads
+               where day >= ?
+               group by agent_id`,
+            )
+            .all(day);
+    const out = new Map<Id, number>();
+    for (const r of rows) out.set(r.agent_id, r.total);
+    return out;
+  }
+
+  #recordAgentTrailSync(entry: AgentTrailInput, limits?: AgentTrailLimits): number {
+    const maxCount = limits?.maxCount ?? AGENT_TRAIL_MAX_COUNT;
+    const maxBytes = limits?.maxBytes ?? AGENT_TRAIL_MAX_BYTES;
+    const ownerId = text(entry.ownerId, "owner_id");
+    const agentId = text(entry.agentId, "agent_id");
+    const atomId = text(entry.atomId, "atom_id");
+    const cutoff = entry.atMs - AGENT_TRAIL_RETENTION_MS;
+    this.#db.query(`delete from agent_trail where owner_id = ? and at_ms <= ?`).run(ownerId, cutoff);
+    const entryBytes = agentTrailEntryBytes(entry);
+    const cur = this.#db
+      .query<{ n: number; total: number }, [string]>(
+        `select count(*) as n, coalesce(sum(bytes), 0) as total from agent_trail where owner_id = ?`,
+      )
+      .get(ownerId);
+    const count = cur?.n ?? 0;
+    const bytes = cur?.total ?? 0;
+    if (count + 1 > maxCount || bytes + entryBytes > maxBytes) {
+      throw new AtomError("agent.trail_full");
+    }
+    const inserted = this.#db
+      .query<
+        { seq: number },
+        [
+          string,
+          string,
+          string,
+          string,
+          number,
+          string,
+          string | null,
+          number,
+          string,
+          string,
+          string | null,
+          string | null,
+          number | null,
+          string | null,
+          string | null,
+          string | null,
+          number,
+        ]
+      >(
+        `insert into agent_trail (
+           owner_id, agent_id, atom_id, kind, at_ms, at, allowed_by, revision,
+           name, type, parent_id, from_parent, atoms, was_doc, was_config, was_urn, bytes
+         ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         returning seq`,
+      )
+      .get(
+        ownerId,
+        agentId,
+        atomId,
+        entry.kind,
+        entry.atMs,
+        entry.at,
+        entry.allowedBy,
+        entry.revision,
+        entry.name,
+        entry.type,
+        entry.parentId,
+        entry.fromParent,
+        entry.atoms,
+        entry.wasDoc,
+        entry.wasConfig,
+        entry.wasUrn,
+        entryBytes,
+      );
+    return inserted!.seq;
+  }
+
+  #deleteAgentTrailAndReadsSync(filter: { agentId: Id } | { ownerId: Id }): void {
+    if ("agentId" in filter) {
+      const id = text(filter.agentId, "agent_id");
+      this.#db.query(`delete from agent_trail where agent_id = ?`).run(id);
+      this.#db.query(`delete from agent_reads where agent_id = ?`).run(id);
+    } else {
+      const id = text(filter.ownerId, "owner_id");
+      this.#db.query(`delete from agent_trail where owner_id = ?`).run(id);
+      this.#db.query(`delete from agent_reads where owner_id = ?`).run(id);
+    }
   }
 
   #isMemberPublicSync(user_id: Id, group_id: Id): boolean {
@@ -2673,6 +3072,14 @@ export class SqliteKernel implements Kernel {
       childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, () => this.#subtreeSummarySync(id, limit)),
+      agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, () => this.#agentTrailUsageSync(ownerId, nowMs, limits)),
+      listAgentTrail: (agentId, nowMs, options) => this.#readOp(ctx, () => this.#listAgentTrailSync(agentId, nowMs, options)),
+      getAgentTrailEntry: (agentId, seq, nowMs) => this.#readOp(ctx, () => this.#getAgentTrailEntrySync(agentId, seq, nowMs)),
+      countAgentTrailRevisions: (agentId, atomId, afterRevision, upToRevision) =>
+        this.#readOp(ctx, () => this.#countAgentTrailRevisionsSync(agentId, atomId, afterRevision, upToRevision)),
+      agentTrailCountsByAgent: (ownerId, nowMs) => this.#readOp(ctx, () => this.#agentTrailCountsByAgentSync(ownerId, nowMs)),
+      listAgentReads: (agentId, cutoffDay) => this.#readOp(ctx, () => this.#listAgentReadsSync(agentId, cutoffDay)),
+      agentReadTotalsByAgent: (ownerId, cutoffDay) => this.#readOp(ctx, () => this.#agentReadTotalsByAgentSync(ownerId, cutoffDay)),
       isMember: (user_id, group_id) => this.#readOp(ctx, () => this.#isMemberPublicSync(user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, () => this.#keyFingerprintSync()),
       seedRevision: () => this.#readOp(ctx, () => this.#seedRevisionSync()),
@@ -2709,6 +3116,14 @@ export class SqliteKernel implements Kernel {
       childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, () => this.#subtreeSummarySync(id, limit)),
+      agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, () => this.#agentTrailUsageSync(ownerId, nowMs, limits)),
+      listAgentTrail: (agentId, nowMs, options) => this.#readOp(ctx, () => this.#listAgentTrailSync(agentId, nowMs, options)),
+      getAgentTrailEntry: (agentId, seq, nowMs) => this.#readOp(ctx, () => this.#getAgentTrailEntrySync(agentId, seq, nowMs)),
+      countAgentTrailRevisions: (agentId, atomId, afterRevision, upToRevision) =>
+        this.#readOp(ctx, () => this.#countAgentTrailRevisionsSync(agentId, atomId, afterRevision, upToRevision)),
+      agentTrailCountsByAgent: (ownerId, nowMs) => this.#readOp(ctx, () => this.#agentTrailCountsByAgentSync(ownerId, nowMs)),
+      listAgentReads: (agentId, cutoffDay) => this.#readOp(ctx, () => this.#listAgentReadsSync(agentId, cutoffDay)),
+      agentReadTotalsByAgent: (ownerId, cutoffDay) => this.#readOp(ctx, () => this.#agentReadTotalsByAgentSync(ownerId, cutoffDay)),
       isMember: (user_id, group_id) => this.#readOp(ctx, () => this.#isMemberPublicSync(user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, () => this.#keyFingerprintSync()),
       seedRevision: () => this.#readOp(ctx, () => this.#seedRevisionSync()),
@@ -2720,6 +3135,8 @@ export class SqliteKernel implements Kernel {
       remove: (id, by) => this.#writeOp(ctx, ws => this.#removeSync(ws, id, by)),
       setKeyFingerprint: fingerprint => this.#writeOp(ctx, () => this.#setKeyFingerprintSync(fingerprint)),
       setSeedRevision: revision => this.#writeOp(ctx, () => this.#setSeedRevisionSync(revision)),
+      recordAgentTrail: (entry, limits) => this.#writeOp(ctx, () => this.#recordAgentTrailSync(entry, limits)),
+      deleteAgentTrailAndReads: filter => this.#writeOp(ctx, () => this.#deleteAgentTrailAndReadsSync(filter)),
       transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
       tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),
     };

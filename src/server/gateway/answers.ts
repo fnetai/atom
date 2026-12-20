@@ -5,6 +5,7 @@
 
 import { keepHeldCall, parseHeldMeta } from "../agents/held";
 import { matchesHold } from "../agents/holds";
+import type { AgentReads } from "../agents/reads";
 import { AtomError, type Atom, type Id, type JsonObject } from "../../../contract/model";
 import type { Kernel, KernelReader } from "../../kernel/kernel";
 import { type Asker, askedBy, writingAs } from "../asker";
@@ -44,6 +45,8 @@ export interface Answering {
   tls: boolean;
   /** Optional clock for deterministic held-call timestamps. */
   now?: () => number;
+  /** AG13: approximate daily agent read counter. */
+  agentReads?: AgentReads;
 }
 
 /**
@@ -194,7 +197,10 @@ export function hostingOf(at: Answering): Hosting {
       // The path only: the rest of `req.url` is made of the `Host` the request sent.
       const url = new URL(req.url);
       const found = await at.kernel.reading(tx => answered(tx, at, asker, req, name, url));
-      if (found instanceof Response) return found;
+      if (found instanceof Response) {
+        if (found.status >= 300 && found.status < 400) at.agentReads?.record(asker);
+        return found;
+      }
       // GW12: an archive is unpacked, and a flow run, while the store is not held.
       if (!("ran" in found)) return file(at, asker, req, url, found);
       // F7: parse query and body before holding so invalid/oversized inputs fail before anything is held.
@@ -330,6 +336,11 @@ async function file(at: Answering, asker: Asker, req: Request, url: URL, giving:
   const named = namedBy(opened, giving.serves, giving.left, giving.covered);
   if (named === null) throw unknown();
   // A folder asked without its `/`: the same path with it, so that what a page names beside itself is found.
-  if ("slash" in named) return new Response(null, { status: 308, headers: { Location: `${url.pathname}/${url.search}`, "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff" } });
-  return sent(req, asker, giving.atom, giving.given, opened, named.file);
+  if ("slash" in named) {
+    at.agentReads?.record(asker);
+    return new Response(null, { status: 308, headers: { Location: `${url.pathname}/${url.search}`, "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff" } });
+  }
+  const res = sent(req, asker, giving.atom, giving.given, opened, named.file);
+  if (res.status < 400) at.agentReads?.record(asker);
+  return res;
 }

@@ -12,7 +12,7 @@ import { formatLastFiring } from "../triggers/asked";
 import { firingsOf, isTrigger, TRIGGERS_AT_MOST, triggersOf } from "../triggers/places";
 import { firingOf, recordOf, takingOf, type Firing, type Took } from "../triggers/record";
 import { nextAfter, saidOf } from "../triggers/said";
-import { canSeeProcesses, createBudgetedAccess, isActiveAdministrator, requireActivityReader, type BudgetedAccess } from "./access";
+import { canSeeAgents, canSeeProcesses, createBudgetedAccess, isActiveAdministrator, requireActivityReader, type BudgetedAccess } from "./access";
 import { sealTriggerCursor, unsealTriggerCursor } from "./cursor";
 
 export const TRIGGERS_PAGE_DEFAULT = 50;
@@ -167,9 +167,10 @@ export function listActivityTriggers(at: TriggersActivityDeps): Handler {
     const body = await at.kernel.reading(async tx => {
       const admin = await isActiveAdministrator(tx, asker);
       const canProcesses = canSeeProcesses(asker, admin);
+      const canAgents = await canSeeAgents(tx, asker, admin);
       const root = await triggersOf(tx);
       if (root === null || !(await may(tx, asker, "atom.get", root.id)) || !(await may(tx, asker, "atom.list", root.id))) {
-        return { triggers: [] as JsonObject[], next: null as string | null, can_see_processes: canProcesses };
+        return { triggers: [] as JsonObject[], next: null as string | null, can_see_processes: canProcesses, can_see_agents: canAgents };
       }
 
       const firstNames = await tx.namesOfChildren(root.id, TRIGGERS_AT_MOST);
@@ -272,6 +273,7 @@ export function listActivityTriggers(at: TriggersActivityDeps): Handler {
         triggers: triggersOut,
         next: nextName === null ? null : sealTriggerCursor(at.key, asker.user, nextName),
         can_see_processes: canProcesses,
+        can_see_agents: canAgents,
       };
     });
 

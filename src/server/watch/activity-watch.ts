@@ -126,6 +126,8 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
 
     const runsRoot = (await runsOf(kernel))?.id ?? null;
     const firingsRoot = (await firingsOf(kernel))?.id ?? null;
+    const agentsRoot = (await kernel.placeByUrn("agents"))?.id ?? null;
+    const heldRoot = (await kernel.placeByUrn("held"))?.id ?? null;
     const triggersRoot = folders.triggers;
     const triggersPlace = triggersRoot !== null ? await kernel.place(triggersRoot) : null;
 
@@ -197,6 +199,13 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
       if (prev === undefined || num > prev) touchedRegistryEntries.set(id, num);
     };
 
+    const touchedAgentOwners = new Map<Id, number>();
+    const recordAgentOwner = (ownerId: Id, num: number) => {
+      const prev = touchedAgentOwners.get(ownerId);
+      if (prev === undefined || num > prev) touchedAgentOwners.set(ownerId, num);
+    };
+    let agentAdminOnlyNum = 0;
+
     let triggerRemovedNum = 0;
     let gatewayAddressRemovedNum = 0;
     let adminStatusChangeNum = 0;
@@ -237,9 +246,38 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
         continue;
       }
 
+      // 2b. AG13: Changes inside `agents` or `held` (W14 secret folders, handled strictly for owner + active admin `activity: true`).
+      if (agentsRoot !== null && change.path.includes(agentsRoot)) {
+        const idx = change.path.indexOf(agentsRoot);
+        if (change.parent_id === agentsRoot) {
+          recordAgentOwner(change.name, change.number);
+        } else if (idx !== -1 && idx + 1 < change.path.length) {
+          const ownerFolder = await getPlace(change.path[idx + 1]!);
+          if (ownerFolder !== null) recordAgentOwner(ownerFolder.name, change.number);
+          else if (change.number > agentAdminOnlyNum) agentAdminOnlyNum = change.number;
+        }
+        continue;
+      }
+      if (heldRoot !== null && change.path.includes(heldRoot)) {
+        const idx = change.path.indexOf(heldRoot);
+        if (change.parent_id === heldRoot) {
+          recordAgentOwner(change.name, change.number);
+        } else if (idx !== -1 && idx + 1 < change.path.length) {
+          const ownerFolder = await getPlace(change.path[idx + 1]!);
+          if (ownerFolder !== null) recordAgentOwner(ownerFolder.name, change.number);
+          else if (change.number > agentAdminOnlyNum) agentAdminOnlyNum = change.number;
+        }
+        continue;
+      }
+
       // Skip any other secret folder (W14).
       if (inSecrets(change.path, folders.secrets) || (change.from !== undefined && inSecrets(change.from.path, folders.secrets))) {
         continue;
+      }
+
+      // AG13: Any non-secret write made by an agent (`change.for` is the owner) notifies the owner + active admins.
+      if (change.for !== undefined) {
+        recordAgentOwner(change.for, change.number);
       }
 
       // 3. Direct trigger changes under `triggers`.
@@ -462,6 +500,24 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
             if (ok) dirty.activity = true;
           }
         }
+      }
+    }
+
+    // AG13: Agent lifecycle, held-call, and agent-authored writes notify the agent's owner (session) and active admins (session).
+    for (const [ownerId, changeNum] of touchedAgentOwners) {
+      for (const w of candidates) {
+        if (!needsWatcher(w, changeNum)) continue;
+        if (w.scope !== undefined || w.agent !== undefined) continue;
+        if (w.user === ownerId || (await isAdmin(w))) {
+          dirties.get(w)!.activity = true;
+        }
+      }
+    }
+    if (agentAdminOnlyNum > 0) {
+      for (const w of candidates) {
+        if (!needsWatcher(w, agentAdminOnlyNum)) continue;
+        if (w.scope !== undefined || w.agent !== undefined) continue;
+        if (await isAdmin(w)) dirties.get(w)!.activity = true;
       }
     }
 

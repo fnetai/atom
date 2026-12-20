@@ -3,6 +3,7 @@
 
 import { AtomError, type Id } from "../../../contract/model";
 import type { KernelReader, Place } from "../../kernel/kernel";
+import { agentsOf } from "../agents/kept";
 import type { Asker, Scope } from "../asker";
 import { SECRET_FOLDERS } from "../atoms";
 import { directoryOf } from "../directory";
@@ -40,6 +41,13 @@ export function canSeeProcesses(asker: Asker, admin: boolean): boolean {
   if (!admin) return false;
   if (asker.how === "session") return true;
   return asker.how === "token" && asker.scope !== undefined && asker.scope.atoms === null && asker.scope.permissions.includes("system.get");
+}
+
+/** AG13: true iff caller is authorized for `GET /api/v1/activity/agents` (session of an active administrator or anyone who has at least one agent). */
+export async function canSeeAgents(kernel: KernelReader, asker: Asker, admin: boolean): Promise<boolean> {
+  if (asker.how !== "session") return false;
+  if (admin) return true;
+  return (await agentsOf(kernel, asker.user)).length > 0;
 }
 
 /** AC1, AC2: true iff caller (already passed `requireActivityReader`) may cancel runs on `source`. */

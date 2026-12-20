@@ -3,7 +3,7 @@
 // all of an agent's waiting calls (`POST /api/v1/me/agents/:id/refuse-waiting`).
 
 import { AtomError, type Id, type Json, type JsonObject } from "../../../contract/model";
-import type { Kernel, WriteTx } from "../../kernel/kernel";
+import type { AgentTrailLimits, Kernel, WriteTx } from "../../kernel/kernel";
 import { type Asker, asAllowedAgent, askedBy, may } from "../asker";
 import type { AskerOf } from "../atoms";
 import { bodyOf, createAtom, moveAtom, OTHER_BODY_LIMIT, removeAtom, updateAtom } from "../changes";
@@ -48,6 +48,7 @@ export interface HeldRoutesAt {
   runs: Runs;
   flowSeconds: number;
   heldCalls: HeldCalls;
+  agentTrailLimits?: AgentTrailLimits;
 }
 
 /** AG9: read one held call for an agent (shared by REST `GET /api/v1/held-calls/:id`, MCP `held_call_get`, and `held-call://<id>`). */
@@ -224,7 +225,7 @@ async function executeOneAnswer(
       }
       try {
         const made = await tx.transaction(async subTx => {
-          const res = await createAtom(subTx, agentAsker, gateway, args);
+          const res = await createAtom(subTx, agentAsker, gateway, args, undefined, { now, limits: at.agentTrailLimits });
           if ("status" in res) throw new AtomError("store.failed", "allowed create must not re-hold");
           return res;
         }, askedBy(agentAsker));
@@ -246,7 +247,7 @@ async function executeOneAnswer(
       const expecting = typeof args.expecting === "number" ? args.expecting : atom.revision;
       try {
         const updated = await tx.transaction(async subTx => {
-          const res = await updateAtom(subTx, agentAsker, gateway, atomId, args, expecting);
+          const res = await updateAtom(subTx, agentAsker, gateway, atomId, args, expecting, undefined, { now, limits: at.agentTrailLimits });
           if ("status" in res) throw new AtomError("store.failed", "allowed update must not re-hold");
           return res;
         }, askedBy(agentAsker));
@@ -278,7 +279,7 @@ async function executeOneAnswer(
       }
       try {
         const moved = await tx.transaction(async subTx => {
-          const res = await moveAtom(subTx, agentAsker, gateway, atomId, { parent_id: toParent });
+          const res = await moveAtom(subTx, agentAsker, gateway, atomId, { parent_id: toParent }, undefined, { now, limits: at.agentTrailLimits });
           if ("status" in res) throw new AtomError("store.failed", "allowed move must not re-hold");
           return res;
         }, askedBy(agentAsker));
@@ -308,7 +309,7 @@ async function executeOneAnswer(
       }
       try {
         const removed = await tx.transaction(async subTx => {
-          const res = await removeAtom(subTx, agentAsker, atomId);
+          const res = await removeAtom(subTx, agentAsker, atomId, undefined, { now, limits: at.agentTrailLimits });
           if ("status" in res) throw new AtomError("store.failed", "allowed delete must not re-hold");
           return res;
         }, askedBy(agentAsker));

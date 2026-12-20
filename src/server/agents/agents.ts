@@ -9,14 +9,33 @@ import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
 import { iso } from "../store/folders";
-import { keysOf, tokenEndedAt } from "../store/tokens";
+import { keysOf, makeAgentKey, TOKEN_DAYS_AT_MOST, tokenEndedAt } from "../store/tokens";
 import { proven } from "../yours/proof";
 import { withSession } from "../yours/shared";
 import { removeHeldCallsOfAgent } from "./held";
 import { holdsFromDoc, holdsInput, holdsWidens } from "./holds";
 import { AGENT, AGENTS_AT_MOST, agentOf, agentsOf, NEW_HOLDS, namedBy, ownerFolderOf, shownAgent, stoppedAt, untilAtMost } from "./kept";
+import type { AgentReads } from "./reads";
 import { stopAgent } from "./stop";
 import { type AgentSpec, atomsOf, descriptionOf, nameOf, newAgentSpec, ownerHolds, permissionsOf, untilOf, widens } from "./spec";
+
+const FIRST_KEY_DAYS = 90;
+
+/** Validates optional `key_name` / `key_days` on `POST /api/v1/me/agents` (same rules as `POST /me/agents/:id/keys`). */
+function firstKeyInput(body: JsonObject): { name: string; days: number } | null {
+  if (body.key_name === undefined) {
+    if (body.key_days !== undefined) throw new AtomError("input.invalid", "key_days requires key_name");
+    return null;
+  }
+  const { key_name, key_days } = body;
+  if (typeof key_name !== "string" || key_name.trim() === "" || [...key_name].length > 100) {
+    throw new AtomError("input.invalid", "key_name: 1 to 100 characters");
+  }
+  if (key_days !== undefined && !(Number.isInteger(key_days) && (key_days as number) >= 1 && (key_days as number) <= TOKEN_DAYS_AT_MOST)) {
+    throw new AtomError("input.invalid", `key_days: a whole number from 1 to ${TOKEN_DAYS_AT_MOST}`);
+  }
+  return { name: key_name, days: (key_days as number | undefined) ?? FIRST_KEY_DAYS };
+}
 
 /** AG1, W3: one's own agent by its id; another's, or none, is not there. */
 export async function ownAgent(kernel: KernelReader, asker: Asker, id: Id): Promise<Atom> {
@@ -97,16 +116,27 @@ export const listAgents = (gate: Gate, clock: () => number = () => Date.now()): 
   });
 };
 
-/** AG1, AG2, AG4, A27: `POST /api/v1/me/agents`, an agent made by its owner, with fresh proof. */
+/** AG1, AG2, AG4, AG5, A27: `POST /api/v1/me/agents`, an agent made by its owner, with fresh proof (and optional first key in the same transaction via `key_name`). */
 export const makeOwnAgent = (gate: Gate, clock: () => number = () => Date.now()): Handler => async req => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
   // What the request is, before the proof is asked: a wrong one is not counted for a request that is wrong anyway.
+  const firstKey = firstKeyInput(body);
   await kernel.reading(tx => newAgentSpec(tx, asker, body, clock()));
   await proven(gate, req, asker.user, body);
-  const agent = await writingAs(kernel, asker, async tx => makeAgent(tx, asker.user, await newAgentSpec(tx, asker, body, clock())));
-  return answer(await kernel.reading(tx => shownWhole(tx, asker.user, agent, clock())), 201);
+  const { agent, minted } = await writingAs(kernel, asker, async tx => {
+    const now = clock();
+    const spec = await newAgentSpec(tx, asker, body, now);
+    const made = await makeAgent(tx, asker.user, spec);
+    const key =
+      firstKey === null
+        ? null
+        : await makeAgentKey(tx, asker.user, made, { label: firstKey.name, permissions: spec.permissions, atoms: spec.atoms, days: firstKey.days }, now);
+    return { agent: made, minted: key };
+  });
+  const whole = await kernel.reading(tx => shownWhole(tx, asker.user, agent, clock()));
+  return answer(minted === null ? whole : { ...whole, key: { token: minted.token, ...shownKey(minted.atom) } }, 201);
 };
 
 /** AG1: `GET /api/v1/me/agents/:id`, one's agent, with its keys. */
@@ -174,15 +204,19 @@ export const changeOwnAgent = (gate: Gate, clock: () => number = () => Date.now(
   return answer(await kernel.reading(tx => shownWhole(tx, asker.user, agent, clock())));
 };
 
-/** AG1, AG5: `DELETE /api/v1/me/agents/:id`, an agent removed, with its keys. A session, no proof: it narrows. */
-export const removeOwnAgent = (gate: Gate): Handler => async (req, { id }) => {
+/** AG1, AG5, AG13: `DELETE /api/v1/me/agents/:id`, an agent removed, with its keys, held calls, trail, and read counts. A session, no proof: it narrows. */
+export const removeOwnAgent = (gate: Gate, agentReads?: AgentReads): Handler => async (req, { id }) => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
+  let removedId: Id | null = null;
   await writingAs(kernel, asker, async tx => {
     const agent = await ownAgent(tx, asker, id!);
+    removedId = agent.id;
     for (const key of await keysOf(tx, asker.user, agent.id)) await tx.remove(key.id);
     await removeHeldCallsOfAgent(tx, agent.id, asker.user);
     await tx.remove(agent.id);
+    await tx.deleteAgentTrailAndReads({ agentId: agent.id });
   });
+  if (removedId !== null) agentReads?.dropAgent(removedId);
   return answer({ removed: id });
 };

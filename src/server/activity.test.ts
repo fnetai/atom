@@ -489,7 +489,7 @@ describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, r
     expect(passiveRes.status).toBe(200);
     expect(passiveRes.headers.get("cache-control")).toBe("no-store");
     expect(passiveRes.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(passiveRes.body).toEqual({ runs: [], next: null, can_see_processes: true });
+    expect(passiveRes.body).toEqual({ runs: [], next: null, can_see_processes: true, can_see_agents: true });
     const usedAfter = await env.kernel.reading(async tx => (await tx.get(adminSession.sessionId))!.doc.used);
     expect(usedAfter).toBe(usedBefore);
   });
@@ -614,7 +614,7 @@ describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, r
     // 1. Gateway viewer sees ZERO runs (neither address run nor trigger run) and 404 on detail!
     const gwList = await http(env.atom, "GET", "/api/v1/activity/runs", { session: gwViewerSession });
     expect(gwList.status).toBe(200);
-    expect(gwList.body).toEqual({ runs: [], next: null, can_see_processes: false });
+    expect(gwList.body).toEqual({ runs: [], next: null, can_see_processes: false, can_see_agents: false });
     expect((await http(env.atom, "GET", `/api/v1/activity/runs/${addrRunId}`, { session: gwViewerSession })).status).toBe(404);
     // Even with explicit ?source=<addrId>, gateway viewer gets empty!
     const gwBySource = await http(env.atom, "GET", `/api/v1/activity/runs?source=${addrId}`, { session: gwViewerSession });
@@ -1425,11 +1425,11 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
 
       const rList = await http(atom, "GET", "/api/v1/activity/runs", { session: adminSession });
       expect(rList.status).toBe(200);
-      expect(rList.body).toEqual({ runs: [], next: null, can_see_processes: true });
+      expect(rList.body).toEqual({ runs: [], next: null, can_see_processes: true, can_see_agents: true });
 
       const tList = await http(atom, "GET", "/api/v1/activity/triggers", { session: adminSession });
       expect(tList.status).toBe(200);
-      expect(tList.body).toEqual({ triggers: [], next: null, can_see_processes: true });
+      expect(tList.body).toEqual({ triggers: [], next: null, can_see_processes: true, can_see_agents: true });
 
       expect((await http(atom, "GET", "/api/v1/activity/runs/abcdefghijklmnopqrstuv", { session: adminSession })).status).toBe(404);
       expect((await http(atom, "GET", "/api/v1/activity/triggers/some-id", { session: adminSession })).status).toBe(404);

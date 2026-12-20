@@ -12,7 +12,7 @@ summary: |
   every rule and the store may help to keep it, what is stored is small and stays, what can
   be computed is rebuilt and not migrated, an upgrade is automatic, forward only and whole, a
   copy is made first, and every format that was on main stays openable. A store and its copies
-  are for their owner alone. Rules ST1 to ST18. The store is at format 10: format 3 added the
+  are for their owner alone. Rules ST1 to ST18. The store is at format 11: format 3 added the
   record of what changed (`the-record-of-changes.md`), format 4 the index of names (SC12 in
   `the-shell-screens.md`), format 5 its full-text table without a copy of the names, format 6
   the folding of names that composes first and knows Turkish's i, format 7 the vault secret
@@ -22,7 +22,9 @@ summary: |
   and format 9 the kept seed folder `system/recoveries` and `atom.recovery` (`the-owner.md`, OW9, W17, SU8),
   and format 10 who an agent wrote for: `created_via` and `updated_via` beside an atom's
   `created_by` and `updated_by`, and `for_user` and `allowed_by` in a change (`the-agents.md`,
-  AG12, C2, C3).
+  AG12, C2, C3), and format 11 the operational `agent_trail` (30-day per-agent write trail with
+  replaced doc/config/urn for put-back, capped at 10,000 changes and 256 MiB per owner) and
+  `agent_reads` (approximate daily UTC read counts per agent) tables (`the-agents.md`, AG13).
 
 queries:
   # Questions
@@ -45,6 +47,7 @@ queries:
   - "What did format 8 of the store add?"
   - "What did format 9 of the store add?"
   - "What did format 10 of the store add?"
+  - "What did format 11 of the store add?"
   - "Can a write be lost when the power goes?"
   - "How long does Atom wait for a store that is locked?"
   - "What happens to an Atom that is running when the store is upgraded?"
@@ -117,7 +120,7 @@ died at that moment would show.
 | Rule | |
 | --- | --- |
 | ST1 | **The kernel defines every rule; the store may help to keep it.** Path, uniqueness, cascade and permissions are stated once, in the kernel and in the contract, and a change of a rule is a change of code. A rule about more than one row (a name among its siblings, the paths of a subtree in a move, a remove with everything below) has to hold when two requests arrive at once, and whatever is asked of the store (an atom, may this user, what may this user see, what is below this atom) is answered from one state of it. An embedded store does both with transactions: one for each operation that writes, one for each question. A store that several kernels share over a network has to back the rules with what it offers: a unique index, a lock, a serializable transaction. |
-| ST2 | **What is stored is small and stays.** The atoms are in one table, with the fields of the record. A field of a doc is never a column of its own; the name, the type, the system mark and the path are kept beside the doc only as repeats of what the doc and the place of the atom say, written by the kernel and by nobody else. Beside the atoms the store keeps the little it has to know about itself: its format, the key of its marks, the fingerprint of the key of the installation, when a server has given it one (A45), and `seed_revision`, the revision of the seed the store has (`the-seed-upgrades.md`, SU2). And, from format 3 on, the record of what changed: the last hundred thousand changes of its atoms, each a row that says which atom, what happened and who asked, and nothing of what an atom holds (`the-record-of-changes.md`); it cannot be computed from the atoms, and it is bounded. From format 4, also the index of names (SC12): the folded name and its words, a full-text index of the name (from format 5 without a copy of it), and the row of each; and, in its table of what it knows of itself, for which folders that index was built and with which folding of names (`name_index`). From format 8 (`the-search.md`, SR10), also accent-stripped name keys and trigrams (SR1), deletion keys (`name_del`, SR2), the contentless word index of atoms' text (`atom_text`) and its row map (`atom_text_row`, SR5), and per-type search-path fingerprints (`type_search`, SR5). |
+| ST2 | **What is stored is small and stays.** The atoms are in one table, with the fields of the record. A field of a doc is never a column of its own; the name, the type, the system mark and the path are kept beside the doc only as repeats of what the doc and the place of the atom say, written by the kernel and by nobody else. Beside the atoms the store keeps the little it has to know about itself: its format, the key of its marks, the fingerprint of the key of the installation, when a server has given it one (A45), and `seed_revision`, the revision of the seed the store has (`the-seed-upgrades.md`, SU2). And, from format 3 on, the record of what changed: the last hundred thousand changes of its atoms, each a row that says which atom, what happened and who asked, and nothing of what an atom holds (`the-record-of-changes.md`); it cannot be computed from the atoms, and it is bounded. From format 4, also the index of names (SC12): the folded name and its words, a full-text index of the name (from format 5 without a copy of it), and the row of each; and, in its table of what it knows of itself, for which folders that index was built and with which folding of names (`name_index`). From format 8 (`the-search.md`, SR10), also accent-stripped name keys and trigrams (SR1), deletion keys (`name_del`, SR2), the contentless word index of atoms' text (`atom_text`) and its row map (`atom_text_row`, SR5), and per-type search-path fingerprints (`type_search`, SR5). From format 10 (`the-agents.md`, AG12), `atom` keeps `created_via`/`updated_via` and `change` keeps `for_user`/`allowed_by`; from format 11 (`the-agents.md`, AG13), operational non-atom tables `agent_trail` (30-day bounded write history for put-back) and `agent_reads` (approximate daily UTC read counts) sit beside the atoms. |
 | ST3 | **What can be computed is not an upgrade.** Indexes, search tables and whatever the kernel holds in memory are derived from the atoms. Atom makes what is missing when it opens a store, and drops what an earlier Atom made and it has no use for; changing one is not a migration. An index that an Atom does not know is left alone: it is of an Atom that may have the store open. The index of names (SC12) and the word table of text (SR5, SR10) are derived too, but are formats: the kernel writes them with every write, from a folding of its own, and an Atom that did not know them would write atoms without them; so they came with formats 4 to 8, and an older Atom stops (ST12). They are built anew, holding the store, where never built, or built for other folders or with another folding/accent-stripping fingerprint (SC12, SC13, SR10). |
 | ST4 | **The store knows its version.** A store carries the number of its format. Atom refuses a store that is newer than itself with `store.too_new`, and does not write to it: its file and its log are the same to the byte afterwards. A store whose format cannot be looked at (another has it for itself alone: `store.busy`; it is not a store: `store.failed`) is refused too, and is not opened another way to find out. A SQLite without the FTS5 full-text indexes (`trigram` and `unicode61` with `prefix='3'`, SQLite 3.43 or later, `contentless_delete=1`) opens no store, and makes none: `store.unsupported` (SC13, SR10). |
 | ST5 | **An upgrade is automatic, forward only and whole.** Starting a newer Atom on an older store runs the steps between the two versions in one transaction. Either all of them hold or the store is as it was: an upgrade that could not be done fails with `store.failed`, and can be tried again. Several Atoms that open an older store at the same moment upgrade it once. An older Atom that is writing to the store does not have to be stopped first: the newer one waits for its turn as any Atom that writes does (ST11), and the older one stops when the store is newer than it (ST12). |
@@ -212,7 +215,7 @@ Before anything is written, an upgrade asks the store whether it holds something
 Atom does not allow (ST16). The Atom of format 1 had no limit on names, docs, depth or
 grants, and this Atom relies on those limits: it would answer wrongly, or not at all, for
 what breaks them. Such a store is refused with `store.failed`. The failure says
-"the store cannot be brought to format 9: it holds ..." (the format of the Atom that asks), with what is in the way and one atom that is. Nothing
+"the store cannot be brought to format 11: it holds ..." (the format of the Atom that asks), with what is in the way and one atom that is. Nothing
 is changed and no copy is made. The atom is put right with the Atom of the older format,
 and the upgrade is tried again. No Atom of format 1 was ever released, and a store written
 through the Atom of this format cannot come to hold any of it.

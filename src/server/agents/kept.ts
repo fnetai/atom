@@ -30,7 +30,10 @@ export async function ownerFolderOf(kernel: KernelReader, owner: Id): Promise<At
 export async function ownerFolderOf(kernel: KernelWriter, owner: Id, make: true): Promise<Atom>;
 export async function ownerFolderOf(kernel: KernelReader | KernelWriter, owner: Id, make = false): Promise<Atom | null> {
   const agents = await kernel.byUrn("agents");
-  if (agents === null) throw new AtomError("store.failed", "the store has no agents");
+  if (agents === null) {
+    if (!make) return null;
+    throw new AtomError("store.failed", "the store has no agents");
+  }
   const folder = await kernel.child(agents.id, owner);
   if (folder !== null) return folder.type === AGENT_FOLDER ? folder : null;
   if (!make) return null;
