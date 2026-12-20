@@ -2,9 +2,13 @@
 // `/activity/triggers`, `/activity/triggers/<id>`, `/activity/processes`).
 // Lazily loaded so Home stays within SH4's 150 KiB budget.
 
-import type { ComponentChildren } from "preact";
+import type { ComponentChildren, ComponentType, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
+  activeAgentActivity,
+  activeAgentActivityError,
+  activeAgentActivityLoading,
+  activityAgentsList,
   applyCancelledLocal,
   activeRun,
   activeRunError,
@@ -12,11 +16,15 @@ import {
   activeTrigger,
   activeTriggerError,
   activeTriggerLoading,
+  cancelAgentDetailLoad,
   cancelProcessesLoad,
   cancelRunDetailLoad,
   cancelRunRequest,
   cancelTriggerDetailLoad,
+  canSeeAgents,
   canSeeProcesses,
+  loadActivityAgentDetail,
+  loadActivityAgents,
   loadMoreRuns,
   loadMoreTriggers,
   loadProcesses,
@@ -62,6 +70,7 @@ import {
 import { canGoBackTo, go, refocusPending, up } from "../address";
 import { stepUpFromGone } from "../address-routes";
 import { announce, asShown, plainShown } from "../announce";
+import { NETWORK_FAILED } from "../common-words";
 import { onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
 import { putBack } from "../panes";
 import { activity, me, notice, openFind, scrollTo, tries, type ActivityTab } from "../state";
@@ -786,6 +795,7 @@ export default function ActivityView() {
       cancelRunDetailLoad();
       cancelTriggerDetailLoad();
       cancelProcessesLoad();
+      cancelAgentDetailLoad();
     };
   }, []);
 
@@ -807,13 +817,16 @@ export default function ActivityView() {
       } else if (who && triggersList.value !== null) {
         scheduleRefresh("activity", () => refreshVisibleActivityPassive(who, "triggers", activity.value.id));
       }
+    } else if (tab === "agents") {
+      // Always revalidate authorization on entering Agents so revoked access redirects cleanly.
+      void loadActivityAgents();
     } else if (tab === "processes") {
       // Always revalidate authorization on entering Processes so demoted admins never see stale cached snapshots.
       void loadProcesses();
     }
   }, [tab, filter, retryCount]);
 
-  // Fetch open run/trigger detail whenever `tab` or `openId` changes.
+  // Fetch open run/trigger/agent detail whenever `tab` or `openId` changes.
   useEffect(() => {
     if (tab === "runs" && openId !== null) {
       if (activeRun.value?.run.id !== openId) activeRun.value = null;
@@ -833,11 +846,26 @@ export default function ActivityView() {
       activeTriggerError.value = null;
       activeTriggerLoading.value = false;
     }
+    if (tab === "agents" && openId !== null) {
+      if (activeAgentActivity.value?.agent.id !== openId) activeAgentActivity.value = null;
+      void loadActivityAgentDetail(openId);
+    } else {
+      cancelAgentDetailLoad();
+      activeAgentActivity.value = null;
+      activeAgentActivityError.value = null;
+      activeAgentActivityLoading.value = false;
+    }
   }, [tab, openId, retryCount]);
 
   // UX5, UX20: restore saved per-pane / page scroll positions on Back once the visible list has rendered.
   const listSettled =
-    tab === "runs" ? runsList.value !== null : tab === "triggers" ? triggersList.value !== null : processesData.value !== null;
+    tab === "runs"
+      ? runsList.value !== null
+      : tab === "triggers"
+        ? triggersList.value !== null
+        : tab === "agents"
+          ? activityAgentsList.value !== null
+          : processesData.value !== null;
   useLayoutEffect(() => {
     const saved = scrollTo.value;
     if (saved === null || !listSettled) return;
@@ -872,7 +900,9 @@ export default function ActivityView() {
           : runsList.value.map(r => r.run.id)
       : tab === "triggers"
         ? (triggersList.value ?? []).map(t => t.trigger.id)
-        : [];
+        : tab === "agents"
+          ? (activityAgentsList.value ?? []).map(a => `agent:${a.id}`)
+          : [];
   useListFocus(listRef, listIds);
 
   const selectSegment = (next: ActivityTab) => {
@@ -907,6 +937,7 @@ export default function ActivityView() {
 
   const wholeEmptyNonAdmin =
     canSeeProcesses.value === false &&
+    canSeeAgents.value !== true &&
     tab === "runs" &&
     filter === "all" &&
     runsList.value !== null &&
@@ -981,15 +1012,31 @@ export default function ActivityView() {
     );
   }
 
+  if (!split && tab === "agents" && openId !== null) {
+    return (
+      <div class="activity-view">
+        <TopBar
+          title="Agents"
+          heading={activeAgentActivityError.value !== null}
+          back={{ label: "Agents", onClick: () => up({ place: "activity", tab: "agents", id: null }, true) }}
+          search={!wide ? openFind : undefined}
+        />
+        <LazyActivityAgents split={false} openId={openId} listRef={listRef} />
+      </div>
+    );
+  }
+
   const segments: SegmentOption<ActivityTab>[] = [
     { id: "runs", label: "Runs", tabId: "activity-tab-runs", panelId: "activity-panel-runs" },
     { id: "triggers", label: "Triggers", tabId: "activity-tab-triggers", panelId: "activity-panel-triggers" },
+    ...(canSeeAgents.value === true ? [{ id: "agents" as const, label: "Agents", tabId: "activity-tab-agents", panelId: "activity-panel-agents" }] : []),
     ...(canSeeProcesses.value === true ? [{ id: "processes" as const, label: "Processes", tabId: "activity-tab-processes", panelId: "activity-panel-processes" }] : []),
   ];
 
-  // AC9: omit scope bar on non-admin whole-Activity empty and while initial permission/empty check is still settling (including after /processes 403 redirect).
-  const settlingNonAdminEmpty = canSeeProcesses.value === false && tab === "runs" && filter === "all" && runsList.value === null && nonAdminNoTriggers.value === null;
-  const showScopeBar = canSeeProcesses.value !== null && !wholeEmptyNonAdmin && !settlingNonAdminEmpty;
+  // AC9, AG13: omit scope bar on non-admin whole-Activity empty (when user has no agents either) and while initial check is still settling.
+  const settlingNonAdminEmpty =
+    canSeeProcesses.value === false && canSeeAgents.value !== true && tab === "runs" && filter === "all" && runsList.value === null && nonAdminNoTriggers.value === null;
+  const showScopeBar = (canSeeProcesses.value !== null || canSeeAgents.value === true) && !wholeEmptyNonAdmin && !settlingNonAdminEmpty;
   // AC10: Filter button appears ONLY on Runs list (not Triggers, Processes, pushed details, or non-admin whole-Activity empty).
   const showFilterAction = tab === "runs" && showScopeBar;
   const fWords = filterWords(filter);
@@ -1453,7 +1500,13 @@ export default function ActivityView() {
         role={showScopeBar ? "tabpanel" : undefined}
         aria-labelledby={showScopeBar ? `activity-tab-${tab}` : undefined}
       >
-        {tab === "triggers" ? renderTriggersContent() : tab === "processes" ? renderProcessesContent() : renderRunsContent()}
+        {tab === "triggers"
+          ? renderTriggersContent()
+          : tab === "agents"
+            ? <LazyActivityAgents split={split} openId={openId} listRef={listRef} />
+            : tab === "processes"
+              ? renderProcessesContent()
+              : renderRunsContent()}
       </div>
       {filterOpen ? (
         <Sheet title="Show runs" shown cancel="Cancel" onClose={() => setFilterOpen(false)}>
@@ -1466,4 +1519,43 @@ export default function ActivityView() {
       ) : null}
     </div>
   );
+}
+
+type AgentsPanelProps = { split: boolean; openId: string | null; listRef: RefObject<HTMLDivElement | null> };
+let cachedAgentsPanel: ComponentType<AgentsPanelProps> | null = null;
+function LazyActivityAgents(props: AgentsPanelProps) {
+  const [Comp, setComp] = useState<ComponentType<AgentsPanelProps> | null>(() => cachedAgentsPanel);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (cachedAgentsPanel !== null) {
+      if (Comp === null) setComp(() => cachedAgentsPanel);
+      return;
+    }
+    setFailed(false);
+    let gone = false;
+    void import("./activity-agents").then(
+      m => {
+        cachedAgentsPanel = m.ActivityAgentsPanel;
+        if (!gone) setComp(() => cachedAgentsPanel);
+      },
+      () => {
+        if (!gone) setFailed(true);
+      },
+    );
+    return () => {
+      gone = true;
+    };
+  }, [attempt]);
+  if (Comp !== null) return <Comp {...props} />;
+  if (failed) {
+    return (
+      <Pane id="activity:agents" label="Agents" main print>
+        <Banner tone="failure" action={{ label: "Try again", onClick: () => setAttempt(a => a + 1) }}>
+          {NETWORK_FAILED}
+        </Banner>
+      </Pane>
+    );
+  }
+  return <Spinner />;
 }

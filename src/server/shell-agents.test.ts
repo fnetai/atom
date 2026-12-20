@@ -1,0 +1,528 @@
+// AG4, AG5, AG11, AG13, AG16, UX1–UX4, UX7, OW15: Chrome end-to-end tests for You › Agents,
+// one-time key reveal & 8-trigger wipe, Activity › Agents (changes, put-back, approximate reads,
+// requests, W3/admin redaction, live updates), and Stop all agents (You + ⌘K, focus=cancel, Enter guard).
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Id } from "../../contract/model";
+import { AGENT_WORDS } from "../shell/agent-words";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+
+const chrome = chromeOf();
+requireChromeInCi(chrome, "AG13: CI has no Chrome to check Agents shell views");
+const log: Log = { info: () => {}, error: () => {} };
+
+const ADMIN = { name: "admin@atom.test", password: "admin-agents-pass-12345" };
+const ALICE = { name: "alice@atom.test", password: "alice-agents-pass-12345" };
+const BOB = { name: "bob@atom.test", password: "bob-agents-pass-12345" };
+
+let atom: Started;
+let page: Page | null = null;
+let origin: string;
+let adminCookie: string;
+let adminGuard: string;
+let aliceId: Id;
+let aliceDir: Id;
+let aliceCookie: string;
+let aliceGuard: string;
+
+async function apiReq(
+  method: string,
+  path: string,
+  opts: { cookie?: string; guard?: string; bearer?: string; body?: unknown } = {},
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  const headers: Record<string, string> = { host: new URL(origin).host, origin };
+  if (opts.cookie) headers.cookie = opts.cookie;
+  if (opts.guard) headers["x-atom-guard"] = opts.guard;
+  if (opts.bearer) headers.authorization = `Bearer ${opts.bearer}`;
+  if (opts.body !== undefined) headers["content-type"] = "application/json";
+  const res = await fetch(`${origin}${path}`, {
+    method,
+    headers,
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+  });
+  const text = await res.text();
+  let data: Record<string, unknown> = {};
+  try {
+    data = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    data = { raw: text };
+  }
+  return { status: res.status, data };
+}
+
+async function signInApi(creds: { name: string; password: string }): Promise<{ cookie: string; guard: string }> {
+  const res = await fetch(`${origin}/api/v1/sign-in/password`, {
+    method: "POST",
+    headers: { host: new URL(origin).host, origin, "content-type": "application/json" },
+    body: JSON.stringify(creds),
+  });
+  expect(res.status).toBe(200);
+  const cookie = res.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+  const meRes = await apiReq("GET", "/api/v1/me", { cookie });
+  return { cookie, guard: String(meRes.data.guard) };
+}
+
+async function resize(p: Page, width: number, height: number, mobile: boolean, scheme: "light" | "dark" = "light"): Promise<void> {
+  await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+  await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+  const expectWide = width >= 700 && (height >= 500 || !mobile);
+  expect(
+    await p.until(
+      `innerWidth === ${width} && innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+    ),
+  ).toBe(true);
+}
+
+async function setInput(p: Page, selector: string, value: string): Promise<void> {
+  await p.evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) throw new Error("Missing input: " + ${JSON.stringify(selector)});
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+}
+
+async function browserSignIn(p: Page, creds: { name: string; password: string }): Promise<void> {
+  await p.send("Network.clearBrowserCookies");
+  await p.go(`${origin}/`);
+  expect(await p.until(`document.querySelector(".sign-in") !== null`)).toBe(true);
+  await showPasswordSignIn(p);
+  await setInput(p, '.sign-in input[name="name"]', creds.name);
+  await setInput(p, '.sign-in input[name="password"]', creds.password);
+  await p.evaluate(`document.querySelector('.sign-in button[type="submit"]').click()`);
+  expect(await p.until(`document.querySelector(".home-title") !== null`)).toBe(true);
+}
+
+beforeAll(async () => {
+  if (chrome === null) return;
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
+  origin = `http://localhost:${atom.port}`;
+  const setupCode = atom.gate.setup!.code;
+  const setupRes = await fetch(`${origin}/api/v1/setup`, {
+    method: "POST",
+    headers: { host: `localhost:${atom.port}`, origin, "content-type": "application/json" },
+    body: JSON.stringify({ code: setupCode, name: ADMIN.name, password: ADMIN.password }),
+  });
+  expect(setupRes.status).toBe(201);
+  adminCookie = setupRes.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+  adminGuard = ((await setupRes.json()) as { guard: string }).guard;
+
+  // Create Alice & Bob (ordinary non-admin users with their own directories + RBAC owner/admin grants).
+  const usersId = (await atom.kernel.byUrn("users"))!.id;
+  for (const user of [ALICE, BOB]) {
+    const created = await apiReq("POST", "/api/v1/atoms", {
+      cookie: adminCookie,
+      guard: adminGuard,
+      body: { parent_id: usersId, doc: { name: user.name, type: "atom.user" } },
+    });
+    expect(created.status).toBe(201);
+    const uid = String(created.data.id) as Id;
+    const pw = await apiReq("PUT", `/api/v1/users/${uid}/password`, {
+      cookie: adminCookie,
+      guard: adminGuard,
+      body: { password: user.password, current: ADMIN.password },
+    });
+    expect(pw.status).toBe(200);
+  }
+  const aliceSess = await signInApi(ALICE);
+  aliceCookie = aliceSess.cookie;
+  aliceGuard = aliceSess.guard;
+  const meAlice = await apiReq("GET", "/api/v1/me", { cookie: aliceCookie });
+  aliceId = String((meAlice.data.user as { id: string }).id) as Id;
+  const userdirs = (await atom.kernel.byUrn("userdirs"))!;
+  aliceDir = (await atom.kernel.child(userdirs.id, aliceId))!.id;
+
+  page = await openChrome(chrome);
+  await resize(page, 1280, 800, false, "light");
+}, 45_000);
+
+afterAll(async () => {
+  await page?.close();
+  await atom?.stop();
+});
+
+describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG16)", () => {
+  test("You › Agents: 3 sections, create walkthrough, one-time key reveal & 8-trigger wipe, narrow vs widen proof, 7-day Extend, Stop & Start", async () => {
+    const p = page!;
+    await resize(p, 1280, 800, false, "light");
+    await browserSignIn(p, ALICE);
+
+    await p.go(`${origin}/you`);
+    expect(
+      await p.until(
+        `document.querySelector("#you-agents") !== null && document.querySelector("#you-program-keys") !== null && document.querySelector(".you").textContent.includes(${JSON.stringify(AGENT_WORDS.noAgents)})`,
+      ),
+    ).toBe(true);
+    const sectionTitles = await p.evaluate<string[]>(`[...document.querySelectorAll(".you-sections .section-heading")].map(el => el.textContent.trim())`);
+    expect(sectionTitles).toEqual(["Signing in", "Agents", "Keys for programs"]);
+
+    // Install clipboard stub to verify Copy key & Copy settings for MCP host (never includes key!).
+    await p.evaluate(`(() => {
+      window.__clips = [];
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: async (text) => { window.__clips.push(text); } },
+      });
+    })()`);
+
+    // 1. Create agent walk-through with single A27 proof + default first key.
+    await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === ${JSON.stringify(AGENT_WORDS.newAgent)}).click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #agent-create-name") !== null`)).toBe(true);
+    await setInput(p, "dialog[open] #agent-create-name", "Code Agent");
+    await setInput(p, "dialog[open] #agent-create-desc", "Helps organize notes");
+    // Verify 5 default Asks you first switches are checked.
+    const switchesOn = await p.evaluate<number>(`document.querySelectorAll('dialog[open] button[role="switch"][aria-checked="true"]').length`);
+    expect(switchesOn).toBe(5);
+    await setInput(p, "dialog[open] #vault-proof-password", ALICE.password);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+
+    // 2. Key reveal sheet: focus on Done (NOT textarea), key shown once, zero storage leak, @media print hides it, Copy settings has zero key!
+    expect(await p.until(`document.querySelector("dialog[open] #agent-revealed-key") !== null`)).toBe(true);
+    const revealInfo = await p.evaluate<{ keyVal: string; activeText: string; activeTag: string; hasStorageLeak: boolean }>(`(() => {
+      const ta = document.querySelector("dialog[open] #agent-revealed-key");
+      window.__agentKeyTa = ta;
+      const val = ta.value;
+      const leak = Object.values(localStorage).some(v => v.includes(val)) || Object.values(sessionStorage).some(v => v.includes(val));
+      return {
+        keyVal: val,
+        activeText: document.activeElement?.textContent?.trim() ?? "",
+        activeTag: document.activeElement?.tagName ?? "",
+        hasStorageLeak: leak,
+      };
+    })()`);
+    expect(revealInfo.keyVal).toMatch(/^atom_/);
+    expect(revealInfo.activeTag).toBe("BUTTON");
+    expect(revealInfo.activeText).toBe("Done");
+    expect(revealInfo.hasStorageLeak).toBe(false);
+
+    // @media print suppresses #agent-revealed-key!
+    await p.send("Emulation.setEmulatedMedia", { media: "print" });
+    expect(await p.evaluate<string>(`getComputedStyle(document.querySelector("#agent-revealed-key")).display`)).toBe("none");
+    await p.send("Emulation.setEmulatedMedia", { media: "screen" });
+
+    // Copy key & Copy settings for Claude Code (snippet MUST NOT contain the secret key!).
+    await p.evaluate(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Copy key").click()`);
+    await p.evaluate(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Claude Code").click()`);
+    expect(await p.until(`window.__clips.length >= 2`)).toBe(true);
+    const clips = await p.evaluate<string[]>(`window.__clips`);
+    expect(clips[0]).toBe(revealInfo.keyVal);
+    expect(clips[1]).toContain('"avioos"');
+    expect(clips[1]).toContain('"Code Agent"');
+    expect(clips[1]).not.toContain(revealInfo.keyVal);
+
+    // Done closes sheet and synchronously wipes detached textarea `.value`!
+    await p.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+    expect(await p.evaluate<string>(`window.__agentKeyTa.value`)).toBe("");
+
+    // 3. Open agent detail page `/you/agents/<id>`, test blur/beforeprint/pagehide/⌘K wipe triggers on New key.
+    expect(await p.until(`document.querySelector(".you-agent-link") !== null`)).toBe(true);
+    await p.evaluate(`document.querySelector(".you-agent-link").click()`);
+    expect(await p.until(`location.pathname.startsWith("/you/agents/") && document.querySelector(".agent-title") !== null`)).toBe(true);
+    const agentId = (await p.evaluate<string>(`location.pathname`)).slice("/you/agents/".length);
+    expect(await p.evaluate<string>(`document.title`)).toBe("Code Agent – You – avioos");
+
+    for (const trigger of ["blur", "beforeprint", "pagehide", "find"] as const) {
+      await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === ${JSON.stringify(AGENT_WORDS.newKeyButton)}).click()`);
+      expect(await p.until(`document.querySelector("dialog[open] #agent-new-key-name") !== null`)).toBe(true);
+      await setInput(p, "dialog[open] #agent-new-key-name", `Key-${trigger}`);
+      await setInput(p, "dialog[open] #vault-proof-password", ALICE.password);
+      await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+      expect(await p.until(`document.querySelector("dialog[open] #agent-revealed-key") !== null`)).toBe(true);
+      await p.evaluate(`window.__wipeTa = document.querySelector("dialog[open] #agent-revealed-key")`);
+      if (trigger === "find") {
+        await p.evaluate(`(() => {
+          const mac = /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: mac, ctrlKey: !mac, bubbles: true }));
+        })()`);
+        expect(await p.until(`document.querySelector(".find-scrim") !== null && document.querySelector("dialog[open] #agent-revealed-key") === null`)).toBe(true);
+        expect(await p.evaluate<string>(`window.__wipeTa.value`)).toBe("");
+        await p.evaluate(`document.querySelector(".find-scrim").click()`);
+        expect(await p.until(`document.querySelector(".find-scrim") === null`)).toBe(true);
+      } else {
+        await p.evaluate(`window.dispatchEvent(new Event(${JSON.stringify(trigger)}))`);
+        expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+        expect(await p.evaluate<string>(`window.__wipeTa.value`)).toBe("");
+        if (trigger === "beforeprint") await p.evaluate(`window.dispatchEvent(new Event("afterprint"))`);
+      }
+    }
+
+    // 4. Narrowing saves with NO proof; widening requires A27 proof.
+    await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Edit…").click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #agent-edit-name") !== null`)).toBe(true);
+    // Select "Read only" (narrowing) -> NO ProofFields rendered!
+    await p.evaluate(`document.querySelector('dialog[open] input[name="agent-perms-preset"][value="read"], dialog[open] #agent-perms-preset').click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") === null`)).toBe(true);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+    expect(await p.evaluate<string>(`document.querySelector(".agent-page").textContent`)).not.toContain("Change items");
+
+    // Re-open Edit and widen back to "Read and change" -> ProofFields rendered!
+    await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Edit…").click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #agent-edit-name") !== null`)).toBe(true);
+    await p.evaluate(`document.querySelectorAll('dialog[open] input[name="agent-perms-preset"]')[1].click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
+    await setInput(p, "dialog[open] #vault-proof-password", ALICE.password);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+
+    // 5. Stop agent sheet: focus=cancel, Enter closes WITHOUT stopping; explicit Stop stops it; Start again works with proof.
+    await p.evaluate(`[...document.querySelectorAll(".agent-foot-danger button")].find(b => b.textContent.includes("Stop")).click()`);
+    expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
+    expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim()`)).toBe("Cancel");
+    await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+    await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+    expect(await p.evaluate<string>(`document.querySelector(".agent-pill").textContent.trim()`)).toBe("Active");
+
+    // Explicit Stop -> Stopped.
+    await p.evaluate(`[...document.querySelectorAll(".agent-foot-danger button")].find(b => b.textContent.includes("Stop")).click()`);
+    expect(await p.until(`document.querySelector('dialog[open] button[type="submit"]') !== null`)).toBe(true);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".agent-pill")?.textContent?.trim() === "Stopped"`)).toBe(true);
+
+    // Start again with proof -> Active again!
+    await p.evaluate(`[...document.querySelectorAll(".agent-card button")].find(b => b.textContent.trim() === "Start again").click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
+    await setInput(p, "dialog[open] #vault-proof-password", ALICE.password);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".agent-pill")?.textContent?.trim() === "Active"`)).toBe(true);
+
+    // 6. 7-day expiring agent row on /you shows "Stops working …" + sibling Extend button (>= 44 px, zero nested buttons).
+    const soonUntil = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+    const soonPatch = await apiReq("PATCH", `/api/v1/me/agents/${agentId}`, {
+      cookie: aliceCookie,
+      guard: aliceGuard,
+      body: { until: soonUntil },
+    });
+    expect(soonPatch.status).toBe(200);
+    await p.go(`${origin}/you`);
+    expect(await p.until(`document.querySelector('.you-agent-actions button')?.textContent?.trim() === "Extend"`)).toBe(true);
+    const expiringCheck = await p.evaluate<{ text: string; nested: boolean; btnH: number }>(`(() => {
+      const row = document.querySelector(".you-agent-row");
+      const btn = row.querySelector(".you-agent-actions button");
+      return {
+        text: row.textContent ?? "",
+        nested: row.querySelector("button button") !== null,
+        btnH: btn.getBoundingClientRect().height,
+      };
+    })()`);
+    expect(expiringCheck.text).toContain("Stops working");
+    expect(expiringCheck.nested).toBe(false);
+    expect(expiringCheck.btnH).toBeGreaterThanOrEqual(43.5);
+
+    // Click sibling Extend -> submits with proof and removes Extend button!
+    await p.evaluate(`document.querySelector(".you-agent-actions button").click()`);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
+    await setInput(p, "dialog[open] #vault-proof-password", ALICE.password);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".you-agent-actions button") === null`)).toBe(true);
+  }, 60_000);
+
+  test("Activity › Agents: segment visibility, approximate reads, diff + Put back (200 & 409), W3 & admin redaction, live removal step-up", async () => {
+    const p = page!;
+    await resize(p, 1280, 800, false, "light");
+
+    // 1. Bob (non-admin with 0 agents): no Agents segment and `/activity/agents` & `/activity/agents/x` silently redirect to `/activity` with zero LINK_GONE banner.
+    await browserSignIn(p, BOB);
+    await p.go(`${origin}/activity/agents/nonexistent-id`);
+    expect(await p.until(`location.pathname === "/activity"`)).toBe(true);
+    expect(await p.evaluate<boolean>(`!document.querySelector("#activity-tab-agents") && document.querySelector(".banner") === null`)).toBe(true);
+    await p.go(`${origin}/activity/agents`);
+    expect(await p.until(`location.pathname === "/activity"`)).toBe(true);
+    expect(await p.evaluate<boolean>(`!document.querySelector("#activity-tab-agents")`)).toBe(true);
+
+    // 2. Seed an atom in Alice's directory and a fresh active agent + key for Alice.
+    const noteRes = await apiReq("POST", "/api/v1/atoms", {
+      cookie: aliceCookie,
+      guard: aliceGuard,
+      body: { parent_id: aliceDir, doc: { name: "Budget", type: "atom", summary: "Original summary" } },
+    });
+    expect(noteRes.status).toBe(201);
+    const noteId = String(noteRes.data.id);
+
+    const agRes = await apiReq("POST", "/api/v1/me/agents", {
+      cookie: aliceCookie,
+      guard: aliceGuard,
+      body: {
+        name: "Activity Helper",
+        permissions: ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"],
+        atoms: [aliceDir],
+        until: new Date(Date.now() + 30 * 86400_000).toISOString(),
+        key_name: "Runner",
+        current: ALICE.password,
+      },
+    });
+    expect(agRes.status).toBe(201);
+    const helperId = String(agRes.data.id);
+    const helperToken = String((agRes.data.key as { token: string }).token);
+
+    // Agent performs reads, updates Budget, and triggers a held delete that Alice refuses.
+    expect((await apiReq("GET", `/api/v1/atoms/${noteId}`, { bearer: helperToken })).status).toBe(200);
+    expect((await apiReq("GET", `/api/v1/atoms/${noteId}`, { bearer: helperToken })).status).toBe(200);
+    const patchNote = await apiReq("PATCH", `/api/v1/atoms/${noteId}`, {
+      bearer: helperToken,
+      body: { doc: { name: "Budget", type: "atom", summary: "Agent edited summary" } },
+    });
+    expect(patchNote.status).toBe(200);
+    const delHeld = await apiReq("DELETE", `/api/v1/atoms/${noteId}?reason=SECRET_REASON_SHOULD_NOT_LEAK_TO_ADMIN`, {
+      bearer: helperToken,
+    });
+    expect(delHeld.status).toBe(202);
+    const heldId = String((delHeld.data.held_call as { id: string }).id);
+    expect(
+      (await apiReq("POST", `/api/v1/held-calls/${heldId}/answer`, { cookie: aliceCookie, guard: aliceGuard, body: { answer: "refuse" } })).status,
+    ).toBe(200);
+
+    // 3. Alice sees `Runs · Triggers · Agents` (NO Processes) in Activity and inspects Activity Helper.
+    await browserSignIn(p, ALICE);
+    await p.go(`${origin}/activity`);
+    expect(await p.until(`document.querySelectorAll('[role="tab"]').length === 3`)).toBe(true);
+    const aliceTabs = await p.evaluate<string[]>(`[...document.querySelectorAll('[role="tab"]')].map(t => t.textContent.trim())`);
+    expect(aliceTabs).toEqual(["Runs", "Triggers", "Agents"]);
+
+    await p.evaluate(`document.querySelector("#activity-tab-agents").click()`);
+    expect(await p.until(`location.pathname === "/activity/agents" && document.querySelector('[data-live-id="agent:${helperId}"]') !== null`)).toBe(true);
+    await p.evaluate(`document.querySelector('[data-live-id="agent:${helperId}"]').click()`);
+    expect(await p.until(`location.pathname === "/activity/agents/${helperId}" && document.querySelector(".agent-reads-line") !== null`)).toBe(true);
+
+    const detailText = await p.evaluate<string>(`document.querySelector(".activity-detail").textContent`);
+    expect(detailText).toContain("About 2 reads in the last 30 days");
+    expect(detailText).toContain("Original summary");
+    expect(detailText).toContain("Agent edited summary");
+    expect(detailText).toContain("You didn’t allow it");
+    expect(detailText).not.toMatch(/\b(held call|hold rule|token|allowing)\b/i);
+
+    // Click Put back -> restores "Original summary" in the store!
+    await p.evaluate(`[...document.querySelectorAll(".agent-change-item button")].find(b => b.textContent.trim() === "Put back").click()`);
+    expect(await p.until(`document.querySelector(".activity-detail .banner.info")?.textContent?.includes("Put back.") ?? false`)).toBe(true);
+    const restored = await apiReq("GET", `/api/v1/atoms/${noteId}`, { cookie: aliceCookie });
+    expect((restored.data.doc as { summary: string }).summary).toBe("Original summary");
+
+    // 409 atom.changed calm banner: agent edits again, Alice opens detail (sees Put back), Alice edits atom externally, then clicks Put back!
+    expect(
+      (await apiReq("PATCH", `/api/v1/atoms/${noteId}`, { bearer: helperToken, body: { doc: { name: "Budget", type: "atom", summary: "Second agent edit" } } })).status,
+    ).toBe(200);
+    await p.go(`${origin}/activity/agents/${helperId}`);
+    expect(await p.until(`[...document.querySelectorAll(".agent-change-item button")].some(b => b.textContent.trim() === "Put back")`)).toBe(true);
+    expect(
+      (await apiReq("PATCH", `/api/v1/atoms/${noteId}`, { cookie: aliceCookie, guard: aliceGuard, body: { doc: { name: "Budget", type: "atom", summary: "Alice manual edit" } } })).status,
+    ).toBe(200);
+    await p.evaluate(`[...document.querySelectorAll(".agent-change-item button")].find(b => b.textContent.trim() === "Put back").click()`);
+    expect(await p.until(`document.querySelector(".activity-detail .banner.info")?.textContent?.includes(${JSON.stringify(AGENT_WORDS.putBackChanged)}) ?? false`)).toBe(true);
+
+    // 4. Admin viewing Alice's agent: sees owner attribution, ZERO reason/put-back, can Stop, and live removal steps up cleanly!
+    await browserSignIn(p, ADMIN);
+    await p.go(`${origin}/activity/agents/${helperId}`);
+    expect(
+      await p.until(
+        `(document.querySelector(".activity-detail .activity-title")?.textContent?.includes("Activity Helper") ?? false) && document.querySelectorAll('[role="tab"]').length === 4`,
+      ),
+    ).toBe(true);
+    const adminView = await p.evaluate<{ text: string; hasPutBack: boolean; tabs: string[] }>(`({
+      text: document.querySelector(".activity-detail").textContent,
+      hasPutBack: [...document.querySelectorAll(".activity-detail button")].some(b => b.textContent.trim() === "Put back"),
+      tabs: [...document.querySelectorAll('[role="tab"]')].map(t => t.textContent.trim()),
+    })`);
+    expect(adminView.tabs).toEqual(["Runs", "Triggers", "Agents", "Processes"]);
+    expect(adminView.text).toContain("alice@atom.test");
+    expect(adminView.text).toContain("Not allowed");
+    expect(adminView.text).not.toContain("SECRET_REASON_SHOULD_NOT_LEAK_TO_ADMIN");
+    expect(adminView.hasPutBack).toBe(false);
+
+    // Verify 4-tab admin SegmentedControl renders all 4 labels without truncation at 390, 820, and 1280!
+    await p.go(`${origin}/activity/agents`);
+    expect(await p.until(`document.querySelectorAll('[role="tab"]').length === 4`)).toBe(true);
+    for (const [w, h, mobile] of [[390, 844, true], [820, 1180, false], [1280, 800, false]] as const) {
+      await resize(p, w, h, mobile, "light");
+      await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      const clipped = await p.evaluate<string[]>(`[...document.querySelectorAll('[role="tab"]')].filter(t => t.scrollWidth > t.clientWidth + 1).map(t => t.textContent.trim())`);
+      expect([w, clipped]).toEqual([w, []]);
+    }
+    await p.go(`${origin}/activity/agents/${helperId}`);
+    expect(await p.until(`document.querySelector(".activity-detail .activity-title")?.textContent?.includes("Activity Helper") ?? false`)).toBe(true);
+
+    // Admin stops Alice's agent via confirmation sheet.
+    await p.evaluate(`[...document.querySelectorAll(".activity-detail button")].find(b => b.textContent.includes("Stop")).click()`);
+    expect(await p.until(`document.querySelector("dialog[open] .sheet-cancel") !== null`)).toBe(true);
+    expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim()`)).toBe("Cancel");
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".activity-detail .agent-pill")?.textContent?.trim() === "Stopped"`)).toBe(true);
+
+    // Live removal by Alice while Admin views `/activity/agents/${helperId}` steps up calmly to `/activity/agents`!
+    expect((await apiReq("DELETE", `/api/v1/me/agents/${helperId}`, { cookie: aliceCookie, guard: aliceGuard })).status).toBe(200);
+    expect(await p.until(`location.pathname === "/activity/agents"`)).toBe(true);
+  }, 60_000);
+
+  test("Stop all agents (⌘K + You › Agents, Enter guard, no proof) and responsive 3-size light/dark RTL layout", async () => {
+    const p = page!;
+    await resize(p, 1280, 800, false, "light");
+
+    // Ensure Alice has 2 active agents including one with an RTL Arabic name.
+    const rtlRes = await apiReq("POST", "/api/v1/me/agents", {
+      cookie: aliceCookie,
+      guard: aliceGuard,
+      body: {
+        name: "وكيل البرمجة",
+        permissions: ["atom.get", "atom.list"],
+        atoms: [aliceDir],
+        until: new Date(Date.now() + 30 * 86400_000).toISOString(),
+        key_name: "RTL Key",
+        current: ALICE.password,
+      },
+    });
+    expect(rtlRes.status).toBe(201);
+    const rtlId = String(rtlRes.data.id);
+    const rtlToken = String((rtlRes.data.key as { token: string }).token);
+
+    await browserSignIn(p, ALICE);
+
+    // 1. Open ⌘K, pick "Stop all agents" -> StopAllAgentsSheet opens with focus on Cancel; Enter does NOT stop!
+    await p.evaluate(`(() => {
+      const mac = /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: mac, ctrlKey: !mac, bubbles: true }));
+    })()`);
+    expect(await p.until(`document.querySelector(".find-input") !== null && document.querySelector("#find-group-actions") !== null`)).toBe(true);
+    await setInput(p, ".find-input", "Stop all");
+    expect(await p.until(`[...document.querySelectorAll('[role="option"]')].some(el => el.textContent.includes("Stop all agents"))`)).toBe(true);
+    await p.evaluate(`[...document.querySelectorAll('[role="option"]')].find(el => el.textContent.includes("Stop all agents")).click()`);
+
+    expect(await p.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.includes("Stop all 2 agents?") ?? false`)).toBe(true);
+    expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim()`)).toBe("Cancel");
+    await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+    await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+    // Key MUST still work because Enter closed Cancel instead of stopping!
+    expect((await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: rtlToken })).status).toBe(200);
+
+    // 2. Responsive check across 3 viewports × light & dark on /you and /activity/agents/<rtlId> (zero overflow, RTL isolated).
+    for (const url of [`${origin}/you`, `${origin}/you/agents/${rtlId}`, `${origin}/activity/agents/${rtlId}`]) {
+      await p.go(url);
+      expect(await p.until(`document.body.textContent.includes("وكيل البرمجة")`)).toBe(true);
+      for (const [w, h, mobile] of [[390, 844, true], [820, 1180, false], [1280, 800, false]] as const) {
+        for (const scheme of ["light", "dark"] as const) {
+          await resize(p, w, h, mobile, scheme);
+          await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+          const overflow = await p.evaluate<boolean>(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`);
+          expect([url, w, h, scheme, overflow]).toEqual([url, w, h, scheme, false]);
+        }
+      }
+    }
+
+    // 3. Stop all agents from You › Agents foot (no proof) -> stops both agents and revokes keys immediately!
+    await resize(p, 1280, 800, false, "light");
+    await p.go(`${origin}/you`);
+    expect(await p.until(`document.querySelector(".you-agents-foot button") !== null`)).toBe(true);
+    await p.evaluate(`document.querySelector(".you-agents-foot button").click()`);
+    expect(await p.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.includes("Stop all 2 agents?") ?? false`)).toBe(true);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".you-agents-foot") === null`)).toBe(true);
+    // Key now fails with 401 token.ended!
+    const afterStop = await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: rtlToken });
+    expect(afterStop.status).toBe(401);
+    expect(afterStop.data.error).toBe("token.ended");
+  }, 60_000);
+});

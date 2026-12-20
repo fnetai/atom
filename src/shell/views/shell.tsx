@@ -10,7 +10,7 @@ import mark from "../../../assets/atom-mark.svg";
 import { go as goTo, refocusPending } from "../address";
 import { askBadge } from "../asks";
 import { signOut, start } from "../session";
-import { asking, chosenApp, closeFind, doorRoute, finding, me, opened, openFind, place, takeBeforeFind, told, unreached, type PlaceId } from "../state";
+import { asking, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, stopAllOpen, takeBeforeFind, told, unreached, type PlaceId } from "../state";
 import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { ensureCss } from "../ui/css";
 import { NETWORK_FAILED } from "../common-words";
@@ -21,6 +21,7 @@ import "./ask-row.css";
 import "./shell.css";
 import doorCss from "../ui/door.css" with { type: "file" };
 import activityCss from "./activity.css" with { type: "file" };
+import agentsCss from "./agents.css" with { type: "file" };
 import appViewCss from "./app-view.css" with { type: "file" };
 import atomsCss from "./atoms.css" with { type: "file" };
 import changesCss from "./changes.css" with { type: "file" };
@@ -38,6 +39,7 @@ function lazyView<P extends object = Record<string, never>>(
   load: () => Promise<ComponentType<P>>,
   styles: readonly string[],
   mode?: "quiet" | "unreached",
+  onFail?: () => void,
 ): ComponentType<P> {
   const quiet = mode === "quiet";
   const unreachedWrap = mode === "unreached";
@@ -69,7 +71,9 @@ function lazyView<P extends object = Record<string, never>>(
         },
         () => {
           if (gone) return;
-          if (quiet) {
+          if (onFail !== undefined) {
+            onFail();
+          } else if (quiet) {
             closeFind();
             const before = takeBeforeFind();
             setTimeout(() => {
@@ -107,13 +111,23 @@ const Approve = lazyView(() => import("./approve").then(m => m.Approve), [doorCs
 const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [waitingCss]);
 const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [atomsCss, inspectorCss, changesCss, proofFieldsCss]);
 const Sites = lazyView(() => import("./sites").then(m => m.Sites), [sitesCss]);
-const ActivityView = lazyView(() => import("./activity").then(m => m.default), [activityCss, inspectorCss]);
+const ActivityView = lazyView(() => import("./activity").then(m => m.default), [activityCss, inspectorCss, agentsCss]);
 const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [vaultCss, proofFieldsCss]);
-const You = lazyView(() => import("./you").then(m => m.You), [youCss, proofFieldsCss]);
+const You = lazyView(() => import("./you").then(m => m.You), [youCss, proofFieldsCss, agentsCss]);
 const AppView = lazyView(() => import("./app-view").then(m => m.AppView), [appViewCss]);
 const Find = lazyView(() => import("./find").then(m => m.Find), [findCss], "quiet");
 /** SH13: the sheet that asks consent, only when an app asks it. */
 const Consent = lazyView<ComponentProps<typeof import("./consent").Consent>>(() => import("./consent").then(m => m.Consent), [consentCss]);
+/** AG11: global Stop all agents confirmation sheet, loaded only when opened. */
+const StopAllAgents = lazyView(
+  () => import("./stop-all-agents").then(m => m.StopAllAgentsSheet),
+  [],
+  "quiet",
+  () => {
+    stopAllOpen.value = false;
+    notice.value = { text: NETWORK_FAILED, tone: "failure" };
+  },
+);
 
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const go = (to: PlaceId) => () => {
@@ -260,6 +274,7 @@ export function Shell() {
       </div>
       {asking.value !== null ? <Consent {...asking.value} /> : null}
       {finding.value ? <Find /> : null}
+      {stopAllOpen.value ? <StopAllAgents /> : null}
       {/* MK9: what the shell says to a reader of the screen of a change it made. */}
       <div class="visually-hidden shell-said" role="status" aria-live="polite">
         {announced.value === null ? null : <span key={announced.value.seq}>{announced.value.text}</span>}

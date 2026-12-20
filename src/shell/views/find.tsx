@@ -12,8 +12,8 @@ import { askBadge } from "../asks";
 import { DIRECTORY, isFolder } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
-import { apps, chosenApp, closeFind, focusApp, me, takeBeforeFind, type App } from "../state";
-import { ActivityIcon, AtomsIcon, Banner, Button, Empty, FolderIcon, HomeIcon, IconButton, Mark, Row, SearchIcon, Section, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
+import { apps, chosenApp, closeFind, focusApp, me, stopAllOpen, takeBeforeFind, type App } from "../state";
+import { ActivityIcon, AgentIcon, AtomsIcon, Banner, Button, Empty, FolderIcon, HomeIcon, IconButton, Mark, Row, SearchIcon, Section, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
 import { AppIcon, CloseIcon } from "../ui/icons";
 import { said } from "../words";
 import { asWords } from "../wording";
@@ -31,7 +31,7 @@ interface SearchAtom {
 
 interface FindItem {
   key: string;
-  group: "places" | "apps" | "atoms";
+  group: "places" | "actions" | "apps" | "atoms";
   title: ComponentChildren;
   detail?: ComponentChildren;
   below?: ComponentChildren;
@@ -113,6 +113,7 @@ export function Find() {
   const [attempt, setAttempt] = useState(0);
   // LV6: freeze the apps list while ⌘K is open so live updates never shift items under the cursor.
   const [frozenApps, setFrozenApps] = useState<App[] | null>(() => apps.value);
+  const [activeAgentCount, setActiveAgentCount] = useState<number>(0);
   const [foundAtoms, setFoundAtoms] = useState<SearchAtom[]>([]);
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -163,6 +164,22 @@ export function Find() {
       if (listed.ok && listed.data) {
         apps.value = listed.data.apps;
         setFrozenApps(listed.data.apps);
+      }
+    });
+    return () => {
+      gone = true;
+    };
+  }, []);
+
+  // AG11: check passively whether the signed-in user has active agents to offer "Stop all agents" in ⌘K (never on Home).
+  useEffect(() => {
+    const who = me.value?.id ?? null;
+    if (!who) return;
+    let gone = false;
+    void api<{ agents: Array<{ stopped: unknown }> }>("/api/v1/me/agents", { passive: true }).then(res => {
+      if (gone || me.value === null || me.value.id !== who) return;
+      if (res.ok && res.data !== null) {
+        setActiveAgentCount(res.data.agents.filter(a => a.stopped === null).length);
       }
     });
     return () => {
@@ -248,6 +265,21 @@ export function Find() {
   for (const p of placeEntries) {
     if (folded === "" || foldLocal(p.title).includes(folded)) {
       items.push({ key: p.key, group: "places", title: p.title, detail: p.detail, icon: p.icon, open: p.open });
+    }
+  }
+  if (activeAgentCount > 0) {
+    const stopTitle = "Stop all agents";
+    if (folded === "" || foldLocal(stopTitle).includes(folded)) {
+      items.push({
+        key: "action:stop-all-agents",
+        group: "actions",
+        title: stopTitle,
+        detail: activeAgentCount === 1 ? "1 active agent" : `${activeAgentCount} active agents`,
+        icon: <AgentIcon />,
+        open: () => {
+          stopAllOpen.value = true;
+        },
+      });
     }
   }
   for (const app of knownApps) {
@@ -346,9 +378,10 @@ export function Find() {
     }
   };
 
-  const groups: Array<{ id: "places" | "apps" | "atoms"; label: string; entries: Array<{ item: FindItem; index: number }> }> = [];
+  const groups: Array<{ id: "places" | "actions" | "apps" | "atoms"; label: string; entries: Array<{ item: FindItem; index: number }> }> = [];
   for (const [id, label] of [
     ["places", "Places"],
+    ["actions", "Actions"],
     ["apps", "Apps"],
     ["atoms", "Atoms"],
   ] as const) {

@@ -304,6 +304,7 @@ export function listActivityAgents(at: AgentsActivityDeps): Handler {
         agents: agentsOut,
         reads_approximate: true,
         trail_usage: formatTrailUsage(ownUsage),
+        can_see_processes: admin,
       };
     });
 

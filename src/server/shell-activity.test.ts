@@ -402,11 +402,11 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await page.evaluate(`document.querySelector('.top-bar .back').click()`);
     expect(await page.until(`location.pathname === "/" && document.querySelector(".home-title")`)).toBe(true);
 
-    // 4. Admin on desktop (1280x800), light & dark: 3-segment SegmentedControl ARIA + keyboard navigation (focus stays on tab!) + --ground/--raised contrast.
+    // 4. Admin on desktop (1280x800), light & dark: 4-segment SegmentedControl ARIA + keyboard navigation (focus stays on tab!) + --ground/--raised contrast.
     await resize(page, 1280, 800, false, "dark");
     await browserSignIn(page, ADMIN);
     await page.go(`${origin}/activity`);
-    expect(await page.until(`document.querySelectorAll('[role="tab"]').length === 3`)).toBe(true);
+    expect(await page.until(`document.querySelectorAll('[role="tab"]').length === 4`)).toBe(true);
     const segCheck = await page.evaluate<{
       tabs: string[];
       ariaLabel: string | null;
@@ -429,7 +429,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
         activeBg: getComputedStyle(tabs[0]).backgroundColor,
       };
     })()`);
-    expect(segCheck.tabs).toEqual(["Runs", "Triggers", "Processes"]);
+    expect(segCheck.tabs).toEqual(["Runs", "Triggers", "Agents", "Processes"]);
     expect(segCheck.ariaLabel).toBe("Activity sections");
     expect(segCheck.selectedTabIndex).toBe(0);
     expect(segCheck.otherTabIndex).toBe(-1);
@@ -719,7 +719,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     try {
       await browserSignIn(page, VIEWER);
       await page.go(`${origin}/activity/processes`);
-      expect(await page.until(`location.pathname === "/activity/processes" && document.querySelectorAll('[role="tab"]').length === 3`)).toBe(true);
+      expect(await page.until(`location.pathname === "/activity/processes" && document.querySelectorAll('[role="tab"]').length === 4`)).toBe(true);
       await atom!.kernel.remove(viewerAdminMember.id);
       expect(await page.until(`location.pathname === "/activity" && document.querySelectorAll('[role="tab"]').length === 2`)).toBe(true);
       expect(await page.evaluate<boolean>(`!document.querySelector(".banner.failure")`)).toBe(true);

@@ -38,7 +38,7 @@ export interface Opened {
 }
 
 export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "activity" | "vault" | "you";
-export type ActivityTab = "runs" | "triggers" | "processes";
+export type ActivityTab = "runs" | "triggers" | "agents" | "processes";
 
 /** Whether Atom has said who is signed in, since the page was opened (UX5): until then no view is drawn. */
 export const told = signal(false);
@@ -60,6 +60,12 @@ export const activity = signal<{ tab: ActivityTab; id: string | null }>({ tab: "
 export const activityTitle = signal<string | null>(null);
 /** VT11: selected secret name in Vault (`/vault/<name>`), null on the list (`/vault`). */
 export const vaultSecret = signal<string | null>(null);
+/** AG4: selected agent id under You (`/you/agents/<id>`), null on `/you`. */
+export const youAgent = signal<string | null>(null);
+/** AG4: plain-shown name of the open agent under You for `document.title`. */
+export const youAgentTitle = signal<string | null>(null);
+/** AG11: opens the global Stop all agents confirmation sheet (from You › Agents or ⌘K). */
+export const stopAllOpen = signal(false);
 /** On a phone, whether the last atom of the way is shown as its inspector rather than its children. */
 export const inspecting = signal(false);
 /** Where Atoms is a stack, whether the list inside a document is shown rather than its inspector (UX13). */
@@ -132,6 +138,9 @@ export function forget(): void {
   activity.value = { tab: "runs", id: null };
   activityTitle.value = null;
   vaultSecret.value = null;
+  youAgent.value = null;
+  youAgentTitle.value = null;
+  stopAllOpen.value = false;
   inspecting.value = false;
   looking.value = false;
   opened.value = null;

@@ -39,7 +39,7 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
 
   test("every Chrome shell test file guards CI throws through requireChromeInCi", () => {
     const files = chromeShellTestFiles();
-    expect(files.length).toBe(13);
+    expect(files.length).toBe(14);
     for (const file of files) {
       const content = readFileSync(join(SERVER_DIR, file), "utf8");
       expect(content).toContain("requireChromeInCi(");
