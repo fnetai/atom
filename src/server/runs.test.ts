@@ -185,8 +185,8 @@ async function address(on: Server, flow = "steps", more: Record<string, unknown>
 /** A request to an address of the host, as a visitor makes it. */
 const run = (on: Server, path: string, body: unknown = {}): Promise<Answer> => ask(on, "POST", path, { name: "api.localhost", body });
 /** A message to a run, as the guest sends it unless another is said. */
-const tell = (on: Server, id: string, body: unknown, by: { as?: Id; how?: "session"; token?: Partial<Scope> } = {}): Promise<Answer> => ask(on, "POST", `${RUNS}/${id}/message`, { ...by, body });
-const state = (on: Server, id: string, by: { as?: Id; token?: Partial<Scope> } = {}): Promise<Answer> => ask(on, "GET", `${RUNS}/${id}`, by);
+const tell = (on: Server, id: string, body: unknown, by: { as?: Id; how?: "session"; token?: Partial<Scope>; agent?: Id } = {}): Promise<Answer> => ask(on, "POST", `${RUNS}/${id}/message`, { ...by, body });
+const state = (on: Server, id: string, by: { as?: Id; how?: "session"; token?: Partial<Scope>; agent?: Id } = {}): Promise<Answer> => ask(on, "GET", `${RUNS}/${id}`, by);
 /** The run as the store has it. */
 const kept = async (on: Server, id: string): Promise<{ atom: Atom; run: Run }> => {
   const found = (await runOf(on.kernel, id))!;
@@ -560,7 +560,7 @@ describe("runs: what ends a wait (RN6, RN7, RN8)", () => {
     expect((await tell(on, "AAAAAAAAAAAAAAAAAAAAAA", good)).body).toEqual(none);
     expect((await tell(on, "not-an-id", good)).body).toEqual(none);
     expect((await tell(on, made.id, { name: "paid", key: "AAAAAAAAAAAAAAAAAAAAAA" })).body).toEqual(none);
-    // A33: a token opens only with `address.open`, and on the address.
+    // A33: a token lacking `address.open` (and active-administrator `flow.run`) does not open an address run.
     expect((await tell(on, made.id, good, { as: on.root, token: { permissions: ["atom.get"] } })).body).toEqual(none);
     expect((await tell(on, made.id, good, { as: on.root, token: { permissions: ["address.open"], atoms: [on.runs] } })).body).toEqual(none);
     expect((await state(on, made.id, { as: on.root, token: { permissions: ["atom.get"] } })).status).toBe(404);
@@ -571,6 +571,108 @@ describe("runs: what ends a wait (RN6, RN7, RN8)", () => {
     expect((await tell(on, made.id, { name: "other", key: "AAAAAAAAAAAAAAAAAAAAAA" })).status).toBe(404);
     expect((await state(on, made.id)).body.state).toBe("waiting");
     expect((await tell(on, made.id, good, { as: on.root, token: { permissions: ["address.open"], atoms: [made.at.id] } })).status).toBe(202);
+  });
+
+  test("RN7 RN15 A33 W3 AG3 (#204): open vs private address runs, active admin flow.run parity, no guest fallback for tokens/agents, and why redaction", async () => {
+    const on = await served();
+    const usersId = (await on.kernel.byUrn("users"))!.id;
+    const adminsMembersId = (await on.kernel.byUrn("group/administrators/members"))!.id;
+    const rbacId = (await on.kernel.byUrn("rbac"))!.id;
+
+    // Create a second active admin, a switched-off admin, and an ordinary non-admin user.
+    const admin2Id: Id = (await ask(on, "POST", A, { as: on.root, body: { parent_id: usersId, doc: { name: "admin2", type: "atom.user" } } })).body.id;
+    const offAdminId: Id = (await ask(on, "POST", A, { as: on.root, body: { parent_id: usersId, doc: { name: "offadmin", type: "atom.user", off: true } } })).body.id;
+    const bobId: Id = (await ask(on, "POST", A, { as: on.root, body: { parent_id: usersId, doc: { name: "bob", type: "atom.user" } } })).body.id;
+    for (const uid of [admin2Id, offAdminId]) {
+      expect((await ask(on, "POST", A, { as: on.root, body: { parent_id: adminsMembersId, doc: { name: uid, type: "atom.group.member" } } })).status).toBe(201);
+    }
+
+    // 1. Open gateway address run:
+    const openRun = await waiting(on);
+    const openMsg = { name: "paid", key: openRun.key };
+    const notFound = { error: "atom.not_found" };
+
+    // Unauthenticated guest -> 200 on GET (RN15/GW7), 404 on wrong key.
+    expect((await state(on, openRun.id)).status).toBe(200);
+    expect((await tell(on, openRun.id, { name: "paid", key: "AAAAAAAAAAAAAAAAAAAAAA" })).body).toEqual(notFound);
+
+    // Active admin token with `flow.run` (NO `address.open`) -> 200 on GET, 404 on wrong key, 200 when scoped to address, 404 when scoped elsewhere!
+    expect((await state(on, openRun.id, { as: admin2Id, token: { permissions: ["flow.run"] } })).status).toBe(200);
+    expect((await state(on, openRun.id, { as: admin2Id, token: { permissions: ["flow.run"], atoms: [openRun.at.id] } })).status).toBe(200);
+    expect((await state(on, openRun.id, { as: admin2Id, token: { permissions: ["flow.run"], atoms: [on.runs] } })).status).toBe(404);
+    expect((await tell(on, openRun.id, { name: "paid", key: "AAAAAAAAAAAAAAAAAAAAAA" }, { as: admin2Id, token: { permissions: ["flow.run"] } })).body).toEqual(notFound);
+
+    // Active admin token lacking BOTH `address.open` and `flow.run` -> 404 alike (A33/W3, no silent fallback to guest!).
+    const missingGet = await state(on, "AAAAAAAAAAAAAAAAAAAAAA", { as: admin2Id, token: { permissions: ["atom.get", "atom.list", "system.get"] } });
+    const unauthAdminGet = await state(on, openRun.id, { as: admin2Id, token: { permissions: ["atom.get", "atom.list", "system.get"] } });
+    expect(unauthAdminGet.status).toBe(404);
+    expect(unauthAdminGet.body).toEqual(missingGet.body);
+    expect((await tell(on, openRun.id, openMsg, { as: admin2Id, token: { permissions: ["atom.get", "atom.list", "system.get"] } })).body).toEqual(notFound);
+
+    // Non-admin user token with `flow.run` or `atom.get` -> 404; with `address.open` reaching address -> 200.
+    expect((await state(on, openRun.id, { as: bobId, token: { permissions: ["flow.run"] } })).status).toBe(404);
+    expect((await state(on, openRun.id, { as: bobId, token: { permissions: ["atom.get"] } })).status).toBe(404);
+    expect((await tell(on, openRun.id, openMsg, { as: bobId, token: { permissions: ["flow.run"] } })).body).toEqual(notFound);
+    expect((await state(on, openRun.id, { as: bobId, token: { permissions: ["address.open"], atoms: [openRun.at.id] } })).status).toBe(200);
+
+    // Admin-owned agent key lacking `address.open` -> 404 (AG3: never admin, no guest fallback), even if token mentions `flow.run`.
+    expect((await state(on, openRun.id, { as: admin2Id, agent: "ag1", token: { permissions: ["atom.get"] } })).status).toBe(404);
+    expect((await state(on, openRun.id, { as: admin2Id, agent: "ag1", token: { permissions: ["flow.run"] } })).status).toBe(404);
+    expect((await tell(on, openRun.id, openMsg, { as: admin2Id, agent: "ag1", token: { permissions: ["flow.run"] } })).body).toEqual(notFound);
+
+    // Switched-off admin (`off: true`, A4) with `flow.run` -> 404 (`isActiveAdministrator`).
+    expect((await state(on, openRun.id, { as: offAdminId, token: { permissions: ["flow.run"] } })).status).toBe(404);
+    expect((await tell(on, openRun.id, openMsg, { as: offAdminId, token: { permissions: ["flow.run"] } })).body).toEqual(notFound);
+
+    // Active admin `flow.run` token CAN deliver keyed message to open address run -> 202!
+    expect((await tell(on, openRun.id, openMsg, { as: admin2Id, token: { permissions: ["flow.run"] } })).status).toBe(202);
+
+    // 2. Private gateway address run (new grant list auto-grants administrators alone, removing guest/authenticated):
+    const privAddr = await address(on);
+    const privAddrId: Id = privAddr.id;
+    const privRbacRes = await ask(on, "POST", A, { as: on.root, body: { parent_id: rbacId, doc: { name: privAddrId, type: "atom.rbac" } } });
+    expect(privRbacRes.status).toBe(201);
+
+    const privStart = await ask(on, "POST", privAddr.path, { name: "api.localhost", as: on.root, body: { legs: [{ wait: { for: "paid", key: true } }, { returns: "secret-ok" }] } });
+    expect(privStart.status).toBe(202);
+    const privRunId: string = privStart.body.run.id;
+    const privKey: string = privStart.body.tell.key;
+
+    // Unauthenticated guest & non-admin session -> 404 on BOTH GET and POST /message (even with valid key)!
+    expect((await state(on, privRunId)).status).toBe(404);
+    expect((await tell(on, privRunId, { name: "paid", key: privKey })).status).toBe(404);
+    expect((await state(on, privRunId, { as: bobId, how: "session" })).status).toBe(404);
+    // Active admin token with `atom.get`+`system.get` (no `address.open` or `flow.run`) -> 404.
+    expect((await state(on, privRunId, { as: admin2Id, token: { permissions: ["atom.get", "system.get"] } })).status).toBe(404);
+    // Active admin token with `flow.run` reaching private address -> 200 on GET, 404 when scoped elsewhere, 202 on POST /message!
+    expect((await state(on, privRunId, { as: admin2Id, token: { permissions: ["flow.run"] } })).status).toBe(200);
+    expect((await state(on, privRunId, { as: admin2Id, token: { permissions: ["flow.run"], atoms: [on.runs] } })).status).toBe(404);
+    expect((await tell(on, privRunId, { name: "paid", key: privKey }, { as: admin2Id, token: { permissions: ["flow.run"] } })).status).toBe(202);
+
+    // 3. Trigger-begun run: switched-off admin with `flow.run` -> 404 (`isActiveAdministrator`).
+    const triggersId = (await on.kernel.byUrn("triggers"))!.id;
+    const trigTo = notes();
+    const trigMade = await ask(on, "POST", A, {
+      as: on.root,
+      body: { parent_id: triggersId, doc: { name: "off-admin-check", type: "trigger", every: 60, runs: { of: SHOP, flow: "steps", params: { to: trigTo, legs: [{ wait: { for: "go" } }] } } } },
+    });
+    expect(trigMade.status).toBe(201);
+    await on.atom.fires.read();
+    ahead += 61_000;
+    await on.atom.fires.look();
+    const trigRunId: string = noted(trigTo)[0].run.id;
+    expect((await state(on, trigRunId, { as: admin2Id, token: { permissions: ["flow.run"] } })).status).toBe(200);
+    expect((await state(on, trigRunId, { as: offAdminId, token: { permissions: ["flow.run"] } })).status).toBe(404);
+    expect((await state(on, trigRunId, { as: admin2Id, agent: "ag1", token: { permissions: ["flow.run"] } })).status).toBe(404);
+
+    // 4. `why` redaction preserved for `flow.run`-only admin token lacking `atom.get` (or scoped away from the entry):
+    const stoppedRun = await waiting(on);
+    const yanking = await ask(on, "PUT", `${R}/${SHOP}/1.0.0/yanked`, { as: on.root, body: { yanked: true } });
+    expect(yanking.status).toBeLessThan(300);
+    await on.atom.runs.look();
+    expect((await state(on, stoppedRun.id, { as: admin2Id, token: { permissions: ["flow.run"] } })).body).toMatchObject({ state: "nothing", why: "entry" });
+    expect((await state(on, stoppedRun.id, { as: admin2Id, token: { permissions: ["flow.run", "atom.get"], atoms: [stoppedRun.at.id] } })).body).toMatchObject({ state: "nothing", why: "entry" });
+    expect((await state(on, stoppedRun.id, { as: admin2Id, token: { permissions: ["flow.run", "atom.get"] } })).body).toMatchObject({ state: "nothing", why: "version" });
   });
 
   test("RN8 RN6 a time ends a wait by itself: a message after it is 409 though no look saw it yet, and the leg is given no message", async () => {
