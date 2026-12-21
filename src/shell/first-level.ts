@@ -23,12 +23,12 @@ export interface Levels {
 
 export const levels = signal<Levels | null>(null);
 
-/** Whether the first level holds My Atoms alone: then `/atoms` is what is in it (UX9, FL2). */
+/** Whether the first level holds My Atoms alone: then `/atoms` is what is in it (UX9, FL2, FL4). */
 export const mineOnly = computed(() => {
   const at = levels.value;
   if (at === null || at.mine === null || at.others.length > 0) return false;
   if (!showSystemAtoms.value) return true;
-  return at.system.length === 0 && !at.vault;
+  return at.system.length === 0;
 });
 
 registerMineOnly(() => mineOnly.value);

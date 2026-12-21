@@ -13,17 +13,17 @@ tags:
   - security
 
 summary: |
-  "One tree and Files" chapter contract (rules FL1 to FL18 for #193 and #195; Part 1 built: FL1,
-  FL2, FL10 user.prefs seed revision 15; Parts 2 to 6 designed). Everything lives and is shown in
-  one tree: the inspector separates Info from Content (FL1), system roots are hidden by default
-  with a per-user toggle stored in `user.prefs` (FL2), protected folders (`system/vault`,
-  `system/agents`, `held`) stay behind W14 with one narrow session-only locked listing that opens
-  their apps (FL3, FL4), `atom.file` and its subtypes (`markdown`, `text`, `json`, `yaml`) keep
-  byte-exact UTF-8 text with bounded Bun.YAML frontmatter/schema parsing and W3/W14-safe search
-  indexing (FL5 to FL10, store format 12 in Part 3 and format 13 in Part 5), MCP adds path-safe
-  `file_read`, `file_write`, `tree`, and `grep` tools (FL11, FL12), and built-in `@avioos` apps
-  (Text, JSON, YAML, Markdown) ship inside the binary under the exact same sandbox, token, and
-  consent contract as third-party apps
+  "One tree and Files" chapter contract (rules FL1 to FL18 for #193 and #195; Parts 1 and 2 built:
+  FL1 to FL4 and FL10 user.prefs seed revision 15, completing #193; Parts 3 to 6 designed for
+  #195). Everything lives and is shown in one tree: the inspector separates Info from Content
+  (FL1), system roots are hidden by default with a per-user toggle stored in `user.prefs` (FL2),
+  protected folders (`system/vault`, `system/agents`, `held`) stay behind W14 with one narrow
+  session-only locked listing that opens their apps (FL3, FL4), `atom.file` and its subtypes
+  (`markdown`, `text`, `json`, `yaml`) keep byte-exact UTF-8 text with bounded Bun.YAML
+  frontmatter/schema parsing and W3/W14-safe search indexing (FL5 to FL10, store format 12 in
+  Part 3 and format 13 in Part 5), MCP adds path-safe `file_read`, `file_write`, `tree`, and
+  `grep` tools (FL11, FL12), and built-in `@avioos` apps (Text, JSON, YAML, Markdown) ship inside
+  the binary under the exact same sandbox, token, and consent contract as third-party apps
   (FL13 to FL16), with wiki-links/backlinks and content-addressed blobs designed for later parts
   (FL6, FL17) and a 9-threat security model (FL18).
 
@@ -85,7 +85,7 @@ queries:
 
 # One tree and Files
 
-**Status: Part 1 built (`FL1`, `FL2`, `FL10` `user.prefs` seed revision 15); Parts 2–6 designed (`#193` + `#195`).** Rules `FL1` to `FL18` define the contract and threat
+**Status: Parts 1–2 built (`FL1`–`FL4`, `FL10` `user.prefs` seed revision 15, completing `#193`); Parts 3–6 designed (`#195`).** Rules `FL1` to `FL18` define the contract and threat
 model. Parts 1 to 6 implement these rules incrementally, each citing the rules it builds and adding
 the tests listed under *Where it will be tested*.
 
@@ -140,7 +140,7 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 | FL1 | **The inspector separates Info from Content.** Every atom's inspector in the shell (`UX10`, `UX14`, `UX17`) uses `UX16` `Section`s (no segmented tabs) in a fixed, consistent order: (1) **Sticky header (`UX20`)**: atom name + primary `"Open in <app>"` / `"Open with…"` actions on wide screens (or compact title + `UX13` `"Inside"` row + `"Open in"` on phone stacks); (2) **`MK8` actions** (`Rename`, `Move to…`) where permitted; (3) **Content** `Section` — the atom's `doc`/`config` fields (excluding kernel identity attributes `id`, `name`, `type`, `system`, `urn`, `revision`, `created_*`, `updated_*`) and the quiet `"Show source"` button (`UX17`), always shown alongside (never replaced by) `"Open in"` so a person can inspect raw fields/source even when an app opens the type; (4) **Info** `Section` — read-only kernel and audit metadata ordered with human essentials first: `Kind` (`"Folder"` / `"Document"` / file kind word), `Path` (readable names starting at `My Atoms` when in one's directory, `UX9`), `Changed` (in full per `UX14` + `updated_by` in plain words; omitted for folders per `UX10`), `Created` (in full per `UX14` + `created_by` in plain words), the `"by an agent"` provenance indicator (`AG12`) when applicable, `Owner` / directory context where known, and a plain-word `Permissions` summary for the signed-in user (e.g. `"Can view and edit"`, `"Can view only"`), followed last in quieter colour by technical details: `ID`, raw `Type`, and `Revision`; (5) destructive `Delete` (`MK8`) at the foot where permitted. User references (`created_by`, `updated_by`) are rendered in plain words (`UX6`, `UX9` — `"You"`, `"avioos"` for `null`, admin-resolved user name where readable, `"Removed user"` for admin when gone, `"Someone else"` otherwise — never raw user IDs). An atom listed but not got (`W7`) shows only minimal **Info** (`Kind`, `Path`, quiet `Type`), with no **Content** section, no `"Show source"`, and no `"Open in"`. Kernel attributes are read-only metadata and never mixed into user content fields. |
 | FL2 | **System roots are hidden by default behind a per-user preference.** In Atoms' first level (`/atoms`, `UX9`), the seed's system roots (`system`, `gateway`, `registry`, `triggers`, `userdirs`) are hidden by default so a person sees `My Atoms` and any non-system shared roots without clutter (preserving `UX9`'s rule that when `My Atoms` is all that is shown, `/atoms` opens directly into `My Atoms` — including for administrators, because `DI9`'s update notice remains accessible in **You** when `System` is hidden). A per-user preference `show_system_atoms` (boolean, default `false`) reveals the `System` section in Atoms, toggled via: (a) **`⌘⇧.`** on Apple platforms using a layout-safe `isPeriod(event)` helper (`event.key === "." \|\| event.key === ">" \|\| event.code === "Period"`, rejecting `ctrlKey`/`altKey`, ignoring input/textarea/contenteditable focus, signed-out state, `Sheet`, `⌘K`, and `dialog[open]`, `MK12`, `UX21`; verified on Linux CI via CDP `Emulation.setUserAgentOverride` for both macOS and Linux); (b) a `"Show system atoms"` / `"Hide system atoms"` item in Atoms' `More` menu in **both** layouts — in `Stack` inside `More` (staying within `MK3`'s 2-control top-bar cap on both `/atoms` first level and `My Atoms`) and in `Columns` via a trailing `More` menu button in Atoms' `TopBar` beside `"New folder"`; and (c) a `Toggle` switch in **You** on all platforms. Toggling `show_system_atoms` OFF while viewing a system atom navigates calmly to `/atoms` (without stranding an orphan history entry) and announces the change via `announce()`. The preference is stored in a new Atom-owned type `user.prefs` (`T11`, urn `type/user.prefs`) at fixed child name `prefs` inside the user's own `sign-in` folder (`W14`, `A35`, beside `apps` in `SH15`; ignored by `GET /api/v1/me/ways` and `hasWay()`), fetched lazily on Atoms/You (never added to `SH4`'s 4-request Home cap), and read/written **only** by that user's own session via `GET /api/v1/me/prefs` and `PUT /api/v1/me/prefs` (`Content-Type: application/json`, `W9` `64 KiB` cap / `413 request.too_large`, strict `onlyKeys(body, ["show_system_atoms"])` requiring boolean or `400 input.invalid`, `W11` guard on `PUT`, `Cache-Control: no-store`, `nosniff`, refusing `Origin: null` pre-auth including `OPTIONS` per `W13`, and refusing invalid/ended tokens with `401 token.unknown`/`token.ended` and guests or valid bearer/agent/app tokens with `401 session.unknown` per `A34`/`W10`/`SH14`/`MC8`). Deep links `/atoms/<id>` to a readable system atom still open that atom directly (`SC2`) even while `show_system_atoms` is `false`, providing a clear `"Atoms"` / `"Back to My Atoms"` way back even when `mineOnly` is true. |
 
-### Protected folders shown locked (Part 2)
+### Protected folders shown locked (Part 2 — built)
 
 | Rule | |
 | --- | --- |
@@ -219,7 +219,7 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 | --- | --- | --- | --- |
 | **Part 0** (done) | Design-only: `the-files.md` + contract amendments, no product code | `FL1`–`FL18` | All roles (Security first), reviewed before Part 1 |
 | **Part 1** (built) | Inspector "Info vs Content" + hidden system atoms (`⌘⇧.`, `GET/PUT /api/v1/me/prefs`, seed revision 15 `user.prefs`) | `FL1`, `FL2`, `FL10` (`user.prefs`) | Design Director, Security Reviewer, Kernel Reviewer, Contract Keeper |
-| **Part 2** | Protected folders shown locked (`GET /api/v1/protected/:id/children`, remove duplicate Vault row, add Vault to `⌘K`) | `FL3`, `FL4`, `FL18` | Security Reviewer (leads), Design Director, Contract Keeper |
+| **Part 2** (built) | Protected folders shown locked (`GET /api/v1/protected/:id/children`, remove duplicate Vault row, add Vault to `⌘K`) | `FL3`, `FL4`, `FL18` | Security Reviewer (leads), Design Director, Contract Keeper |
 | **Part 3** | `atom.file` + `markdown`/`text`/`json`/`yaml` types, bounded YAML/JSON parsing, search indexing, seed upgrade, store format 11 → 12 | `FL5`–`FL10`, `FL18` | Kernel Reviewer, Security Reviewer, Contract Keeper, Install Keeper |
 | **Part 4** | MCP file tools (`file_read`, `file_write`, `tree`, `grep`) + batched `KernelReader` scan helper | `FL11`, `FL12`, `FL18` | Security Reviewer, Kernel Reviewer, Contract Keeper |
 | **Part 5** | Built-in `@avioos` apps mechanism (`builtin: true`, deterministic binary embedding, store format 12 → 13) + `@avioos/text`, `@avioos/json`, `@avioos/yaml` | `FL10`, `FL13`–`FL15`, `FL18` | Security Reviewer, Platform Verifier, Kernel Reviewer, Design Director, Install Keeper |
@@ -237,7 +237,7 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 | `the-types.md` (prose, `T10`, `T11`) | Adds `user.prefs` and the closed 5-URN `type/atom.file*` set to `T11` Atom-owned types; notes that closed 5-URN set as the sole `type/` exception allowed `search: true` with zero `extends` leakage to other `type/` types (`FL9`). |
 | `the-search.md` (`SR4`, `SR5`) | Allows `search: true` solely on the closed 5-URN `type/atom.file*` set across SQLite + PostgreSQL (text and iterative bounded markdown `doc.fields` projection shared with `SR8`, Format 12, `FL9`) while keeping all other `type/` types non-searchable and `W14` excluded. |
 | `the-store-and-its-upgrades.md` (`ST3`, `ST4`) | Notes planned store format **11 → 12** (Part 3 `FL9` `atom_text` allowlist) and **12 → 13** (Part 5 `FL10`/`FL14` `KEPT` `registry/avioos`) empty SQL steps on SQLite + PostgreSQL. |
-| `the-seed-upgrades.md` (`SU3`, `SU4`, `SU8`) | Notes planned `user.prefs` (Part 1), `atom.file*` (Part 3), and `registry/avioos` (Part 5) seed revisions, `SU3`/`SU4` squatting guards, and `SU8` Format 13 pairing. |
+| `the-seed-upgrades.md` (`SU3`, `SU4`, `SU8`) | Notes `user.prefs` (built in Part 1), planned `atom.file*` (Part 3), and `registry/avioos` (Part 5) seed revisions, `SU3`/`SU4` squatting guards, and `SU8` Format 13 pairing. |
 | `the-mcp-server.md` (`MC4`, `MC5`, `MC8`, `MC10`) | Adds `file_read`, `file_write`, `tree`, `grep` (`FL11`, `FL12`), adds `file_write` to `MC8`'s write list and `MC4`/`MC10`'s `2.5 MiB` post-session body allowlist, notes `grep` under `SR11` in `MC10`, and confirms `/me/prefs` (`FL2`) and protected-folder listings (`FL3`) are never exposed over MCP (`MC8`). |
 | `the-shell-and-its-apps.md` (`SH6`, `SH7`, `SH12`, `SH16`, `SH19`, `SH21`) | Adds built-in `@avioos` apps carried deterministically in the binary (`FL13`), reserved `@avioos` scope + manifest-verified `builtin: true` mark unforgeable via `SH6` (`FL14`), entry-level admin `{ app: false }` disable persistence + bidirectional upgrade/rollback retirement via `SH16` + independent app versions, `group/authenticated` read on `registry/avioos` (`SH7`), updated `SH12` precedence, and `user.prefs` in `SH19`. |
 | `the-distribution.md` (intro, `DI10`, `Related`) | Notes built-in `@avioos` app archives carried inside `avioos` (`FL13`, `SH21`), bidirectional built-in app reconciliation on `avioos rollback`, and Format 12/13 store rollback behavior (`FL9`, `FL10`, `FL14`). |
@@ -250,7 +250,7 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 - **Part 1 (`src/server/prefs.test.ts`, `src/server/shell-reading.test.ts`, `src/server/shell-places.test.ts`, `src/server/shell-design.test.ts`):**
   - `GET`/`PUT /api/v1/me/prefs`: session-only (`W11` guard, `Origin: null` refused pre-auth including `OPTIONS`, invalid/ended bearer → `401 token.unknown`/`token.ended`, valid bearer/agent/app token or guest → `401 session.unknown`, `64 KiB` cap, strict `onlyKeys`); `show_system_atoms` defaults `false`, persists at `sign-in/<user>/prefs` (`W14`), ignored by `/me/ways` and `hasWay()`, fetched lazily outside `SH4`'s 4-request Home cap.
   - Inspector splits Content vs Info (`FL1`, plain-word `created_by`/`updated_by` and `Permissions`, `W7` listed-not-got minimal Info, folders omitting `Changed` time); `⌘⇧.` (`isPeriod` tested via CDP `Emulation.setUserAgentOverride` on both macOS and Linux, ignoring `Sheet`/`⌘K`/`dialog[open]`/inputs), Stack & Columns `More` menu toggle, and You `Toggle` hide/show `System` roots (`FL2`); toggling OFF inside a system atom navigates calmly to `/atoms` and announces; deep link `/atoms/<system id>` still works when hidden with a clear way back.
-- **Part 2 (`src/server/protected.test.ts`, `src/server/shell-vault.test.ts`, `src/server/shell-agents.test.ts`, `src/server/shell-places.test.ts`):**
+- **Part 2 (`src/server/protected.test.ts`, `src/server/tokens.test.ts`, `src/server/shell-places.test.ts`, `src/server/shell-vault.test.ts`, `src/server/shell-find.test.ts`):**
   - `W14` untouched on all `/api/v1/atoms/*`, `/search`, `/watch`, `/changes`, `/mcp` routes.
   - `GET /api/v1/protected/:id/children`: strictly session-only (`Origin: null` refused pre-auth including `OPTIONS`); `vault` admin-only, `agents` owner/admin (`doc.label` names, never raw owner UUIDs), `held` owner-only active waiting items (`until > now`, safe summary, never `doc.reason` or `args_b64`); `404` alike for unauthorized, missing, non-protected, and non-app secret folders (`sign-in`, `sessions`, `tokens`, `idps`, `uploads`, `archives`, `firings`, `runs`); opaque sealed cursor bound to user + folder (`400 page.invalid` on cross-user/folder tamper) and `1,000`-atom scan cap (`SC11`); returns only `{ id, name, type, created_at, updated_at, locked: true }`; agents, app tokens, program tokens, and MCP refused.
   - Shell draws protected folders locked (accessible `"Protected"` label, never empty), keeps `"Open in Vault/Agents/Waiting"` visible even when populated, opens `/vault/<name>`, `/activity/agents/<id>`, and `/waiting/<id>` on row press, shows `"Protected by avioos"` for non-admin `404` on `system/vault`, removes the duplicate standalone Vault row in Atoms, and adds `"Vault"` to `⌘K` Places for admins.

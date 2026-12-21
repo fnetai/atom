@@ -15,13 +15,23 @@ import { again, closeStep, go, up } from "../address";
 import { leaveEmptyDocumentList } from "../address-routes";
 import { onSignOutClean } from "../announce";
 import { api } from "../api";
-import { asShown, focusRow, listedOf, makeableIn, marked, onChange, changedList, sheetOpen, useHeld } from "../changing";
+import { asShown, focusRow, listedOf, makeableIn, marked, onChange, changedList, plainShown, sheetOpen, useHeld } from "../changing";
 import { levels, mineOnly } from "../first-level";
-import { isFolder } from "../kinds";
+import { isFolder, isProtectedFolder, protectedAppOf, protectedUrnOf, type ProtectedApp } from "../kinds";
 import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { MY_ATOMS, nameOf } from "../names";
 import { openIn } from "../opening";
 import { setShowSystemAtoms, showSystemAtoms } from "../prefs";
+import {
+  canOpenProtectedApp,
+  openProtectedApp,
+  openProtectedItem,
+  protectedEmptyText,
+  protectedItemKind,
+  protectedOpenLabel,
+  useProtectedChildren,
+  type ProtectedListed,
+} from "../protected";
 import { Crumbs, type Crumb } from "../ui/crumbs";
 import { putBack, putBackPane, scrolled } from "../panes";
 import { inspecting, looking, me, place, notice, openFind, scrollTo, seeking, tries, way, type App, type AtomSeen } from "../state";
@@ -30,6 +40,7 @@ import { EmptyView } from "../ui/empty-view";
 import { MoreIcon, VaultIcon } from "../ui/icons";
 import { columns, sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
+import { saidWhen } from "../when";
 import { said } from "../words";
 import { AtomRow } from "./atom-row";
 import { MovedBanner, MoreSheet, NewFolderSheet } from "./changes";
@@ -350,6 +361,7 @@ function useRowArrows(
   inColumns: boolean,
   enabled: boolean,
   scopeKey: string,
+  canEnter = true,
 ): (id: string) => number {
   const [rovingId, setRovingId] = useState<string | null>(chosenId);
 
@@ -447,7 +459,7 @@ function useRowArrows(
           }
           return;
         }
-        if (!isChosen && row.querySelector(".chevron") !== null && id && !id.startsWith("system:")) {
+        if (canEnter && !isChosen && row.querySelector(".chevron") !== null && id && !id.startsWith("system:")) {
           pendingArrowInto = { targetId: id, fromId: id };
           row.click();
         }
@@ -476,7 +488,7 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
   const [updateOpen, setUpdateOpen] = useState(false);
   const hasUpdate = showSystem && update !== null && update.available !== null;
   const hasTooOldNotice = showSystem && update?.notice === "system.too_old" && typeof update.message === "string";
-  const hasSystemSection = showSystem && at !== null && (at.system.length > 0 || at.vault || hasUpdate || hasTooOldNotice);
+  const hasSystemSection = showSystem && at !== null && (at.system.length > 0 || hasUpdate || hasTooOldNotice);
   const allIds =
     at === null
       ? []
@@ -484,7 +496,6 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
           ...(at.mine ? [at.mine.id] : []),
           ...at.others.map(a => a.id),
           ...(showSystem ? at.system.map(a => a.id) : []),
-          ...(showSystem && at.vault ? ["system:vault"] : []),
           ...(hasUpdate ? ["system:update"] : []),
         ];
   useListFocus(ref, allIds, focusViewTitle);
@@ -509,7 +520,6 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
       onClick={() => onChoose(atom)}
     />
   );
-  const openVault = () => go({ place: "vault", name: null }, {}, true, !columns.value ? "down" : null, scrolled());
   return (
     <div class="first-level" ref={ref}>
       {at.mine ? <List label={MY_ATOMS}>{[row(at.mine)]}</List> : null}
@@ -518,7 +528,6 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
         <Section id="system-heading" title="System">
           <List labelledby="system-heading">
             {at.system.map(row)}
-            {at.vault ? <Row key="system:vault" icon={<VaultIcon />} title="Vault" detail="Secrets for flows" chevron liveId="system:vault" tabIndex={tabIndexFor("system:vault")} onClick={openVault} /> : null}
             {hasUpdate && update.available ? (
               <Row
                 key="system:update"
@@ -620,6 +629,8 @@ function Columns() {
   // MK3: the folder whose list is last on the way: the folder chosen last, or the parent of the document chosen last.
   const listing = last !== undefined && !isFolder(last) ? path.slice(0, -1) : path;
   const making = useNewFolder(listing);
+  const lastProtectedApp = last !== undefined ? protectedAppOf(last, path.at(-2)) : null;
+  const showOpenProtected = lastProtectedApp !== null && canOpenProtectedApp(lastProtectedApp);
   return (
     <>
       <TopBar
@@ -627,7 +638,11 @@ function Columns() {
         title={<Crumbs items={crumbsOf(path)} />}
         actions={
           <>
-            {making.may ? (
+            {showOpenProtected ? (
+              <Button kind="quiet" onClick={() => openProtectedApp(lastProtectedApp, false)}>
+                {protectedOpenLabel(lastProtectedApp)}
+              </Button>
+            ) : making.may ? (
               <Button kind="quiet" onClick={making.open}>
                 New folder
               </Button>
@@ -651,15 +666,58 @@ function Columns() {
               <FirstLevel chosen={path[0]} onChoose={atom => choose(0, atom, false)} />
             </Pane>
           )}
-          {path.map((atom, i) => (
-            <Column key={atom.id} parent={atom} depth={i + 1} make={making.may ? making.open : undefined} />
-          ))}
+          {path.map((atom, i) => {
+            const prev = i > 0 ? path[i - 1] : undefined;
+            const pApp = protectedAppOf(atom, prev);
+            if (pApp !== null) return <ProtectedColumn key={atom.id} parent={atom} app={pApp} depth={i + 1} />;
+            // FL4: non-app secret folders render as locked detail in the Inspector with no empty column (UX11).
+            if (isProtectedFolder(atom, prev)) return null;
+            return <Column key={atom.id} parent={atom} depth={i + 1} make={making.may ? making.open : undefined} />;
+          })}
         </div>
         <Pane id="inspector" as="aside" label="Inspector" print class="inspector-pane">
           {last === undefined ? <Empty>Choose an atom to see it here.</Empty> : <Inspector key={last.id} atom={last} />}
         </Pane>
       </div>
     </>
+  );
+}
+
+/** FL4: locked column for `system/vault`, `system/agents`, or `system/held` backed by `GET /api/v1/protected/:id/children`. */
+function ProtectedColumn({ parent, app, depth }: { parent: AtomSeen; app: ProtectedApp; depth: number }) {
+  const colRef = useRef<HTMLDivElement>(null);
+  const { listed, loadMore } = useProtectedChildren(parent.id, app, colRef, () => focusPreviousColumn(colRef.current, depth));
+  useLayoutEffect(() => {
+    if (listed !== null) putBackPane(colRef.current);
+  }, [listed !== null]);
+  const itemIds = listed !== null && "items" in listed ? listed.items.map(i => i.id) : [];
+  useListFocus(colRef, itemIds, () => focusPreviousColumn(colRef.current, depth));
+  // UX4: ArrowRight stays in Atoms on protected leaf rows (Enter/Space opens the dedicated app); ArrowLeft returns to `system`.
+  const tabIndexFor = useRowArrows(colRef, itemIds, null, true, itemIds.length > 0, parent.id, false);
+  useEffect(() => {
+    if (pendingArrowInto === null || pendingArrowInto.targetId !== parent.id || listed === null) return;
+    const pending = pendingArrowInto;
+    pendingArrowInto = null;
+    if (!("items" in listed) || listed.items.length === 0) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active?.dataset.liveId !== pending.fromId) return;
+    const first = colRef.current?.querySelector<HTMLElement>(".row[data-live-id]") ?? null;
+    if (first !== null) {
+      first.focus({ preventScroll: true });
+      first.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [parent.id, listed]);
+  return (
+    <Pane id={`column:${parent.id}`} label={nameOf(parent)} class="column" paneRef={colRef}>
+      <ProtectedChildren
+        listed={listed}
+        label={nameOf(parent)}
+        whole={false}
+        showHeaderOpen={false}
+        tabIndexFor={tabIndexFor}
+        onMore={() => void loadMore()}
+      />
+    </Pane>
   );
 }
 
@@ -723,7 +781,7 @@ function Column({ parent, depth, make }: { parent: AtomSeen; depth: number; make
 async function press(depth: number, atom: AtomSeen): Promise<void> {
   unopened.value = null;
   marked.value = null;
-  if (isFolder(atom) || atom.doc === undefined) return choose(depth, atom, true);
+  if (isFolder(atom) || isProtectedFolder(atom, way.value.at(-1)) || atom.doc === undefined) return choose(depth, atom, true);
   // The press is answered at once: the row is marked, and shows it waits where the answer is slow (UX5).
   pressed.value = { id: atom.id, slow: false };
   // The view the press was made in: where another is shown by the time the apps answer, the press is done with.
@@ -766,12 +824,28 @@ function Stack() {
   const stackRef = useRef<HTMLDivElement>(null);
   const path = way.value;
   const here = path.at(-1);
+  const above = path.at(-2);
   const top = mineOnly.value;
-  const { listed, loadMore } = useChildren(here?.id ?? null, stackRef, focusViewTitle);
+  const pUrn = here !== undefined ? protectedUrnOf(here, above) : null;
+  const pApp = here !== undefined ? protectedAppOf(here, above) : null;
+  const { listed, loadMore } = useChildren(pUrn === null ? (here?.id ?? null) : null, stackRef, focusViewTitle);
+  const protectedState = useProtectedChildren(pApp !== null ? here!.id : null, pApp, stackRef, focusViewTitle);
   const folder = here !== undefined && isFolder(here);
-  // UX11, UX13: a folder is its list, its inspector a step over it; a document is its inspector, the list inside it a step over it.
-  const showInspector = here !== undefined && (folder ? inspecting.value : !looking.value);
-  const childIds = here !== undefined && !showInspector && listed !== null && "atoms" in listed ? listed.atoms.map(a => a.id) : [];
+  // UX11, UX13, FL4: non-app protected folders show their locked inspector directly; app-backed
+  // protected folders show their locked list (with inspector a step away via ⓘ); ordinary folders
+  // show their list; documents show their inspector.
+  const showInspector =
+    here !== undefined && (pUrn !== null && pApp === null ? true : folder ? inspecting.value : !looking.value);
+  const childIds =
+    here !== undefined && !showInspector
+      ? pApp !== null
+        ? protectedState.listed !== null && "items" in protectedState.listed
+          ? protectedState.listed.items.map(i => i.id)
+          : []
+        : listed !== null && "atoms" in listed
+          ? listed.atoms.map(a => a.id)
+          : []
+      : [];
   useListFocus(stackRef, childIds, focusViewTitle);
   const stackTabIndexFor = useRowArrows(stackRef, childIds, marked.value, false, here !== undefined && !showInspector && childIds.length > 0, here?.id ?? "");
   // LV7: if a document's `{ inside: true }` list loses its last child, transition calmly to its inspector.
@@ -782,7 +856,6 @@ function Stack() {
   }, [here?.id, folder, looking.value, listed]);
   const stepped = here !== undefined && (inspecting.value || looking.value);
   const step = history.state as { over?: string } | null;
-  const above = path.at(-2);
   const isMinePath = path.length > 0 && me.value?.directory !== null && me.value?.directory !== undefined && path[0]!.id === me.value.directory;
   const isMineHere = here !== undefined && me.value?.directory !== null && me.value?.directory !== undefined && here.id === me.value.directory;
   const back =
@@ -791,7 +864,7 @@ function Stack() {
       : stepped
         ? { label: step?.over ?? nameOf(here), onClick: closeStep }
         : { label: above === undefined ? (top ? MY_ATOMS : "Atoms") : nameOf(above), onClick: () => up({ place: "atoms", id: above?.id ?? null }) };
-  useScrollKept(listed, showInspector);
+  useScrollKept(pApp !== null ? (protectedState.listed !== null ? { atoms: [], next: null, loadingMore: false, moreError: null } : null) : listed, showInspector);
   // What an app could not do is said of the document it was pressed on, and of no other.
   useEffect(() => {
     if (unopened.value !== null && unopened.value.id !== here?.id) unopened.value = null;
@@ -867,6 +940,15 @@ function Stack() {
             {unopened.value?.id === here.id ? <Banner tone="failure">{unopened.value.text}</Banner> : null}
             <Inspector key={here.id} atom={here} stacked inside={folder ? undefined : insideOf(listed, () => go({ place: "atoms", id: here.id }, { inside: true }, true, "down"))} />
           </>
+        ) : pApp !== null ? (
+          <ProtectedChildren
+            listed={protectedState.listed}
+            label={title}
+            whole
+            showHeaderOpen
+            tabIndexFor={stackTabIndexFor}
+            onMore={() => void protectedState.loadMore()}
+          />
         ) : (
           <Children
             listed={listed}
@@ -887,6 +969,96 @@ function Stack() {
           />
         )}
       </Pane>
+    </>
+  );
+}
+
+/** FL4, UX15: renders locked items, calm empty state (whole view in Stack, compact top-aligned block in Columns), or denied state. */
+function ProtectedChildren({
+  listed,
+  label,
+  whole,
+  showHeaderOpen,
+  tabIndexFor,
+  onMore,
+}: {
+  listed: ProtectedListed;
+  label: string;
+  whole: boolean;
+  showHeaderOpen: boolean;
+  tabIndexFor: (id: string) => number | undefined;
+  onMore: () => void;
+}) {
+  if (listed === null) return <Waiting />;
+  if ("denied" in listed) {
+    return whole ? (
+      <EmptyView sign="vault" title="Protected by avioos" />
+    ) : (
+      <div class="protected-empty" role="status">
+        <VaultIcon plain />
+        <span>Protected by avioos</span>
+      </div>
+    );
+  }
+  if ("failed" in listed) {
+    if (notice.value?.tone === "failure") return null;
+    return listed.failed === said("network.failed") ? (
+      <Banner tone="failure" action={{ label: "Try again", onClick: () => void again() }}>
+        {listed.failed}
+      </Banner>
+    ) : (
+      <Empty>{listed.failed}</Empty>
+    );
+  }
+  const openApp = (empty = false) => openProtectedApp(listed.app, !columns.value, empty);
+  if (listed.items.length === 0 && listed.next === null) {
+    return whole ? (
+      <EmptyView
+        sign="vault"
+        title={protectedEmptyText(listed.app)}
+        action={{ label: protectedOpenLabel(listed.app), onClick: () => openApp(true) }}
+      />
+    ) : (
+      <div class="protected-empty" role="status">
+        <VaultIcon plain />
+        <span>{protectedEmptyText(listed.app)}</span>
+      </div>
+    );
+  }
+  return (
+    <>
+      {showHeaderOpen ? (
+        <div class="protected-head">
+          <Button kind="plain" onClick={() => openApp(false)}>
+            {protectedOpenLabel(listed.app)}
+          </Button>
+        </div>
+      ) : null}
+      {listed.items.length > 0 ? (
+        <List label={label}>
+          {listed.items.map(item => (
+            <Row
+              key={item.id}
+              liveId={item.id}
+              icon={<VaultIcon />}
+              title={<bdi dir="auto">{plainShown(item.name)}</bdi>}
+              detail={`${protectedItemKind(item)} · ${saidWhen(item.updated_at)}`}
+              chevron
+              tabIndex={tabIndexFor(item.id)}
+              onClick={() => openProtectedItem(listed.app, item, !columns.value)}
+            />
+          ))}
+        </List>
+      ) : null}
+      {listed.next !== null ? (
+        <div class="atoms-more">
+          {listed.items.length > 0 ? <p class="atoms-more-note">{listed.items.length} shown</p> : null}
+          {listed.moreError ? <Banner tone="failure">{listed.moreError}</Banner> : null}
+          <Button kind="plain" busy={listed.loadingMore} onClick={onMore}>
+            Load more
+          </Button>
+        </div>
+      ) : null}
     </>
   );
 }

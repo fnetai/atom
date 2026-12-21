@@ -155,7 +155,9 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect(system.sort()).toEqual(["gateway", "registry", "system", "triggers", "user.directories"]);
     const first = await rows(".column");
     expect(first.slice(0, 2)).toEqual(["My Atoms", "Family"]);
-    expect(first.slice(2)).toEqual([...roots.atoms.filter(root => root.urn !== null && seeded.includes(root.urn)).map(root => root.name), "Vault"]);
+    // FL4: duplicate standalone Vault row under System is removed; Vault lives once at system/vault.
+    expect(first.slice(2)).toEqual(roots.atoms.filter(root => root.urn !== null && seeded.includes(root.urn)).map(root => root.name));
+    expect(first).not.toContain("Vault");
     // Three of the five are not marked system, and are under System all the same; all five have a folder's sign and a chevron.
     expect(await Promise.all(["gateway", "registry", "triggers"].map(async urn => (await atom!.kernel.byUrn(urn))!.system))).toEqual([false, false, false]);
     const signs = await page!.evaluate<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll(".column .row")].map(r => [r.querySelector(".row-title").textContent, (r.querySelector(".kind path").getAttribute("d").startsWith("M3 7.5") ? "folder" : "document") + (r.querySelector(".chevron") ? ">" : "")]))`);
@@ -518,6 +520,178 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     } finally {
       await page!.send("Emulation.setUserAgentOverride", { userAgent: ua });
       await wide();
+    }
+  }, 45_000);
+
+  test("FL4: protected folders under system render locked (never empty), open their apps with locked rows & roving arrows, hide non-app empty columns, and show 'Protected by avioos' on 404", async () => {
+    await wide();
+    const k = atom!.kernel;
+    const rootId = (await k.byUrn("user/root"))!.id;
+    const sysId = (await k.byUrn("system"))!.id;
+    const vaultId = (await k.byUrn("vault"))!.id;
+    const agentsId = (await k.byUrn("agents"))!.id;
+    const heldId = (await k.byUrn("held"))!.id;
+
+    // Seed two agents and an active held call for root so we verify populated locked rows, roving arrows, and routing.
+    const futureUntil = new Date(Date.now() + 3_600_000).toISOString();
+    const nowIso = new Date().toISOString();
+    const seeded: Id[] = [];
+    let agentId!: Id;
+    let heldCallId!: Id;
+    await k.transaction(async tx => {
+      const aFolder = await tx.create({ parent_id: agentsId, doc: { name: rootId, type: "agent.owner" } });
+      seeded.push(aFolder.id);
+      const a1 = await tx.create({
+        parent_id: aFolder.id,
+        doc: { name: "temp1", type: "atom.agent", label: "Protected Test Agent", description: "", permissions: ["atom.get"], atoms: null, holds: [], until: futureUntil, made: nowIso, stopped: null },
+      });
+      await tx.update(a1.id, { doc: { ...a1.doc, name: a1.id } });
+      agentId = a1.id;
+      const a2 = await tx.create({
+        parent_id: aFolder.id,
+        doc: { name: "temp2", type: "atom.agent", label: "Second Protected Agent", description: "", permissions: ["atom.get"], atoms: null, holds: [], until: futureUntil, made: nowIso, stopped: null },
+      });
+      await tx.update(a2.id, { doc: { ...a2.doc, name: a2.id } });
+      const hFolder = await tx.create({ parent_id: heldId, doc: { name: rootId, type: "held.owner" } });
+      seeded.push(hFolder.id);
+      const h1 = await tx.create({
+        parent_id: hFolder.id,
+        doc: {
+          name: "h-fl4-1",
+          type: "atom.held_call",
+          agent: agentId,
+          owner: rootId,
+          door: "api",
+          action: "delete",
+          args_b64: Buffer.from(JSON.stringify({ id: ids.empty! }), "utf8").toString("base64"),
+          snapshot: { atom_id: ids.empty! },
+          scope: { token: "t1", permissions: ["atom.delete"], atoms: null },
+          reason: "SECRET_REASON_MUST_NOT_APPEAR",
+          held_at: nowIso,
+          until: futureUntil,
+          state: "waiting",
+        },
+      });
+      await tx.update(h1.id, { doc: { ...h1.doc, name: h1.id } });
+      heldCallId = h1.id;
+    });
+
+    // Also grant `lister` read on `system` (via role/owner on system's grant list; lister is NOT in group/administrators)
+    // to test FL4(d) 404 -> "Protected by avioos" with zero "Open in Vault" button!
+    const listerGrants: Id[] = [];
+    try {
+      const rbac = (await k.byUrn("rbac"))!.id;
+      const sysList = (await k.child(rbac, sysId))!;
+      const ownerRole = (await k.byUrn("role/owner"))!.id;
+      const grant = await k.create({ parent_id: sysList.id, doc: { name: ids.lister!, type: "atom.rbac.user", role_id: ownerRole } });
+      listerGrants.push(grant.id);
+
+      // 1. As root in Columns: all 11 secret folders under `system` render with "Protected" detail and lock icon.
+      await visit("root", `/atoms/${sysId}`);
+      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "vault")`)).toBe(true);
+      const sysDetails = await page!.evaluate<Record<string, string | null>>(
+        `Object.fromEntries([...document.querySelectorAll(".column:last-child .row")].map(r => [r.querySelector(".row-title").textContent, r.querySelector(".row-detail")?.textContent ?? null]))`,
+      );
+      for (const secretName of ["sign-in", "sessions", "tokens", "idps", "uploads", "archives", "firings", "runs", "vault", "agents", "held"]) {
+        expect([secretName, sysDetails[secretName]]).toEqual([secretName, "Protected"]);
+      }
+
+      // 2. Non-app secret folder (`sign-in`): clicking renders NO empty column in Columns, shows "Protected by avioos" in Inspector (never "This folder is empty").
+      const colsBefore = await page!.evaluate<number>(`document.querySelectorAll(".columns > .column").length`);
+      expect(await page!.press("sign-in")).toBe(true);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "sign-in" && document.querySelector(".inspector .protected-note")?.textContent?.includes("Protected by avioos")`)).toBe(true);
+      expect(await page!.evaluate<number>(`document.querySelectorAll(".columns > .column").length`)).toBe(colsBefore);
+      expect(await page!.evaluate<boolean>(`document.body.textContent.includes("This folder is empty")`)).toBe(false);
+
+      // 3. Empty app-backed protected folder (`vault`): shows calm top-aligned locked state in Columns (no 50vh EmptyView) + "Open in Vault" in TopBar & Inspector (never "This folder is empty").
+      expect(await page!.press("vault")).toBe(true);
+      expect(await page!.until(`document.querySelector('[data-pane="column:${vaultId}"] .protected-empty')?.textContent?.includes("Protected — nothing in Vault yet")`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.querySelector('[data-pane="column:${vaultId}"] .empty-view') === null`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.body.textContent.includes("This folder is empty")`)).toBe(false);
+      expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".top-bar button, .inspector button")].some(b => b.textContent?.trim() === "Open in Vault")`)).toBe(true);
+
+      // 3b. Protected listing "Load more" pagination (> 50 vault secrets): loads 50 first, "Load more" fetches remaining 2.
+      const vaultSecrets: Id[] = [];
+      await k.transaction(async tx => {
+        for (let i = 0; i < 52; i++) {
+          const s = await tx.create({ parent_id: vaultId, doc: { name: `sec_${String(i).padStart(2, "0")}`, type: "vault.secret", current: 1 } });
+          vaultSecrets.push(s.id);
+        }
+      });
+      try {
+        await visit("root", `/atoms/${sysId}`);
+        expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "vault")`)).toBe(true);
+        expect(await page!.press("vault")).toBe(true);
+        expect(await page!.until(`document.querySelectorAll('[data-pane="column:${vaultId}"] .row').length === 50 && document.querySelector('[data-pane="column:${vaultId}"] .atoms-more button')?.textContent?.trim() === "Load more"`)).toBe(true);
+        expect(await page!.press("Load more")).toBe(true);
+        expect(await page!.until(`document.querySelectorAll('[data-pane="column:${vaultId}"] .row').length === 52 && document.querySelector('[data-pane="column:${vaultId}"] .atoms-more') === null`)).toBe(true);
+      } finally {
+        await k.transaction(async tx => {
+          for (const id of vaultSecrets) await tx.remove(id);
+        });
+      }
+
+      // 4. Populated `agents`: shows locked rows with doc.label, roving arrow keys (ArrowDown/ArrowUp, ArrowRight stays in Atoms, ArrowLeft returns to system), keeps "Open in Agents" visible, and clicking opens `/activity/agents/<id>`!
+      expect(await page!.press("agents")).toBe(true);
+      expect(await page!.until(`document.querySelectorAll('[data-pane="column:${agentsId}"] .row').length === 2`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".top-bar button, .inspector button")].some(b => b.textContent?.trim() === "Open in Agents")`)).toBe(true);
+      const sendKey = (kName: string) =>
+        page!.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(kName)}, bubbles: true, cancelable: true }))`);
+      await page!.evaluate(`document.querySelector('[data-pane="column:${agentsId}"] .row').focus()`);
+      const firstRowText = await page!.evaluate<string>(`document.activeElement.querySelector(".row-title").textContent`);
+      await sendKey("ArrowDown");
+      const secondRowText = await page!.evaluate<string>(`document.activeElement.querySelector(".row-title").textContent`);
+      expect(secondRowText).not.toBe(firstRowText);
+      await sendKey("ArrowUp");
+      expect(await page!.evaluate<string>(`document.activeElement.querySelector(".row-title").textContent`)).toBe(firstRowText);
+      // ArrowRight on a locked item stays inside Atoms (never navigates away to /activity/agents/...).
+      await sendKey("ArrowRight");
+      await nextFrames(page!, 2);
+      expect(await page!.evaluate<string>(`location.pathname`)).toBe(`/atoms/${agentsId}`);
+      // ArrowLeft returns focus to the `agents` row in the `system` column.
+      await sendKey("ArrowLeft");
+      expect(await page!.evaluate<string | null>(`document.activeElement?.closest('[data-pane]')?.dataset.pane ?? null`)).toBe(`column:${sysId}`);
+      expect(await page!.evaluate<string | null>(`document.activeElement?.querySelector(".row-title")?.textContent ?? null`)).toBe("agents");
+      expect(await page!.press("Protected Test Agent")).toBe(true);
+      expect(await page!.until(`location.pathname === "/activity/agents/${agentId}"`)).toBe(true);
+
+      // 5. Populated `held`: shows safe summary ("Delete atom", never SECRET_REASON), keeps "Open in Waiting" visible, and clicking opens `/waiting/<id>`!
+      await page!.go(`${origin}/atoms/${sysId}`);
+      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "held")`)).toBe(true);
+      expect(await page!.press("held")).toBe(true);
+      expect(await page!.until(`document.querySelector('[data-pane="column:${heldId}"]')?.textContent?.includes("Delete atom")`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.body.textContent.includes("SECRET_REASON")`)).toBe(false);
+      expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".top-bar button, .inspector button")].some(b => b.textContent?.trim() === "Open in Waiting")`)).toBe(true);
+      expect(await page!.press("Delete atom")).toBe(true);
+      expect(await page!.until(`location.pathname === "/waiting/${heldCallId}"`)).toBe(true);
+
+      // 6. Phone Stack: non-app `sign-in` opens locked Inspector directly; populated `agents` shows `.protected-head` "Open in Agents" + locked row.
+      await phone();
+      await page!.go(`${origin}/atoms/${sysId}`);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "sign-in")`)).toBe(true);
+      expect(await page!.press("sign-in")).toBe(true);
+      expect(await page!.until(`document.querySelector(".inspector .protected-note")?.textContent?.includes("Protected by avioos")`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.body.textContent.includes("This folder is empty")`)).toBe(false);
+      await page!.go(`${origin}/atoms/${sysId}`);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "agents")`)).toBe(true);
+      expect(await page!.press("agents")).toBe(true);
+      expect(await page!.until(`document.querySelector(".protected-head")?.textContent?.includes("Open in Agents") && document.body.textContent.includes("Protected Test Agent")`)).toBe(true);
+
+      // 7. Non-admin (`lister`) opening `system/vault` receives 404 -> calm "Protected by avioos" with ZERO "Open in Vault" button!
+      await wide();
+      await visit("lister", `/atoms/${sysId}`);
+      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "vault")`)).toBe(true);
+      expect(await page!.press("vault")).toBe(true);
+      expect(await page!.until(`document.querySelector('[data-pane="column:${vaultId}"]')?.textContent?.includes("Protected by avioos")`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`[...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Open in Vault")`)).toBe(false);
+    } finally {
+      await wide();
+      for (const g of listerGrants) await k.remove(g);
+      for (const id of seeded.reverse()) {
+        try {
+          await k.remove(id);
+        } catch {}
+      }
     }
   }, 45_000);
 });

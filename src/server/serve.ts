@@ -104,6 +104,8 @@ const WELCOME_APPROVAL_PATH = /^\/api\/v1\/(welcome|approvals|me\/recoveries)(\/
 const HELD_CALL_PATH = /^\/api\/v1\/(held-calls(\/|$)|me\/agents\/[^/]+\/(refuse-waiting|changes\/[^/]+\/put-back)$)/;
 /** FL2: Per-user preference routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const PREFS_PATH = /^\/api\/v1\/me\/prefs$/;
+/** FL3: Protected-folder listing routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
+const PROTECTED_PATH = /^\/api\/v1\/protected(\/|$)/;
 
 /** GW3: what answers the requests that come under a name which is not Atom's own. */
 export interface Hosting {
@@ -470,7 +472,8 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     const welcomeApprovalPath = fromNowhere && WELCOME_APPROVAL_PATH.test(pathname);
     const heldCallPath = fromNowhere && HELD_CALL_PATH.test(pathname);
     const prefsPath = fromNowhere && PREFS_PATH.test(pathname);
-    if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath || heldCallPath || prefsPath) return failure("request.forged", { Vary: "Origin" });
+    const protectedPath = fromNowhere && PROTECTED_PATH.test(pathname);
+    if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath || heldCallPath || prefsPath || protectedPath) return failure("request.forged", { Vary: "Origin" });
     const byApp = fromNowhere && !framePath && !watchPath && req.method !== "OPTIONS" && ((await options.byApp?.(req)) ?? false);
     if (fromNowhere && !framePath && req.method !== "OPTIONS" && !byApp) return failure("request.forged", { Vary: "Origin" });
 

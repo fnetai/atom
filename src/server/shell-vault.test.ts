@@ -262,14 +262,21 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     const secretV1 = "-----BEGIN TEST KEY-----\nDUMMY_LINE_ONE_1111\n-----END TEST KEY-----";
     const secretV2 = "-----BEGIN TEST KEY-----\nDUMMY_LINE_TWO_2222\n-----END TEST KEY-----";
 
-    // 1. Open Atoms -> toggle "Show system atoms" (FL2) -> see "Vault" under System -> click opens /vault with single EmptyView ("No secrets yet") and focuses off body!
+    // 1. Open Atoms -> toggle "Show system atoms" (FL2) -> verify duplicate standalone Vault row is gone (FL4) ->
+    // open `system` -> `vault` -> see locked empty state ("Protected — nothing in Vault yet") -> click "Open in Vault" ->
+    // opens /vault with single EmptyView ("No secrets yet") and focuses off body!
     await p.go(`${origin}/atoms`);
     expect(await p.until(`document.querySelector(".top-bar [aria-label='More']") !== null`)).toBe(true);
     expect(await p.press("More")).toBe(true);
     expect(await p.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
     expect(await p.press("Show system atoms")).toBe(true);
-    expect(await p.until(`document.querySelector('[data-live-id="system:vault"]') !== null`)).toBe(true);
-    await p.evaluate(`document.querySelector('[data-live-id="system:vault"]').click()`);
+    expect(await p.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.querySelector('[data-live-id="system:vault"]') !== null`)).toBe(false);
+    expect(await p.press("system")).toBe(true);
+    expect(await p.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "vault")`)).toBe(true);
+    expect(await p.press("vault")).toBe(true);
+    expect(await p.until(`document.body.textContent.includes("Protected — nothing in Vault yet")`)).toBe(true);
+    expect(await p.press("Open in Vault")).toBe(true);
     expect(await p.until(`location.pathname === "/vault" && document.body.textContent.includes("No secrets yet")`)).toBe(true);
     expect(await p.evaluate<number>(`document.querySelectorAll(".empty-view").length`)).toBe(1);
     expect(await p.until(`document.activeElement !== document.body`)).toBe(true);
@@ -471,12 +478,18 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(await p.evaluate<boolean>(`document.body.textContent.includes("service_key") || document.body.textContent.includes("DUMMY_LINE_ONE_1111")`)).toBe(false);
 
     // 6. Non-admin check WHILE `service_key` exists and is bound to `1.0.0`:
-    // (a) no Vault under System; (b) `/vault`, `/vault/service_key`, `/vault/no_such_secret` all show identical single-pane "Vault is restricted";
+    // (a) no Vault under System and no Vault in ⌘K Places (FL4); (b) `/vault`, `/vault/service_key`, `/vault/no_such_secret` all show identical single-pane "Vault is restricted";
     // (c) `/atoms/${versionAtomId}` shows NO bound secret name, NO "Not bound", and NO admin run controls!
     await browserSignIn(p, VIEWER);
     await p.go(`${origin}/atoms`);
     expect(await p.until(`document.querySelector(".atoms-columns") !== null`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector('[data-live-id="system:vault"]') !== null`)).toBe(false);
+    await p.evaluate(`document.querySelector(".side-search").click()`);
+    expect(await p.until(`document.querySelector(".find-box") !== null`)).toBe(true);
+    await nextFrames(p, 4);
+    expect(await p.evaluate<boolean>(`[...document.querySelectorAll('.find-box [role="option"] .row-title')].some(e => e.textContent?.trim() === "Vault")`)).toBe(false);
+    await p.evaluate(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`);
+    expect(await p.until(`document.querySelector(".find-box") === null`)).toBe(true);
     for (const vpath of ["/vault", "/vault/service_key", "/vault/no_such_secret"]) {
       await p.go(`${origin}${vpath}`);
       expect(await p.until(`document.body.textContent.includes("Vault is restricted")`)).toBe(true);
@@ -493,10 +506,27 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(viewerVersionText).not.toContain("Edit runs");
     expect(viewerVersionText).not.toContain("Stop running");
 
-    // Sign back in as ADMIN for rotation, navigation-clears-sheet, bound refusals, phone layout, and deletes!
+    // Sign back in as ADMIN: verify FL4 ⌘K Places "Vault" opens `/vault` directly, and `system/vault` lists `service_key` as a locked row opening `/vault/service_key`!
     await browserSignIn(p, ADMIN);
 
-    // 7. Navigate `/vault` -> click `service_key` (tests list row metadata + in-Vault navigation):
+    // 7a. ⌘K Places "Vault" opens `/vault` directly for admins (FL4):
+    await p.evaluate(`document.querySelector(".side-search").click()`);
+    expect(await p.until(`[...document.querySelectorAll('.find-box [role="option"] .row-title')].some(e => e.textContent?.trim() === "Vault")`)).toBe(true);
+    await p.evaluate(`[...document.querySelectorAll('.find-box [role="option"]')].find(e => e.querySelector(".row-title")?.textContent?.trim() === "Vault").click()`);
+    expect(await p.until(`location.pathname === "/vault" && document.querySelector('[data-live-id="vault:service_key"]') !== null`)).toBe(true);
+
+    // 7b. In Atoms -> `system` -> `vault`: locked `service_key` row is shown alongside "Open in Vault", and pressing it opens `/vault/service_key`!
+    await p.go(`${origin}/atoms`);
+    expect(await p.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
+    expect(await p.press("system")).toBe(true);
+    expect(await p.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "vault")`)).toBe(true);
+    expect(await p.press("vault")).toBe(true);
+    expect(await p.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "service_key")`)).toBe(true);
+    expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".top-bar button, .inspector button")].some(b => b.textContent?.trim() === "Open in Vault")`)).toBe(true);
+    expect(await p.press("service_key")).toBe(true);
+    expect(await p.until(`location.pathname === "/vault/service_key" && document.body.textContent.includes("@acme/vault-ui")`)).toBe(true);
+
+    // 7c. Navigate `/vault` -> click `service_key` (tests list row metadata + in-Vault navigation):
     await p.go(`${origin}/vault`);
     expect(await p.until(`document.querySelector('[data-live-id="vault:service_key"]') !== null`)).toBe(true);
     const rowAfterRead = await p.evaluate<string>(`document.querySelector('[data-live-id="vault:service_key"]').textContent`);
