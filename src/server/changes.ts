@@ -20,6 +20,8 @@ import { AppRefusal } from "./apps/refusal";
 import { TriggerRefusal } from "./triggers/refusal";
 import { triggerAsLeft } from "./triggers/written";
 import { VaultRefusal } from "./vault/refusal";
+import { clearDerivedFieldsOnRetypeOut, fileKindOf, prepareFileDoc, validateFileConfigOnly } from "./files/prepare";
+import { FileRefusal } from "./files/refusal";
 import { readConfig, readDoc } from "../kernel/rules";
 import { assertNoProtectedDescendants, refuseCreate, refuseMove, refuseRemove, refuseUpdate } from "./mcp/bans";
 import { type HeldCallNotice, type HeldDoor, type HeldMeta, HELD_SUBTREE_COUNT_CAP, isHeldNotice, keepHeldCall, parseHeldMeta } from "./agents/held";
@@ -189,6 +191,8 @@ export async function changing(kernel: KernelWriter, asker: Asker, work: (tx: Wr
     if (error instanceof AppRefusal) return failure(error.code, {}, error.said);
     // VT3, VT5: and the vault's (safe identifier fields only, never a value).
     if (error instanceof VaultRefusal) return failure(error.code, {}, error.said);
+    // FL8: and file schema validation (safe offending path and rule alone, never a value).
+    if (error instanceof FileRefusal) return failure(error.code, {}, error.said);
     return failure(error.code);
   }
 }
@@ -247,14 +251,17 @@ export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
   // A48, A49: a user's directory is made with the user, by Atom, and by no request, anywhere.
   if (doc.type === DIRECTORY) throw new AtomError("atom.kept", "a user's directory is made with the user");
   for (const [permission, on] of asks) await mayDo(kernel, asker, permission, on);
-  // T12: what the types say, after the permissions and after the doc and the config are what R3, R13 and R14 ask.
-  readDoc(doc);
+  // T12, FL6–FL8: file normalization/validation runs after W3/W4 and before types/kernel commit.
   readConfig(body.config);
-  await typesOnCreate(kernel, into, doc, configOf(body.config));
+  const effectiveConfig = configOf(body.config);
+  const fileKind = typeof doc.type === "string" ? await fileKindOf(kernel, doc.type) : null;
+  const writeDoc = fileKind !== null ? prepareFileDoc(fileKind, doc, effectiveConfig) : doc;
+  readDoc(writeDoc);
+  await typesOnCreate(kernel, into, writeDoc, effectiveConfig);
   // GW6: a host or an address is asked what the gateway asks of it, with the types.
-  await addressAsLeft(kernel, asker, gateway, String(doc.type), doc);
+  await addressAsLeft(kernel, asker, gateway, String(writeDoc.type), writeDoc);
   // TR4: and a trigger what TR2 to TR4 ask of it.
-  await triggerAsLeft(kernel, asker, String(doc.type), doc);
+  await triggerAsLeft(kernel, asker, String(writeDoc.type), writeDoc);
 
   // AG7, AG8, AG9: what an agent's hold rules match is kept in this transaction and answered `202` waiting; AG3 refused roots already.
   if (asker.agent !== undefined && asker.agent.allowed_by === undefined && into !== null) {
@@ -262,7 +269,7 @@ export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
       const ctx = held ?? { door: "api", meta: parseHeldMeta(body, undefined, Date.now()), now: Date.now() };
       const args: JsonObject = {
         parent_id,
-        doc,
+        doc: writeDoc,
         ...(body.config !== undefined ? { config: body.config as JsonObject | null } : {}),
         ...(body.urn !== undefined ? { urn: urn as string | null } : {}),
       };
@@ -280,7 +287,7 @@ export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
       );
     }
   }
-  const made = await kernel.create({ parent_id, doc, config: body.config as NewAtom["config"], urn: urn as string | null }, askedBy(asker));
+  const made = await kernel.create({ parent_id, doc: writeDoc, config: body.config as NewAtom["config"], urn: urn as string | null }, askedBy(asker));
   await recordAgentWrite(
     kernel,
     asker,
@@ -365,15 +372,27 @@ export async function updateAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
     await mayDo(kernel, asker, "system.edit", (await kernel.byUrn("users"))!);
   }
   if (remarked) await mayDo(kernel, asker, "system.create", atom.parent_id === null ? (await kernel.byUrn("system"))! : (await kernel.get(atom.parent_id))!);
-  // T8, T12: a change of the doc or the config is asked what the types say of the whole doc it then has.
+  // T8, T12, FL6–FL8: file normalization/validation runs after W3/W4 and before types/kernel commit.
   if (doc !== undefined || change.config !== undefined) {
-    if (doc !== undefined) readDoc(doc);
     if (change.config !== undefined) readConfig(change.config);
-    await typesOnUpdate(kernel, atom, doc ?? atom.doc, change.config !== undefined ? configOf(change.config) : atom.config, change.config !== undefined);
+    const effectiveConfig = change.config !== undefined ? configOf(change.config) : atom.config;
+    const oldFileKind = await fileKindOf(kernel, atom.type);
+    if (doc !== undefined) {
+      const newFileKind = typeof doc.type === "string" ? await fileKindOf(kernel, doc.type) : null;
+      if (newFileKind !== null) {
+        change.doc = prepareFileDoc(newFileKind, doc, effectiveConfig);
+      } else if (oldFileKind !== null) {
+        change.doc = clearDerivedFieldsOnRetypeOut(doc, oldFileKind);
+      }
+      readDoc(change.doc!);
+    } else if (oldFileKind !== null) {
+      validateFileConfigOnly(oldFileKind, atom.doc, effectiveConfig);
+    }
+    await typesOnUpdate(kernel, atom, change.doc ?? atom.doc, effectiveConfig, change.config !== undefined);
   }
   // GW6, GW9: whoever changes a host or an address, in any part, answers for the whole of it from then on.
-  await addressAsLeft(kernel, asker, gateway, String((doc ?? atom.doc).type), doc ?? atom.doc);
-  await triggerAsLeft(kernel, asker, String((doc ?? atom.doc).type), doc ?? atom.doc);
+  await addressAsLeft(kernel, asker, gateway, String((change.doc ?? atom.doc).type), change.doc ?? atom.doc);
+  await triggerAsLeft(kernel, asker, String((change.doc ?? atom.doc).type), change.doc ?? atom.doc);
 
   // AG7, AG8, AG9: what an agent's hold rules match is kept in this transaction and answered `202` waiting.
   if (asker.agent !== undefined && asker.agent.allowed_by === undefined) {

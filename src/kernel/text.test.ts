@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { AtomError, type Atom } from "../../contract/model";
 import { loadSnapshot, readSnapshot, type Snapshot } from "../../contract/snapshot";
 import { asModel, Kernel } from "./kernel";
-import { cutUtf8, extractText, TEXT_LIMIT } from "./text";
+import { buildPassage, cutUtf8, extractText, projectFieldsText, TEXT_LIMIT } from "./text";
 
 const folder = mkdtempSync(join(tmpdir(), "atom-text-"));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -347,6 +347,7 @@ describe("kernel: searchable text index and sweeps (SR4, SR5, SR7, SR12)", () =>
     let k2: Kernel | null = null;
     try {
       await loadSnapshot(asModel(k1), await readSnapshot(seedFile));
+      await k1.sweep();
       const admin = (await k1.byUrn("user/root"))!;
       const dir = await k1.create({ parent_id: null, doc: { name: "bulk", type: "atom.folder" } });
       const moveTarget = await k1.create({ parent_id: null, doc: { name: "moved-dest", type: "atom.folder" } });
@@ -477,4 +478,151 @@ describe("kernel: searchable text index and sweeps (SR4, SR5, SR7, SR12)", () =>
       await k2?.close();
     }
   }, 30_000);
+
+  test("FL9: closed 5-URN type/atom.file* allowlist indexes text and bounded doc.fields in sorted key order, blocks other type/* extends leakage, and respects W3/W14", async () => {
+    // 1. All 5 built-in file types expose expected search paths; markdown emits `fields` BEFORE inherited `text`.
+    expect(await kernel.searchPathsOf("atom.file")).toEqual([{ name: "text", parts: ["text"], kind: "string" }]);
+    expect(await kernel.searchPathsOf("atom.file.text")).toEqual([{ name: "text", parts: ["text"], kind: "string" }]);
+    expect(await kernel.searchPathsOf("atom.file.json")).toEqual([{ name: "text", parts: ["text"], kind: "string" }]);
+    expect(await kernel.searchPathsOf("atom.file.yaml")).toEqual([{ name: "text", parts: ["text"], kind: "string" }]);
+    expect(await kernel.searchPathsOf("atom.file.markdown")).toEqual([
+      { name: "fields", parts: ["fields"], kind: "fields" },
+      { name: "text", parts: ["text"], kind: "string" },
+    ]);
+
+    // 2. Non-file built-in `type/*` atoms mark no search paths AND never inherit search paths even via `extends`.
+    const types = (await kernel.byUrn("types"))!;
+    const sneakyBuiltin = await kernel.create({
+      parent_id: types.id,
+      doc: {
+        name: "sneaky.builtin",
+        type: "atom.type",
+        extends: "atom.file.markdown",
+        paths: [{ name: "secret_field", type: "string", optional: true, search: true }],
+      },
+      urn: "type/sneaky.builtin",
+    });
+    const customNote = await kernel.create({
+      parent_id: types.id,
+      doc: {
+        name: "custom.md.note",
+        type: "atom.type",
+        extends: "atom.file.markdown",
+        paths: [{ name: "summary", type: "string", optional: true, search: true }],
+      },
+    });
+
+    const createdIds: string[] = [sneakyBuiltin.id, customNote.id];
+    try {
+      expect(await kernel.searchPathsOf("sneaky.builtin")).toEqual([]);
+      expect(await kernel.searchPathsOf("custom.md.note")).toEqual([
+        { name: "summary", parts: ["summary"], kind: "string" },
+        { name: "fields", parts: ["fields"], kind: "fields" },
+        { name: "text", parts: ["text"], kind: "string" },
+      ]);
+
+      // 3. Deterministic sorted own-key projection of `doc.fields` BEFORE `doc.text`, shared identically with SR8 buildPassage.
+      const mdDoc = {
+        name: "guide.md",
+        type: "atom.file.markdown",
+        content_type: "text/markdown",
+        encoding: "utf-8",
+        size: 32,
+        sha256: "0".repeat(64),
+        fields: {
+          zeta: "lastword",
+          alpha: ["firsttag", "secondtag"],
+          count: 42,
+          nested: { author: "AdaLovelace", flag: true },
+        },
+        text: "Body paragraph mentioning bodytoken here.",
+      };
+      const mdPaths = await kernel.searchPathsOf("atom.file.markdown");
+      const extracted = extractText(mdDoc, mdPaths);
+      expect(extracted).toBe("firsttag\nsecondtag\nAdaLovelace\nlastword\n\nBody paragraph mentioning bodytoken here.");
+
+      const passageRes = buildPassage(mdDoc, mdPaths, ["adalovelace"]);
+      expect(passageRes.passage).toContain("AdaLovelace");
+      expect(passageRes.matched.length).toBe(1);
+
+      // 4. Live search finds markdown by frontmatter fields AND body text, JSON/YAML/text by text, and user subtype extending markdown.
+      const mdAtom = await kernel.create({ parent_id: work.id, doc: mdDoc });
+      createdIds.push(mdAtom.id);
+      const customAtom = await kernel.create({
+        parent_id: work.id,
+        doc: {
+          name: "subnote.md",
+          type: "custom.md.note",
+          content_type: "text/markdown",
+          encoding: "utf-8",
+          size: 16,
+          sha256: "0".repeat(64),
+          summary: "customsummarykw",
+          fields: { topic: "customfrontkw" },
+          text: "custombodykw",
+        },
+      });
+      createdIds.push(customAtom.id);
+      const yamlAtom = await kernel.create({
+        parent_id: work.id,
+        doc: {
+          name: "config.yaml",
+          type: "atom.file.yaml",
+          content_type: "application/yaml",
+          encoding: "utf-8",
+          size: 20,
+          sha256: "0".repeat(64),
+          text: "service: yamlsearchneedle",
+        },
+      });
+      createdIds.push(yamlAtom.id);
+      // Sneaky built-in atom must NEVER enter atom_text.
+      const sneakyAtom = await kernel.create({
+        parent_id: work.id,
+        doc: { name: "sneaky-inst", type: "sneaky.builtin", secret_field: "sneakyforbiddenkw", text: "sneakyforbiddenkw" },
+      });
+      createdIds.push(sneakyAtom.id);
+      // File inside a W14 secret folder (`sessions`) must NEVER enter atom_text.
+      const sessions = (await kernel.byUrn("sessions"))!;
+      const secretMd = await kernel.create({
+        parent_id: sessions.id,
+        doc: {
+          name: "secret-note.md",
+          type: "atom.file.markdown",
+          content_type: "text/markdown",
+          encoding: "utf-8",
+          size: 20,
+          sha256: "0".repeat(64),
+          fields: { tag: "secretfrontneedle" },
+          text: "secretbodyneedle",
+        },
+      });
+      createdIds.push(secretMd.id);
+
+      expect((await kernel.findAs(alice.id, "atom.get", "adalovelace", 20, undefined, undefined, "text")).atoms.map(a => a.id)).toEqual([mdAtom.id]);
+      expect((await kernel.findAs(alice.id, "atom.get", "bodytoken", 20, undefined, undefined, "text")).atoms.map(a => a.id)).toEqual([mdAtom.id]);
+      expect((await kernel.findAs(alice.id, "atom.get", "customsummarykw", 20, undefined, undefined, "text")).atoms.map(a => a.id)).toEqual([customAtom.id]);
+      expect((await kernel.findAs(alice.id, "atom.get", "customfrontkw", 20, undefined, undefined, "text")).atoms.map(a => a.id)).toEqual([customAtom.id]);
+      expect((await kernel.findAs(alice.id, "atom.get", "custombodykw", 20, undefined, undefined, "text")).atoms.map(a => a.id)).toEqual([customAtom.id]);
+      expect((await kernel.findAs(alice.id, "atom.get", "yamlsearchneedle", 20, undefined, undefined, "text")).atoms.map(a => a.id)).toEqual([yamlAtom.id]);
+      expect((await kernel.findAs(alice.id, "atom.get", "sneakyforbiddenkw", 20, undefined, undefined, "text")).atoms).toEqual([]);
+      expect((await kernel.findAs(alice.id, "atom.get", "secretfrontneedle", 20, undefined, undefined, "text")).atoms).toEqual([]);
+      expect((await kernel.findAs(alice.id, "atom.get", "secretbodyneedle", 20, undefined, undefined, "text")).atoms).toEqual([]);
+
+      // 5. Iterative bounded `projectFieldsText` handles extreme depth (>16) and huge node counts (>1,000) safely without throwing.
+      let deep: Record<string, unknown> = { leaf: "tooDeepHidden" };
+      for (let i = 0; i < 30; i++) deep = { next: deep };
+      expect(projectFieldsText(deep)).toBe("");
+
+      const wide: Record<string, string> = {};
+      for (let i = 0; i < 1500; i++) wide[`k${String(i).padStart(4, "0")}`] = `v${i}`;
+      const wideProjected = projectFieldsText(wide);
+      expect(wideProjected).toContain("v0");
+      expect(wideProjected.split("\n").length).toBeLessThanOrEqual(1000);
+    } finally {
+      for (const id of createdIds.reverse()) {
+        try { await kernel.remove(id); } catch {}
+      }
+    }
+  });
 });

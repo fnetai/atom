@@ -605,6 +605,64 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
         expect((await k.findAs(user.id, "atom.get", "hidden-trigram-needle")).atoms).toEqual([]);
         expect((await k.findAs(user.id, "atom.get", "supersecretword")).atoms).toEqual([]);
 
+        // FL9: PostgreSQL parity for the closed 5-URN `type/atom.file*` allowlist, create fast-path,
+        // bounded `doc.fields` projection, non-file `type/*` non-leakage, and W14 exclusion.
+        await k.create({
+          parent_id: types.id,
+          doc: { name: "atom.file", type: "atom.type", paths: [{ name: "text", type: "string", optional: true, search: true }] },
+          urn: "type/atom.file",
+        });
+        await k.create({
+          parent_id: types.id,
+          doc: { name: "atom.file.markdown", type: "atom.type", extends: "atom.file" },
+          urn: "type/atom.file.markdown",
+        });
+        await k.create({
+          parent_id: types.id,
+          doc: { name: "sneaky.builtin", type: "atom.type", extends: "atom.file.markdown", paths: [{ name: "text", type: "string", optional: true, search: true }] },
+          urn: "type/sneaky.builtin",
+        });
+        await k.create({
+          parent_id: types.id,
+          doc: { name: "custom.pg.note", type: "atom.type", extends: "atom.file.markdown", paths: [{ name: "summary", type: "string", optional: true, search: true }] },
+        });
+        await k.create({
+          parent_id: workspace.id,
+          doc: {
+            name: "pg-guide.md",
+            type: "atom.file.markdown",
+            fields: { author: "PgAdaLovelace", tags: ["pgfronttag"] },
+            text: "Markdown body pgbodyneedle here.",
+          },
+        });
+        await k.create({
+          parent_id: workspace.id,
+          doc: {
+            name: "pg-custom.md",
+            type: "custom.pg.note",
+            summary: "pgcustomsumkw",
+            fields: { topic: "pgcustomfrontkw" },
+            text: "pgcustombodykw",
+          },
+        });
+        await k.create({
+          parent_id: workspace.id,
+          doc: { name: "pg-sneaky", type: "sneaky.builtin", fields: { tag: "pgsneakykw" }, text: "pgsneakykw" },
+        });
+        await k.create({
+          parent_id: secret.id,
+          doc: { name: "pg-secret.md", type: "atom.file.markdown", fields: { tag: "pgsecretfront" }, text: "pgsecretbody" },
+        });
+        expect((await k.findAs(user.id, "atom.get", "pgadalovelace", 20, undefined, undefined, "text")).atoms.map(a => a.name)).toEqual(["pg-guide.md"]);
+        expect((await k.findAs(user.id, "atom.get", "pgfronttag", 20, undefined, undefined, "text")).atoms.map(a => a.name)).toEqual(["pg-guide.md"]);
+        expect((await k.findAs(user.id, "atom.get", "pgbodyneedle", 20, undefined, undefined, "text")).atoms.map(a => a.name)).toEqual(["pg-guide.md"]);
+        expect((await k.findAs(user.id, "atom.get", "pgcustomsumkw", 20, undefined, undefined, "text")).atoms.map(a => a.name)).toEqual(["pg-custom.md"]);
+        expect((await k.findAs(user.id, "atom.get", "pgcustomfrontkw", 20, undefined, undefined, "text")).atoms.map(a => a.name)).toEqual(["pg-custom.md"]);
+        expect((await k.findAs(user.id, "atom.get", "pgcustombodykw", 20, undefined, undefined, "text")).atoms.map(a => a.name)).toEqual(["pg-custom.md"]);
+        expect((await k.findAs(user.id, "atom.get", "pgsneakykw", 20, undefined, undefined, "text")).atoms).toEqual([]);
+        expect((await k.findAs(user.id, "atom.get", "pgsecretfront", 20, undefined, undefined, "text")).atoms).toEqual([]);
+        expect((await k.findAs(user.id, "atom.get", "pgsecretbody", 20, undefined, undefined, "text")).atoms).toEqual([]);
+
         // CL4: EXPLAIN (FORMAT JSON) plan verification — populate 1,500 rows + ANALYZE and verify
         // real default-planner GIN/B-tree index usage (zero sequential scans).
         await k.transaction(async tx => {

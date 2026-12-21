@@ -1,5 +1,5 @@
 version: 0.1.1
-revision: 15
+revision: 16
 atoms:
   - id: '0'
     parent_id: null
@@ -2710,3 +2710,107 @@ atoms:
       - '19'
     deferredDependsOn: []
     since: 15
+  - id: '199'
+    parent_id: '2'
+    doc:
+      name: atom.file
+      type: atom.type
+      system: true
+      paths:
+        - name: content_type
+          type: string
+        - name: encoding
+          type: string
+        - name: size
+          type: number
+        - name: sha256
+          type: string
+        - name: text
+          type: string
+          optional: true
+          search: true
+        - name: blob
+          type: object
+          optional: true
+    config: null
+    urn: type/atom.file
+    dependsOn:
+      - '2'
+      - '19'
+    deferredDependsOn: []
+    since: 16
+  - id: '200'
+    parent_id: '2'
+    doc:
+      name: atom.file.markdown
+      type: atom.type
+      system: true
+      extends: atom.file
+      paths:
+        - name: fields
+          type: object
+          optional: true
+        - name: frontmatter_error
+          type: string
+          optional: true
+    config: null
+    urn: type/atom.file.markdown
+    dependsOn:
+      - '2'
+      - '19'
+      - '199'
+    deferredDependsOn: []
+    since: 16
+  - id: '201'
+    parent_id: '2'
+    doc:
+      name: atom.file.text
+      type: atom.type
+      system: true
+      extends: atom.file
+    config: null
+    urn: type/atom.file.text
+    dependsOn:
+      - '2'
+      - '19'
+      - '199'
+    deferredDependsOn: []
+    since: 16
+  - id: '202'
+    parent_id: '2'
+    doc:
+      name: atom.file.json
+      type: atom.type
+      system: true
+      extends: atom.file
+      paths:
+        - name: parse_error
+          type: string
+          optional: true
+    config: null
+    urn: type/atom.file.json
+    dependsOn:
+      - '2'
+      - '19'
+      - '199'
+    deferredDependsOn: []
+    since: 16
+  - id: '203'
+    parent_id: '2'
+    doc:
+      name: atom.file.yaml
+      type: atom.type
+      system: true
+      extends: atom.file
+      paths:
+        - name: parse_error
+          type: string
+          optional: true
+    config: null
+    urn: type/atom.file.yaml
+    dependsOn:
+      - '2'
+      - '19'
+      - '199'
+    deferredDependsOn: []
+    since: 16

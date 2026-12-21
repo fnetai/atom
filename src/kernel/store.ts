@@ -10,7 +10,7 @@ import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 11;
+export const FORMAT = 12;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -195,6 +195,12 @@ export const STEPS: Record<number, string[]> = {
        primary key (agent_id, day)
      ) strict, without rowid`,
     `create index agent_reads_ix_owner_day on agent_reads (owner_id, day)`,
+  ],
+  12: [
+    // FL9, ST3, ST12: the closed 5-URN `type/atom.file*` allowlist gains `search: true` text and
+    // bounded markdown frontmatter indexing in `atom_text`. An Atom of format 11 hard-codes all
+    // `type/*` URNs as non-searchable and would wipe `atom.file*` rows from `atom_text` and thrash
+    // `type_search` sweeps; ST12 stops it from opening a format-12 store.
   ],
 };
 

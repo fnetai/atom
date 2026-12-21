@@ -85,8 +85,9 @@ import {
   extractText,
   fingerprintOfPaths,
   ftsQueryOfWords,
+  isNonSearchableBuiltinTypeUrn,
   SEARCH_WORDS_MAX,
-  searchPathsFromDoc,
+  searchPathsOfTypeAtom,
   SWEEP_ATOMS_LIMIT,
   SWEEP_DOC_BYTES,
   SWEEP_TEXT_BYTES,
@@ -3412,15 +3413,15 @@ export class SqliteKernel implements Kernel {
       seenTypes.add(currentName);
       const row = this.#typeChild.get(types.id, currentName);
       if (!row) break;
-      // SR4, SR5: Atom's own types (urn starting with `type/`) mark none and inherit none.
-      if (row.urn !== null && row.urn.startsWith("type/")) {
+      // SR4, SR5, FL9: Atom's own types outside the closed 5-URN `type/atom.file*` allowlist mark none and inherit none.
+      if (isNonSearchableBuiltinTypeUrn(row.urn)) {
         if (depth === 0) return [];
         const doc = JSON.parse(row.doc) as JsonObject;
         currentName = typeof doc.extends === "string" && doc.extends !== BASE_TYPE ? doc.extends : null;
         continue;
       }
       const doc = JSON.parse(row.doc) as JsonObject;
-      for (const path of searchPathsFromDoc(doc)) {
+      for (const path of searchPathsOfTypeAtom(row.urn, doc)) {
         if (!seenPaths.has(path.name)) {
           seenPaths.add(path.name);
           collected.push(path);
@@ -3457,12 +3458,12 @@ export class SqliteKernel implements Kernel {
         seenTypes.add(currentName);
         const entry = rawByName.get(currentName);
         if (!entry) break;
-        if (entry.urn !== null && entry.urn.startsWith("type/")) {
+        if (isNonSearchableBuiltinTypeUrn(entry.urn)) {
           if (depth === 0) break;
           currentName = typeof entry.doc.extends === "string" && entry.doc.extends !== BASE_TYPE ? entry.doc.extends : null;
           continue;
         }
-        for (const path of searchPathsFromDoc(entry.doc)) {
+        for (const path of searchPathsOfTypeAtom(entry.urn, entry.doc)) {
           if (!seenPaths.has(path.name)) {
             seenPaths.add(path.name);
             collected.push(path);
