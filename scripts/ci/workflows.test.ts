@@ -2,9 +2,10 @@
 // every workflow structure, trigger, secret-passing, permission, and changelog invariant.
 
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { listChangelogFragments, parseChangelogFragment } from "../release/train";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const WORKFLOWS_DIR = join(REPO_ROOT, ".github/workflows");
@@ -12,6 +13,8 @@ const WORKFLOWS_DIR = join(REPO_ROOT, ".github/workflows");
 interface StepDef {
   id?: string;
   name?: string;
+  if?: string;
+  "continue-on-error"?: boolean | string;
   uses?: string;
   run?: string;
   with?: Record<string, unknown>;
@@ -141,7 +144,20 @@ describe("RT12: GitHub Actions workflow invariants", () => {
 
     expect(plan).toBeDefined();
     expect(allStepRuns(plan)).toContain("scripts/ci/tier.ts");
+    const changelogStep = (plan?.steps ?? []).find(
+      s => typeof s.run === "string" && stripCommentLines(s.run).includes('scripts/ci/changelog.ts --event-path "$GITHUB_EVENT_PATH"'),
+    );
+    expect(changelogStep).toBeDefined();
+    expect(normalizeExpr(changelogStep?.if)).toBe("github.event_name == 'pull_request'");
+    expect(changelogStep?.["continue-on-error"]).not.toBe(true);
+    expect(changelogStep?.["continue-on-error"]).not.toBe("true");
+    // RT12: plan shell steps must never interpolate any `${{ ... }}` GitHub expression (prevents PR body/branch shell injection).
+    expect(allStepRuns(plan)).not.toContain("${{");
     expect(plan?.steps?.some(s => s.uses?.startsWith("actions/checkout@") && s.with?.["fetch-depth"] === 2)).toBe(true);
+    const prCfg = (parsed.on as Record<string, { types?: string[] }>).pull_request;
+    for (const evType of ["opened", "synchronize", "reopened", "edited", "labeled", "unlabeled"]) {
+      expect(prCfg?.types).toContain(evType);
+    }
 
     expect(fast).toBeDefined();
     expect(formats).toBeDefined();
@@ -434,8 +450,17 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     }
   });
 
-  test("RT10: CHANGELOG.md exists and contains a '## Unreleased' section", () => {
+  test("RT10: CHANGELOG.md uses changes/ fragments (no '## Unreleased') and every existing fragment is valid", () => {
     const changelog = readFileSync(join(REPO_ROOT, "CHANGELOG.md"), "utf8");
-    expect(/^## Unreleased\s*$/m.test(changelog)).toBe(true);
+    expect(/^## Unreleased\s*$/m.test(changelog)).toBe(false);
+    expect(/^## \d+\.\d+\.\d+(?:-beta\.\d+)?\s*$/m.test(changelog)).toBe(true);
+    expect(existsSync(join(REPO_ROOT, "changes"))).toBe(true);
+    expect(readdirSync(join(REPO_ROOT, "changes"))).toContain("README.md");
+
+    const fragments = listChangelogFragments(REPO_ROOT);
+    for (const name of fragments) {
+      const raw = readFileSync(join(REPO_ROOT, "changes", name), "utf8");
+      expect(() => parseChangelogFragment(name, raw)).not.toThrow();
+    }
   });
 });

@@ -11,6 +11,7 @@ name: test
 #   dev signing secrets to `dev-release.yml`.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   merge_group:
   schedule:
     - cron: "0 2 * * *"
@@ -44,6 +45,9 @@ jobs:
           bun-version-file: .bun-version
       - id: plan
         run: bun scripts/ci/tier.ts --event "${GITHUB_EVENT_NAME}" --github-output "$GITHUB_OUTPUT"
+      - name: Check changelog fragments (RT10)
+        if: ${{ github.event_name == 'pull_request' }}
+        run: bun scripts/ci/changelog.ts --event-path "$GITHUB_EVENT_PATH"
 
   fast:
     needs: plan

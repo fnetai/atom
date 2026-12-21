@@ -1,9 +1,8 @@
 # Changelog
 
 Changes to avioos written for people as each change is made (RT10).
-At each beta, the lines under `## Unreleased` move under `## <beta>`; at each stable release, the beta sections since the last stable move under `## <stable>`.
-
-## Unreleased
+Each user-visible pull request adds a fragment file under `changes/` (never editing this file directly).
+At each beta, `scripts/release/train.ts --fold` folds `changes/*.md` under `## <beta>` and removes the consumed fragments; at each stable release, the beta sections since the last stable move under `## <stable>`.
 
 ## 0.1.0-beta.7
 

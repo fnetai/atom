@@ -35,14 +35,17 @@ function normalizePath(filePath: string): string {
 }
 
 /**
- * RT2: changes only to `.justai/**`, `**\/*.md` other than `CHANGELOG.md`, or `LICENSE`
- * skip all test legs; a change to `CHANGELOG.md` runs the fast leg.
+ * RT2: changes only to `.justai/**`, `**\/*.md` other than `CHANGELOG.md` and `changes/*.md`
+ * (excluding `changes/README.md`), or `LICENSE` skip all test legs; a change to `CHANGELOG.md`
+ * or a changelog fragment under `changes/` runs the fast leg.
  */
 export function isDocOnlyPath(filePath: string): boolean {
   const norm = normalizePath(filePath);
   if (norm === "") return false;
   if (norm.startsWith(".justai/")) return true;
   if (norm === "LICENSE") return true;
+  if (norm === "changes/README.md") return true;
+  if (norm.startsWith("changes/")) return false;
   if (norm.endsWith(".md") && basename(norm) !== "CHANGELOG.md") return true;
   return false;
 }

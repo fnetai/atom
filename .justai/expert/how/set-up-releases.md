@@ -259,8 +259,8 @@ Nightly `dev` builds run automatically from `test.yml` once a night (or via `wor
 
 ### Cutting a beta (`vMAJOR.MINOR.PATCH-beta.N`, RT8, RT10)
 
-1. Open and queue a pull request that moves the lines under `## Unreleased` in `CHANGELOG.md` into a new `## MAJOR.MINOR.PATCH-beta.N` section (leaving `## Unreleased` empty for subsequent PRs).
-2. Extract that section into a file (beginning with `## MAJOR.MINOR.PATCH-beta.N`; if cutting sooner than 7 days after the previous beta, include a `Fixes: #<issue>` line).
+1. Run `bun scripts/release/train.ts --fold --version MAJOR.MINOR.PATCH-beta.N --out-notes release-notes.md` on a `release/MAJOR.MINOR.PATCH-beta.N` branch to fold all `changes/*.md` fragments into a new `## MAJOR.MINOR.PATCH-beta.N` section in `CHANGELOG.md` (merging `Fixes: #<issue>` lines in `FIXES_LINE_RE` form and deleting the consumed fragments), then open and queue that release-cut pull request.
+2. Confirm `release-notes.md` begins with `## MAJOR.MINOR.PATCH-beta.N` (if cutting sooner than 7 days after the previous beta, ensure it includes a `Fixes: #<issue>` line — from the fragments or `--fixes`).
 3. Tag that `main` commit with an annotated tag preserving `#` lines, push the tag, and approve the `release` environment deployment in GitHub Actions:
    ```sh
    git tag -a --cleanup=verbatim -F release-notes.md v0.2.0-beta.1
@@ -271,7 +271,7 @@ Nightly `dev` builds run automatically from `test.yml` once a night (or via `wor
 
 1. Confirm no open issue is labelled `release-blocker` and that the newest beta was published at least 7 days ago (`published_at`).
 2. Write the tag message beginning with `## MAJOR.MINOR.PATCH` followed by the beta sections since the last stable (for an urgent out-of-cadence fix descending from the last stable tag, include `Patch: security` or `Patch: data-loss`).
-3. Tag the exact commit of the newest beta (or the hotfix commit for `Patch:`), push the tag, approve the `release` environment deployment, and follow up with a PR moving those beta sections under `## MAJOR.MINOR.PATCH` in `CHANGELOG.md`:
+3. Tag the exact commit of the newest beta (or the hotfix commit for `Patch:`), push the tag, approve the `release` environment deployment, and follow up with a `release/MAJOR.MINOR.PATCH` pull request moving those beta sections under `## MAJOR.MINOR.PATCH` in `CHANGELOG.md`:
    ```sh
    git tag -a --cleanup=verbatim -F release-notes.md v0.2.0
    git push origin v0.2.0

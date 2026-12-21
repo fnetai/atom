@@ -8,7 +8,7 @@ tags:
 
 summary: |
   A change to Atom is a rule first (an id, a sentence, a test), then code, then the documents
-  (and `CHANGELOG.md` under `## Unreleased` when people see or do something different, RT10),
+  (and a changelog fragment under `changes/<issue-or-pr>.md` when people see or do something different, RT10),
   in one change. Before it reaches main it is read by roles that did not write it (six
   agents in .claude/agents, each with its own question), checked locally with `bun run test:fast`,
   and queued with `gh pr merge --auto --squash` (RT5): pull requests run one fast `ci` check on
@@ -53,7 +53,9 @@ queries:
   - "full tier"
   - "ATOM_TEST_TIER"
   - "CHANGELOG.md"
-  - "## Unreleased"
+  - "changes/"
+  - "changelog fragments"
+  - "no-changelog"
   - "main-red"
 
   # Imperative/task forms
@@ -75,8 +77,9 @@ queries:
    code. A rule is never weakened to make code pass.
 2. **Code**, in the words of the rules.
 3. **The documents.** Whatever the change makes untrue in `.justai/` is corrected in the
-   same change, with its queries; a user-visible change adds a line under `## Unreleased` in
-   `CHANGELOG.md` (RT10).
+   same change, with its queries; a user-visible change adds a fragment file under
+   `changes/<issue-or-pr>.md` instead of editing `CHANGELOG.md` directly (RT10; internal-only PRs
+   touching user-visible paths opt out with the `no-changelog` label or a `Changelog: none` PR body line).
 4. **The roles read it.** What they find is fixed or answered.
 5. **A pull request, merged by the queue (RT5).** Run `bun run test:fast` before pushing (RT6).
    Open a pull request and queue it with `gh pr merge --auto --squash` once the roles have been
@@ -104,7 +107,7 @@ A change is merged when its tests pass and what the roles found is fixed or answ
 
 `.github/workflows/test.yml` uses tiered checks behind one required check, `ci` (`contract/the-release-trains.md`, RT1 to RT6):
 
-- **On a pull request (`pull_request`)**: `scripts/ci/tier.ts` plans the fast tier on Ubuntu (`ATOM_TEST_TIER=fast`, under five minutes: typecheck + tests on a new store, skipping Chrome). Changes to the kernel, store, fixtures, `contract/**`, `.bun-version`, `bun.lock`, or `package.json` widen it with one Ubuntu leg per store format (`ATOM_TEST_FORMATS=<n> bun test src/kernel/kernel.test.ts`, RT2). Docs-only changes (`.justai/**`, `**/*.md` other than `CHANGELOG.md`, `LICENSE`) skip all legs. A new push cancels the pull request's earlier in-flight run.
+- **On a pull request (`pull_request`)**: `scripts/ci/tier.ts` plans the fast tier on Ubuntu (`ATOM_TEST_TIER=fast`, under five minutes: typecheck + tests on a new store, skipping Chrome), and `scripts/ci/changelog.ts` verifies RT10 changelog fragments (`changes/<issue-or-pr>.md`, refusing direct `CHANGELOG.md` edits on feature PRs and requiring a fragment or `no-changelog`/`Changelog: none` opt-out for user-visible paths). Changes to the kernel, store, fixtures, `contract/**`, `.bun-version`, `bun.lock`, or `package.json` widen it with one Ubuntu leg per store format (`ATOM_TEST_FORMATS=<n> bun test src/kernel/kernel.test.ts`, RT2). Docs-only changes (`.justai/**`, `**/*.md` other than `CHANGELOG.md` and `changes/*.md`, `changes/README.md`, `LICENSE`) skip all legs. A new push cancels the pull request's earlier in-flight run.
 - **In the merge queue (`merge_group`), nightly (`schedule`), and on demand (`workflow_dispatch`)**: the full tier runs on Ubuntu and macOS (`ATOM_TEST_TIER=full`: typecheck, every test across every store format and Chrome, `bun bench/targets.ts 3`, and DI14's idle bound `bun run build` + `bun scripts/check-idle.ts --bin ./avioos`). A failure on `main` (`schedule` or `workflow_dispatch`) opens or updates a `main-red` issue (RT4). macOS runs on `macos-26` (or `vars.RUNNER_MACOS` when set), matching the macOS 26 (Tahoe) Apple silicon floor (A56).
 
 Before opening a pull request, run the full local preflight across macOS and Linux Docker in parallel (every PR body carries the printed `Preflight PASS (...)` summary line so the merge queue confirms rather than discovers):
