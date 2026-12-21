@@ -180,6 +180,7 @@ export interface UpdateRoutesAt {
   passiveAskerOf: AskerOf;
   guard: Guard;
   proof: (req: Request, user: Id, body: JsonObject) => Promise<void>;
+  log?: Log;
   options?: UpdatesOptions;
 }
 
@@ -299,6 +300,7 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
           }
 
           if (outcome.updated) {
+            at.log?.info(`system update: ${outcome.from} -> ${outcome.to}`);
             // DI10: start asynchronous restart without waiting for it so `202` flushes and Atom closes its store on signal.
             // Restart OTHER running local profiles first so restarting self does not cut short sibling restarts!
             const restartTimer = setTimeout(() => {

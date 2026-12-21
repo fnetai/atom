@@ -240,7 +240,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       await upgradeSeed(kernel, seed, log);
 
       // The origin and the cookie are known once the port is: before any request is answered.
-      const gate = gateOf(kernel, key.key, startingServer !== null ? startingServer.origin : "http://localhost:0", settings.plainHttp, settings.profileName);
+      const gate = gateOf(kernel, key.key, startingServer !== null ? startingServer.origin : "http://localhost:0", settings.plainHttp, settings.profileName, log);
       if (pgStore) {
         await setupCodeFor(gate, settings.store, log, options.terminal ?? Boolean(process.stdout.isTTY), settings.recover, settings.cache);
       }
@@ -422,12 +422,12 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const searchRate = new SearchRate(options.flows?.now);
     const routes = merged(
       atomRoutes(kernel, asking, agentReads),
-      changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker), clock, options.agentTrail?.limits, agentReads),
+      changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker), clock, options.agentTrail?.limits, agentReads, log),
       signInRoutes(gate, asking),
       yourRoutes(gate),
       agentRoutes(gate, clock, gateway, agentReads),
       heldCallRoutes({ gate, askerOf: asking, gateway, flows, runs, flowSeconds: settings.flowSeconds, heldCalls, agentTrailLimits: options.agentTrail?.limits }),
-      registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker)),
+      registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker), log),
       gatewayRoutes(kernel, asking, unpacked, flows, gateway.names),
       // TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14).
       triggerRoutes(kernel, asking, options.flows?.now ?? (() => Date.now()), LONGEST_FIRING_MS),
@@ -445,7 +445,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         agentReads,
         agentTrailLimits: options.agentTrail?.limits,
       }),
-      flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
+      flowRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, log, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
       vaultRoutes({
         kernel,
         key: key.key,
@@ -464,6 +464,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         passiveAskerOf: passiveAsking,
         guard: (req, asker) => guarded(gate, req, asker),
         proof: (req, user, body) => proven(gate, req, user, body),
+        log,
         options: options.updates,
       }),
       notificationRoutes({

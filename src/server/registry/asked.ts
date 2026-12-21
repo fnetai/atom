@@ -7,7 +7,7 @@ import type { Asker } from "../asker";
 import type { Files } from "./files/folder";
 import { readable, type AskerOf } from "../atoms";
 import type { Guard } from "../changes";
-import type { Params } from "../serve";
+import type { Log, Params } from "../serve";
 import { readName, readScope } from "./names";
 import type { Place } from "./places";
 import { readVersion } from "./versions";
@@ -18,6 +18,7 @@ export interface Registry {
   askerOf: AskerOf;
   guard: Guard;
   archives: Archives;
+  log?: Log;
 }
 
 /** G16 to G21: where the archives are kept, and what they are held to. */

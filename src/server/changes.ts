@@ -9,7 +9,7 @@ import { LOOK_AT_MOST, type AgentTrailLimits, type KernelReader, type KernelWrit
 import { askedBy, may, type Asker } from "./asker";
 import { administratorsGroup, endAllOf, forgetUser, isAdministrator, KEPT_OF_ADMINISTRATORS } from "./store/users";
 import { out, readable, shownTo, type AskerOf } from "./atoms";
-import { answer, failure, STATUS, type Params, type Routes } from "./serve";
+import { answer, failure, STATUS, type Log, type Params, type Routes } from "./serve";
 import { typesOnCreate, typesOnMove, typesOnRemove, typesOnUpdate } from "./types/check";
 import { TypeRefusal } from "./types/refusal";
 import { keptType } from "./types/written";
@@ -89,6 +89,7 @@ export function changeRoutes(
   now: () => number = () => Date.now(),
   agentTrailLimits?: AgentTrailLimits,
   agentReads?: AgentReads,
+  log?: Log,
 ): Routes {
   const asking = async (req: Request): Promise<Asker> => {
     const asker = await askerOf(req);
@@ -108,7 +109,15 @@ export function changeRoutes(
         const asker = await asking(req);
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
         const held = holdOf(asker, body, req);
-        return await changing(kernel, asker, tx => create(tx, asker, gateway, body, held, trailOf(held)));
+        let createdTrigger: Id | null = null;
+        const res = await changing(kernel, asker, async tx => {
+          const out = await createAtom(tx, asker, gateway, body, held, trailOf(held));
+          if (isHeldNotice(out)) return answer(out, 202);
+          if (out.type === "trigger") createdTrigger = out.id;
+          return shownTo(tx, asker, out, 201);
+        });
+        if (res.status < 400 && createdTrigger !== null) log?.info(`trigger created: id=${createdTrigger}`);
+        return res;
       },
     },
     "/api/v1/atoms/:id": {
@@ -116,18 +125,29 @@ export function changeRoutes(
         const asker = await asking(req);
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
         const held = holdOf(asker, body, req);
-        return await changing(kernel, asker, tx => update(tx, asker, gateway, id!, body, expected(req), held, trailOf(held)));
+        let updatedTrigger: Id | null = null;
+        const res = await changing(kernel, asker, async tx => {
+          const out = await updateAtom(tx, asker, gateway, id!, body, expected(req), held, trailOf(held));
+          if (isHeldNotice(out)) return answer(out, 202);
+          if (out.type === "trigger") updatedTrigger = out.id;
+          return shownTo(tx, asker, out);
+        });
+        if (res.status < 400 && updatedTrigger !== null) log?.info(`trigger updated: id=${updatedTrigger}`);
+        return res;
       },
       DELETE: async (req, { id }) => {
         const asker = await asking(req);
         const held = holdOf(asker, undefined, req);
         let removedUser: Id | null = null;
+        let removedTrigger: Id | null = null;
         const res = await changing(kernel, asker, async tx => {
           const out = await remove(tx, asker, id!, held, trailOf(held));
           if (out.removedUser !== null) removedUser = out.removedUser;
+          if (out.removedType === "trigger" && out.removedId !== null) removedTrigger = out.removedId;
           return out.response;
         });
         if (removedUser !== null) agentReads?.dropOwner(removedUser);
+        if (res.status < 400 && removedTrigger !== null) log?.info(`trigger removed: id=${removedTrigger}`);
         return res;
       },
     },
@@ -174,11 +194,6 @@ export async function changing(kernel: KernelWriter, asker: Asker, work: (tx: Wr
 }
 
 // ---- What each request asks ----
-
-async function create(kernel: KernelWriter, asker: Asker, gateway: Gateway, body: JsonObject, held?: HoldContext, trail?: TrailContext): Promise<Response> {
-  const res = await createAtom(kernel, asker, gateway, body, held, trail);
-  return isHeldNotice(res) ? answer(res, 202) : shownTo(kernel, asker, res, 201);
-}
 
 /** W2, W3, T8, C3, AG7–AG9, AG13: shared domain helper for REST `POST /api/v1/atoms` and MCP `atom_create` (MC5). */
 export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Gateway, body: JsonObject, held?: HoldContext, trail?: TrailContext): Promise<Atom | HeldCallNotice> {
@@ -285,11 +300,6 @@ export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
   if (made.type === GRANT_LIST && lists !== null && made.parent_id === lists.id) await administratorsIn(kernel, made, asker);
   if (made.type === USER && made.parent_id === (await kernel.byUrn("users"))?.id) await welcome(kernel, made, asker);
   return made;
-}
-
-async function update(kernel: KernelWriter, asker: Asker, gateway: Gateway, id: Id, body: JsonObject, expecting: number | undefined, held?: HoldContext, trail?: TrailContext): Promise<Response> {
-  const res = await updateAtom(kernel, asker, gateway, id, body, expecting, held, trail);
-  return isHeldNotice(res) ? answer(res, 202) : shownTo(kernel, asker, res);
 }
 
 /** W2, W3, W8, T8, C3, AG7–AG9, AG13: shared domain helper for REST `PATCH /api/v1/atoms/:id` and MCP `atom_update` (MC5). */
@@ -504,14 +514,14 @@ export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gate
   return moved;
 }
 
-async function remove(kernel: KernelWriter, asker: Asker, id: Id, held?: HoldContext, trail?: TrailContext): Promise<{ response: Response; removedUser: Id | null }> {
+async function remove(kernel: KernelWriter, asker: Asker, id: Id, held?: HoldContext, trail?: TrailContext): Promise<{ response: Response; removedUser: Id | null; removedId: Id | null; removedType: string | null }> {
   const res = await removeAtom(kernel, asker, id, held, trail);
-  if (isHeldNotice(res)) return { response: answer(res, 202), removedUser: null };
-  return { response: answer({ removed: res.removed }), removedUser: res.removedUser ?? null };
+  if (isHeldNotice(res)) return { response: answer(res, 202), removedUser: null, removedId: null, removedType: null };
+  return { response: answer({ removed: res.removed }), removedUser: res.removedUser ?? null, removedId: res.removed, removedType: res.removedType };
 }
 
 /** W2, W3, W23, P22, T10, C3, AG7–AG9, AG13: shared domain helper for REST `DELETE /api/v1/atoms/:id` and MCP `atom_delete` (MC5). */
-export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id, held?: HoldContext, trail?: TrailContext): Promise<{ removed: Id; removedUser?: Id } | HeldCallNotice> {
+export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id, held?: HoldContext, trail?: TrailContext): Promise<{ removed: Id; removedUser?: Id; removedType: string } | HeldCallNotice> {
   const atom = await reach(kernel, asker, await kernel.get(id));
   // AG3: an agent is refused what MCP refuses (MC8), on this door too.
   if (asker.agent !== undefined) await refuseRemove(kernel, atom);
@@ -597,7 +607,7 @@ export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id, hel
     },
     trail,
   );
-  return atom.type === USER ? { removed: id, removedUser: atom.id } : { removed: id };
+  return atom.type === USER ? { removed: id, removedUser: atom.id, removedType: atom.type } : { removed: id, removedType: atom.type };
 }
 
 // ---- What the requests share ----

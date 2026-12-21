@@ -10,6 +10,7 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 - Reading multiline atoms and flow outputs over MCP now preserves real newlines and tabs instead of replacing them with `␊` / `␉`, so updating an atom read over MCP no longer corrupts its text while dangerous control, BiDi, and Unicode Tag characters remain neutralized.
 - `avioos mcp` now recovers automatically when an idle MCP session expires (or the server restarts) by re-initializing the session, restoring active resource subscriptions, and retrying the failed call once instead of returning `HTTP 404` / `HTTP 400`.
 - **Waiting** now shows a quiet dismissible hint on a Mac when items are waiting and notifications are off — linking to **You › Notifications** when turned off in avioos, or pointing to **System Settings › Notifications** when denied by macOS.
+- Daily profile logs (`avioos logs`) now record metadata-only operational events (registry version changes, trigger changes, agent and key lifecycle, flow process start/stop/eviction, and updates/rollbacks — IDs, versions, and reasons only, never secrets or user-authored names), rolling over daily at UTC midnight without restarting.
 
 ## 0.1.0-beta.6
 

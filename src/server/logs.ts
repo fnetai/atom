@@ -1,7 +1,7 @@
 // DI5: daily rotated log files in a profile's `logs/` folder (owner-only 0700 dir, 0600 files,
 // one file a day `YYYY-MM-DD.log`, seven kept). Never relies on the system journal.
 
-import { chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { Log } from "./serve";
 
@@ -63,7 +63,8 @@ export function pruneDailyLogs(dir: string, keep = LOG_DAYS_KEPT): string[] {
 }
 
 function singleLine(text: string): string {
-  return text.replace(/[\r\n]+/g, " ");
+  // Replace ASCII/Unicode line separators with spaces and strip C0/C1 control characters (including ANSI ESC).
+  return text.replace(/[\r\n\u2028\u2029]+/g, " ").replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
 }
 
 /**
@@ -87,15 +88,11 @@ export function dailyLogger(dir: string, options: DailyLoggerOptions = {}): Log 
       const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0);
       const fd = openSync(file, flags, 0o600);
       try {
+        const st = fstatSync(fd);
+        if (st.isFile() && (st.mode & 0o077) !== 0) fchmodSync(fd, 0o600);
         writeSync(fd, line, null, "utf8");
       } finally {
         closeSync(fd);
-      }
-      try {
-        const st = lstatSync(file);
-        if (st.isFile() && !st.isSymbolicLink() && (st.mode & 0o077) !== 0) chmodSync(file, 0o600);
-      } catch {
-        // Ignore chmod race.
       }
       if (day !== lastDay) {
         lastDay = day;
@@ -108,15 +105,28 @@ export function dailyLogger(dir: string, options: DailyLoggerOptions = {}): Log 
 
   return {
     info(line: string): void {
+      const clean = singleLine(line);
       // Never persist interactive setup codes into the 7-day rotated log file.
-      if (!line.startsWith("the setup code: ")) write("info", line);
-      if (echo) console.log(`${prefix}: ${line}`);
+      if (!line.startsWith("the setup code: ")) write("info", clean);
+      if (echo) {
+        try {
+          console.log(`${prefix}: ${clean}`);
+        } catch {
+          // Never crash the server on a closed stdout pipe (e.g. EPIPE).
+        }
+      }
     },
     error(line: string, error?: unknown): void {
       const detail = error instanceof Error ? ` ${JSON.stringify(error.stack ?? error.message)}` : "";
-      const full = `${line}${detail}`;
+      const full = singleLine(`${line}${detail}`);
       write("error", full);
-      if (echo) console.error(`${prefix}: ${full}`);
+      if (echo) {
+        try {
+          console.error(`${prefix}: ${full}`);
+        } catch {
+          // Never crash the server on a closed stderr pipe (e.g. EPIPE).
+        }
+      }
     },
   };
 }

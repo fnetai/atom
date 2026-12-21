@@ -26,7 +26,9 @@ export const READY_MS = 10_000;
 export const IDLE_MS = 5 * 60_000;
 /** F10: how long after it was told to stop a run has to have ended. */
 export const STOP_MS = 1000;
-/** F11: so many ends of its own within so long, and a process is not started again for as long. */
+/** DI5, F14: per-minute cap on flow process lifecycle info logs so eviction/timeout thrashing cannot fill the daily log. */
+export const POOL_LOG_WINDOW_MS = 60_000;
+export const POOL_LOG_MAX_PER_WINDOW = 30;
 export const ENDS = 3;
 export const ENDS_MS = 60_000;
 /** F5: what a crash left in `running` for so long goes when Atom starts. */
@@ -238,6 +240,8 @@ interface Kept {
   started: number;
   /** When a run was last asked of it. */
   asked: number;
+  /** DI5: initial `entry@version` that started this process (IDs only, never user-authored names). */
+  primary: string;
   /** The versions whose `runs` it was started and asked for. */
   sources: Map<string, { entry: Id; version: string }>;
   /** Atom ended it itself (F6, F10): not counted (F11). */
@@ -370,9 +374,37 @@ export function openFlows(at: Keeping): Flows {
   const heldUntil = new Map<string, HeldRecord>();
   const ends = new Map<string, number[]>();
   const lifecycleListeners = new Set<(event: PoolLifecycleEvent) => void>();
+  let logWindowStart = at.now();
+  let logWindowCount = 0;
+  let logSuppressed = 0;
   let root: string | null = null;
   let made: string | null = null;
   if (at.folder !== null) swept(join(at.folder, "running"), at.now());
+
+  /** DI5, F14: non-fatal, rate-limited lifecycle info logger (shutdown/changed exempt from throttling). */
+  function logLifecycle(line: string, exempt = false): void {
+    if (at.log === undefined) return;
+    try {
+      const now = at.now();
+      if (now - logWindowStart >= POOL_LOG_WINDOW_MS) {
+        if (logSuppressed > 0) {
+          const count = logSuppressed;
+          logSuppressed = 0;
+          at.log.info(`flow process log suppressed: count=${count}`);
+        }
+        logWindowStart = now;
+        logWindowCount = 0;
+      }
+      if (!exempt && logWindowCount >= POOL_LOG_MAX_PER_WINDOW) {
+        logSuppressed++;
+        return;
+      }
+      if (!exempt) logWindowCount++;
+      at.log.info(line);
+    } catch {
+      // Never allow a failing logger to leak a child process or disrupt pool state.
+    }
+  }
 
   function emitLifecycle(event: PoolLifecycleEvent): void {
     for (const listener of [...lifecycleListeners]) {
@@ -425,12 +457,19 @@ export function openFlows(at: Keeping): Flows {
   }
 
   /** F6: ended by Atom itself: its group, and its place given up at once. */
-  function end(one: Kept): void {
+  function end(one: Kept, reason: "evicted" | "idle" | "changed" | "timeout" | "unloadable" | "shutdown"): void {
+    const hadProcess = !one.ended && one.process !== null;
     one.byAtom = true;
     one.ended = true;
     forget(one);
     one.process?.end();
     notifyExit(one);
+    if (hadProcess) {
+      logLifecycle(
+        `flow process ${reason === "evicted" ? "evicted" : "stopped"}: ${one.primary} reason=${reason}`,
+        reason === "shutdown" || reason === "changed",
+      );
+    }
   }
 
   /** F11: it ended: the runs on their way in it failed, and an end of its own is counted. */
@@ -510,7 +549,7 @@ export function openFlows(at: Keeping): Flows {
         one.process?.send({ secret: req.id, failed: true });
         one.process?.send({ stop: req.id });
         const stopTimer = setTimeout(() => {
-          if (one.runs.has(req.id)) end(one);
+          if (one.runs.has(req.id)) end(one, "timeout");
         }, STOP_MS);
         stopTimer.unref?.();
         active.stopTimer = stopTimer;
@@ -604,6 +643,7 @@ export function openFlows(at: Keeping): Flows {
       notifyExit(one);
       throw error;
     }
+    logLifecycle(`flow process started: ${one.primary}`);
     const late = setTimeout(() => say(false), at.readyMs);
     const ready = await loaded;
     clearTimeout(late);
@@ -611,7 +651,7 @@ export function openFlows(at: Keeping): Flows {
     // F6, F11: it did not say in time that it loaded, or ended first: not started again for a minute.
     heldUntil.set(one.key, { until: at.now() + ENDS_MS, file: one.file, sources: new Map(one.sources) });
     emitLifecycle("held");
-    end(one);
+    end(one, "unloadable");
     return { kind: "unloadable" };
   }
 
@@ -631,6 +671,7 @@ export function openFlows(at: Keeping): Flows {
       runs: new Map(),
       started: now,
       asked: now,
+      primary: `${asked.entry}@${asked.version}`,
       sources: new Map(),
       byAtom: false,
       ended: false,
@@ -662,7 +703,7 @@ export function openFlows(at: Keeping): Flows {
         one.process!.send({ stop: id });
         // A second later a run that has not ended ends with its process, and with every run on its way in it.
         const stopTimer = setTimeout(() => {
-          if (one.runs.has(id)) end(one);
+          if (one.runs.has(id)) end(one, "timeout");
         }, STOP_MS);
         stopTimer.unref?.();
         active.stopTimer = stopTimer;
@@ -703,7 +744,7 @@ export function openFlows(at: Keeping): Flows {
         // F6: one more takes the place of the one asked longest ago that has no run on its way.
         const idle = [...kept.values()].filter(other => other.runs.size === 0 && other.waiting === 0).sort((a, b) => a.asked - b.asked)[0];
         if (idle === undefined) return { kind: "busy" };
-        end(idle);
+        end(idle, "evicted");
       }
       one = begin(asked, isolated);
     }
@@ -797,7 +838,7 @@ export function openFlows(at: Keeping): Flows {
       for (const one of [...kept.values()]) {
         if (one.ended || one.process === null) continue;
         if (one.runs.size === 0 && one.waiting === 0 && now - one.asked >= IDLE_MS) {
-          end(one);
+          end(one, "idle");
           continue;
         }
         // F6: no version that may run says its archive and its file any more.
@@ -806,7 +847,7 @@ export function openFlows(at: Keeping): Flows {
         }
         if (one.ended) continue;
         if (one.sources.size === 0) {
-          end(one);
+          end(one, "changed");
           continue;
         }
         // VT6: when a version is given secrets, the shared process it ran in is ended at the next look.
@@ -820,7 +861,7 @@ export function openFlows(at: Keeping): Flows {
           }
           if (one.ended) continue;
           if (anySecrets) {
-            end(one);
+            end(one, "changed");
             continue;
           }
         }
@@ -829,7 +870,7 @@ export function openFlows(at: Keeping): Flows {
           const has = (await at.hasSecrets?.(one.entry, one.version)) ?? false;
           if (one.ended) continue;
           if (!has && one.runs.size === 0 && one.waiting === 0) {
-            end(one);
+            end(one, "changed");
             continue;
           }
         }
@@ -893,7 +934,7 @@ export function openFlows(at: Keeping): Flows {
     },
     async stop() {
       const all = [...kept.values()];
-      for (const one of all) end(one);
+      for (const one of all) end(one, "shutdown");
       await Promise.all(all.map(one => one.process?.ended));
       if (made !== null) rmSync(made, { recursive: true, force: true });
       root = made = null;

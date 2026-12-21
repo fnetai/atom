@@ -79,6 +79,7 @@ export const makeOwnToken = (gate: Gate): Handler => async req => {
   await kernel.reading(tx => tokenSpec(tx, asker, body));
   await proven(gate, req, asker.user, body);
   const { token, atom } = await writingAs(kernel, asker, async tx => makeToken(tx, asker.user, await tokenSpec(tx, asker, body)));
+  gate.log?.info(`key created: id=${atom.id}`);
   return answer({ token, ...shownToken(atom) }, 201);
 };
 
@@ -86,11 +87,12 @@ export const makeOwnToken = (gate: Gate): Handler => async req => {
 export const endOneToken = (gate: Gate): Handler => async (req, { id }) => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
-  const count = await writingAs(kernel, asker, async tx => {
+  const { count, tokenId } = await writingAs(kernel, asker, async tx => {
     const token = await own(tx, "tokens", TOKEN, asker.user, id!);
     if (token === null) throw new AtomError("atom.not_found");
-    return (await endToken(tx, token, "ended by its user")) ? 1 : 0;
+    return { count: (await endToken(tx, token, "ended by its user")) ? 1 : 0, tokenId: token.id };
   });
+  if (count > 0) gate.log?.info(`key revoked: id=${tokenId}`);
   return answer({ ended: count });
 };
 
@@ -99,6 +101,7 @@ export const endAllOwnTokens = (gate: Gate): Handler => async req => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
   const count = await writingAs(kernel, asker, tx => endTokens(tx, asker.user, "ended by its user"));
+  if (count > 0) gate.log?.info(`keys revoked: count=${count}`);
   return answer({ ended: count });
 };
 

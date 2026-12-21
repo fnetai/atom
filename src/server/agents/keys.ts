@@ -59,11 +59,13 @@ export const makeKey = (gate: Gate, clock: () => number = () => Date.now()): Han
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
   await kernel.reading(async tx => keySpec(tx, asker, await ownAgent(tx, asker, id!), body, clock()));
   await proven(gate, req, asker.user, body);
-  const { token, atom } = await writingAs(kernel, asker, async tx => {
+  const { token, atom, agentId } = await writingAs(kernel, asker, async tx => {
     const agent = await ownAgent(tx, asker, id!);
     const now = clock();
-    return makeAgentKey(tx, asker.user, agent, await keySpec(tx, asker, agent, body, now), now);
+    const minted = await makeAgentKey(tx, asker.user, agent, await keySpec(tx, asker, agent, body, now), now);
+    return { ...minted, agentId: agent.id };
   });
+  gate.log?.info(`agent key created: agent=${agentId} id=${atom.id}`);
   return answer({ token, ...shownKey(atom) }, 201);
 };
 
@@ -71,11 +73,12 @@ export const makeKey = (gate: Gate, clock: () => number = () => Date.now()): Han
 export const endKey = (gate: Gate): Handler => async (req, { id, key }) => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
-  const ended = await writingAs(kernel, asker, async tx => {
+  const { ended, agentId, keyId } = await writingAs(kernel, asker, async tx => {
     const agent = await ownAgent(tx, asker, id!);
     const found = (await keysOf(tx, asker.user, agent.id)).find(one => one.id === (key as Id));
     if (found === undefined) throw new AtomError("atom.not_found");
-    return (await endToken(tx, found, "ended by its owner")) ? 1 : 0;
+    return { ended: (await endToken(tx, found, "ended by its owner")) ? 1 : 0, agentId: agent.id, keyId: found.id };
   });
+  if (ended > 0) gate.log?.info(`agent key revoked: agent=${agentId} id=${keyId}`);
   return answer({ ended });
 };

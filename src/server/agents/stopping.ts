@@ -20,11 +20,12 @@ export const stopOwnAgent = (gate: Gate, clock: () => number = () => Date.now())
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
   // Outermost tx has `ws.by === null` so already-expired waiting calls end `expired` by nobody (C3) while owner stop writes as `asker.user`.
-  const agent = await kernel.transaction(async tx => {
-    const agent = await ownAgent(tx, asker, id!);
-    await stopAgent(tx, agent, asker.user, asker.user, "stopped by its owner", clock());
-    return (await tx.get(agent.id))!;
+  const { agent, changed } = await kernel.transaction(async tx => {
+    const found = await ownAgent(tx, asker, id!);
+    const stoppedNow = await stopAgent(tx, found, asker.user, asker.user, "stopped by its owner", clock());
+    return { agent: (await tx.get(found.id))!, changed: stoppedNow };
   });
+  if (changed) gate.log?.info(`agent stopped: id=${agent.id}`);
   return answer(shownAgent(agent, clock()));
 };
 
@@ -33,6 +34,7 @@ export const stopOwnAgents = (gate: Gate, clock: () => number = () => Date.now()
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
   const stopped = await kernel.transaction(tx => stopAllOf(tx, asker.user, asker.user, "stopped by its owner", clock()));
+  if (stopped > 0) gate.log?.info(`agents stopped: count=${stopped}`);
   return answer({ stopped });
 };
 
@@ -56,17 +58,21 @@ export const startOwnAgent = (gate: Gate, clock: () => number = () => Date.now()
   });
   await proven(gate, req, asker.user, body);
   // Outermost tx has `ws.by === null` so `stoppedIfLapsed` writes by nobody (C3, AG11), while owner's own writes pass `asker.user`.
-  const agent = await kernel.transaction(async tx => {
+  const { agent, startedNow } = await kernel.transaction(async tx => {
     const now = clock();
     // AG11: its keys end for good first, whether it was stopped or its time ended: starting again gives it none.
-    const agent = await stoppedIfLapsed(tx, await ownAgent(tx, asker, id!), asker.user, now);
-    if (stoppedAt(agent, now) === null) return agent;
-    await stopAgent(tx, agent, asker.user, asker.user, "stopped by its owner", now);
-    const fresh = (await tx.get(agent.id))!;
+    const found = await stoppedIfLapsed(tx, await ownAgent(tx, asker, id!), asker.user, now);
+    if (stoppedAt(found, now) === null) return { agent: found, startedNow: false };
+    await stopAgent(tx, found, asker.user, asker.user, "stopped by its owner", now);
+    const fresh = (await tx.get(found.id))!;
     const until = asked(now, Date.parse(String(fresh.doc.until)));
     const { stopped: _, ...doc } = fresh.doc;
-    return tx.update(fresh.id, { doc: { ...doc, stopped: null, until: iso(until), widened: iso(now) }, expecting: fresh.revision }, asker.user);
+    return {
+      agent: await tx.update(fresh.id, { doc: { ...doc, stopped: null, until: iso(until), widened: iso(now) }, expecting: fresh.revision }, asker.user),
+      startedNow: true,
+    };
   });
+  if (startedNow) gate.log?.info(`agent started: id=${agent.id}`);
   return answer(shownAgent(agent, clock()));
 };
 
@@ -97,13 +103,14 @@ export const listEveryAgent = (gate: Gate, clock: () => number = () => Date.now(
 export const stopAnyAgent = (gate: Gate, clock: () => number = () => Date.now()): Handler => async (req, { id }) => {
   const { kernel } = gate;
   const asker = await withSession(gate, req, true);
-  const agent = await kernel.transaction(async tx => {
+  const { agent, changed } = await kernel.transaction(async tx => {
     if (!(await isActiveAdministrator(tx, asker))) throw new AtomError("permission.denied", "system.edit");
     const found = await agentOf(tx, id!);
     if (found === null) throw new AtomError("atom.not_found");
-    await stopAgent(tx, found.agent, found.owner.id, asker.user, "stopped by an administrator", clock());
-    return (await tx.get(found.agent.id))!;
+    const stoppedNow = await stopAgent(tx, found.agent, found.owner.id, asker.user, "stopped by an administrator", clock());
+    return { agent: (await tx.get(found.agent.id))!, changed: stoppedNow };
   });
   const { id: agentId, name, stopped } = shownAgent(agent, clock());
+  if (changed) gate.log?.info(`agent stopped: id=${agentId} by=admin`);
   return answer({ id: agentId, name, stopped });
 };
