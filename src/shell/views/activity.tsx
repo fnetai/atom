@@ -49,7 +49,10 @@ import {
   triggersError,
   triggersList,
   triggersNext,
+  type ActivityPayloadPreview,
+  type ActivityRunInput,
   type ActivityRunItem,
+  type ActivityRunResult,
   type ActivityTriggerItem,
   type RunsFilter,
 } from "../activity-data";
@@ -70,6 +73,7 @@ import {
   type StatusIconKind,
   type Tone,
 } from "../activity-words";
+import { escapeWireJson } from "../../shared/shown";
 import { canGoBackTo, go, refocusPending, replacePath, syncDocumentTitle, up } from "../address";
 import { stepUpFromGone } from "../address-routes";
 import { announce, asShown, plainShown } from "../announce";
@@ -205,6 +209,177 @@ function triggerBackFromState(split: boolean): string | null {
 }
 
 /** AC10: Run detail view with Waiting handoff and cooperative Cancel run confirmation sheet. */
+function formatPayloadJson(value: unknown): string {
+  const raw = JSON.stringify(value, null, 2) ?? "null";
+  return escapeWireJson(raw).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+
+function isEmptyInputPreview(preview?: ActivityPayloadPreview): boolean {
+  if (preview === undefined) return true;
+  if (preview.truncated === true || preview.redacted === true) return false;
+  if (preview.value === undefined) return true;
+  if (typeof preview.value === "object" && preview.value !== null && !Array.isArray(preview.value)) {
+    return Object.keys(preview.value).length === 0;
+  }
+  return false;
+}
+
+function payloadNoteText(preview: Pick<ActivityPayloadPreview, "truncated" | "redacted">): string | null {
+  if (preview.truncated && preview.redacted) return "Showing a shortened preview. Sensitive fields hidden.";
+  if (preview.truncated) return "Showing a shortened preview.";
+  if (preview.redacted) return "Sensitive fields hidden.";
+  return null;
+}
+
+function runChangeVerb(kind: string): ComponentChildren {
+  if (kind === "created") return "Created";
+  if (kind === "updated") return "Changed";
+  if (kind === "moved") return "Moved";
+  if (kind === "removed" || kind === "deleted") return "Deleted";
+  return <bdi dir="auto">{plainShown(asWords(kind))}</bdi>;
+}
+
+function PayloadPreviewBlock({ preview, label }: { preview: ActivityPayloadPreview; label: string }) {
+  const note = payloadNoteText(preview);
+  return (
+    <>
+      <pre class="run-payload-code" dir="ltr" tabIndex={0} aria-label={label}>
+        {formatPayloadJson(preview.value)}
+      </pre>
+      {note ? <p class="run-payload-note">{note}</p> : null}
+    </>
+  );
+}
+
+function RunInputSection({ input, split }: { input: ActivityRunInput; split: boolean }) {
+  const hasRequest = input.request !== undefined;
+  const hasQuery = hasRequest && !isEmptyInputPreview(input.request!.query);
+  const hasTrigger = input.trigger !== undefined;
+  const hasParams = !isEmptyInputPreview(input.params);
+  const hasMessage = input.message !== undefined;
+  if (!(hasRequest || hasTrigger || hasParams || hasMessage)) return null;
+
+  const SectionHeading = split ? "h3" : "h2";
+  const req = input.request;
+  const trig = input.trigger;
+  const msg = input.message;
+
+  return (
+    <section class="section" aria-labelledby="activity-run-input">
+      <div class="section-head">
+        <SectionHeading id="activity-run-input" class="section-heading">
+          Input
+        </SectionHeading>
+      </div>
+      <div class="run-payload-card">
+        {req ? (
+          <>
+            <div class="run-payload-row">
+              <div class="run-payload-row-head">
+                <p class="run-payload-label">Request</p>
+                <span class="run-payload-mono-line" dir="ltr">
+                  <bdi dir="auto">{plainShown(req.method)}</bdi>{" "}
+                  <bdi dir="auto">{plainShown(req.path)}</bdi>
+                </span>
+              </div>
+            </div>
+            {hasQuery ? (
+              <div class="run-payload-block">
+                <p class="run-payload-label">Query</p>
+                <PayloadPreviewBlock preview={req.query!} label="Query JSON" />
+              </div>
+            ) : null}
+          </>
+        ) : null}
+
+        {trig ? (
+          trig.kind === "time" ? (
+            <div class="run-payload-row">
+              <div class="run-payload-row-head">
+                <p class="run-payload-label">Scheduled for</p>
+                <p class="run-payload-value">
+                  {Number.isNaN(Date.parse(trig.due)) ? <bdi dir="auto">{plainShown(trig.due)}</bdi> : saidWhenFully(trig.due)}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div class="run-payload-block">
+              <div class="run-payload-row-head">
+                <p class="run-payload-label">Changes</p>
+                <p class="run-payload-value">{trig.count === 1 ? "1 change" : `${trig.count} changes`}</p>
+              </div>
+              {trig.missed ? <p class="run-payload-note">Some earlier changes may have been missed.</p> : null}
+              {trig.changes && trig.changes.length > 0 ? (
+                <ul class="run-change-list" aria-label="Trigger changes">
+                  {trig.changes.map((ch, idx) => (
+                    <li key={`${idx}-${ch.at}-${ch.atom?.id ?? ""}`} class="run-change-item">
+                      <span>
+                        {runChangeVerb(ch.kind)}{" "}
+                        {ch.atom ? <bdi dir="auto">{plainShown(ch.atom.name)}</bdi> : "an atom you can’t see"}
+                      </span>
+                      <span class="run-change-time">
+                        {Number.isNaN(Date.parse(ch.at)) ? <bdi dir="auto">{plainShown(ch.at)}</bdi> : saidWhenFully(ch.at)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {trig.truncated || (trig.changes && trig.count > trig.changes.length) ? (
+                <p class="run-payload-note">Showing a shortened preview.</p>
+              ) : null}
+            </div>
+          )
+        ) : null}
+
+        {hasParams ? (
+          <div class="run-payload-block">
+            <p class="run-payload-label">Parameters</p>
+            <PayloadPreviewBlock preview={input.params!} label="Parameters JSON" />
+          </div>
+        ) : null}
+
+        {msg ? (
+          <div class="run-payload-block">
+            <div class="run-payload-row-head">
+              <p class="run-payload-label">Message</p>
+              <p class="run-payload-value">
+                <bdi dir="auto">{plainShown(msg.name)}</bdi>
+                {" · "}
+                <span class="run-change-time">
+                  {Number.isNaN(Date.parse(msg.at)) ? <bdi dir="auto">{plainShown(msg.at)}</bdi> : saidWhenFully(msg.at)}
+                </span>
+              </p>
+            </div>
+            {!isEmptyInputPreview(msg.data) ? <PayloadPreviewBlock preview={msg.data!} label="Message data JSON" /> : null}
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+function RunResultSection({ result, split }: { result: ActivityRunResult; split: boolean }) {
+  const SectionHeading = split ? "h3" : "h2";
+  return (
+    <section class="section" aria-labelledby="activity-run-result">
+      <div class="section-head">
+        <SectionHeading id="activity-run-result" class="section-heading">
+          Result
+        </SectionHeading>
+      </div>
+      <div class="run-payload-card">
+        {"empty" in result ? (
+          <p class="run-payload-empty">Returned nothing.</p>
+        ) : (
+          <div class="run-payload-block">
+            <PayloadPreviewBlock preview={result} label="Result JSON" />
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean }) {
   const [scrolled, setScrolled] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -483,6 +658,9 @@ function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean }) {
               </div>
             ) : null}
           </dl>
+
+          {run.input ? <RunInputSection input={run.input} split={split} /> : null}
+          {run.result ? <RunResultSection result={run.result} split={split} /> : null}
 
           {run.can_cancel ? (
             <List label="Run actions" inset>

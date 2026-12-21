@@ -19,6 +19,7 @@ import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
 import { AGENT, ownerFolderOf } from "./agents/kept";
+import { PAYLOAD_MAX_BYTES, sanitizePayloadValue } from "./activity/payload";
 import { makeAgentKey, makeToken } from "./store/tokens";
 
 const logLines: string[] = [];
@@ -799,6 +800,310 @@ describe("Activity AC1 & AC2: runs list, detail, visibility, buckets, cursors, r
     const otherAdmin = await createUser(env.kernel, "admin2", { admin: true });
     const otherSession = await makeSessionFor(env.atom, otherAdmin);
     expect((await http(env.atom, "GET", `/api/v1/activity/runs?state=all&after=${encodeURIComponent(page1.body.next)}`, { session: otherSession })).body.error).toBe("page.invalid");
+  });
+
+  test("AC2 (#205): bounded, redacted input & result on run detail only; RN15 & list unchanged; caller matrix, trigger.changes W3/P18, bounds & __proto__", async () => {
+    const env = await openEnv();
+    const adminSession = await makeSessionFor(env.atom, env.root);
+    const adminToken = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "system.list", "flow.run"]);
+    const adminNoFlowTok = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list"]);
+    const adminNoSysTok = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "flow.run"]);
+
+    // Non-admin trigger viewer WITH atom.get on BOTH triggers AND registry entry!
+    const trigViewer = await createUser(env.kernel, "viewer205");
+    await grantRole(env.kernel, env.triggers, trigViewer, "role/viewer");
+    await grantRole(env.kernel, env.entry, trigViewer, "role/viewer");
+    const trigViewerSession = await makeSessionFor(env.atom, trigViewer);
+
+    // Non-admin gateway viewer (must still receive 404 on address run detail).
+    const gwViewer = await createUser(env.kernel, "gwviewer205");
+    await grantRole(env.kernel, env.host, gwViewer, "role/viewer");
+    const gwViewerSession = await makeSessionFor(env.atom, gwViewer);
+
+    // Unscoped agent key owned by admin (must NEVER get payloads).
+    const agentTok = await env.kernel.transaction(async tx => {
+      const agentsFolder = await ownerFolderOf(tx, env.root, true);
+      const created = await tx.create({
+        parent_id: agentsFolder.id,
+        doc: {
+          name: "tmp-agent-205",
+          label: "agent-205",
+          type: AGENT,
+          permissions: ["atom.get", "atom.list", "address.open"],
+          atoms: null,
+          made: new Date(clock()).toISOString(),
+          until: new Date(clock() + 30 * 86_400_000).toISOString(),
+        },
+      });
+      const agent = await tx.update(created.id, { doc: { ...created.doc, name: created.id } });
+      return (await makeAgentKey(tx, env.root, agent, {
+        label: "k1",
+        permissions: ["atom.get", "atom.list", "address.open"],
+        atoms: null,
+        days: 7,
+      }, clock())).token;
+    });
+
+    // 1. Gateway address run with sensitive params, query keys, __proto__, PEM string, Bearer string, and large result.
+    const addrRes = await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.host, doc: { name: "pay205", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "steps" } } } },
+    });
+    expect(addrRes.status).toBe(201);
+    const bigText = "A".repeat(1200);
+    const rawBody = JSON.stringify({
+      amount: "12.5 EUR",
+      apiKey: "sk_live_secret_123",
+      webhook_secret: "whsec_999",
+      pem: "-----BEGIN PRIVATE KEY-----\nMIIE...\n-----END PRIVATE KEY-----",
+      authHeader: "Bearer eyJhbGciOiJIUzI1NiJ9.secret",
+      note: bigText,
+      legs: [
+        { wait: { for: ["finish"], key: true } },
+        {
+          returns: {
+            receipt: "ok-12.5",
+            clientSecret: "cs_test_secret",
+            nested: { a: { b: { c: { d: { e: { f: { g: "too-deep" } } } } } } },
+          },
+        },
+      ],
+    });
+    // Inject literal `"__proto__"` key into raw JSON payload to verify prototype-pollution safety.
+    const rawWithProto = `${rawBody.slice(0, -1)},"__proto__":{"polluted":true}}`;
+    const startAddr = await http(env.atom, "POST", "/pay205/orders/42?mode=live&key=q_secret_key&token=q_tok&auth=q_auth", {
+      host: "site.example.test",
+      token: adminToken,
+      rawBody: rawWithProto,
+      contentType: "application/json",
+    });
+    expect(startAddr.status).toBe(202);
+    const addrRunId: string = startAddr.body.run.id;
+
+    // Send wait-ending message -> while `owed`, `input.message` appears with `{ name, at, data }` (redacted, NO `by`, NO `asked`).
+    const msgRes = await http(env.atom, "POST", `/api/v1/runs/${addrRunId}/message`, {
+      token: adminToken,
+      body: { key: startAddr.body.tell.key, name: "finish", data: { approved: true, password: "p@ss" } },
+    });
+    expect(msgRes.status).toBe(202);
+
+    const owedDetail = await http(env.atom, "GET", `/api/v1/activity/runs/${addrRunId}`, { session: adminSession });
+    expect(owedDetail.status).toBe(200);
+    expect(owedDetail.body.run.result).toBeUndefined();
+    expect(owedDetail.body.run.input.message).toMatchObject({
+      name: "finish",
+      data: { value: { approved: true, password: "[redacted]" }, redacted: true },
+    });
+    expect(owedDetail.body.run.input.message.by).toBeUndefined();
+    expect(owedDetail.body.run.input.message.asked).toBeUndefined();
+
+    // Complete leg 2 so run finishes (`returned`).
+    await env.atom.runs.look();
+
+    // 1a. RN15 GET /api/v1/runs/<id> remains strictly unchanged (no params/request/trigger/kept/message/ask/input/result).
+    const rn15 = await http(env.atom, "GET", `/api/v1/runs/${addrRunId}`, { token: adminToken });
+    expect(rn15.status).toBe(200);
+    expect(rn15.body.state).toBe("returned");
+    expect(rn15.body.value.clientSecret).toBe("cs_test_secret"); // raw RN15 value untouched!
+    for (const k of ["params", "request", "trigger", "kept", "message", "ask", "input", "result"]) {
+      expect(rn15.body[k]).toBeUndefined();
+    }
+
+    // 1b. List endpoint GET /api/v1/activity/runs NEVER includes input or result.
+    const listAdmin = await http(env.atom, "GET", "/api/v1/activity/runs", { session: adminSession });
+    const listEntry = listAdmin.body.runs.find((r: any) => r.run.id === addrRunId);
+    expect(listEntry).toBeDefined();
+    expect(listEntry.input).toBeUndefined();
+    expect(listEntry.result).toBeUndefined();
+
+    // 1c. Caller matrix on GET /api/v1/activity/runs/<id>:
+    expect((await http(env.atom, "GET", `/api/v1/activity/runs/${addrRunId}`, { session: gwViewerSession })).status).toBe(404);
+    expect((await http(env.atom, "GET", `/api/v1/activity/runs/${addrRunId}`, { token: agentTok })).status).toBe(404);
+
+    // Active admin unbound token WITHOUT flow.run -> 200 metadata only, NO input, NO result!
+    const noFlowDetail = await http(env.atom, "GET", `/api/v1/activity/runs/${addrRunId}`, { token: adminNoFlowTok });
+    expect(noFlowDetail.status).toBe(200);
+    expect(noFlowDetail.body.run.input).toBeUndefined();
+    expect(noFlowDetail.body.run.result).toBeUndefined();
+
+    // Active admin session & unbound flow.run admin token -> 200 WITH bounded, redacted input + result!
+    for (const opts of [{ session: adminSession }, { token: adminToken }]) {
+      const det = await http(env.atom, "GET", `/api/v1/activity/runs/${addrRunId}`, opts);
+      expect(det.status).toBe(200);
+      const r = det.body.run;
+      expect(r.input.request.method).toBe("POST");
+      expect(r.input.request.path).toBe("/orders/42");
+      expect(r.input.request.query.value).toEqual({ mode: "live", key: "[redacted]", token: "[redacted]", auth: "[redacted]" });
+      expect(r.input.request.query.redacted).toBe(true);
+      expect(r.input.params.value.amount).toBe("12.5 EUR");
+      expect(r.input.params.value.apiKey).toBe("[redacted]");
+      expect(r.input.params.value.webhook_secret).toBe("[redacted]");
+      expect(r.input.params.value.pem).toBe("[redacted]");
+      expect(r.input.params.value.authHeader).toBe("[redacted]");
+      expect(r.input.params.value.note.length).toBeLessThanOrEqual(513);
+      expect(r.input.params.redacted).toBe(true);
+      expect(r.input.params.truncated).toBe(true);
+      expect(r.result.value.receipt).toBe("ok-12.5");
+      expect(r.result.value.clientSecret).toBe("[redacted]");
+      expect(r.result.redacted).toBe(true);
+      expect(r.result.truncated).toBe(true);
+      expect(Buffer.byteLength(JSON.stringify(r.input))).toBeLessThanOrEqual(PAYLOAD_MAX_BYTES);
+      expect(Buffer.byteLength(JSON.stringify(r.result))).toBeLessThanOrEqual(PAYLOAD_MAX_BYTES);
+      // Zero forbidden fields anywhere on run detail!
+      for (const bad of ["kept", "key", "waited", "ask", "asked", "asked_at", "by", "allowed_agent", "digest", "file", "scope"]) {
+        expect(r[bad]).toBeUndefined();
+      }
+      // Prototype was NEVER polluted!
+      expect(({} as any).polluted).toBeUndefined();
+    }
+
+    // 2. Change-triggered run: non-admin trigger viewer (even WITH entry read!) gets NO input/result;
+    //    admin gets W3/P18/C8-filtered `trigger.changes` (never `change.number`/`by`/`path`) and `atom: null` on unreadable/system atoms.
+    const watchedRes = await http(env.atom, "POST", A, {
+      session: adminSession,
+      body: { parent_id: null, doc: { name: "watched-205", type: "atom.folder" } },
+    });
+    const watchedId = watchedRes.body.id as Id;
+    await grantRole(env.kernel, watchedId, env.root, "role/owner");
+    const tChgRes = await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: {
+        parent_id: env.triggers,
+        doc: {
+          name: "chg-205",
+          type: "trigger",
+          on: { under: watchedId, kinds: ["created"] },
+          runs: { of: PKG, version: "1.0.0", flow: "steps", params: { legs: [{ wait: { for: ["go"] } }], secretNote: "hidden" } },
+        },
+      },
+    });
+    expect(tChgRes.status).toBe(201);
+    const tChgId = tChgRes.body.id as Id;
+    // Create one normal child and one `system: true` child (so adminNoSysTok lacks P18 `system.get` on the system child!).
+    const normChild = (await http(env.atom, "POST", A, { token: adminToken, body: { parent_id: watchedId, doc: { name: "normal-doc", type: "atom.folder" } } })).body.id as Id;
+    expect(normChild).toBeDefined();
+    await env.kernel.create({ parent_id: watchedId, doc: { name: "sys-child", type: "atom.folder", system: true } }, env.root);
+    await env.atom.follows.look();
+    const tChgRunId = await env.kernel.reading(async tx => (await tx.child((await tx.byUrn("firings"))!.id, tChgId))!.doc.run as string);
+
+    // Non-admin trigger viewer WITH entry access STILL gets NO input & NO result!
+    const tvDet = await http(env.atom, "GET", `/api/v1/activity/runs/${tChgRunId}`, { session: trigViewerSession });
+    expect(tvDet.status).toBe(200);
+    expect(tvDet.body.run.entry).toBe(PKG);
+    expect(tvDet.body.run.input).toBeUndefined();
+    expect(tvDet.body.run.result).toBeUndefined();
+
+    // Agent key on trigger run ALSO gets NO input & NO result!
+    const agTrigDet = await http(env.atom, "GET", `/api/v1/activity/runs/${tChgRunId}`, { token: agentTok });
+    expect(agTrigDet.status).toBe(200);
+    expect(agTrigDet.body.run.input).toBeUndefined();
+    expect(agTrigDet.body.run.result).toBeUndefined();
+
+    // Admin token WITHOUT system.get sees `normal-doc` but `sys-child` is redacted to `atom: null` (P18), and zero `number`/`by`/`path`!
+    const noSysDet = await http(env.atom, "GET", `/api/v1/activity/runs/${tChgRunId}`, { token: adminNoSysTok });
+    expect(noSysDet.status).toBe(200);
+    const chgTrig = noSysDet.body.run.input.trigger;
+    expect(chgTrig.kind).toBe("change");
+    expect(chgTrig.count).toBe(2);
+    expect(chgTrig.changes).toHaveLength(2);
+    expect(chgTrig.changes.some((c: any) => c.atom?.name === "normal-doc")).toBe(true);
+    expect(chgTrig.changes.some((c: any) => c.atom === null)).toBe(true);
+    for (const c of chgTrig.changes) {
+      expect(c.number).toBeUndefined();
+      expect(c.by).toBeUndefined();
+      expect(c.path).toBeUndefined();
+      expect(c.for).toBeUndefined();
+    }
+
+    // Admin with `!getsEntry` (replace entry's grant list to allow only env.root, excluding admin2) gets NO input & NO result!
+    const admin2 = await createUser(env.kernel, "admin205-noentry", { admin: true });
+    const admin2Session = await makeSessionFor(env.atom, admin2);
+    await env.kernel.transaction(async tx => {
+      const rbac = (await tx.byUrn("rbac"))!;
+      const existing = await tx.child(rbac.id, env.entry);
+      if (existing !== null) await tx.remove(existing.id);
+      const list = await tx.create({ parent_id: rbac.id, doc: { name: env.entry, type: "atom.rbac" } });
+      const ownerRole = (await tx.byUrn("role/owner"))!;
+      await tx.create({ parent_id: list.id, doc: { name: env.root, type: "atom.rbac.user", role_id: ownerRole.id } });
+    });
+    const noEntryDet = await http(env.atom, "GET", `/api/v1/activity/runs/${tChgRunId}`, { session: admin2Session });
+    expect(noEntryDet.status).toBe(200);
+    expect(noEntryDet.body.run.entry).toBeUndefined();
+    expect(noEntryDet.body.run.input).toBeUndefined();
+    expect(noEntryDet.body.run.result).toBeUndefined();
+
+    // 2b. Unreadable `on.under` (system: true folder under watchedId for adminNoSysTok) omits `changes` completely while keeping `count` & `missed`,
+    //     removed atom falls back to readable parent, and > 20 changes clips to 20 with `truncated: true`.
+    const sysWatched = (await env.kernel.create({ parent_id: watchedId, doc: { name: "sys-watched-205", type: "atom.folder", system: true } }, env.root)).id;
+    const tSysChgRes = await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: {
+        parent_id: env.triggers,
+        doc: {
+          name: "sys-chg-205",
+          type: "trigger",
+          on: { under: sysWatched, kinds: ["created"] },
+          runs: { of: PKG, version: "1.0.0", flow: "steps", params: { legs: [{ wait: { for: ["go"] } }] } },
+        },
+      },
+    });
+    expect(tSysChgRes.status).toBe(201);
+    const tSysChg = tSysChgRes.body.id as Id;
+    await env.kernel.create({ parent_id: sysWatched, doc: { name: "hidden-child", type: "atom.folder" } }, env.root);
+    await env.atom.follows.look();
+    const tSysRunId = await env.kernel.reading(async tx => (await tx.child((await tx.byUrn("firings"))!.id, tSysChg))!.doc.run as string);
+    const unreadableUnderDet = await http(env.atom, "GET", `/api/v1/activity/runs/${tSysRunId}`, { token: adminNoSysTok });
+    expect(unreadableUnderDet.status).toBe(200);
+    expect(unreadableUnderDet.body.run.input.trigger).toMatchObject({ kind: "change", count: 1, missed: false });
+    expect(unreadableUnderDet.body.run.input.trigger.changes).toBeUndefined();
+
+    // Removed atom falls back to readable parent & > 20 changes clips to 20 with `truncated: true`.
+    await env.kernel.remove(normChild);
+    const removedCheckDet = await http(env.atom, "GET", `/api/v1/activity/runs/${tChgRunId}`, { session: adminSession });
+    expect(removedCheckDet.body.run.input.trigger.changes.some((c: any) => c.atom?.name === "normal-doc")).toBe(true);
+
+    const manyWatched = (await http(env.atom, "POST", A, { session: adminSession, body: { parent_id: null, doc: { name: "many-205", type: "atom.folder" } } })).body.id as Id;
+    await grantRole(env.kernel, manyWatched, env.root, "role/owner");
+    const tMany = (
+      await http(env.atom, "POST", A, {
+        token: adminToken,
+        body: {
+          parent_id: env.triggers,
+          doc: {
+            name: "many-chg-205",
+            type: "trigger",
+            on: { under: manyWatched, kinds: ["created"] },
+            runs: { of: PKG, version: "1.0.0", flow: "steps", params: { legs: [{ wait: { for: ["go"] } }] } },
+          },
+        },
+      })
+    ).body.id as Id;
+    for (let i = 0; i < 25; i++) {
+      await env.kernel.create({ parent_id: manyWatched, doc: { name: `m-${i}`, type: "atom.folder" } }, env.root);
+    }
+    await env.atom.follows.look();
+    const tManyRunId = await env.kernel.reading(async tx => (await tx.child((await tx.byUrn("firings"))!.id, tMany))!.doc.run as string);
+    const manyDet = await http(env.atom, "GET", `/api/v1/activity/runs/${tManyRunId}`, { session: adminSession });
+    expect(manyDet.body.run.input.trigger.count).toBe(25);
+    expect(manyDet.body.run.input.trigger.changes).toHaveLength(20);
+    expect(manyDet.body.run.input.trigger.truncated).toBe(true);
+
+    // 3. Direct sanitizer unit bounds check: huge 100 KiB payload clips cleanly to STRICTLY <= 8 KiB with truncated: true,
+    //    and a 65 KiB all-uppercase key runs in strictly linear time (no ReDoS backtracking) while acronym keys still redact.
+    const hugeObj: Record<string, string> = {};
+    for (let i = 0; i < 100; i++) hugeObj[`k${i}`] = "X".repeat(1000);
+    const clipped = sanitizePayloadValue(hugeObj);
+    expect(clipped.truncated).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(clipped))).toBeLessThanOrEqual(PAYLOAD_MAX_BYTES);
+
+    const t0 = performance.now();
+    const longUpper = sanitizePayloadValue({ ["A".repeat(65_000)]: "ok", APIKey: "sk_1", HTTPAuthToken: "tok_2" });
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(200);
+    expect(longUpper.truncated).toBe(true);
+    expect(longUpper.redacted).toBe(true);
+    expect((longUpper.value as Record<string, unknown>).APIKey).toBe("[redacted]");
+    expect((longUpper.value as Record<string, unknown>).HTTPAuthToken).toBe("[redacted]");
   });
 });
 

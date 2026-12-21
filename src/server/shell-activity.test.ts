@@ -894,6 +894,141 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await page.evaluate(`document.querySelector('[data-live-id="${tabletRunId}"]').click()`);
     expect(await page.until(`location.pathname === "/activity/runs/${tabletRunId}" && document.activeElement?.tagName === "H1" && document.activeElement?.classList.contains("activity-title")`)).toBe(true);
   }, 55_000);
+
+  test("AC2 AC10 (#205) Run detail Input & Result cards, redaction/truncation notes, BiDi/Tag/XSS safety, Returned nothing, and non-admin omission", async () => {
+    if (!page) return;
+    const k = atom!.kernel;
+    const runsRoot = (await k.byUrn("runs"))!;
+    const entryAtom = (await k.child((await k.child((await k.byUrn("registry"))!.id, "@acme"))!.id, "act-shell"))!;
+    const now = Date.now();
+
+    // 1. Finished trigger run with malicious XSS/BiDi/Tag strings + sensitive key + returned result.
+    const srcFolder =
+      (await k.child(runsRoot.id, waitingTriggerId)) ??
+      (await k.create({ parent_id: runsRoot.id, doc: { name: waitingTriggerId, type: "run.source" } }));
+    const richRunId = chance();
+    await k.create({
+      parent_id: srcFolder.id,
+      urn: `run/${richRunId}`,
+      doc: runDocOf({
+        id: richRunId,
+        source: waitingTriggerId,
+        how: "trigger",
+        by: adminId,
+        entry: entryAtom.id,
+        version: "1.0.0",
+        digest: "sha256-" + "0".repeat(64),
+        file: "package/dist/host/esm/index.js",
+        flow: "quick_ok",
+        scope: "@acme",
+        params: {
+          amount: "12.5 EUR",
+          apiKey: "super_secret_key",
+          evil: `<script>window.__xss205=1</script>\u202e\u{E0041}`,
+        },
+        trigger: { id: waitingTriggerId, name: "Approval watcher", due: new Date(now - 10_000).toISOString() },
+        began: now - 10_000,
+        over: now - 5_000,
+        ends: now + 60_000,
+        leg: 1,
+        again: 0,
+        state: "returned",
+        value: { status: "paid", token: "tok_hidden", longNote: "Z".repeat(700) },
+      }),
+    });
+
+    // 2. Finished trigger run that returned nothing (`value: undefined`) and has empty `{}` params.
+    const emptyRunId = chance();
+    await k.create({
+      parent_id: srcFolder.id,
+      urn: `run/${emptyRunId}`,
+      doc: runDocOf({
+        id: emptyRunId,
+        source: waitingTriggerId,
+        how: "trigger",
+        by: adminId,
+        entry: entryAtom.id,
+        version: "1.0.0",
+        digest: "sha256-" + "0".repeat(64),
+        file: "package/dist/host/esm/index.js",
+        flow: "quick_ok",
+        scope: "@acme",
+        params: {},
+        began: now - 8_000,
+        over: now - 4_000,
+        ends: now + 60_000,
+        leg: 1,
+        again: 0,
+        state: "returned",
+      }),
+    });
+
+    // Admin sees Input (Scheduled for + Parameters, redacted + escaped XSS/BiDi/Tag) & Result (redacted + truncated).
+    await resize(page, 1280, 800, false, "light");
+    await browserSignIn(page, ADMIN);
+    await page.go(`${origin}/activity/runs/${richRunId}`);
+    expect(await page.until(`!!document.querySelector("#activity-run-input") && !!document.querySelector("#activity-run-result")`)).toBe(true);
+
+    const adminCheck = await page.evaluate<{
+      inputText: string;
+      resultText: string;
+      xssTriggered: boolean;
+      scriptCount: number;
+      hasRawBidi: boolean;
+      hasRawTag: boolean;
+      inputPreDir: string | null;
+      resultPreTab: number;
+    }>(`(() => {
+      const inputSec = document.querySelector('section[aria-labelledby="activity-run-input"]');
+      const resultSec = document.querySelector('section[aria-labelledby="activity-run-result"]');
+      const inputPre = inputSec?.querySelector("pre.run-payload-code");
+      const resultPre = resultSec?.querySelector("pre.run-payload-code");
+      const txt = (inputPre?.textContent ?? "") + (resultPre?.textContent ?? "");
+      return {
+        inputText: inputSec?.textContent ?? "",
+        resultText: resultSec?.textContent ?? "",
+        xssTriggered: Boolean(window.__xss205),
+        scriptCount: document.querySelectorAll(".activity-detail script").length,
+        hasRawBidi: txt.includes("\\u202e"),
+        hasRawTag: /\\u{E0041}/u.test(txt),
+        inputPreDir: inputPre?.getAttribute("dir") ?? null,
+        resultPreTab: resultPre?.tabIndex ?? -1,
+      };
+    })()`);
+    expect(adminCheck.xssTriggered).toBe(false);
+    expect(adminCheck.scriptCount).toBe(0);
+    expect(adminCheck.hasRawBidi).toBe(false);
+    expect(adminCheck.hasRawTag).toBe(false);
+    expect(adminCheck.inputPreDir).toBe("ltr");
+    expect(adminCheck.resultPreTab).toBe(0);
+    expect(adminCheck.inputText).toContain("12.5 EUR");
+    expect(adminCheck.inputText).toContain("[redacted]");
+    expect(adminCheck.inputText).not.toContain("super_secret_key");
+    expect(adminCheck.inputText).toContain("\\u202E");
+    expect(adminCheck.inputText).toContain("Sensitive fields hidden.");
+    expect(adminCheck.resultText).toContain("paid");
+    expect(adminCheck.resultText).not.toContain("tok_hidden");
+    expect(adminCheck.resultText).toContain("Showing a shortened preview. Sensitive fields hidden.");
+
+    // Admin on empty-params + undefined-result run: omits Input section cleanly, shows "Returned nothing." in Result.
+    await page.go(`${origin}/activity/runs/${emptyRunId}`);
+    expect(await page.until(`!!document.querySelector("#activity-run-result") && document.querySelector(".run-payload-empty")?.textContent?.trim() === "Returned nothing."`)).toBe(true);
+    expect(await page.evaluate<boolean>(`!document.querySelector("#activity-run-input")`)).toBe(true);
+
+    // Non-admin trigger viewer sees ZERO Input and ZERO Result sections on the exact same run!
+    await browserSignIn(page, VIEWER);
+    await page.go(`${origin}/activity/runs/${richRunId}`);
+    expect(await page.until(`document.querySelector(".activity-detail .activity-title")?.textContent.includes("Approval watcher")`)).toBe(true);
+    const viewerCheck = await page.evaluate<{ hasInput: boolean; hasResult: boolean; text: string }>(`(() => ({
+      hasInput: !!document.querySelector("#activity-run-input"),
+      hasResult: !!document.querySelector("#activity-run-result"),
+      text: document.querySelector(".activity-detail")?.textContent ?? "",
+    }))()`);
+    expect(viewerCheck.hasInput).toBe(false);
+    expect(viewerCheck.hasResult).toBe(false);
+    expect(viewerCheck.text).not.toContain("12.5 EUR");
+    expect(viewerCheck.text).not.toContain("paid");
+  }, 45_000);
 });
 
 describe("Activity plain-English vocabulary (AC10, AC11, UX6)", () => {

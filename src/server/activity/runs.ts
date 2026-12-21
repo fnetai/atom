@@ -19,6 +19,7 @@ import { answer, type Handler } from "../serve";
 import { triggersOf } from "../triggers/places";
 import { canCancelAsReader, canSeeAgents, canSeeProcesses, createBudgetedAccess, isActiveAdministrator, requireActivityReader, type BudgetedAccess } from "./access";
 import { sealRunCursor, unsealRunCursor, type ActivityRunStateFilter, type RunActivityCursor } from "./cursor";
+import { buildRunInput, buildRunResult } from "./payload";
 
 export const RUNS_PAGE_DEFAULT = 20;
 export const RUNS_PAGE_LIMIT = 50;
@@ -74,6 +75,8 @@ function formatRunItem(
     detail?: {
       forNames?: readonly string[];
       waitingForYou: boolean;
+      input?: JsonObject;
+      result?: JsonObject;
     };
   },
 ): JsonObject {
@@ -116,6 +119,8 @@ function formatRunItem(
       item.waits = waitsObj;
     }
     item.waiting_for_you = opts.detail.waitingForYou;
+    if (opts.detail.input !== undefined) item.input = opts.detail.input;
+    if (opts.detail.result !== undefined) item.result = opts.detail.result;
   }
   return item;
 }
@@ -387,6 +392,11 @@ export function getActivityRun(at: RunsActivityDeps): Handler {
         (await mayAnswerTargets(tx, asker.user, run.entry, run.version, run.ask.of));
       const parsedUpdated = Date.parse(found.run.updated_at);
       const updatedMs = Number.isNaN(parsedUpdated) ? run.began : parsedUpdated;
+      // AC2 (#205): expose bounded, redacted `input` & `result` strictly on detail to active admins
+      // with full flow authority (`canCancelAsReader`) who also hold `atom.get` on `run.entry`.
+      const canInspectPayloads = canCancel && getsEntry;
+      const input = canInspectPayloads ? await buildRunInput(tx, access, run) : undefined;
+      const result = canInspectPayloads ? buildRunResult(run, eff.state) : undefined;
 
       return formatRunItem(run, updatedMs, sourcePlace, {
         now,
@@ -397,6 +407,8 @@ export function getActivityRun(at: RunsActivityDeps): Handler {
         detail: {
           forNames: run.for,
           waitingForYou,
+          input,
+          result,
         },
       });
     });
