@@ -113,7 +113,7 @@ async function mark(
   entry: Atom,
   version: Atom,
   said: { runs: Runs; askRoles: RunRoles; secrets: Record<string, ResolvedSecretBinding> | undefined } | null,
-): Promise<void> {
+): Promise<boolean> {
   const name = markName("runs", version.name);
   const there = await kernel.child(entry.id, name);
   if (said === null) {
@@ -121,20 +121,21 @@ async function mark(
     // AS3, VT5: remove private `run.roles` and `run.secrets` in the same transaction as `runs: false` (pruning empty `run.entry`).
     await writeRunRoles(kernel, asker, entry.id, version.name, null);
     await clearVersionSecrets(kernel, entry.id, version.name);
-    return;
+    return there !== null;
   }
   const rolesChanged = await writeRunRoles(kernel, asker, entry.id, version.name, said.askRoles);
   const secretsChanged = await writeVersionSecrets(kernel, asker, entry.id, version.name, said.secrets);
   const doc = { name, type: MARK, file: said.runs.file, flows: [...said.runs.flows] };
   if (there === null) {
     await kernel.create({ parent_id: entry.id, doc }, askedBy(asker));
-    return;
+    return true;
   }
   // Said again as it is by who said it last, it changes nothing; said by another, or with changed roles/direct/secrets, the mark is theirs from then on (F4, AS3, VT5).
   const before = (await runsOf(kernel, entry.id, version.name))?.runs;
   const same = before !== undefined && before.file === said.runs.file && before.flows.length === said.runs.flows.length && before.flows.every((flow, i) => flow === said.runs.flows[i]);
-  if (same && !rolesChanged && !secretsChanged && there.updated_by === asker.user) return;
+  if (same && !rolesChanged && !secretsChanged && there.updated_by === asker.user) return false;
   await kernel.update(there.id, { doc }, askedBy(asker));
+  return true;
 }
 
 /** `PUT …/<version>/runs`. */
@@ -168,20 +169,30 @@ export function letRun(at: Letting): Handler {
         throw new AtomError("server.failed", "an archive that a version names is not there");
       });
       if (refused !== null) return refused;
-      return await changing(at.kernel, asker, async tx => {
+      let logLine: string | null = null;
+      const res = await changing(at.kernel, asker, async tx => {
         // Asked again where it is written: the store was not held while the file was read. The archive is the one that was read: a version never changes (G15).
         const { scope, entry, version } = await asked(tx, asker, params, withSecrets);
         await standing(tx, entry, version);
         const resolvedRoles = await resolveRolesInput(tx, said.askRoles);
         const resolvedSecrets = await resolveSecretsInput(tx, version, said.secrets);
-        await mark(tx, asker, entry, version, { runs: said.runs, askRoles: resolvedRoles, secrets: resolvedSecrets });
+        if (await mark(tx, asker, entry, version, { runs: said.runs, askRoles: resolvedRoles, secrets: resolvedSecrets })) {
+          logLine = `registry: let run ${entry.id}@${version.name}`;
+        }
         return answer(await shownWhole(tx, asker, scope, entry, version));
       });
+      if (res.status < 400 && logLine !== null) at.log?.info(logLine);
+      return res;
     }
-    return await changing(at.kernel, asker, async tx => {
+    let logLine: string | null = null;
+    const res = await changing(at.kernel, asker, async tx => {
       const { scope, entry, version } = await asked(tx, asker, params);
-      await mark(tx, asker, entry, version, null);
+      if (await mark(tx, asker, entry, version, null)) {
+        logLine = `registry: stopped running ${entry.id}@${version.name}`;
+      }
       return answer(await shownWhole(tx, asker, scope, entry, version));
     });
+    if (res.status < 400 && logLine !== null) at.log?.info(logLine);
+    return res;
   };
 }

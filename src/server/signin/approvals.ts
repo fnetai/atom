@@ -357,6 +357,7 @@ export const allowApproval = (gate: Gate): Handler => async (req, { id }) => {
       const next: ApprovalRequest = { ...current.data, state: "approved", result };
       return { action: "set", data: next, expiresAt: current.expiresAt, result: undefined };
     });
+    logApprovalOutcome(gate, claimed.kind, result);
     return answer({ allowed: true });
   }
 
@@ -402,8 +403,24 @@ export const allowApproval = (gate: Gate): Handler => async (req, { id }) => {
 
   entry.result = result;
   entry.state = "approved";
+  // Commit succeeded — log metadata-only IDs (never names or secrets).
+  logApprovalOutcome(gate, entry.kind, result);
   return answer({ allowed: true });
 };
+
+function logApprovalOutcome(gate: Gate, kind: ApprovalKind, result: Record<string, unknown>): void {
+  if (kind === "login" || kind === "key") {
+    if (typeof result.id === "string") gate.log?.info(`key created: id=${result.id}`);
+  } else if (kind === "agent") {
+    const agentObj = result.agent as { id?: unknown } | undefined;
+    if (typeof agentObj?.id === "string") {
+      gate.log?.info(`agent created: id=${agentObj.id}`);
+      if (typeof result.id === "string") gate.log?.info(`agent key created: agent=${agentObj.id} id=${result.id}`);
+    }
+  } else if (kind === "key_revoke") {
+    if (result.ended === 1 && typeof result.id === "string") gate.log?.info(`key revoked: id=${result.id}`);
+  }
+}
 
 async function executeApprovalAction(
   kernel: Gate["kernel"],

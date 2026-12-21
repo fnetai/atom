@@ -330,6 +330,7 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
       });
       expect(postOk.status).toBe(202);
       expect(await postOk.json()).toEqual({ updated: true, from: "1.0.0", to: "2.0.0" });
+      expect(logs).toContain("system update: 1.0.0 -> 2.0.0");
       expect(readFileSync(execPath, "utf8")).toContain("avioos-2.0.0-linux-x64");
       await Bun.sleep(100);
       expect(restarted).toBe(true);

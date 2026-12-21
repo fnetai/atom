@@ -40,6 +40,7 @@ import {
 } from "./bundle";
 import { CliError, EXIT_FAIL } from "./errors";
 import { type TrustRoots } from "./keys";
+import { dailyLogger } from "../server/logs";
 import { launchdLabel, systemdUnitName, type EnvMap } from "./paths";
 import { listProfiles, type LocalProfile, type ProfileEnv } from "./profiles";
 import {
@@ -286,6 +287,18 @@ export interface UpdateOutcome {
  *    to `avioos.previous`, and atomically renames new binary into `execPath`.
  * 4. Restarts every running local profile.
  */
+/** DI5: appends a metadata-only operational line to a local profile's existing `logs/` folder without failing the command. */
+function logProfileEvent(profile: LocalProfile, line: string, now?: () => Date): void {
+  const logsDir = join(profile.dir, "logs");
+  try {
+    const st = lstatSync(logsDir);
+    if (!st.isDirectory() || st.isSymbolicLink()) return;
+    dailyLogger(logsDir, { echo: false, now }).info(line);
+  } catch {
+    // Missing logs/ folder or transient error must never abort update or rollback.
+  }
+}
+
 export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOutcome> {
   if (ctx.isHomebrew ?? isHomebrewPath(ctx.execPath, ctx.env)) {
     throw new CliError("update.homebrew", "avioos was installed via Homebrew; update with `brew upgrade fnetai/tap/avioos`", {
@@ -417,6 +430,7 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
     if (!ctx.deferRestart) {
       for (const p of listProfiles(ctx.profileEnv)) {
         if (p.kind !== "local") continue;
+        logProfileEvent(p, `system update: ${ctx.currentVersion} -> ${check.available.version}`, ctx.now);
         if (restartRunningService(ctx.serviceCtx, p)) restarted.push(p.name);
       }
     }
@@ -497,6 +511,7 @@ export interface RollbackContext {
   probeVersion?: (binPath: string) => string;
   /** Maximum store format supported by previous binary (defaults to current `FORMAT`). */
   previousMaxFormat?: number;
+  now?: () => Date;
   isHomebrew?: boolean;
   isManaged?: boolean;
   /** Override pinned Apple Developer ID Team ID in tests (DI15). */
@@ -517,7 +532,7 @@ function defaultProbeVersion(binPath: string, runner: CommandRunner): string {
   if (res.exitCode === 0) {
     try {
       const parsed = JSON.parse(res.stdout) as { version?: string };
-      if (typeof parsed.version === "string" && parsed.version !== "") return parsed.version;
+      if (typeof parsed.version === "string" && /^[0-9A-Za-z._-]{1,64}$/.test(parsed.version)) return parsed.version;
     } catch {
       // Fallback below.
     }
@@ -712,6 +727,11 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
         continue;
       }
       if (wasRunning && restartRunningService(ctx.serviceCtx, p)) restarted.push(p.name);
+    }
+
+    for (const p of listProfiles(ctx.profileEnv)) {
+      if (p.kind !== "local") continue;
+      logProfileEvent(p, `system rollback: ${ctx.currentVersion} -> ${targetVersion} (store=${ctx.restoreStore ? "put back" : "kept"})`, ctx.now);
     }
 
     return {

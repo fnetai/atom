@@ -46,13 +46,17 @@ export function yank(at: Registry): Handler {
     const body: JsonObject = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
     onlyKeys(body, ["yanked"]);
     if (typeof body.yanked !== "boolean") throw new AtomError("input.invalid", "yanked: true or false");
-    return await changing(at.kernel, asker, async tx => {
+    let logLine: string | null = null;
+    const res = await changing(at.kernel, asker, async tx => {
       const { scope, entry, version } = await named(tx, asker, params);
       signedIn(asker, "atom.edit");
       await mayDo(tx, asker, "atom.edit", version);
-      await mark(tx, asker, entry, version, "yanked", body.yanked as boolean);
+      const changed = await mark(tx, asker, entry, version, "yanked", body.yanked as boolean);
+      if (changed) logLine = `registry: ${body.yanked ? "yanked" : "unyanked"} ${entry.id}@${version.name}`;
       return answer(await shownWhole(tx, asker, scope, entry, version));
     });
+    if (res.status < 400 && logLine !== null) at.log?.info(logLine);
+    return res;
   };
 }
 
@@ -69,6 +73,7 @@ export function withdraw(at: Registry): Handler {
     const body: JsonObject = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
     onlyKeys(body, ["withdrawn"]);
     if (body.withdrawn !== true) throw new AtomError("input.invalid", "withdrawn: true");
+    let logLine: string | null = null;
     const answered = await changing(at.kernel, asker, async tx => {
       const { scope, entry, version } = await named(tx, asker, params);
       const may =
@@ -78,11 +83,13 @@ export function withdraw(at: Registry): Handler {
       if (!may) throw new AtomError("permission.denied", "atom.delete");
       // G15, G21, VT5: its archives are its no more, and its secret bindings go in the same transaction.
       if (await mark(tx, asker, entry, version, "withdrawn", true)) {
+        logLine = `registry: withdrawn ${entry.id}@${version.name}`;
         for (const held of Object.values((version.doc.files ?? {}) as Record<string, { digest: string }>)) await release(tx, at.archives.files, held.digest);
       }
       await clearVersionSecrets(tx, entry.id, version.name);
       return answer(await shownWhole(tx, asker, scope, entry, version));
     });
+    if (answered.status < 400 && logLine !== null) at.log?.info(logLine);
     // G21, CL8: the bytes of an archive nothing names any more go (or respect 20-min grace on shared storage), once the transaction has held.
     await gone(at.kernel, at.archives.files, at.archives.now(), at.archives.uploadMs);
     return answered;

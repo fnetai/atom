@@ -3,7 +3,7 @@
 import type { Kernel } from "../../kernel/kernel";
 import type { AskerOf } from "../atoms";
 import type { Guard } from "../changes";
-import type { Routes } from "../serve";
+import type { Log, Routes } from "../serve";
 import type { Archives, Registry } from "./asked";
 import { canPublish } from "./can";
 import { download } from "./download";
@@ -13,8 +13,8 @@ import { makeScope } from "./scope";
 import { withdraw, yank } from "./taken";
 import { upload } from "./upload";
 
-export function registryRoutes(kernel: Kernel, askerOf: AskerOf, archives: Archives, guard: Guard = () => {}): Routes {
-  const at: Registry = { kernel, askerOf, guard, archives };
+export function registryRoutes(kernel: Kernel, askerOf: AskerOf, archives: Archives, guard: Guard = () => {}, log?: Log): Routes {
+  const at: Registry = { kernel, askerOf, guard, archives, log };
   return {
     "/api/v1/registry/:scope": { PUT: makeScope(at) },
     "/api/v1/registry/:scope/:name": { GET: seeEntry(at) },

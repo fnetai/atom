@@ -136,6 +136,8 @@ export const makeOwnAgent = (gate: Gate, clock: () => number = () => Date.now())
     return { agent: made, minted: key };
   });
   const whole = await kernel.reading(tx => shownWhole(tx, asker.user, agent, clock()));
+  gate.log?.info(`agent created: id=${agent.id}`);
+  if (minted !== null) gate.log?.info(`agent key created: agent=${agent.id} id=${minted.atom.id}`);
   return answer(minted === null ? whole : { ...whole, key: { token: minted.token, ...shownKey(minted.atom) } }, 201);
 };
 
@@ -217,6 +219,9 @@ export const removeOwnAgent = (gate: Gate, agentReads?: AgentReads): Handler => 
     await tx.remove(agent.id);
     await tx.deleteAgentTrailAndReads({ agentId: agent.id });
   });
-  if (removedId !== null) agentReads?.dropAgent(removedId);
+  if (removedId !== null) {
+    agentReads?.dropAgent(removedId);
+    gate.log?.info(`agent removed: id=${removedId}`);
+  }
   return answer({ removed: id });
 };

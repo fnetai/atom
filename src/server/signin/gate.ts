@@ -7,7 +7,7 @@ import type { Kernel } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import { openEphemeralStore, type EphemeralStore } from "../ephemeral";
 import { guardOf, same } from "../secrets";
-import { addressOf } from "../serve";
+import { addressOf, type Log } from "../serve";
 import { isLoopback } from "../settings";
 import { nothingToCheck } from "../store/passwords";
 import { AtOnce, Counted } from "../throttle";
@@ -48,6 +48,8 @@ export interface Gate {
   approvals: Map<string, ApprovalRequest>;
   /** AG15: post-commit hook fired when the initial local owner completes setup (`setUp` or `first` welcome). */
   onOwnerSetup?: (userId: Id) => void;
+  /** DI5: optional operational logger (metadata-only, never secrets/keys/user-authored names). */
+  log?: Log;
 }
 
 /** OW2: a waiting welcome link, good once for ten minutes. */
@@ -151,7 +153,7 @@ export function cookieNameOf(origin: string): string {
   return url.protocol === "https:" ? "__Host-avioos-session" : `avioos-session-${url.port || "80"}`;
 }
 
-export function gateOf(kernel: Kernel, key: Buffer, origin: string, plainHttp = false, profileName: string | null = null): Gate {
+export function gateOf(kernel: Kernel, key: Buffer, origin: string, plainHttp = false, profileName: string | null = null, log?: Log): Gate {
   void nothingToCheck();
   return {
     kernel,
@@ -172,6 +174,7 @@ export function gateOf(kernel: Kernel, key: Buffer, origin: string, plainHttp = 
     welcomes: new Map(),
     recoverySessions: new Map(),
     approvals: new Map(),
+    log,
   };
 }
 

@@ -2,7 +2,7 @@
 // are not there, and the version, in one transaction; a version is published once, and the
 // same publish sent again is answered with the version that is there.
 
-import { AtomError, type Atom, type JsonObject } from "../../../contract/model";
+import { AtomError, type Atom, type Id, type JsonObject } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { askedBy, type Asker } from "../asker";
 import { ATOM_BODY_LIMIT, bodyOf, changing, mayDo, need } from "../changes";
@@ -71,7 +71,7 @@ async function kindOf(kernel: KernelReader, entry: Atom | null, said: Publish): 
 }
 
 /** G7: what is asked of a publish, in its order; then the atoms are made. */
-async function published(kernel: KernelWriter, archives: Archives, asker: Asker, said: Publish): Promise<Response> {
+async function published(kernel: KernelWriter, archives: Archives, asker: Asker, said: Publish, onCreated?: (entry: Id, version: string) => void): Promise<Response> {
   const place = await placeOf(kernel, said.scope, said.name);
   // W3, W4, G8: who may publish is who may get, and create in, the atom the first new one is
   // made in: `registry` for a new scope, the scope for a new entry, the entry for a new
@@ -106,6 +106,7 @@ async function published(kernel: KernelWriter, archives: Archives, asker: Asker,
   const made = await kernel.create({ parent_id: entry.id, doc }, askedBy(asker));
   // G21: the version names its archives from now on.
   for (const held of Object.values(files)) await hold(kernel, held.digest);
+  onCreated?.(entry.id, made.name);
   return answer(await shownWhole(kernel, asker, scope, entry, made), 201);
 }
 
@@ -116,6 +117,13 @@ export function publish(at: Registry): Handler {
     namedBy(params);
     versionBy(params);
     const said = readPublish(params, await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large"));
-    return await changing(at.kernel, asker, tx => published(tx, at.archives, asker, said));
+    let logLine: string | null = null;
+    const res = await changing(at.kernel, asker, tx =>
+      published(tx, at.archives, asker, said, (entry, version) => {
+        logLine = `registry: published ${entry}@${version}`;
+      }),
+    );
+    if (res.status < 400 && logLine !== null) at.log?.info(logLine);
+    return res;
   };
 }

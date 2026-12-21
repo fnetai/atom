@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { FORMAT } from "../kernel/store";
 import { memoryKeychain } from "../server/keychain";
+import { readDailyLogs } from "../server/logs";
 import { dispatch, type DispatchContext } from "./dispatch";
 import { CliError, EXIT_FAIL, EXIT_OK } from "./errors";
 import { generateTestKeyPair, type TrustRoots } from "./keys";
@@ -185,10 +186,14 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect(mg.exitCode).toBe(EXIT_FAIL);
     expect(JSON.parse(mg.stderr).error).toBe("update.managed");
 
-    // 2. One-step atomic update: hard-links old binary, writes & renames new binary (new inode!), restarts ONLY running profile.
+    // 2. One-step atomic update: hard-links old binary, writes & renames new binary (new inode!), restarts ONLY running profile, and logs `from -> to` in existing profile logs.
+    const defDir = profileDir("default", env, "linux");
+    const defLogsDir = join(defDir, "logs");
+    mkdirSync(defLogsDir, { recursive: true, mode: 0o700 });
     const upd = await dispatch(["update", "--json"], baseCtx);
     expect(upd.exitCode).toBe(EXIT_OK);
     expect(JSON.parse(upd.stdout)).toEqual({ updated: true, from: "1.0.0", to: "2.0.0" });
+    expect(readDailyLogs(defLogsDir).map(e => e.message)).toContain("system update: 1.0.0 -> 2.0.0");
     expect(existsSync(prevPath)).toBe(true);
     expect(statSync(prevPath).ino).toBe(origIno); // hard link to original inode!
     expect(statSync(execPath).ino).not.toBe(origIno); // atomic rename, never overwritten in place!
@@ -206,7 +211,6 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect(JSON.parse(noop.stdout)).toEqual({ updated: false, from: "2.0.0", to: "2.0.0" });
 
     // 4. Rollback without --store when store format is newer than older binary supports -> stops incompatible profile and keeps store.
-    const defDir = profileDir("default", env, "linux");
     const storePath = join(defDir, "atom.db");
     const db = new Database(storePath);
     db.run(`PRAGMA user_version = ${FORMAT + 1}`);
@@ -224,6 +228,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     const rbKeep = await dispatch(["rollback", "--json"], rbCtx);
     expect(rbKeep.exitCode).toBe(EXIT_OK);
     expect(JSON.parse(rbKeep.stdout)).toEqual({ from: "2.0.0", to: "1.0.0", store: "kept" });
+    expect(readDailyLogs(defLogsDir).map(e => e.message)).toContain("system rollback: 2.0.0 -> 1.0.0 (store=kept)");
     expect(readFileSync(execPath, "utf8")).toContain("v1-binary");
     // Stopped incompatible profile via disable --now!
     expect(mock.calls.some(c => c.cmd === "systemctl" && c.args[1] === "disable" && c.args[3] === "avioos@default.service")).toBe(true);
