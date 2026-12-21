@@ -2,9 +2,10 @@
 // every workflow structure, trigger, secret-passing, permission, and changelog invariant.
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { readSettings } from "../../src/server/settings";
 import { listChangelogFragments, parseChangelogFragment } from "../release/train";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
@@ -271,6 +272,8 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     const publishCmds = joinedCommands(devPublishRuns);
     expect(publishCmds).toMatch(/gh release create "\$\{TAG\}"[^\n]*--verify-tag/);
     expect(publishCmds).not.toMatch(/gh release create "\$\{TAG\}"[^\n]*--target/);
+    // DI11 (#222): dev channel pointer must NOT copy or publish install.sh (install.sh is for stable and beta only).
+    expect(devPublishRuns).not.toContain("install.sh");
     expect(devWf.stripped).not.toContain("darwin-x64");
     expect(devWf.stripped).not.toContain("macos-15-intel");
     expect(devWf.stripped).toContain("macos-26");
@@ -382,6 +385,12 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     const publishCmds = joinedCommands(publishRuns);
     expect(publishCmds).toMatch(/gh release create "\$\{TAG\}"[^\n]*--verify-tag[^\n]*--notes-file/);
     expect(publishCmds).not.toMatch(/gh release create "\$\{TAG\}"[^\n]*--target/);
+    // DI11 (#222): release.yml copies install.sh into release-out/ BEFORE uploading it to the channel pointer release.
+    const cpInstallIdx = publishRuns.indexOf("cp install.sh release-out/install.sh");
+    const ptrUploadMatch = /gh release upload "\$\{CHANNEL\}" --clobber[^\n]*release-out\/release\.json[^\n]*release-out\/install\.sh/.exec(publishCmds);
+    expect(cpInstallIdx).toBeGreaterThanOrEqual(0);
+    expect(ptrUploadMatch).not.toBeNull();
+    expect(publishCmds.indexOf("cp install.sh release-out/install.sh")).toBeLessThan(ptrUploadMatch!.index);
     expect(publishRuns).not.toContain("--generate-notes");
     const relStripped = readWorkflow("release.yml").stripped;
     expect(relStripped).not.toContain("darwin-x64");
@@ -461,6 +470,76 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     for (const name of fragments) {
       const raw = readFileSync(join(REPO_ROOT, "changes", name), "utf8");
       expect(() => parseChangelogFragment(name, raw)).not.toThrow();
+    }
+  });
+
+  test("DI11 (#222): README.md Installing avioos section has paste-able version-less commands, valid Docker env settings, and no <version> placeholder", () => {
+    const readme = readFileSync(join(REPO_ROOT, "README.md"), "utf8");
+    const start = readme.indexOf("## Installing avioos");
+    const end = readme.indexOf("## Working on it", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const installSection = readme.slice(start, end);
+    expect(installSection).not.toContain("<version>");
+    expect(installSection).not.toContain("brew install");
+    expect(installSection).toContain(
+      "curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://github.com/fnetai/atom/releases/download/beta/install.sh | sh",
+    );
+    expect(installSection).toContain("### macOS & Linux");
+    expect(installSection).toContain("### Windows");
+    expect(installSection).toContain("### Package managers");
+    expect(installSection).toContain("### Docker");
+    expect(installSection).toContain("docker run --rm ghcr.io/fnetai/avioos:beta --version");
+    expect(installSection).toContain("avioos --version");
+    expect(installSection).toContain("avioos start");
+    expect(installSection).toContain("avioos open");
+    expect(installSection).toContain("avioos update");
+    expect(installSection).toContain("avioos uninstall");
+    expect(installSection).not.toMatch(/AVIOOS_LISTEN=\S+:\d+/);
+    expect(installSection).not.toContain("AVIOOS_ORIGINS=");
+    expect(installSection).not.toMatch(/-p\s+4280:4280/);
+
+    // Validate the README Docker `run` env vars directly against Atom's real `readSettings()` (with Dockerfile defaults).
+    const dockerHeading = installSection.indexOf("### Docker");
+    const dockerSection = installSection.slice(dockerHeading);
+    const fencedBlocks = [...dockerSection.matchAll(/```sh\n([\s\S]*?)```/g)].map(m => m[1]!);
+    const serverBlock = fencedBlocks.find(b => b.includes("AVIOOS_KEY_FILE="));
+    expect(serverBlock).toBeDefined();
+    const dockerEnv: Record<string, string> = {
+      AVIOOS_UPDATES: "no",
+      AVIOOS_KEY_IN_ENVIRONMENT: "no",
+    };
+    for (const m of serverBlock!.matchAll(/-e\s+(AVIOOS_[A-Z0-9_]+)=(\S+)/g)) {
+      dockerEnv[m[1]!] = m[2]!;
+    }
+    const scratch = mkdtempSync(join(tmpdir(), "atom-readme-docker-"));
+    try {
+      const keyFile = join(scratch, "avioos_key");
+      writeFileSync(keyFile, `${"ab".repeat(32)}\n`, { mode: 0o400 });
+      chmodSync(keyFile, 0o400);
+      dockerEnv.AVIOOS_KEY_FILE = keyFile;
+      dockerEnv.AVIOOS_STORE = join(scratch, "atom.db");
+      const parsed = readSettings(dockerEnv);
+      expect(parsed.listen).toEqual(["0.0.0.0"]);
+      expect(parsed.origin).toBe("https://atom.example.com");
+      expect(parsed.hosts).toEqual(["atom.example.com"]);
+      expect(parsed.front).toEqual(["10.0.0.0/8"]);
+
+      // Also validate the local loopback smoke-test env combination documented right beneath the server block.
+      const loopback = readSettings({
+        AVIOOS_UPDATES: "no",
+        AVIOOS_KEY_IN_ENVIRONMENT: "no",
+        AVIOOS_KEY_FILE: keyFile,
+        AVIOOS_STORE: join(scratch, "atom-loopback.db"),
+        AVIOOS_LISTEN: "0.0.0.0",
+        AVIOOS_ORIGIN: "http://localhost:4280",
+        AVIOOS_PLAIN_HTTP: "yes",
+      });
+      expect(loopback.listen).toEqual(["0.0.0.0"]);
+      expect(loopback.origin).toBe("http://localhost:4280");
+      expect(loopback.plainHttp).toBe(true);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
     }
   });
 });
