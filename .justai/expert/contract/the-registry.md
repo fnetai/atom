@@ -207,7 +207,7 @@ with the version that is there (G6).
 
 | Rule | |
 | --- | --- |
-| G22 | **The registry's atoms are read as any atoms, and changed only by the registry.** A scope, an entry, a version and a mark are read by the requests about atoms and listed as any atom is; a scope and an entry are shared as any atom is, a grant list for one made as W16 says (a version and a mark are got with their entry, G9). A request about atoms that would make, change or remove an atom at or below `registry`, or move one from there or to there, is `409 atom.kept`: what is there is what was published. |
+| G22 | **The registry's atoms are read as any atoms, and changed only by the registry.** A scope, an entry, a version and a mark are read by the requests about atoms and listed as any atom is; a scope and an entry are shared as any atom is, a grant list for one made as W16 says (a version and a mark are got with their entry, G9). A request about atoms that would make, change or remove an atom at or below `registry`, or move one from there or to there, is `409 atom.kept`: what is there is what was published. *(Planned in `the-files.md`, Part 5 `FL10`/`FL14`: scope `@avioos` — `urn: registry/avioos` and every look-alike whose `alikeUrn` equals `registry/avioos` — is reserved as Atom's built-in app scope in `W17` `KEPT` with store format 13, refusing all HTTP registry create/publish/upload/yank/withdraw/runs requests with `409 atom.kept`.)* |
 | G23 | **The registry's types are Atom's own.** `registry`, `registry.scope`, `registry.entry`, `registry.version`, `registry.mark`, and the seed's kinds with their version types, have urns of `type/` and are kept as T11 says. A kind whose type stops extending `registry.entry` is no kind any more (G2): nothing new is published of it, and what was published is still read. |
 
 ## The failures it adds
@@ -364,3 +364,4 @@ A store that was started before the seed had the registry (revision 3) or `uploa
 - `who-is-asking.md`: a token for a program (A31 to A34)
 - `the-api.md`: how a request and a failure look
 - `failures.md`: the names of the failures
+- `the-files.md`: FL10, FL13, FL14 (designed in Part 0), reserved `@avioos` built-in app scope and deterministic built-in app archives
