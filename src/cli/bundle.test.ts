@@ -4,6 +4,7 @@
 // `AssociatedBundleIdentifiers` + `lsregister`, and Finder/Spotlight LaunchServices UX.
 
 import { afterAll, describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { Database } from "bun:sqlite";
 import {
   chmodSync,
@@ -61,10 +62,21 @@ import { buildTestMacBundleZip, buildTestZip } from "./testing-zip";
 import { extractMacBundleZip, parseAndVerifyMacBundleZip } from "./zip";
 
 const tmpRoot = realpathSync(mkdtempSync("/tmp/av-di15-"));
+// #188/#221: never build on-disk test `.app` bundles with production `com.avioos.avioos*` IDs.
+const TEST_BUNDLE_ID = `com.avioos.test.bundle.${randomBytes(4).toString("hex")}`;
+const TEST_NOTIFY_BUNDLE_ID = `${TEST_BUNDLE_ID}.notify`;
 afterAll(() => {
   unregisterTestBundlesUnder(tmpRoot);
   rmSync(tmpRoot, { recursive: true, force: true });
 });
+
+function rewriteTestCodesignReq(args: string[]): string[] {
+  return args.map(a =>
+    a
+      .replaceAll('=identifier "com.avioos.avioos.notify"', `=identifier "${TEST_NOTIFY_BUNDLE_ID}"`)
+      .replaceAll('=identifier "com.avioos.avioos"', `=identifier "${TEST_BUNDLE_ID}"`),
+  );
+}
 
 function expectCliCode(fn: () => unknown, code: CliCode): void {
   try {
@@ -114,9 +126,12 @@ function makeSignedBundleRelease(
           outAppPath: appTmp,
           version,
           notifyBinaryPath: compiledNotifyBinForTests(),
+          bundleId: TEST_BUNDLE_ID,
+          notifyBundleId: TEST_NOTIFY_BUNDLE_ID,
         });
         adHocSignInsideOut(appTmp);
         zipMacBundle(appTmp, join(dir, asset));
+        unregisterTestBundlesUnder(join(dir, `.app-${target}`));
         rmSync(binTmp, { force: true });
         rmSync(join(dir, `.app-${target}`), { recursive: true, force: true });
       } else {
@@ -339,6 +354,8 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
       outAppPath: liveApp,
       version: "1.0.0-dev.1",
       ...(process.platform === "darwin" ? { notifyBinaryPath: compiledNotifyBinForTests() } : {}),
+      bundleId: TEST_BUNDLE_ID,
+      notifyBundleId: TEST_NOTIFY_BUNDLE_ID,
     });
     if (process.platform === "darwin") {
       adHocSignInsideOut(liveApp);
@@ -381,7 +398,7 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
           return { exitCode: 1, stdout: "", stderr: "simulated post-swap codesign failure" };
         }
         return process.platform === "darwin"
-          ? defaultCommandRunner(cmd, args, stdin, extraEnv)
+          ? defaultCommandRunner(cmd, rewriteTestCodesignReq(args), stdin, extraEnv)
           : { exitCode: 0, stdout: "", stderr: "" };
       }
       if (cmd === MACOS_OSASCRIPT && args[0] === "-l" && args[1] === "JavaScript") {
@@ -461,8 +478,10 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
       // #188: update registers BOTH outer avioos.app AND nested Contents/Helpers/avioos-notify.app!
       expect(calls.some(c => c.cmd === MACOS_LSREGISTER && c.args[0] === "-f" && c.args[1] === notifyHelperPathOf(liveApp))).toBe(true);
       // Real macOS codesign still passes on live `avioos.app` after atomic swap!
-      const csCheck = Bun.spawnSync([MACOS_CODESIGN, "--verify", "--deep", "--strict", "-R", '=identifier "com.avioos.avioos"', liveApp]);
+      const csCheck = Bun.spawnSync([MACOS_CODESIGN, "--verify", "--deep", "--strict", "-R", `=identifier "${TEST_BUNDLE_ID}"`, liveApp]);
       expect(csCheck.exitCode).toBe(0);
+      expect(calls.some(c => c.cmd === MACOS_CODESIGN && c.args.includes('=identifier "com.avioos.avioos"'))).toBe(true);
+      expect(calls.some(c => c.cmd === MACOS_CODESIGN && c.args.includes(`=identifier "${MACOS_NOTIFY_BUNDLE_ID}"`))).toBe(true);
     }
 
     // 2. Post-swap codesign failure rolls back immediately and does NOT restart!
@@ -481,6 +500,7 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     expect(calls.slice(beforeCalls).some(c => c.cmd === MACOS_LAUNCHCTL && c.args[0] === "kickstart")).toBe(false);
 
     // 3. Repeat update v2 -> v3 replaces existing non-empty `.avioos.previous` cleanly (no ENOTEMPTY!).
+    unregisterTestBundlesUnder(prevApp);
     const upd2 = await dispatch(["update", "--json"], {
       ...baseCtx,
       version: { version: "1.0.0-dev.2", channel: "dev", commit: "bbb2222" },
@@ -529,6 +549,8 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     // unregisters `lsregister -u`, removes `.avioos.previous` + `avioos.app`, and calmly keeps profile data!
     const legacyPrev = join(binDir, "avioos.previous");
     writeFileSync(legacyPrev, "old-bare-bin", { mode: 0o755 });
+    // #221: unregister test bundles before mocked `uninstall` deletes `liveApp` and `prevApp`.
+    unregisterTestBundlesUnder(appDir);
     const un = await dispatch(["uninstall", "--json"], baseCtx);
     expect(un.exitCode).toBe(EXIT_OK);
     const unJson = JSON.parse(un.stdout) as { removed: string[]; kept: string[] };
@@ -752,6 +774,8 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
         version: "0.2.0-beta.4",
         notifyBinaryPath: compiledNotifyBinForTests(),
         includeNotifyHelper: true,
+        bundleId: TEST_BUNDLE_ID,
+        notifyBundleId: TEST_NOTIFY_BUNDLE_ID,
       });
     } else {
       const fakeHelperBin = join(work, "fake-notify");
@@ -762,6 +786,8 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
         version: "0.2.0-beta.4",
         notifyBinaryPath: fakeHelperBin,
         includeNotifyHelper: true,
+        bundleId: TEST_BUNDLE_ID,
+        notifyBundleId: TEST_NOTIFY_BUNDLE_ID,
       });
     }
 
@@ -806,12 +832,12 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
       expect(signOuter.exitCode).toBe(0);
 
       const verifyHelper = Bun.spawnSync(
-        [MACOS_CODESIGN, "--verify", "--strict", "-R", `=identifier "${MACOS_NOTIFY_BUNDLE_ID}"`, helperApp],
+        [MACOS_CODESIGN, "--verify", "--strict", "-R", `=identifier "${TEST_NOTIFY_BUNDLE_ID}"`, helperApp],
         { stdout: "pipe", stderr: "pipe" },
       );
       expect(verifyHelper.exitCode).toBe(0);
       const verifyOuter = Bun.spawnSync(
-        [MACOS_CODESIGN, "--verify", "--deep", "--strict", "-R", '=identifier "com.avioos.avioos"', appPath],
+        [MACOS_CODESIGN, "--verify", "--deep", "--strict", "-R", `=identifier "${TEST_BUNDLE_ID}"`, appPath],
         { stdout: "pipe", stderr: "pipe" },
       );
       expect(verifyOuter.exitCode).toBe(0);
@@ -820,7 +846,7 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
       const verifiedCalls: Array<{ cmd: string; args: string[] }> = [];
       verifyMacBundleSignature(appPath, "dev", (cmd, args, stdin, extraEnv) => {
         verifiedCalls.push({ cmd, args });
-        return defaultCommandRunner(cmd, args, stdin, extraEnv);
+        return defaultCommandRunner(cmd, rewriteTestCodesignReq(args), stdin, extraEnv);
       });
       expect(verifiedCalls.some(c => c.args.includes(appPath) && c.args.includes('=identifier "com.avioos.avioos"'))).toBe(true);
       expect(verifiedCalls.some(c => c.args.includes(helperApp) && c.args.includes(`=identifier "${MACOS_NOTIFY_BUNDLE_ID}"`))).toBe(true);

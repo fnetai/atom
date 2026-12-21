@@ -19,6 +19,7 @@ import {
   MIN_DOCKER_FREE_MB,
   parseBunTestOutput,
   parseDockerFreeMb,
+  parseLaunchServicesCheckOutput,
   parsePreflightArgs,
   type GatedLegResult,
   type OsPreflightResult,
@@ -143,6 +144,19 @@ async function listLeftoverTestContainers(): Promise<string[]> {
     out.push(...volumes.stdout.split("\n").map(l => l.trim()).filter(Boolean));
   }
   return out;
+}
+
+async function checkMacLaunchServicesHygiene(): Promise<{ ok: boolean; stale: string[] }> {
+  const res = await runSimple(["bun", join(REPO_ROOT, "scripts", "macos", "clean-launchservices.ts"), "--check"]);
+  const stale = parseLaunchServicesCheckOutput(res.stdout);
+  if (res.code === 0 && stale.length === 0) {
+    return { ok: true, stale: [] };
+  }
+  if (stale.length > 0) {
+    return { ok: false, stale };
+  }
+  const detail = res.stderr.trim() || res.stdout.trim() || `exit ${res.code}`;
+  return { ok: false, stale: [`clean-launchservices-failed(${detail})`] };
 }
 
 async function runPrlctlWithRetry(args: string[], attempts = 3): Promise<{ code: number; stdout: string; stderr: string; ms: number }> {
@@ -434,15 +448,22 @@ async function main(): Promise<void> {
 
   const dockerLeftovers = usesDocker ? await listLeftoverTestContainers() : [];
   const dockerHygieneOk = dockerLeftovers.length === 0;
+  const checksMacLs = opts.oses.includes("macos") && process.platform === "darwin";
+  const lsCheck = checksMacLs ? await checkMacLaunchServicesHygiene() : undefined;
 
   const report: PreflightReport = {
-    ok: results.every(r => r.ok) && (gated === undefined || gated.ok) && dockerHygieneOk,
+    ok:
+      results.every(r => r.ok) &&
+      (gated === undefined || gated.ok) &&
+      dockerHygieneOk &&
+      (lsCheck === undefined || lsCheck.ok),
     bunVersion,
     ms: Math.round(performance.now() - t0),
     results,
     ...(gated ? { gated } : {}),
     dockerHygieneOk,
     dockerLeftovers,
+    ...(lsCheck ? { launchServicesHygieneOk: lsCheck.ok, launchServicesStale: lsCheck.stale } : {}),
   };
 
   console.log("\n=== Preflight Summary ===");
@@ -455,6 +476,10 @@ async function main(): Promise<void> {
   }
   if (!report.dockerHygieneOk) {
     console.log(`docker:  FAIL  leftover ${DOCKER_TEST_LABEL} resources: ${report.dockerLeftovers.join(", ")}`);
+  }
+  if (report.launchServicesHygieneOk === false) {
+    console.log(`macos-ls:FAIL  stale LaunchServices registrations: ${report.launchServicesStale?.join(", ")}`);
+    console.log("         Run: bun scripts/macos/clean-launchservices.ts --apply");
   }
 
   for (const res of report.results) {

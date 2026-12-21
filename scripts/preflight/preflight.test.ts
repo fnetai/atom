@@ -18,6 +18,7 @@ import {
   parseDockerFreeMb,
   parseIdleOutput,
   parseInnerArgs,
+  parseLaunchServicesCheckOutput,
   parsePreflightArgs,
   shardTestFiles,
   shortTmpRoot,
@@ -195,6 +196,27 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
     expect(formatPrSummaryLine(report)).toBe(
       "Preflight PASS (Bun 1.5.0, 6m30s): macos PASS (1703/1703, 10/10 formats, idle 0.00s, 6m12s) | linux PASS (1703/1703, 10/10 formats, idle 0.01s, 6m25s)",
     );
+
+    // #221: stale LaunchServices registrations fail preflight summary with `stale-ls=N`.
+    expect(
+      parseLaunchServicesCheckOutput(
+        [
+          "Found 3 LaunchServices registration(s) for com.avioos.avioos*; 1 stale.",
+          "  stale [com.avioos.avioos.notify]: /private/tmp/av-rel-x/clean-apps/avioos.app/Contents/Helpers/avioos-notify.app",
+          "",
+          "Dry run only.",
+        ].join("\n"),
+      ),
+    ).toEqual(["[com.avioos.avioos.notify] /private/tmp/av-rel-x/clean-apps/avioos.app/Contents/Helpers/avioos-notify.app"]);
+
+    const staleLsReport: PreflightReport = {
+      ...report,
+      ok: false,
+      launchServicesHygieneOk: false,
+      launchServicesStale: ["[com.avioos.avioos.notify] /tmp/stale/avioos-notify.app"],
+    };
+    expect(formatPrSummaryLine(staleLsReport)).toContain("Preflight FAIL");
+    expect(formatPrSummaryLine(staleLsReport)).toContain("stale-ls=1");
   });
 
   test("scripts/preflight/Dockerfile stays pinned to the same Bun version and base digest as root Dockerfile and .bun-version", () => {

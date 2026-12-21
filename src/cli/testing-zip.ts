@@ -105,11 +105,15 @@ export function buildTestZip(entries: readonly TestZipEntryInput[]): Uint8Array 
   return out;
 }
 
-/** Builds a valid minimal macOS `avioos.app` release `.zip` carrying `binaryBytes` and `version`. */
-export function buildTestMacBundleZip(binaryBytes: Uint8Array | string, version = "2.0.0"): Uint8Array {
+/** Builds a valid minimal macOS `avioos.app` release `.zip` carrying `binaryBytes` and `version` (using a test-only bundle ID by default so macOS LaunchServices is never polluted, #188/#221). */
+export function buildTestMacBundleZip(
+  binaryBytes: Uint8Array | string,
+  version = "2.0.0",
+  bundleId = "com.avioos.test.zip",
+): Uint8Array {
   const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>com.avioos.avioos</string>
+  <key>CFBundleIdentifier</key><string>${bundleId}</string>
   <key>CFBundleShortVersionString</key><string>${version.split("-")[0]}</string>
   <key>CFBundleVersion</key><string>${version.split("-")[0]}</string>
 </dict></plist>\n`;
