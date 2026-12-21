@@ -12,6 +12,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { keepPrefs } from "./yours/prefs";
 import { LINK_GONE, SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -77,7 +78,10 @@ beforeAll(async () => {
   expect((await fetch(`${origin}/api/v1/setup`, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ code, ...ADMIN }) })).status).toBe(201);
   ids.reader = (await kernel.create({ parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "reader@atom.test", type: "atom.user" } })).id;
   // A way down: root's directory › projects › 2026 › notes.
-  const mine = (await kernel.child((await kernel.byUrn("userdirs"))!.id, (await kernel.byUrn("user/root"))!.id))!.id;
+  const rootId = (await kernel.byUrn("user/root"))!.id;
+  // FL2: show system roots for root so the full Atoms first level (`Atoms › My Atoms › …`) is tested.
+  await keepPrefs(kernel, rootId, { show_system_atoms: true });
+  const mine = (await kernel.child((await kernel.byUrn("userdirs"))!.id, rootId))!.id;
   ids.projects = (await kernel.create({ parent_id: mine, doc: { name: "projects", type: "atom.folder" } })).id;
   ids.year = (await kernel.create({ parent_id: ids.projects, doc: { name: "2026", type: "atom.folder" } })).id;
   ids.notes = (await kernel.create({ parent_id: ids.year, doc: { name: "notes", type: "atom.folder" } })).id;

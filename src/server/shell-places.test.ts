@@ -8,7 +8,7 @@ import type { Asker } from "./asker";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX9: CI has no Chrome to check the shell with");
@@ -138,10 +138,17 @@ const visit = async (who: string, path: string) => {
 };
 
 describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
-  test("UX9 an administrator's first level: My Atoms, a root made by a person, then System with the seed's five roots in the order the roots are answered", async () => {
+  test("UX9, FL2: System roots are hidden by default and revealed per-user via More / ⌘⇧. / You toggle, showing all five seed roots in order", async () => {
     await wide();
     await visit("root", "/atoms");
-    expect(await page!.until(`document.querySelector(".section-heading")?.textContent === "System"`)).toBe(true);
+    // FL2: by default show_system_atoms is false, so root sees My Atoms + Family and NO System heading.
+    expect(await page!.until(`[...document.querySelectorAll(".first-level .row-title")].map(t => t.textContent).join(",") === "My Atoms,Family"`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`!document.querySelector(".first-level .section-heading")`)).toBe(true);
+    // Toggle "Show system atoms" via Columns TopBar More button.
+    expect(await page!.press("More")).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
+    expect(await page!.press("Show system atoms")).toBe(true);
+    expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
     const roots = (await (await fetch(`http://127.0.0.1:${atom!.port}/api/v1/roots`, { headers: { host: `localhost:${atom!.port}`, "x-test-as": (await atom!.kernel.byUrn("user/root"))!.id } })).json()) as { atoms: { name: string; urn: string | null }[] };
     const seeded = ["userdirs", "system", "gateway", "registry", "triggers"];
     const system = roots.atoms.filter(root => root.urn !== null && seeded.includes(root.urn)).map(root => root.name);
@@ -158,13 +165,27 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "rbac")`)).toBe(true);
     const inner = await page!.evaluate<Record<string, boolean>>(`Object.fromEntries([...document.querySelectorAll(".column:last-child .row")].map(r => [r.querySelector(".row-title").textContent, r.querySelector(".kind path").getAttribute("d").startsWith("M3 7.5")]))`);
     expect([inner.types, inner.rbac]).toEqual([true, true]);
-    // One who lists the registry and may not get it: it is in the middle group, with its sign and no second line.
+    // FL2: toggling OFF while inside a system atom navigates calmly to /atoms and announces.
+    expect(await page!.press("More")).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Hide system atoms")`)).toBe(true);
+    expect(await page!.press("Hide system atoms")).toBe(true);
+    expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".first-level") !== null && !document.querySelector(".first-level .section-heading")`)).toBe(true);
+    expect(await page!.until(`(document.querySelector("[role='status']")?.textContent ?? "").includes("System atoms hidden.")`)).toBe(true);
+    // FL2, SC2: deep-linking to /atoms/<system id> still opens it directly while hidden, with a clear escape crumb.
+    await page!.go(`${origin}/atoms/${(await atom!.kernel.byUrn("system"))!.id}`);
+    expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "rbac")`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.querySelector(".crumbs")?.textContent ?? ""`)).toContain("Atoms");
+    // One who lists the registry and may not get it: it is in the middle group, with its sign and no second line; System hidden until toggled on.
     await visit("lister", "/atoms");
-    expect(await page!.until(`document.querySelector(".section-heading")?.textContent === "System"`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll(".first-level .row-title")].map(t => t.textContent).join(",") === "registry"`)).toBe(true);
+    expect(await page!.press("More")).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
+    expect(await page!.press("Show system atoms")).toBe(true);
+    expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
     const groups = await page!.evaluate<string[][]>(`[...document.querySelectorAll(".first-level ul")].map(l => [...l.querySelectorAll(".row-title")].map(t => t.textContent))`);
     expect(groups).toEqual([["registry"], ["user.directories"]]);
     expect(await page!.evaluate<boolean>(`(() => { const r = [...document.querySelectorAll(".row")].find(r => r.querySelector(".row-title").textContent === "registry"); return !!r.querySelector(".kind") && !r.querySelector(".row-detail"); })()`)).toBe(true);
-  }, 30_000);
+  }, 45_000);
 
   test("UX9 My Atoms alone is /atoms itself: titled so, no way back, its address written as /atoms; one with a shared root sees both and no System; one with nothing is told so", async () => {
     await phone();
@@ -261,23 +282,26 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect([said.inner, inner.chevron, today.chevron, inner.sign === today.sign]).toEqual([null, true, false, false]);
     expect(new Set(kinds.map(row => row.height)).size).toBe(1);
     expect(await page!.evaluate<string>(`document.querySelector(".main").innerText`)).not.toContain("atom.folder\\n");
-    // The inspector: Kind first, Folder or Document, the type after it; the time in full (UX14); no type above the fields.
+    // FL1, UX10: Content section holds user fields; Info section holds Kind, Path, Changed (in full, UX14), and quiet Type last; no type chip above fields.
     await page!.go(`${origin}/atoms/${ids["four days"]}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "four days"`)).toBe(true);
-    const fields = await page!.evaluate<string[][]>(`[...document.querySelectorAll(".inspector .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])`);
-    expect(fields[0]).toEqual(["Kind", "Document"]);
-    expect(fields[1]).toEqual(["Changed", expected["four days in full"]!]);
-    // A list of plain values joined; an object by its size; the names as words (UX17); the type last, as Type.
-    expect(fields.slice(2)).toEqual([
+    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".inspector .section-heading")].map(h => h.textContent)`)).toEqual(["Content", "Info"]);
+    const contentFields = await page!.evaluate<string[][]>(`[...document.querySelectorAll(".inspector .fields.content .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])`);
+    expect(contentFields).toEqual([
       ["Items", "süt, ekmek"],
       ["Meta", "2 fields"],
-      ["Type", "atom"],
     ]);
+    const infoFields = Object.fromEntries(
+      await page!.evaluate<string[][]>(`[...document.querySelectorAll(".inspector .fields.info .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])`),
+    );
+    expect(infoFields.Kind).toBe("Document");
+    expect(infoFields.Changed).toBe(expected["four days in full"]!);
+    expect(infoFields.Type).toBe("atom");
     expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .chip")`)).toBe(true);
-    // A folder's inspector: Folder, and no time, as its row says none.
+    // A folder's inspector: Folder in Info, and no Changed time, as its row says none.
     await page!.go(`${origin}/atoms/${ids.inner}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "inner"`)).toBe(true);
-    expect(await page!.evaluate<string[]>(`(() => { const f = document.querySelector(".inspector .field-row"); return [f.querySelector("dt").textContent, f.querySelector("dd").textContent]; })()`)).toEqual(["Kind", "Folder"]);
+    expect(await page!.evaluate<string[]>(`(() => { const f = document.querySelector(".inspector .fields.info .field-row"); return [f.querySelector("dt").textContent, f.querySelector("dd").textContent]; })()`)).toEqual(["Kind", "Folder"]);
     expect(await page!.evaluate<boolean>(`![...document.querySelectorAll(".inspector dt")].some(t => t.textContent === "Changed")`)).toBe(true);
   }, 30_000);
 
@@ -373,6 +397,127 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       }
     } finally {
       await k.remove(big.id);
+    }
+  }, 45_000);
+
+  test("FL2: ⌘⇧. toggles System on macOS (US QWERTY '>' + Period), ignored on Linux and inside inputs/sheets/⌘K; Stack More and You Toggle persist per user", async () => {
+    const ua = await page!.evaluate<string>("navigator.userAgent");
+    try {
+      await wide();
+      await visit("root", "/atoms");
+      expect(await page!.until(`document.querySelector(".first-level") !== null`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".first-level .section-heading")`)).toBe(true);
+
+      // 1. Linux UA: ⌘⇧. does nothing.
+      await page!.send("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36", platform: "Linux x86_64" });
+      await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
+      await nextFrames(page!);
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".first-level .section-heading")`)).toBe(true);
+
+      // 2. macOS UA: ⌘⇧. (US QWERTY key=">" code="Period") toggles System ON and announces; Ctrl+⌘⇧., Alt+⌘⇧., Sheet, and ⌘K are ignored.
+      await page!.send("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36", platform: "MacIntel" });
+      // Ctrl+⌘⇧. and Alt+⌘⇧. must be ignored.
+      await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "Period", metaKey: true, shiftKey: true, ctrlKey: true, bubbles: true }))`);
+      await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "Period", metaKey: true, shiftKey: true, altKey: true, bubbles: true }))`);
+      await nextFrames(page!);
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".first-level .section-heading")`)).toBe(true);
+
+      // While a Sheet (dialog[open]) is open, ⌘⇧. is ignored.
+      expect(await page!.press("More")).toBe(true);
+      expect(await page!.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+      await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
+      await nextFrames(page!);
+      expect(await page!.press("Cancel")).toBe(true);
+      expect(await page!.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".first-level .section-heading")`)).toBe(true);
+
+      // Real ⌘⇧. toggles ON.
+      await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
+      expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
+      expect(await page!.until(`(document.querySelector("[role='status']")?.textContent ?? "").includes("System atoms shown.")`)).toBe(true);
+
+      // While ⌘K is open (or inside an input), ⌘⇧. is ignored.
+      await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }))`);
+      expect(await page!.until(`document.querySelector(".find-box input") !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector(".find-box input").dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
+      await nextFrames(page!);
+      await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+      expect(await page!.until(`document.querySelector(".find-box") === null`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
+
+      // Toggle OFF via You › Preferences › Show system atoms Toggle.
+      await page!.go(`${origin}/you`);
+      expect(await page!.until(`document.querySelector("#you-show-system-atoms")?.getAttribute("aria-checked") === "true"`)).toBe(true);
+      await page!.evaluate(`document.querySelector("#you-show-system-atoms").click()`);
+      expect(await page!.until(`document.querySelector("#you-show-system-atoms")?.getAttribute("aria-checked") === "false"`)).toBe(true);
+
+      // Offline/failed PUT /api/v1/me/prefs in Atoms surfaces a failure banner (not silent) and leaves no stale prefsError on You after recovery.
+      await page!.go(`${origin}/atoms`);
+      expect(await page!.until(`document.querySelector(".first-level") !== null`)).toBe(true);
+      await page!.send("Network.enable");
+      await page!.send("Network.setBlockedURLs", { urls: ["*/api/v1/me/prefs"] });
+      try {
+        await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
+        expect(await page!.until(`document.querySelector(".banner.failure") !== null`)).toBe(true);
+      } finally {
+        await page!.send("Network.setBlockedURLs", { urls: [] });
+      }
+      await page!.go(`${origin}/you`);
+      expect(await page!.until(`document.querySelector("#you-show-system-atoms") !== null && !document.querySelector("#you-show-system-atoms").disabled`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!document.querySelector("#you-preferences .field-error, #you-preferences .toggle-error")`)).toBe(true);
+
+      // Phone Stack: More button on /atoms first level AND inside My Atoms toggles System cleanly.
+      await phone();
+      await page!.go(`${origin}/atoms`);
+      expect(await page!.until(`document.querySelector(".top-bar [aria-label='More']") !== null && !document.querySelector(".first-level .section-heading")`)).toBe(true);
+      expect(await page!.press("More")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
+      expect(await page!.press("Show system atoms")).toBe(true);
+      expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
+      // Enter My Atoms -> More sheet includes Hide system atoms -> click hides System again.
+      expect(await page!.press("My Atoms")).toBe(true);
+      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='More for']") !== null`)).toBe(true);
+      expect(await page!.press("More for")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Hide system atoms")`)).toBe(true);
+      expect(await page!.press("Hide system atoms")).toBe(true);
+      await nextFrames(page!);
+      // Deep link to system while hidden in Stack provides a clear way back.
+      const sysId = (await atom!.kernel.byUrn("system"))!.id;
+      await page!.go(`${origin}/atoms/${sysId}`);
+      expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent === "system" && document.querySelector(".top-bar .back") !== null`)).toBe(true);
+      // Toggling System OFF while inspecting a system atom clears stale overlay history.state and focuses the view title (no focus drop to body).
+      await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
+      expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent === "system"`)).toBe(true);
+      await page!.evaluate(`history.replaceState({ ...(history.state || {}), about: true }, "", location.pathname)`);
+      await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
+      expect(await page!.until(`location.pathname === "/atoms" && document.activeElement?.classList.contains("top-bar-title")`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`history.state?.about === undefined`)).toBe(true);
+
+      // FL2 with mineOnly === true (temporarily move Family under root's own directory so My Atoms is root's only visible root):
+      // deep-link to system keeps "Atoms › system" crumb (never "My Atoms › system"), Stack Back says "Back to My Atoms",
+      // and toggling System OFF inside My Atoms symmetrically normalizes /atoms/<dirId> back to /atoms.
+      const rootDir = (await atom!.kernel.byUrn("userdir/root"))!.id;
+      await atom!.kernel.move(ids.family!, rootDir);
+      try {
+        await wide();
+        await page!.go(`${origin}/atoms/${sysId}`);
+        expect(await page!.until(`document.querySelector(".crumbs")?.textContent === "Atoms › system"`)).toBe(true);
+        await phone();
+        await page!.go(`${origin}/atoms/${sysId}`);
+        expect(await page!.until(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to My Atoms"`)).toBe(true);
+        // Show System ON -> URL inside My Atoms is /atoms/<rootDir> -> toggle OFF -> URL normalizes back to /atoms.
+        await page!.go(`${origin}/atoms`);
+        expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".top-bar-title")?.textContent === "My Atoms"`)).toBe(true);
+        await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
+        expect(await page!.until(`location.pathname === "/atoms/${rootDir}"`)).toBe(true);
+        await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
+        expect(await page!.until(`location.pathname === "/atoms"`)).toBe(true);
+      } finally {
+        await atom!.kernel.move(ids.family!, null);
+      }
+    } finally {
+      await page!.send("Emulation.setUserAgentOverride", { userAgent: ua });
+      await wide();
     }
   }, 45_000);
 });

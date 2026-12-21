@@ -262,8 +262,12 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     const secretV1 = "-----BEGIN TEST KEY-----\nDUMMY_LINE_ONE_1111\n-----END TEST KEY-----";
     const secretV2 = "-----BEGIN TEST KEY-----\nDUMMY_LINE_TWO_2222\n-----END TEST KEY-----";
 
-    // 1. Open Atoms -> see "Vault" under System -> click opens /vault with single EmptyView ("No secrets yet") and focuses off body!
+    // 1. Open Atoms -> toggle "Show system atoms" (FL2) -> see "Vault" under System -> click opens /vault with single EmptyView ("No secrets yet") and focuses off body!
     await p.go(`${origin}/atoms`);
+    expect(await p.until(`document.querySelector(".top-bar [aria-label='More']") !== null`)).toBe(true);
+    expect(await p.press("More")).toBe(true);
+    expect(await p.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
+    expect(await p.press("Show system atoms")).toBe(true);
     expect(await p.until(`document.querySelector('[data-live-id="system:vault"]') !== null`)).toBe(true);
     await p.evaluate(`document.querySelector('[data-live-id="system:vault"]').click()`);
     expect(await p.until(`location.pathname === "/vault" && document.body.textContent.includes("No secrets yet")`)).toBe(true);

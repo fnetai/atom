@@ -1,5 +1,5 @@
 {
-  "revision": 14,
+  "revision": 15,
   "format": 11,
   "formats": {
     "1": 1,
@@ -15,7 +15,8 @@
     "11": 6,
     "12": 8,
     "13": 9,
-    "14": 11
+    "14": 11,
+    "15": 11
   },
   "atoms": {
     "0": {
@@ -1461,6 +1462,14 @@
       "urn": "held",
       "since": 14,
       "digest": "ac62b9a81ee62bf17701ad1f8e9f33a8fe1de68bad93317f5297a95cebc5cdf0"
+    },
+    "198": {
+      "parent_id": "2",
+      "name": "user.prefs",
+      "type": "atom.type",
+      "urn": "type/user.prefs",
+      "since": 15,
+      "digest": "80d45b5d77383fb688272ebdb11c41322ff128723efdc566f8a41f6f0fd9d6f1"
     }
   },
   "signInSettings": {

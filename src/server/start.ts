@@ -424,7 +424,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       atomRoutes(kernel, asking, agentReads),
       changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker), clock, options.agentTrail?.limits, agentReads, log),
       signInRoutes(gate, asking),
-      yourRoutes(gate),
+      yourRoutes(gate, asking),
       agentRoutes(gate, clock, gateway, agentReads),
       heldCallRoutes({ gate, askerOf: asking, gateway, flows, runs, flowSeconds: settings.flowSeconds, heldCalls, agentTrailLimits: options.agentTrail?.limits }),
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker), log),

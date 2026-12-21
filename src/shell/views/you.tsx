@@ -20,6 +20,7 @@ import {
 import { NETWORK_FAILED } from "../common-words";
 import { levels } from "../first-level";
 import { onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
+import { ensurePrefs, prefsBusy, prefsError, prefsLoaded, setShowSystemAtoms, showSystemAtoms } from "../prefs";
 import { signOut } from "../session";
 import { me, notice, openFind, stopAllOpen, youAgent } from "../state";
 import { AgentIcon, Avatar, Banner, Button, Chevron, Empty, LiveBanner, Pane, Section, TopBar, Waiting } from "../ui/components";
@@ -324,6 +325,7 @@ function YouOverview() {
       api<{ ways: WayItem[] }>("/api/v1/me/ways", { passive: true }),
       api<{ tokens: KeyItem[] }>("/api/v1/me/tokens", { passive: true }),
       api<NotificationStatus>("/api/v1/system/notifications", { passive: true }),
+      ensurePrefs(true),
     ]);
     if (wRes.ok && wRes.data) setWays(wRes.data.ways);
     if (tRes.ok && tRes.data) setKeys(tRes.data.tokens);
@@ -463,6 +465,18 @@ function YouOverview() {
                   );
                 })}
               </ul>
+            </Section>
+
+            <Section id="you-preferences" title="Preferences">
+              <Toggle
+                id="you-show-system-atoms"
+                label="Show system atoms"
+                description="Show system, gateway, registry, triggers, and user directories in Atoms."
+                checked={showSystemAtoms.value}
+                busy={prefsBusy.value || !prefsLoaded.value}
+                error={prefsError.value || undefined}
+                onChange={next => void setShowSystemAtoms(next)}
+              />
             </Section>
 
             {notif?.supported ? (

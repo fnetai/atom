@@ -1,5 +1,5 @@
 version: 0.1.1
-revision: 14
+revision: 15
 atoms:
   - id: '0'
     parent_id: null
@@ -2697,3 +2697,16 @@ atoms:
       - '194'
     deferredDependsOn: []
     since: 14
+  - id: '198'
+    parent_id: '2'
+    doc:
+      name: user.prefs
+      type: atom.type
+      system: true
+    config: null
+    urn: type/user.prefs
+    dependsOn:
+      - '2'
+      - '19'
+    deferredDependsOn: []
+    since: 15

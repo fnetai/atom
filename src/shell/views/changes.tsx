@@ -256,13 +256,34 @@ function GoneSheet({ text, path, onClose }: { text: string; path: readonly AtomS
   );
 }
 
-/** MK3: a folder's More, in a stack: New folder, and About it (its inspector, UX11). */
-export function MoreSheet({ folder, makeable, onNewFolder, onAbout, onClose }: { folder: AtomSeen; makeable: boolean; onNewFolder: () => void; onAbout: () => void; onClose: () => void }) {
+/** MK3, FL2: a folder's More, in a stack: New folder, About it (its inspector, UX11), and (on My Atoms) Show/Hide system atoms. */
+export function MoreSheet({
+  folder,
+  makeable,
+  systemToggle,
+  onNewFolder,
+  onAbout,
+  onClose,
+}: {
+  folder: AtomSeen;
+  makeable: boolean;
+  systemToggle?: { shown: boolean; onToggle: () => void };
+  onNewFolder: () => void;
+  onAbout: () => void;
+  onClose: () => void;
+}) {
   return (
     <Sheet title={`More for “${asShown(nameOf(folder))}”`} cancel="Cancel" onClose={onClose}>
       <List label={`More for ${asShown(nameOf(folder))}`} inset>
         {makeable ? <Row title="New folder" action="accent" onClick={onNewFolder} /> : null}
         <Row title={`About “${asShown(nameOf(folder))}”`} action="accent" onClick={onAbout} />
+        {systemToggle !== undefined ? (
+          <Row
+            title={systemToggle.shown ? "Hide system atoms" : "Show system atoms"}
+            action="accent"
+            onClick={systemToggle.onToggle}
+          />
+        ) : null}
       </List>
     </Sheet>
   );

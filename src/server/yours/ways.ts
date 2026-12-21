@@ -18,6 +18,7 @@ import { LINK, providerOf } from "../store/providers";
 import { confirmApp, keepPendingApp, newRecovery, pendingApp, removeSecondStep, secondStepOf } from "../store/second-step";
 
 import { keepsAWay, waysOn } from "./kept";
+import { PREFS } from "./prefs";
 import { countTry, proven } from "./proof";
 import { withSession } from "./shared";
 
@@ -26,8 +27,8 @@ export async function waysOf(kernel: KernelReader, user: Id) {
   const folder = await folderOf(kernel, "sign-in", user, false);
   if (folder === null) return [];
   return (await kernel.children(folder.id, { limit: 1000 }))
-    // The user's apps (the-shell-and-its-apps.md, SH15) lie beside the ways, and are none.
-    .atoms.filter(way => way.doc.pending !== true && !(way.name === "apps" && way.type === "atom.folder"))
+    // The user's apps (SH15) and preferences (FL2) lie beside the ways, and are none.
+    .atoms.filter(way => way.doc.pending !== true && !(way.name === "apps" && way.type === "atom.folder") && !(way.name === "prefs" && way.type === PREFS))
     .map(way => {
       const kind = way.type === PASSWORD ? "password" : way.type === TOTP ? "app" : way.type === RECOVERY ? "recovery" : way.type === PASSKEY ? "passkey" : way.type === LINK ? "provider" : way.type;
       return {

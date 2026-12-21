@@ -338,6 +338,8 @@ describe("server: tokens for programs", () => {
       ["POST", "/api/v1/me/tokens"],
       ["DELETE", `/api/v1/me/tokens/${id}`],
       ["GET", "/api/v1/me/ways"],
+      ["GET", "/api/v1/me/prefs"],
+      ["PUT", "/api/v1/me/prefs"],
       ["PUT", "/api/v1/me/password"],
       ["DELETE", `/api/v1/users/${ids["other@atom.test"]}/sessions`],
       ["DELETE", `/api/v1/users/${ids["other@atom.test"]}/tokens`],

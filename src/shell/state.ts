@@ -13,8 +13,15 @@ export interface AtomSeen {
   urn?: string | null;
   parent_id?: string | null;
   path?: string[];
+  system?: boolean;
   doc?: Record<string, unknown>;
+  config?: Record<string, unknown> | null;
+  created_at?: string;
+  created_by?: string | null;
+  created_via?: string | true;
   updated_at?: string;
+  updated_by?: string | null;
+  updated_via?: string | true;
   /** How many times it was changed, as read (W8): what a rename says it expects (MK5). */
   revision?: number;
 }

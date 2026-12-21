@@ -7,6 +7,7 @@ import { registerMineOnly } from "./address";
 import { onSignOutClean } from "./announce";
 import { api } from "./api";
 import { SEED_ROOTS } from "./kinds";
+import { ensurePrefs, showSystemAtoms } from "./prefs";
 import { me, type AtomSeen } from "./state";
 
 export interface Levels {
@@ -22,10 +23,12 @@ export interface Levels {
 
 export const levels = signal<Levels | null>(null);
 
-/** Whether the first level holds My Atoms alone: then `/atoms` is what is in it. */
+/** Whether the first level holds My Atoms alone: then `/atoms` is what is in it (UX9, FL2). */
 export const mineOnly = computed(() => {
   const at = levels.value;
-  return at !== null && at.mine !== null && at.others.length === 0 && at.system.length === 0 && !at.vault;
+  if (at === null || at.mine === null || at.others.length > 0) return false;
+  if (!showSystemAtoms.value) return true;
+  return at.system.length === 0 && !at.vault;
 });
 
 registerMineOnly(() => mineOnly.value);
@@ -41,6 +44,7 @@ export async function firstLevel(passive = false): Promise<Levels | "unreachable
     api<{ atoms: AtomSeen[] }>("/api/v1/roots", opts),
     directory === null ? null : api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(directory)}`, opts),
     api("/api/v1/vault?limit=1", { passive: true }),
+    ensurePrefs(passive),
   ]);
   if (roots.status === 0 || mine?.status === 0) return "unreachable";
   if (passive && (!roots.ok || (mine !== null && !mine.ok && mine.status !== 404))) return "unreachable";
