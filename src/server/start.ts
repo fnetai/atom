@@ -49,6 +49,7 @@ import { openRemoteFlows } from "./runner/client";
 import { FLOW_SECONDS_AT_MOST } from "./settings";
 import { flowRoutes } from "./flows/routes";
 import { appRoutes } from "./apps/routes";
+import { protectedRoutes } from "./protected";
 import { SearchRate } from "./search/find";
 import { searchRoutes } from "./search/routes";
 import { openSweeper, type Sweeper } from "./search/sweep";
@@ -475,6 +476,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         guard: (req, asker) => guarded(gate, req, asker),
       }),
       appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
+      protectedRoutes({ kernel, key: key.key, askerOf: asking, now: options.flows?.now ?? clock }),
       searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker), options.flows?.now, searchRate, agentReads),
       options.routes ?? {},
     );

@@ -10,13 +10,16 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { escapeWireJson } from "../../shared/shown";
 import { api } from "../api";
 import { changeable, plainShown, useHeld } from "../changing";
-import { DIRECTORY, isFolder } from "../kinds";
+import { DIRECTORY, isFolder, protectedAppOf, protectedUrnOf } from "../kinds";
 import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { nameOf, userNameOf } from "../names";
 import { openIn } from "../opening";
+import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../protected";
 import { me, way, type App, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, List, Row, Section } from "../ui/components";
 import { ensureCss } from "../ui/css";
+import { VaultIcon } from "../ui/icons";
+import { columns } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { saidDate } from "../when";
 import { saidWhenFully } from "../when-fully";
@@ -110,8 +113,12 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
   const [cut, setCut] = useState(true);
   const article = useRef<HTMLElement>(null);
   const got = atom.doc !== undefined;
+  const path = way.value.at(-1)?.id === atom.id ? way.value : [atom];
+  const protectedUrn = protectedUrnOf(atom, path.at(-2));
+  const protectedApp = protectedAppOf(atom, path.at(-2));
+  const canOpenProtected = protectedApp !== null && canOpenProtectedApp(protectedApp);
   useEffect(() => {
-    if (!got) {
+    if (!got || protectedUrn !== null) {
       setApps([]);
       return;
     }
@@ -133,26 +140,27 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
       gone = true;
       unsub();
     };
-  }, [atom.id, got]);
+  }, [atom.id, got, protectedUrn]);
   // Close the "Open with" sheet if no other apps remain after a live update.
   useEffect(() => {
     if (choosing && apps.length <= 1) choose(false);
   }, [choosing, apps.length]);
   // MK1, MK2, MK8: what may be done to it, from its way (never calling `/can/` on non-changeable atoms).
-  const path = way.value.at(-1)?.id === atom.id ? way.value : [atom];
   const canChange = changeable(path);
   const actions = useActions(atom, path, canChange);
   const heldPerms = useHeld(canChange ? atom.id : undefined, ["atom.edit", "atom.delete", "atom.share"]);
   const otherUserDir = path[0]?.urn === "userdirs" && path[1]?.type === DIRECTORY && path[1].id !== me.value?.directory;
   const permWords = !got
     ? null
-    : canChange
-      ? permissionsSummary(heldPerms)
-      : atom.id === me.value?.directory
-        ? "Your folder"
-        : otherUserDir
-          ? "Can view only"
-          : "Managed by avioos";
+    : protectedUrn !== null
+      ? "Protected by avioos"
+      : canChange
+        ? permissionsSummary(heldPerms)
+        : atom.id === me.value?.directory
+          ? "Your folder"
+          : otherUserDir
+            ? "Can view only"
+            : "Managed by avioos";
   // W7: never mount registry version probes on a listed-not-got atom.
   const regVersion = got ? registryVersionOf(atom, path) : null;
   // UX13: whether the top bar cuts the atom's name (re-measured on live rename too).
@@ -192,7 +200,7 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
   // LV6: recover focus if a focused Inspector control (Inside, Open in, Open with) disappears live.
   const controlIds = [
     ...(inside ? ["inspector:inside"] : []),
-    ...(first ? ["inspector:open"] : []),
+    ...(first || canOpenProtected ? ["inspector:open"] : []),
     ...(others.length > 0 ? ["inspector:others"] : []),
   ];
   useListFocus(article, controlIds, focusViewTitle);
@@ -231,7 +239,13 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
       </div>
     </dl>
   ) : null;
-  const openShown = first ? (
+  const openShown = canOpenProtected ? (
+    <div class="inspector-open">
+      <Button liveId="inspector:open" onClick={() => openProtectedApp(protectedApp, !columns.value)}>
+        {protectedOpenLabel(protectedApp)}
+      </Button>
+    </div>
+  ) : first ? (
     <div class="inspector-open">
       <Button liveId="inspector:open" onClick={() => void open(first)}>{`Open in ${asWords(first.name)}`}</Button>
       {others.length > 0 ? (
@@ -241,6 +255,13 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
       ) : null}
     </div>
   ) : null;
+  const protectedNote =
+    protectedUrn !== null && !canOpenProtected ? (
+      <div class="protected-note" role="status">
+        <VaultIcon plain />
+        <span>Protected by avioos</span>
+      </div>
+    ) : null;
   const contentHeadingId = `inspector-content-${atom.id}`;
   const infoHeadingId = `inspector-info-${atom.id}`;
   return (
@@ -265,6 +286,7 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
         </div>
       )}
       {failure ? <Banner tone="failure">{failure}</Banner> : null}
+      {protectedNote}
       {actions.group}
       {regVersion !== null ? <LazyVersionRuns scope={regVersion.scope} entry={regVersion.entry} version={atom} /> : null}
       {/* FL1, UX17: Content section — user doc/config fields and quiet "Show source" (omitted on W7 listed-not-got atoms). */}

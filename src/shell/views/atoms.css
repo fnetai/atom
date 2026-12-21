@@ -78,3 +78,23 @@
 .shell.narrow .atoms-stack .row {
   scroll-margin-block: calc(var(--touch) + var(--space-3));
 }
+.protected-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: var(--hairline) solid var(--line);
+}
+/* UX15, FL4: compact top-aligned locked state inside a desktop Finder column (no 50vh drift). */
+.protected-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  color: var(--soft);
+  font-size: var(--text-body);
+}
+.protected-empty .icon {
+  flex: none;
+  margin-top: var(--space-1);
+}

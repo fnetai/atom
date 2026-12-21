@@ -9,12 +9,13 @@ import { go } from "../address";
 import { plainShown } from "../announce";
 import { api } from "../api";
 import { askBadge } from "../asks";
+import { levels } from "../first-level";
 import { DIRECTORY, isFolder } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
 import { apps, chosenApp, closeFind, focusApp, me, stopAllOpen, takeBeforeFind, type App } from "../state";
 import { ActivityIcon, AgentIcon, AtomsIcon, Banner, Button, Empty, FolderIcon, HomeIcon, IconButton, Mark, Row, SearchIcon, Section, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
-import { AppIcon, CloseIcon } from "../ui/icons";
+import { AppIcon, CloseIcon, VaultIcon } from "../ui/icons";
 import { said } from "../words";
 import { asWords } from "../wording";
 
@@ -114,6 +115,7 @@ export function Find() {
   // LV6: freeze the apps list while ⌘K is open so live updates never shift items under the cursor.
   const [frozenApps, setFrozenApps] = useState<App[] | null>(() => apps.value);
   const [activeAgentCount, setActiveAgentCount] = useState<number>(0);
+  const [canVault, setCanVault] = useState<boolean>(() => levels.value?.vault === true);
   const [foundAtoms, setFoundAtoms] = useState<SearchAtom[]>([]);
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -171,7 +173,7 @@ export function Find() {
     };
   }, []);
 
-  // AG11: check passively whether the signed-in user has active agents to offer "Stop all agents" in ⌘K (never on Home).
+  // AG11, FL4: check passively for active agents ("Stop all agents") and admin Vault access ("Vault" in Places).
   useEffect(() => {
     const who = me.value?.id ?? null;
     if (!who) return;
@@ -182,6 +184,14 @@ export function Find() {
         setActiveAgentCount(res.data.agents.filter(a => a.stopped === null).length);
       }
     });
+    if (levels.value === null) {
+      void api("/api/v1/vault?limit=1", { passive: true }).then(res => {
+        if (gone || me.value === null || me.value.id !== who) return;
+        setCanVault(res.ok);
+      });
+    } else {
+      setCanVault(levels.value.vault);
+    }
     return () => {
       gone = true;
     };
@@ -261,6 +271,7 @@ export function Find() {
     { key: "place:atoms", title: "Atoms", icon: <AtomsIcon />, open: () => go({ place: "atoms", id: null }) },
     { key: "place:sites", title: "Sites", icon: <SitesIcon />, open: () => go({ place: "sites", id: null }) },
     { key: "place:activity", title: "Activity", icon: <ActivityIcon />, open: () => go({ place: "activity", tab: "runs", id: null }) },
+    ...(canVault ? [{ key: "place:vault", title: "Vault", detail: "Secrets for flows", icon: <VaultIcon plain />, open: () => go({ place: "vault", name: null }) }] : []),
   ];
   for (const p of placeEntries) {
     if (folded === "" || foldLocal(p.title).includes(folded)) {
