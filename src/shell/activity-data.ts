@@ -21,6 +21,31 @@ export interface ActivityRunSource {
   openable: boolean;
 }
 
+export interface ActivityPayloadPreview {
+  value: unknown;
+  truncated?: boolean;
+  redacted?: boolean;
+}
+
+export interface ActivityRunChangeEntry {
+  kind: string;
+  at: string;
+  atom: { id: string; name: string; type: string } | null;
+}
+
+export type ActivityRunTriggerInput =
+  | { kind: "time"; due: string }
+  | { kind: "change"; count: number; missed: boolean; changes?: ActivityRunChangeEntry[]; truncated?: boolean };
+
+export interface ActivityRunInput {
+  request?: { method: string; path: string; query?: ActivityPayloadPreview };
+  trigger?: ActivityRunTriggerInput;
+  params?: ActivityPayloadPreview;
+  message?: { name: string; at: string; data?: ActivityPayloadPreview };
+}
+
+export type ActivityRunResult = { empty: true } | ActivityPayloadPreview;
+
 export interface ActivityRunItem {
   run: { id: string };
   source: ActivityRunSource;
@@ -41,6 +66,8 @@ export interface ActivityRunItem {
   why?: string;
   waits?: { for?: string[]; until?: string };
   waiting_for_you?: boolean;
+  input?: ActivityRunInput;
+  result?: ActivityRunResult;
 }
 
 export interface ActivityTriggerLast {
