@@ -100,7 +100,18 @@ const MEASURE = (phone: boolean) => `(() => {
  * (a pane reached is not counted: it is no control), and whether each showed its focus.
  */
 async function tabbing(count: number): Promise<{ reached: number; missed: string[]; unshown: string[] }> {
-  await page.evaluate("document.activeElement?.blur(); window.scrollTo(0, 0)");
+  // Tab starts from where the focus last was, not from a blur (the sequential focus navigation
+  // starting point): put it at the start of the page, so the first Tab reaches the first control
+  // and none is skipped at the turn back to the browser (a queue miss of #249 missed "Hide side bar").
+  await page.evaluate(`(() => {
+    document.activeElement?.blur();
+    window.scrollTo(0, 0);
+    const body = document.body;
+    const had = body.getAttribute("tabindex");
+    body.setAttribute("tabindex", "-1");
+    body.focus({ preventScroll: true });
+    if (had === null) body.removeAttribute("tabindex"); else body.setAttribute("tabindex", had);
+  })()`);
   const panes = await page.evaluate<number>(`document.querySelectorAll('[data-pane][tabindex="0"]').length`);
   const expected = await page.evaluate<string[]>(`(() => {
     const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden], [inert]"); };
