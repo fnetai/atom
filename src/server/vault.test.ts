@@ -159,7 +159,7 @@ interface Env {
   advance(ms: number): void;
   setNow(ms: number): void;
   ask(method: string, path: string, opts?: { session?: Session; token?: string; host?: string; body?: unknown; headers?: Record<string, string>; rawBody?: string | Uint8Array; skipGuard?: boolean }): Promise<Answer>;
-  publish(version: string, declaredSecrets?: string[]): Promise<{ entryId: Id; versionId: Id; digest: string }>;
+  publish(version: string, declaredSecrets?: string[], secretsSaid?: Record<string, string>): Promise<{ entryId: Id; versionId: Id; digest: string }>;
   letRun(version: string, opts?: { secrets?: Record<string, unknown>; roles?: Record<string, string[]>; runs?: boolean; token?: string; session?: Session; skipProof?: boolean }): Promise<Answer>;
   makeToken(session: Session, permissions: string[], atoms?: Id[] | null, name?: string): Promise<string>;
 }
@@ -264,7 +264,11 @@ async function createEnv(opts: { storeFile?: string; keyFile?: string; filesDir?
 
   const { bytes: tar, digest } = archive([{ path: FILE, content: ENGINE }]);
 
-  async function publish(version: string, declaredSecrets: string[] = ["api_key", "second_key", "constructor"]): Promise<{ entryId: Id; versionId: Id; digest: string }> {
+  async function publish(
+    version: string,
+    declaredSecrets: string[] = ["api_key", "second_key", "constructor"],
+    secretsSaid?: Record<string, string>,
+  ): Promise<{ entryId: Id; versionId: Id; digest: string }> {
     const up = await ask("PUT", `/api/v1/registry/${PKG}/files/${digest}`, {
       session: admin,
       rawBody: tar,
@@ -275,7 +279,7 @@ async function createEnv(opts: { storeFile?: string; keyFile?: string; filesDir?
       session: admin,
       body: {
         kind: "fnet.flow",
-        doc: { secrets: declaredSecrets },
+        doc: { secrets: declaredSecrets, ...(secretsSaid !== undefined ? { secretsSaid } : {}) },
         files: { build: digest },
       },
     });
@@ -904,12 +908,19 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(g12BoundRead.status).toBe(200);
       expect(g12BoundRead.body.version.runs.secrets).toBeUndefined();
 
-      // `runs: true` WITHOUT `secrets` clears `roles` (AS3) while keeping existing `secrets` bindings untouched (VT5)!
+      // `runs: true` WITHOUT `secrets` or `roles` keeps BOTH existing `roles` (AS3) and `secrets` bindings (VT5) untouched!
       const keepRes = await env.letRun("1.0.0", { token: flowOnlyTok });
       expect(keepRes.status).toBe(200);
       const afterKeep = await env.ask("GET", `/api/v1/registry/${PKG}/1.0.0`, { session: env.admin });
-      expect(afterKeep.body.version.runs.roles).toBeUndefined();
+      expect(afterKeep.body.version.runs.roles).toEqual({ reviewer: [`user:${env.admin.userId}`] });
       expect(afterKeep.body.version.runs.secrets).toEqual({ api_key: "s_one", second_key: { secret: "s_two", version: 1 } });
+
+      // Explicit `roles: {}` with a `flow.run`-only token clears `roles` while keeping existing `secrets` untouched!
+      const clearRolesRes = await env.letRun("1.0.0", { token: flowOnlyTok, roles: {} });
+      expect(clearRolesRes.status).toBe(200);
+      const afterClearRoles = await env.ask("GET", `/api/v1/registry/${PKG}/1.0.0`, { session: env.admin });
+      expect(afterClearRoles.body.version.runs.roles).toBeUndefined();
+      expect(afterClearRoles.body.version.runs.secrets).toEqual({ api_key: "s_one", second_key: { secret: "s_two", version: 1 } });
 
       // Bound secret & pinned version on a multi-version secret cannot be deleted (`409 vault.bound`).
       expect((await env.ask("PUT", "/api/v1/vault/s_two", { session: env.admin, body: { value: "dummy-vt5-secret-two-v2", current: PASSWORD } })).status).toBe(200);
@@ -2085,6 +2096,110 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       } finally {
         await burstServer.stop();
       }
+    } finally {
+      await env.atom.stop();
+    }
+  }, 30_000);
+
+  test("VT5, VT11, AS3 (#207): GET /api/v1/vault/targets lists runnable secret-declaring versions with W3/authz gates; PUT .../runs with secrets preserves omitted roles/direct", async () => {
+    const env = await createEnv();
+    try {
+      const users = (await env.kernel.byUrn("users"))!;
+      const aliceId = (await env.kernel.child(users.id, "alice"))!.id;
+      const targetFlows = ["read"];
+
+      // Create a secret and four versions: 1.0.0 declares secrets, 1.1.0 declares none, 1.2.0 declares secrets but is not let run, 1.3.0 is withdrawn.
+      expect(
+        (await env.ask("PUT", "/api/v1/vault/pay_key", { session: env.admin, body: { value: "pay-secret-12345678", current: PASSWORD } })).status,
+      ).toBe(201);
+      await env.publish("1.0.0", ["api_key", "webhook_key"], { api_key: "  Stripe API key  " });
+      await env.publish("1.1.0", []);
+      await env.publish("1.2.0", ["api_key"]);
+      await env.publish("1.3.0", ["api_key"]);
+
+      // Let 1.0.0 run WITH ask roles + direct: true; let 1.1.0 run (no secrets); let 1.3.0 run then withdraw it.
+      const let1 = await env.ask("PUT", `/api/v1/registry/${PKG}/1.0.0/runs`, {
+        session: env.admin,
+        body: {
+          runs: true,
+          file: FILE,
+          flows: targetFlows,
+          roles: { approver: [`user:${aliceId}`] },
+          direct: true,
+          current: PASSWORD,
+        },
+      });
+      expect(let1.status).toBe(200);
+      expect((await env.letRun("1.1.0")).status).toBe(200);
+      expect((await env.letRun("1.3.0")).status).toBe(200);
+      expect(
+        (await env.ask("PUT", `/api/v1/registry/${PKG}/1.3.0/withdrawn`, { session: env.admin, body: { withdrawn: true } })).status,
+      ).toBe(200);
+
+      // Non-admin & guest refused 403 permission.denied (vault.read) on GET /api/v1/vault/targets.
+      const guestRes = await env.ask("GET", "/api/v1/vault/targets");
+      expect([guestRes.status, guestRes.body.error]).toEqual([403, "permission.denied"]);
+      const memberRes = await env.ask("GET", "/api/v1/vault/targets", { session: env.other });
+      expect([memberRes.status, memberRes.body.error]).toEqual([403, "permission.denied"]);
+
+      // Origin: null refused 403 request.forged before auth (W13, VAULT_PATH).
+      const nullOriginRes = await env.ask("GET", "/api/v1/vault/targets", {
+        session: env.admin,
+        headers: { origin: "null" },
+      });
+      expect([nullOriginRes.status, nullOriginRes.body.error]).toEqual([403, "request.forged"]);
+
+      // Unbound admin token naming ONLY vault.read (without atom.get) passes authz but sees 0 entries (W3).
+      const tokRes = await env.ask("POST", "/api/v1/me/tokens", {
+        session: env.admin,
+        body: { name: "vault-read-only", permissions: ["vault.read"], current: PASSWORD },
+      });
+      expect(tokRes.status).toBe(201);
+      const readOnlyTargets = await env.ask("GET", "/api/v1/vault/targets", { token: tokRes.body.token as string });
+      expect(readOnlyTargets.status).toBe(200);
+      expect(readOnlyTargets.body.targets).toEqual([]);
+
+      // Admin sees ONLY 1.0.0 (runnable, non-withdrawn, declares secrets), with trimmed secrets_said.
+      const targets1 = await env.ask("GET", "/api/v1/vault/targets", { session: env.admin });
+      expect(targets1.status).toBe(200);
+      expect(targets1.body.truncated).toBe(false);
+      expect(targets1.body.targets).toHaveLength(1);
+      expect(targets1.body.targets[0]).toMatchObject({
+        scope: "@acme",
+        entry_name: "vaulted",
+        entry: PKG,
+        version: "1.0.0",
+        file: FILE,
+        flows: targetFlows,
+        declared: ["api_key", "webhook_key"],
+        secrets_said: { api_key: "Stripe API key" },
+        secrets: {},
+      });
+
+      // Bind a secret via PUT .../runs WITHOUT roles or direct -> MUST preserve existing roles & direct!
+      const boundRes = await env.ask("PUT", `/api/v1/registry/${PKG}/1.0.0/runs`, {
+        session: env.admin,
+        body: { runs: true, file: FILE, flows: targetFlows, secrets: { api_key: "pay_key" }, current: PASSWORD },
+      });
+      expect(boundRes.status).toBe(200);
+      expect(boundRes.body.version.runs.secrets).toEqual({ api_key: "pay_key" });
+      expect(boundRes.body.version.runs.roles).toEqual({ approver: [`user:${aliceId}`] });
+      expect(boundRes.body.version.runs.direct).toBe(true);
+
+      // GET /api/v1/vault/targets reflects the new binding immediately.
+      const targets2 = await env.ask("GET", "/api/v1/vault/targets", { session: env.admin });
+      expect(targets2.status).toBe(200);
+      expect(targets2.body.targets[0].secrets).toEqual({ api_key: "pay_key" });
+
+      // Explicit roles: {} and direct: false clear roles while keeping secrets intact!
+      const clearRoles = await env.ask("PUT", `/api/v1/registry/${PKG}/1.0.0/runs`, {
+        session: env.admin,
+        body: { runs: true, file: FILE, flows: targetFlows, roles: {}, direct: false, current: PASSWORD },
+      });
+      expect(clearRoles.status).toBe(200);
+      expect(clearRoles.body.version.runs.roles).toBeUndefined();
+      expect(clearRoles.body.version.runs.direct).toBeUndefined();
+      expect(clearRoles.body.version.runs.secrets).toEqual({ api_key: "pay_key" });
     } finally {
       await env.atom.stop();
     }

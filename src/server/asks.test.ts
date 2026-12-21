@@ -762,14 +762,32 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     // flow.run token bound outside registry cannot reach the entry at all (404).
     expect((await http(env.atom, "GET", `${R}/${SHOP}/1.0.0`, { token: boundFlowTok })).status).toBe(404);
 
-    // Full replacement: omitting roles/direct clears run.roles and prunes empty run.entry.
-    const cleared = await http(env.atom, "PUT", `${R}/${SHOP}/1.0.0/runs`, {
+    // Omitting roles/direct preserves existing run.roles (matching VT5 secrets).
+    const preserved = await http(env.atom, "PUT", `${R}/${SHOP}/1.0.0/runs`, {
       session: adminSess,
       body: { runs: true, file: FILE, flows: FLOWS, current: ADMIN_PASSWORD },
     });
-    expect(cleared.status).toBe(200);
-    expect(cleared.body.version.runs.roles).toBeUndefined();
-    expect(cleared.body.version.runs.direct).toBeUndefined();
+    expect(preserved.status).toBe(200);
+    expect(preserved.body.version.runs.roles).toEqual({ reviewer: [`group:${team.id}`, `user:${bob.id}`] });
+    expect(preserved.body.version.runs.direct).toBe(true);
+
+    // Explicit `roles: {}` clears roles while preserving `direct: true`.
+    const clearedRolesOnly = await http(env.atom, "PUT", `${R}/${SHOP}/1.0.0/runs`, {
+      session: adminSess,
+      body: { runs: true, file: FILE, flows: FLOWS, roles: {}, current: ADMIN_PASSWORD },
+    });
+    expect(clearedRolesOnly.status).toBe(200);
+    expect(clearedRolesOnly.body.version.runs.roles).toBeUndefined();
+    expect(clearedRolesOnly.body.version.runs.direct).toBe(true);
+
+    // Explicit `direct: false` clears direct too and prunes empty run.entry.
+    const clearedAll = await http(env.atom, "PUT", `${R}/${SHOP}/1.0.0/runs`, {
+      session: adminSess,
+      body: { runs: true, file: FILE, flows: FLOWS, direct: false, current: ADMIN_PASSWORD },
+    });
+    expect(clearedAll.status).toBe(200);
+    expect(clearedAll.body.version.runs.roles).toBeUndefined();
+    expect(clearedAll.body.version.runs.direct).toBeUndefined();
     const runChildren = (await env.kernel.children(env.runs)).atoms.filter(c => c.doc.type === "run.entry");
     expect(runChildren.length).toBe(0);
 
@@ -1221,8 +1239,8 @@ describe("Asks Part 1 (AS1 to AS10)", () => {
     const raceAddr = await addAddress(env, tok, "unmappedRace");
     const racePromise = invokeFlow(env, raceAddr.path, { waitMs: 250 });
     await Bun.sleep(60);
-    // Clear roles while leg 1 is in-flight!
-    expect((await http(env.atom, "PUT", `${R}/${SHOP}/1.0.0/runs`, { token: tok, body: { runs: true, file: FILE, flows: FLOWS } })).status).toBe(200);
+    // Explicitly clear roles while leg 1 is in-flight!
+    expect((await http(env.atom, "PUT", `${R}/${SHOP}/1.0.0/runs`, { token: tok, body: { runs: true, file: FILE, flows: FLOWS, roles: {} } })).status).toBe(200);
     const raceRes = await racePromise;
     expect([raceRes.status, raceRes.body.error]).toEqual([502, "flow.failed"]);
   });

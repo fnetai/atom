@@ -11,6 +11,7 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 - `avioos mcp` now recovers automatically when an idle MCP session expires (or the server restarts) by re-initializing the session, restoring active resource subscriptions, and retrying the failed call once instead of returning `HTTP 404` / `HTTP 400`.
 - **Waiting** now shows a quiet dismissible hint on a Mac when items are waiting and notifications are off — linking to **You › Notifications** when turned off in avioos, or pointing to **System Settings › Notifications** when denied by macOS.
 - Daily profile logs (`avioos logs`) now record metadata-only operational events (registry version changes, trigger changes, agent and key lifecycle, flow process start/stop/eviction, and updates/rollbacks — IDs, versions, and reasons only, never secrets or user-authored names), rolling over daily at UTC midnight without restarting.
+- You can now bind, change the pinned version of, and unbind a secret directly from **System › Vault**, stopping a runnable package version now asks for confirmation first, and `PUT …/<version>/runs` now preserves existing ask-role mappings when `roles` or `direct` is omitted (matching `secrets`; pass `roles: {}` or `direct: false` to clear them).
 
 ## 0.1.0-beta.6
 

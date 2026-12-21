@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
 import type { AtomSeen } from "../state";
-import { Banner, Button } from "../ui/components";
+import { Button } from "../ui/components";
 import { Field } from "../ui/field";
 import { PickerField } from "../ui/form-controls";
 import { Sheet } from "../ui/sheet";
@@ -231,10 +231,7 @@ function VersionRunsSheet({
       }
     }
 
-    // Preserve existing ask roles/direct (AS3) when saving runs & secrets.
-    const existingRoles = currentRuns !== false ? currentRuns.roles : undefined;
-    const existingDirect = currentRuns !== false ? currentRuns.direct : undefined;
-
+    // Server preserves omitted `roles` and `direct` on `PUT …/runs` (AS3, VT5).
     setBusy(true);
     const res = await api<RegistryVersionResponse>(
       `/api/v1/registry/${encodeURIComponent(scope)}/${encodeURIComponent(entry)}/${encodeURIComponent(versionName)}/runs`,
@@ -244,8 +241,6 @@ function VersionRunsSheet({
           runs: true,
           file: cleanFile,
           flows,
-          ...(existingRoles !== undefined ? { roles: existingRoles } : {}),
-          ...(existingDirect !== undefined ? { direct: existingDirect } : {}),
           ...(includeSecrets ? { secrets: secretsPayload } : {}),
           ...auth,
         },
@@ -402,6 +397,82 @@ function VersionRunsSheet({
   );
 }
 
+/** MK7, MK11, VT5: Destructive confirmation sheet for `PUT …/runs` `{ runs: false }` (clears secret bindings & role mappings). */
+function StopRunningSheet({
+  scope,
+  entry,
+  versionName,
+  boundCount,
+  onClose,
+  onStopped,
+}: {
+  scope: string;
+  entry: string;
+  versionName: string;
+  boundCount: number;
+  onClose: () => void;
+  onStopped: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState(false);
+  const [formErr, setFormErr] = useState<string | undefined>();
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const submit = async () => {
+    setBusy(true);
+    setFormErr(undefined);
+    const res = await api<RegistryVersionResponse>(
+      `/api/v1/registry/${encodeURIComponent(scope)}/${encodeURIComponent(entry)}/${encodeURIComponent(versionName)}/runs`,
+      { method: "PUT", body: { runs: false } },
+    );
+    if (!mounted.current) return;
+    setBusy(false);
+    if (!res.ok) {
+      setRetry(res.status === 0);
+      setFormErr(vaultFailureText(res));
+      return;
+    }
+    announce(`Stopped runs for ${asShown(entry)} ${asShown(versionName)}.`);
+    onClose();
+    onStopped();
+  };
+
+  return (
+    <Sheet
+      title="Stop running this version?"
+      shown
+      under={
+        <bdi dir="auto">
+          {plainShown(scope)}/{plainShown(entry)} {plainShown(versionName)}
+        </bdi>
+      }
+      cancel="Cancel"
+      primary={{ label: retry ? "Try again" : "Stop running", danger: true, onClick: () => void submit(), busy }}
+      onClose={onClose}
+    >
+      <div class="vault-sheet-fields">
+        <p class="vault-sheet-warn">
+          {boundCount > 0
+            ? `This version will no longer run, and its ${boundCount === 1 ? "secret binding" : `${boundCount} secret bindings`} and role mappings will be cleared. The secrets themselves stay in the vault.`
+            : "This version will no longer run, and any role mappings on it will be cleared."}
+        </p>
+        {formErr ? (
+          <p class="vault-sheet-error" role="alert">
+            {formErr}
+          </p>
+        ) : null}
+      </div>
+    </Sheet>
+  );
+}
+
 /** VT11: Inspector section for a registry version atom (`System → registry → @scope → entry → <version>`). */
 export function VersionRuns({
   scope,
@@ -417,14 +488,13 @@ export function VersionRuns({
   const [canRun, setCanRun] = useState(false);
   const [editing, setEditing] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let gone = false;
     setRuns(null);
     setCanRun(false);
     setEditing(false);
-    setError(null);
+    setStopping(false);
     const base = `/api/v1/registry/${encodeURIComponent(scope)}/${encodeURIComponent(entry)}`;
     void Promise.all([
       api<RegistryVersionResponse>(`${base}/${encodeURIComponent(version.name)}`, { passive: true }),
@@ -446,22 +516,7 @@ export function VersionRuns({
 
   const declared = declaredSecretsOf(version.doc);
   const boundMap = runs !== null && runs !== false ? runs.secrets : undefined;
-
-  const stopRunning = async () => {
-    setStopping(true);
-    setError(null);
-    const res = await api<RegistryVersionResponse>(
-      `/api/v1/registry/${encodeURIComponent(scope)}/${encodeURIComponent(entry)}/${encodeURIComponent(version.name)}/runs`,
-      { method: "PUT", body: { runs: false } },
-    );
-    setStopping(false);
-    if (!res.ok) {
-      setError(vaultFailureText(res));
-      return;
-    }
-    setRuns(false);
-    announce(`Stopped runs for ${asShown(entry)} ${asShown(version.name)}.`);
-  };
+  const boundCount = boundMap !== undefined ? Object.keys(boundMap).length : 0;
 
   if (runs === null && declared.length === 0) return null;
 
@@ -470,7 +525,6 @@ export function VersionRuns({
       <h3 class="runs-heading" id="runs-section-heading">
         Flow runs
       </h3>
-      {error ? <Banner tone="failure">{error}</Banner> : null}
       {runs !== null ? (
         <p class="vault-sub">
           {runs === false ? (
@@ -532,15 +586,26 @@ export function VersionRuns({
       {/* Only allow editing once `runs` has been loaded so existing roles/direct/secrets can never be clobbered. */}
       {runs !== null && canRun && !withdrawn ? (
         <div class="vault-actions">
-          <Button kind="plain" disabled={stopping} onClick={() => setEditing(true)}>
+          <Button kind="plain" onClick={() => setEditing(true)}>
             {runs === false ? "Let run…" : "Edit runs & secrets…"}
           </Button>
           {runs !== false ? (
-            <Button kind="quiet" busy={stopping} disabled={stopping} onClick={() => void stopRunning()}>
-              Stop running
+            <Button kind="quiet" onClick={() => setStopping(true)}>
+              Stop running…
             </Button>
           ) : null}
         </div>
+      ) : null}
+
+      {stopping && runs !== null && runs !== false ? (
+        <StopRunningSheet
+          scope={scope}
+          entry={entry}
+          versionName={version.name}
+          boundCount={boundCount}
+          onClose={() => setStopping(false)}
+          onStopped={() => setRuns(false)}
+        />
       ) : null}
 
       {editing && runs !== null ? (

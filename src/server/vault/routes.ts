@@ -1,5 +1,6 @@
-// VT1 to VT4, VT9, VT12 to VT16: the vault's HTTP routes.
+// VT1 to VT4, VT9, VT11 to VT16: the vault's HTTP routes.
 // - `GET /api/v1/vault`
+// - `GET /api/v1/vault/targets`
 // - `PUT /api/v1/vault/:name`
 // - `DELETE /api/v1/vault/:name`
 // - `DELETE /api/v1/vault/:name/versions/:n`
@@ -12,16 +13,19 @@
 
 import { AtomError, type Id, type JsonObject, type PageRequest } from "../../../contract/model";
 import type { Kernel, KernelReader } from "../../kernel/kernel";
-import { askedBy, type Asker } from "../asker";
+import { askedBy, may, type Asker } from "../asker";
 import type { AskerOf } from "../atoms";
 import { bodyOf, changing, OTHER_BODY_LIMIT, type Guard } from "../changes";
 import { onlyKeys } from "../registry/asked";
+import { heldBy, REGISTRY, SCOPE } from "../registry/places";
+import { runsOf as registryRunsOf } from "../registry/runs";
 import { answer, type Handler, type Log, type Routes } from "../serve";
 import { isActiveAdministrator } from "../activity/access";
 import { USER } from "../store/folders";
 import { sessionStandsByDigest } from "../store/sessions";
-import { allBindings, versionsOfSecret } from "./bindings";
+import { allBindings, shownRunSecrets, versionsOfSecret } from "./bindings";
 import {
+  DECLARED_NAME,
   requireVault,
   SECRET_NAME,
   VAULT_KIND,
@@ -501,10 +505,119 @@ function revealSecret(at: VaultRoutesAt, rate: RevealRate): Handler {
   };
 }
 
+const TARGETS_LIMIT = 200;
+const TARGETS_SCAN_ENTRIES_AT_MOST = 2_000;
+const SECRETS_SAID_MAX = 200;
+
+/**
+ * VT11: `GET /api/v1/vault/targets` — lists runnable, non-withdrawn registry package versions
+ * that declare at least one valid secret name (`doc.secrets`), together with their current
+ * `runs` (`file`, `flows`) and secret bindings, so the Vault shell can bind secrets directly.
+ * Gated identically to `GET /api/v1/vault` (`requireVaultAdmin(VAULT_READ)`) plus `W3` `atom.get`
+ * on each entry.
+ */
+function listTargets(at: VaultRoutesAt): Handler {
+  return async req => {
+    const asker = await at.askerOf(req);
+    return await at.kernel.reading(async tx => {
+      await requireVaultAdmin(tx, asker, VAULT_READ);
+      await requireVault(tx);
+
+      const registry = await tx.placeByUrn(REGISTRY);
+      if (registry === null) return answer({ targets: [], truncated: false });
+
+      const targets: JsonObject[] = [];
+      let truncated = false;
+      let scannedEntries = 0;
+
+      // Walk scopes -> entries in name order using doc-free `placesOfChildren` & `heldBy`.
+      outer: for (let scopeAfter: string | undefined; ; ) {
+        const scopes = await tx.placesOfChildren(registry.id, 100, scopeAfter);
+        if (scopes.length === 0) break;
+        for (const scope of scopes) {
+          if (scope.type !== SCOPE) continue;
+          for (let entryAfter: string | undefined; ; ) {
+            const entries = await tx.placesOfChildren(scope.id, 100, entryAfter);
+            if (entries.length === 0) break;
+            for (const entry of entries) {
+              if (scannedEntries >= TARGETS_SCAN_ENTRIES_AT_MOST) {
+                truncated = true;
+                break outer;
+              }
+              scannedEntries++;
+              // W3: only include entries the administrator may read.
+              if (!(await may(tx, asker, "atom.get", entry.id))) continue;
+              const held = await heldBy(tx, entry.id);
+              if (held.runs.size === 0) continue;
+              for (const { name: versionName } of held.versions) {
+                if (!held.runs.has(versionName) || held.withdrawn.has(versionName)) continue;
+                const verAtom = await tx.child(entry.id, versionName);
+                if (verAtom === null) continue;
+                const rawDeclared = verAtom.doc.secrets;
+                if (!Array.isArray(rawDeclared) || rawDeclared.length === 0) continue;
+                const declared: string[] = [];
+                const seen = new Set<string>();
+                for (const item of rawDeclared) {
+                  if (typeof item === "string" && DECLARED_NAME.test(item) && !seen.has(item)) {
+                    seen.add(item);
+                    declared.push(item);
+                  }
+                }
+                if (declared.length === 0) continue;
+                const runsInfo = (await registryRunsOf(tx, entry.id, versionName))?.runs ?? null;
+                if (runsInfo === null) continue;
+
+                if (targets.length >= TARGETS_LIMIT) {
+                  truncated = true;
+                  break outer;
+                }
+
+                const rawSaid = verAtom.doc.secretsSaid;
+                const secretsSaid: Record<string, string> = {};
+                if (typeof rawSaid === "object" && rawSaid !== null && !Array.isArray(rawSaid)) {
+                  for (const name of declared) {
+                    if (!Object.hasOwn(rawSaid, name)) continue;
+                    const note = (rawSaid as Record<string, unknown>)[name];
+                    if (typeof note !== "string") continue;
+                    const trimmed = note.trim();
+                    if (trimmed === "") continue;
+                    const chars = [...trimmed];
+                    secretsSaid[name] = chars.length > SECRETS_SAID_MAX ? chars.slice(0, SECRETS_SAID_MAX).join("") : trimmed;
+                  }
+                }
+                const bound = await shownRunSecrets(tx, entry.id, versionName);
+                targets.push({
+                  scope: scope.name,
+                  entry_name: entry.name,
+                  entry: `${scope.name}/${entry.name}`,
+                  entry_id: entry.id,
+                  version: versionName,
+                  file: runsInfo.file,
+                  flows: [...runsInfo.flows],
+                  declared,
+                  secrets_said: secretsSaid,
+                  secrets: (bound ?? {}) as unknown as JsonObject,
+                });
+              }
+            }
+            if (entries.length < 100) break;
+            entryAfter = entries.at(-1)!.name;
+          }
+        }
+        if (scopes.length < 100) break;
+        scopeAfter = scopes.at(-1)!.name;
+      }
+
+      return answer({ targets, truncated });
+    });
+  };
+}
+
 export function vaultRoutes(at: VaultRoutesAt): Routes {
   const rate = at.revealRate ?? new RevealRate(at.now);
   return {
     "/api/v1/vault": { GET: listSecrets(at) },
+    "/api/v1/vault/targets": { GET: listTargets(at) },
     "/api/v1/vault/:name": { PUT: putSecret(at), DELETE: deleteSecret(at) },
     "/api/v1/vault/:name/versions/:n": { DELETE: deleteSecretVersion(at) },
     "/api/v1/vault/:name/versions/:n/reveal": { POST: revealSecret(at, rate) },
