@@ -11,11 +11,12 @@ describe("RT2, RT12: scripts/ci/tier.ts", () => {
     expect(found).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
 
-  test("docs-only changes (.justai/**, **/*.md other than CHANGELOG.md, LICENSE) skip all test legs", () => {
+  test("docs-only changes (.justai/**, **/*.md other than CHANGELOG.md and changes/*.md, changes/README.md, LICENSE) skip all test legs", () => {
     const docChanges = [
       ".justai/expert/contract/the-release-trains.md",
       "README.md",
       "CLAUDE.md",
+      "changes/README.md",
       "docs/guide.md",
       "LICENSE",
     ];
@@ -30,14 +31,17 @@ describe("RT2, RT12: scripts/ci/tier.ts", () => {
     expect(plan.macos).toBe(false);
   });
 
-  test("CHANGELOG.md is NOT doc-only and runs the fast leg", () => {
+  test("CHANGELOG.md and changes/*.md fragments are NOT doc-only and run the fast leg", () => {
     expect(isDocOnlyPath("CHANGELOG.md")).toBe(false);
-    const plan = planFor("pull_request", ["CHANGELOG.md"], FORMATS);
-    expect(plan.tier).toBe("fast");
-    expect(plan.runFast).toBe(true);
-    expect(plan.runFormats).toBe(false);
-    expect(plan.runFull).toBe(false);
-    expect(plan.macos).toBe(false);
+    expect(isDocOnlyPath("changes/221.md")).toBe(false);
+    for (const path of ["CHANGELOG.md", "changes/221.md"]) {
+      const plan = planFor("pull_request", [path], FORMATS);
+      expect(plan.tier).toBe("fast");
+      expect(plan.runFast).toBe(true);
+      expect(plan.runFormats).toBe(false);
+      expect(plan.runFull).toBe(false);
+      expect(plan.macos).toBe(false);
+    }
   });
 
   test("ordinary code changes run fast leg on Ubuntu only, never macOS", () => {

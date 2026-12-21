@@ -15,7 +15,7 @@ the index; `where-is-atom-today.md` says what exists and what is next.
    make code pass.
 2. **Code.** In the terms of the documents: the names in the code are the names in the rules.
 3. **The documents.** Whatever the change makes untrue in `.justai/` is corrected in the same
-   change, with its queries; user-visible changes add a line under `## Unreleased` in `CHANGELOG.md` (RT10).
+   change, with its queries; user-visible changes add a fragment file under `changes/<issue-or-pr>.md` instead of editing `CHANGELOG.md` directly (RT10).
 4. **The roles read it** (below). What they find is fixed or answered before the push.
 5. **A pull request, merged by the queue.** Run `bun run test:fast` before pushing (RT6). Put the pull request in the queue with `gh pr merge --auto --squash` once the roles have been answered (RT5): the pull request runs the fast `ci` check, and the merge queue runs the full suite on Ubuntu and macOS before landing.
 

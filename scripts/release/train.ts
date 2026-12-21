@@ -4,7 +4,8 @@
 // measured by `published_at`, `Fixes: #<issue>` / `Patch: security|data-loss` overrides, and
 // absence of open `release-blocker` issues.
 
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 export type TrainChannel = "beta" | "stable";
 export type PatchKind = "security" | "data-loss";
@@ -70,8 +71,266 @@ const STABLE_TAG_RE = /^v(\d+\.\d+\.\d+)$/;
 const BETA_TAG_RE = /^v(\d+\.\d+\.\d+-beta\.\d+)$/;
 const SHA_RE = /^[0-9a-f]{40}$/i;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const FIXES_LINE_RE = /^Fixes:\s*#[1-9]\d*(?:\s*,\s*#[1-9]\d*)*\s*$/m;
+export const FIXES_LINE_RE = /^Fixes:\s*#[1-9]\d*(?:\s*,\s*#[1-9]\d*)*\s*$/m;
+const FIXES_SINGLE_LINE_RE = /^Fixes:\s*#[1-9]\d*(?:\s*,\s*#[1-9]\d*)*\s*$/;
 const PATCH_LINE_RE = /^Patch:(.*)$/gm;
+const FRAGMENT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/;
+export const FRAGMENT_DIR_NAME = "changes";
+const DEFAULT_REPO_ROOT = resolve(import.meta.dir, "../..");
+
+export interface ParsedChangelogFragment {
+  filename: string;
+  fixes: number[];
+  bullets: string[];
+}
+
+export interface FoldChangelogInput {
+  version: string;
+  repoRoot?: string;
+  extraFixes?: readonly number[];
+  dryRun?: boolean;
+}
+
+export interface FoldChangelogResult {
+  version: string;
+  channel: TrainChannel;
+  section: string;
+  changes: string;
+  fixes: number[];
+  fragmentsConsumed: string[];
+  bulletCount: number;
+  changelog: string;
+}
+
+/** Locale-independent natural comparator so `217.md` sorts before `1000.md` deterministically on macOS and Linux. */
+export function compareNatural(a: string, b: string): number {
+  const re = /(\d+|\D+)/g;
+  const pa = a.match(re) ?? [];
+  const pb = b.match(re) ?? [];
+  const len = Math.min(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const ca = pa[i]!;
+    const cb = pb[i]!;
+    if (ca === cb) continue;
+    const da = /^\d+$/.test(ca);
+    const db = /^\d+$/.test(cb);
+    if (da && db) {
+      const na = BigInt(ca);
+      const nb = BigInt(cb);
+      if (na !== nb) return na < nb ? -1 : 1;
+      if (ca.length !== cb.length) return ca.length - cb.length;
+      continue;
+    }
+    const la = ca.toLowerCase();
+    const lb = cb.toLowerCase();
+    if (la !== lb) return la < lb ? -1 : 1;
+    return ca < cb ? -1 : 1;
+  }
+  return pa.length - pb.length;
+}
+
+/** RT10: validates a bare fragment filename inside `changes/` (excluding `README.md`). */
+export function isValidFragmentFilename(filename: string): boolean {
+  if (filename.toLowerCase() === "readme.md") return false;
+  if (filename.includes("/") || filename.includes("\\") || filename.includes("..")) return false;
+  return FRAGMENT_NAME_RE.test(filename);
+}
+
+/** RT10: returns true if a repo-relative path names a flat changelog fragment under `changes/` (excluding `changes/README.md`). */
+export function isChangelogFragmentPath(relPath: string): boolean {
+  const norm = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!norm.startsWith(`${FRAGMENT_DIR_NAME}/`)) return false;
+  const rest = norm.slice(FRAGMENT_DIR_NAME.length + 1);
+  if (rest.includes("/")) return false;
+  return isValidFragmentFilename(rest);
+}
+
+/** RT10: parses and validates a single `changes/<issue-or-pr>.md` changelog fragment. */
+export function parseChangelogFragment(filename: string, rawContent: string): ParsedChangelogFragment {
+  if (!isValidFragmentFilename(filename)) {
+    throw new Error(`RT10: invalid changelog fragment filename '${filename}' (expected <issue-or-pr>.md).`);
+  }
+  const normalized = rawContent.replace(/\r\n/g, "\n");
+  if (normalized.trim() === "") {
+    throw new Error(`RT10: changelog fragment '${filename}' is empty; write at least one '- <text>' bullet.`);
+  }
+
+  const lines = normalized.split("\n");
+  const fixesSet = new Set<number>();
+  const bullets: string[] = [];
+  let inBullet = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const lineNo = i + 1;
+    if (line.trim() === "") {
+      inBullet = false;
+      continue;
+    }
+    if (/^\s*#{1,6}\s+/.test(line)) {
+      throw new Error(`RT10: changelog fragment '${filename}' line ${lineNo} must not contain Markdown headings.`);
+    }
+    if (/^\s*Patch:/i.test(line)) {
+      throw new Error(`RT10: changelog fragment '${filename}' line ${lineNo} must not contain a 'Patch:' directive.`);
+    }
+    if (/^\s*Fixes:/i.test(line)) {
+      if (!FIXES_SINGLE_LINE_RE.test(line)) {
+        throw new Error(
+          `RT10: changelog fragment '${filename}' line ${lineNo} has an invalid 'Fixes:' line (expected 'Fixes: #123' or 'Fixes: #123, #456').`,
+        );
+      }
+      for (const m of line.matchAll(/#([1-9]\d*)/g)) {
+        const issueNo = Number(m[1]);
+        if (!Number.isSafeInteger(issueNo) || issueNo < 1) {
+          throw new Error(`RT10: changelog fragment '${filename}' line ${lineNo} has an out-of-range issue number '#${m[1]}'.`);
+        }
+        fixesSet.add(issueNo);
+      }
+      inBullet = false;
+      continue;
+    }
+    if (/^- \S/.test(line)) {
+      bullets.push(line.trimEnd());
+      inBullet = true;
+      continue;
+    }
+    if (inBullet && /^  +\S/.test(line)) {
+      bullets[bullets.length - 1] = `${bullets[bullets.length - 1]}\n${line.trimEnd()}`;
+      continue;
+    }
+    if (/^\s*-/.test(line)) {
+      throw new Error(`RT10: changelog fragment '${filename}' line ${lineNo} must start a non-empty bullet at column 1 with '- <text>'.`);
+    }
+    throw new Error(`RT10: changelog fragment '${filename}' line ${lineNo} must be a '- <text>' bullet or a 'Fixes: #<issue>' line.`);
+  }
+
+  if (bullets.length === 0) {
+    throw new Error(`RT10: changelog fragment '${filename}' must contain at least one '- <text>' bullet.`);
+  }
+
+  const fixes = [...fixesSet].sort((a, b) => a - b);
+  return { filename, fixes, bullets };
+}
+
+/** RT10: lists and validates filenames of all fragment files in `<repoRoot>/changes/`, sorted naturally. */
+export function listChangelogFragments(repoRoot: string = DEFAULT_REPO_ROOT): string[] {
+  const dir = join(repoRoot, FRAGMENT_DIR_NAME);
+  if (!existsSync(dir)) return [];
+  const entries = readdirSync(dir, { withFileTypes: true });
+  const names: string[] = [];
+  for (const entry of entries) {
+    if (entry.name === ".DS_Store" && entry.isFile()) {
+      // Ignore untracked macOS Finder metadata files locally; PR CI (`changelog.ts`) still rejects tracked dotfiles.
+      continue;
+    }
+    if (entry.name === "README.md") {
+      if (!entry.isFile()) {
+        throw new Error(`RT10: ${FRAGMENT_DIR_NAME}/${entry.name} must be a regular file.`);
+      }
+      continue;
+    }
+    if (!entry.isFile()) {
+      throw new Error(`RT10: unexpected non-file entry '${FRAGMENT_DIR_NAME}/${entry.name}' (only flat .md fragment files are allowed).`);
+    }
+    if (!isValidFragmentFilename(entry.name)) {
+      throw new Error(`RT10: invalid changelog fragment filename '${FRAGMENT_DIR_NAME}/${entry.name}' (expected ${FRAGMENT_DIR_NAME}/<issue-or-pr>.md).`);
+    }
+    names.push(entry.name);
+  }
+  return names.sort(compareNatural);
+}
+
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** RT10: folds all `changes/*.md` fragments into `CHANGELOG.md` under `## <version>` and deletes the consumed fragments. */
+export function foldChangelogFragments(input: FoldChangelogInput): FoldChangelogResult {
+  const version = input.version.trim();
+  if (version.startsWith("v")) {
+    throw new Error(`RT10: --version must not start with 'v' (got '${version}', expected e.g. '0.1.0-beta.8').`);
+  }
+  const parsedTag = parseReleaseTag(`v${version}`);
+  const repoRoot = input.repoRoot ?? DEFAULT_REPO_ROOT;
+  const changelogPath = join(repoRoot, "CHANGELOG.md");
+  if (!existsSync(changelogPath)) {
+    throw new Error(`RT10: CHANGELOG.md not found at ${changelogPath}.`);
+  }
+
+  const fragmentsConsumed = listChangelogFragments(repoRoot);
+  if (fragmentsConsumed.length === 0) {
+    throw new Error(`RT10: no changelog fragments found under ${FRAGMENT_DIR_NAME}/.`);
+  }
+
+  const fixesSet = new Set<number>();
+  for (const n of input.extraFixes ?? []) {
+    if (!Number.isInteger(n) || n < 1) {
+      throw new Error(`RT10: invalid issue number in --fixes: ${String(n)}`);
+    }
+    fixesSet.add(n);
+  }
+
+  const bullets: string[] = [];
+  for (const name of fragmentsConsumed) {
+    const raw = readFileSync(join(repoRoot, FRAGMENT_DIR_NAME, name), "utf8");
+    const parsed = parseChangelogFragment(name, raw);
+    for (const n of parsed.fixes) fixesSet.add(n);
+    bullets.push(...parsed.bullets);
+  }
+
+  const fixes = [...fixesSet].sort((a, b) => a - b);
+  const parts: string[] = [`## ${parsedTag.version}`];
+  if (fixes.length > 0) {
+    const fixesLine = `Fixes: ${fixes.map(n => `#${n}`).join(", ")}`;
+    if (!FIXES_SINGLE_LINE_RE.test(fixesLine)) {
+      throw new Error(`RT10: generated Fixes line failed FIXES_LINE_RE validation: ${fixesLine}`);
+    }
+    parts.push(fixesLine);
+  }
+  parts.push(bullets.join("\n"));
+  const section = parts.join("\n\n");
+
+  // Self-check: every folded section must satisfy the annotated release tag invariant.
+  const validated = validateAnnotatedTag("tag", section, parsedTag.version);
+
+  const existing = readFileSync(changelogPath, "utf8").replace(/\r\n/g, "\n");
+  if (/^## Unreleased\s*$/m.test(existing)) {
+    throw new Error("RT10: CHANGELOG.md still contains a '## Unreleased' section; remove it before folding fragments.");
+  }
+  const dupRe = new RegExp(`^## ${escapeRegex(parsedTag.version)}\\s*$`, "m");
+  if (dupRe.test(existing)) {
+    throw new Error(`RT10: CHANGELOG.md already contains a '## ${parsedTag.version}' section.`);
+  }
+
+  const firstSectionMatch = /^## /m.exec(existing);
+  let nextChangelog: string;
+  if (firstSectionMatch && firstSectionMatch.index !== undefined) {
+    const before = existing.slice(0, firstSectionMatch.index).trimEnd();
+    const after = existing.slice(firstSectionMatch.index).trimStart().trimEnd();
+    nextChangelog = before !== "" ? `${before}\n\n${section}\n\n${after}\n` : `${section}\n\n${after}\n`;
+  } else {
+    const trimmed = existing.trimEnd();
+    nextChangelog = trimmed !== "" ? `${trimmed}\n\n${section}\n` : `${section}\n`;
+  }
+
+  if (!input.dryRun) {
+    writeFileSync(changelogPath, nextChangelog, "utf8");
+    for (const name of fragmentsConsumed) {
+      unlinkSync(join(repoRoot, FRAGMENT_DIR_NAME, name));
+    }
+  }
+
+  return {
+    version: parsedTag.version,
+    channel: parsedTag.channel,
+    section,
+    changes: validated.changes,
+    fixes,
+    fragmentsConsumed,
+    bulletCount: bullets.length,
+    changelog: nextChangelog,
+  };
+}
 
 function assertValidRepo(repo: string): void {
   if (!REPO_RE.test(repo)) throw new Error(`Invalid repository name: ${repo}`);
@@ -332,11 +591,56 @@ if (import.meta.main) {
     return idx >= 0 ? args[idx + 1] : undefined;
   };
 
+  const foldMode = args.includes("--fold");
+  const outNotes = flag("--out-notes");
+  const outChanges = flag("--out-changes");
+
+  if (foldMode) {
+    const version = flag("--version");
+    const repoRoot = flag("--repo-root") ?? DEFAULT_REPO_ROOT;
+    const rawFixes = flag("--fixes");
+    const dryRun = args.includes("--dry-run");
+    if (!version) {
+      console.error(
+        "Usage: bun scripts/release/train.ts --fold --version <MAJOR.MINOR.PATCH[-beta.N]> [--fixes <n,m,...>] [--repo-root <dir>] [--out-notes <file>] [--out-changes <file>] [--dry-run]",
+      );
+      process.exit(2);
+    }
+    try {
+      const extraFixes: number[] = [];
+      if (rawFixes !== undefined) {
+        for (const token of rawFixes.split(",").map(s => s.trim()).filter(Boolean)) {
+          const clean = token.startsWith("#") ? token.slice(1) : token;
+          const issueNo = Number(clean);
+          if (!/^[1-9]\d*$/.test(clean) || !Number.isSafeInteger(issueNo)) {
+            throw new Error(`RT10: invalid issue number in --fixes: '${token}'`);
+          }
+          extraFixes.push(issueNo);
+        }
+      }
+      const folded = foldChangelogFragments({ version, repoRoot, extraFixes, dryRun });
+      if (outNotes) writeFileSync(outNotes, `${folded.section}\n`, "utf8");
+      if (outChanges) writeFileSync(outChanges, `${folded.changes}\n`, "utf8");
+      console.log(
+        JSON.stringify({
+          version: folded.version,
+          channel: folded.channel,
+          fixes: folded.fixes,
+          fragmentsConsumed: folded.fragmentsConsumed,
+          bulletCount: folded.bulletCount,
+          dryRun,
+        }),
+      );
+      process.exit(0);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exit(1);
+    }
+  }
+
   const tag = flag("--tag") ?? process.env.GITHUB_REF_NAME;
   const sha = flag("--sha") ?? process.env.GITHUB_SHA;
   const repo = flag("--repo") ?? process.env.GITHUB_REPOSITORY;
-  const outNotes = flag("--out-notes");
-  const outChanges = flag("--out-changes");
   const githubOut = flag("--github-output");
   const extractOnly = args.includes("--extract-only");
 
