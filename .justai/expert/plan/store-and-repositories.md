@@ -75,7 +75,7 @@ queries:
 
 # The package store and its repositories
 
-**Status: design, for the owner to read (no rule is built yet).** Rule ids here are `PK*` and are
+**Status: designed; the owner kept it and its four open decisions on 2026-12-21 (no rule is built yet).** Rule ids here are `PK*` and are
 proposals until a contract chapter takes them.
 
 **A word first.** In Atom's documents "the store" already names where atoms are kept (SQLite or
@@ -232,16 +232,16 @@ Each part is one PR, with the roles that read it.
 | 5 | Policy for teams and clusters: allow and forbid lists, scopes per source, who may install | security, contract |
 | 6 | Contribution points for find: `search.provider`, `embedder`, `service`; then #236 to #240 are built as packages | contract, security, platform |
 
-## Open decisions for the owner
+## Decided by the owner (2026-12-21)
 
-1. **Who adds sources:** administrators only (proposed, PK8), or may each user add personal sources
-   for themselves?
+1. **Who adds sources:** administrators only (PK8); a member may install for themselves only where
+   policy allows (PK13), never add a source.
 2. **Withdrawn upstream:** stops the copy on its own only for sources marked "may stop my copies"
-   (by default the built-in one), otherwise blocks new opens and warns (proposed, PK17)?
-3. **Automatic updates:** off by default for every source but the built-in one, never for
-   processes (proposed, PK15)?
-4. **The root key offline by default** (proposed, PK2): the owner keeps a sealed export or a
-   printout, and brings it back only to rotate. Simpler alternatives are weaker.
+   (by default the built-in one alone); for any other source it blocks new opens and warns (PK17).
+3. **Automatic updates:** off by default for every source but the built-in one, never for a
+   process (PK15).
+4. **The root key offline by default** (PK2): kept as a sealed export or a printout, brought back
+   only to rotate.
 
 ## Sources
 
