@@ -1,6 +1,6 @@
 // Part 1 (#235): types for the English-first Find evaluation harness and privacy gate.
 
-import type { SearchIn } from "../../contract/model";
+import type { JsonObject, SearchIn } from "../../contract/model";
 
 export type EvalSlice =
   | "exact"
@@ -12,6 +12,7 @@ export type EvalSlice =
   | "code"
   | "scoped"
   | "graph"
+  | "files"
   | "multilingual";
 
 /** Blocking English-first slices evaluated by every Find PR. */
@@ -25,13 +26,21 @@ export const PRIMARY_SLICES: readonly EvalSlice[] = [
   "code",
   "scoped",
   "graph",
+  "files",
 ];
 
 /** Non-blocking regression slice ("do not make existing behavior worse"). */
 export const NON_BLOCKING_SLICES: readonly EvalSlice[] = ["multilingual"];
 
 export type AtomLang = "en" | "tr" | "fr" | "de" | "el" | "ru";
-export type AtomKind = "eval.note" | "eval.doc" | "eval.code";
+export type AtomKind =
+  | "eval.note"
+  | "eval.doc"
+  | "eval.code"
+  | "atom.file.markdown"
+  | "atom.file.text"
+  | "atom.file.json"
+  | "atom.file.yaml";
 
 export type AtomVisibility = "visible" | "hidden_rbac" | "hidden_parent" | "secret_folder";
 
@@ -42,7 +51,7 @@ export interface CorpusAtomSpec {
   folder: readonly string[];
   /** Atom name (`doc.name`). */
   name: string;
-  /** Synthetic evaluation type (`eval.note`, `eval.doc`, `eval.code`). */
+  /** Synthetic evaluation type (`eval.note`, `eval.doc`, `eval.code`, or `atom.file.{markdown,text,json,yaml}`). */
   type: AtomKind;
   lang: AtomLang;
   visibility: AtomVisibility;
@@ -60,6 +69,10 @@ export interface CorpusAtomSpec {
   format?: string;
   /** Non-searchable relation metadata reserved for Part 3 (`atom_edge` / `FL17`). */
   links?: readonly string[];
+  /** For `atom.file*` atoms (FL5–FL9): raw UTF-8 file text, MIME type, and parsed Markdown frontmatter fields. */
+  fileText?: string;
+  contentType?: string;
+  fields?: JsonObject;
 }
 
 export interface EvalQuerySpec {

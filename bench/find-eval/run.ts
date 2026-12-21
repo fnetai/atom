@@ -26,7 +26,7 @@ import { buildPassage, type SearchPath } from "../../src/kernel/text";
 import { SECRET_FOLDERS } from "../../src/server/atoms";
 import { directoryOf } from "../../src/server/directory";
 import { SIGN_IN_SETTINGS_URN } from "../../src/server/mcp/bans";
-import { buildCorpus, ORACLE_HIDDEN_ATOMS, SECRET_TEXT_NESTED_CANARY, SIGN_IN_CANARY } from "./corpus";
+import { buildCorpus, ORACLE_HIDDEN_ATOMS, SECRET_FILE_BODY_CANARY, SECRET_FILE_FM_CANARY, SECRET_TEXT_NESTED_CANARY, SIGN_IN_CANARY } from "./corpus";
 import { aggregateMetrics, mrrAtK, ndcgAtK, percentile, recallAtK } from "./metrics";
 import { CANARY_PROBES, EVAL_QUERIES, ORACLE_PROBES } from "./queries";
 import type {
@@ -50,6 +50,18 @@ const nowMs = () => Number(Bun.nanoseconds()) / 1e6;
 function atomDocFor(spec: CorpusAtomSpec): JsonObject {
   const doc: JsonObject = { name: spec.name, type: spec.childType ?? spec.type };
   if (spec.childType !== undefined) return doc;
+  if (spec.type.startsWith("atom.file.")) {
+    const text = spec.fileText ?? "";
+    doc.content_type = spec.contentType ?? "text/plain";
+    doc.encoding = "utf-8";
+    doc.size = Buffer.byteLength(text, "utf8");
+    doc.sha256 = new Bun.CryptoHasher("sha256").update(text).digest("hex");
+    doc.text = text;
+    if (spec.type === "atom.file.markdown" && spec.fields !== undefined) {
+      doc.fields = spec.fields;
+    }
+    return doc;
+  }
   if (spec.summary !== undefined) doc.summary = spec.summary;
   if (spec.body !== undefined) doc.body = spec.body;
   if (spec.tags !== undefined && spec.tags.length > 0) doc.tags = [...spec.tags];
@@ -294,9 +306,24 @@ async function seedEvalStore(kernel: Kernel): Promise<BuiltStore> {
       body: `Nested secret body ${SECRET_TEXT_NESTED_CANARY} must never enter atom_text.`,
     },
   });
+  const nestedFileText = `---\nsecret_field: ${SECRET_FILE_FM_CANARY}\n---\n\nNested secret markdown body ${SECRET_FILE_BODY_CANARY}.`;
+  const nestedFileSecret = await kernel.create({
+    parent_id: nestedHolder.id,
+    doc: {
+      name: "secret-nested.md",
+      type: "atom.file.markdown",
+      content_type: "text/markdown",
+      encoding: "utf-8",
+      size: Buffer.byteLength(nestedFileText, "utf8"),
+      sha256: new Bun.CryptoHasher("sha256").update(nestedFileText).digest("hex"),
+      text: nestedFileText,
+      fields: { secret_field: SECRET_FILE_FM_CANARY },
+    },
+  });
   secretAtomIds.add(nestedHolder.id);
   secretAtomIds.add(nestedTextSecret.id);
-  hidden += 2;
+  secretAtomIds.add(nestedFileSecret.id);
+  hidden += 3;
 
   return {
     adminId,
@@ -313,7 +340,7 @@ async function seedEvalStore(kernel: Kernel): Promise<BuiltStore> {
       multilingualVisible,
       hidden,
       oracleHidden: ORACLE_HIDDEN_ATOMS.length,
-      totalCreated: specs.length + 2,
+      totalCreated: specs.length + 3,
     },
   };
 }
@@ -463,7 +490,7 @@ async function runPrivacyGate(
   });
 
   // 5. Rank-stability oracle probe (SR7/SR12): assert expected visible slug IS found before
-  // insertion (non-vacuous), and exact ordered ID lists + passages stay identical after +9 hidden atoms.
+  // insertion (non-vacuous), and exact ordered ID lists + passages stay identical after +10 hidden atoms.
   const snapshotOracle = async () => {
     const out: Array<{ id: string; ids: string[]; passages: string[] }> = [];
     for (const probe of ORACLE_PROBES) {
@@ -661,6 +688,7 @@ export async function runEval(options: RunEvalOptions = {}): Promise<EvalReport>
         ...new Set([
           ...CANARY_PROBES.map(p => p.canary.toLowerCase()),
           ...ORACLE_HIDDEN_ATOMS.map((_, i) => `oracleprobe${i}`),
+          "oracleprobefile0",
           SIGN_IN_CANARY.toLowerCase(),
         ]),
       ];

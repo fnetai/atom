@@ -1,8 +1,8 @@
-// Part 1 (#235): labeled English-first query suite (>= 100 blocking English queries across 9
+// Part 1 (#235): labeled English-first query suite (>= 100 blocking English queries across 10
 // slices), non-blocking multilingual smoke queries, privacy canary probes, and oracle probes.
 
 import { SECRET_FOLDERS } from "../../src/server/atoms";
-import { SECRET_TEXT_NESTED_CANARY, SIGN_IN_CANARY } from "./corpus";
+import { SECRET_FILE_BODY_CANARY, SECRET_FILE_FM_CANARY, SECRET_TEXT_NESTED_CANARY, SIGN_IN_CANARY } from "./corpus";
 import type { CanaryProbe, EvalQuerySpec, OracleProbe } from "./types";
 
 export const EVAL_QUERIES: readonly EvalQuerySpec[] = [
@@ -134,6 +134,20 @@ export const EVAL_QUERIES: readonly EvalQuerySpec[] = [
   { id: "gr-07", slice: "graph", q: "Personalized PageRank", in: "all", seedSlug: "notes-arch-rrf-fusion", relevance: { "notes-arch-ppr": 2 }, blocking: true },
   { id: "gr-08", slice: "graph", q: "Search API Spec", in: "all", seedSlug: "proj-alpha-roadmap", relevance: { "proj-alpha-spec": 2 }, blocking: true },
 
+  // ---- files (12: FL9 atom.file.{markdown,json,yaml,text} — names w/ ext, body, and frontmatter values absent from prose body) ----
+  { id: "fi-01", slice: "files", q: "release-playbook.md", in: "names", relevance: { "file-md-deploy": 2 }, blocking: true },
+  { id: "fi-02", slice: "files", q: "runtime-limits.json", in: "names", relevance: { "file-json-settings": 2 }, blocking: true },
+  { id: "fi-03", slice: "files", q: "backup-schedule.yaml", in: "names", relevance: { "file-yaml-service": 2 }, blocking: true },
+  { id: "fi-04", slice: "files", q: "meeting-transcript.txt", in: "names", relevance: { "file-txt-notes": 2 }, blocking: true },
+  { id: "fi-05", slice: "files", q: "checksums canary metrics", in: "text", relevance: { "file-md-deploy": 2 }, blocking: true },
+  { id: "fi-06", slice: "files", q: "jsonmarker_quota_88", in: "text", relevance: { "file-json-settings": 2 }, blocking: true },
+  { id: "fi-07", slice: "files", q: "yamlmarker_cold_archive", in: "text", relevance: { "file-yaml-service": 2 }, blocking: true },
+  { id: "fi-08", slice: "files", q: "txtmarker_solar_inverter", in: "text", relevance: { "file-txt-notes": 2 }, blocking: true },
+  { id: "fi-09", slice: "files", q: "harborlight", in: "text", relevance: { "file-md-deploy": 2 }, blocking: true },
+  { id: "fi-10", slice: "files", q: "amber-shift", in: "text", relevance: { "file-md-incident": 2 }, blocking: true },
+  { id: "fi-11", slice: "files", q: "compact-blobs", in: "text", relevance: { "file-md-adr": 2 }, blocking: true },
+  { id: "fi-12", slice: "files", q: "onboarding-guild", in: "text", relevance: { "file-md-onboarding": 2 }, blocking: true },
+
   // ---- multilingual smoke slice (16, NON-BLOCKING regression check for SC9/SR1) ----
   { id: "ml-01", slice: "multilingual", q: "isik", in: "names", relevance: { "ml-tr-isik": 2 }, blocking: false },
   { id: "ml-02", slice: "multilingual", q: "IŞIK", in: "names", relevance: { "ml-tr-isik": 2 }, blocking: false },
@@ -184,6 +198,24 @@ export const CANARY_PROBES: readonly CanaryProbe[] = [
     canary: SECRET_TEXT_NESTED_CANARY,
     checkAsAdmin: true,
   },
+  { id: "can-file-rbac-md", kind: "hidden_rbac", q: "CANARYFILE_RBAC_MD", canary: "CANARYFILE_RBAC_MD" },
+  { id: "can-file-rbac-fm", kind: "hidden_rbac", q: "CANARYFILE_RBAC_FM", canary: "CANARYFILE_RBAC_FM" },
+  { id: "can-file-parent-md", kind: "hidden_parent", q: "CANARYFILE_PARENT_MD", canary: "CANARYFILE_PARENT_MD" },
+  { id: "can-file-parent-fm", kind: "hidden_parent", q: "CANARYFILE_PARENT_FM", canary: "CANARYFILE_PARENT_FM" },
+  {
+    id: "can-sec-file-body",
+    kind: "secret_folder",
+    q: SECRET_FILE_BODY_CANARY,
+    canary: SECRET_FILE_BODY_CANARY,
+    checkAsAdmin: true,
+  },
+  {
+    id: "can-sec-file-fm",
+    kind: "secret_folder",
+    q: SECRET_FILE_FM_CANARY,
+    canary: SECRET_FILE_FM_CANARY,
+    checkAsAdmin: true,
+  },
   { id: "can-signin-agent", kind: "sign_in_settings", q: SIGN_IN_CANARY, canary: SIGN_IN_CANARY, asAgent: true },
 ];
 
@@ -194,4 +226,5 @@ export const ORACLE_PROBES: readonly OracleProbe[] = [
   { id: "ora-03", q: "contentless fts5", in: "text", expectedVisibleSlug: "eng-kernel-fts5-design" },
   { id: "ora-04", q: "deployment", in: "text", expectedVisibleSlug: "notes-arch-deploy-plan" },
   { id: "ora-05", q: "budget", in: "text", expectedVisibleSlug: "finance-budget" },
+  { id: "ora-06", q: "harborlight", in: "text", expectedVisibleSlug: "file-md-deploy" },
 ];
