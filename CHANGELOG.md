@@ -7,6 +7,7 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 
 - On a Mac, installing, updating, or rolling back avioos now registers both `avioos.app` and its notification helper with macOS so notifications work right away, and if macOS can’t turn notifications on, **You › Notifications** and **Waiting** now explain why instead of quietly turning the switch back off.
 - An active administrator's key naming `flow.run` (never an agent key) can now inspect and send keyed messages to address-begun runs via `GET /api/v1/runs/<id>` and `POST /api/v1/runs/<id>/message`, matching trigger-begun runs and run cancellation while keeping scoped tokens without `address.open` or `flow.run` strictly refused (`404`).
+- Reading multiline atoms and flow outputs over MCP now preserves real newlines and tabs instead of replacing them with `␊` / `␉`, so updating an atom read over MCP no longer corrupts its text while dangerous control, BiDi, and Unicode Tag characters remain neutralized.
 
 ## 0.1.0-beta.6
 

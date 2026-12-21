@@ -1,10 +1,26 @@
 // MK13, MC9: zero-dependency BiDi, control-character, and RFC 8259 UTF-16 wire-escaping helpers
 // shared across the shell, server, and CLI without coupling them.
 
+const BIDI_AND_C1 = /[\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+
+const controlPicture = (char: string): string =>
+  String.fromCodePoint(char === "\u007f" ? 0x2421 : 0x2400 + char.codePointAt(0)!);
+
+const visibleCodePoint = (char: string): string =>
+  `\u2039U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}\u203a`;
+
 /** MK13: replaces C0/C1 control and BiDi override/isolate marks with visible glyphs, without outer FSI/PDI (for use inside `<bdi dir="auto">`). */
 export function plainShown(name: string): string {
-  const signs = name.replace(/[\u0000-\u001f\u007f]/g, char => String.fromCodePoint(char === "\u007f" ? 0x2421 : 0x2400 + char.codePointAt(0)!));
-  return signs.replace(/[\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, char => `\u2039U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}\u203a`);
+  return name.replace(/[\u0000-\u001f\u007f]/g, controlPicture).replace(BIDI_AND_C1, visibleCodePoint);
+}
+
+/**
+ * MC9 (#200): like `plainShown`, but preserves benign multiline whitespace (`\n` U+000A and `\t` U+0009)
+ * for JSON-encoded content values so multiline atoms round-trip cleanly without `␊` corruption, while still
+ * neutralizing dangerous C0 controls (including `\r`, NUL, BEL, BS, ESC), DEL, C1 controls, and BiDi marks.
+ */
+export function plainTextShown(text: string): string {
+  return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, controlPicture).replace(BIDI_AND_C1, visibleCodePoint);
 }
 
 /**
