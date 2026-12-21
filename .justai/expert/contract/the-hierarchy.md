@@ -135,3 +135,7 @@ An atom is at most 64 levels deep, a root being at level 1. A move counts the de
 of what is moved. Without a limit, the path of an atom, which the store keeps, grows with
 every level, and a chain of a few thousand atoms would cost what millions cost side by side.
 
+## Related (One tree and Files, planned in `the-files.md`)
+
+- `the-files.md` (`FL1`–`FL4`, `FL11`, designed in Part 0 for `#193` + `#195`): keeps one tree where system roots are hidden by default (`FL2`) and protected `W14` folders (`vault`, `agents`, `held`) are shown locked via one narrow session-only listing rather than empty (`FL3`, `FL4`); MCP path-based file tools (`FL11`) normalize POSIX-style atom paths and enforce H17's 64-level depth limit and `W3`/`W14` on every segment.
+
