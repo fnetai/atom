@@ -60,6 +60,7 @@ describe("CLI words (OW15)", () => {
       { key: "loginDoneCustom", text: CLI_WORDS.loginDoneCustom("Ada", ["atom.get", "atom.edit"]) },
       { key: "keyCreated", text: CLI_WORDS.keyCreated("agent") },
       { key: "keyListEmpty", text: CLI_WORDS.keyListEmpty },
+      { key: "keyListHint", text: CLI_WORDS.keyListHint },
       { key: "keyRevoked", text: CLI_WORDS.keyRevoked("abc123") },
       { key: "agentCreated", text: CLI_WORDS.agentCreated("Code Agent", "Ada") },
       { key: "agentNextConnect", text: CLI_WORDS.agentNextConnect("Code Agent", "default") },

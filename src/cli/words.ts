@@ -66,6 +66,7 @@ export const CLI_WORDS = {
     `The command line is signed in as ${name} (${permissions.join(", ")}).`,
   keyCreated: (name: string) => `Here is the key for "${name}". It's shown only once:`,
   keyListEmpty: "You have no keys.",
+  keyListHint: "View and manage your keys in avioos under You › Keys for programs, or run: avioos key list --approve (or --password)",
   keyRevoked: (id: string) => `Removed key ${id}.`,
 
   // AG6, AG16: `avioos agent create`, `avioos agent connect`, and `avioos mcp --agent`

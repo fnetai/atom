@@ -97,6 +97,8 @@ export interface DispatchContext {
   stderrIsTTY?: boolean;
   pollIntervalMs?: number;
   onNotice?: (line: string) => void;
+  /** Optional stderr writer for streaming approval notices (defaults to `process.stderr.write`). */
+  writeStderr?: (chunk: string) => void;
   hostname?: string;
   appleTeamId?: string;
   /** Optional streaming stdout writer (used by `main.ts` so `avioos export` streams in O(1) memory with backpressure). */
@@ -118,7 +120,7 @@ interface ParsedArgs {
   profile?: string;
 }
 
-const BOOLEAN_FLAGS = new Set(["json", "help", "h", "version", "V", "remove-data", "yes", "store", "password", "password-stdin"]);
+const BOOLEAN_FLAGS = new Set(["json", "help", "h", "version", "V", "remove-data", "yes", "store", "password", "password-stdin", "approve"]);
 const VALUE_FLAGS = new Set([
   "profile",
   "token-file",
@@ -260,7 +262,7 @@ Commands:
   recover [--user <name>]      Get back into avioos from this machine
   setup-code                   Print the active setup code for the local profile
   login [--password]           Sign the command line in (browser approval, or --password)
-  key list|create|revoke       Manage keys for programs and agents (alias: token)
+  key list|create|revoke       Manage keys for programs (alias: token; list takes --approve or --password)
   ls [path]                    List roots or children of an atom
   get <id or path>             Read an atom
   search <q>                   Search atoms by name and text
@@ -275,6 +277,43 @@ Commands:
   uninstall [--remove-data]    Remove services and program (--remove-data removes folders and keys)
   --version                    Show version, channel, and commit
 `;
+
+const KEY_HELP_TEXT = `Usage: avioos key <list|create|revoke> [options]   (alias: token)
+
+Subcommands:
+  key list [--approve | --password]
+      Show where to view keys in You › Keys for programs, or list keys with --approve or --password.
+  key create --name <program> [--permissions p1,p2] [--days N] [--places id1,id2] [--password]
+      Create a key for a program (prints the notice to stderr and only the key to stdout).
+  key revoke <id> [--password]
+      Remove an existing key by id.
+`;
+
+const AGENT_HELP_TEXT = `Usage: avioos agent <create|connect> [options]
+
+Subcommands:
+  agent create <name> [--description text] [--permissions p1,p2] [--days N] [--places id1,id2]
+      Create an agent via browser approval and save its key (mode 0600).
+  agent connect <name> [--host generic|claude-desktop|claude-code]
+      Print MCP host configuration for a saved agent without exposing its key.
+`;
+
+/** #203: detects `--help` or `-h` anywhere before `--` so it is never swallowed as a flag value or triggers an approval. */
+function wantsHelpBeforeEnd(argv: readonly string[]): boolean {
+  for (const arg of argv) {
+    if (arg === "--") return false;
+    if (arg === "--help" || arg === "-h") return true;
+  }
+  return false;
+}
+
+/** Returns focused subcommand help where available, else the top-level CLI help. */
+function helpTextFor(argv: readonly string[]): string {
+  const cmd = detectCommand(argv);
+  if (cmd === "key" || cmd === "token") return KEY_HELP_TEXT;
+  if (cmd === "agent") return AGENT_HELP_TEXT;
+  return HELP_TEXT;
+}
 
 function ok(stdout: string, exitCode = EXIT_OK): DispatchResult {
   return { exitCode, stdout, stderr: "" };
@@ -545,6 +584,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
     stderrIsTTY: ctx.stderrIsTTY ?? Boolean(process.stderr.isTTY),
     pollIntervalMs: ctx.pollIntervalMs,
     onNotice: ctx.onNotice,
+    writeStderr: ctx.writeStderr,
     hostname: ctx.hostname,
   };
 
@@ -556,6 +596,16 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
   // Internal store-format probe used by `avioos rollback` to query `avioos.previous`.
   if (argv.length === 1 && argv[0] === "--store-format") {
     return ok(`${FORMAT}\n`);
+  }
+
+  // #203: `--help` / `-h` on any command or subcommand always prints help and exits 0 without contacting any server or opening an approval.
+  const endIdx = argv.indexOf("--");
+  const argsBeforeEnd = endIdx === -1 ? argv : argv.slice(0, endIdx);
+  if (wantsHelpBeforeEnd(argv)) {
+    if (argsBeforeEnd.includes("--json")) {
+      return failOut(new CliError("input.invalid", "command required", { exitCode: EXIT_USAGE }), true);
+    }
+    return ok(helpTextFor(argv));
   }
 
   // Detect `--json` early even if argument parsing fails, so failures respect `--json` on stderr.
@@ -947,16 +997,28 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       return ok(out.stdout);
     }
 
-    // `avioos key <list|create|revoke>` (and `token` alias) — DI8, OW13, OW14
+    // `avioos key <list|create|revoke>` (and `token` alias) — DI8, OW13, OW14, #203
     if (cmd === "key" || cmd === "token") {
       const sub = rest[0];
+      if (sub === "help") {
+        if (json) throw new CliError("input.invalid", "command required", { exitCode: EXIT_USAGE });
+        return ok(KEY_HELP_TEXT);
+      }
       if (sub !== "list" && sub !== "create" && sub !== "revoke") {
         throw new CliError("input.invalid", `usage: avioos ${cmd} <list|create|revoke>`, { exitCode: EXIT_USAGE });
       }
-      const profile = await resolveProfile(profileEnv, parsed.profile, { createDefault: true });
       const usePassword = flags.get("password") === true;
+      const useApprove = flags.get("approve") === true;
       if (sub === "list") {
-        if (rest.length !== 1) throw new CliError("input.invalid", `usage: avioos ${cmd} list`, { exitCode: EXIT_USAGE });
+        if (rest.length !== 1) throw new CliError("input.invalid", `usage: avioos ${cmd} list [--approve | --password]`, { exitCode: EXIT_USAGE });
+        if (usePassword && useApprove) {
+          throw new CliError("input.invalid", "choose either --approve or --password", { exitCode: EXIT_USAGE });
+        }
+        // #203: `avioos key list` never opens a browser approval implicitly.
+        if (!usePassword && !useApprove) {
+          return json ? jsonOut({ hint: CLI_WORDS.keyListHint }) : ok(`${CLI_WORDS.keyListHint}\n`);
+        }
+        const profile = await resolveProfile(profileEnv, parsed.profile, { createDefault: true });
         if (usePassword) {
           const listed = await listUserTokens(profile, io);
           if (json) return jsonOut(listed);
@@ -964,8 +1026,9 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
           return ok(`${listed.tokens.map(t => `${t.id}\t${t.name}\t${t.permissions.join(",")}\t${t.ends}`).join("\n")}\n`);
         }
         const out = await runApprovalFlow(profile, { kind: "key_list" }, json, ownerCtx);
-        return ok(out.stdout);
+        return { exitCode: EXIT_OK, stdout: out.stdout, stderr: out.stderr ?? "" };
       }
+      const profile = await resolveProfile(profileEnv, parsed.profile, { createDefault: true });
       if (sub === "create") {
         const label = rest[1] ?? stringFlag(flags, "name");
         const permRaw = stringFlag(flags, "permissions");
@@ -985,7 +1048,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
           return json ? jsonOut(created) : ok(`${created.token}\n`);
         }
         const out = await runApprovalFlow(profile, { kind: "key", name: label, permissions, days, atoms }, json, ownerCtx);
-        return ok(out.stdout);
+        return { exitCode: EXIT_OK, stdout: out.stdout, stderr: out.stderr ?? "" };
       }
       const tokenId = rest[1];
       if (!tokenId || rest.length !== 2) throw new CliError("input.invalid", `usage: avioos ${cmd} revoke <id>`, { exitCode: EXIT_USAGE });
@@ -995,7 +1058,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         return json ? jsonOut(revoked) : ok(`Revoked token ${revoked.id}.\n`);
       }
       const out = await runApprovalFlow(profile, { kind: "key_revoke", tokenId }, json, ownerCtx);
-      return ok(out.stdout);
+      return { exitCode: EXIT_OK, stdout: out.stdout, stderr: out.stderr ?? "" };
     }
 
     // `avioos ls [path]` — DI8
