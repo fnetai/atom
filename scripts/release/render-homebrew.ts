@@ -4,7 +4,7 @@
 // Never starts a background service automatically (`avioos start` does).
 
 import { readFileSync, writeFileSync } from "node:fs";
-import { isStrictHttpsUrl, parseVersion, type ReleaseFileEntry, type ReleaseManifest } from "../../src/cli/release";
+import { isStrictHttpsUrl, parseVersion, versionMatchesChannel, type ReleaseFileEntry, type ReleaseManifest } from "../../src/cli/release";
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const UNSAFE_RUBY_STR_RE = /["#\\\r\n\0\s]/;
@@ -29,6 +29,9 @@ export function renderHomebrewFormula(manifest: ReleaseManifest): string {
   }
   if (manifest.channel !== "stable" && manifest.channel !== "beta") {
     throw new Error(`Homebrew formula only supports stable or beta channels (got ${manifest.channel})`);
+  }
+  if (!versionMatchesChannel(manifest.version, manifest.channel)) {
+    throw new Error(`release version '${manifest.version}' does not match channel '${manifest.channel}'`);
   }
 
   const darwinArm64 = assertSafeEntry(manifest.files["darwin-arm64"], "darwin-arm64");
@@ -98,7 +101,7 @@ class Avioos < Formula
         avioos start
 
       Updates for Homebrew-installed avioos are managed by Homebrew:
-        brew upgrade fnetai/tap/avioos
+        brew upgrade avioos
     EOS
   end
 

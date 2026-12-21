@@ -17,6 +17,7 @@ export interface SystemUpdateInfo {
   available: { version: string; channel: string; changes: string } | null;
   notice?: "release.expired" | "system.too_old";
   message?: string;
+  managed?: "homebrew";
 }
 
 /** DI7, UX6: shell sentence-case wording for freshness lapse notice. */
@@ -71,8 +72,31 @@ export function useSystemUpdate(enabled = true): SystemUpdateInfo | null {
   return userId !== null && cachedForUser === userId ? cachedUpdate.value : null;
 }
 
-/** DI9, DI10: modal sheet showing what changed (strictly as plain text) and applying an update with A27 proof. */
+/** DI9, DI10: modal sheet showing what changed (strictly as plain text) and applying an update with A27 proof (or Homebrew upgrade command when managed by Homebrew). */
 export function UpdateSheet({
+  available,
+  notice,
+  managed,
+  onClose,
+}: {
+  available: { version: string; channel: string; changes: string };
+  notice?: "release.expired" | "system.too_old";
+  managed?: "homebrew";
+  onClose: () => void;
+}) {
+  if (managed === "homebrew") {
+    return (
+      <Sheet title={`avioos ${available.version} is out`} shown focus="cancel" cancel="Close" onClose={onClose}>
+        {available.changes.trim() !== "" ? <p class="update-changes">{available.changes}</p> : null}
+        {notice === "release.expired" ? <Banner tone="info">{FRESHNESS_NOTICE_TEXT}</Banner> : null}
+        <Banner tone="info">{said("update.homebrew")}</Banner>
+      </Sheet>
+    );
+  }
+  return <ApplyUpdateSheet available={available} notice={notice} onClose={onClose} />;
+}
+
+function ApplyUpdateSheet({
   available,
   notice,
   onClose,

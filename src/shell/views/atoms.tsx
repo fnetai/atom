@@ -520,7 +520,7 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
                 key="system:update"
                 icon={<InfoIcon />}
                 title={`avioos ${update.available.version} is out`}
-                detail="Update available"
+                detail={update.managed === "homebrew" ? "Run brew upgrade avioos" : "Update available"}
                 chevron
                 liveId="system:update"
                 tabIndex={tabIndexFor("system:update")}
@@ -531,7 +531,14 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
           {hasTooOldNotice && update?.message ? <Banner tone="info">{update.message}</Banner> : null}
         </Section>
       ) : null}
-      {updateOpen && update?.available ? <UpdateSheet available={update.available} notice={update.notice} onClose={() => setUpdateOpen(false)} /> : null}
+      {updateOpen && update?.available ? (
+        <UpdateSheet
+          available={update.available}
+          notice={update.notice}
+          managed={update.managed}
+          onClose={() => setUpdateOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }
