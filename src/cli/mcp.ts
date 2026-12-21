@@ -74,6 +74,12 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
 
   let sessionId: string | null = null;
   let protocolVersion = MCP_PROTOCOL_VERSION;
+  let lastInitLine: string | null = null;
+  let lastInitializedLine: string | null = null;
+  let reinitPromise: Promise<"ok" | "auth_failed" | "agent_stopped" | "failed"> | null = null;
+  let reinitSubSeq = 0;
+  let sseConsecutive404 = 0;
+  const shutdownAbort = new AbortController();
   let shuttingDown = false;
   let pipeBroken = false;
   let exitCode = EXIT_OK;
@@ -191,6 +197,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
     if (code !== EXIT_OK) exitCode = code;
     if (shuttingDown) return;
     shuttingDown = true;
+    shutdownAbort.abort();
     stopSse();
     (cancelDrainWait as (() => void) | null)?.();
     resolveDone();
@@ -229,6 +236,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
     const runLoop = async () => {
       let backoffMs = SSE_RECONNECT_MIN_MS;
       while (!shuttingDown && !ac.signal.aborted && sessionId !== null && activeSubscriptions.size > 0) {
+        const sentSessionId = sessionId;
         try {
           const res = await client.stream({
             method: "GET",
@@ -236,7 +244,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
             extraHeaders: {
               accept: "text/event-stream",
               "mcp-protocol-version": protocolVersion,
-              "mcp-session-id": sessionId,
+              "mcp-session-id": sentSessionId,
             },
             signal: ac.signal,
           });
@@ -256,7 +264,16 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
           if (res.status === 404) {
             await res.body?.cancel().catch(() => {});
             markHeadersReady();
-            sessionId = null;
+            // MC3 (#191): allow at most 1 SSE-triggered re-init without an intervening SSE 200,
+            // and never self-coalesce while a re-init is already in flight.
+            if (!shuttingDown && !ac.signal.aborted && lastInitLine !== null && reinitPromise === null && sseConsecutive404 === 0) {
+              sseConsecutive404++;
+              void reinitializeSession(sentSessionId).then(outcome => {
+                if (outcome === "auth_failed" || outcome === "agent_stopped") beginShutdown(EXIT_FAIL);
+              });
+              return;
+            }
+            if (sessionId === sentSessionId) sessionId = null;
             activeSubscriptions.clear();
             writeStderr("MCP session expired or server restarted (HTTP 404)");
             return;
@@ -266,6 +283,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
             markHeadersReady();
             writeStderr(`SSE stream refused (HTTP ${res.status})`);
           } else {
+            sseConsecutive404 = 0;
             backoffMs = SSE_RECONNECT_MIN_MS;
             markHeadersReady();
             const reader = res.body.getReader();
@@ -384,6 +402,175 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
     }
   };
 
+  /**
+   * MC3 (#191): transparently re-initializes an expired or server-restarted MCP session once
+   * (single-flight across concurrent in-flight requests), replaying the host's original
+   * `initialize` + `notifications/initialized` and re-creating any active resource subscriptions.
+   */
+  async function reinitializeSession(staleSessionId: string | null): Promise<"ok" | "auth_failed" | "agent_stopped" | "failed"> {
+    if (shuttingDown || pipeBroken || lastInitLine === null) return "failed";
+    // Always await an in-flight re-init BEFORE checking `sessionId !== staleSessionId` so concurrent
+    // callers never race ahead of `notifications/initialized` and subscription restoration.
+    if (reinitPromise !== null) return await reinitPromise;
+    if (sessionId !== null && sessionId !== staleSessionId) return "ok";
+
+    const handleReinit401 = (res: Response, bodyText: string, stage: string): "auth_failed" | "agent_stopped" => {
+      const agentStopped = agentName !== null && res.headers.get("x-atom-agent") === "stopped";
+      writeStderr(
+        agentStopped
+          ? `agent.stopped: ${CLI_WORDS.agentStopped(agentName!)}`
+          : `authentication failed during session re-init ${stage} (HTTP 401): ${safeSnippet(bodyText) || "unauthorized"}`,
+      );
+      if (sessionId !== null) sessionId = null;
+      activeSubscriptions.clear();
+      stopSse();
+      return agentStopped ? "agent_stopped" : "auth_failed";
+    };
+
+    const deleteOrphanSession = async (sid: string): Promise<void> => {
+      try {
+        const res = await client.stream({
+          method: "DELETE",
+          path: "/mcp",
+          extraHeaders: {
+            "mcp-protocol-version": protocolVersion,
+            "mcp-session-id": sid,
+          },
+          signal: AbortSignal.timeout(DELETE_TIMEOUT_MS),
+        });
+        await res.body?.cancel().catch(() => {});
+      } catch {
+        // Best-effort orphan cleanup on shutdown race.
+      }
+    };
+
+    const run = (async (): Promise<"ok" | "auth_failed" | "agent_stopped" | "failed"> => {
+      const subsToRestore = [...activeSubscriptions];
+      sessionId = null;
+      stopSse();
+
+      try {
+        const initRes = await client.stream({
+          method: "POST",
+          path: "/mcp",
+          body: lastInitLine!,
+          extraHeaders: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "mcp-protocol-version": protocolVersion,
+          },
+          signal: shutdownAbort.signal,
+        });
+        const initBody = await initRes.text();
+        if (initRes.status === 401) {
+          return handleReinit401(initRes, initBody, "initialize");
+        }
+        const newSid = initRes.headers.get("mcp-session-id")?.trim() ?? "";
+        if (shuttingDown || pipeBroken) {
+          if (initRes.ok && newSid !== "") await deleteOrphanSession(newSid);
+          return "failed";
+        }
+        if (!initRes.ok || newSid === "") {
+          writeStderr(`MCP session re-init failed (HTTP ${initRes.status}): ${safeSnippet(initBody) || initRes.statusText}`);
+          activeSubscriptions.clear();
+          return "failed";
+        }
+
+        sessionId = newSid;
+        try {
+          const reply = JSON.parse(initBody);
+          if (isPlainObject(reply) && isPlainObject(reply.result) && typeof reply.result.protocolVersion === "string") {
+            protocolVersion = reply.result.protocolVersion;
+          }
+        } catch {
+          // Keep current protocolVersion.
+        }
+
+        if (lastInitializedLine !== null && !shuttingDown && !pipeBroken) {
+          const notifRes = await client.stream({
+            method: "POST",
+            path: "/mcp",
+            body: lastInitializedLine,
+            extraHeaders: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              "mcp-protocol-version": protocolVersion,
+              "mcp-session-id": newSid,
+            },
+            signal: shutdownAbort.signal,
+          });
+          if (notifRes.status === 401) {
+            const notifBody = await notifRes.text();
+            return handleReinit401(notifRes, notifBody, "initialized");
+          }
+          await notifRes.body?.cancel().catch(() => {});
+        }
+
+        // Restore active resource subscriptions on the new session and re-open SSE (MC3).
+        if (subsToRestore.length > 0 && !shuttingDown && !pipeBroken) {
+          for (const uri of subsToRestore) {
+            if (shuttingDown || pipeBroken || sessionId !== newSid) break;
+            try {
+              const subRes = await client.stream({
+                method: "POST",
+                path: "/mcp",
+                body: JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: `avioos-reinit-sub-${++reinitSubSeq}`,
+                  method: "resources/subscribe",
+                  params: { uri },
+                }),
+                extraHeaders: {
+                  "content-type": "application/json",
+                  accept: "application/json, text/event-stream",
+                  "mcp-protocol-version": protocolVersion,
+                  "mcp-session-id": newSid,
+                },
+                signal: shutdownAbort.signal,
+              });
+              const subBody = await subRes.text();
+              if (subRes.status === 401) {
+                return handleReinit401(subRes, subBody, "subscribe");
+              }
+              if (!subRes.ok) {
+                activeSubscriptions.delete(uri);
+                continue;
+              }
+              try {
+                const parsedSub = JSON.parse(subBody);
+                if (isPlainObject(parsedSub) && Object.prototype.hasOwnProperty.call(parsedSub, "error")) {
+                  activeSubscriptions.delete(uri);
+                }
+              } catch {
+                activeSubscriptions.delete(uri);
+              }
+            } catch {
+              activeSubscriptions.delete(uri);
+            }
+          }
+          if (activeSubscriptions.size > 0 && !shuttingDown && !pipeBroken && sessionId === newSid) {
+            await ensureSseOpen();
+          }
+        }
+
+        if (shuttingDown || pipeBroken) return "failed";
+        writeStderr("MCP session expired; re-initialized automatically");
+        return "ok";
+      } catch (error) {
+        if (shuttingDown || pipeBroken || shutdownAbort.signal.aborted) return "failed";
+        const cliErr = asCliError(error);
+        writeStderr(`MCP session re-init error: ${cliErr.code}${cliErr.detail ? ` (${safeSnippet(cliErr.detail)})` : ""}`);
+        activeSubscriptions.clear();
+        return "failed";
+      }
+    })().finally(() => {
+      if (reinitPromise === run) reinitPromise = null;
+    });
+
+    reinitPromise = run;
+    return await run;
+  }
+
   async function forwardFrame(line: string): Promise<void> {
     if (shuttingDown || pipeBroken) return;
     let parsed: unknown = null;
@@ -395,6 +582,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
 
     const obj = isPlainObject(parsed) ? parsed : null;
     const isInit = obj !== null && obj.method === "initialize";
+    const isInitializedNotif = obj !== null && obj.method === "notifications/initialized";
     const isSubscribe = obj !== null && obj.method === "resources/subscribe";
     const isUnsubscribe = obj !== null && obj.method === "resources/unsubscribe";
     const subUri =
@@ -406,26 +594,107 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
     if (!isInit && initGate !== null) {
       await initGate;
     }
+    if (!isInit && reinitPromise !== null) {
+      await reinitPromise;
+    }
     if (shuttingDown || pipeBroken) return;
+
+    if (isInitializedNotif) {
+      lastInitializedLine = line;
+    }
 
     await acquirePostSlot();
     try {
       if (shuttingDown || pipeBroken) return;
-      const headers: Record<string, string> = {
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        "mcp-protocol-version": protocolVersion,
-      };
-      if (sessionId !== null && !isInit) {
-        headers["mcp-session-id"] = sessionId;
+
+      // MC3 (#191): if a prior 404 (e.g. from SSE) cleared sessionId while we still have the
+      // host's original `initialize`, transparently re-initialize before sending instead of sending
+      // a sessionless POST that would come back HTTP 400.
+      if (!isInit && sessionId === null && lastInitLine !== null) {
+        const preReinit = await reinitializeSession(null);
+        if (preReinit === "auth_failed" || preReinit === "agent_stopped") {
+          if (rpcId !== undefined && !pipeBroken) {
+            await writeStdoutLine(
+              safeJsonLine({
+                jsonrpc: "2.0",
+                id: rpcId,
+                error: { code: -32001, message: preReinit === "agent_stopped" ? "agent.stopped" : "Authentication failed" },
+              }),
+            );
+          }
+          beginShutdown(EXIT_FAIL);
+          return;
+        }
+        if (shuttingDown || pipeBroken) return;
+        if (preReinit === "failed") {
+          writeStderr("HTTP 404: MCP session expired and re-initialization failed");
+          if (rpcId !== undefined) {
+            await writeStdoutLine(
+              safeJsonLine({
+                jsonrpc: "2.0",
+                id: rpcId,
+                error: { code: -32000, message: "HTTP 404" },
+              }),
+            );
+          }
+          return;
+        }
       }
 
-      const res = await client.stream({
-        method: "POST",
-        path: "/mcp",
-        body: line,
-        extraHeaders: headers,
-      });
+      const sendPost = async (): Promise<{ res: Response; sentSessionId: string | null }> => {
+        const sentSessionId = isInit ? null : sessionId;
+        const headers: Record<string, string> = {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": protocolVersion,
+        };
+        if (sentSessionId !== null) {
+          headers["mcp-session-id"] = sentSessionId;
+        }
+        const res = await client.stream({
+          method: "POST",
+          path: "/mcp",
+          body: line,
+          extraHeaders: headers,
+        });
+        return { res, sentSessionId };
+      };
+
+      let { res, sentSessionId } = await sendPost();
+
+      // MC3 (#191): on HTTP 404 (expired idle session or restarted server), re-initialize once
+      // and retry the failed request transparently.
+      if (res.status === 404 && !isInit && sentSessionId !== null && lastInitLine !== null) {
+        await res.body?.cancel().catch(() => {});
+        const reinit = await reinitializeSession(sentSessionId);
+        if (reinit === "ok" && !shuttingDown && !pipeBroken) {
+          ({ res, sentSessionId } = await sendPost());
+        } else if (reinit === "auth_failed" || reinit === "agent_stopped") {
+          if (rpcId !== undefined && !pipeBroken) {
+            await writeStdoutLine(
+              safeJsonLine({
+                jsonrpc: "2.0",
+                id: rpcId,
+                error: { code: -32001, message: reinit === "agent_stopped" ? "agent.stopped" : "Authentication failed" },
+              }),
+            );
+          }
+          beginShutdown(EXIT_FAIL);
+          return;
+        } else {
+          writeStderr("HTTP 404: MCP session expired and re-initialization failed");
+          if (rpcId !== undefined && !shuttingDown && !pipeBroken) {
+            await writeStdoutLine(
+              safeJsonLine({
+                jsonrpc: "2.0",
+                id: rpcId,
+                error: { code: -32000, message: "HTTP 404" },
+              }),
+            );
+          }
+          return;
+        }
+      }
 
       if (res.status === 202 || res.status === 204) {
         await res.body?.cancel().catch(() => {});
@@ -454,7 +723,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
         return;
       }
 
-      if (res.status === 404 && sessionId !== null) {
+      if (res.status === 404 && sentSessionId !== null && sessionId === sentSessionId) {
         sessionId = null;
         activeSubscriptions.clear();
         stopSse();
@@ -476,7 +745,10 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
 
       if (isInit) {
         const sid = res.headers.get("mcp-session-id");
-        if (sid !== null && sid.trim() !== "") sessionId = sid.trim();
+        if (sid !== null && sid.trim() !== "") {
+          sessionId = sid.trim();
+          lastInitLine = line;
+        }
         try {
           const reply = JSON.parse(bodyText);
           if (isPlainObject(reply) && isPlainObject(reply.result) && typeof reply.result.protocolVersion === "string") {
@@ -652,12 +924,16 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
     process.off("SIGTERM", onSignal);
   }
 
-  // On clean EOF, wait for any in-flight POST responses to finish writing before sending DELETE /mcp.
+  // On clean EOF, wait for any in-flight POSTs and background re-init to finish before sending DELETE /mcp.
   if (!shuttingDown && activePosts.size > 0) {
     await Promise.allSettled([...activePosts]);
   }
+  if (!shuttingDown && reinitPromise !== null) {
+    await (reinitPromise as Promise<unknown>).catch(() => {});
+  }
 
   shuttingDown = true;
+  shutdownAbort.abort();
   stopSse();
   const pendingSse = sseLoop as Promise<void> | null;
   if (pendingSse !== null) {
