@@ -86,7 +86,7 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 
 | Document | Holds |
 | --- | --- |
-| `plan/find-anything.md` | analysis and six-part roadmap for Epic #233 (tree, search, semantic embeddings with English/Turkish benchmarks and verified licenses, exact KNN vs optional Qdrant, snapshot graph algorithms, threat model, evaluation harness, and coordination with `the-files.md`) |
+| `plan/find-anything.md` | English-first analysis and six-part roadmap for Epic #233 (tree, search, pluggable semantic embeddings with English/EN+TR benchmarks and verified licenses, exact KNN vs optional Qdrant, snapshot graph algorithms, threat model, evaluation harness, and coordination with `the-files.md`) |
 
 ## Working on Atom
 
