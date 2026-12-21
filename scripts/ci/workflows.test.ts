@@ -91,13 +91,13 @@ function normalizeExpr(expr: string | undefined): string {
 
 function jobSignsDirectly(job: JobDef): boolean {
   const stepRuns = allStepRuns(job);
-  if (/build-release\.ts|sign-fresh\.ts|\bcodesign\b|\bcosign\b|SIGNING_KEY|APPLE_DEVELOPER_ID/.test(stepRuns)) {
+  if (/build-release\.ts|sign-fresh\.ts|publish-homebrew\.ts|\bcodesign\b|\bcosign\b|SIGNING_KEY|APPLE_DEVELOPER_ID|HOMEBREW_TAP_TOKEN/.test(stepRuns)) {
     return true;
   }
   for (const step of job.steps ?? []) {
     if (step.uses && /attest-build-provenance|cosign-installer/.test(step.uses)) return true;
     const envText = JSON.stringify(step.env ?? {});
-    if (/SIGNING_KEY|APPLE_DEVELOPER_ID|APPLE_NOTARY/.test(envText)) return true;
+    if (/SIGNING_KEY|APPLE_DEVELOPER_ID|APPLE_NOTARY|HOMEBREW_TAP_TOKEN/.test(envText)) return true;
   }
   return false;
 }
@@ -116,7 +116,7 @@ function workflowHasUngatedSigning(file: string, wf: WorkflowDef): boolean {
     if (jobSignsDirectly(job)) return true;
     if (job.uses && signingReusableTargets.has(job.uses)) return true;
     const secretsText = typeof job.secrets === "string" ? job.secrets : JSON.stringify(job.secrets ?? {});
-    if (/SIGNING_KEY|APPLE_DEVELOPER_ID|APPLE_NOTARY/.test(secretsText)) return true;
+    if (/SIGNING_KEY|APPLE_DEVELOPER_ID|APPLE_NOTARY|HOMEBREW_TAP_TOKEN/.test(secretsText)) return true;
   }
   return false;
 }
@@ -392,6 +392,41 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(ptrUploadMatch).not.toBeNull();
     expect(publishCmds.indexOf("cp install.sh release-out/install.sh")).toBeLessThan(ptrUploadMatch!.index);
     expect(publishRuns).not.toContain("--generate-notes");
+    // DI11 (#223): render-homebrew.ts runs unconditionally after build-release.ts (both stable and beta),
+    // and publish-homebrew.ts runs inside sign-and-publish AFTER gh release create + gh release upload,
+    // receiving HOMEBREW_TAP_TOKEN strictly via env (never argv) and isolated from all other jobs/workflows.
+    expect(publishRuns).not.toMatch(/CHANNEL[^\n]*stable[^\n]*\n[^\n]*render-homebrew\.ts/);
+    const buildRelIdx = publishCmds.indexOf("bun scripts/release/build-release.ts");
+    const renderHbIdx = publishCmds.indexOf("bun scripts/release/render-homebrew.ts");
+    const createRelIdx = publishCmds.indexOf('gh release create "${TAG}"');
+    const uploadPtrIdx = publishCmds.indexOf('gh release upload "${CHANNEL}"');
+    const publishHbIdx = publishCmds.indexOf("bun scripts/release/publish-homebrew.ts");
+    expect(buildRelIdx).toBeGreaterThanOrEqual(0);
+    expect(renderHbIdx).toBeGreaterThan(buildRelIdx);
+    expect(createRelIdx).toBeGreaterThan(renderHbIdx);
+    expect(uploadPtrIdx).toBeGreaterThan(createRelIdx);
+    expect(publishHbIdx).toBeGreaterThan(uploadPtrIdx);
+
+    const publishHbStep = (jobs["sign-and-publish"]?.steps ?? []).find(
+      s => typeof s.run === "string" && stripCommentLines(s.run).includes("scripts/release/publish-homebrew.ts"),
+    );
+    expect(publishHbStep).toBeDefined();
+    expect(publishHbStep?.if).toBeUndefined();
+    expect(publishHbStep?.env?.HOMEBREW_TAP_TOKEN).toBe("${{ secrets.HOMEBREW_TAP_TOKEN }}");
+    expect(publishHbStep?.env?.VERSION).toBe("${{ needs.meta.outputs.version }}");
+    expect(publishHbStep?.env?.CHANNEL).toBe("${{ needs.meta.outputs.channel }}");
+    const hbStepJoined = joinedCommands(publishHbStep?.run ?? "");
+    expect(hbStepJoined).toContain("--formula release-out/avioos.rb");
+    expect(hbStepJoined).not.toContain("--token");
+    expect(hbStepJoined).not.toMatch(/publish-homebrew\.ts[^\n]*HOMEBREW_TAP_TOKEN/);
+
+    for (const [jobName, job] of Object.entries(jobs)) {
+      if (jobName === "sign-and-publish") continue;
+      expect(JSON.stringify(job)).not.toContain("HOMEBREW_TAP_TOKEN");
+    }
+    for (const wfFile of readdirSync(WORKFLOWS_DIR).filter(f => (f.endsWith(".yml") || f.endsWith(".yaml")) && f !== "release.yml")) {
+      expect(readWorkflow(wfFile).raw).not.toContain("HOMEBREW_TAP_TOKEN");
+    }
     const relStripped = readWorkflow("release.yml").stripped;
     expect(relStripped).not.toContain("darwin-x64");
     expect(relStripped).not.toContain("macos-15-intel");

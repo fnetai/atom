@@ -371,11 +371,9 @@ jobs:
             ${PREV_ARGS[@]+"${PREV_ARGS[@]}"} \
             ${ROT_ARGS[@]+"${ROT_ARGS[@]}"}
 
-          if [ "${CHANNEL}" = "stable" ]; then
-            bun scripts/release/render-homebrew.ts \
-              --manifest release-out/release.json \
-              --out release-out/avioos.rb
-          fi
+          bun scripts/release/render-homebrew.ts \
+            --manifest release-out/release.json \
+            --out release-out/avioos.rb
       - name: Attest build provenance for program archives (DI11, DI15)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
@@ -433,6 +431,21 @@ jobs:
             release-out/fresh.json \
             release-out/fresh.json.sig \
             release-out/install.sh
+      - name: Publish Homebrew formula to fnetai/homebrew-tap (DI11)
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          CHANNEL: ${{ needs.meta.outputs.channel }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN is not set in the release environment; skipping fnetai/homebrew-tap publish." >&2
+            exit 0
+          fi
+          bun scripts/release/publish-homebrew.ts \
+            --formula release-out/avioos.rb \
+            --version "${VERSION}" \
+            --channel "${CHANNEL}"
 
   container:
     # Reads no secret of the `release` environment (GITHUB_TOKEN and keyless cosign only), so it

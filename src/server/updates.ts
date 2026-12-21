@@ -227,9 +227,11 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
         } catch {
           result = { available: null, verified: null, checkedAt: null, fromCache: true };
         }
+        const homebrew = opts.isHomebrew ?? isHomebrewPath(execPath, env);
         return answer({
           available: result.available,
           ...(result.notice !== undefined ? { notice: result.notice, message: result.message } : {}),
+          ...(homebrew ? { managed: "homebrew" as const } : {}),
         });
       },
 

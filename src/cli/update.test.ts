@@ -185,6 +185,10 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect(hb.exitCode).toBe(EXIT_FAIL);
     expect(hb.stdout).toBe("");
     expect(JSON.parse(hb.stderr).error).toBe("update.homebrew");
+    const hbText = await dispatch(["update"], { ...baseCtx, isHomebrew: true });
+    expect(hbText.exitCode).toBe(EXIT_FAIL);
+    expect(hbText.stderr).toContain("managed by Homebrew");
+    expect(hbText.stderr).toContain("brew upgrade avioos");
 
     const mg = await dispatch(["update", "--json"], { ...baseCtx, isManaged: true });
     expect(mg.exitCode).toBe(EXIT_FAIL);

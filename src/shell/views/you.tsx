@@ -590,9 +590,13 @@ function YouOverview() {
             <div class="you-foot">
               {update.available ? (
                 <>
-                  <p>{`Update available: avioos ${update.available.version}`}</p>
+                  <p>
+                    {update.managed === "homebrew"
+                      ? `Update available: avioos ${update.available.version} — run brew upgrade avioos.`
+                      : `Update available: avioos ${update.available.version}`}
+                  </p>
                   <Button kind="plain" onClick={() => setUpdating(true)}>
-                    Update
+                    {update.managed === "homebrew" ? "What’s new" : "Update"}
                   </Button>
                 </>
               ) : null}
@@ -657,7 +661,14 @@ function YouOverview() {
           onClose={() => setRevealedKey(null)}
         />
       ) : null}
-      {updating && update?.available ? <UpdateSheet available={update.available} notice={update.notice} onClose={() => setUpdating(false)} /> : null}
+      {updating && update?.available ? (
+        <UpdateSheet
+          available={update.available}
+          notice={update.notice}
+          managed={update.managed}
+          onClose={() => setUpdating(false)}
+        />
+      ) : null}
     </>
   );
 }

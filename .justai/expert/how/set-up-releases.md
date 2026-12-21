@@ -168,6 +168,16 @@ gh secret set AVIOOS_DEV_SIGNING_KEY           -R fnetai/atom --env dev-release 
 gh secret set AVIOOS_DEV_FRESHNESS_SIGNING_KEY -R fnetai/atom --env dev-release < "$KEYS_DIR/dev-freshness.key"
 ```
 
+### 3b. Homebrew tap publishing token (`HOMEBREW_TAP_TOKEN`, DI11)
+
+To let `release.yml`'s approved `sign-and-publish` job publish `Formula/avioos.rb` to `fnetai/homebrew-tap`, create a GitHub fine-grained personal access token scoped **strictly to `fnetai/homebrew-tap` alone** with `Contents: Read and write` (no access to `fnetai/atom` or any other repository), and upload it exclusively to the `release` environment:
+
+```sh
+gh secret set HOMEBREW_TAP_TOKEN -R fnetai/atom --env release
+```
+
+(When `HOMEBREW_TAP_TOKEN` is unset, `release.yml` skips tap publishing cleanly without failing the release.)
+
 ---
 
 ## 4. Export Apple Developer ID certificate and App Store Connect API key

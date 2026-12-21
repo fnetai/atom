@@ -386,6 +386,11 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
         });
         const cookie = su.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
         const { guard } = (await su.json()) as { guard: string };
+        if (scenario.name === "homebrew") {
+          const getHb = await fetch(`${a.origin}/api/v1/system/update`, { headers: { cookie } });
+          expect(getHb.status).toBe(200);
+          expect((await getHb.json()) as { managed?: string }).toMatchObject({ managed: "homebrew" });
+        }
         const res = await fetch(`${a.origin}/api/v1/system/update`, {
           method: "POST",
           headers: { cookie, origin: a.origin, "x-atom-guard": guard, "content-type": "application/json" },

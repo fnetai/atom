@@ -1,5 +1,5 @@
 # Template Homebrew formula for `brew install fnetai/tap/avioos` (DI11, DI15).
-# Regenerated automatically per stable release by `scripts/release/render-homebrew.ts`
+# Regenerated automatically per stable and beta release by `scripts/release/render-homebrew.ts`
 # from the signed `release.json` manifest.
 class Avioos < Formula
   desc "Small home cloud OS powered by Atom"
@@ -62,7 +62,7 @@ class Avioos < Formula
         avioos start
 
       Updates for Homebrew-installed avioos are managed by Homebrew:
-        brew upgrade fnetai/tap/avioos
+        brew upgrade avioos
     EOS
   end
 
