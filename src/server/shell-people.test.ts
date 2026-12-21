@@ -98,9 +98,17 @@ const MEASURE = (phone: boolean) => `(() => {
  * pane with nothing in it to focus is in the order of Tab), and more: which controls were reached
  * (a pane reached is not counted: it is no control), and whether each showed its focus.
  */
-async function tabbing(count: number): Promise<{ reached: number; unshown: string[] }> {
+async function tabbing(count: number): Promise<{ reached: number; missed: string[]; unshown: string[] }> {
   await page.evaluate("document.activeElement?.blur(); window.scrollTo(0, 0)");
   const panes = await page.evaluate<number>(`document.querySelectorAll('[data-pane][tabindex="0"]').length`);
+  const expected = await page.evaluate<string[]>(`(() => {
+    const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden], [inert]"); };
+    const all = [...document.querySelectorAll("button, a[href], input, select, textarea")];
+    return all
+      .map((el, idx) => ({ el, idx }))
+      .filter(({ el }) => shown(el) && el.getAttribute("tabindex") !== "-1")
+      .map(({ el, idx }) => String(idx) + ":" + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 20));
+  })()`);
   const seen = new Set<string>();
   const unshown: string[] = [];
   for (let i = 0; i < count + panes + 2; i++) {
@@ -119,7 +127,8 @@ async function tabbing(count: number): Promise<{ reached: number; unshown: strin
     if (!focused.key.startsWith("-1:")) seen.add(focused.key);
     if (focused.outline === "none" && !unshown.includes(focused.key)) unshown.push(focused.key);
   }
-  return { reached: seen.size, unshown };
+  const missed = expected.filter(key => !seen.has(key));
+  return { reached: seen.size, missed, unshown };
 }
 
 const until = (expression: string) => page.until(expression);
@@ -127,8 +136,14 @@ const until = (expression: string) => page.until(expression);
 /** Waits until nothing in the shell is waiting (UX5's Waiting is shown after 100 ms) and no slide of a stack is under way (UX18). */
 const settled = () => until(`!document.querySelector(".waiting") && !document.documentElement.dataset.move`);
 
+/** Waits until `shown(false)` -> `setTimeout(refocusPending)` has finished focusing the view's title so it cannot steal focus mid-Tab (UX4, #208). */
+const titleFocused = () =>
+  until(`!!document.activeElement?.matches(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main h1.top-bar-title")`);
+
 async function look(name: string, size: (typeof SIZES)[number], scheme: string): Promise<Measured> {
   await settled();
+  // Flush microtask MutationObservers (e.g. Pane clearing tabindex="0" once children render) and paint before measuring/tabbing.
+  await nextFrames(page);
   const measured = await page.evaluate<Measured>(MEASURE(size.mobile));
   const picture = await page.send("Page.captureScreenshot", { format: "png" });
   await Bun.write(join(PICTURES, `${name}-${size.name}-${scheme}.png`), Buffer.from(picture.data, "base64"));
@@ -185,7 +200,15 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         const check = async (name: string) => {
           const measured = await look(name, size, scheme);
           const tabbed = await tabbing(measured.controls);
-          const found = { ...measured, controls: undefined, reached: tabbed.reached < measured.controls ? `${tabbed.reached} of ${measured.controls}` : undefined, unshown: tabbed.unshown };
+          const found = {
+            ...measured,
+            controls: undefined,
+            reached:
+              tabbed.reached < measured.controls
+                ? `${tabbed.reached} of ${measured.controls}${tabbed.missed.length > 0 ? ` (missed: ${tabbed.missed.join(", ")})` : ""}`
+                : undefined,
+            unshown: tabbed.unshown,
+          };
           for (const [key, value] of Object.entries(found)) if (value !== undefined && value !== false && !(Array.isArray(value) && value.length === 0)) problems[`${name}: ${key}`] = value;
         };
 
@@ -193,11 +216,12 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         await page.go(origin);
         await page.evaluate(`document.cookie = "as=guest; path=/"`);
         await page.go(origin);
-        // The way to sign in is drawn before the shell knows who asks: it must still be there once it does.
+        // The way to sign in is drawn before the shell knows who asks: it must still be there once it does,
+        // and SignIn's lazy chunk + async hasPlatformAuthenticator() check must settle before measuring/tabbing.
         expect(await page.evaluate<boolean>(`fetch("/api/v1/me").then(r => r.json()).then(me => me.guest === true)`)).toBe(true);
         expect(await until(`performance.getEntriesByType("resource").filter(e => e.name.endsWith("/api/v1/me")).length >= 2`)).toBe(true);
+        expect(await until(`document.querySelector(".sign-in form, .sign-in .door-command, .sign-in .door-body .button") && !document.querySelector(".home")`)).toBe(true);
         await nextFrames(page);
-        expect(await page.evaluate<boolean>(`!!document.querySelector(".sign-in") && !document.querySelector(".home")`)).toBe(true);
         await check("sign-in");
 
         // Signed in: Home, then Atoms.
@@ -208,12 +232,18 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         expect(await page.evaluate<boolean>(`!!document.querySelector(${size.width < 700 ? '".tab-bar"' : '".side-bar"'})`)).toBe(true);
         await check("home");
         expect(await press("Atoms")).toBe(true);
-        // UX1: columns from 1,000 CSS pixels, a stack below.
+        // UX1: columns from 1,000 CSS pixels, a stack below; wait for firstLevel() and title focus (#208) before tabbing.
         expect(await until(`document.querySelector(${size.width < 1000 ? '".atoms-stack"' : '".atoms-columns"'})`)).toBe(true);
+        expect(await until(`[...document.querySelectorAll("button")].some(b => (b.textContent || "").trim().startsWith("system"))`)).toBe(true);
+        expect(await until(`document.title === "Atoms \u2013 avioos"`)).toBe(true);
+        expect(await titleFocused()).toBe(true);
         await check("atoms");
         // An atom chosen: its children, or its inspector.
-        expect(await until(`[...document.querySelectorAll("button")].some(b => (b.textContent || "").trim().startsWith("system"))`)).toBe(true);
         expect(await press("system")).toBe(true);
+        expect(await until(`document.title === "system \u2013 avioos"`)).toBe(true);
+        expect(await until(`[...document.querySelectorAll("button")].some(b => (b.textContent || "").trim().startsWith("users"))`)).toBe(true);
+        if (size.width >= 1000) expect(await until(`document.querySelector(".inspector-pane .inspector")`)).toBe(true);
+        else expect(await titleFocused()).toBe(true);
         await settled();
         // UX1: in a stack, the way back at the top left.
         if (size.width < 1000) expect(await page.evaluate<boolean>(`(() => { const b = document.querySelector(".top-bar .back"); const view = document.querySelector(".main"); return !!b && !!view && b.getBoundingClientRect().left - view.getBoundingClientRect().left < 40; })()`)).toBe(true);
@@ -221,10 +251,14 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         // Sites, and an open host.
         expect(await press("Sites")).toBe(true);
         expect(await until(`document.querySelector(${size.width < 1000 ? '".sites-stack"' : '".sites-columns"'})`)).toBe(true);
-        await check("sites");
         expect(await until(`[...document.querySelectorAll("button")].some(b => (b.textContent || "").trim().startsWith("hello.localhost"))`)).toBe(true);
+        expect(await until(`document.title === "Sites \u2013 avioos"`)).toBe(true);
+        expect(await titleFocused()).toBe(true);
+        await check("sites");
         expect(await press("hello.localhost")).toBe(true);
         expect(await until(`document.querySelector(".address-tree")`)).toBe(true);
+        expect(await until(`document.title === "hello.localhost \u2013 avioos"`)).toBe(true);
+        if (size.width < 1000) expect(await titleFocused()).toBe(true);
         await check("site");
         // ⌘K search box: opened via side bar on wide screens or top bar on phone.
         expect(await page.evaluate<boolean>(`(() => { const b = document.querySelector(".side-search") || document.querySelector('.top-bar button[aria-label="Search"]'); if (!b) return false; b.click(); return true; })()`)).toBe(true);
@@ -235,13 +269,23 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         // Activity place (AC8): 5th place on both TabBar and SideBar.
         expect(await press("Activity")).toBe(true);
         expect(await until(`document.querySelector(".activity-view")`)).toBe(true);
+        expect(await until(`document.title === "Activity \u2013 avioos"`)).toBe(true);
+        expect(await titleFocused()).toBe(true);
         await check("activity");
         if (size.mobile) {
           // AC8: on a phone, You is in Home's top bar beside Search (`[Search] [Avatar]`).
           expect(await press("Home")).toBe(true);
           expect(await until(`document.querySelector(".home-title")`)).toBe(true);
+          expect(await titleFocused()).toBe(true);
           expect(await press("You")).toBe(true);
-          expect(await until(`document.querySelector(".you")`)).toBe(true);
+          expect(await until(`document.querySelector(".you") && document.querySelector(".you-name")`)).toBe(true);
+          expect(
+            await until(
+              `["/api/v1/me/ways", "/api/v1/me/tokens", "/api/v1/system/notifications"].every(p => performance.getEntriesByType("resource").some(e => e.name.endsWith(p)))`,
+            ),
+          ).toBe(true);
+          expect(await until(`document.title === "You \u2013 avioos"`)).toBe(true);
+          expect(await titleFocused()).toBe(true);
           await check("you");
         }
         // UX4: where less motion is asked, the shell moves in no time.
