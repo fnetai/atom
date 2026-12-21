@@ -86,6 +86,7 @@ function makeArtifactDir(label: string, payloadSeed = "avioos-binary-bytes"): {
         if (cs.exitCode !== 0) throw new Error(`ad-hoc codesign failed: ${cs.stderr.toString()}`);
         zipMacBundle(appTmp, zipOut);
         archive = new Uint8Array(readFileSync(zipOut));
+        unregisterTestBundlesUnder(join(dir, `.app-${target}`));
         rmSync(binTmp, { force: true });
         rmSync(join(dir, `.app-${target}`), { recursive: true, force: true });
       } else {
@@ -1009,6 +1010,8 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
         expect(lsrLines).toContain(`-f ${join(installAppDir, "avioos.app")}`);
         expect(lsrLines).toContain(`-f ${join(installAppDir, "avioos.app", "Contents", "Helpers", "avioos-notify.app")}`);
         // Re-install over existing avioos.app must NOT nest avioos.app/avioos.app!
+        // #221: unregister existing bundle before install.sh atomically replaces and deletes it.
+        unregisterTestBundlesUnder(installAppDir);
         const reinstallRun = await runAsync(["sh", runScriptPath], {
           ...process.env,
           HOME: join(tmpRoot, "clean-home"),
@@ -1040,6 +1043,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       expect(badRun.stderr).toContain("SHA-256 mismatch");
       expect(existsSync(join(badBin, "avioos"))).toBe(false);
     } finally {
+      unregisterTestBundlesUnder(join(tmpRoot, "clean-apps"));
       srv.stop(true);
     }
 
@@ -1175,6 +1179,8 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
         expect(existsSync(join(failBin, "avioos"))).toBe(false);
       }
     } finally {
+      unregisterTestBundlesUnder(join(tmpRoot, "beta-apps"));
+      unregisterTestBundlesUnder(join(tmpRoot, "explicit-beta-apps"));
       hostSrv.stop(true);
     }
   }, 30_000);

@@ -84,6 +84,8 @@ export interface PreflightReport {
   gated?: GatedLegResult;
   dockerHygieneOk: boolean;
   dockerLeftovers: string[];
+  launchServicesHygieneOk?: boolean;
+  launchServicesStale?: string[];
 }
 
 export function defaultImageTag(bunVersion: string): string {
@@ -416,6 +418,16 @@ export function extractPreflightJson(stdout: string): OsPreflightResult | null {
   }
 }
 
+/** #221: parses `stale [<bundleId>]: <path>` lines emitted by `scripts/macos/clean-launchservices.ts --check`. */
+export function parseLaunchServicesCheckOutput(output: string): string[] {
+  const out: string[] = [];
+  for (const rawLine of output.split("\n")) {
+    const m = /^\s*stale\s+\[([^\]]+)\]:\s*(.+?)\s*$/.exec(rawLine);
+    if (m) out.push(`[${m[1]!}] ${m[2]!}`);
+  }
+  return out;
+}
+
 /** Parses `df -Pm /` output and returns available MiB (or null if unparseable). */
 export function parseDockerFreeMb(dfOutput: string): number | null {
   const lines = dfOutput
@@ -493,6 +505,9 @@ export function formatPrSummaryLine(report: PreflightReport): string {
   }
   if (!report.dockerHygieneOk) {
     segments.push(`docker-leftovers=${report.dockerLeftovers.length}`);
+  }
+  if (report.launchServicesHygieneOk === false) {
+    segments.push(`stale-ls=${report.launchServicesStale?.length ?? 0}`);
   }
   return `Preflight ${overall} (Bun ${report.bunVersion}, ${formatDuration(report.ms)}): ${segments.join(" | ")}`;
 }

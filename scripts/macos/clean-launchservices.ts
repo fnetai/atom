@@ -5,7 +5,7 @@
 // and re-register the installed `avioos.app` and nested `Contents/Helpers/avioos-notify.app`.
 //
 // Usage:
-//   bun scripts/macos/clean-launchservices.ts [--keep ~/Applications/avioos.app] [--apply]
+//   bun scripts/macos/clean-launchservices.ts [--keep ~/Applications/avioos.app] [--apply | --check]
 
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -54,7 +54,83 @@ function isRealDir(p: string): boolean {
   }
 }
 
+export interface LaunchServicesEntry {
+  bundleId: string;
+  path: string;
+}
+
+export interface StaleLaunchServicesReport {
+  keepApp: string;
+  entries: LaunchServicesEntry[];
+  stale: LaunchServicesEntry[];
+}
+
+export function checkLaunchServices(options: { keepApp?: string; dumpText?: string } = {}): StaleLaunchServicesReport {
+  const keepApp = options.keepApp ?? join(homedir(), "Applications", "avioos.app");
+  const keepAbs = resolve(keepApp);
+  if (basename(keepAbs) !== "avioos.app") {
+    throw new Error(`--keep must point to an avioos.app bundle (got: ${keepApp})`);
+  }
+  const keepNorm = normalizePath(keepAbs);
+  const keepHelperNorm = normalizePath(join(keepNorm, "Contents", "Helpers", "avioos-notify.app"));
+
+  let dumpText = options.dumpText;
+  if (dumpText === undefined) {
+    if (process.platform !== "darwin") {
+      throw new Error("This cleanup script is for macOS only.");
+    }
+    if (!existsSync(LSREGISTER)) {
+      throw new Error(`lsregister not found at ${LSREGISTER}`);
+    }
+    const dump = Bun.spawnSync([LSREGISTER, "-dump"], {
+      stdout: "pipe",
+      stderr: "pipe",
+      maxBuffer: 128 * 1024 * 1024,
+    });
+    if (dump.exitCode !== 0) {
+      throw new Error(`lsregister -dump failed (exit ${dump.exitCode}): ${dump.stderr.toString()}`);
+    }
+    dumpText = dump.stdout.toString();
+  }
+
+  const entries = parseLaunchServicesBundlePaths(dumpText);
+  const stale = entries.filter(e => {
+    const norm = normalizePath(e.path);
+    return norm !== keepNorm && norm !== keepHelperNorm;
+  });
+  return { keepApp: keepAbs, entries, stale };
+}
+
 function main(): void {
+  const args = process.argv.slice(2);
+  let apply = false;
+  let checkOnly = false;
+  let keepApp = join(homedir(), "Applications", "avioos.app");
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--apply") {
+      apply = true;
+    } else if (arg === "--check") {
+      checkOnly = true;
+    } else if (arg === "--keep") {
+      const val = args[++i];
+      if (!val || val.startsWith("-") || CONTROL_CHAR_RE.test(val)) {
+        console.error("Invalid or missing path after --keep");
+        process.exit(2);
+      }
+      keepApp = val;
+    } else if (arg === "-h" || arg === "--help") {
+      console.log("Usage: bun scripts/macos/clean-launchservices.ts [--keep ~/Applications/avioos.app] [--apply | --check]");
+      process.exit(0);
+    } else {
+      console.error(`Unknown option: ${arg}`);
+      process.exit(2);
+    }
+  }
+  if (apply && checkOnly) {
+    console.error("Cannot combine --apply and --check.");
+    process.exit(2);
+  }
   if (process.platform !== "darwin") {
     console.error("This cleanup script is for macOS only.");
     process.exit(1);
@@ -64,53 +140,16 @@ function main(): void {
     process.exit(1);
   }
 
-  const args = process.argv.slice(2);
-  let apply = false;
-  let keepApp = join(homedir(), "Applications", "avioos.app");
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--apply") {
-      apply = true;
-    } else if (arg === "--keep") {
-      const val = args[++i];
-      if (!val || val.startsWith("-") || CONTROL_CHAR_RE.test(val)) {
-        console.error("Invalid or missing path after --keep");
-        process.exit(2);
-      }
-      keepApp = val;
-    } else if (arg === "-h" || arg === "--help") {
-      console.log("Usage: bun scripts/macos/clean-launchservices.ts [--keep ~/Applications/avioos.app] [--apply]");
-      process.exit(0);
-    } else {
-      console.error(`Unknown option: ${arg}`);
-      process.exit(2);
-    }
+  let report: StaleLaunchServicesReport;
+  try {
+    report = checkLaunchServices({ keepApp });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(msg);
+    process.exit(msg.startsWith("--keep ") ? 2 : 1);
   }
-
-  const keepAbs = resolve(keepApp);
-  if (basename(keepAbs) !== "avioos.app") {
-    console.error(`--keep must point to an avioos.app bundle (got: ${keepApp})`);
-    process.exit(2);
-  }
-  const keepNorm = normalizePath(keepAbs);
+  const { keepApp: keepAbs, entries, stale } = report;
   const keepHelperAbs = join(keepAbs, "Contents", "Helpers", "avioos-notify.app");
-  const keepHelperNorm = normalizePath(join(keepNorm, "Contents", "Helpers", "avioos-notify.app"));
-
-  const dump = Bun.spawnSync([LSREGISTER, "-dump"], {
-    stdout: "pipe",
-    stderr: "pipe",
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  if (dump.exitCode !== 0) {
-    console.error(`lsregister -dump failed (exit ${dump.exitCode}): ${dump.stderr.toString()}`);
-    process.exit(1);
-  }
-
-  const entries = parseLaunchServicesBundlePaths(dump.stdout.toString());
-  const stale = entries.filter(e => {
-    const norm = normalizePath(e.path);
-    return norm !== keepNorm && norm !== keepHelperNorm;
-  });
 
   console.log(`Found ${entries.length} LaunchServices registration(s) for com.avioos.avioos*; ${stale.length} stale.`);
   for (const s of stale) {
@@ -120,6 +159,9 @@ function main(): void {
   if (!apply) {
     if (stale.length > 0) {
       console.log("\nDry run only. Re-run with --apply to unregister stale paths, run -gc, and re-register the installed app.");
+      if (checkOnly) {
+        process.exit(1);
+      }
     }
     return;
   }

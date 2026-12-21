@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseVersion } from "../../src/cli/release";
 import { MIN_MACOS_VERSION } from "../../src/server/system";
 
@@ -113,10 +113,15 @@ export function unregisterTestBundlesUnder(rootDir: string): void {
       if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
       const full = join(dir, entry.name);
       walk(full);
-      if (entry.name.endsWith(".app")) bundles.push(full);
+      if (entry.name.endsWith(".app") || existsSync(join(full, "Contents", "Info.plist"))) {
+        bundles.push(full);
+      }
     }
   };
   walk(rootDir);
+  if (basename(rootDir).endsWith(".app") || existsSync(join(rootDir, "Contents", "Info.plist"))) {
+    bundles.push(rootDir);
+  }
   for (const app of bundles) {
     try {
       Bun.spawnSync([MACOS_LSREGISTER_BIN, "-u", app], { stdout: "ignore", stderr: "ignore" });

@@ -20,6 +20,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { unregisterTestBundlesUnder } from "../../scripts/release/build-macos-bundle";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { FORMAT } from "../kernel/store";
 import { memoryKeychain } from "../server/keychain";
@@ -45,7 +46,10 @@ import { checkForUpdate } from "./updates";
 
 // Use short root under /tmp so macOS Unix socket paths (sun_path <= 103 bytes) fit.
 const tmpRoot = realpathSync(mkdtempSync("/tmp/av-upd-"));
-afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }));
+afterAll(() => {
+  unregisterTestBundlesUnder(tmpRoot);
+  rmSync(tmpRoot, { recursive: true, force: true });
+});
 
 function scriptedIO(lines: string[]): PromptIO {
   const queue = [...lines];

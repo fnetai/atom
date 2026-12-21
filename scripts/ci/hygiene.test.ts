@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { compileNotifyHelperCached } from "../release/build-macos-bundle";
-import { parseLaunchServicesBundlePaths } from "../macos/clean-launchservices";
+import { checkLaunchServices, parseLaunchServicesBundlePaths } from "../macos/clean-launchservices";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 
@@ -24,6 +24,155 @@ function walkFiles(dir: string, predicate: (rel: string) => boolean, out: string
     }
   }
   return out.sort();
+}
+
+/** Strips JS/TS line & block comments while preserving string/template literals verbatim. */
+function stripJsComments(src: string): string {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i]!;
+    const next = src[i + 1];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < src.length) {
+        const c = src[i]!;
+        out += c;
+        if (c === "\\" && i + 1 < src.length) {
+          out += src[i + 1]!;
+          i += 2;
+          continue;
+        }
+        i++;
+        if (c === quote) break;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < src.length && src[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i + 1 < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/** Extracts comment-free argument bodies of every `fnName(...)` call outside strings and comments. */
+function extractCallBodies(src: string, fnName: string): string[] {
+  const clean = stripJsComments(src);
+  const bodies: string[] = [];
+  let i = 0;
+  while (i < clean.length) {
+    const ch = clean[i]!;
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      i++;
+      while (i < clean.length) {
+        if (clean[i] === "\\" && i + 1 < clean.length) {
+          i += 2;
+          continue;
+        }
+        if (clean[i] === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (
+      clean.startsWith(fnName, i) &&
+      (i === 0 || !/[A-Za-z0-9_$]/.test(clean[i - 1]!))
+    ) {
+      let j = i + fnName.length;
+      while (j < clean.length && /\s/.test(clean[j]!)) j++;
+      if (clean[j] === "(") {
+        const open = j;
+        let depth = 0;
+        let k = open;
+        while (k < clean.length) {
+          const c = clean[k]!;
+          if (c === "'" || c === '"' || c === "`") {
+            const q = c;
+            k++;
+            while (k < clean.length) {
+              if (clean[k] === "\\" && k + 1 < clean.length) {
+                k += 2;
+                continue;
+              }
+              if (clean[k] === q) {
+                k++;
+                break;
+              }
+              k++;
+            }
+            continue;
+          }
+          if (c === "(") depth++;
+          else if (c === ")") {
+            depth--;
+            if (depth === 0) {
+              bodies.push(clean.slice(open + 1, k));
+              i = k + 1;
+              break;
+            }
+          }
+          k++;
+        }
+        if (depth !== 0) break;
+        continue;
+      }
+    }
+    i++;
+  }
+  return bodies;
+}
+
+const PROD_BUNDLE_ID_RE = /["'`]com\.avioos\.avioos(?:\.notify)?["'`]/;
+
+function checkBundleTestHygiene(rel: string, rawText: string): string[] {
+  const issues: string[] = [];
+  const clean = stripJsComments(rawText);
+  const assembleCalls = extractCallBodies(rawText, "assembleMacBundle");
+  if (assembleCalls.length > 0) {
+    if (extractCallBodies(rawText, "unregisterTestBundlesUnder").length === 0) {
+      issues.push(`${rel}: calls assembleMacBundle() without unregisterTestBundlesUnder() cleanup`);
+    }
+    for (const callBody of assembleCalls) {
+      const hasBundleIdProp = /\bbundleId\s*(?::|[,}\s])/.test(callBody);
+      if (!hasBundleIdProp || /\bbundleId\s*:\s*undefined\b/.test(callBody)) {
+        issues.push(`${rel}: assembleMacBundle() call omits test-only bundleId`);
+      }
+      if (/\b(?:bundleId|notifyBundleId)\s*:\s*["'`]com\.avioos\.avioos(?:\.notify)?["'`]/.test(callBody)) {
+        issues.push(`${rel}: assembleMacBundle() uses production com.avioos.avioos* bundleId`);
+      }
+    }
+  }
+  const zipCalls = extractCallBodies(rawText, "buildTestMacBundleZip");
+  if (zipCalls.length > 0) {
+    if (extractCallBodies(rawText, "unregisterTestBundlesUnder").length === 0) {
+      issues.push(`${rel}: calls buildTestMacBundleZip() without unregisterTestBundlesUnder() cleanup`);
+    }
+    for (const callBody of zipCalls) {
+      if (PROD_BUNDLE_ID_RE.test(callBody)) {
+        issues.push(`${rel}: buildTestMacBundleZip() uses production com.avioos.avioos* bundleId`);
+      }
+    }
+  }
+  if (clean.includes("install.sh") && /Bun\.spawn(?:Sync)?\s*\(\s*\[\s*["']sh["']/.test(clean) && !clean.includes("AVIOOS_LSREGISTER")) {
+    issues.push(`${rel}: executes install.sh without injecting AVIOOS_LSREGISTER`);
+  }
+  return issues;
 }
 
 describe("P3 determinism and hygiene guards", () => {
@@ -187,7 +336,7 @@ describe("P3 determinism and hygiene guards", () => {
     }
   }, 60_000);
 
-  test("#188: tests never pollute macOS LaunchServices with production com.avioos.avioos* registrations", () => {
+  test("#188/#221: tests never pollute macOS LaunchServices with production com.avioos.avioos* registrations", () => {
     const testFiles = [
       ...walkFiles(join(REPO_ROOT, "src"), rel => rel.endsWith(".test.ts")),
       ...walkFiles(join(REPO_ROOT, "scripts"), rel => rel.endsWith(".test.ts") && rel !== "scripts/ci/hygiene.test.ts"),
@@ -195,14 +344,53 @@ describe("P3 determinism and hygiene guards", () => {
     const offenders: string[] = [];
     for (const rel of testFiles) {
       const text = readFileSync(join(REPO_ROOT, rel), "utf8");
-      if (/\bassembleMacBundle\s*\(/.test(text) && !text.includes("unregisterTestBundlesUnder(")) {
-        offenders.push(`${rel}: calls assembleMacBundle() without unregisterTestBundlesUnder() cleanup`);
-      }
-      if (text.includes("install.sh") && /Bun\.spawn(?:Sync)?\s*\(\s*\[\s*["']sh["']/.test(text) && !text.includes("AVIOOS_LSREGISTER")) {
-        offenders.push(`${rel}: executes install.sh without injecting AVIOOS_LSREGISTER`);
-      }
+      offenders.push(...checkBundleTestHygiene(rel, text));
     }
     expect(offenders).toEqual([]);
+
+    // Self-check the guard against comment/string/syntax bypasses:
+    expect(checkBundleTestHygiene("a.test.ts", `// assembleMacBundle({ binaryPath: "x" })\n`)).toEqual([]);
+    expect(
+      checkBundleTestHygiene(
+        "b.test.ts",
+        `unregisterTestBundlesUnder(tmp);\nassembleMacBundle({ binaryPath: "x", /* bundleId: "com.avioos.test.x" */ });\n`,
+      ),
+    ).toEqual(["b.test.ts: assembleMacBundle() call omits test-only bundleId"]);
+    expect(
+      checkBundleTestHygiene(
+        "c.test.ts",
+        `unregisterTestBundlesUnder(tmp);\nassembleMacBundle({ binaryPath: "x", bundleId: undefined });\n`,
+      ),
+    ).toEqual(["c.test.ts: assembleMacBundle() call omits test-only bundleId"]);
+    expect(
+      checkBundleTestHygiene(
+        "d.test.ts",
+        `unregisterTestBundlesUnder(tmp);\nassembleMacBundle({ binaryPath: "x", bundleId: \`com.avioos.avioos\` });\n`,
+      ),
+    ).toEqual(["d.test.ts: assembleMacBundle() uses production com.avioos.avioos* bundleId"]);
+    expect(
+      checkBundleTestHygiene(
+        "e.test.ts",
+        `unregisterTestBundlesUnder(tmp);\nassembleMacBundle({ binaryPath: "a)b", bundleId });\n`,
+      ),
+    ).toEqual([]);
+    expect(
+      checkBundleTestHygiene(
+        "f.test.ts",
+        `unregisterTestBundlesUnder(tmp);\nbuildTestMacBundleZip(raw, "1.0.0", "com.avioos.avioos");\n`,
+      ),
+    ).toEqual(["f.test.ts: buildTestMacBundleZip() uses production com.avioos.avioos* bundleId"]);
+
+    // #221: buildTestMacBundleZip defaults to a test-only bundle ID (never production com.avioos.avioos).
+    const testingZipSrc = readFileSync(join(REPO_ROOT, "src/cli/testing-zip.ts"), "utf8");
+    expect(testingZipSrc).not.toContain("<string>com.avioos.avioos</string>");
+    expect(testingZipSrc).toContain('bundleId = "com.avioos.test.zip"');
+
+    // #221: preflight runs clean-launchservices.ts --check (dry-run) on macOS and fails on stale entries.
+    const preflightRunSrc = readFileSync(join(REPO_ROOT, "scripts/preflight/run.ts"), "utf8");
+    expect(preflightRunSrc).toContain("clean-launchservices.ts");
+    expect(preflightRunSrc).toContain('"--check"');
+    expect(preflightRunSrc).not.toContain('"--apply"');
 
     // Verify maintainer LaunchServices dump parser extracts only com.avioos.avioos* bundle blocks,
     // strips hex flags, and ignores non-bundle blocks or non-absolute/control-char paths.
@@ -236,5 +424,22 @@ describe("P3 determinism and hygiene guards", () => {
       { bundleId: "com.avioos.avioos", path: "/tmp/av-rel-abc/clean-apps/avioos.app" },
       { bundleId: "com.avioos.avioos.notify", path: "/Users/alice/Applications/avioos.app/Contents/Helpers/avioos-notify.app" },
     ]);
+
+    // #221: checkLaunchServices distinguishes the kept app + nested helper from stale temp registrations.
+    const checked = checkLaunchServices({ keepApp: "/Users/alice/Applications/avioos.app", dumpText: sampleDump });
+    expect(checked.entries.length).toBe(2);
+    expect(checked.stale).toEqual([{ bundleId: "com.avioos.avioos", path: "/tmp/av-rel-abc/clean-apps/avioos.app" }]);
+
+    const cleanOnlyDump = [
+      "--------------------------------------------------------------------------------",
+      "bundle id:              1235",
+      "path:                   /Users/alice/Applications/avioos.app (0x11)",
+      "identifier:             com.avioos.avioos",
+      "--------------------------------------------------------------------------------",
+      "bundle id:              1236",
+      "path:                   /Users/alice/Applications/avioos.app/Contents/Helpers/avioos-notify.app (0x11)",
+      "identifier:             com.avioos.avioos.notify",
+    ].join("\n");
+    expect(checkLaunchServices({ keepApp: "/Users/alice/Applications/avioos.app", dumpText: cleanOnlyDump }).stale).toEqual([]);
   });
 });

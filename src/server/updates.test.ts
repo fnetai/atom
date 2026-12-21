@@ -9,6 +9,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { unregisterTestBundlesUnder } from "../../scripts/release/build-macos-bundle";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { generateTestKeyPair, type TrustRoots } from "../cli/keys";
 import { updateCachePath } from "../cli/paths";
@@ -20,7 +21,10 @@ import { start, type Started } from "./start";
 
 const repoRoot = realpathSync(join(dirname(import.meta.path), "../.."));
 const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "av-srv-upd-")));
-afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }));
+afterAll(() => {
+  unregisterTestBundlesUnder(tmpRoot);
+  rmSync(tmpRoot, { recursive: true, force: true });
+});
 
 const silentLog = { info: () => {}, error: () => {} };
 
