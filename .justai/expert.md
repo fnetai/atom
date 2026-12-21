@@ -82,6 +82,12 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | `contract/failures.md` | the names of the failures |
 | `contract/open-questions.md` | what is not decided |
 
+## Plans
+
+| Document | Holds |
+| --- | --- |
+| `plan/find-anything.md` | analysis and six-part roadmap for Epic #233 (tree, search, semantic embeddings with English/Turkish benchmarks and verified licenses, exact KNN vs optional Qdrant, snapshot graph algorithms, threat model, evaluation harness, and coordination with `the-files.md`) |
+
 ## Working on Atom
 
 | Document | Holds |
