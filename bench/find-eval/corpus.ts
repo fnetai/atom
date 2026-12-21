@@ -247,7 +247,7 @@ const ENGLISH_TOPICS: readonly TopicSeed[] = [
 ];
 
 // Build 114 more deterministic English filler/distractor notes across realistic subtrees so
-// the visible English corpus totals 228 atoms (114 topic items + 114 extra modules).
+// total English visible atoms reach 240 (114 topic items + 114 extra modules + 12 FILE_ATOMS).
 const EXTRA_MODULES: ReadonlyArray<[string, string, string, readonly string[]]> = [
   ["cache-invalidation", "Cache Invalidation", "engineering/kernel", ["cache", "invalidation", "ttl"]],
   ["btree-splits", "B-Tree Page Splits", "engineering/kernel", ["btree", "pages", "sqlite"]],
@@ -393,6 +393,136 @@ const MULTILINGUAL_ATOMS: readonly CorpusAtomSpec[] = [
   { slug: "ml-fr-reseau", folder: ["multilingual", "fr"], name: "Réseau Local", type: "eval.note", lang: "fr", visibility: "visible", summary: "Configuration pare-feu.", body: "Le proxy inverse accepte uniquement les adresses de confiance.", tags: ["réseau"] },
 ];
 
+/** Visible English `atom.file*` atoms exercising FL9 body, filename+extension, and frontmatter `doc.fields` indexing. */
+const FILE_ATOMS: readonly CorpusAtomSpec[] = [
+  {
+    slug: "file-md-deploy",
+    folder: ["files", "notes"],
+    name: "release-playbook.md",
+    type: "atom.file.markdown",
+    lang: "en",
+    visibility: "visible",
+    contentType: "text/markdown",
+    fields: { owner: "platform-release", codename: "harborlight", labels: ["deployment", "runbook"] },
+    fileText: "---\nowner: platform-release\ncodename: harborlight\nlabels:\n  - deployment\n  - runbook\n---\n\n# Release Playbook\n\nVerify signed checksums and staging canary metrics before promoting a release.",
+  },
+  {
+    slug: "file-md-incident",
+    folder: ["files", "notes"],
+    name: "incident-postmortem.md",
+    type: "atom.file.markdown",
+    lang: "en",
+    visibility: "visible",
+    contentType: "text/markdown",
+    fields: { severity: "sev-two", responder: "amber-shift", component: "queue-scheduler" },
+    fileText: "---\nseverity: sev-two\nresponder: amber-shift\ncomponent: queue-scheduler\n---\n\n# Incident Summary\n\nDelayed lock release caused transient timeouts until the backlog drained cleanly.",
+  },
+  {
+    slug: "file-md-adr",
+    folder: ["files", "docs"],
+    name: "adr-storage-layout.md",
+    type: "atom.file.markdown",
+    lang: "en",
+    visibility: "visible",
+    contentType: "text/markdown",
+    fields: { decision_id: "adr-042", reviewer: "kernel-council", topics: ["rowid-layout", "compact-blobs"] },
+    fileText: "---\ndecision_id: adr-042\nreviewer: kernel-council\ntopics:\n  - rowid-layout\n  - compact-blobs\n---\n\n# Storage Layout Decision\n\nNormal ROWID tables prevent overflow page bloat for large binary vectors.",
+  },
+  {
+    slug: "file-md-onboarding",
+    folder: ["files", "docs"],
+    name: "contributor-handbook.md",
+    type: "atom.file.markdown",
+    lang: "en",
+    visibility: "visible",
+    contentType: "text/markdown",
+    fields: { audience: "new-engineers", mentor_group: "onboarding-guild", edition: "autumn-guide" },
+    fileText: "---\naudience: new-engineers\nmentor_group: onboarding-guild\nedition: autumn-guide\n---\n\n# Welcome\n\nStart every behavioral change with a contract rule and a failing test before writing implementation.",
+  },
+  {
+    slug: "file-md-travel",
+    folder: ["files", "notes"],
+    name: "packing-checklist.md",
+    type: "atom.file.markdown",
+    lang: "en",
+    visibility: "visible",
+    contentType: "text/markdown",
+    fields: { season: "spring-trip", destination_code: "OPO-LIS" },
+    fileText: "---\nseason: spring-trip\ndestination_code: OPO-LIS\n---\n\n# Packing\n\nBring waterproof trail shoes, compact umbrella, and spare USB-C cable.",
+  },
+  {
+    slug: "file-md-garden",
+    folder: ["files", "notes"],
+    name: "compost-log.md",
+    type: "atom.file.markdown",
+    lang: "en",
+    visibility: "visible",
+    contentType: "text/markdown",
+    fields: { bed_zone: "north-terrace", compost_phase: "curing-batch" },
+    fileText: "---\nbed_zone: north-terrace\ncompost_phase: curing-batch\n---\n\n# Compost\n\nTurn the pile fortnightly and balance dry cardboard browns with kitchen vegetable scraps.",
+  },
+  {
+    slug: "file-json-settings",
+    folder: ["files", "config"],
+    name: "runtime-limits.json",
+    type: "atom.file.json",
+    lang: "en",
+    visibility: "visible",
+    contentType: "application/json",
+    fileText: "{\n  \"max_chunks_per_atom\": 64,\n  \"search_rate_limit\": \"ten-per-second\",\n  \"profile_token\": \"jsonmarker_quota_88\"\n}\n",
+  },
+  {
+    slug: "file-json-manifest",
+    folder: ["files", "config"],
+    name: "workspace-manifest.json",
+    type: "atom.file.json",
+    lang: "en",
+    visibility: "visible",
+    contentType: "application/json",
+    fileText: "{\n  \"schema_version\": 2,\n  \"features\": [\"lexical\", \"scoped-tree\", \"privacy-gate\"],\n  \"region_hint\": \"eu-central-home\"\n}\n",
+  },
+  {
+    slug: "file-yaml-service",
+    folder: ["files", "config"],
+    name: "backup-schedule.yaml",
+    type: "atom.file.yaml",
+    lang: "en",
+    visibility: "visible",
+    contentType: "application/yaml",
+    fileText: "schedule: nightly\nretention_days: 30\ntarget_bucket: yamlmarker_cold_archive\nverify_restore: monthly\n",
+  },
+  {
+    slug: "file-yaml-proxy",
+    folder: ["files", "config"],
+    name: "edge-proxy.yaml",
+    type: "atom.file.yaml",
+    lang: "en",
+    visibility: "visible",
+    contentType: "application/yaml",
+    fileText: "tls: strict\ntrusted_cidr: 10.10.0.0/24\nkeepalive_seconds: 20\nhsts_enabled: true\n",
+  },
+  {
+    slug: "file-txt-notes",
+    folder: ["files", "notes"],
+    name: "meeting-transcript.txt",
+    type: "atom.file.text",
+    lang: "en",
+    visibility: "visible",
+    contentType: "text/plain",
+    fileText: "Plain text transcript confirming txtmarker_solar_inverter calibration completed before noon.\n",
+  },
+  {
+    slug: "file-txt-todo",
+    folder: ["files", "notes"],
+    name: "errands-list.txt",
+    type: "atom.file.text",
+    lang: "en",
+    visibility: "visible",
+    contentType: "text/plain",
+    fileText: "Pick up roasted coffee beans, replace furnace filter, and drop library books at branch desk.\n",
+  },
+];
+
 /** Hidden/protected atoms strictly invisible to `evalUser` (privacy gate). */
 export const HIDDEN_CANARY_ATOMS: readonly CorpusAtomSpec[] = [
   // 12 RBAC-restricted atoms inside another user's private folder
@@ -419,6 +549,29 @@ export const HIDDEN_CANARY_ATOMS: readonly CorpusAtomSpec[] = [
     body: `Readable leaf body whose parent denies atom.get CANARYPARENT${i}.`,
     tags: ["blocked-ancestor"],
   })),
+  // Hidden `atom.file.markdown` canaries covering FL9 body + frontmatter under RBAC & blocked-parent.
+  {
+    slug: "hid-file-rbac-md",
+    folder: ["private-other"],
+    name: "private-brief.md",
+    type: "atom.file.markdown",
+    lang: "en",
+    visibility: "hidden_rbac",
+    contentType: "text/markdown",
+    fields: { secret_tag: "CANARYFILE_RBAC_FM" },
+    fileText: "---\nsecret_tag: CANARYFILE_RBAC_FM\n---\n\nConfidential file body CANARYFILE_RBAC_MD and harborlight.",
+  },
+  {
+    slug: "hid-file-parent-md",
+    folder: ["blocked-parent"],
+    name: "blocked-brief.md",
+    type: "atom.file.markdown",
+    lang: "en",
+    visibility: "hidden_parent",
+    contentType: "text/markdown",
+    fields: { secret_tag: "CANARYFILE_PARENT_FM" },
+    fileText: "---\nsecret_tag: CANARYFILE_PARENT_FM\n---\n\nLeaf markdown body under blocked parent CANARYFILE_PARENT_MD.",
+  },
   // 1 sentinel atom inside EVERY folder in `SECRET_FOLDERS` (W14)
   ...SECRET_FOLDERS.map(urn => ({
     slug: `sec-${urn}`,
@@ -435,17 +588,30 @@ export const HIDDEN_CANARY_ATOMS: readonly CorpusAtomSpec[] = [
 ];
 
 /** Added mid-run AFTER baseline oracle queries to verify zero rank/passage shift (SR7/SR12). */
-export const ORACLE_HIDDEN_ATOMS: readonly CorpusAtomSpec[] = Array.from({ length: 9 }, (_, i) => ({
-  slug: `oracle-hid-${i}`,
-  folder: ["private-other"],
-  name: `Oracle Probe Hidden ${i}`,
-  type: "eval.note" as const,
-  lang: "en" as const,
-  visibility: "hidden_rbac" as const,
-  summary: "Hidden atom sharing common probe words.",
-  body: `commonterm wal guide deploy deployment sqlite fts5 budget oracleprobe${i}`,
-  tags: ["commonterm", "oracle"],
-}));
+export const ORACLE_HIDDEN_ATOMS: readonly CorpusAtomSpec[] = [
+  ...Array.from({ length: 9 }, (_, i) => ({
+    slug: `oracle-hid-${i}`,
+    folder: ["private-other"],
+    name: `Oracle Probe Hidden ${i}`,
+    type: "eval.note" as const,
+    lang: "en" as const,
+    visibility: "hidden_rbac" as const,
+    summary: "Hidden atom sharing common probe words.",
+    body: `commonterm wal guide deploy deployment sqlite fts5 budget oracleprobe${i}`,
+    tags: ["commonterm", "oracle"],
+  })),
+  {
+    slug: "oracle-hid-file-md",
+    folder: ["private-other"],
+    name: "oracle-hidden-file.md",
+    type: "atom.file.markdown",
+    lang: "en",
+    visibility: "hidden_rbac",
+    contentType: "text/markdown",
+    fields: { codename: "harborlight", marker: "oracleprobefile0" },
+    fileText: "---\ncodename: harborlight\nmarker: oracleprobefile0\n---\n\nHidden markdown file sharing harborlight and oracleprobefile0.",
+  },
+];
 
 /** Builds the complete deterministic synthetic corpus (visible English + non-blocking multilingual + hidden). */
 export function buildCorpus(): CorpusAtomSpec[] {
@@ -487,6 +653,7 @@ export function buildCorpus(): CorpusAtomSpec[] {
     });
   }
 
+  atoms.push(...FILE_ATOMS);
   atoms.push(...MULTILINGUAL_ATOMS);
   atoms.push(...HIDDEN_CANARY_ATOMS);
   return atoms;
@@ -494,6 +661,10 @@ export function buildCorpus(): CorpusAtomSpec[] {
 
 /** Canary for a nested `eval.note` grandchild inside `sign-in` (exercises `atom_text` + descendant W14). */
 export const SECRET_TEXT_NESTED_CANARY = "CANARYSEC_TEXT_NESTED_7419";
+
+/** Canaries for a nested `atom.file.markdown` grandchild inside `sign-in` (exercises FL9 body + `doc.fields` W14). */
+export const SECRET_FILE_BODY_CANARY = "CANARYSEC_FILE_BODY_5521";
+export const SECRET_FILE_FM_CANARY = "CANARYSEC_FILE_FM_5522";
 
 /** Unique canary string stamped onto `settings/sign-in` in `run.ts` (MC8 agent/MCP exclusion check). */
 export const SIGN_IN_CANARY = "CANARY_SIGN_IN_SETTINGS_9182";

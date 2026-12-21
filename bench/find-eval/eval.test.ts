@@ -110,6 +110,8 @@ describe("find-eval runner (#235)", () => {
 
     const exact = report.english.slices.find(s => s.slice === "exact")!;
     expect(exact.recall5).toBeGreaterThanOrEqual(0.9);
+    const files = report.english.slices.find(s => s.slice === "files")!;
+    expect(files.recall5).toBeGreaterThanOrEqual(0.9);
     // Non-blocking multilingual smoke slice verifies existing SC9/SR1 still works cleanly.
     expect(report.multilingual.recall5).toBeGreaterThanOrEqual(0.7);
   });

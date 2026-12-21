@@ -18,8 +18,8 @@ bun test bench/find-eval/eval.test.ts           # automated invariants, metrics,
 ## Layout
 
 - `types.ts` — dataset, metrics, privacy gate, and report types.
-- `corpus.ts` — deterministic synthetic corpus (`228` English visible atoms across nested folders, `24` non-blocking multilingual smoke atoms, `12` RBAC-hidden atoms, `10` blocked-parent atoms exercising `SC10`, `11` `SECRET_FOLDERS` sentinels, `9` oracle-probe atoms, plus `SECRET_TEXT_NESTED_CANARY` and `SIGN_IN_CANARY` constants placed by `run.ts`).
-- `queries.ts` — `>= 100` labeled English queries across 9 blocking slices (`exact`, `prefix`, `substring`, `typo`, `stemming`, `paraphrase`, `code`, `scoped`, `graph`), `16` non-blocking multilingual queries (`SC9`/`SR1`), canary probes, and oracle probes.
+- `corpus.ts` — deterministic synthetic corpus (`240` English visible atoms across nested folders, including `12` `atom.file.{markdown,json,yaml,text}` files exercising `FL9`; `24` non-blocking multilingual smoke atoms; `13` RBAC-hidden atoms; `11` blocked-parent atoms exercising `SC10`; `11` `SECRET_FOLDERS` sentinels; `10` oracle-probe atoms; plus nested `sign-in` text/`atom.file.markdown` canaries and `SIGN_IN_CANARY` placed by `run.ts`).
+- `queries.ts` — `122` labeled English queries across 10 blocking slices (`exact`, `prefix`, `substring`, `typo`, `stemming`, `paraphrase`, `code`, `scoped`, `graph`, `files`), `16` non-blocking multilingual queries (`SC9`/`SR1`), `41` canary probes, and `6` oracle probes.
 - `metrics.ts` — `Recall@k`, `MRR@k`, `nDCG@k`, nearest-rank percentile, and slice aggregation.
 - `run.ts` — SQLite/PostgreSQL evaluation runner, 6-check privacy gate (incl. positive controls and `atom_text`/grandchild exclusion), and scale/rebuild benchmark.
 - `eval.test.ts` — fast Bun test verifying dataset invariants, metric math, privacy gate, and optional PostgreSQL parity (`AVIOOS_TEST_POSTGRES`).
