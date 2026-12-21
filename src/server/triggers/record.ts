@@ -27,13 +27,13 @@ export interface Firing {
   run?: string;
 }
 
+/** AC4, TR9: maximum recent firings returned per trigger (1 current + up to 9 prior in `record.doc.history`). */
+export const RECENT_FIRINGS_AT_MOST = 10;
+
 const iso = (ms: number): string => new Date(ms).toISOString();
 
-/** The doc of a record: `name` is the trigger's id, so the name a failure said is kept as `said`. */
-export function docOf(trigger: Id, firing: Firing): JsonObject {
+function firingEntryDoc(firing: Firing): JsonObject {
   return {
-    name: trigger,
-    type: FIRING,
     due: iso(firing.due),
     began: iso(firing.began),
     took: firing.took,
@@ -45,10 +45,9 @@ export function docOf(trigger: Id, firing: Firing): JsonObject {
   };
 }
 
-/** What a record says, where it says it as Atom writes one. */
-export function firingOf(record: Atom | null): Firing | null {
-  if (record === null) return null;
-  const { due, began, took, came, status, said, why, run } = record.doc;
+function parseFiringObject(raw: unknown): Firing | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const { due, began, took, came, status, said, why, run } = raw as Record<string, unknown>;
   const dueAt = typeof due === "string" ? Date.parse(due) : NaN;
   const beganAt = typeof began === "string" ? Date.parse(began) : NaN;
   if (Number.isNaN(dueAt) || Number.isNaN(beganAt) || typeof came !== "string") return null;
@@ -62,6 +61,37 @@ export function firingOf(record: Atom | null): Firing | null {
     ...(typeof why === "string" ? { why: why as Why } : {}),
     ...(typeof run === "string" ? { run } : {}),
   };
+}
+
+/** The doc of a record: `name` is the trigger's id, so the name a failure said is kept as `said`. */
+export function docOf(trigger: Id, firing: Firing, history: readonly Firing[] = []): JsonObject {
+  const prior = history.slice(0, RECENT_FIRINGS_AT_MOST - 1);
+  return {
+    name: trigger,
+    type: FIRING,
+    ...firingEntryDoc(firing),
+    ...(prior.length > 0 ? { history: prior.map(firingEntryDoc) } : {}),
+  };
+}
+
+/** What a record says, where it says it as Atom writes one. */
+export function firingOf(record: Atom | null): Firing | null {
+  if (record === null) return null;
+  return parseFiringObject(record.doc);
+}
+
+/** Prior firings stored alongside the current firing on a time trigger's record (newest first, up to 9). */
+export function historyOf(record: Atom | null): Firing[] {
+  if (record === null || !Array.isArray(record.doc.history)) return [];
+  const out: Firing[] = [];
+  for (const raw of record.doc.history) {
+    const parsed = parseFiringObject(raw);
+    if (parsed !== null) {
+      out.push(parsed);
+      if (out.length >= RECENT_FIRINGS_AT_MOST - 1) break;
+    }
+  }
+  return out;
 }
 
 /** TR23: what a firing by a change took, and came to. */
@@ -80,56 +110,82 @@ export interface Taking {
   after: number;
   /** Its last firing; none where nothing fired yet for the trigger as it is written. */
   firing: Took | null;
+  /** Prior firings for this trigger revision (newest first, up to 9). */
+  history?: Took[];
+}
+
+function tookEntryDoc(firing: Took): JsonObject {
+  return {
+    taken: firing.taken,
+    missed: firing.missed,
+    began: iso(firing.began),
+    took: firing.took,
+    came: firing.came,
+    ...(firing.status === undefined ? {} : { status: firing.status }),
+    ...(firing.name === undefined ? {} : { said: firing.name }),
+    ...(firing.why === undefined ? {} : { why: firing.why }),
+    ...(firing.run === undefined ? {} : { run: firing.run }),
+  };
 }
 
 /** The doc of the record of a trigger by a change. */
 export function takingDoc(trigger: Id, taking: Taking): JsonObject {
   const { firing } = taking;
+  const prior = (taking.history ?? []).slice(0, RECENT_FIRINGS_AT_MOST - 1);
   return {
     name: trigger,
     type: FIRING,
     of: taking.of,
     after: taking.after,
-    ...(firing === null
-      ? {}
-      : {
-          taken: firing.taken,
-          missed: firing.missed,
-          began: iso(firing.began),
-          took: firing.took,
-          came: firing.came,
-          ...(firing.status === undefined ? {} : { status: firing.status }),
-          ...(firing.name === undefined ? {} : { said: firing.name }),
-          ...(firing.why === undefined ? {} : { why: firing.why }),
-          ...(firing.run === undefined ? {} : { run: firing.run }),
-        }),
+    ...(firing === null ? {} : tookEntryDoc(firing)),
+    ...(prior.length > 0 ? { history: prior.map(tookEntryDoc) } : {}),
   };
 }
 
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
+function parseTookObject(raw: unknown): Took | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const { taken, missed, began, took, came, status, said, why, run } = raw as Record<string, unknown>;
+  const beganAt = typeof began === "string" ? Date.parse(began) : NaN;
+  const counted = typeof taken === "object" && taken !== null && !Array.isArray(taken) ? (taken as Record<string, unknown>) : null;
+  if (Number.isNaN(beganAt) || typeof came !== "string" || counted === null || !isNumber(counted.from) || !isNumber(counted.to) || !isNumber(counted.count)) {
+    return null;
+  }
+  return {
+    taken: { from: counted.from, to: counted.to, count: counted.count },
+    missed: missed === true,
+    began: beganAt,
+    took: typeof took === "number" ? took : null,
+    came: came as Came,
+    ...(typeof status === "number" ? { status } : {}),
+    ...(typeof said === "string" ? { name: said } : {}),
+    ...(typeof why === "string" ? { why: why as Why } : {}),
+    ...(typeof run === "string" ? { run } : {}),
+  };
+}
+
 /** What the record of a trigger by a change says, where it says it as Atom writes one. */
 export function takingOf(record: Atom | null): Taking | null {
   if (record === null) return null;
-  const { of, after, taken, missed, began, took, came, status, said, why, run } = record.doc;
+  const { of, after, history } = record.doc;
   if (!isNumber(of) || !isNumber(after)) return null;
-  const beganAt = typeof began === "string" ? Date.parse(began) : NaN;
-  const counted = typeof taken === "object" && taken !== null && !Array.isArray(taken) ? taken : null;
-  if (Number.isNaN(beganAt) || typeof came !== "string" || counted === null || !isNumber(counted.from) || !isNumber(counted.to) || !isNumber(counted.count)) return { of, after, firing: null };
+  const parsedHistory: Took[] = [];
+  if (Array.isArray(history)) {
+    for (const raw of history) {
+      const parsed = parseTookObject(raw);
+      if (parsed !== null) {
+        parsedHistory.push(parsed);
+        if (parsedHistory.length >= RECENT_FIRINGS_AT_MOST - 1) break;
+      }
+    }
+  }
+  const firing = parseTookObject(record.doc);
   return {
     of,
     after,
-    firing: {
-      taken: { from: counted.from, to: counted.to, count: counted.count },
-      missed: missed === true,
-      began: beganAt,
-      took: typeof took === "number" ? took : null,
-      came: came as Came,
-      ...(typeof status === "number" ? { status } : {}),
-      ...(typeof said === "string" ? { name: said } : {}),
-      ...(typeof why === "string" ? { why: why as Why } : {}),
-      ...(typeof run === "string" ? { run } : {}),
-    },
+    firing,
+    ...(parsedHistory.length > 0 ? { history: parsedHistory } : {}),
   };
 }
 

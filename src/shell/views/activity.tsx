@@ -38,11 +38,14 @@ import {
   processesError,
   refreshVisibleActivityPassive,
   removeRunLocal,
+  removeTriggerLocal,
+  removeTriggerRequest,
   runsError,
   runsFilter,
   runsList,
   runsNext,
   setOnRunEndedLive,
+  setTriggerPaused,
   triggersError,
   triggersList,
   triggersNext,
@@ -52,8 +55,8 @@ import {
 } from "../activity-data";
 import {
   durationSummary,
+  effectiveFiringInfo,
   filterWords,
-  firingOutcomeInfo,
   isRunActive,
   processSourceHeadline,
   RUN_ALREADY_ENDED,
@@ -67,13 +70,13 @@ import {
   type StatusIconKind,
   type Tone,
 } from "../activity-words";
-import { canGoBackTo, go, refocusPending, up } from "../address";
+import { canGoBackTo, go, refocusPending, replacePath, syncDocumentTitle, up } from "../address";
 import { stepUpFromGone } from "../address-routes";
 import { announce, asShown, plainShown } from "../announce";
 import { NETWORK_FAILED } from "../common-words";
-import { onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
+import { focusViewTitle, onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
 import { putBack } from "../panes";
-import { activity, me, notice, openFind, scrollTo, tries, type ActivityTab } from "../state";
+import { activity, activityTitle, me, notice, openFind, scrollTo, tries, type ActivityTab } from "../state";
 import {
   AlertIcon,
   Banner,
@@ -412,7 +415,7 @@ function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean }) {
               <div class="field-row">
                 <dt>Version</dt>
                 <dd>
-                  <bdi dir="auto">{plainShown(run.version)}</bdi>
+                  {run.version.trim() === "*" ? "Latest" : <bdi dir="auto">{plainShown(run.version)}</bdi>}
                 </dd>
               </div>
             ) : null}
@@ -525,13 +528,30 @@ function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean }) {
   );
 }
 
-/** AC11: Trigger detail view with schedule/watch metadata, last run summary, and conditional links. */
+/** AC11: Trigger detail view with schedule/watch metadata, recent runs, pause/resume, and remove controls. */
 function TriggerDetail({ item, split }: { item: ActivityTriggerItem; split: boolean }) {
   const [scrolled, setScrolled] = useState(false);
+  const [pauseBusy, setPauseBusy] = useState(false);
+  const [pauseError, setPauseError] = useState<string | null>(null);
+  const [removeOpen, setRemoveOpen] = useState(false);
+  const [removeBusy, setRemoveBusy] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const [removeRetryable, setRemoveRetryable] = useState(true);
+  const [removeForbidden, setRemoveForbidden] = useState(false);
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const mountedRef = useRef(true);
+  const pauseBusyRef = useRef(false);
+  const removeBusyRef = useRef(false);
   const triggerId = item.trigger.id;
   const name = item.trigger.name;
   const wide = sideBar.value;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!split) refocusPending();
@@ -546,10 +566,106 @@ function TriggerDetail({ item, split }: { item: ActivityTriggerItem; split: bool
     return () => obs.disconnect();
   }, [split, triggerId]);
 
+  // AC11, MK10: when 403 removes primary button, move focus cleanly to the "OK" dismiss button.
+  useEffect(() => {
+    if (!removeOpen || !removeForbidden) return;
+    setTimeout(() => {
+      document.querySelector<HTMLElement>("dialog[open] .sheet-cancel")?.focus();
+    });
+  }, [removeOpen, removeForbidden]);
+
+  const handleTogglePause = async () => {
+    if (pauseBusyRef.current) return;
+    const nextOff = !item.off;
+    pauseBusyRef.current = true;
+    setPauseBusy(true);
+    setPauseError(null);
+    const who = me.value?.id;
+    const outcome = await setTriggerPaused(triggerId, nextOff);
+    pauseBusyRef.current = false;
+    if (!mountedRef.current || !who || me.value?.id !== who) return;
+    setPauseBusy(false);
+
+    if (outcome.kind === "signed_out" || outcome.kind === "stale") return;
+    if (outcome.kind === "saved") {
+      announce(outcome.off ? "Trigger paused." : "Trigger resumed.");
+      scheduleRefresh("activity", () => refreshVisibleActivityPassive(who, activity.value.tab, activity.value.id));
+      return;
+    }
+    if (outcome.kind === "gone") {
+      activeTrigger.value = null;
+      removeTriggerLocal(triggerId);
+      stepUpFromGone({ place: "activity", tab: "triggers", id: null }, `/activity/triggers/${encodeURIComponent(triggerId)}`, VIEW_GONE);
+      return;
+    }
+    if (outcome.kind === "forbidden") {
+      setPauseError("You may not change this trigger.");
+      scheduleRefresh("activity", () => refreshVisibleActivityPassive(who, activity.value.tab, activity.value.id));
+      return;
+    }
+    setPauseError(outcome.text);
+  };
+
+  const openRemove = () => {
+    setRemoveError(null);
+    setRemoveRetryable(true);
+    setRemoveForbidden(false);
+    setRemoveOpen(true);
+  };
+
+  const closeRemove = () => {
+    if (removeBusyRef.current) return;
+    setRemoveOpen(false);
+    setRemoveError(null);
+    setRemoveForbidden(false);
+  };
+
+  const handleRemove = async () => {
+    if (removeBusyRef.current) return;
+    removeBusyRef.current = true;
+    setRemoveBusy(true);
+    setRemoveError(null);
+    const who = me.value?.id;
+    const outcome = await removeTriggerRequest(triggerId);
+    removeBusyRef.current = false;
+    if (!mountedRef.current || !who || me.value?.id !== who) return;
+    setRemoveBusy(false);
+
+    if (outcome.kind === "signed_out" || outcome.kind === "stale") return;
+    if (outcome.kind === "removed") {
+      setRemoveOpen(false);
+      activeTrigger.value = null;
+      removeTriggerLocal(triggerId);
+      activity.value = { tab: "triggers", id: null };
+      activityTitle.value = null;
+      replacePath("/activity/triggers", true);
+      syncDocumentTitle();
+      announce("Trigger removed.");
+      focusViewTitle();
+      scheduleRefresh("activity", () => refreshVisibleActivityPassive(who, "triggers", null));
+      return;
+    }
+    if (outcome.kind === "gone") {
+      setRemoveOpen(false);
+      activeTrigger.value = null;
+      removeTriggerLocal(triggerId);
+      stepUpFromGone({ place: "activity", tab: "triggers", id: null }, `/activity/triggers/${encodeURIComponent(triggerId)}`, VIEW_GONE);
+      return;
+    }
+    if (outcome.kind === "forbidden") {
+      setRemoveForbidden(true);
+      setRemoveError("You may not remove this trigger.");
+      return;
+    }
+    setRemoveRetryable(outcome.retryable);
+    setRemoveError(outcome.text);
+  };
+
   const statusLabel = item.kind === "invalid" ? "Cannot be used" : item.off ? "Paused" : "On";
   const last = item.last;
-  const lastInfo = last ? firingOutcomeInfo(last.came) : null;
+  const lastInfo = last ? effectiveFiringInfo(last) : null;
   const lastWhy = last ? whySentence(last.why) : null;
+  const recent = item.recent ?? [];
 
   const hasWatches =
     item.kind === "change" &&
@@ -630,7 +746,7 @@ function TriggerDetail({ item, split }: { item: ActivityTriggerItem; split: bool
                 <div class="field-row">
                   <dt>Version</dt>
                   <dd>
-                    <bdi dir="auto">{plainShown(item.runs.version)}</bdi>
+                    {item.runs.version.trim() === "*" ? "Latest" : <bdi dir="auto">{plainShown(item.runs.version)}</bdi>}
                   </dd>
                 </div>
               </>
@@ -665,7 +781,9 @@ function TriggerDetail({ item, split }: { item: ActivityTriggerItem; split: bool
               <dd>
                 {last && lastInfo ? (
                   <>
-                    {lastInfo.label} · {durationSummary(last.took)} · {saidWhenFully(last.began)}
+                    {lastInfo.label}
+                    {last.took !== null && last.came !== "waiting" ? ` · ${durationSummary(last.took)}` : null}
+                    {` · ${saidWhenFully(last.began)}`}
                     {last.count !== undefined ? ` · ${last.count === 1 ? "1 change" : `${last.count} changes`}` : ""}
                   </>
                 ) : (
@@ -691,6 +809,20 @@ function TriggerDetail({ item, split }: { item: ActivityTriggerItem; split: bool
             ) : null}
           </dl>
 
+          {pauseError ? <Banner tone="failure">{pauseError}</Banner> : null}
+
+          {item.can_edit === true ? (
+            <List label="Trigger actions" inset>
+              <Row
+                action="accent"
+                title={item.off ? "Resume trigger" : "Pause trigger"}
+                waiting={pauseBusy}
+                disabled={pauseBusy}
+                onClick={() => void handleTogglePause()}
+              />
+            </List>
+          ) : null}
+
           {last?.came === "waiting" && last.run ? (
             <List label="Trigger run" inset>
               <Row
@@ -701,13 +833,88 @@ function TriggerDetail({ item, split }: { item: ActivityTriggerItem; split: bool
             </List>
           ) : null}
 
+          {recent.length > 0 ? (
+            <Section id="trigger-recent" title="Recent runs">
+              <List labelledby="trigger-recent" inset>
+                {recent.map((entry, idx) => {
+                  const rInfo = effectiveFiringInfo(entry);
+                  const parts: string[] = [];
+                  if (entry.took !== null && entry.came !== "waiting") parts.push(durationSummary(entry.took));
+                  parts.push(saidWhenFully(entry.began));
+                  if (entry.count !== undefined) parts.push(entry.count === 1 ? "1 change" : `${entry.count} changes`);
+                  const detail = parts.join(" · ");
+                  const key = `${entry.began}-${entry.run ?? idx}`;
+                  if (entry.came === "waiting" && entry.run) {
+                    return (
+                      <Row
+                        key={key}
+                        icon={<StatusIcon kind={rInfo.icon} tone={rInfo.tone} />}
+                        title={rInfo.label}
+                        detail={detail}
+                        chevron
+                        onClick={() => go({ place: "activity", tab: "runs", id: entry.run! }, { over: plainShown(name) }, true, !split ? "down" : null)}
+                      />
+                    );
+                  }
+                  return (
+                    <li key={key} class="row-item trigger-recent-row">
+                      <StatusIcon kind={rInfo.icon} tone={rInfo.tone} />
+                      <span class="row-text">
+                        <span class="row-title">{rInfo.label}</span>
+                        <span class="row-detail">{detail}</span>
+                      </span>
+                    </li>
+                  );
+                })}
+              </List>
+            </Section>
+          ) : null}
+
           {item.trigger.openable ? (
             <List label="Trigger in Atoms" inset>
               <Row title="Open trigger in Atoms" chevron onClick={() => go({ place: "atoms", id: triggerId }, {}, true, !split ? "down" : null)} />
             </List>
           ) : null}
+
+          {item.can_delete === true ? (
+            <List label="Remove trigger" inset>
+              <Row action="danger" title="Remove trigger" onClick={openRemove} />
+            </List>
+          ) : null}
         </div>
       </DetailPane>
+
+      {removeOpen ? (
+        <Sheet
+          title={`Remove “${asShown(name)}”?`}
+          label={`Remove ${plainShown(name)}?`}
+          shown
+          focus="cancel"
+          cancel={removeForbidden ? "OK" : "Keep trigger"}
+          primary={
+            removeForbidden
+              ? undefined
+              : {
+                  label: removeError && removeRetryable ? "Try again" : "Remove trigger",
+                  danger: true,
+                  busy: removeBusy,
+                  onClick: () => void handleRemove(),
+                }
+          }
+          note={
+            removeError ? (
+              <p class="sheet-line failure" role="alert">
+                {removeError}
+              </p>
+            ) : undefined
+          }
+          onClose={closeRemove}
+        >
+          <p class="sheet-words">
+            This trigger will stop running and be removed permanently. Any runs already in progress will stop. You can’t undo this.
+          </p>
+        </Sheet>
+      ) : null}
     </>
   );
 }
@@ -751,7 +958,7 @@ function TriggerRow({ item, active, onClick }: { item: ActivityTriggerItem; acti
     if (item.off) {
       outcome = "Paused";
     } else if (item.last !== null) {
-      const info = firingOutcomeInfo(item.last.came);
+      const info = effectiveFiringInfo(item.last);
       const when = saidWhen(item.last.began);
       outcome = when ? `${info.label} ${when}` : info.label;
     } else {
@@ -1422,7 +1629,7 @@ export default function ActivityView() {
               <ul class="list inset" aria-labelledby="processes-heading">
                 {snap!.processes.map((proc, index) => {
                   const head = processSourceHeadline(proc.sources, proc.file);
-                  const stateLabel = proc.state === "loading" ? "Starting" : proc.running > 0 || proc.waiting > 0 ? "Active" : "Idle";
+                  const stateLabel = proc.state === "loading" ? "Starting" : proc.running > 0 || proc.waiting > 0 ? "Running" : "Idle";
                   return (
                     <li key={`proc-${index}-${proc.file}`} class="row-item process-row">
                       <span class="row-text">
@@ -1445,11 +1652,11 @@ export default function ActivityView() {
                             </>
                           ) : null}
                           {proc.idle_ends && proc.state === "ready" && proc.running === 0 && proc.waiting === 0
-                            ? ` · Stops ${saidUntilFully(proc.idle_ends)}`
+                            ? ` · Stops ${saidUntilFully(proc.idle_ends)} if unused`
                             : null}
                         </span>
                       </span>
-                      <span class="process-meta">{`${proc.running} of ${snap!.limits.runs_per_process} runs`}</span>
+                      <span class="process-meta">{`${proc.running} / ${snap!.limits.runs_per_process} active`}</span>
                     </li>
                   );
                 })}

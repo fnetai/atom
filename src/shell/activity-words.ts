@@ -61,6 +61,12 @@ export function firingOutcomeInfo(came: string): StateDisplay {
   return runStateInfo(came);
 }
 
+/** AC11: effective display for a trigger firing, preferring live `run_state` over stale `came: "waiting"`. */
+export function effectiveFiringInfo(entry: { came: string; run_state?: string }): StateDisplay {
+  if (entry.run_state !== undefined) return runStateInfo(entry.run_state);
+  return firingOutcomeInfo(entry.came);
+}
+
 /** AC11: plain-English explanation for `why` problem codes. */
 export function whySentence(why: string | undefined): string | null {
   switch (why) {

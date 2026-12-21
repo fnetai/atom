@@ -195,6 +195,13 @@
   justify-content: space-between;
   gap: var(--space-3);
 }
+.trigger-recent-row {
+  min-height: var(--row);
+  padding: var(--row-pad) var(--space-4);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
 .process-meta {
   font-size: var(--text-small);
   color: var(--soft);

@@ -18,7 +18,8 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { makeToken } from "./store/tokens";
+import { AGENT, ownerFolderOf } from "./agents/kept";
+import { makeAgentKey, makeToken } from "./store/tokens";
 
 const logLines: string[] = [];
 const log: Log = { info: line => logLines.push(line), error: line => logLines.push(line) };
@@ -1165,6 +1166,178 @@ describe("Activity AC4: GET /api/v1/activity/triggers & /triggers/<id>", () => {
     expect((await http(env.atom, "GET", `/api/v1/activity/triggers/${privateFolder}`, { session: adminSession })).status).toBe(404);
     expect(tTime).toBeDefined();
     expect(tOff).toBeDefined();
+  });
+
+  test("AC4 (#206): bounded recent firings (max 10), TR18 revision reset, live run_state with foreign-run isolation, and TR4 can_edit/can_delete gates", async () => {
+    const env = await openEnv();
+    const adminSession = await makeSessionFor(env.atom, env.root);
+    const adminToken = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "address.open", "system.get", "system.list", "flow.run"]);
+    const adminNoFlowTok = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.edit", "atom.delete"]);
+
+    // Create non-admin viewer (read+list) AND non-admin editor (read+list+edit+delete on triggers).
+    const viewer = await createUser(env.kernel, "tviewer206");
+    await grantRole(env.kernel, env.triggers, viewer, "role/viewer");
+    const viewerSession = await makeSessionFor(env.atom, viewer);
+
+    const nonAdminEditor = await createUser(env.kernel, "teditor206");
+    await grantRole(env.kernel, env.triggers, nonAdminEditor, "role/owner");
+    const nonAdminEditorSession = await makeSessionFor(env.atom, nonAdminEditor);
+
+    // 1. Bounded recent firings (12 firings -> capped at 10 newest first; omitted from list).
+    const tHistRes = await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: {
+        parent_id: env.triggers,
+        doc: { name: "hist-time", type: "trigger", every: 60, runs: { of: PKG, version: "*", flow: "sibling", params: { ms: 1 } } },
+      },
+    });
+    expect(tHistRes.status).toBe(201);
+    const tHist = tHistRes.body.id as Id;
+    await env.atom.fires.read();
+    for (let i = 0; i < 12; i++) {
+      ahead += 60_000;
+      await env.atom.fires.look();
+    }
+    const listHist = await http(env.atom, "GET", "/api/v1/activity/triggers", { session: adminSession });
+    const listItem = listHist.body.triggers.find((t: any) => t.trigger.id === tHist);
+    expect(listItem).toBeDefined();
+    expect(listItem.recent).toBeUndefined();
+    expect(listItem.can_edit).toBeUndefined();
+    expect(listItem.can_delete).toBeUndefined();
+
+    const detHist = await http(env.atom, "GET", `/api/v1/activity/triggers/${tHist}`, { session: adminSession });
+    expect(detHist.status).toBe(200);
+    expect(detHist.body.trigger.recent).toHaveLength(10);
+    expect(detHist.body.trigger.last).toEqual(detHist.body.trigger.recent[0]);
+    for (let i = 1; i < detHist.body.trigger.recent.length; i++) {
+      expect(Date.parse(detHist.body.trigger.recent[i - 1].began)).toBeGreaterThanOrEqual(Date.parse(detHist.body.trigger.recent[i].began));
+    }
+
+    // 2. Change trigger history + TR18 revision reset clears both last and recent.
+    const watchedRes = await http(env.atom, "POST", A, {
+      session: adminSession,
+      body: { parent_id: null, doc: { name: "watched-206", type: "atom.folder" } },
+    });
+    const watchedId = watchedRes.body.id as Id;
+    await grantRole(env.kernel, watchedId, env.root, "role/owner");
+    const tChgRes = await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: {
+        parent_id: env.triggers,
+        doc: { name: "hist-change", type: "trigger", on: { under: watchedId, kinds: ["created"] }, runs: { of: PKG, version: "1.0.0", flow: "sibling", params: { ms: 1 } } },
+      },
+    });
+    expect(tChgRes.status).toBe(201);
+    const tChg = tChgRes.body.id as Id;
+    for (let i = 0; i < 3; i++) {
+      ahead += 2_000;
+      await http(env.atom, "POST", A, { token: adminToken, body: { parent_id: watchedId, doc: { name: `c-${i}`, type: "atom.folder" } } });
+      await env.atom.follows.look();
+    }
+    const chgBefore = await http(env.atom, "GET", `/api/v1/activity/triggers/${tChg}`, { session: adminSession });
+    expect(chgBefore.body.trigger.recent.length).toBe(3);
+    // Advance change trigger revision -> TR18 hides stale last AND recent.
+    const chgEdit = await http(env.atom, "PATCH", `${A}/${tChg}`, {
+      token: adminToken,
+      body: { doc: { name: "hist-change", type: "trigger", on: { under: watchedId, kinds: ["created", "updated"] }, runs: { of: PKG, version: "1.0.0", flow: "sibling" } } },
+    });
+    expect(chgEdit.status).toBe(200);
+    const chgAfter = await http(env.atom, "GET", `/api/v1/activity/triggers/${tChg}`, { session: adminSession });
+    expect(chgAfter.body.trigger.last).toBeNull();
+    expect(chgAfter.body.trigger.recent).toEqual([]);
+
+    // 3. Live run_state on waiting firing (list + detail) & foreign-run isolation.
+    const tWaitRes = await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: {
+        parent_id: env.triggers,
+        doc: { name: "wait-trig", type: "trigger", every: 60, runs: { of: PKG, version: "1.0.0", flow: "steps", params: { legs: [{ wait: { for: ["go"] } }] } } },
+      },
+    });
+    expect(tWaitRes.status).toBe(201);
+    const tWait = tWaitRes.body.id as Id;
+    await env.atom.fires.read();
+    ahead += 60_000;
+    await env.atom.fires.look();
+    const waitDet1 = await http(env.atom, "GET", `/api/v1/activity/triggers/${tWait}`, { session: adminSession });
+    expect(waitDet1.body.trigger.last.came).toBe("waiting");
+    expect(waitDet1.body.trigger.last.run_state).toBe("waiting");
+    const trigRunId: string = waitDet1.body.trigger.last.run;
+
+    // Cancel the waiting run -> trigger list & detail immediately reflect live run_state: "cancelled"!
+    expect((await http(env.atom, "POST", `/api/v1/runs/${trigRunId}/cancel`, { session: adminSession })).status).toBe(200);
+    const waitList2 = await http(env.atom, "GET", "/api/v1/activity/triggers", { session: adminSession });
+    const waitListItem = waitList2.body.triggers.find((t: any) => t.trigger.id === tWait);
+    expect(waitListItem.last.came).toBe("waiting");
+    expect(waitListItem.last.run_state).toBe("cancelled");
+    const waitDet2 = await http(env.atom, "GET", `/api/v1/activity/triggers/${tWait}`, { session: adminSession });
+    expect(waitDet2.body.trigger.last.run_state).toBe("cancelled");
+    expect(waitDet2.body.trigger.recent[0].run_state).toBe("cancelled");
+
+    // Foreign-run isolation: point a firing record's `run` to an address-begun run -> run_state MUST be omitted!
+    await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.host, doc: { name: "foreign-addr", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "steps" } } } },
+    });
+    const addrRunRes = await http(env.atom, "POST", "/foreign-addr", { host: "site.example.test", token: adminToken, body: { legs: [{ wait: { for: ["go"] } }] } });
+    const foreignRunId: string = addrRunRes.body.run.id;
+    await env.kernel.transaction(async tx => {
+      const firings = (await tx.byUrn("firings"))!;
+      const rec = (await tx.child(firings.id, tWait))!;
+      await tx.update(rec.id, { doc: { ...rec.doc, came: "waiting", run: foreignRunId }, expecting: rec.revision });
+    });
+    const foreignDet = await http(env.atom, "GET", `/api/v1/activity/triggers/${tWait}`, { session: adminSession });
+    expect(foreignDet.body.trigger.last.came).toBe("waiting");
+    expect(foreignDet.body.trigger.last.run_state).toBeUndefined();
+
+    // 4. TR4 can_edit & can_delete gates.
+    expect(detHist.body.trigger.can_edit).toBe(true);
+    expect(detHist.body.trigger.can_delete).toBe(true);
+    const viewerDet = await http(env.atom, "GET", `/api/v1/activity/triggers/${tHist}`, { session: viewerSession });
+    expect(viewerDet.body.trigger.can_edit).toBe(false);
+    expect(viewerDet.body.trigger.can_delete).toBe(false);
+    // Non-admin with atom.edit + atom.delete on triggers: can_edit MUST be false (TR4 admin-only), can_delete true.
+    const editorDet = await http(env.atom, "GET", `/api/v1/activity/triggers/${tHist}`, { session: nonAdminEditorSession });
+    expect(editorDet.body.trigger.can_edit).toBe(false);
+    expect(editorDet.body.trigger.can_delete).toBe(true);
+    // Admin token without flow.run: can_edit MUST be false, can_delete true.
+    const noFlowDet = await http(env.atom, "GET", `/api/v1/activity/triggers/${tHist}`, { token: adminNoFlowTok });
+    expect(noFlowDet.body.trigger.can_edit).toBe(false);
+    expect(noFlowDet.body.trigger.can_delete).toBe(true);
+    // Unscoped agent key owned by admin with atom.delete: AG3/MC8 forbids agents from editing or deleting triggers!
+    const agentTok = await env.kernel.transaction(async tx => {
+      const agentsFolder = await ownerFolderOf(tx, env.root, true);
+      const created = await tx.create({
+        parent_id: agentsFolder.id,
+        doc: {
+          name: "tmp-agent-206",
+          label: "trig-agent-206",
+          type: AGENT,
+          permissions: ["atom.get", "atom.list", "atom.edit", "atom.delete"],
+          atoms: null,
+          made: new Date(clock()).toISOString(),
+          until: new Date(clock() + 30 * 86_400_000).toISOString(),
+        },
+      });
+      const agent = await tx.update(created.id, { doc: { ...created.doc, name: created.id } });
+      return (await makeAgentKey(tx, env.root, agent, {
+        label: "k1",
+        permissions: ["atom.get", "atom.list", "atom.edit", "atom.delete"],
+        atoms: null,
+        days: 7,
+      }, clock())).token;
+    });
+    const agentDet = await http(env.atom, "GET", `/api/v1/activity/triggers/${tHist}`, { token: agentTok });
+    expect(agentDet.status).toBe(200);
+    expect(agentDet.body.trigger.can_edit).toBe(false);
+    expect(agentDet.body.trigger.can_delete).toBe(false);
+
+    // Invalid trigger: can_edit MUST be false, can_delete true for admin.
+    const invId = (await env.kernel.create({ parent_id: env.triggers, doc: { name: "invalid-206", type: "trigger", every: 1 } }, env.root)).id;
+    const invDet = await http(env.atom, "GET", `/api/v1/activity/triggers/${invId}`, { session: adminSession });
+    expect(invDet.body.trigger.kind).toBe("invalid");
+    expect(invDet.body.trigger.can_edit).toBe(false);
+    expect(invDet.body.trigger.can_delete).toBe(true);
   });
 });
 
