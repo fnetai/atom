@@ -177,7 +177,15 @@ describe("cli: avioos mcp (MC3)", () => {
       stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
       const [, toolsLine] = await out.waitFor(2);
       const toolsReply = JSON.parse(toolsLine!) as { id: number; result: { tools: Array<{ name: string }> } };
-      expect(toolsReply.result.tools.map(t => t.name).sort()).toEqual(["atom_get", "atom_list_children", "atom_list_roots", "atom_search"]);
+      expect(toolsReply.result.tools.map(t => t.name).sort()).toEqual([
+        "atom_get",
+        "atom_list_children",
+        "atom_list_roots",
+        "atom_search",
+        "file_read",
+        "grep",
+        "tree",
+      ]);
 
       // Split multi-byte UTF-8 frame (Turkish İ + emoji 🚀) across two chunks!
       const searchBytes = Buffer.from(

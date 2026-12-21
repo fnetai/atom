@@ -152,6 +152,43 @@ export interface SubtreeSummary {
   newestChange: number;
 }
 
+/** FL12, ST9: options for bounded, batched, index-only permission-checked subtree scans (`tree`, `grep`). */
+export interface ScanPlacesOptions {
+  /** Primary permission required on every returned place (e.g. `"atom.list"`). */
+  permission: string;
+  /** Optional second permission also required on every returned place (e.g. `"atom.get"`). */
+  alsoPermission?: string;
+  /**
+   * Traversal order:
+   * - `"breadth"`: level-by-level BFS, siblings in ascending `name` order (for `tree`).
+   * - `"path"`: depth-first in ascending `path` order (for `grep`).
+   */
+  order?: "breadth" | "path";
+  /** Maximum depth strictly below `root_id` (`1` = direct children only; omitted = unlimited). */
+  maxDepth?: number;
+  /** Maximum returned places (`1..LOOK_AT_MOST`, default `LOOK_AT_MOST`). */
+  limit?: number;
+  /** Maximum total kernel atom rows inspected (`1..LOOK_AT_MOST`, default `LOOK_AT_MOST`). */
+  maxVisited?: number;
+  /** Subtree root IDs excluded completely (neither the atom nor its descendants are returned or walked). */
+  excluding?: readonly Id[];
+  /** Optional synchronous filter on each permitted place; returning `false` excludes the place and prunes its subtree. */
+  allow?: (place: Place) => boolean;
+  /**
+   * When `true` (used with `order: "breadth"`), also populates `hasChildren` for returned places that
+   * have at least one permitted, non-excluded child within the remaining `maxVisited` budget (zero `W3` oracle).
+   */
+  probeChildren?: boolean;
+}
+
+/** FL12, ST9: bounded result of `KernelReader.scanPlacesAs`. */
+export interface ScanPlacesResult {
+  places: Place[];
+  hasChildren: Set<Id>;
+  visited: number;
+  truncated: boolean;
+}
+
 /** AG13: per-owner retention and bounds on `agent_trail` (kept beside atoms, immune to C6). */
 export const AGENT_TRAIL_MAX_COUNT = 10_000;
 export const AGENT_TRAIL_MAX_BYTES = 256 * 1024 * 1024;
@@ -222,6 +259,8 @@ export function agentTrailEntryBytes(entry: AgentTrailInput): number {
 /** CL1: read-only kernel operations shared by `ReadTx`, `WriteTx`, and `Kernel`. */
 export interface KernelReader {
   get(id: Id): Promise<Atom | null>;
+  /** FL12, ST9: batched point lookup of up to `PAGE_LIMIT` atoms by ID, returned in requested order omitting missing IDs. */
+  getMany(ids: readonly Id[]): Promise<Atom[]>;
   child(parent_id: Id | null, name: string): Promise<Atom | null>;
   children(parent_id: Id | null, page?: PageRequest): Promise<Page>;
   subtree(id: Id, page?: PageRequest): Promise<Page>;
@@ -255,6 +294,8 @@ export interface KernelReader {
   placeByUrn(urn: string): Promise<Place | null>;
   childPlace(parent_id: Id | null, name: string): Promise<Place | null>;
   placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]>;
+  /** FL12, ST9: bounded batched index-only permission-checked subtree scan (`tree`, `grep`) without N+1 RTTs. */
+  scanPlacesAs(user_id: Id, root_id: Id, options: ScanPlacesOptions): Promise<ScanPlacesResult>;
   /** AG9, AG10: bounded subtree atom count (default cap 10,000) and newest change number touching it; null if not found. */
   subtreeSummary(id: Id, limit?: number): Promise<SubtreeSummary | null>;
   /** AG13: per-owner 30-day `agent_trail` usage (count and bytes) against limits. */
@@ -446,6 +487,8 @@ export const STATEMENTS = {
   look: "select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 and name > ?2 order by name limit ?3",
   // The same for a subtree: the paths after ?1 and before ?2, without their docs. P20.
   lookBelow: "select id, parent_id, path, name, type, system from atom where path > ?1 and path < ?2 order by path limit ?3",
+  // FL12, ST9: inclusive-lower subtree place scan on atom_ix_path after skipping hidden/excluded ranges.
+  lookBelowFrom: "select id, parent_id, path, name, type, system from atom where path >= ?1 and path < ?2 order by path limit ?3",
   // H16: the paths after ?1 and before ?2, in their order. Everything below an atom is such a range.
   range: "select * from atom where path > ?1 and path < ?2 order by path limit ?3",
   // The atoms whose ids are in the JSON array ?1.
@@ -658,6 +701,7 @@ export class SqliteKernel implements Kernel {
   readonly #children: Statement<Row, [string, string, number]>;
   readonly #look: Statement<Place, [string, string, number]>;
   readonly #lookBelow: Statement<Place, [string, string, number]>;
+  readonly #lookBelowFrom: Statement<Place, [string, string, number]>;
   readonly #range: Statement<Row, [string, string, number]>;
   readonly #byIds: Statement<Row, [string]>;
   readonly #byUrn: Statement<Row, [string]>;
@@ -767,6 +811,7 @@ export class SqliteKernel implements Kernel {
     this.#children = db.prepare(STATEMENTS.children);
     this.#look = db.prepare(STATEMENTS.look);
     this.#lookBelow = db.prepare(STATEMENTS.lookBelow);
+    this.#lookBelowFrom = db.prepare(STATEMENTS.lookBelowFrom);
     this.#range = db.prepare(STATEMENTS.range);
     this.#byIds = db.prepare(STATEMENTS.byIds);
     this.#byUrn = db.prepare(STATEMENTS.byUrn);
@@ -909,6 +954,10 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#getSync(id));
   }
 
+  getMany(ids: readonly Id[]): Promise<Atom[]> {
+    return this.#readOp(undefined, () => this.#getManySync(ids));
+  }
+
   child(parent_id: Id | null, name: string): Promise<Atom | null> {
     return this.#readOp(undefined, () => this.#childSync(parent_id, name));
   }
@@ -1044,6 +1093,10 @@ export class SqliteKernel implements Kernel {
   /** AC4: the metadata of a parent's children (without docs), in name order after `after`, at most `limit`. */
   placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]> {
     return this.#readOp(undefined, () => this.#placesOfChildrenSync(parent_id, limit, after));
+  }
+
+  scanPlacesAs(user_id: Id, root_id: Id, options: ScanPlacesOptions): Promise<ScanPlacesResult> {
+    return this.#readOp(undefined, () => this.#scanPlacesAsSync(user_id, root_id, options));
   }
 
   /** AG9, AG10: bounded subtree atom count (default cap 10,000) and newest change number touching it. */
@@ -1452,6 +1505,24 @@ export class SqliteKernel implements Kernel {
   #getSync(id: Id): Atom | null {
     const row = this.#get.get(text(id, "id"));
     return row ? toAtom(row) : null;
+  }
+
+  #getManySync(ids: readonly Id[]): Atom[] {
+    if (!Array.isArray(ids)) throw new AtomError("input.invalid", "ids: an array of atom ids");
+    if (ids.length > PAGE_LIMIT) throw new AtomError("input.invalid", `ids: at most ${PAGE_LIMIT}`);
+    if (ids.length === 0) return [];
+    const clean: Id[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      clean.push(text(ids[i], "id"));
+    }
+    const unique = [...new Set(clean)];
+    const byId = new Map(this.#byIds.all(JSON.stringify(unique)).map(row => [row.id, toAtom(row)]));
+    const out: Atom[] = [];
+    for (const id of clean) {
+      const found = byId.get(id);
+      if (found !== undefined) out.push(found);
+    }
+    return out;
   }
 
   #childSync(parent_id: Id | null, name: string): Atom | null {
@@ -2382,6 +2453,319 @@ export class SqliteKernel implements Kernel {
     }
   }
 
+  /** FL12, ST9: bounded batched index-only permission-checked subtree scan (`tree`, `grep`). */
+  #scanPlacesAsSync(user_id: Id, root_id: Id, options: ScanPlacesOptions): ScanPlacesResult {
+    if (typeof options !== "object" || options === null || Array.isArray(options)) {
+      throw new AtomError("input.invalid", "options: an object");
+    }
+    const user = text(user_id, "user_id");
+    const rootId = text(root_id, "root_id");
+    const order = options.order ?? "path";
+    if (order !== "breadth" && order !== "path") throw new AtomError("input.invalid", "order: breadth or path");
+    const maxDepth =
+      options.maxDepth === undefined
+        ? undefined
+        : whole(options.maxDepth, DEPTH_LIMIT, 1, DEPTH_LIMIT, "maxDepth");
+    const limit = whole(options.limit, LOOK_AT_MOST, 1, LOOK_AT_MOST, "limit");
+    const maxVisited = whole(options.maxVisited, LOOK_AT_MOST, 1, LOOK_AT_MOST, "maxVisited");
+    const excluded = closedOf(options.excluding);
+    if (options.allow !== undefined && typeof options.allow !== "function") {
+      throw new AtomError("input.invalid", "allow: a function");
+    }
+    const allow = options.allow;
+    const probeChildren = options.probeChildren === true;
+    const asking = this.#askingAs(user, options.permission, options.alsoPermission);
+    const requireBoth = options.alsoPermission !== undefined;
+
+    const top = this.#place.get(rootId);
+    const who = this.#who();
+    if (!top || !who || top.path.split(SEPARATOR).some(seg => excluded.has(seg))) {
+      return { places: [], hasChildren: new Set(), visited: 0, truncated: false };
+    }
+
+    const passes = (grants: Id | null, place: Place): boolean | null => {
+      const verdict = asking.verdict(who, grants, place);
+      if (verdict === null) return null;
+      if (!verdict.holds || (requireBoth && verdict.held !== true)) return false;
+      return allow === undefined ? true : allow(place);
+    };
+
+    if (order === "breadth") {
+      const governs = new Map<Id, Id | null>([[top.id, this.#governing(who, top.path)]]);
+      const places: Place[] = [];
+      const hasChildren = new Set<Id>();
+      const fullyExpanded = new Set<Id>();
+      let visited = 0;
+      let truncated = false;
+      let stopped = false;
+      let budgetHit = false;
+      let frontier: Place[] = [top];
+
+      for (let depth = 1; frontier.length > 0 && (maxDepth === undefined || depth <= maxDepth); depth++) {
+        const remaining = maxVisited - visited;
+        if (remaining <= 0) {
+          truncated = true;
+          stopped = true;
+          break;
+        }
+        const fetched: Place[] = [];
+        const target = remaining + 1;
+        for (const parent of frontier) {
+          const need = target - fetched.length;
+          if (need <= 0) break;
+          for (const child of this.#look.iterate(parent.id, "", need)) {
+            fetched.push(child);
+            if (fetched.length >= target) break;
+          }
+        }
+        const hitRowCap = fetched.length > remaining;
+        if (hitRowCap) fetched.length = remaining;
+
+        const own =
+          fetched.length === 0
+            ? new Map<string, string>()
+            : new Map(this.#listsFor.all(who.lists, JSON.stringify(fetched.map(p => p.id))).map(f => [f.name, f.id]));
+        const nextFrontier: Place[] = [];
+        for (const place of fetched) {
+          visited++;
+          if (excluded.has(place.id)) continue;
+          const grants = own.get(place.id) ?? governs.get(place.parent_id!) ?? null;
+          const ok = passes(grants, place);
+          if (ok === null) {
+            truncated = true;
+            stopped = true;
+            budgetHit = true;
+            break;
+          }
+          if (!ok) continue;
+          if (probeChildren && place.parent_id !== top.id) hasChildren.add(place.parent_id!);
+          if (places.length >= limit) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          places.push(place);
+          governs.set(place.id, grants);
+          nextFrontier.push(place);
+        }
+
+        if (!stopped && !hitRowCap) {
+          for (const parent of frontier) fullyExpanded.add(parent.id);
+        } else if (!stopped && hitRowCap) {
+          truncated = true;
+          stopped = true;
+        }
+        frontier = nextFrontier;
+        if (stopped) break;
+      }
+
+      if (probeChildren && !budgetHit && places.length > 0) {
+        const unprobed = places.filter(p => !hasChildren.has(p.id) && !fullyExpanded.has(p.id));
+        if (unprobed.length > 0) {
+          if (visited >= maxVisited) {
+            truncated = true;
+          } else {
+            const remaining = maxVisited - visited;
+            const firstChildren: Place[] = [];
+            for (const parent of unprobed) {
+              const first = this.#look.get(parent.id, "", 1);
+              if (first) {
+                firstChildren.push(first);
+                if (firstChildren.length > remaining) {
+                  truncated = true;
+                  firstChildren.length = remaining;
+                  break;
+                }
+              }
+            }
+            const ownFirst =
+              firstChildren.length === 0
+                ? new Map<string, string>()
+                : new Map(this.#listsFor.all(who.lists, JSON.stringify(firstChildren.map(p => p.id))).map(f => [f.name, f.id]));
+            const needsMore: Array<{ parent: Place; after: string }> = [];
+            const parentById = new Map(unprobed.map(p => [p.id, p]));
+            for (const child of firstChildren) {
+              visited++;
+              const parentId = child.parent_id!;
+              if (excluded.has(child.id)) {
+                needsMore.push({ parent: parentById.get(parentId)!, after: child.name });
+                continue;
+              }
+              const grants = ownFirst.get(child.id) ?? governs.get(parentId) ?? null;
+              const ok = passes(grants, child);
+              if (ok === null) {
+                truncated = true;
+                budgetHit = true;
+                needsMore.length = 0;
+                break;
+              }
+              if (ok) {
+                hasChildren.add(parentId);
+              } else {
+                needsMore.push({ parent: parentById.get(parentId)!, after: child.name });
+              }
+            }
+            for (const item of needsMore) {
+              if (budgetHit) break;
+              let after = item.after;
+              let foundVisible = false;
+              while (!foundVisible) {
+                const rem = maxVisited - visited;
+                if (rem <= 0) {
+                  truncated = true;
+                  break;
+                }
+                const step = Math.min(32, rem);
+                const batch = this.#look.all(item.parent.id, after, step);
+                if (batch.length === 0) break;
+                const ownBatch = new Map(
+                  this.#listsFor.all(who.lists, JSON.stringify(batch.map(p => p.id))).map(f => [f.name, f.id]),
+                );
+                for (const child of batch) {
+                  visited++;
+                  after = child.name;
+                  if (excluded.has(child.id)) continue;
+                  const grants = ownBatch.get(child.id) ?? governs.get(item.parent.id) ?? null;
+                  const ok = passes(grants, child);
+                  if (ok === null) {
+                    truncated = true;
+                    budgetHit = true;
+                    foundVisible = true;
+                    break;
+                  }
+                  if (ok) {
+                    hasChildren.add(item.parent.id);
+                    foundVisible = true;
+                    break;
+                  }
+                }
+                if (batch.length < step) break;
+              }
+              if (budgetHit || (visited >= maxVisited && !foundVisible)) {
+                truncated = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      return { places, hasChildren, visited, truncated };
+    }
+
+    // "path" mode (used by `grep`): bounded index-only subtree scan on `atom_ix_path`, skipping excluded/unpermitted subtrees.
+    const rootLevel = levelOf(top.path);
+    const { lower, upper } = below(top.path);
+    const shut = [...excluded]
+      .map(exId => this.#place.get(exId)?.path)
+      .filter((p): p is string => p !== undefined && p >= lower && p < upper)
+      .sort();
+    const governs = new Map<string, Id | null>([[top.path, this.#governing(who, top.path)]]);
+    const places: Place[] = [];
+    const hasChildren = new Set<Id>();
+    let visited = 0;
+    let truncated = false;
+    let from = lower;
+    let fromInclusive = true;
+    let hidden: string | null = null;
+
+    const skipShut = (): void => {
+      for (const s of shut) {
+        const sUpper = below(s).upper;
+        if (from >= s && from < sUpper) {
+          from = sUpper;
+          fromInclusive = true;
+        }
+      }
+    };
+
+    while (visited < maxVisited) {
+      skipShut();
+      if (from >= upper) break;
+      const nextShut = shut.find(s => s > from);
+      const until = nextShut ?? upper;
+      const remaining = maxVisited - visited;
+      const step = Math.min(200, remaining);
+      const fetchLimit = step === remaining ? remaining + 1 : step;
+      const looked = fromInclusive
+        ? this.#lookBelowFrom.all(from, until, fetchLimit)
+        : this.#lookBelow.all(from, until, fetchLimit);
+      const hitRowCap = looked.length > remaining;
+      if (hitRowCap) looked.length = remaining;
+
+      if (looked.length === 0) {
+        if (nextShut !== undefined) {
+          from = below(nextShut).upper;
+          fromInclusive = true;
+          continue;
+        }
+        break;
+      }
+
+      const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(p => p.id))).map(f => [f.name, f.id]));
+      let stopped = false;
+      for (const place of looked) {
+        visited++;
+        if (hidden !== null && place.path.startsWith(hidden)) continue;
+        hidden = null;
+        if (excluded.has(place.id) || (maxDepth !== undefined && levelOf(place.path) > rootLevel + maxDepth)) {
+          hidden = place.path + SEPARATOR;
+          from = below(place.path).upper;
+          fromInclusive = true;
+          continue;
+        }
+        const parentPath = place.path.slice(0, place.path.lastIndexOf(SEPARATOR));
+        const grants = own.get(place.id) ?? governs.get(parentPath) ?? null;
+        const ok = passes(grants, place);
+        if (ok === null) {
+          truncated = true;
+          stopped = true;
+          break;
+        }
+        if (!ok) {
+          hidden = place.path + SEPARATOR;
+          from = below(place.path).upper;
+          fromInclusive = true;
+          continue;
+        }
+        if (places.length >= limit) {
+          truncated = true;
+          stopped = true;
+          break;
+        }
+        places.push(place);
+        governs.set(place.path, grants);
+        from = place.path;
+        fromInclusive = false;
+      }
+
+      if (stopped) break;
+      if (hitRowCap) {
+        truncated = true;
+        break;
+      }
+      if (looked.length < fetchLimit) {
+        if (nextShut !== undefined) {
+          const nextUpper = below(nextShut).upper;
+          if (from < nextUpper) {
+            from = nextUpper;
+            fromInclusive = true;
+          }
+          skipShut();
+          if (from >= upper) break;
+          if (visited >= maxVisited) {
+            truncated = true;
+            break;
+          }
+          continue;
+        }
+        break;
+      }
+    }
+
+    return { places, hasChildren, visited, truncated };
+  }
+
   /** A setting of the store, for looking at. */
   pragma(name: "synchronous" | "fullfsync" | "journal_mode" | "user_version" | "busy_timeout"): unknown {
     const statement = PRAGMAS.get(name);
@@ -3049,6 +3433,7 @@ export class SqliteKernel implements Kernel {
   #makeReadTx(ctx: TxContext): ReadTx {
     return {
       get: id => this.#readOp(ctx, () => this.#getSync(id)),
+      getMany: ids => this.#readOp(ctx, () => this.#getManySync(ids)),
       child: (parent_id, name) => this.#readOp(ctx, () => this.#childSync(parent_id, name)),
       children: (parent_id, page) => this.#readOp(ctx, () => this.#childrenSync(parent_id, page)),
       subtree: (id, page) => this.#readOp(ctx, () => this.#subtreeSync(id, page)),
@@ -3072,6 +3457,7 @@ export class SqliteKernel implements Kernel {
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
+      scanPlacesAs: (user_id, root_id, options) => this.#readOp(ctx, () => this.#scanPlacesAsSync(user_id, root_id, options)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, () => this.#subtreeSummarySync(id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, () => this.#agentTrailUsageSync(ownerId, nowMs, limits)),
       listAgentTrail: (agentId, nowMs, options) => this.#readOp(ctx, () => this.#listAgentTrailSync(agentId, nowMs, options)),
@@ -3093,6 +3479,7 @@ export class SqliteKernel implements Kernel {
   #makeWriteTx(ctx: TxContext): WriteTx {
     return {
       get: id => this.#readOp(ctx, () => this.#getSync(id)),
+      getMany: ids => this.#readOp(ctx, () => this.#getManySync(ids)),
       child: (parent_id, name) => this.#readOp(ctx, () => this.#childSync(parent_id, name)),
       children: (parent_id, page) => this.#readOp(ctx, () => this.#childrenSync(parent_id, page)),
       subtree: (id, page) => this.#readOp(ctx, () => this.#subtreeSync(id, page)),
@@ -3116,6 +3503,7 @@ export class SqliteKernel implements Kernel {
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
+      scanPlacesAs: (user_id, root_id, options) => this.#readOp(ctx, () => this.#scanPlacesAsSync(user_id, root_id, options)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, () => this.#subtreeSummarySync(id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, () => this.#agentTrailUsageSync(ownerId, nowMs, limits)),
       listAgentTrail: (agentId, nowMs, options) => this.#readOp(ctx, () => this.#listAgentTrailSync(agentId, nowMs, options)),

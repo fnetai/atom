@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { AtomError, CHANGES_KEPT, GROUP_GRANTS_LIMIT, type ErrorCode } from "../../contract/model";
+import { AtomError, CHANGES_KEPT, GROUP_GRANTS_LIMIT, PAGE_LIMIT, type ErrorCode, type Id } from "../../contract/model";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { ASK_AT_MOST, asModel, Kernel, STATEMENTS, type ReadTx, type WriteTx } from "./kernel";
 import { FORMAT, NEEDS, PLAN, STEPS, type Plan } from "./store";
@@ -2018,6 +2018,182 @@ describe("kernel: store", () => {
         });
       });
       expect(await codeOf(() => leakedChild.children(null))).toBe("input.invalid");
+    } finally {
+      await kernel.close();
+    }
+  });
+
+  test("FL12 ST9 scanPlacesAs and getMany enforce permissions, exclusions, depth/visit/limit caps, and W3-safe probeChildren", async () => {
+    const file = newFile();
+    const kernel = await Kernel.open(file);
+    try {
+      const sys = await kernel.create({ parent_id: null, doc: { name: "system", type: "atom.folder", system: true }, urn: "system" });
+      const perms = await kernel.create({ parent_id: sys.id, doc: { name: "permissions", type: "atom.folder", system: true }, urn: "permissions" });
+      const roles = await kernel.create({ parent_id: sys.id, doc: { name: "roles", type: "atom.folder", system: true }, urn: "roles" });
+      const rbac = await kernel.create({ parent_id: sys.id, doc: { name: "rbac", type: "atom.folder", system: true }, urn: "rbac" });
+      const pGet = await kernel.create({ parent_id: perms.id, doc: { name: "atom.get", type: "atom.permission", system: true } });
+      const pList = await kernel.create({ parent_id: perms.id, doc: { name: "atom.list", type: "atom.permission", system: true } });
+      const rBoth = await kernel.create({ parent_id: roles.id, doc: { name: "reader", type: "atom.role", system: true } });
+      await kernel.create({ parent_id: rBoth.id, doc: { name: pGet.id, type: "atom.role.permission", system: true } });
+      await kernel.create({ parent_id: rBoth.id, doc: { name: pList.id, type: "atom.role.permission", system: true } });
+      const rListOnly = await kernel.create({ parent_id: roles.id, doc: { name: "lister", type: "atom.role", system: true } });
+      await kernel.create({ parent_id: rListOnly.id, doc: { name: pList.id, type: "atom.role.permission", system: true } });
+
+      const alice = "user-alice-1";
+      const root = await kernel.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
+      const rootList = await kernel.create({ parent_id: rbac.id, doc: { name: root.id, type: "atom.rbac", system: true } });
+      await kernel.create({ parent_id: rootList.id, doc: { name: alice, type: "atom.rbac.user", role_id: rBoth.id, system: true } });
+
+      const alpha = await kernel.create({ parent_id: root.id, doc: { name: "alpha", type: "atom.folder" } });
+      const beta = await kernel.create({ parent_id: root.id, doc: { name: "beta", type: "atom.folder" } });
+      const secret = await kernel.create({ parent_id: root.id, doc: { name: "secret", type: "atom.folder" } });
+      const hidden = await kernel.create({ parent_id: root.id, doc: { name: "hidden", type: "atom.folder" } });
+      const listOnly = await kernel.create({ parent_id: root.id, doc: { name: "list-only", type: "atom.folder" } });
+
+      // Remove alice from `hidden` and give list-only on `list-only`.
+      await kernel.create({ parent_id: rbac.id, doc: { name: hidden.id, type: "atom.rbac", system: true } });
+      const loList = await kernel.create({ parent_id: rbac.id, doc: { name: listOnly.id, type: "atom.rbac", system: true } });
+      await kernel.create({ parent_id: loList.id, doc: { name: alice, type: "atom.rbac.user", role_id: rListOnly.id, system: true } });
+
+      const aChild = await kernel.create({ parent_id: alpha.id, doc: { name: "a.txt", type: "atom.file.text", text: "hello" } });
+      const aDeep = await kernel.create({ parent_id: alpha.id, doc: { name: "sub", type: "atom.folder" } });
+      const aLeaf = await kernel.create({ parent_id: aDeep.id, doc: { name: "deep.txt", type: "atom.file.text", text: "deep" } });
+      // `beta` holds ONLY a hidden child -> `probeChildren` must report `hasChildren = false` (zero W3 oracle!).
+      const betaHidden = await kernel.create({ parent_id: beta.id, doc: { name: "only-hidden", type: "atom.folder" } });
+      await kernel.create({ parent_id: rbac.id, doc: { name: betaHidden.id, type: "atom.rbac", system: true } });
+      await kernel.create({ parent_id: secret.id, doc: { name: "vault-like", type: "atom.file.text", text: "top-secret" } });
+      await kernel.create({ parent_id: hidden.id, doc: { name: "unseen", type: "atom.file.text", text: "nope" } });
+
+      // Breadth scan depth 1 with probeChildren: alpha (hasChildren=true), beta (hasChildren=false!), excludes secret/hidden/list-only.
+      const d1 = await kernel.scanPlacesAs(alice, root.id, {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "breadth",
+        maxDepth: 1,
+        excluding: [secret.id],
+        probeChildren: true,
+      });
+      expect(d1.places.map(p => p.name)).toEqual(["alpha", "beta"]);
+      expect(d1.hasChildren.has(alpha.id)).toBe(true);
+      expect(d1.hasChildren.has(beta.id)).toBe(false);
+      expect(d1.hasChildren.has(root.id)).toBe(false);
+      expect(d1.truncated).toBe(false);
+
+      // `probeChildren` `needsMore` loop: `gamma` has `[00-hidden, 01-visible]` -> still discovers visible second child!
+      const gamma = await kernel.create({ parent_id: root.id, doc: { name: "gamma", type: "atom.folder" } });
+      const gammaHidden = await kernel.create({ parent_id: gamma.id, doc: { name: "00-hidden", type: "atom.folder" } });
+      await kernel.create({ parent_id: rbac.id, doc: { name: gammaHidden.id, type: "atom.rbac", system: true } });
+      const gammaVisible = await kernel.create({ parent_id: gamma.id, doc: { name: "01-visible", type: "atom.file.text", text: "ok" } });
+      const d1Gamma = await kernel.scanPlacesAs(alice, root.id, {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "breadth",
+        maxDepth: 1,
+        excluding: [secret.id],
+        probeChildren: true,
+      });
+      expect(d1Gamma.hasChildren.has(gamma.id)).toBe(true);
+
+      // `allow` predicate prunes subtrees cleanly.
+      const allowPruned = await kernel.scanPlacesAs(alice, root.id, {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "path",
+        excluding: [secret.id],
+        allow: p => p.id !== alpha.id,
+      });
+      expect(allowPruned.places.some(p => p.id === alpha.id || p.id === aChild.id || p.id === aLeaf.id)).toBe(false);
+      expect(allowPruned.places.some(p => p.id === gammaVisible.id)).toBe(true);
+
+      // `excluding` an ancestor of `root_id` returns empty immediately.
+      const underExcluded = await kernel.scanPlacesAs(alice, alpha.id, {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        excluding: [root.id],
+      });
+      expect(underExcluded.places).toEqual([]);
+      expect(underExcluded.visited).toBe(0);
+      expect(underExcluded.truncated).toBe(false);
+
+      // Breadth scan depth 2: visits alpha/a.txt and alpha/sub (with hasChildren=true because of deep.txt).
+      const d2 = await kernel.scanPlacesAs(alice, root.id, {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "breadth",
+        maxDepth: 2,
+        excluding: [secret.id],
+        probeChildren: true,
+      });
+      expect(d2.places.map(p => p.name)).toEqual(["alpha", "beta", "gamma", "a.txt", "sub", "01-visible"]);
+      expect(d2.hasChildren.has(aDeep.id)).toBe(true);
+      expect(d2.hasChildren.has(aChild.id)).toBe(false);
+      expect(d2.truncated).toBe(false);
+
+      // Limit truncation reports truncated=true cleanly.
+      const limited = await kernel.scanPlacesAs(alice, root.id, {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "breadth",
+        maxDepth: 3,
+        limit: 2,
+        excluding: [secret.id],
+      });
+      expect(limited.places.map(p => p.name)).toEqual(["alpha", "beta"]);
+      expect(limited.truncated).toBe(true);
+
+      // Path scan visits all readable descendants while skipping excluded/unpermitted subtrees.
+      const pathScan = await kernel.scanPlacesAs(alice, root.id, {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "path",
+        excluding: [secret.id],
+      });
+      expect(pathScan.places.map(p => p.id).sort()).toEqual([alpha.id, beta.id, gamma.id, aChild.id, aDeep.id, aLeaf.id, gammaVisible.id].sort());
+      expect(pathScan.truncated).toBe(false);
+
+      // Deterministic `maxVisited` boundary right before an excluded (`shut`) subtree with readable rows after it:
+      // sort the 3 top children by ID and exclude the middle one so exact `beforeCount` rows precede `shut` and rows follow it!
+      const orderedTop = [alpha, beta, gamma].sort((a, b) => (a.id < b.id ? -1 : 1));
+      const midShut = orderedTop[1]!;
+      const beforeShut = await kernel.scanPlacesAs(alice, root.id, {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "path",
+        excluding: [midShut.id, secret.id, hidden.id, listOnly.id],
+      });
+      const midShutPath = midShut.path.join("/");
+      const beforeCount = beforeShut.places.filter(p => p.path < midShutPath).length;
+      expect(beforeCount).toBeGreaterThan(0);
+      const exactShutBoundary = await kernel.scanPlacesAs(alice, root.id, {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "path",
+        maxVisited: beforeCount,
+        excluding: [midShut.id, secret.id, hidden.id, listOnly.id],
+      });
+      expect(exactShutBoundary.visited).toBe(beforeCount);
+      expect(exactShutBoundary.truncated).toBe(true);
+
+      // `ReadTx` and `WriteTx` handles expose `scanPlacesAs` and `getMany`, and `getMany` handles duplicates, missing IDs, sparse holes, and > PAGE_LIMIT.
+      await kernel.reading(async rtx => {
+        const dup = await rtx.getMany([aLeaf.id, "missing-atom", aChild.id, aLeaf.id]);
+        expect(dup.map(a => a.id)).toEqual([aLeaf.id, aChild.id, aLeaf.id]);
+        expect(await rtx.getMany([])).toEqual([]);
+        const sub = await rtx.scanPlacesAs(alice, alpha.id, { permission: "atom.get", order: "breadth", maxDepth: 1 });
+        expect(sub.places.map(p => p.name)).toEqual(["a.txt", "sub"]);
+      });
+      await kernel.transaction(async wtx => {
+        const sub = await wtx.scanPlacesAs(alice, alpha.id, { permission: "atom.get", order: "breadth", maxDepth: 1 });
+        expect(sub.places.length).toBe(2);
+        const got = await wtx.getMany([aChild.id]);
+        expect(got.map(a => a.id)).toEqual([aChild.id]);
+      });
+      const sparse = new Array<string>(2);
+      sparse[0] = aChild.id;
+      expect(await codeOf(() => kernel.getMany(sparse))).toBe("input.invalid");
+      expect(await codeOf(() => kernel.getMany(Array.from({ length: PAGE_LIMIT + 1 }, () => aChild.id)))).toBe("input.invalid");
+      expect(await codeOf(() => kernel.scanPlacesAs(alice, root.id, { permission: "atom.get", excluding: "not-an-array" as unknown as Id[] }))).toBe("input.invalid");
+      expect(await codeOf(() => kernel.scanPlacesAs(alice, root.id, { permission: "atom.get", allow: "not-a-fn" as unknown as () => boolean }))).toBe("input.invalid");
     } finally {
       await kernel.close();
     }
