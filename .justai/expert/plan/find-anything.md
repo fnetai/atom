@@ -10,19 +10,22 @@ tags:
 
 summary: |
   Analysis and staged implementation plan for Epic #233 ("Find anything — the tree, search,
-  meaning and relations"). Audits today's SQLite and PostgreSQL search stack (SR1 to SR12, SC6 to
-  SC13, and FL1–FL4/FL9/FL17 from the-files.md), documents gaps against excellent retrieval,
-  compares local embedding models (English and Turkish benchmarks with verified licenses), exact
-  KNN in SQLite/PostgreSQL vs optional Qdrant (v1.20.4, Apache-2.0) as a supervised sister binary,
-  snapshot graph algorithms (WCC, SCC, k-core, PageRank, PPR), the full W3/W14/SC10/SR12/MC8/MC9
-  threat model, a fixed evaluation harness, and a six-part PR roadmap coordinated with
-  the-files.md.
+  meaning and relations"), prioritized **English first** with pluggable adapter and per-language
+  analyzer seams so multilingual support (Turkish and others) adds cleanly later without rework.
+  Audits today's SQLite and PostgreSQL search stack (SR1 to SR12, SC6 to SC13, and
+  FL1–FL4/FL9/FL17 from the-files.md), documents gaps against excellent retrieval, compares local
+  embedding models (English-first benchmark plus a small non-blocking EN+TR smoke check, with
+  verified licenses), exact KNN in SQLite/PostgreSQL vs optional Qdrant (v1.20.4, Apache-2.0) as
+  a supervised sister binary, snapshot graph algorithms (WCC, SCC, k-core, PageRank, PPR), the
+  full W3/W14/SC10/SR12/MC8/MC9 threat model, a fixed evaluation harness, and a six-part PR
+  roadmap coordinated with the-files.md.
 
 queries:
   # Questions
   - "How will avioos find anything by tree, words, meaning and relations?"
   - "What is the plan for Epic #233?"
-  - "Which local embedding models work well for Turkish and English in avioos?"
+  - "Which local embedding models are fastest and strongest for English in avioos?"
+  - "How can multilingual support be added later without reworking English-first search?"
   - "What is the license of each embedding model considered for avioos?"
   - "How does avioos run local embeddings with zero dependencies?"
   - "How fast is exact KNN in SQLite vs Qdrant?"
@@ -47,6 +50,7 @@ queries:
   - "WITHOUT ROWID overflow"
   - "Qdrant sister binary"
   - "Qwen3-Embedding-0.6B"
+  - "nomic-embed-text-v1.5"
   - "nomic-embed-text-v2-moe"
   - "multilingual-e5-small"
   - "reciprocal rank fusion"
@@ -73,6 +77,9 @@ queries:
 # Find anything: analysis and plan (Epic #233)
 
 > Status: **design-only plan** (no product code, no store format bump yet).
+> Priority: **English first** — optimize and measure for English; keep the `Embedder` adapter and
+> per-language analyzer seams pluggable so multilingual support (Turkish and others) adds cleanly
+> later without rework. Existing `SC9` Turkish `I/ı/İ/i` folding remains intact.
 > Coordinates with `../contract/the-files.md` (`FL1`–`FL18`, merged in PR #232) and builds on
 > `../contract/the-search.md` (`SR1`–`SR12`) and `../contract/the-shell-screens.md` (`SC6`–`SC13`).
 
@@ -97,8 +104,9 @@ Every stage obeys the six principles fixed in Epic #233:
    `src/server/flows/process.ts`).
 4. **One store, graph algorithms on it.** No embedded graph database. Relations live in the store;
    WCC, SCC, k-core, PageRank, and Personalized PageRank run on an in-memory snapshot.
-5. **Measured.** A fixed bilingual evaluation set and hard metrics (recall@k, MRR, nDCG@k,
-   p50/p99, index size, rebuild time, idle cost, privacy gate) decide every change before and after.
+5. **Measured (English first).** A fixed English-first evaluation set (plus a small non-blocking
+   multilingual regression slice) and hard metrics (recall@k, MRR, nDCG@k, p50/p99, index size,
+   rebuild time, idle cost, privacy gate) decide every change before and after.
 6. **Agents are first-class finders.** MCP tools for scoped tree search, meaning, and relations run
    under the same places (`AG2`), holds (`AG9`), rates (`AG17`/`SR11`/`MC10`), hard bans (`MC8`),
    and untrusted framing (`MC9`).
@@ -146,7 +154,7 @@ Atom holds these natural relation classes in the store:
 
 | Dimension | Today's limitation | Impact on users and agents | Plan |
 | --- | --- | --- | --- |
-| **Locale & morphology** | `SR1` folds `İ`/`ı` and strips `ç/ğ/ö/ş/ü` for Latin/Greek/Cyrillic, but (a) `hasAccents` is all-or-nothing across the whole query (`café ogrenci` misses `café öğrenci`), (b) `ß`/`æ`/`ø`/`ł`/`đ` do not fold to ASCII equivalents, (c) Turkish agglutination (`sözleşmeler`/`sözleşmenin`, `öğrencilerin`/`öğrenci`) fails exact word match, (d) CJK/Thai have no word segmenter (`the-search.md`). | Bilingual and Turkish queries silently return empty results whenever suffixes or mixed accents appear. | Part 2 (per-term accent rule + optional locale folding upgrade + CJK trigram fallback) & Part 4 (multilingual embeddings naturally solve Turkish morphology). |
+| **English morphology & later locales** | No English stemming/inflection (`running`/`runs`/`run`, `deploying`/`deployment`) exists today. `SC9` already folds `I`/`ı`/`İ`/`i` → `i` and `SR1` strips `ç/ğ/ö/ş/ü` for Latin/Greek/Cyrillic, though `hasAccents` is all-or-nothing across the whole query (`café ogrenci` misses `café öğrenci`), `ß`/`æ`/`ø`/`ł`/`đ` do not fold, Turkish agglutination fails exact match, and CJK/Thai lack segmentation (`the-search.md`). | Inflected English queries miss relevant documents; additional locales will need pluggable analysis later. | Part 2 (pluggable per-language analyzer seam starting with **English stemming/inflection**; keep existing `SC9` folding intact). Deferred later: mixed-accent per-term `SR1` refinement, Turkish agglutinative morphology, and CJK/Thai segmentation. |
 | **Typos** | `SR2` only forgives 1 edit on a **single-word** query (4..24 chars) against **names** only. Multi-word queries (`kira sozlesmsi`) and body text get zero typo forgiveness. | Everyday typing slips in notes or multi-word searches fail completely. | Part 2 (bounded per-word deletion lookup with a hard cap on total deletion keys and rows under `FIND_READS = 1000`, ranked strictly below exact matches). |
 | **Prefixes & SQL parity** | Only the **last** word (`>= 3` chars) is a prefix. On PostgreSQL, `SELECT id FROM atom_text WHERE tsv @@ ... ORDER BY seq DESC LIMIT N` (`src/kernel/postgres.ts:3065-3070`) uses GIN on `tsv` **without** `seq` ordering (line `323` intentionally avoids a competing `seq DESC` B-tree index that invites backward full-table scans). | Slow p99 tail on common terms in PostgreSQL clusters; `doc inv` fails to prefix-match `document invoice`. | Part 2 (bounded zero-extension PostgreSQL candidate strategy matching `CL2`/`CL4`; optional extensions like `pg_trgm`/`RUM` are **never** baseline requirements — `RUM` is not shipped with stock PG 16 and `pg_trgm` requires `CREATE EXTENSION`). |
 | **Ranking quality** | `SR7` returns body matches strictly newest-written-first to avoid leaking hidden-atom counts via global BM25. A trivial note touched today always beats the authoritative guide written last month. | Search feels random once a workspace holds more than a few hundred notes. | Part 2 (caller-safe **local** scoring over the fetched visible set: title/heading/tag/field weights, per-atom normalized TF, term proximity, exact-accent bonus — zero global or cross-user IDF) & Part 3/4 (RRF hybrid with caller-visible PPR + vectors). |
@@ -159,55 +167,82 @@ Atom holds these natural relation classes in the store:
 
 ## 3. Meaning (semantic search)
 
-### 3.1 Candidate local embedding models and verified licenses
+### 3.1 Candidate local embedding models and verified licenses (English first)
 
-Every license, parameter count, dimension, and context length below was verified against the
+Because avioos's documents and primary corpus are **English first**, candidate defaults are ranked
+for **English quality, size, and speed** behind a pluggable `Embedder` adapter (`model_fp` rebuild
+tracking in `store`) so swapping in a multilingual model later requires zero schema or architecture
+rework. Every license, parameter count, dimension, and context length below was verified against the
 Hugging Face Hub API / model README on 2026-12-21 (except `google/embeddinggemma-300m`, whose
 `config.json` returned HTTP 401/gated; its license and parameter count came from the public HF API).
 
-| Model | Params (active) | Dim (MRL) | Max ctx | License (verified) | Turkish | Status / Recommendation |
-| --- | --- | --- | --- | --- | --- | --- |
-| `Qwen/Qwen3-Embedding-0.6B` | 596M | 1024 (MRL 32–1024) | 32,768 | **Apache-2.0** | Yes (100+ langs) | **Top quality OSI candidate** (Ollama blob 639 MB). |
-| `nomic-ai/nomic-embed-text-v2-moe` | 475M (305M active MoE) | 768 (MRL 256–768) | 512 (README trained max) | **Apache-2.0** | Yes (~100 langs) | **Best latency/tail OSI candidate** (Ollama blob 957 MB). |
-| `intfloat/multilingual-e5-small` | 118M | 384 | 512 | **MIT** | Yes (incl. `tr`) | **Lightest OSI default** for low-RAM CPU / Linux servers. |
-| `Snowflake/snowflake-arctic-embed-m-v2.0` | 305M | 768 (MRL) | 8,192 | **Apache-2.0** | Yes (74+ langs) | Strong balanced long-context OSI option. |
-| `BAAI/bge-m3` | ~568M | 1024 (+ sparse/ColBERT) | 8,192 | **MIT** | Yes (100+ langs) | Heavyweight option; supports learned sparse + dense. |
-| `google/embeddinggemma-2` | 744M | Multimodal (`config.json` has `audio_config` + `image_token_id`) | — | **Apache-2.0** | Multilingual | Promising newer release; needs dedicated multimodal/text benchmark in Part 4. |
-| `nomic-ai/nomic-embed-text-v1.5` | 137M | 768 (MRL) | 2,048 | **Apache-2.0** | **No (English-only)** | **Do not use as default** — fails Turkish (see benchmark below). |
-| `google/embeddinggemma-300m` | 303M | 768 (gated) | — | **`gemma` (non-OSI Terms of Use)** | Multilingual | Acceptable only as user-chosen external model; not bundled. |
-| `jinaai/jina-embeddings-v5-text-small-retrieval` | 596M | — | — | **`cc-by-nc-4.0` (non-commercial)** | Multilingual | **Do not ship/recommend for commercial self-hosted use** without a separate license. |
+#### English-first candidates (primary evaluation pool for `#235` / `#238`)
+
+| Model | Params | Dim (MRL) | Max ctx | License (verified) | Role / Status |
+| --- | --- | --- | --- | --- | --- |
+| `nomic-ai/nomic-embed-text-v1.5` | 137M | 768 (MRL) | 2,048 | **Apache-2.0** | **Fastest measured local OSI candidate** (Ollama blob 274 MB; 2.2× faster batch than Qwen3). |
+| `BAAI/bge-small-en-v1.5` | 33.4M | 384 | 512 | **MIT** | **Ultra-light CPU candidate** — benchmark on Part 1's English eval set. |
+| `Snowflake/snowflake-arctic-embed-s` | 33.2M | 384 | 512 | **Apache-2.0** | **Ultra-light CPU candidate** — benchmark on Part 1's English eval set. |
+| `thenlper/gte-small` | 33.4M | 384 | 512 | **MIT** | **Ultra-light CPU candidate** — benchmark on Part 1's English eval set. |
+| `Snowflake/snowflake-arctic-embed-m-v1.5` | 108.9M | 768 | 512 | **Apache-2.0** | Strong compact English baseline — benchmark in Part 1 / Part 4. |
+| `BAAI/bge-base-en-v1.5` | 109.5M | 768 | 512 | **MIT** | Strong compact English baseline — benchmark in Part 1 / Part 4. |
+| `Qwen/Qwen3-Embedding-0.6B` | 596M | 1024 (MRL 32–1024) | 32,768 | **Apache-2.0** | **Top quality measured** (Ollama blob 639 MB; also multilingual-ready for later). |
+
+#### Multilingual candidates (reference for later swap via the same `Embedder` adapter)
+
+| Model | Params (active) | Dim (MRL) | Max ctx | License (verified) | Languages / Note |
+| --- | --- | --- | --- | --- | --- |
+| `nomic-ai/nomic-embed-text-v2-moe` | 475M (305M active MoE) | 768 (MRL 256–768) | 512 (README trained max) | **Apache-2.0** | ~100 langs incl. Turkish (Ollama blob 957 MB). |
+| `intfloat/multilingual-e5-small` | 118M | 384 | 512 | **MIT** | Lightest multilingual OSI option (incl. `tr`). |
+| `Snowflake/snowflake-arctic-embed-m-v2.0` | 305M | 768 (MRL) | 8,192 | **Apache-2.0** | Long-context multilingual (74+ langs incl. `tr`). |
+| `BAAI/bge-m3` | ~568M | 1024 (+ sparse/ColBERT) | 8,192 | **MIT** | Heavyweight multilingual; dense + learned sparse. |
+| `google/embeddinggemma-2` | 744M | Multimodal (`audio_config` + `image_token_id`) | — | **Apache-2.0** | Newer multimodal release; deferred benchmark. |
+| `google/embeddinggemma-300m` | 303M | 768 (gated) | — | **`gemma` (non-OSI Terms of Use)** | User-chosen external only; not bundled. |
+| `jinaai/jina-embeddings-v5-text-small-retrieval` | 596M | — | — | **`cc-by-nc-4.0` (non-commercial)** | **Do not ship/recommend for commercial self-hosted use** without a separate license. |
 
 Sources: `https://huggingface.co/api/models/<repo>` and `raw/main/{config.json,README.md}` checked 2026-12-21.
 
-### 3.2 Bilingual (English + Turkish) benchmark (measured)
+### 3.2 Measured embedding smoke benchmarks (English first, plus non-blocking EN+TR check)
 
-Environment: Apple M4 Max, 64 GB RAM, macOS arm64, local Ollama (`http://127.0.0.1:11434/api/embed`),
-**28 synthetic documents** (14 EN, 14 TR with `İ/ı/ç/ğ/ö/ş/ü` and agglutination) and **20 queries**:
-5 EN→EN, 5 TR→TR accented, 4 TR→TR ASCII/unaccented, 3 EN→TR cross-lingual, 3 TR→EN cross-lingual.
-`strict` scores rank within the target language slice; `Int8` uses symmetric per-vector scalar
-quantization (`1 byte/dim + 4-byte float32 scale`).
+Environment: Apple M4 Max, 64 GB RAM, macOS arm64, local Ollama (`http://127.0.0.1:11434/api/embed`).
+`Int8` uses symmetric per-vector scalar quantization (`1 byte/dim + 4-byte float32 scale`).
 
-| Model | Dim | Batch docs/s | Query p50 / p99 | Strict R@1 | Strict MRR | EN→EN R@1 | TR→TR R@1 | TR-ASCII R@1 | EN→TR R@1 | TR→EN R@1 | Int8 Δ | MRL-256 R@1 / MRR |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `nomic-embed-text:latest` (v1.5) | 768 | 79.3 | 6.82 / 81.09 ms | 0.60 | 0.743 | 1.00 | **0.20** | 1.00 | **0.33** | **0.33** | 0.000 | 0.70 / 0.782 |
-| `nomic-embed-text-v2-moe:latest` | 768 | 66.7 | 7.15 / **9.54 ms** | 0.95 | 0.975 | 1.00 | 0.80 | 1.00 | **1.00** | **1.00** | 0.000 | **0.95 / 0.975** |
-| `qwen3-embedding:0.6b` | 1024 | 46.5 | 13.86 / 66.49 ms | **1.00** | **1.000** | 1.00 | **1.00** | 1.00 | **1.00** | **1.00** | 0.000 | 0.95 / 0.975 |
+#### Primary: English-first benchmark (40 docs, 30 semantic/paraphrase/technical queries)
+
+| Model | Dim | Size (Ollama) | Batch docs/s | Query p50 / p99 | R@1 | R@3 | R@5 | MRR@10 | nDCG@10 | Int8 Δ | MRL-256 R@1 / MRR@10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `nomic-embed-text:latest` (v1.5) | 768 | **274 MB** | **176.1** | **5.12 / 9.32 ms** | 0.833 | 0.933 | 0.967 | 0.884 | 0.905 | 0.000 | 0.833 / 0.887 |
+| `nomic-embed-text-v2-moe:latest` | 768 | 957 MB | 140.2 | 8.93 / 11.96 ms | 0.867 | 0.967 | **1.000** | 0.914 | 0.935 | 0.000 | 0.800 / 0.869 |
+| `qwen3-embedding:0.6b` | 1024 | 639 MB | 79.3 | 13.92 / 14.31 ms | **0.933** | 0.967 | **1.000** | **0.958** | **0.969** | 0.000 | 0.867 / 0.908 |
+
+#### Non-blocking multilingual smoke check (28 docs: 14 EN + 14 TR, 20 queries)
+
+Queries: 5 EN→EN, 5 TR→TR accented, 4 TR→TR ASCII/unaccented, 3 EN→TR cross-lingual, 3 TR→EN
+cross-lingual; `strict` ranks within the target language slice.
+
+| Model | Dim | Strict R@1 | Strict MRR | EN→EN R@1 | TR→TR R@1 | TR-ASCII R@1 | EN→TR R@1 | TR→EN R@1 | Int8 Δ | MRL-256 R@1 / MRR |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `nomic-embed-text:latest` (v1.5) | 768 | 0.60 | 0.743 | 1.00 | 0.20 | 1.00 | 0.33 | 0.33 | 0.000 | 0.70 / 0.782 |
+| `nomic-embed-text-v2-moe:latest` | 768 | 0.95 | 0.975 | 1.00 | 0.80 | 1.00 | **1.00** | **1.00** | 0.000 | **0.95 / 0.975** |
+| `qwen3-embedding:0.6b` | 1024 | **1.00** | **1.000** | 1.00 | **1.00** | 1.00 | **1.00** | **1.00** | 0.000 | 0.95 / 0.975 |
 
 **Takeaways (and honest caveat):**
-- This 28-doc / 20-query smoke benchmark is small and **not** statistically decisive between
-  `qwen3-embedding:0.6b` and `nomic-embed-text-v2-moe` — Part 1 builds the real 200+ doc / 100+ query
-  fixed evaluation set.
-- It **does** decisively prove three architectural points:
-  1. English-only models (`nomic-embed-text` v1.5) fail badly on accented Turkish (`0.20` R@1) and
-     cross-lingual queries (`0.33` R@1). Only verified multilingual models qualify.
-  2. Symmetric `Int8` scalar quantization loses `0.000` MRR on this set while dramatically reducing
-     storage (see §3.4).
-  3. MRL truncation to **256 dims** retains `0.95` R@1 / `0.975` MRR on both multilingual models,
-     enabling 100,000 vectors in **30 MiB** of SQLite.
+- These smoke sets are small and **not** statistically decisive; Part 1 (`#235`) builds the fixed
+  `>= 200`-atom English-first evaluation harness and adds the smaller 33M–109M English candidates
+  (`bge-small-en-v1.5`, `snowflake-arctic-embed-s`, `gte-small`, `snowflake-arctic-embed-m-v1.5`,
+  `bge-base-en-v1.5`).
+- Clear speed/quality trade-off on English today: `nomic-embed-text-v1.5` is `2.2×` faster at batch
+  indexing and `2.7×` faster at query `p50` (`274 MB`, `R@5 0.967`), while `qwen3-embedding:0.6b`
+  leads English quality (`MRR@10 0.958`, `nDCG@10 0.969`, `R@5 1.000`, `32K` ctx, `639 MB`) **and**
+  keeps future multilingual quality open with zero swap cost.
+- Symmetric `Int8` scalar quantization loses **`0.000`** MRR/nDCG across all three models on both
+  benchmarks while dramatically reducing storage (see §3.4).
 
 Note on model prefixes: `Qwen3-Embedding-0.6B` uses an instruction prefix on queries (empty on
-docs); `nomic-embed-text-v2-moe` uses `search_query: ` / `search_document: `; `multilingual-e5-*`
-uses `query: ` / `passage: `. Atom's embedder adapter must record `(model_id, dim, quant, prefix_id)`
+docs); `nomic-embed-text-v1.5` and `nomic-embed-text-v2-moe` use `search_query: ` /
+`search_document: `; `multilingual-e5-*` uses `query: ` / `passage: `; BGE/Arctic/GTE English
+candidates follow their HF model cards (`prefix_id` captured in `model_fp`). Atom's embedder adapter
+must record `(model_id, dim, quant, prefix_id)`
 in the `store` table so changing any of them triggers a clean rebuild (mirroring `FOLDING` in `SC12`).
 
 ### 3.3 How Atom executes embeddings (zero core dependencies, `DI14`)
@@ -456,18 +491,22 @@ score, turning centrality into an existence oracle). Therefore:
 Before changing any ranking, model, or backend, build a **fixed, checked-in synthetic evaluation
 suite** (`bench/find-eval/` — zero real user data, zero private text):
 
-- **Corpus (`>= 240` atoms):** ~40% English, ~40% Turkish (accented + agglutinative + `İ/ı` edge
-  cases), ~20% code/JSON/YAML/Markdown with frontmatter (`FL9`), nested folders (`under:` scoping),
-  and `[[links]]`/refs/triggers. Includes a **hidden/protected slice** (`~40` atoms across restricted
-  RBAC folders, `governedSecret`, `settings/sign-in`, and `SECRET_FOLDERS`) for adversarial testing.
-- **Query set (`>= 120` labeled queries):** exact name, prefix, substring, 1-typo (single &
-  multi-word), accent-stripped/mixed Turkish, agglutinated Turkish, English paraphrase, Turkish
-  paraphrase, cross-lingual EN↔TR, code identifiers, scoped-folder queries, graph "related" seeds,
-  and **adversarial oracle probes** (must return 0 leaks; rank-shift check accounts explicitly for
-  `SR12`'s bounded-scan caveat).
+- **Primary corpus (English, blocking — `>= 200` atoms):** prose, Markdown with frontmatter (`FL9`),
+  code/JSON/YAML, nested folders (`under:` scoping), and `[[links]]`/refs/triggers, plus a
+  **hidden/protected slice** (`~40` atoms across restricted RBAC folders, `governedSecret`,
+  `settings/sign-in`, and `SECRET_FOLDERS`) for adversarial testing.
+- **Multilingual smoke slice (non-blocking — ~20–30 atoms):** includes Turkish `İ`/`ı` and accented
+  Latin, reported separately as a "don't make it worse" regression check on existing `SC9`/`SR1`
+  behavior.
+- **Query set:**
+  - **Primary (English, blocking — `>= 100` queries):** exact name, prefix, substring, 1-typo
+    (single & multi-word), English stemming/inflections, English paraphrases, code identifiers,
+    scoped-folder queries, graph "related" seeds, and **adversarial oracle probes** (0 leaks;
+    rank-shift check accounts explicitly for `SR12`'s bounded-scan caveat).
+  - **Multilingual smoke slice (non-blocking — ~15 queries):** reported separately.
 - **Hard metrics (JSONL + summary table, compared before/after each PR):**
-  - **Quality:** `Recall@5`, `Recall@10`, `MRR@10`, `nDCG@10` — overall and per slice (EN,
-    TR-accented, TR-ASCII, cross-lingual, typo, code, scoped).
+  - **Quality:** `Recall@5`, `Recall@10`, `MRR@10`, `nDCG@10` — overall and per English slice (exact,
+    prefix, typo, stemming, paraphrase, code, scoped), plus non-blocking multilingual slice.
   - **Performance:** `p50` / `p99` query latency at `10k`, `50k`, and `100k` atoms on SQLite and
     PostgreSQL; indexing throughput (atoms/s); full rebuild time.
   - **Footprint:** DB size delta (MiB), warm RAM delta (MiB), `DI14` idle CPU/timers/processes (`0`
@@ -498,10 +537,10 @@ reviewed by the listed roles, with full `bun run preflight`:
 
 | Part | Title & scope | Store format | Rule prefix proposal | Key reviewer roles |
 | --- | --- | --- | --- | --- |
-| **Part 1** (`#235`) | **Evaluation harness & baseline metrics.** Checked-in synthetic EN+TR corpus (`>= 240` atoms, `>= 120` queries, adversarial oracle probes) + `bench/find-eval/` runner scoring today's SQLite and PostgreSQL search (`Recall@k`, `MRR@10`, `nDCG@10`, `p50`/`p99`, DB size, rebuild time, privacy gate). Zero product changes. | None | None (measurement) | `atom-kernel-reviewer`, `atom-knowledge-keeper`, `atom-security-reviewer` |
-| **Part 2** (`#236`) | **Excellent lexical search & scoped tree.** Shared permission predicate (deduplicating `find.ts` + `tools.ts` while preserving `MC8`'s unconditional `settings/sign-in` ban for `/mcp`); place-scoped `atom_search` (`AG2`, trimming `path`/`names` to `scope.atoms`, short-circuiting empty `scope.atoms = []`, keeping `SH10`/`SH18` app tokens refused); indexed `under`/`type`/`updated_after` filters (`404` non-oracle on unreadable `under`); per-term accent rule (fixing `café ogrenci` cliff); bounded multi-word 1-edit typo fallback; caller-safe local ranking (title/heading/field/TF/proximity); heading-aware passages; zero-extension PostgreSQL `atom_text` `seq DESC` tail fix (`CL2`/`CL4`). | None (or bump only if folding changes) | Extend `SR*` | `atom-contract-keeper`, `atom-kernel-reviewer`, `atom-security-reviewer`, `atom-platform-verifier`, `atom-knowledge-keeper` |
+| **Part 1** (`#235`) | **Evaluation harness & baseline metrics (English-first).** Checked-in synthetic English-first corpus (`>= 200` English atoms + ~20–30 non-blocking multilingual smoke atoms, `>= 100` English queries + ~15 non-blocking multilingual queries, adversarial oracle probes) + `bench/find-eval/` runner scoring today's SQLite and PostgreSQL search (`Recall@k`, `MRR@10`, `nDCG@10`, `p50`/`p99`, DB size, rebuild time, privacy gate). Zero product changes. | None | None (measurement) | `atom-kernel-reviewer`, `atom-knowledge-keeper`, `atom-security-reviewer` |
+| **Part 2** (`#236`) | **Excellent lexical search (English-first) & scoped tree.** Shared permission predicate (deduplicating `find.ts` + `tools.ts` while preserving `MC8`'s unconditional `settings/sign-in` ban for `/mcp`); place-scoped `atom_search` (`AG2`, trimming `path`/`names` to `scope.atoms`, short-circuiting empty `scope.atoms = []`, keeping `SH10`/`SH18` app tokens refused); indexed `under`/`type`/`updated_after` filters (`404` non-oracle on unreadable `under`); pluggable per-language analyzer seam starting with **English stemming/inflection** (keeping existing `SC9` Turkish `i` folding intact; mixed-accent `SR1`, Turkish morphology, and CJK/Thai deferred); bounded multi-word 1-edit typo fallback; caller-safe local ranking (title/heading/field/TF/proximity); heading-aware passages; zero-extension PostgreSQL `atom_text` `seq DESC` tail fix (`CL2`/`CL4`). | None (or bump only if folding changes) | Extend `SR*` | `atom-contract-keeper`, `atom-kernel-reviewer`, `atom-security-reviewer`, `atom-platform-verifier`, `atom-knowledge-keeper` |
 | **Part 3** (`#237`) | **Relations, backlinks & snapshot graph.** Single derived `atom_edge` table (coordinated with `FL17`, excluding `share`/`run`/`SECRET_FOLDERS`/`governedSecret`, `ST8`-excluded, self-loops rejected, `ref` capped `<= 500`/atom), bounded indexed BFS backlinks & `"Related to this"` endpoints (`W11`/`W22`, no raw `COUNT(*)`), caller-visible-only sparse PPR (normalized over visible out-edges only), single-flight bounded snapshot algorithms (WCC, iterative Tarjan SCC, k-core, PageRank — no role-keyed cache), and privacy-safe graph ranking boost. | Next free after `the-files.md` (e.g. **Format 14**) | `FL17` + new `GR*` | `atom-contract-keeper`, `atom-kernel-reviewer`, `atom-security-reviewer`, `atom-knowledge-keeper` |
-| **Part 4** (`#238`) | **Semantic core: local embedder & exact KNN.** Opt-in `Embedder` adapter (loopback/Unix HTTP, `redirect: "error"`, `CL8` remote HTTPS + `A47`/`A27` + disclosure, `model_fp` rebuild tracking), O(n) heading/window chunking strictly over `SR4`/`FL9` `search: true` paths (`<= 64` chunks/atom, backpressure queue), **`atom_vec` normal `ROWID` table** (`Int8` + float32 scale validated on read; avoiding the `WITHOUT ROWID` 1024-d overflow cliff; `ST8`-excluded; in-tx delete on write/delete/retype), PostgreSQL `bytea` baseline, post-W3/W14 RRF hybrid fusion with **re-numbered post-filter ranks**, `DI14` zero idle cost when off. Eval gate compares `Qwen3-Embedding-0.6B`, `nomic-embed-text-v2-moe`, `multilingual-e5-small`. | Next free (e.g. **Format 15**) | Extend `SR*` / new `SM*` | `atom-contract-keeper`, `atom-kernel-reviewer`, `atom-security-reviewer`, `atom-platform-verifier`, `atom-knowledge-keeper` |
+| **Part 4** (`#238`) | **Semantic core: pluggable embedder (English-first) & exact KNN.** Opt-in `Embedder` adapter (loopback/Unix HTTP, `redirect: "error"`, `CL8` remote HTTPS + `A47`/`A27` + disclosure, `model_fp` rebuild tracking), O(n) heading/window chunking strictly over `SR4`/`FL9` `search: true` paths (`<= 64` chunks/atom, backpressure queue), **`atom_vec` normal `ROWID` table** (`Int8` + float32 scale validated on read; avoiding the `WITHOUT ROWID` 1024-d overflow cliff; `ST8`-excluded; in-tx delete on write/delete/retype), PostgreSQL `bytea` baseline, post-W3/W14 RRF hybrid fusion with **re-numbered post-filter ranks**, `DI14` zero idle cost when off. Eval gate ranks English-first OSI candidates (`bge-small-en-v1.5`, `snowflake-arctic-embed-s`, `gte-small`, `snowflake-arctic-embed-m-v1.5`, `bge-base-en-v1.5`, `nomic-embed-text-v1.5`, `Qwen3-Embedding-0.6B`) on quality, size, and speed. | Next free (e.g. **Format 15**) | Extend `SR*` / new `SM*` | `atom-contract-keeper`, `atom-kernel-reviewer`, `atom-security-reviewer`, `atom-platform-verifier`, `atom-knowledge-keeper` |
 | **Part 5** (`#239`) | **Optional Qdrant sister binary & cluster story.** Opt-in `avioos vector install` (pinned `v1.20.4`, HTTPS, SHA-256 + `G18` safe tar extract), IDs-only payload contract + orphan reconciliation sweep, supervised child process (`127.0.0.1` ephemeral port, CORS off, `CL16` `QDRANT__SERVICE__API_KEY`, telemetry off, `0700` dir, clean env, `exited`-guarded `SIGTERM → SIGKILL`, crash backoff, lexical fallback), Activity status on `GET /api/v1/activity/processes` (`AC5` — omitting OS `pid` and paths per `W5`), alias-swap rebuild/upgrade, and `CL8`/`CL16` cluster settings (`AVIOOS_QDRANT_URL`, `AVIOOS_QDRANT_API_KEY_FILE`). | None (derived from `atom_vec`) | Extend `SM*` / `DI*` / `CL*` / `AC5` | `atom-contract-keeper`, `atom-security-reviewer`, `atom-platform-verifier`, `atom-install-keeper`, `atom-knowledge-keeper` |
 | **Part 6** (`#240`) | **Agent find tools & shell polish.** MCP `atom_find_semantic`, `atom_related`, `atom_backlinks` (under `AG2`/`AG9`/`AG17`/`SR11`/`MC10`/`MC8` unconditional `settings/sign-in` ban/`MC9` framing of heading trails, chunks, and `doc.links[].label` with `64 KiB` cap); shell `⌘K` filter chips (`in:`), match-reason badges, `"Related"` panel in atom inspector, opt-in semantic toggle in Settings/You; `UX2`–`UX4` mobile/desktop light/dark check. | None | Extend `MC*` / `SC*` / `UX*` | `atom-contract-keeper`, `atom-security-reviewer`, `atom-design-director`, `atom-knowledge-keeper` |
 
@@ -513,10 +552,11 @@ each part's rule-first PR.)*
 1. **Part 3 table consolidation:** confirm replacing `FL17`'s planned `atom_links` with the unified
    `atom_edge(from_id, to_id, kind, weight)` table (covering `parent`, `link`, `ref`, `trigger`,
    and avoiding a separate migration later).
-2. **Default recommended local embedding model (Part 4):** pick between `intfloat/multilingual-e5-small`
-   (`MIT`, 118M, lightest CPU footprint), `nomic-embed-text-v2-moe` (`Apache-2.0`, 475M/305M active,
-   tightest query p99), and `Qwen/Qwen3-Embedding-0.6B` (`Apache-2.0`, 596M, 32K ctx, top score on our
-   small smoke set) after Part 1's 200+ doc eval runs them side by side.
+2. **Default recommended local embedding model (Part 4, `#238`):** pick for **English quality,
+   size, and speed** after Part 1's `#235` eval compares the 33M–137M OSI English models
+   (`bge-small-en-v1.5`, `snowflake-arctic-embed-s`, `gte-small`, `snowflake-arctic-embed-m-v1.5`,
+   `bge-base-en-v1.5`, `nomic-embed-text-v1.5`) against `Qwen/Qwen3-Embedding-0.6B` (Apache-2.0,
+   top measured quality + 32K ctx + multilingual-ready).
 3. **Rule-ID prefixes:** approve extending `SR*` for lexical improvements and introducing `GR*`
    (graph/relations) and `SM*` (semantic/meaning).
 
