@@ -87,7 +87,36 @@ Windows 11 support (native installer and package managers) is planned and not pu
 
 ### Package managers
 
-Homebrew (`fnetai/tap/avioos`) is not published yet — once published to `fnetai/homebrew-tap`, its install, upgrade, and uninstall commands will appear here. Until then, use the **macOS & Linux** installer above.
+**Homebrew** (macOS 26 or later on Apple silicon, and Linux x64/arm64 with glibc), from the `fnetai/homebrew-tap` tap:
+
+```sh
+brew install fnetai/tap/avioos
+```
+
+Check it worked:
+
+```sh
+avioos --version
+```
+
+Start avioos and open it in your browser (on a headless server, run `avioos setup` instead of `avioos open`, as above):
+
+```sh
+avioos start
+avioos open
+```
+
+Update — a Homebrew install is updated by Homebrew, not by `avioos update` (which tells you so):
+
+```sh
+brew upgrade avioos
+```
+
+Remove it — run `avioos uninstall` first, so the background service (and, on macOS, its system registrations) goes with it; it keeps your profile data and keys (pass `--remove-data` to remove those too). Then remove the program, and the tap if you like (`brew untap fnetai/tap`):
+
+```sh
+brew uninstall avioos
+```
 
 ### Docker
 

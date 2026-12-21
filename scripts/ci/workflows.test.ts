@@ -516,7 +516,9 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(end).toBeGreaterThan(start);
     const installSection = readme.slice(start, end);
     expect(installSection).not.toContain("<version>");
-    expect(installSection).not.toContain("brew install");
+    // DI11 (#223): Homebrew is listed only once the tap publishes it (fnetai/homebrew-tap Formula/avioos.rb, first with 0.1.0-beta.8).
+    expect(installSection).toContain("brew install fnetai/tap/avioos");
+    expect(installSection).toContain("brew upgrade avioos");
     expect(installSection).toContain(
       "curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://github.com/fnetai/atom/releases/download/beta/install.sh | sh",
     );
