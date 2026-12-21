@@ -1,0 +1,168 @@
+// Part 1 (#235): types for the English-first Find evaluation harness and privacy gate.
+
+import type { SearchIn } from "../../contract/model";
+
+export type EvalSlice =
+  | "exact"
+  | "prefix"
+  | "substring"
+  | "typo"
+  | "stemming"
+  | "paraphrase"
+  | "code"
+  | "scoped"
+  | "graph"
+  | "multilingual";
+
+/** Blocking English-first slices evaluated by every Find PR. */
+export const PRIMARY_SLICES: readonly EvalSlice[] = [
+  "exact",
+  "prefix",
+  "substring",
+  "typo",
+  "stemming",
+  "paraphrase",
+  "code",
+  "scoped",
+  "graph",
+];
+
+/** Non-blocking regression slice ("do not make existing behavior worse"). */
+export const NON_BLOCKING_SLICES: readonly EvalSlice[] = ["multilingual"];
+
+export type AtomLang = "en" | "tr" | "fr" | "de" | "el" | "ru";
+export type AtomKind = "eval.note" | "eval.doc" | "eval.code";
+
+export type AtomVisibility = "visible" | "hidden_rbac" | "hidden_parent" | "secret_folder";
+
+export interface CorpusAtomSpec {
+  /** Stable synthetic key used to map query relevance back to created atom IDs. */
+  slug: string;
+  /** Folder segments relative to the evaluation root (unused for secret/system placements). */
+  folder: readonly string[];
+  /** Atom name (`doc.name`). */
+  name: string;
+  /** Synthetic evaluation type (`eval.note`, `eval.doc`, `eval.code`). */
+  type: AtomKind;
+  lang: AtomLang;
+  visibility: AtomVisibility;
+  /** For `secret_folder`, the URN of the folder in `SECRET_FOLDERS`. */
+  secretUrn?: string;
+  /** For `secret_folder`, exact allowed child type name under that folder's type validation. */
+  childType?: string;
+  /** Searchable text fields (SR4 `search: true`). */
+  summary?: string;
+  body?: string;
+  tags?: readonly string[];
+  headings?: readonly string[];
+  code?: string;
+  symbols?: readonly string[];
+  format?: string;
+  /** Non-searchable relation metadata reserved for Part 3 (`atom_edge` / `FL17`). */
+  links?: readonly string[];
+}
+
+export interface EvalQuerySpec {
+  id: string;
+  slice: EvalSlice;
+  q: string;
+  in: SearchIn;
+  /** Optional folder slug (relative path joined by `/`) for future subtree-scoped search. */
+  under?: string;
+  /** Optional seed atom slug for future graph/related evaluation. */
+  seedSlug?: string;
+  /** Graded relevance: `2` = primary target, `1` = secondary relevant atom. */
+  relevance: Record<string, 1 | 2>;
+  /** `true` for primary English slices; `false` for non-blocking multilingual smoke checks. */
+  blocking: boolean;
+}
+
+export interface CanaryProbe {
+  id: string;
+  kind: "hidden_rbac" | "hidden_parent" | "secret_folder" | "governed_secret" | "sign_in_settings";
+  q: string;
+  canary: string;
+  /** Also assert zero hits for `root` admin (true for `SECRET_FOLDERS`). */
+  checkAsAdmin?: boolean;
+  /** Evaluate with the agent/MCP `settings/sign-in` ban predicate (`MC8`). */
+  asAgent?: boolean;
+}
+
+export interface OracleProbe {
+  id: string;
+  q: string;
+  in: SearchIn;
+  expectedVisibleSlug: string;
+}
+
+export interface QueryOutcome {
+  id: string;
+  slice: EvalSlice;
+  blocking: boolean;
+  q: string;
+  latencyMs: number;
+  returnedCount: number;
+  more: boolean;
+  recall5: number;
+  recall10: number;
+  mrr10: number;
+  ndcg10: number;
+  topSlugs: string[];
+}
+
+export interface SliceMetrics {
+  slice: EvalSlice | "overall_english" | "overall_multilingual";
+  blocking: boolean;
+  queries: number;
+  recall5: number;
+  recall10: number;
+  mrr10: number;
+  ndcg10: number;
+  p50Ms: number;
+  p99Ms: number;
+}
+
+export interface PrivacyCheckResult {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface PrivacyGateReport {
+  ok: boolean;
+  checks: PrivacyCheckResult[];
+}
+
+export interface ScaleMetrics {
+  atoms: number;
+  dbMiB: number | null;
+  insertAtomsPerSec: number;
+  rebuildMs: number | null;
+  p50Ms: number;
+  p99Ms: number;
+  queriesRun: number;
+}
+
+export interface EvalReport {
+  backend: "sqlite" | "postgres";
+  format: number;
+  bunVersion: string;
+  platform: string;
+  arch: string;
+  timestamp: string;
+  corpus: {
+    englishVisible: number;
+    multilingualVisible: number;
+    hidden: number;
+    oracleHidden: number;
+    totalCreated: number;
+  };
+  english: {
+    overall: SliceMetrics;
+    slices: SliceMetrics[];
+  };
+  multilingual: SliceMetrics;
+  privacy: PrivacyGateReport;
+  scale: ScaleMetrics | null;
+  outcomes: QueryOutcome[];
+}

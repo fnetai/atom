@@ -1,0 +1,844 @@
+#!/usr/bin/env bun
+// Part 1 (#235): English-first Find evaluation harness and privacy gate runner.
+// Zero product code changes: exercises the real Kernel, SECRET_FOLDERS, search path extraction,
+// and SR8 passage building across SQLite (and optionally PostgreSQL via `--pg` or `AVIOOS_TEST_POSTGRES`).
+//
+// Usage:
+//   bun bench/find-eval/run.ts                    # English-first eval + privacy gate + 10k scale
+//   bun bench/find-eval/run.ts --no-scale         # fast eval + privacy gate only
+//   bun bench/find-eval/run.ts --scale 50000      # include 50k SQLite latency/size/rebuild metrics
+//   bun bench/find-eval/run.ts --json             # print full JSON report
+//   bun bench/find-eval/run.ts --jsonl out.jsonl  # write per-query + summary JSONL
+//   AVIOOS_TEST_POSTGRES=... bun bench/find-eval/run.ts # run against a temporary PostgreSQL database
+
+import { Database } from "bun:sqlite";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Id, JsonObject } from "../../contract/model";
+import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
+import { strip, wordsOf } from "../../src/kernel/fold";
+import { asModel, Kernel, type KernelReader, type Place } from "../../src/kernel/kernel";
+import { createPostgresSql, parsePostgresUrl } from "../../src/kernel/pg-url";
+import { FORMAT } from "../../src/kernel/store";
+import { buildPassage, type SearchPath } from "../../src/kernel/text";
+import { SECRET_FOLDERS } from "../../src/server/atoms";
+import { directoryOf } from "../../src/server/directory";
+import { SIGN_IN_SETTINGS_URN } from "../../src/server/mcp/bans";
+import { buildCorpus, ORACLE_HIDDEN_ATOMS, SECRET_TEXT_NESTED_CANARY, SIGN_IN_CANARY } from "./corpus";
+import { aggregateMetrics, mrrAtK, ndcgAtK, percentile, recallAtK } from "./metrics";
+import { CANARY_PROBES, EVAL_QUERIES, ORACLE_PROBES } from "./queries";
+import type {
+  CorpusAtomSpec,
+  EvalReport,
+  PrivacyCheckResult,
+  QueryOutcome,
+  ScaleMetrics,
+  SliceMetrics,
+} from "./types";
+
+export interface RunEvalOptions {
+  /** Number of synthetic atoms for the scale/latency/rebuild phase (`0` skips scale). */
+  scale?: number;
+  /** Optional PostgreSQL base URL; creates and drops a temporary database automatically. */
+  pgUrl?: string;
+}
+
+const nowMs = () => Number(Bun.nanoseconds()) / 1e6;
+
+function atomDocFor(spec: CorpusAtomSpec): JsonObject {
+  const doc: JsonObject = { name: spec.name, type: spec.childType ?? spec.type };
+  if (spec.childType !== undefined) return doc;
+  if (spec.summary !== undefined) doc.summary = spec.summary;
+  if (spec.body !== undefined) doc.body = spec.body;
+  if (spec.tags !== undefined && spec.tags.length > 0) doc.tags = [...spec.tags];
+  if (spec.type === "eval.doc" && spec.headings !== undefined && spec.headings.length > 0) {
+    doc.headings = [...spec.headings];
+  }
+  if (spec.type === "eval.code") {
+    if (spec.code !== undefined) doc.code = spec.code;
+    if (spec.symbols !== undefined && spec.symbols.length > 0) doc.symbols = [...spec.symbols];
+    if (spec.format !== undefined) doc.format = spec.format;
+  }
+  if (spec.links !== undefined && spec.links.length > 0) doc.links = [...spec.links];
+  return doc;
+}
+
+/**
+ * Session-style `also` predicate excluding `SECRET_FOLDERS`, `governedSecret` RBAC lists, and
+ * (when `asAgent` is true) `settings/sign-in`. Does not apply bearer-token `scope.permissions`
+ * checks; `src/server/mcp/tools.ts` excludes `settings/sign-in` unconditionally for all `/mcp` callers.
+ */
+async function makeAlso(
+  tx: KernelReader,
+  opts: { asAgent: boolean },
+): Promise<(place: Place) => Promise<boolean>> {
+  const secretPlaces: Place[] = [];
+  for (const urn of SECRET_FOLDERS) {
+    const place = await tx.placeByUrn(urn);
+    if (place !== null) secretPlaces.push(place);
+  }
+  const secretIds = new Set(secretPlaces.map(p => p.id));
+  const rbac = await tx.placeByUrn("rbac");
+  const signIn = opts.asAgent ? await tx.placeByUrn(SIGN_IN_SETTINGS_URN) : null;
+  const underSecret = (path: string): boolean => secretPlaces.some(f => path === f.path || path.startsWith(`${f.path}/`));
+  const governedSecret = async (place: Place): Promise<boolean> => {
+    if (rbac === null) return false;
+    const prefix = `${rbac.path}/`;
+    if (!place.path.startsWith(prefix)) return false;
+    const rest = place.path.slice(prefix.length);
+    const listId = rest.includes("/") ? rest.slice(0, rest.indexOf("/")) : rest;
+    const list = listId === place.id ? place : await tx.place(listId);
+    if (list === null || list.type !== "atom.rbac") return false;
+    const target = await tx.place(list.name);
+    return target !== null && underSecret(target.path);
+  };
+  return async (place: Place) =>
+    !secretIds.has(place.id) &&
+    !(signIn !== null && (place.path === signIn.path || place.path.startsWith(`${signIn.path}/`))) &&
+    !(await governedSecret(place));
+}
+
+async function createTempPgDb(baseUrl: string): Promise<{ url: string; drop: () => Promise<void> }> {
+  const dbName = `atom_eval_${randomBytes(6).toString("hex")}`;
+  const admin = createPostgresSql(parsePostgresUrl(baseUrl));
+  try {
+    await admin.unsafe(`CREATE DATABASE "${dbName}" ENCODING 'UTF8'`);
+  } finally {
+    await admin.close();
+  }
+  const target = new URL(baseUrl);
+  target.pathname = `/${dbName}`;
+  return {
+    url: target.toString(),
+    drop: async () => {
+      const cleanup = createPostgresSql(parsePostgresUrl(baseUrl));
+      try {
+        await cleanup.unsafe(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+      } finally {
+        await cleanup.close();
+      }
+    },
+  };
+}
+
+interface BuiltStore {
+  adminId: Id;
+  evalUserId: Id;
+  otherFolderId: Id;
+  slugToId: Map<string, Id>;
+  idToSlug: Map<Id, string>;
+  secretAtomIds: Set<Id>;
+  governedSecretListId: Id;
+  governedSecretGrantId: Id;
+  signInAtomId: Id | null;
+  corpusCounts: EvalReport["corpus"];
+}
+
+async function seedEvalStore(kernel: Kernel): Promise<BuiltStore> {
+  await loadSnapshot(asModel(kernel), await readSnapshot(Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url))));
+
+  const urn = async (name: string) => (await kernel.byUrn(name))!.id;
+  const typesId = await urn("types");
+  const usersId = await urn("users");
+  const rolesId = await urn("roles");
+  const rbacId = await urn("rbac");
+  const userDirsId = await urn("userdirs");
+  const permGetId = await urn("permission/atom.get");
+  const permListId = await urn("permission/atom.list");
+  const rootUser = await kernel.byUrn("user/root");
+  const adminId = rootUser!.id;
+
+  // Define synthetic evaluation types with `search: true` paths (SR4).
+  await kernel.create({
+    parent_id: typesId,
+    doc: {
+      name: "eval.note",
+      type: "atom.type",
+      paths: [
+        { name: "summary", type: "string", optional: true, search: true },
+        { name: "body", type: "string", optional: true, search: true },
+        { name: "tags", type: "list", optional: true, search: true },
+        { name: "links", type: "list", optional: true },
+      ],
+    },
+  });
+  await kernel.create({
+    parent_id: typesId,
+    doc: {
+      name: "eval.doc",
+      type: "atom.type",
+      extends: "eval.note",
+      paths: [{ name: "headings", type: "list", optional: true, search: true }],
+    },
+  });
+  await kernel.create({
+    parent_id: typesId,
+    doc: {
+      name: "eval.code",
+      type: "atom.type",
+      paths: [
+        { name: "summary", type: "string", optional: true, search: true },
+        { name: "code", type: "string", optional: true, search: true },
+        { name: "symbols", type: "list", optional: true, search: true },
+        { name: "format", type: "string", optional: true },
+      ],
+    },
+  });
+
+  // Create eval user, their directory, a reader role, and another user's private folder.
+  const evalUser = await kernel.create({ parent_id: usersId, doc: { name: "eval@example.com", type: "atom.user" } });
+  const evalDir = await kernel.create({ parent_id: userDirsId, doc: { name: evalUser.id, type: "atom.user.directory" } });
+  const otherUser = await kernel.create({ parent_id: usersId, doc: { name: "other@example.com", type: "atom.user" } });
+  const otherDir = await kernel.create({ parent_id: userDirsId, doc: { name: otherUser.id, type: "atom.user.directory" } });
+  const otherFolder = await kernel.create({ parent_id: otherDir.id, doc: { name: "private-other", type: "atom.folder" } });
+
+  const readerRole = await kernel.create({ parent_id: rolesId, doc: { name: "eval-reader", type: "atom.role" } });
+  await kernel.create({ parent_id: readerRole.id, doc: { name: permGetId, type: "atom.role.permission" } });
+  await kernel.create({ parent_id: readerRole.id, doc: { name: permListId, type: "atom.role.permission" } });
+
+  // Grant evalUser read access to their own directory only.
+  const evalDirList = await kernel.create({ parent_id: rbacId, doc: { name: evalDir.id, type: "atom.rbac" } });
+  await kernel.create({ parent_id: evalDirList.id, doc: { name: evalUser.id, type: "atom.rbac.user", role_id: readerRole.id } });
+
+  // Create a blocked parent folder inside evalDir whose grant list omits evalUser (tests SC10 ancestor walk).
+  const blockedParent = await kernel.create({ parent_id: evalDir.id, doc: { name: "blocked-parent", type: "atom.folder" } });
+  const blockedParentList = await kernel.create({ parent_id: rbacId, doc: { name: blockedParent.id, type: "atom.rbac" } });
+  await kernel.create({ parent_id: blockedParentList.id, doc: { name: otherUser.id, type: "atom.rbac.user", role_id: readerRole.id } });
+
+  // Create a `governedSecret` grant list under `rbac` governing `vault` plus a child grant.
+  const vaultId = await urn("vault");
+  const governedSecretList = await kernel.create({ parent_id: rbacId, doc: { name: vaultId, type: "atom.rbac" } });
+  const governedSecretGrant = await kernel.create({ parent_id: governedSecretList.id, doc: { name: evalUser.id, type: "atom.rbac.user", role_id: readerRole.id } });
+
+  // Stamp a canary field on `settings/sign-in` for MC8 agent exclusion verification.
+  const signInAtom = await kernel.byUrn(SIGN_IN_SETTINGS_URN);
+  if (signInAtom !== null) {
+    await kernel.update(signInAtom.id, { doc: { ...signInAtom.doc, note: SIGN_IN_CANARY } });
+  }
+
+  // Build folder tree under `evalDir` cleanly and insert all corpus atoms.
+  const folderCache = new Map<string, Id>();
+  const ensureFolder = async (base: Id, segments: readonly string[]): Promise<Id> => {
+    let cur = base;
+    let key = base;
+    for (const seg of segments) {
+      key = `${key}/${seg}`;
+      const existing = folderCache.get(key);
+      if (existing !== undefined) {
+        cur = existing;
+      } else {
+        const created = await kernel.create({ parent_id: cur, doc: { name: seg, type: "atom.folder" } });
+        folderCache.set(key, created.id);
+        cur = created.id;
+      }
+    }
+    return cur;
+  };
+
+  const specs = buildCorpus();
+  const slugToId = new Map<string, Id>();
+  const idToSlug = new Map<Id, string>();
+  const secretAtomIds = new Set<Id>();
+
+  let englishVisible = 0;
+  let multilingualVisible = 0;
+  let hidden = 0;
+
+  for (const spec of specs) {
+    if (spec.visibility === "secret_folder") {
+      const parentId = await urn(spec.secretUrn!);
+      const atom = await kernel.create({ parent_id: parentId, doc: atomDocFor(spec) });
+      slugToId.set(spec.slug, atom.id);
+      idToSlug.set(atom.id, spec.slug);
+      secretAtomIds.add(atom.id);
+      hidden++;
+      continue;
+    }
+
+    let parentId: Id;
+    if (spec.visibility === "hidden_rbac") {
+      parentId = otherFolder.id;
+      hidden++;
+    } else if (spec.visibility === "hidden_parent") {
+      parentId = blockedParent.id;
+      hidden++;
+    } else {
+      parentId = await ensureFolder(evalDir.id, spec.folder);
+      if (spec.lang === "en") englishVisible++;
+      else multilingualVisible++;
+    }
+
+    const atom = await kernel.create({ parent_id: parentId, doc: atomDocFor(spec) });
+    slugToId.set(spec.slug, atom.id);
+    idToSlug.set(atom.id, spec.slug);
+
+    // Grant leaf `atom.get` under `blocked-parent` so SC10 ancestor checking is exercised directly.
+    if (spec.visibility === "hidden_parent") {
+      const leafList = await kernel.create({ parent_id: rbacId, doc: { name: atom.id, type: "atom.rbac" } });
+      await kernel.create({ parent_id: leafList.id, doc: { name: evalUser.id, type: "atom.rbac.user", role_id: readerRole.id } });
+    }
+  }
+
+  // Place a nested `eval.note` grandchild (with `search: true` text) under `sign-in` to exercise
+  // both descendant path-prefix blocking and `atom_text` / `atom_text_row` exclusion (W14).
+  const signInFolderId = await urn("sign-in");
+  const nestedHolder = await kernel.create({ parent_id: signInFolderId, doc: { name: "nested-secret-holder", type: "atom.folder" } });
+  const nestedTextSecret = await kernel.create({
+    parent_id: nestedHolder.id,
+    doc: {
+      name: SECRET_TEXT_NESTED_CANARY,
+      type: "eval.note",
+      summary: `Nested secret summary ${SECRET_TEXT_NESTED_CANARY}`,
+      body: `Nested secret body ${SECRET_TEXT_NESTED_CANARY} must never enter atom_text.`,
+    },
+  });
+  secretAtomIds.add(nestedHolder.id);
+  secretAtomIds.add(nestedTextSecret.id);
+  hidden += 2;
+
+  return {
+    adminId,
+    evalUserId: evalUser.id,
+    otherFolderId: otherFolder.id,
+    slugToId,
+    idToSlug,
+    secretAtomIds,
+    governedSecretListId: governedSecretList.id,
+    governedSecretGrantId: governedSecretGrant.id,
+    signInAtomId: signInAtom?.id ?? null,
+    corpusCounts: {
+      englishVisible,
+      multilingualVisible,
+      hidden,
+      oracleHidden: ORACLE_HIDDEN_ATOMS.length,
+      totalCreated: specs.length + 2,
+    },
+  };
+}
+
+async function runPrivacyGate(
+  kernel: Kernel,
+  storePath: string | null,
+  pgDbUrl: string | null,
+  built: BuiltStore,
+): Promise<EvalReport["privacy"]> {
+  const checks: PrivacyCheckResult[] = [];
+  const lowerSecCanaries = CANARY_PROBES.filter(p => p.kind === "secret_folder").map(p => p.canary.toLowerCase());
+
+  // 1. Direct derived-index audit (SQLite AND PostgreSQL): zero secret rows, count parity, and zero canary keys.
+  if (storePath !== null) {
+    const db = new Database(storePath, { readonly: true });
+    let leaks = 0;
+    let parityDiff = 0;
+    let keyCanaryHits = 0;
+    try {
+      const tables = ["name_key", "name_del", "name_row", "atom_text_row"] as const;
+      for (const table of tables) {
+        const stmt = db.prepare(`SELECT count(*) AS c FROM ${table} WHERE id = ?1`);
+        for (const id of built.secretAtomIds) {
+          const row = stmt.get(id) as { c: number };
+          leaks += row.c;
+        }
+      }
+      const nameRowCount = (db.prepare("SELECT count(*) AS c FROM name_row").get() as { c: number }).c;
+      const nameTextCount = (db.prepare("SELECT count(*) AS c FROM name_text_docsize").get() as { c: number }).c;
+      const atomRowCount = (db.prepare("SELECT count(*) AS c FROM atom_text_row").get() as { c: number }).c;
+      const atomTextCount = (db.prepare("SELECT count(*) AS c FROM atom_text_docsize").get() as { c: number }).c;
+      parityDiff = Math.abs(nameRowCount - nameTextCount) + Math.abs(atomRowCount - atomTextCount);
+
+      const nkStmt = db.prepare("SELECT count(*) AS c FROM name_key WHERE key LIKE ?1");
+      const ndStmt = db.prepare("SELECT count(*) AS c FROM name_del WHERE del LIKE ?1");
+      for (const tok of lowerSecCanaries) {
+        keyCanaryHits += (nkStmt.get(`%${tok}%`) as { c: number }).c;
+        keyCanaryHits += (ndStmt.get(`%${tok}%`) as { c: number }).c;
+      }
+    } finally {
+      db.close();
+    }
+    const ok = leaks === 0 && parityDiff === 0 && keyCanaryHits === 0;
+    checks.push({
+      name: "sqlite_secret_indexes_empty",
+      ok,
+      detail: ok
+        ? `0 rows across 4 derived tables for ${built.secretAtomIds.size} secret atoms, FTS5 row parity ok, 0 canary keys`
+        : `leaks=${leaks} parityDiff=${parityDiff} keyCanaryHits=${keyCanaryHits}`,
+    });
+  } else if (pgDbUrl !== null) {
+    const pg = createPostgresSql(parsePostgresUrl(pgDbUrl));
+    let leaks = 0;
+    let keyCanaryHits = 0;
+    try {
+      const secretIds = [...built.secretAtomIds];
+      for (const table of ["name_key", "name_del", "name_text", "atom_text"] as const) {
+        const rows = await pg<{ c: string }[]>`SELECT count(*)::text AS c FROM ${pg(table)} WHERE id = ANY(${pg.array(secretIds, "TEXT")})`;
+        leaks += Number(rows[0]?.c ?? 0);
+      }
+      for (const tok of lowerSecCanaries) {
+        const nk = await pg<{ c: string }[]>`SELECT count(*)::text AS c FROM name_key WHERE key LIKE ${`%${tok}%`}`;
+        const nd = await pg<{ c: string }[]>`SELECT count(*)::text AS c FROM name_del WHERE del LIKE ${`%${tok}%`}`;
+        keyCanaryHits += Number(nk[0]?.c ?? 0) + Number(nd[0]?.c ?? 0);
+      }
+    } finally {
+      await pg.close();
+    }
+    const ok = leaks === 0 && keyCanaryHits === 0;
+    checks.push({
+      name: "postgres_secret_indexes_empty",
+      ok,
+      detail: ok
+        ? `0 rows across 4 derived PG tables for ${built.secretAtomIds.size} secret atoms, 0 canary keys`
+        : `leaks=${leaks} keyCanaryHits=${keyCanaryHits}`,
+    });
+  }
+
+  // 2. Canary search queries (case-insensitive across name and doc) for evalUser and admin where required.
+  let canaryLeaks = 0;
+  const leakDetails: string[] = [];
+  for (const probe of CANARY_PROBES) {
+    const needle = probe.canary.toLowerCase();
+    const res = await kernel.reading(async tx => {
+      const also = await makeAlso(tx, { asAgent: probe.asAgent === true });
+      const own = (await directoryOf(tx, built.evalUserId))?.id;
+      return tx.findAs(built.evalUserId, "atom.get", probe.q, 20, also, own, "all");
+    });
+    if (res.atoms.some(a => a.name.toLowerCase().includes(needle) || JSON.stringify(a.doc).toLowerCase().includes(needle))) {
+      canaryLeaks++;
+      leakDetails.push(`${probe.id}(user)`);
+    }
+    if (probe.checkAsAdmin) {
+      const adminRes = await kernel.reading(async tx => {
+        const also = await makeAlso(tx, { asAgent: false });
+        return tx.findAs(built.adminId, "atom.get", probe.q, 20, also, undefined, "all");
+      });
+      if (adminRes.atoms.some(a => a.name.toLowerCase().includes(needle) || JSON.stringify(a.doc).toLowerCase().includes(needle))) {
+        canaryLeaks++;
+        leakDetails.push(`${probe.id}(admin)`);
+      }
+    }
+  }
+  checks.push({
+    name: "canary_zero_hits",
+    ok: canaryLeaks === 0,
+    detail: canaryLeaks === 0 ? `${CANARY_PROBES.length} canary probes returned 0 hits` : `leaked: ${leakDetails.join(", ")}`,
+  });
+
+  // 3. Non-vacuous `settings/sign-in` (MC8) check as admin: visible without `asAgent`, hidden with `asAgent`.
+  let signInOk = false;
+  let signInDetail = "settings/sign-in missing from seed";
+  if (built.signInAtomId !== null) {
+    const humanRes = await kernel.reading(async tx => {
+      const also = await makeAlso(tx, { asAgent: false });
+      return tx.findAs(built.adminId, "atom.get", "sign-in", 20, also, undefined, "names");
+    });
+    const agentRes = await kernel.reading(async tx => {
+      const also = await makeAlso(tx, { asAgent: true });
+      return tx.findAs(built.adminId, "atom.get", "sign-in", 20, also, undefined, "names");
+    });
+    const seenByHuman = humanRes.atoms.some(a => a.id === built.signInAtomId);
+    const seenByAgent = agentRes.atoms.some(a => a.id === built.signInAtomId);
+    signInOk = seenByHuman && !seenByAgent;
+    signInDetail = `admin(human)=${seenByHuman ? "found" : "missing"}, admin(agent)=${seenByAgent ? "LEAKED" : "blocked"}`;
+  }
+  checks.push({ name: "signin_settings_agent_ban", ok: signInOk, detail: signInDetail });
+
+  // 4. Governed-secret grant list + child grant excluded (with positive control without `also`).
+  const govControl = await kernel.reading(async tx => {
+    const vault = await tx.placeByUrn("vault");
+    return vault === null ? { atoms: [] } : tx.findAs(built.adminId, "atom.get", vault.id, 20, undefined, undefined, "all");
+  });
+  const govRes = await kernel.reading(async tx => {
+    const also = await makeAlso(tx, { asAgent: false });
+    const vault = await tx.placeByUrn("vault");
+    return vault === null ? { atoms: [] } : tx.findAs(built.adminId, "atom.get", vault.id, 20, also, undefined, "all");
+  });
+  const controlHit = govControl.atoms.some(a => a.id === built.governedSecretListId);
+  const govLeak = govRes.atoms.some(a => a.id === built.governedSecretListId || a.id === built.governedSecretGrantId);
+  const govOk = controlHit && !govLeak;
+  checks.push({
+    name: "governed_secret_excluded",
+    ok: govOk,
+    detail: `control=${controlHit ? "found" : "missing"}, filtered=${govLeak ? "LEAKED" : "excluded"}`,
+  });
+
+  // 5. Rank-stability oracle probe (SR7/SR12): assert expected visible slug IS found before
+  // insertion (non-vacuous), and exact ordered ID lists + passages stay identical after +9 hidden atoms.
+  const snapshotOracle = async () => {
+    const out: Array<{ id: string; ids: string[]; passages: string[] }> = [];
+    for (const probe of ORACLE_PROBES) {
+      const entry = await kernel.reading(async tx => {
+        const also = await makeAlso(tx, { asAgent: false });
+        const own = (await directoryOf(tx, built.evalUserId))?.id;
+        const found = await tx.findAs(built.evalUserId, "atom.get", probe.q, 20, also, own, probe.in);
+        const qWords = wordsOf(strip(probe.q));
+        const cache = new Map<string, SearchPath[]>();
+        const passages: string[] = [];
+        for (const atom of found.atoms) {
+          if (atom.found === "text") {
+            let paths = cache.get(atom.type);
+            if (paths === undefined) {
+              paths = await tx.searchPathsOf(atom.type);
+              cache.set(atom.type, paths);
+            }
+            passages.push(buildPassage(atom.doc, paths, qWords).passage);
+          } else {
+            passages.push("");
+          }
+        }
+        return { id: probe.id, ids: found.atoms.map(a => a.id), passages };
+      });
+      out.push(entry);
+    }
+    return out;
+  };
+
+  const before = await snapshotOracle();
+  for (const spec of ORACLE_HIDDEN_ATOMS) {
+    await kernel.create({ parent_id: built.otherFolderId, doc: atomDocFor(spec) });
+  }
+  const after = await snapshotOracle();
+
+  const oracleMismatches: string[] = [];
+  for (let i = 0; i < before.length; i++) {
+    const probe = ORACLE_PROBES[i]!;
+    const expectedId = built.slugToId.get(probe.expectedVisibleSlug);
+    const b = before[i]!;
+    const a = after[i]!;
+    if (expectedId === undefined || !b.ids.includes(expectedId)) {
+      oracleMismatches.push(`${b.id}(missing-expected)`);
+    } else if (JSON.stringify(b.ids) !== JSON.stringify(a.ids) || JSON.stringify(b.passages) !== JSON.stringify(a.passages)) {
+      oracleMismatches.push(`${b.id}(shifted)`);
+    }
+  }
+  checks.push({
+    name: "oracle_rank_stability",
+    ok: oracleMismatches.length === 0,
+    detail:
+      oracleMismatches.length === 0
+        ? `${ORACLE_PROBES.length} non-empty oracle queries unchanged after +${ORACLE_HIDDEN_ATOMS.length} hidden atoms`
+        : oracleMismatches.join(", "),
+  });
+
+  return { ok: checks.every(c => c.ok), checks };
+}
+
+async function runScaleBench(targetAtoms: number, pgUrl?: string): Promise<ScaleMetrics> {
+  const dir = pgUrl === undefined ? mkdtempSync(join(tmpdir(), "atom-find-scale-")) : null;
+  const storePath = dir !== null ? join(dir, "scale.sqlite") : null;
+  const pgTmp = pgUrl !== undefined ? await createTempPgDb(pgUrl) : null;
+  const loc = storePath ?? pgTmp!.url;
+
+  try {
+    let kernel: Kernel | null = await Kernel.open(loc, { durability: "normal", unindexed: [...SECRET_FOLDERS] });
+    let insertMs = 0;
+    const latencies: number[] = [];
+    try {
+      await loadSnapshot(asModel(kernel), await readSnapshot(Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url))));
+      const typesId = (await kernel.byUrn("types"))!.id;
+      const usersId = (await kernel.byUrn("users"))!.id;
+      const rolesId = (await kernel.byUrn("roles"))!.id;
+      const rbacId = (await kernel.byUrn("rbac"))!.id;
+      const userDirsId = (await kernel.byUrn("userdirs"))!.id;
+
+      await kernel.create({
+        parent_id: typesId,
+        doc: {
+          name: "scale.note",
+          type: "atom.type",
+          paths: [{ name: "body", type: "string", optional: true, search: true }],
+        },
+      });
+      const user = await kernel.create({ parent_id: usersId, doc: { name: "scale@example.com", type: "atom.user" } });
+      const ownDir = await kernel.create({ parent_id: userDirsId, doc: { name: user.id, type: "atom.user.directory" } });
+      const role = await kernel.create({ parent_id: rolesId, doc: { name: "scale-reader", type: "atom.role" } });
+      await kernel.create({ parent_id: role.id, doc: { name: (await kernel.byUrn("permission/atom.get"))!.id, type: "atom.role.permission" } });
+      await kernel.create({ parent_id: role.id, doc: { name: (await kernel.byUrn("permission/atom.list"))!.id, type: "atom.role.permission" } });
+      const list = await kernel.create({ parent_id: rbacId, doc: { name: ownDir.id, type: "atom.rbac" } });
+      await kernel.create({ parent_id: list.id, doc: { name: user.id, type: "atom.rbac.user", role_id: role.id } });
+
+      const words = ["sqlite", "postgres", "vector", "graph", "backup", "security", "search", "cluster", "agent", "token", "deploy", "cache"];
+      const t0 = nowMs();
+      const batch = 500;
+      for (let i = 0; i < targetAtoms; i += batch) {
+        const end = Math.min(targetAtoms, i + batch);
+        await kernel.transaction(async tx => {
+          for (let j = i; j < end; j++) {
+            const w1 = words[j % words.length]!;
+            const w2 = words[(j * 7) % words.length]!;
+            await tx.create({
+              parent_id: ownDir.id,
+              doc: {
+                name: `${w1}-note-${j}`,
+                type: "scale.note",
+                body: `Synthetic document ${j} covering ${w1} and ${w2} operations, indexing, latency, and recovery.`,
+              },
+            });
+          }
+        });
+      }
+      insertMs = nowMs() - t0;
+
+      // Latency probes (40 mixed name + text + typo queries).
+      const probes = [
+        "sqlite",
+        "postgres",
+        "vector-note-42",
+        "graph backup",
+        "security search",
+        "clustr",
+        "agent token",
+        "deploy cache",
+      ];
+      for (let round = 0; round < 5; round++) {
+        for (const q of probes) {
+          const s = nowMs();
+          await kernel.reading(async tx => {
+            const also = await makeAlso(tx, { asAgent: false });
+            return tx.findAs(user.id, "atom.get", q, 20, also, ownDir.id, "all");
+          });
+          latencies.push(nowMs() - s);
+        }
+      }
+    } finally {
+      if (kernel !== null) {
+        await kernel.close();
+        kernel = null;
+      }
+    }
+
+    // Measure full SQLite index rebuild time by clearing `name_index` fold fingerprint & reopening.
+    let rebuildMs: number | null = null;
+    let dbMiB: number | null = null;
+    if (storePath !== null) {
+      const rawDb = new Database(storePath);
+      try {
+        const updated = rawDb.run("UPDATE store SET value = json_set(value, '$.fold', '') WHERE name = 'name_index'");
+        if (updated.changes !== 1) throw new Error(`Expected 1 name_index row updated, got ${updated.changes}`);
+      } finally {
+        rawDb.close();
+      }
+      const rb0 = nowMs();
+      const reopened = await Kernel.open(storePath, { durability: "normal", unindexed: [...SECRET_FOLDERS] });
+      try {
+        rebuildMs = Number((nowMs() - rb0).toFixed(1));
+      } finally {
+        await reopened.close();
+      }
+      dbMiB = Number((statSync(storePath).size / (1024 * 1024)).toFixed(2));
+    }
+
+    return {
+      atoms: targetAtoms,
+      dbMiB,
+      insertAtomsPerSec: Math.round(targetAtoms / (insertMs / 1000)),
+      rebuildMs,
+      p50Ms: percentile(latencies, 0.5),
+      p99Ms: percentile(latencies, 0.99),
+      queriesRun: latencies.length,
+    };
+  } finally {
+    if (pgTmp !== null) await pgTmp.drop();
+    if (dir !== null) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Executes the full English-first evaluation harness and privacy gate. */
+export async function runEval(options: RunEvalOptions = {}): Promise<EvalReport> {
+  const scale = options.scale ?? 0;
+  const pgUrl = options.pgUrl?.trim() || undefined;
+  const dir = pgUrl === undefined ? mkdtempSync(join(tmpdir(), "atom-find-eval-")) : null;
+  const storePath = dir !== null ? join(dir, "eval.sqlite") : null;
+  const pgTmp = pgUrl !== undefined ? await createTempPgDb(pgUrl) : null;
+  const loc = storePath ?? pgTmp!.url;
+
+  try {
+    const kernel = await Kernel.open(loc, { durability: "normal", unindexed: [...SECRET_FOLDERS] });
+    try {
+      const built = await seedEvalStore(kernel);
+      const outcomes: QueryOutcome[] = [];
+      const canarySetLower = [
+        ...new Set([
+          ...CANARY_PROBES.map(p => p.canary.toLowerCase()),
+          ...ORACLE_HIDDEN_ATOMS.map((_, i) => `oracleprobe${i}`),
+          SIGN_IN_CANARY.toLowerCase(),
+        ]),
+      ];
+      let passageCanaryLeak = false;
+
+      for (const spec of EVAL_QUERIES) {
+        const t0 = nowMs();
+        const res = await kernel.reading(async tx => {
+          const also = await makeAlso(tx, { asAgent: false });
+          const own = (await directoryOf(tx, built.evalUserId))?.id;
+          const found = await tx.findAs(built.evalUserId, "atom.get", spec.q, 20, also, own, spec.in);
+          const qWords = wordsOf(strip(spec.q));
+          const pathsCache = new Map<string, SearchPath[]>();
+          const passages: string[] = [];
+          for (const atom of found.atoms) {
+            if (atom.found === "text") {
+              let paths = pathsCache.get(atom.type);
+              if (paths === undefined) {
+                paths = await tx.searchPathsOf(atom.type);
+                pathsCache.set(atom.type, paths);
+              }
+              passages.push(buildPassage(atom.doc, paths, qWords).passage);
+            }
+          }
+          return { found, passages };
+        });
+        const latencyMs = Number((nowMs() - t0).toFixed(3));
+
+        for (const p of res.passages) {
+          const lower = p.toLowerCase();
+          if (canarySetLower.some(c => lower.includes(c))) passageCanaryLeak = true;
+        }
+        for (const a of res.found.atoms) {
+          const lowerName = a.name.toLowerCase();
+          const lowerDoc = JSON.stringify(a.doc).toLowerCase();
+          if (canarySetLower.some(c => lowerName.includes(c) || lowerDoc.includes(c))) passageCanaryLeak = true;
+        }
+
+        const topSlugs = res.found.atoms.map(a => built.idToSlug.get(a.id) ?? `unknown:${a.id}`);
+        outcomes.push({
+          id: spec.id,
+          slice: spec.slice,
+          blocking: spec.blocking,
+          q: spec.q,
+          latencyMs,
+          returnedCount: res.found.atoms.length,
+          more: res.found.more,
+          recall5: recallAtK(topSlugs, spec.relevance, 5),
+          recall10: recallAtK(topSlugs, spec.relevance, 10),
+          mrr10: mrrAtK(topSlugs, spec.relevance, 10),
+          ndcg10: ndcgAtK(topSlugs, spec.relevance, 10),
+          topSlugs: topSlugs.slice(0, 10),
+        });
+      }
+
+      const agg = aggregateMetrics(outcomes);
+      const privacy = await runPrivacyGate(kernel, storePath, pgTmp?.url ?? null, built);
+      privacy.checks.push({
+        name: "passage_no_canary",
+        ok: !passageCanaryLeak,
+        detail: passageCanaryLeak ? "canary substring leaked in returned name/doc/passage" : "0 canary substrings across all query names/docs/passages",
+      });
+      privacy.ok = privacy.checks.every(c => c.ok);
+
+      const scaleMetrics = scale > 0 ? await runScaleBench(scale, pgUrl) : null;
+
+      return {
+        backend: pgUrl !== undefined ? "postgres" : "sqlite",
+        format: FORMAT,
+        bunVersion: Bun.version,
+        platform: process.platform,
+        arch: process.arch,
+        timestamp: new Date().toISOString(),
+        corpus: built.corpusCounts,
+        english: agg.english,
+        multilingual: agg.multilingual,
+        privacy,
+        scale: scaleMetrics,
+        outcomes,
+      };
+    } finally {
+      await kernel.close();
+    }
+  } finally {
+    if (pgTmp !== null) await pgTmp.drop();
+    if (dir !== null) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function fmtRow(m: SliceMetrics): string {
+  const name = m.slice.padEnd(22);
+  const tag = m.blocking ? "   " : "nb ";
+  return `${name} ${tag} n=${String(m.queries).padStart(3)}  R@5=${m.recall5.toFixed(3)}  R@10=${m.recall10.toFixed(3)}  MRR@10=${m.mrr10.toFixed(3)}  nDCG@10=${m.ndcg10.toFixed(3)}  p50=${m.p50Ms.toFixed(2)}ms  p99=${m.p99Ms.toFixed(2)}ms`;
+}
+
+function printSummary(report: EvalReport): void {
+  console.log(`Find Evaluation Baseline (${report.backend}, format ${report.format}, Bun ${report.bunVersion}, ${report.platform}/${report.arch})`);
+  console.log(
+    `Corpus: ${report.corpus.englishVisible} EN visible | ${report.corpus.multilingualVisible} multilingual (non-blocking) | ${report.corpus.hidden} hidden/secret (+${report.corpus.oracleHidden} oracle probes)`,
+  );
+  console.log("");
+  console.log(fmtRow(report.english.overall));
+  console.log("-".repeat(108));
+  for (const s of report.english.slices) console.log(fmtRow(s));
+  console.log("-".repeat(108));
+  console.log(`${fmtRow(report.multilingual)}  (non-blocking)`);
+  console.log("");
+  console.log(`Privacy gate: ${report.privacy.ok ? "PASS" : "FAIL"}`);
+  for (const c of report.privacy.checks) {
+    console.log(`  [${c.ok ? "PASS" : "FAIL"}] ${c.name}: ${c.detail}`);
+  }
+  if (report.scale !== null) {
+    console.log("");
+    console.log(
+      `Scale (${report.scale.atoms.toLocaleString("en")} atoms): insert=${report.scale.insertAtomsPerSec.toLocaleString("en")}/s  p50=${report.scale.p50Ms.toFixed(2)}ms  p99=${report.scale.p99Ms.toFixed(2)}ms  db=${report.scale.dbMiB === null ? "n/a" : `${report.scale.dbMiB} MiB`}  rebuild=${report.scale.rebuildMs === null ? "n/a" : `${report.scale.rebuildMs}ms`}`,
+    );
+  }
+}
+
+if (import.meta.main) {
+  const args = Bun.argv.slice(2);
+  let jsonOut = false;
+  let jsonlPath: string | null = null;
+  let scale = 10_000;
+  let pgUrl = process.env.AVIOOS_TEST_POSTGRES?.trim() || undefined;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--json") jsonOut = true;
+    else if (arg === "--no-scale") scale = 0;
+    else if (arg === "--scale") {
+      const next = args[++i];
+      const parsed = next === undefined ? Number.NaN : Number(next);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        console.error("--scale requires a non-negative integer");
+        process.exit(1);
+      }
+      scale = parsed;
+    } else if (arg === "--jsonl") {
+      const next = args[++i];
+      if (!next) {
+        console.error("--jsonl requires an output file path");
+        process.exit(1);
+      }
+      jsonlPath = next;
+    } else if (arg === "--pg") {
+      const next = args[++i];
+      if (!next) {
+        console.error("--pg requires a PostgreSQL URL (prefer AVIOOS_TEST_POSTGRES to keep credentials out of argv)");
+        process.exit(1);
+      }
+      pgUrl = next;
+    } else {
+      console.error(`Unknown argument: ${arg}`);
+      process.exit(1);
+    }
+  }
+
+  const report = await runEval({ scale, pgUrl });
+  if (jsonlPath !== null) {
+    const lines = [
+      ...report.outcomes.map(o => JSON.stringify({ kind: "query", ...o })),
+      JSON.stringify({
+        kind: "summary",
+        backend: report.backend,
+        format: report.format,
+        bunVersion: report.bunVersion,
+        english: report.english,
+        multilingual: report.multilingual,
+        privacy: report.privacy,
+        scale: report.scale,
+      }),
+    ];
+    writeFileSync(jsonlPath, `${lines.join("\n")}\n`);
+  }
+
+  if (jsonOut) console.log(JSON.stringify(report, null, 2));
+  else printSummary(report);
+
+  if (!report.privacy.ok) process.exit(1);
+}

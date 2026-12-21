@@ -1,0 +1,25 @@
+# Find Evaluation Harness (`#235`)
+
+English-first synthetic benchmark and privacy gate for Epic `#233` (see `.justai/expert/plan/find-anything.md`).
+Contains zero real user data and makes zero product code changes.
+
+## Run
+
+```sh
+bun bench/find-eval/run.ts                      # English-first eval + privacy gate + 10k SQLite scale
+bun bench/find-eval/run.ts --no-scale           # fast eval + privacy gate only
+bun bench/find-eval/run.ts --scale 50000        # custom scale count
+bun bench/find-eval/run.ts --json               # full JSON report on stdout
+bun bench/find-eval/run.ts --jsonl out.jsonl    # write per-query + summary JSONL
+AVIOOS_TEST_POSTGRES=... bun bench/find-eval/run.ts  # run against a temporary PostgreSQL database (keeps credentials out of argv)
+bun test bench/find-eval/eval.test.ts           # automated invariants, metrics, and privacy gate
+```
+
+## Layout
+
+- `types.ts` — dataset, metrics, privacy gate, and report types.
+- `corpus.ts` — deterministic synthetic corpus (`228` English visible atoms across nested folders, `24` non-blocking multilingual smoke atoms, `12` RBAC-hidden atoms, `10` blocked-parent atoms exercising `SC10`, `11` `SECRET_FOLDERS` sentinels, `9` oracle-probe atoms, plus `SECRET_TEXT_NESTED_CANARY` and `SIGN_IN_CANARY` constants placed by `run.ts`).
+- `queries.ts` — `>= 100` labeled English queries across 9 blocking slices (`exact`, `prefix`, `substring`, `typo`, `stemming`, `paraphrase`, `code`, `scoped`, `graph`), `16` non-blocking multilingual queries (`SC9`/`SR1`), canary probes, and oracle probes.
+- `metrics.ts` — `Recall@k`, `MRR@k`, `nDCG@k`, nearest-rank percentile, and slice aggregation.
+- `run.ts` — SQLite/PostgreSQL evaluation runner, 6-check privacy gate (incl. positive controls and `atom_text`/grandchild exclusion), and scale/rebuild benchmark.
+- `eval.test.ts` — fast Bun test verifying dataset invariants, metric math, privacy gate, and optional PostgreSQL parity (`AVIOOS_TEST_POSTGRES`).
