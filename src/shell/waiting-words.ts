@@ -73,7 +73,10 @@ export const WAITING_WORDS = {
   notifyTurnOn: "Turn on",
   notifyTryAgain: "Try again",
   notifyNotNow: "Not now",
+  notifyOk: "OK",
+  notifyManageInYou: "Manage in You",
+  notifyOff: "Notifications are off for this Mac. Turn them on in You › Notifications.",
   notifyEnabled: "Notifications are on for this Mac.",
-  notifyDenied: "Notifications are turned off in System Settings.",
+  notifyDenied: "Notifications for avioos are turned off in System Settings › Notifications.",
   notifyRequestFailed: "macOS couldn’t turn on notifications for avioos. Check System Settings › Notifications, or reinstall avioos.",
 } as const;
