@@ -4,16 +4,20 @@
 
 import { AtomError, NAME_LIMIT, PAGE_BYTES, type Atom, type Id, type JsonObject } from "../../../contract/model";
 import type { Kernel, KernelReader, Place } from "../../kernel/kernel";
-import { may } from "../asker";
+import { may, recorded, type Asker } from "../asker";
 import type { AskerOf } from "../atoms";
+import { RUN } from "../gateway/places";
 import { REGISTRY } from "../registry/places";
+import { runOf } from "../runs/places";
+import { runIn, type Run } from "../runs/said";
 import { answer, type Handler } from "../serve";
 import { formatLastFiring } from "../triggers/asked";
 import { firingsOf, isTrigger, TRIGGERS_AT_MOST, triggersOf } from "../triggers/places";
-import { firingOf, recordOf, takingOf, type Firing, type Took } from "../triggers/record";
+import { firingOf, historyOf, recordOf, takingOf, type Firing, type Took } from "../triggers/record";
 import { nextAfter, saidOf } from "../triggers/said";
 import { canSeeAgents, canSeeProcesses, createBudgetedAccess, isActiveAdministrator, requireActivityReader, type BudgetedAccess } from "./access";
 import { sealTriggerCursor, unsealTriggerCursor } from "./cursor";
+import { effectiveOf } from "./runs";
 
 export const TRIGGERS_PAGE_DEFAULT = 50;
 export const TRIGGERS_PAGE_LIMIT = 100;
@@ -33,13 +37,58 @@ export interface TriggersActivityDeps {
 
 interface TriggerFormatCtx {
   kernel: KernelReader;
+  asker: Asker;
+  admin: boolean;
   access: BudgetedAccess;
   firingsId: Id | null;
   registryId: Id | null;
   inFirst1000: (name: string) => boolean;
   entryPlaceByRef: Map<string, Place | null>;
+  runStateById: Map<string, Run["state"] | null>;
   now: number;
   longest: number;
+  includeDetail: boolean;
+}
+
+/**
+ * AC4 (#206): resolves the live effective state of a waiting run linked from a trigger firing,
+ * gated strictly on `run.how === "trigger" && run.source === triggerId` so malformed or foreign
+ * run IDs can never leak state across sources.
+ */
+async function liveRunStateOf(ctx: TriggerFormatCtx, triggerId: Id, runId: string): Promise<Run["state"] | null> {
+  const cacheKey = `${triggerId}\0${runId}`;
+  const cached = ctx.runStateById.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const found = await runOf(ctx.kernel, runId);
+  let state: Run["state"] | null = null;
+  if (found !== null && found.source.name === triggerId) {
+    const run = runIn(found.run);
+    if (run !== null && run.how === "trigger" && run.source === triggerId) {
+      state = effectiveOf(run, ctx.now).state;
+    }
+  }
+  ctx.runStateById.set(cacheKey, state);
+  return state;
+}
+
+async function formatTriggerFiring(
+  ctx: TriggerFormatCtx,
+  triggerId: Id,
+  entry: Firing | Took | null,
+  opts: { getsEntry: boolean; hasPlace: boolean },
+): Promise<JsonObject | null> {
+  const formatted = formatLastFiring(entry, {
+    now: ctx.now,
+    longest: ctx.longest,
+    getsEntry: opts.getsEntry,
+    hasPlace: opts.hasPlace,
+  });
+  if (formatted === null) return null;
+  if (entry !== null && entry.came === "waiting" && entry.run !== undefined) {
+    const runState = await liveRunStateOf(ctx, triggerId, entry.run);
+    if (runState !== null) formatted.run_state = runState;
+  }
+  return formatted;
 }
 
 /**
@@ -101,6 +150,37 @@ async function formatTriggerItem(
       : null
     : firingOf(record);
 
+  const firingOpts = { getsEntry, hasPlace: placeInfo !== null };
+  const lastFormatted = await formatTriggerFiring(ctx, trigger.id, lastRaw, firingOpts);
+
+  let recentFormatted: JsonObject[] | undefined;
+  let canEdit: boolean | undefined;
+  let canDelete: boolean | undefined;
+  if (ctx.includeDetail) {
+    const priorRaw: Array<Firing | Took> = byChange
+      ? taking !== null && taking.of === trigger.revision
+        ? (taking.history ?? [])
+        : []
+      : historyOf(record);
+    recentFormatted = [];
+    if (lastFormatted !== null) recentFormatted.push(lastFormatted);
+    for (const prior of priorRaw) {
+      const formatted = await formatTriggerFiring(ctx, trigger.id, prior, firingOpts);
+      if (formatted !== null) recentFormatted.push(formatted);
+    }
+
+    // AC4 (#206): detail action gates matching `PATCH /api/v1/atoms/:id` + `TR4` (`written.ts`) & `DELETE` (`AG3`/`MC8`).
+    const isAgent = ctx.asker.agent !== undefined || recorded(ctx.asker)?.agent === true;
+    const hasFlowRun = ctx.admin && (ctx.asker.scope === undefined || ctx.asker.scope.permissions.includes(RUN));
+    canEdit =
+      says !== null &&
+      hasFlowRun &&
+      getsEntry &&
+      (!byChange || placeInfo !== null) &&
+      (await may(ctx.kernel, ctx.asker, "atom.edit", triggerPlace.id));
+    canDelete = !isAgent && (await may(ctx.kernel, ctx.asker, "atom.delete", triggerPlace.id));
+  }
+
   const item: JsonObject = {
     trigger: {
       id: trigger.id,
@@ -129,12 +209,10 @@ async function formatTriggerItem(
           },
         }
       : {}),
-    last: formatLastFiring(lastRaw, {
-      now: ctx.now,
-      longest: ctx.longest,
-      getsEntry,
-      hasPlace: placeInfo !== null,
-    }),
+    last: lastFormatted,
+    ...(recentFormatted !== undefined ? { recent: recentFormatted } : {}),
+    ...(canEdit !== undefined ? { can_edit: canEdit } : {}),
+    ...(canDelete !== undefined ? { can_delete: canDelete } : {}),
   };
   return item;
 }
@@ -180,13 +258,17 @@ export function listActivityTriggers(at: TriggersActivityDeps): Handler {
       const access = await createBudgetedAccess(tx, asker, LOOKUPS_AT_MOST);
       const ctx: TriggerFormatCtx = {
         kernel: tx,
+        asker,
+        admin,
         access,
         firingsId: (await firingsOf(tx))?.id ?? null,
         registryId: (await tx.placeByUrn(REGISTRY))?.id ?? null,
         inFirst1000,
         entryPlaceByRef: new Map(),
+        runStateById: new Map(),
         now: at.now(),
         longest: at.longest,
+        includeDetail: false,
       };
 
       const triggersOut: JsonObject[] = [];
@@ -307,18 +389,23 @@ export function getActivityTrigger(at: TriggersActivityDeps): Handler {
       const trigger = await tx.get(place.id);
       if (trigger === null) throw new AtomError("atom.not_found");
 
+      const admin = await isActiveAdministrator(tx, asker);
       const firstNames = await tx.namesOfChildren(root.id, TRIGGERS_AT_MOST);
       const inFirst1000 = (name: string): boolean => firstNames.length < TRIGGERS_AT_MOST || firstNames.includes(name);
       const access = await createBudgetedAccess(tx, asker, LOOKUPS_AT_MOST);
       const ctx: TriggerFormatCtx = {
         kernel: tx,
+        asker,
+        admin,
         access,
         firingsId: (await firingsOf(tx))?.id ?? null,
         registryId: (await tx.placeByUrn(REGISTRY))?.id ?? null,
         inFirst1000,
         entryPlaceByRef: new Map(),
+        runStateById: new Map(),
         now: at.now(),
         longest: at.longest,
+        includeDetail: true,
       };
       return (await formatTriggerItem(ctx, trigger, place, true))!;
     });

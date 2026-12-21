@@ -50,7 +50,7 @@ function firstAfterRun(sorted: readonly Known[], cursor: RunActivityCursor): num
 }
 
 /** AC2: computes effective state & leg with `ends <= now` precedence over `until <= now`. */
-function effectiveOf(run: Pick<Run, "state" | "leg" | "ends" | "until">, now: number): { state: Run["state"]; leg: number } {
+export function effectiveOf(run: Pick<Run, "state" | "leg" | "ends" | "until">, now: number): { state: Run["state"]; leg: number } {
   if (!isOver(run.state)) {
     if (run.ends <= now) return { state: "expired", leg: run.leg };
     if (run.state === "waiting" && run.until !== undefined && run.until <= now) {

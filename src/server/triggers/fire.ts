@@ -13,7 +13,7 @@ import type { Runs, Unkept } from "../runs/open";
 import { askConfigOf } from "../runs/roles";
 import type { Log } from "../serve";
 import { firingsOf, isTrigger, TRIGGERS_AT_MOST, triggersOf } from "./places";
-import { cameOf, docOf, firingOf, recordOf, type Firing, type Why } from "./record";
+import { cameOf, docOf, firingOf, historyOf, RECENT_FIRINGS_AT_MOST, recordOf, type Firing, type Why } from "./record";
 import { dueBy, nextAfter, saidOf, type ByTime } from "./said";
 
 /** TR5: how often an Atom reads the triggers, and how often it looks whether one is due. */
@@ -52,6 +52,8 @@ interface Claimed {
   ran: Ran | null;
   /** The record as the claim left it: what a later write of it expects (R12). */
   record: Atom;
+  /** Prior firings preserved on this trigger's record. */
+  history: Firing[];
 }
 
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -158,24 +160,28 @@ export function openFires(at: FiringAt): Fires {
     said.delete(`written ${id}`);
     said.delete(`ahead ${id}`);
     const firing: Firing = nothing === null ? { due, began: now, took: null, came: "running" } : { due, began: now, took: 0, came: "nothing", why: nothing };
+    const prevHistory = historyOf(record);
+    const nextHistory = last !== null ? [last, ...prevHistory].slice(0, RECENT_FIRINGS_AT_MOST - 1) : prevHistory;
     let kept: Atom;
     try {
       // Alone among the claims of this look: refused, it is undone alone.
       kept = await tx.transaction(async inner =>
-        record === null ? await inner.create({ parent_id: firings.id, doc: docOf(id, firing) }) : await inner.update(record.id, { doc: docOf(id, firing), expecting: record.revision }),
+        record === null
+          ? await inner.create({ parent_id: firings.id, doc: docOf(id, firing, nextHistory) })
+          : await inner.update(record.id, { doc: docOf(id, firing, nextHistory), expecting: record.revision }),
       );
     } catch (error) {
       if (isRefused(error)) return null;
       throw error;
     }
-    return { trigger, said: says, due, began: now, ran: nothing === null ? (ran as Ran) : null, record: kept };
+    return { trigger, said: says, due, began: now, ran: nothing === null ? (ran as Ran) : null, record: kept, history: nextHistory };
   }
 
   /** TR9: what the run came to is written where the record is still as the claim left it; else it is another firing's, or gone. RN4: of a leg that waits, `within` the transaction that makes its run. */
   async function ended(claimed: Claimed, firing: Firing, within?: (write: (tx: WriteTx) => Promise<void>) => Promise<void>): Promise<void> {
     if (stopped) return;
     const write = async (tx: KernelWriter): Promise<void> => {
-      await tx.update(claimed.record.id, { doc: docOf(claimed.trigger.id, firing), expecting: claimed.record.revision });
+      await tx.update(claimed.record.id, { doc: docOf(claimed.trigger.id, firing, claimed.history), expecting: claimed.record.revision });
     };
     try {
       if (within === undefined) await write(kernel);

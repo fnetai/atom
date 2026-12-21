@@ -7,6 +7,7 @@ import type { Id } from "../../contract/model";
 import { LINK_GONE, VIEW_GONE } from "../shell/words";
 import {
   durationSummary,
+  effectiveFiringInfo,
   filterWords,
   firingOutcomeInfo,
   processSourceHeadline,
@@ -18,7 +19,8 @@ import {
   whySentence,
 } from "../shell/activity-words";
 import { archive } from "./registry/files/testing";
-import { runOf } from "./runs/places";
+import { chance, runOf } from "./runs/places";
+import { docOf as runDocOf } from "./runs/said";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
@@ -641,8 +643,156 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     expect(procCheck.items).toBeGreaterThanOrEqual(1);
     expect(procCheck.buttonsInList).toBe(0);
     expect(procCheck.text).toContain(PKG);
-    expect(procCheck.text).toMatch(/\d+ of \d+ runs/);
+    expect(procCheck.text).toMatch(/\d+ \/ \d+ active/);
+    expect(procCheck.text).toContain("if unused");
   }, 40_000);
+
+  test("AC11 (#206) Trigger pause/resume, destructive remove sheet, recent runs, live run_state, Latest version, and viewer gate", async () => {
+    if (!page) return;
+    const k = atom!.kernel;
+    const triggersRoot = (await triggersOf(k))!;
+    const firingsRoot = (await firingsOf(k))!;
+
+    // Create a trigger targeting version "*" (should render as "Latest") with a finished waiting run + prior returned firing.
+    const starRes = await adminApi("POST", "/api/v1/atoms", {
+      parent_id: triggersRoot.id,
+      doc: { name: "Latest runner", type: "trigger", every: 3600, runs: { of: PKG, version: "*", flow: "wait_plain" } },
+    });
+    expect(starRes.status).toBe(201);
+    const starId = starRes.body.id as Id;
+
+    // Create a real finished run owned by `starId` (22-char ID + `run/<id>` urn per RN3) so live `run_state` resolves to `"returned"`.
+    const runsRoot = (await k.byUrn("runs"))!;
+    const sourceFolder = await k.create({ parent_id: runsRoot.id, doc: { name: starId, type: "run.source" } });
+    const now = Date.now();
+    const endedRunId = chance();
+    const entryAtom = (await k.child((await k.child((await k.byUrn("registry"))!.id, "@acme"))!.id, "act-shell"))!;
+    await k.create({
+      parent_id: sourceFolder.id,
+      urn: `run/${endedRunId}`,
+      doc: runDocOf({
+        id: endedRunId,
+        source: starId,
+        how: "trigger",
+        by: adminId,
+        entry: entryAtom.id,
+        version: "1.0.0",
+        digest: "sha256-" + "0".repeat(64),
+        file: "package/dist/host/esm/index.js",
+        flow: "wait_plain",
+        scope: "@acme",
+        params: {},
+        began: now - 20_000,
+        over: now - 5_000,
+        ends: now + 60_000,
+        leg: 2,
+        again: 0,
+        state: "returned",
+      }),
+    });
+    await k.create({
+      parent_id: firingsRoot.id,
+      doc: {
+        name: starId,
+        type: "trigger.firing",
+        due: new Date(now - 20_000).toISOString(),
+        began: new Date(now - 20_000).toISOString(),
+        took: null,
+        came: "waiting",
+        run: endedRunId,
+        history: [
+          {
+            due: new Date(now - 3_620_000).toISOString(),
+            began: new Date(now - 3_620_000).toISOString(),
+            took: 42,
+            came: "returned",
+          },
+        ],
+      },
+    });
+
+    await resize(page, 1280, 800, false, "light");
+    await browserSignIn(page, ADMIN);
+    await page.go(`${origin}/activity/triggers/${starId}`);
+    expect(await page.until(`!!document.querySelector('[data-live-id="${starId}"]') && document.querySelector(".activity-detail .activity-title")?.textContent.includes("Latest runner")`)).toBe(true);
+
+    // 1. Live `run_state` ("Finished", not stale "Waiting") in BOTH list row & detail, "Latest" (not "*"), and Recent runs (1 clickable + 1 static).
+    const detailCheck = await page.evaluate<{
+      listRowHasFinished: boolean;
+      detailText: string;
+      versionText: string;
+      recentButtons: number;
+      recentStatic: number;
+      hasPause: boolean;
+      hasRemove: boolean;
+    }>(`(() => {
+      const listRow = document.querySelector('[data-live-id="${starId}"]');
+      const detail = document.querySelector(".activity-detail");
+      const dts = Array.from(detail.querySelectorAll("dt"));
+      const verDt = dts.find(d => d.textContent.trim() === "Version");
+      const recentSec = document.querySelector('section[aria-labelledby="trigger-recent"]');
+      return {
+        listRowHasFinished: !!listRow && listRow.textContent.includes("Finished") && !listRow.textContent.includes("Waiting"),
+        detailText: detail.textContent,
+        versionText: verDt?.nextElementSibling?.textContent.trim() ?? "",
+        recentButtons: recentSec ? recentSec.querySelectorAll("button.row").length : -1,
+        recentStatic: recentSec ? recentSec.querySelectorAll("li.trigger-recent-row").length : -1,
+        hasPause: detail.textContent.includes("Pause trigger"),
+        hasRemove: detail.textContent.includes("Remove trigger"),
+      };
+    })()`);
+    expect(detailCheck.listRowHasFinished).toBe(true);
+    expect(detailCheck.versionText).toBe("Latest");
+    expect(detailCheck.detailText).toContain("Finished");
+    expect(detailCheck.detailText).toContain("Open run");
+    expect(detailCheck.detailText).toContain("Recent runs");
+    expect(detailCheck.detailText).toContain("42 ms");
+    expect(detailCheck.recentButtons).toBe(1);
+    expect(detailCheck.recentStatic).toBe(1);
+    expect(detailCheck.hasPause).toBe(true);
+    expect(detailCheck.hasRemove).toBe(true);
+
+    // 2. Non-admin viewer sees NEITHER Pause/Resume NOR Remove trigger.
+    await browserSignIn(page, VIEWER);
+    await page.go(`${origin}/activity/triggers/${starId}`);
+    expect(await page.until(`document.querySelector(".activity-detail .activity-title")?.textContent.includes("Latest runner")`)).toBe(true);
+    const viewerText = await page.evaluate<string>(`document.querySelector(".activity-detail").textContent`);
+    expect(viewerText).not.toContain("Pause trigger");
+    expect(viewerText).not.toContain("Resume trigger");
+    expect(viewerText).not.toContain("Remove trigger");
+
+    // 3. Back as Admin: Pause -> Resume -> Remove via destructive Sheet (focus="cancel", non-submit danger button).
+    await browserSignIn(page, ADMIN);
+    await page.go(`${origin}/activity/triggers/${starId}`);
+    expect(await page.until(`document.querySelector(".activity-detail")?.textContent.includes("Pause trigger")`)).toBe(true);
+    expect(await page.press("Pause trigger")).toBe(true);
+    expect(await page.until(`document.querySelector(".activity-detail")?.textContent.includes("Resume trigger") && document.querySelector(".activity-status-line")?.textContent.includes("Paused")`)).toBe(true);
+    expect(await page.evaluate<string>(`document.querySelector(".shell-said")?.textContent ?? ""`)).toBe("Trigger paused.");
+
+    expect(await page.press("Resume trigger")).toBe(true);
+    expect(await page.until(`document.querySelector(".activity-detail")?.textContent.includes("Pause trigger") && document.querySelector(".activity-status-line")?.textContent.includes("On")`)).toBe(true);
+    expect(await page.evaluate<string>(`document.querySelector(".shell-said")?.textContent ?? ""`)).toBe("Trigger resumed.");
+
+    expect(await page.press("Remove trigger")).toBe(true);
+    expect(await page.until(`!!document.querySelector("dialog[open]")`)).toBe(true);
+    const sheetSafety = await page.evaluate<{ cancelFocused: boolean; cancelLabel: string; submitDanger: boolean }>(`(() => {
+      const dlg = document.querySelector("dialog[open]");
+      const cancel = dlg.querySelector(".sheet-cancel");
+      return {
+        cancelFocused: document.activeElement === cancel,
+        cancelLabel: cancel?.textContent.trim() ?? "",
+        submitDanger: !!dlg.querySelector('button[type="submit"].danger'),
+      };
+    })()`);
+    expect(sheetSafety.cancelFocused).toBe(true);
+    expect(sheetSafety.cancelLabel).toBe("Keep trigger");
+    expect(sheetSafety.submitDanger).toBe(false);
+
+    await page.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
+    expect(await page.until(`!document.querySelector("dialog[open]") && location.pathname === "/activity/triggers" && !document.querySelector('[data-live-id="${starId}"]')`)).toBe(true);
+    expect(await page.evaluate<string>(`document.querySelector(".shell-said")?.textContent ?? ""`)).toBe("Trigger removed.");
+    expect(await page.evaluate<boolean>(`!document.querySelector(".banner.info")`)).toBe(true);
+  }, 45_000);
 
   test("AC12 live arrival, live 404 step-up (VIEW_GONE), stale & offline deep links, and sign-out filter reset", async () => {
     if (!page) return;
@@ -762,6 +912,9 @@ describe("Activity plain-English vocabulary (AC10, AC11, UX6)", () => {
     expect(runStateInfo("expired")).toEqual({ label: "Expired", tone: "danger", icon: "problem" });
     expect(firingOutcomeInfo("nothing")).toEqual({ label: "Did not run", tone: "danger", icon: "problem" });
     expect(firingOutcomeInfo("busy")).toEqual({ label: "Skipped (busy)", tone: "danger", icon: "problem" });
+    expect(effectiveFiringInfo({ came: "waiting", run_state: "returned" })).toEqual({ label: "Finished", tone: "soft", icon: "finished" });
+    expect(effectiveFiringInfo({ came: "waiting" })).toEqual({ label: "Waiting", tone: "accent", icon: "waiting" });
+    expect(effectiveFiringInfo({ came: "nothing" })).toEqual({ label: "Did not run", tone: "danger", icon: "problem" });
 
     expect(whySentence("legs")).toBe("Stopped after reaching the step limit.");
     expect(whySentence("writer")).toBe("Its author is no longer an administrator or lost access.");

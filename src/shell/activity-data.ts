@@ -48,12 +48,13 @@ export interface ActivityTriggerLast {
   count?: number;
   missed?: boolean;
   began: string;
-  took: number;
+  took: number | null;
   came: string;
   status?: number;
   name?: string;
   why?: string;
   run?: string;
+  run_state?: string;
 }
 
 export interface ActivityTriggerItem {
@@ -65,6 +66,9 @@ export interface ActivityTriggerItem {
   next: string | null;
   runs?: { entry: string; version: string; flow: string };
   last: ActivityTriggerLast | null;
+  recent?: ActivityTriggerLast[];
+  can_edit?: boolean;
+  can_delete?: boolean;
 }
 
 export interface ActivityProcessSource {
@@ -224,6 +228,9 @@ let agentDetailGen = 0;
 
 let sessionEpoch = 0;
 
+/** MK11: tracks triggers actively being deleted so passive refresh 404s do not race with remove navigation. */
+const deletingTriggerIds = new Set<string>();
+
 /** Optional hook installed while the Cancel sheet is mounted so AC12 can close it calmly when !busy. */
 let onRunEndedLive: ((runId: string) => void) | null = null;
 export function setOnRunEndedLive(fn: ((runId: string) => void) | null): void {
@@ -303,6 +310,7 @@ export function forgetActivity(): void {
   activeAgentActivityLoading.value = false;
   activeAgentActivityError.value = null;
   onRunEndedLive = null;
+  deletingTriggerIds.clear();
 }
 
 onSignOutClean(forgetActivity);
@@ -746,6 +754,120 @@ export async function cancelRunRequest(id: string): Promise<CancelOutcome> {
   return { kind: "failed", text: said(code), retryable: res.status === 0 || res.status >= 500 || res.status === 429 };
 }
 
+export type TriggerPauseOutcome =
+  | { kind: "saved"; off: boolean }
+  | { kind: "forbidden" }
+  | { kind: "gone" }
+  | { kind: "signed_out" }
+  | { kind: "stale" }
+  | { kind: "failed"; text: string };
+
+/** AC11, TR4: pauses or resumes a trigger via safe GET + PATCH (`If-Match` with 1 retry on `412 atom.changed`). */
+export async function setTriggerPaused(id: string, nextOff: boolean): Promise<TriggerPauseOutcome> {
+  const who = me.value?.id;
+  if (!who) return { kind: "stale" };
+  const epoch = sessionEpoch;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const got = await api<{ id: string; revision: number; doc: Record<string, unknown> }>(
+      `/api/v1/atoms/${encodeURIComponent(id)}`,
+    );
+    if (epoch !== sessionEpoch || me.value?.id !== who) return { kind: "stale" };
+    if (got.status === 401) {
+      remoteSignOut();
+      return { kind: "signed_out" };
+    }
+    if (got.status === 404) return { kind: "gone" };
+    if (got.status === 403) return { kind: "forbidden" };
+    if (
+      !got.ok ||
+      got.data === null ||
+      typeof got.data.doc !== "object" ||
+      got.data.doc === null ||
+      Array.isArray(got.data.doc) ||
+      typeof got.data.revision !== "number"
+    ) {
+      return { kind: "failed", text: said(errorCodeOf(got)) };
+    }
+    const nextDoc: Record<string, unknown> = { ...got.data.doc, off: nextOff };
+    const saved = await api(`/api/v1/atoms/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: { doc: nextDoc },
+      expecting: got.data.revision,
+    });
+    if (epoch !== sessionEpoch || me.value?.id !== who) return { kind: "stale" };
+    if (saved.status === 401) {
+      remoteSignOut();
+      return { kind: "signed_out" };
+    }
+    if (saved.status === 404) return { kind: "gone" };
+    if (saved.status === 403) return { kind: "forbidden" };
+    if (saved.status === 412 && attempt === 0) continue;
+    if (!saved.ok) {
+      return { kind: "failed", text: said(errorCodeOf(saved)) };
+    }
+    triggersMutGen++;
+    triggerDetailGen++;
+    if (activeTrigger.value?.trigger.id === id) {
+      activeTrigger.value = {
+        ...activeTrigger.value,
+        off: nextOff,
+        ...(nextOff ? { next: null } : {}),
+      };
+    }
+    if (triggersList.value !== null) {
+      triggersList.value = triggersList.value.map(item =>
+        item.trigger.id === id
+          ? { ...item, off: nextOff, ...(nextOff ? { next: null } : {}) }
+          : item,
+      );
+    }
+    return { kind: "saved", off: nextOff };
+  }
+  return { kind: "failed", text: said("atom.changed") };
+}
+
+export type RemoveTriggerOutcome =
+  | { kind: "removed" }
+  | { kind: "forbidden" }
+  | { kind: "gone" }
+  | { kind: "signed_out" }
+  | { kind: "stale" }
+  | { kind: "failed"; text: string; retryable: boolean };
+
+/** AC11: removes a trigger from `triggersList` immediately on delete before stepping back to the list. */
+export function removeTriggerLocal(id: string): void {
+  triggersMutGen++;
+  triggerDetailGen++;
+  if (triggersList.value !== null) {
+    triggersList.value = triggersList.value.filter(item => item.trigger.id !== id);
+  }
+}
+
+/** AC11, MK11: removes a trigger via `DELETE /api/v1/atoms/<id>` while suppressing passive 404 races. */
+export async function removeTriggerRequest(id: string): Promise<RemoveTriggerOutcome> {
+  const who = me.value?.id;
+  if (!who) return { kind: "stale" };
+  const epoch = sessionEpoch;
+  deletingTriggerIds.add(id);
+  try {
+    const res = await api<{ removed?: string; error?: string }>(
+      `/api/v1/atoms/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
+    if (epoch !== sessionEpoch || me.value?.id !== who) return { kind: "stale" };
+    if (res.status === 401) {
+      remoteSignOut();
+      return { kind: "signed_out" };
+    }
+    if (res.ok) return { kind: "removed" };
+    if (res.status === 403) return { kind: "forbidden" };
+    if (res.status === 404) return { kind: "gone" };
+    return { kind: "failed", text: said(errorCodeOf(res)), retryable: res.status === 0 || res.status >= 500 || res.status === 429 };
+  } finally {
+    deletingTriggerIds.delete(id);
+  }
+}
+
 /** AC12: quiet passive refresh of ONLY the visible Activity segment + open detail (up to 5 pages, never flashing spinners/banners). */
 export async function refreshVisibleActivityPassive(who: string, tab: ActivityTab, openId: string | null): Promise<void> {
   const epoch = sessionEpoch;
@@ -891,6 +1013,7 @@ export async function refreshVisibleActivityPassive(who: string, tab: ActivityTa
         return;
       }
       if (res.status === 404 || res.status === 403) {
+        if (deletingTriggerIds.has(openId)) return;
         activeTrigger.value = null;
         stepUpFromGone({ place: "activity", tab: "triggers", id: null }, `/activity/triggers/${encodeURIComponent(openId)}`, VIEW_GONE);
         return;

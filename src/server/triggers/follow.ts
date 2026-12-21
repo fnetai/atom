@@ -18,7 +18,7 @@ import { askConfigOf } from "../runs/roles";
 import type { Log } from "../serve";
 import { LOOK_MS } from "./fire";
 import { firingsOf, isTrigger, TRIGGERS_AT_MOST, triggersOf } from "./places";
-import { cameOf, recordOf, takingDoc, takingOf, type Taking, type Took, type Why } from "./record";
+import { cameOf, RECENT_FIRINGS_AT_MOST, recordOf, takingDoc, takingOf, type Taking, type Took, type Why } from "./record";
 import { matches, saidOf, type ByChange } from "./said";
 
 /** TR19: as many changes as a firing takes at most. */
@@ -96,6 +96,8 @@ interface Claimed {
   ran: Ran | null;
   /** The record as the claim left it: what a later write of it expects (R12). */
   record: Atom;
+  /** Prior firings preserved on this trigger's record for the same trigger revision. */
+  history: Took[];
 }
 
 const isRefused = (error: unknown): boolean => error instanceof AtomError && (error.code === "atom.changed" || error.code === "atom.name_taken" || error.code === "atom.not_found");
@@ -341,7 +343,8 @@ export function openFollows(at: Following): Follows {
       const now = at.now();
       if (last !== null && ((last.came === "running" && now - last.began <= at.longest) || now - last.began < APART_MS)) continue;
       const before = one.record?.taking?.of === one.revision ? one.record.taking.firing : null;
-      const doc = takingDoc(one.id, { of: one.revision, after: one.through, firing: before });
+      const beforeHistory = one.record?.taking?.of === one.revision ? (one.record.taking.history ?? []) : [];
+      const doc = takingDoc(one.id, { of: one.revision, after: one.through, firing: before, history: beforeHistory });
       try {
         const kept = await kernel.transaction(async tx => {
           const record = await recordOf(tx, firings.id, one.id);
@@ -404,7 +407,9 @@ export function openFollows(at: Following): Follows {
     }
     const taken = { from: changes[0]!.number, to: changes.at(-1)!.number, count: changes.length };
     const firing: Took = nothing === null ? { taken, missed, began: now, took: null, came: "running" } : { taken, missed, began: now, took: 0, came: "nothing", why: nothing };
-    const doc = takingDoc(one.id, { of: one.revision, after: taken.to, firing });
+    const prevHistory = taking !== null && taking.of === one.revision ? (taking.history ?? []) : [];
+    const nextHistory = last !== null ? [last, ...prevHistory].slice(0, RECENT_FIRINGS_AT_MOST - 1) : prevHistory;
+    const doc = takingDoc(one.id, { of: one.revision, after: taken.to, firing, history: nextHistory });
     let kept: Atom;
     try {
       // Alone among the claims of this look: refused, it is undone alone.
@@ -416,7 +421,7 @@ export function openFollows(at: Following): Follows {
       throw error;
     }
     // What this Atom knows of the trigger is brought up to this once the look's transaction has held (`held`): undone, it took nothing.
-    return { one, trigger, changes, firing, ran: nothing === null ? (ran as Ran) : null, record: kept };
+    return { one, trigger, changes, firing, ran: nothing === null ? (ran as Ran) : null, record: kept, history: nextHistory };
   }
 
   /** A claim that held: what this Atom knows of the trigger goes on from it. */
@@ -433,7 +438,7 @@ export function openFollows(at: Following): Follows {
     const { one } = claimed;
     let kept: Atom | null = null;
     const write = async (tx: KernelWriter): Promise<void> => {
-      kept = await tx.update(claimed.record.id, { doc: takingDoc(one.id, { of: one.revision, after: firing.taken.to, firing }), expecting: claimed.record.revision });
+      kept = await tx.update(claimed.record.id, { doc: takingDoc(one.id, { of: one.revision, after: firing.taken.to, firing, history: claimed.history }), expecting: claimed.record.revision });
     };
     try {
       if (within === undefined) await write(kernel);
