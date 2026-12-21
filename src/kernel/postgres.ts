@@ -56,6 +56,8 @@ import type {
   Kernel,
   Place,
   ReadTx,
+  ScanPlacesOptions,
+  ScanPlacesResult,
   SubtreeSummary,
   WriteTx,
 } from "./kernel";
@@ -938,6 +940,10 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#getPg(pg, id));
   }
 
+  getMany(ids: readonly Id[]): Promise<Atom[]> {
+    return this.#readOp(undefined, pg => this.#getManyPg(pg, ids));
+  }
+
   child(parent_id: Id | null, name: string): Promise<Atom | null> {
     return this.#readOp(undefined, pg => this.#childPg(pg, parent_id, name));
   }
@@ -1038,6 +1044,10 @@ export class PostgresKernel implements Kernel {
 
   placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]> {
     return this.#readOp(undefined, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after));
+  }
+
+  scanPlacesAs(user_id: Id, root_id: Id, options: ScanPlacesOptions): Promise<ScanPlacesResult> {
+    return this.#readOp(undefined, pg => this.#scanPlacesAsPg(pg, user_id, root_id, options));
   }
 
   subtreeSummary(id: Id, limit?: number): Promise<SubtreeSummary | null> {
@@ -1904,6 +1914,7 @@ export class PostgresKernel implements Kernel {
   #makeReadTx(ctx: PgTxContext): ReadTx {
     return {
       get: id => this.#readOp(ctx, pg => this.#getPg(pg, id)),
+      getMany: ids => this.#readOp(ctx, pg => this.#getManyPg(pg, ids)),
       child: (parent_id, name) => this.#readOp(ctx, pg => this.#childPg(pg, parent_id, name)),
       children: (parent_id, page) => this.#readOp(ctx, pg => this.#childrenPg(pg, parent_id, page)),
       subtree: (id, page) => this.#readOp(ctx, pg => this.#subtreePg(pg, id, page)),
@@ -1927,6 +1938,7 @@ export class PostgresKernel implements Kernel {
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, pg => this.#childPlacePg(pg, parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after)),
+      scanPlacesAs: (user_id, root_id, options) => this.#readOp(ctx, pg => this.#scanPlacesAsPg(pg, user_id, root_id, options)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, pg => this.#subtreeSummaryPg(pg, id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, pg => this.#agentTrailUsagePg(pg, ownerId, nowMs, limits)),
       listAgentTrail: (agentId, nowMs, options) => this.#readOp(ctx, pg => this.#listAgentTrailPg(pg, agentId, nowMs, options)),
@@ -1948,6 +1960,7 @@ export class PostgresKernel implements Kernel {
   #makeWriteTx(ctx: PgTxContext): WriteTx {
     return {
       get: id => this.#readOp(ctx, pg => this.#getPg(pg, id)),
+      getMany: ids => this.#readOp(ctx, pg => this.#getManyPg(pg, ids)),
       child: (parent_id, name) => this.#readOp(ctx, pg => this.#childPg(pg, parent_id, name)),
       children: (parent_id, page) => this.#readOp(ctx, pg => this.#childrenPg(pg, parent_id, page)),
       subtree: (id, page) => this.#readOp(ctx, pg => this.#subtreePg(pg, id, page)),
@@ -1971,6 +1984,7 @@ export class PostgresKernel implements Kernel {
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, pg => this.#childPlacePg(pg, parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after)),
+      scanPlacesAs: (user_id, root_id, options) => this.#readOp(ctx, pg => this.#scanPlacesAsPg(pg, user_id, root_id, options)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, pg => this.#subtreeSummaryPg(pg, id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, pg => this.#agentTrailUsagePg(pg, ownerId, nowMs, limits)),
       listAgentTrail: (agentId, nowMs, options) => this.#readOp(ctx, pg => this.#listAgentTrailPg(pg, agentId, nowMs, options)),
@@ -2212,6 +2226,25 @@ export class PostgresKernel implements Kernel {
   async #getPg(pg: TransactionSQL, id: Id): Promise<Atom | null> {
     const row = await this.#getRowPg(pg, text(id, "id"));
     return row ? toAtom(row) : null;
+  }
+
+  async #getManyPg(pg: TransactionSQL, ids: readonly Id[]): Promise<Atom[]> {
+    if (!Array.isArray(ids)) throw new AtomError("input.invalid", "ids: an array of atom ids");
+    if (ids.length > PAGE_LIMIT) throw new AtomError("input.invalid", `ids: at most ${PAGE_LIMIT}`);
+    if (ids.length === 0) return [];
+    const clean: Id[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      clean.push(text(ids[i], "id"));
+    }
+    const unique = [...new Set(clean)];
+    const rows = await pg<Row[]>`SELECT * FROM atom WHERE id = ANY(${pg.array(unique, "TEXT")})`;
+    const byId = new Map(rows.map(r => [r.id, toAtom(normalizeRow(r))]));
+    const out: Atom[] = [];
+    for (const id of clean) {
+      const found = byId.get(id);
+      if (found !== undefined) out.push(found);
+    }
+    return out;
   }
 
   async #childPg(pg: TransactionSQL, parent_id: Id | null, name: string): Promise<Atom | null> {
@@ -3291,6 +3324,364 @@ export class PostgresKernel implements Kernel {
       if (looked.length < step && (cursor === null || cursor < below(next!).upper)) cursor = below(next!).upper;
       if (left <= 0) return await this.#shownPg(pg, seen, list, cursor, asking.also);
     }
+  }
+
+  /** FL12, ST9: bounded batched index-only permission-checked subtree scan (`tree`, `grep`), zero N+1 RTTs. */
+  async #scanPlacesAsPg(
+    pg: TransactionSQL,
+    user_id: Id,
+    root_id: Id,
+    options: ScanPlacesOptions,
+  ): Promise<ScanPlacesResult> {
+    if (typeof options !== "object" || options === null || Array.isArray(options)) {
+      throw new AtomError("input.invalid", "options: an object");
+    }
+    const user = text(user_id, "user_id");
+    const rootId = text(root_id, "root_id");
+    const order = options.order ?? "path";
+    if (order !== "breadth" && order !== "path") throw new AtomError("input.invalid", "order: breadth or path");
+    const maxDepth =
+      options.maxDepth === undefined
+        ? undefined
+        : whole(options.maxDepth, DEPTH_LIMIT, 1, DEPTH_LIMIT, "maxDepth");
+    const limit = whole(options.limit, LOOK_AT_MOST, 1, LOOK_AT_MOST, "limit");
+    const maxVisited = whole(options.maxVisited, LOOK_AT_MOST, 1, LOOK_AT_MOST, "maxVisited");
+    const excluded = closedOf(options.excluding);
+    if (options.allow !== undefined && typeof options.allow !== "function") {
+      throw new AtomError("input.invalid", "allow: a function");
+    }
+    const allow = options.allow;
+    const probeChildren = options.probeChildren === true;
+    const asking = await this.#askingAsPg(pg, user, options.permission, options.alsoPermission);
+    const requireBoth = options.alsoPermission !== undefined;
+
+    const top = await this.#placeRowPg(pg, rootId);
+    const who = await this.#whoPg(pg);
+    if (!top || !who || top.path.split(SEPARATOR).some(seg => excluded.has(seg))) {
+      return { places: [], hasChildren: new Set(), visited: 0, truncated: false };
+    }
+
+    const passes = async (grants: Id | null, place: Place): Promise<boolean | null> => {
+      const verdict = await asking.verdict(who, grants, place);
+      if (verdict === null) return null;
+      if (!verdict.holds || (requireBoth && verdict.held !== true)) return false;
+      return allow === undefined ? true : allow(place);
+    };
+
+    if (order === "breadth") {
+      const governs = new Map<Id, Id | null>([[top.id, await this.#governingPg(pg, who, top.path)]]);
+      const places: Place[] = [];
+      const hasChildren = new Set<Id>();
+      const fullyExpanded = new Set<Id>();
+      let visited = 0;
+      let truncated = false;
+      let stopped = false;
+      let budgetHit = false;
+      let frontier: Place[] = [top];
+
+      for (let depth = 1; frontier.length > 0 && (maxDepth === undefined || depth <= maxDepth); depth++) {
+        const remaining = maxVisited - visited;
+        if (remaining <= 0) {
+          truncated = true;
+          stopped = true;
+          break;
+        }
+        const frontierIds = frontier.map(p => p.id);
+        const fetchedRaw = await pg<Place[]>`
+          SELECT c.id, c.parent_id, c.path, c.name, c.type, c.system
+          FROM (
+            SELECT pid COLLATE "C" AS pid, ord
+            FROM unnest(${pg.array(frontierIds, "TEXT")}::text[]) WITH ORDINALITY AS u(pid, ord)
+            ORDER BY ord ASC
+            OFFSET 0
+          ) p
+          JOIN LATERAL (
+            SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system
+            FROM atom a
+            WHERE coalesce(a.parent_id, '') = p.pid
+            ORDER BY a.name ASC
+            LIMIT ${remaining + 1}
+          ) c ON true
+          ORDER BY p.ord ASC, c.name ASC
+          LIMIT ${remaining + 1}
+        `;
+        const fetched = fetchedRaw.map(normalizePlace);
+        const hitRowCap = fetched.length > remaining;
+        if (hitRowCap) fetched.length = remaining;
+
+        const own = await this.#listsForMapPg(pg, who.lists, fetched.map(p => p.id));
+        const nextFrontier: Place[] = [];
+        for (const place of fetched) {
+          visited++;
+          if (excluded.has(place.id)) continue;
+          const grants = own.get(place.id) ?? governs.get(place.parent_id!) ?? null;
+          const ok = await passes(grants, place);
+          if (ok === null) {
+            truncated = true;
+            stopped = true;
+            budgetHit = true;
+            break;
+          }
+          if (!ok) continue;
+          if (probeChildren && place.parent_id !== top.id) hasChildren.add(place.parent_id!);
+          if (places.length >= limit) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          places.push(place);
+          governs.set(place.id, grants);
+          nextFrontier.push(place);
+        }
+
+        if (!stopped && !hitRowCap) {
+          for (const parent of frontier) fullyExpanded.add(parent.id);
+        } else if (!stopped && hitRowCap) {
+          truncated = true;
+          stopped = true;
+        }
+        frontier = nextFrontier;
+        if (stopped) break;
+      }
+
+      if (probeChildren && !budgetHit && places.length > 0) {
+        const unprobed = places.filter(p => !hasChildren.has(p.id) && !fullyExpanded.has(p.id));
+        if (unprobed.length > 0) {
+          const remaining = maxVisited - visited;
+          if (remaining <= 0) {
+            truncated = true;
+          } else {
+            const unprobedIds = unprobed.map(p => p.id);
+            const firstRaw = await pg<Place[]>`
+              SELECT c.id, c.parent_id, c.path, c.name, c.type, c.system
+              FROM (
+                SELECT pid COLLATE "C" AS pid, ord
+                FROM unnest(${pg.array(unprobedIds, "TEXT")}::text[]) WITH ORDINALITY AS u(pid, ord)
+                ORDER BY ord ASC
+                OFFSET 0
+              ) p
+              JOIN LATERAL (
+                SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system
+                FROM atom a
+                WHERE coalesce(a.parent_id, '') = p.pid
+                ORDER BY a.name ASC
+                LIMIT 1
+              ) c ON true
+              ORDER BY p.ord ASC
+              LIMIT ${remaining + 1}
+            `;
+            const firstChildren = firstRaw.map(normalizePlace);
+            if (firstChildren.length > remaining) {
+              truncated = true;
+              firstChildren.length = remaining;
+            }
+            const ownFirst = await this.#listsForMapPg(pg, who.lists, firstChildren.map(p => p.id));
+            const needsMore: Array<{ parent: Place; after: string }> = [];
+            const parentById = new Map(unprobed.map(p => [p.id, p]));
+            for (const child of firstChildren) {
+              visited++;
+              const parentId = child.parent_id!;
+              if (excluded.has(child.id)) {
+                needsMore.push({ parent: parentById.get(parentId)!, after: child.name });
+                continue;
+              }
+              const grants = ownFirst.get(child.id) ?? governs.get(parentId) ?? null;
+              const ok = await passes(grants, child);
+              if (ok === null) {
+                truncated = true;
+                budgetHit = true;
+                needsMore.length = 0;
+                break;
+              }
+              if (ok) {
+                hasChildren.add(parentId);
+              } else {
+                needsMore.push({ parent: parentById.get(parentId)!, after: child.name });
+              }
+            }
+            for (const item of needsMore) {
+              if (budgetHit) break;
+              let after = item.after;
+              let foundVisible = false;
+              while (!foundVisible) {
+                const rem = maxVisited - visited;
+                if (rem <= 0) {
+                  truncated = true;
+                  break;
+                }
+                const step = Math.min(32, rem);
+                const batchRaw = await pg<Place[]>`
+                  SELECT id, parent_id, path, name, type, system
+                  FROM atom
+                  WHERE coalesce(parent_id, '') = ${item.parent.id} AND name > ${after}
+                  ORDER BY name ASC
+                  LIMIT ${step}
+                `;
+                const batch = batchRaw.map(normalizePlace);
+                if (batch.length === 0) break;
+                const ownBatch = await this.#listsForMapPg(pg, who.lists, batch.map(p => p.id));
+                for (const child of batch) {
+                  visited++;
+                  after = child.name;
+                  if (excluded.has(child.id)) continue;
+                  const grants = ownBatch.get(child.id) ?? governs.get(item.parent.id) ?? null;
+                  const ok = await passes(grants, child);
+                  if (ok === null) {
+                    truncated = true;
+                    budgetHit = true;
+                    foundVisible = true;
+                    break;
+                  }
+                  if (ok) {
+                    hasChildren.add(item.parent.id);
+                    foundVisible = true;
+                    break;
+                  }
+                }
+                if (batch.length < step) break;
+              }
+              if (budgetHit || (visited >= maxVisited && !foundVisible)) {
+                truncated = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      return { places, hasChildren, visited, truncated };
+    }
+
+    // "path" mode (used by `grep`): bounded index-only subtree scan on `atom_ix_path`, skipping excluded/unpermitted subtrees.
+    const rootLevel = levelOf(top.path);
+    const { lower, upper } = below(top.path);
+    const shut: string[] = [];
+    if (excluded.size > 0) {
+      const exRows = await pg<{ path: string }[]>`
+        SELECT path FROM atom WHERE id = ANY(${pg.array([...excluded], "TEXT")})
+      `;
+      for (const r of exRows) {
+        if (r.path >= lower && r.path < upper) shut.push(r.path);
+      }
+      shut.sort();
+    }
+    const governs = new Map<string, Id | null>([[top.path, await this.#governingPg(pg, who, top.path)]]);
+    const places: Place[] = [];
+    const hasChildren = new Set<Id>();
+    let visited = 0;
+    let truncated = false;
+    let from = lower;
+    let fromInclusive = true;
+    let hidden: string | null = null;
+
+    const skipShut = (): void => {
+      for (const s of shut) {
+        const sUpper = below(s).upper;
+        if (from >= s && from < sUpper) {
+          from = sUpper;
+          fromInclusive = true;
+        }
+      }
+    };
+
+    while (visited < maxVisited) {
+      skipShut();
+      if (from >= upper) break;
+      const nextShut = shut.find(s => s > from);
+      const until = nextShut ?? upper;
+      const remaining = maxVisited - visited;
+      const step = Math.min(200, remaining);
+      const fetchLimit = step === remaining ? remaining + 1 : step;
+      const lookedRaw = fromInclusive
+        ? await pg<Place[]>`
+            SELECT id, parent_id, path, name, type, system
+            FROM atom
+            WHERE path >= ${from} AND path < ${until}
+            ORDER BY path ASC
+            LIMIT ${fetchLimit}
+          `
+        : await pg<Place[]>`
+            SELECT id, parent_id, path, name, type, system
+            FROM atom
+            WHERE path > ${from} AND path < ${until}
+            ORDER BY path ASC
+            LIMIT ${fetchLimit}
+          `;
+      const looked = lookedRaw.map(normalizePlace);
+      const hitRowCap = looked.length > remaining;
+      if (hitRowCap) looked.length = remaining;
+
+      if (looked.length === 0) {
+        if (nextShut !== undefined) {
+          from = below(nextShut).upper;
+          fromInclusive = true;
+          continue;
+        }
+        break;
+      }
+
+      const own = await this.#listsForMapPg(pg, who.lists, looked.map(p => p.id));
+      let stopped = false;
+      for (const place of looked) {
+        visited++;
+        if (hidden !== null && place.path.startsWith(hidden)) continue;
+        hidden = null;
+        if (excluded.has(place.id) || (maxDepth !== undefined && levelOf(place.path) > rootLevel + maxDepth)) {
+          hidden = place.path + SEPARATOR;
+          from = below(place.path).upper;
+          fromInclusive = true;
+          continue;
+        }
+        const parentPath = place.path.slice(0, place.path.lastIndexOf(SEPARATOR));
+        const grants = own.get(place.id) ?? governs.get(parentPath) ?? null;
+        const ok = await passes(grants, place);
+        if (ok === null) {
+          truncated = true;
+          stopped = true;
+          break;
+        }
+        if (!ok) {
+          hidden = place.path + SEPARATOR;
+          from = below(place.path).upper;
+          fromInclusive = true;
+          continue;
+        }
+        if (places.length >= limit) {
+          truncated = true;
+          stopped = true;
+          break;
+        }
+        places.push(place);
+        governs.set(place.path, grants);
+        from = place.path;
+        fromInclusive = false;
+      }
+
+      if (stopped) break;
+      if (hitRowCap) {
+        truncated = true;
+        break;
+      }
+      if (looked.length < fetchLimit) {
+        if (nextShut !== undefined) {
+          const nextUpper = below(nextShut).upper;
+          if (from < nextUpper) {
+            from = nextUpper;
+            fromInclusive = true;
+          }
+          skipShut();
+          if (from >= upper) break;
+          if (visited >= maxVisited) {
+            truncated = true;
+            break;
+          }
+          continue;
+        }
+        break;
+      }
+    }
+
+    return { places, hasChildren, visited, truncated };
   }
 
   // ---- Change recording, counters, paging, indexing, and permission helpers ----

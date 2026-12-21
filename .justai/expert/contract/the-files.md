@@ -13,9 +13,9 @@ tags:
   - security
 
 summary: |
-  "One tree and Files" chapter contract (rules FL1 to FL18 for #193 and #195; Parts 1 to 3 built:
-  FL1 to FL10, seed revision 16, and store format 12, completing #193 and core file types for #195;
-  Parts 4 to 6 designed for #195). Everything lives and is shown in one tree: the inspector separates Info from Content
+  "One tree and Files" chapter contract (rules FL1 to FL18 for #193 and #195; Parts 1 to 4 built:
+  FL1 to FL12, seed revision 16, and store format 12, completing #193 plus core file types, search,
+  and MCP file tools for #195; Parts 5 to 6 designed for #195). Everything lives and is shown in one tree: the inspector separates Info from Content
   (FL1), system roots are hidden by default with a per-user toggle stored in `user.prefs` (FL2),
   protected folders (`system/vault`, `system/agents`, `held`) stay behind W14 with one narrow
   session-only locked listing that opens their apps (FL3, FL4), `atom.file` and its subtypes
@@ -85,7 +85,7 @@ queries:
 
 # One tree and Files
 
-**Status: Parts 1–3 built (`FL1`–`FL10`, seed revision 16, store format 12 — completing `#193` and core file types/search for `#195`); Parts 4–6 designed (`#195`).** Rules `FL1` to `FL18` define the contract and threat
+**Status: Parts 1–4 built (`FL1`–`FL12`, seed revision 16, store format 12 — completing `#193` plus core file types, search, and MCP file tools for `#195`); Parts 5–6 designed (`#195`).** Rules `FL1` to `FL18` define the contract and threat
 model. Parts 1 to 6 implement these rules incrementally, each citing the rules it builds and adding
 the tests listed under *Where it will be tested*.
 
@@ -162,7 +162,7 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 | FL9 | **File content and frontmatter search indexing (closed 5-URN allowlist, Format 12, strictly respecting `W3` and `W14`).** `SR4`, `SR5` (`the-search.md`), and `T10` (`the-types.md`) gain one exact, closed 5-URN allowlist of Atom-owned file types shared identically across SQLite (`src/kernel/text.ts`) and PostgreSQL (`src/kernel/postgres.ts` fast-path): **`type/atom.file`**, **`type/atom.file.markdown`**, **`type/atom.file.text`**, **`type/atom.file.json`**, and **`type/atom.file.yaml`**. Within this closed set alone, `atom.file` marks `text` with `search: true`, and `atom.file.markdown` (and user subtypes extending `atom.file.markdown`) additionally contributes a kernel-side **iterative bounded plain-text projection** of string and string-list values from `doc.fields` (emitted in deterministic sorted own-key order before inherited `doc.text`, enforcing depth `<= 16`, total nodes `<= 1,000`, sharing `SR4`'s `64 KiB` per-atom text ceiling, shared identically with `SR8` `buildPassage` so malformed snapshot-imported `doc.fields` can never stall or crash a kernel transaction). **No other `type/` type** (users, sessions, tokens, vault, agents, held calls, runs, registry, gateway, settings, prefs) may mark `search: true` directly or inherit `search: true` by extending an `atom.file*` type (`T10`/`SR4`/`SR5` ignore and refuse any other `type/` URN). **Store format 11 → 12 (Part 3):** because Format-11 Atoms hard-code `row.urn.startsWith("type/") -> []` and would wipe `atom.file*` rows from `atom_text` and thrash `type_search` sweeps on a shared or rolled-back store, Part 3 bumps the store format from **11 to 12** (empty SQL migration step on both SQLite and PostgreSQL, keeping `ST6` / `CL5` `AVIOOS_UPGRADE_COPY` backup and `ST12` older-Atom refusal). `W3`, `W14`, `SC10`, `SC12`, and `SR12` remain completely unchanged: files inside secret folders never enter the index, unreadable files are never returned or counted, and search never ranks by hidden corpus statistics. |
 | FL10 | **Seed upgrades, store format bumps, and `@avioos` squatting protection.** Seed additions follow `SU1`–`SU9` (incrementing `seed/system.yaml` `revision` and updating `src/server/fixtures/seed-revision.json`) so existing stores gain them automatically on next start without touching user data: (1) **Part 1** adds `type/user.prefs` (seed upgrade only; no store format bump); (2) **Part 3** adds the five file types (`type/atom.file`, `type/atom.file.markdown`, `type/atom.file.text`, `type/atom.file.json`, `type/atom.file.yaml`) alongside **store format 11 → 12** (`FL9`); (3) **Part 5** adds the reserved `registry/avioos` scope (`name: "@avioos"`, `created_by: null`) with `group/authenticated` read access (`atom.get`, `atom.list`) and adds `registry/avioos` to `W17`'s `KEPT` set alongside **store format 12 → 13** (empty SQL step on SQLite + PostgreSQL per `SU8`/`ST12`, ensuring older binaries refuse to open a Format-13 store and can never allow writes, publishes, or flows under `@avioos`). **Pre-upgrade squatting guard (`SU3`/`SU4`):** `SU3` `inferRevision` explicitly excludes `registry/avioos` so a pre-upgrade user-created scope cannot falsely raise an inferred revision, and `SU4` / startup sync recognizes `registry/avioos` as the seed's atom **only** when `created_by === null && name === "@avioos"`. On upgrade to Part 5, if a store already holds any pre-existing user-created scope matching `alikeUrn("avioos")` (`registry/avioos`, `@avio-os`, `@avio_os`, `@avio.os`) not created by Atom's seed, startup **fails closed** on built-in app sync into that squatted scope (logging a clear metadata-only operator warning without granting `builtin: true` to any user-owned scope or overwriting user atoms). |
 
-### MCP file tools (Part 4)
+### MCP file tools (Part 4 — built)
 
 | Rule | |
 | --- | --- |
@@ -221,7 +221,7 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 | **Part 1** (built) | Inspector "Info vs Content" + hidden system atoms (`⌘⇧.`, `GET/PUT /api/v1/me/prefs`, seed revision 15 `user.prefs`) | `FL1`, `FL2`, `FL10` (`user.prefs`) | Design Director, Security Reviewer, Kernel Reviewer, Contract Keeper |
 | **Part 2** (built) | Protected folders shown locked (`GET /api/v1/protected/:id/children`, remove duplicate Vault row, add Vault to `⌘K`) | `FL3`, `FL4`, `FL18` | Security Reviewer (leads), Design Director, Contract Keeper |
 | **Part 3** (built) | `atom.file` + `markdown`/`text`/`json`/`yaml` types, bounded YAML/JSON parsing, search indexing, seed upgrade (rev 16), store format 11 → 12 | `FL5`–`FL10`, `FL18` | Kernel Reviewer, Security Reviewer, Contract Keeper, Install Keeper |
-| **Part 4** | MCP file tools (`file_read`, `file_write`, `tree`, `grep`) + batched `KernelReader` scan helper | `FL11`, `FL12`, `FL18` | Security Reviewer, Kernel Reviewer, Contract Keeper |
+| **Part 4** (built) | MCP file tools (`file_read`, `file_write`, `tree`, `grep`) + batched `KernelReader` scan helper | `FL11`, `FL12`, `FL18` | Security Reviewer, Kernel Reviewer, Contract Keeper |
 | **Part 5** | Built-in `@avioos` apps mechanism (`builtin: true`, deterministic binary embedding, store format 12 → 13) + `@avioos/text`, `@avioos/json`, `@avioos/yaml` | `FL10`, `FL13`–`FL15`, `FL18` | Security Reviewer, Platform Verifier, Kernel Reviewer, Design Director, Install Keeper |
 | **Part 6** | `@avioos/markdown` app (CodeMirror 6, CommonMark, DOMPurify, frontmatter form, mobile-first, lazy) + `how-is-atom-built.md` update | `FL16`, `FL18` | Design Director (leads), Security Reviewer, Platform Verifier, Install Keeper |
 
@@ -243,7 +243,7 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 | `the-distribution.md` (intro, `DI10`, `Related`) | Notes built-in `@avioos` app archives carried inside `avioos` (`FL13`, `SH21`), bidirectional built-in app reconciliation on `avioos rollback`, and Format 12/13 store rollback behavior (`FL9`, `FL10`, `FL14`). |
 | `the-api.md` (`W1`, `W2`, `W13`, `W14`, `W17`) | Adds `GET`/`PUT /api/v1/me/prefs` (`FL2`) and session-only `GET /api/v1/protected/:id/children` (`FL3`) to `W1` and `W13` (pre-auth `Origin: null` refusal including `OPTIONS`), places `FL6`–`FL8` file validation after `W3`/`W4` in `W2`, confirms `W14` unchanged, and reserves `registry/avioos` in `W17` (Format 13). |
 | `failures.md` | Adds `413 file.too_large` (`FL6`), `400 file.blob_unsupported` (`FL6`), and `400 file.schema_invalid` (`FL8`, solely on invalid `config.schema` or schema-attached parse/validation failures), built in Part 3. |
-| `../where-is-atom-today.md` & `../expert.md` | Indexes `the-files.md` (Parts 1–3 built: `FL1`–`FL10`, seed revision 16, store format 12; Parts 4–6 designed: `FL11`–`FL18`, 9-threat security model). |
+| `../where-is-atom-today.md` & `../expert.md` | Indexes `the-files.md` (Parts 1–4 built: `FL1`–`FL12`, seed revision 16, store format 12; Parts 5–6 designed: `FL13`–`FL18`, 9-threat security model). |
 
 ## Where it will be tested
 

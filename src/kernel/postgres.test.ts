@@ -1002,4 +1002,209 @@ try {
       }
     });
   });
+
+  test("FL12, ST9: PostgreSQL scanPlacesAs and getMany match SQLite semantics (permissions, exclusions, probeChildren, bounds)", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url);
+      try {
+        const sys = await k.create({ parent_id: null, doc: { name: "system", type: "atom.folder", system: true }, urn: "system" });
+        const perms = await k.create({ parent_id: sys.id, doc: { name: "permissions", type: "atom.folder", system: true }, urn: "permissions" });
+        const roles = await k.create({ parent_id: sys.id, doc: { name: "roles", type: "atom.folder", system: true }, urn: "roles" });
+        const rbac = await k.create({ parent_id: sys.id, doc: { name: "rbac", type: "atom.folder", system: true }, urn: "rbac" });
+        const pGet = await k.create({ parent_id: perms.id, doc: { name: "atom.get", type: "atom.permission", system: true } });
+        const pList = await k.create({ parent_id: perms.id, doc: { name: "atom.list", type: "atom.permission", system: true } });
+        const rBoth = await k.create({ parent_id: roles.id, doc: { name: "reader", type: "atom.role", system: true } });
+        await k.create({ parent_id: rBoth.id, doc: { name: pGet.id, type: "atom.role.permission", system: true } });
+        await k.create({ parent_id: rBoth.id, doc: { name: pList.id, type: "atom.role.permission", system: true } });
+
+        const alice = "pg-alice-001";
+        const root = await k.create({ parent_id: null, doc: { name: "root", type: "atom.folder" } });
+        const rootList = await k.create({ parent_id: rbac.id, doc: { name: root.id, type: "atom.rbac", system: true } });
+        await k.create({ parent_id: rootList.id, doc: { name: alice, type: "atom.rbac.user", role_id: rBoth.id, system: true } });
+
+        const alpha = await k.create({ parent_id: root.id, doc: { name: "alpha", type: "atom.folder" } });
+        const beta = await k.create({ parent_id: root.id, doc: { name: "beta", type: "atom.folder" } });
+        const secret = await k.create({ parent_id: root.id, doc: { name: "secret", type: "atom.folder" } });
+        const hidden = await k.create({ parent_id: root.id, doc: { name: "hidden", type: "atom.folder" } });
+        await k.create({ parent_id: rbac.id, doc: { name: hidden.id, type: "atom.rbac", system: true } });
+
+        const aChild = await k.create({ parent_id: alpha.id, doc: { name: "a.txt", type: "atom.file.text", text: "hello" } });
+        const aSub = await k.create({ parent_id: alpha.id, doc: { name: "sub", type: "atom.folder" } });
+        const aDeep = await k.create({ parent_id: aSub.id, doc: { name: "deep.txt", type: "atom.file.text", text: "deep" } });
+        const betaHidden = await k.create({ parent_id: beta.id, doc: { name: "only-hidden", type: "atom.folder" } });
+        await k.create({ parent_id: rbac.id, doc: { name: betaHidden.id, type: "atom.rbac", system: true } });
+        await k.create({ parent_id: secret.id, doc: { name: "vault-like", type: "atom.file.text", text: "secret" } });
+        await k.create({ parent_id: hidden.id, doc: { name: "unseen", type: "atom.file.text", text: "nope" } });
+
+        // Breadth depth 1 + W3-safe probeChildren + needsMore loop (`gamma` has [00-hidden, 01-visible])
+        const gamma = await k.create({ parent_id: root.id, doc: { name: "gamma", type: "atom.folder" } });
+        const gammaHidden = await k.create({ parent_id: gamma.id, doc: { name: "00-hidden", type: "atom.folder" } });
+        await k.create({ parent_id: rbac.id, doc: { name: gammaHidden.id, type: "atom.rbac", system: true } });
+        const gammaVisible = await k.create({ parent_id: gamma.id, doc: { name: "01-visible", type: "atom.file.text", text: "ok" } });
+
+        const d1 = await k.scanPlacesAs(alice, root.id, {
+          permission: "atom.list",
+          alsoPermission: "atom.get",
+          order: "breadth",
+          maxDepth: 1,
+          excluding: [secret.id],
+          probeChildren: true,
+        });
+        expect(d1.places.map(p => p.name)).toEqual(["alpha", "beta", "gamma"]);
+        expect(d1.hasChildren.has(alpha.id)).toBe(true);
+        expect(d1.hasChildren.has(beta.id)).toBe(false);
+        expect(d1.hasChildren.has(gamma.id)).toBe(true);
+        expect(d1.hasChildren.has(root.id)).toBe(false);
+        expect(d1.truncated).toBe(false);
+
+        // Breadth depth 2 + limit truncation
+        const d2 = await k.scanPlacesAs(alice, root.id, {
+          permission: "atom.list",
+          alsoPermission: "atom.get",
+          order: "breadth",
+          maxDepth: 2,
+          excluding: [secret.id],
+          probeChildren: true,
+        });
+        expect(d2.places.map(p => p.name)).toEqual(["alpha", "beta", "gamma", "a.txt", "sub", "01-visible"]);
+        expect(d2.hasChildren.has(aSub.id)).toBe(true);
+        expect(d2.truncated).toBe(false);
+
+        // `excluding` ancestor of root returns empty; `allow` prunes subtree.
+        const underEx = await k.scanPlacesAs(alice, alpha.id, { permission: "atom.get", excluding: [root.id] });
+        expect(underEx.places).toEqual([]);
+        expect(underEx.visited).toBe(0);
+
+        // Path scan + deterministic `maxVisited` right before excluded `shut` subtree
+        const pathScan = await k.scanPlacesAs(alice, root.id, {
+          permission: "atom.list",
+          alsoPermission: "atom.get",
+          order: "path",
+          excluding: [secret.id],
+        });
+        expect(pathScan.places.map(p => p.id).sort()).toEqual([alpha.id, beta.id, gamma.id, aChild.id, aSub.id, aDeep.id, gammaVisible.id].sort());
+        expect(pathScan.truncated).toBe(false);
+
+        const orderedTop = [alpha, beta, gamma].sort((a, b) => (a.id < b.id ? -1 : 1));
+        const midShut = orderedTop[1]!;
+        const beforeShut = await k.scanPlacesAs(alice, root.id, {
+          permission: "atom.list",
+          alsoPermission: "atom.get",
+          order: "path",
+          excluding: [midShut.id, secret.id, hidden.id],
+        });
+        const midShutPath = midShut.path.join("/");
+        const beforeCount = beforeShut.places.filter(p => p.path < midShutPath).length;
+        expect(beforeCount).toBeGreaterThan(0);
+        const exactShutBoundary = await k.scanPlacesAs(alice, root.id, {
+          permission: "atom.list",
+          alsoPermission: "atom.get",
+          order: "path",
+          maxVisited: beforeCount,
+          excluding: [midShut.id, secret.id, hidden.id],
+        });
+        expect(exactShutBoundary.visited).toBe(beforeCount);
+        expect(exactShutBoundary.truncated).toBe(true);
+
+        // Batched getMany preserves requested order, keeps duplicates, omits missing IDs.
+        const many = await k.getMany([aDeep.id, "missing-pg", aChild.id, aDeep.id]);
+        expect(many.map(a => a.id)).toEqual([aDeep.id, aChild.id, aDeep.id]);
+
+        // EXPLAIN (FORMAT JSON): confirm breadth JOIN LATERAL, probeChildren, path scan, and getMany use indexes (zero Seq Scan / Hash Join).
+        const raw = new SQL(parsePostgresUrl(url));
+        const collectNodeTypes = (plan: Record<string, unknown>, out: string[] = []): string[] => {
+          if (typeof plan["Node Type"] === "string") out.push(plan["Node Type"]);
+          if (Array.isArray(plan.Plans)) {
+            for (const child of plan.Plans) collectNodeTypes(child as Record<string, unknown>, out);
+          }
+          return out;
+        };
+        try {
+          // Seed 40 distinct folders x 10 children so `parent_id` has realistic selectivity for PostgreSQL's planner.
+          await k.transaction(async tx => {
+            for (let f = 0; f < 40; f++) {
+              const dir = await tx.create({ parent_id: root.id, doc: { name: `pad-dir-${String(f).padStart(3, "0")}`, type: "atom.folder" } });
+              for (let i = 0; i < 10; i++) {
+                await tx.create({ parent_id: dir.id, doc: { name: `pad-${String(i).padStart(3, "0")}.txt`, type: "atom.file.text", text: "pad".repeat(40) } });
+              }
+            }
+          });
+          await raw`VACUUM ANALYZE atom`;
+          const frontierIds = [alpha.id, beta.id, gamma.id];
+          const alphaPath = alpha.path.join("/");
+          const [pBreadth] = await raw<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }[]>`
+            EXPLAIN (FORMAT JSON)
+            SELECT c.id, c.parent_id, c.path, c.name, c.type, c.system
+            FROM (
+              SELECT pid COLLATE "C" AS pid, ord
+              FROM unnest(${raw.array(frontierIds, "TEXT")}::text[]) WITH ORDINALITY AS u(pid, ord)
+              ORDER BY ord ASC
+              OFFSET 0
+            ) p
+            JOIN LATERAL (
+              SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system
+              FROM atom a
+              WHERE coalesce(a.parent_id, '') = p.pid
+              ORDER BY a.name ASC
+              LIMIT 50
+            ) c ON true
+            ORDER BY p.ord ASC, c.name ASC
+            LIMIT 50
+          `;
+          const breadthNodes = collectNodeTypes(pBreadth!["QUERY PLAN"][0]!.Plan);
+          expect(breadthNodes.some(t => t.includes("Index"))).toBe(true);
+          expect(breadthNodes).not.toContain("Seq Scan");
+          expect(breadthNodes).not.toContain("Hash Join");
+
+          const [pProbe] = await raw<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }[]>`
+            EXPLAIN (FORMAT JSON)
+            SELECT c.id, c.parent_id, c.path, c.name, c.type, c.system
+            FROM (
+              SELECT pid COLLATE "C" AS pid, ord
+              FROM unnest(${raw.array(frontierIds, "TEXT")}::text[]) WITH ORDINALITY AS u(pid, ord)
+              ORDER BY ord ASC
+              OFFSET 0
+            ) p
+            JOIN LATERAL (
+              SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system
+              FROM atom a
+              WHERE coalesce(a.parent_id, '') = p.pid
+              ORDER BY a.name ASC
+              LIMIT 1
+            ) c ON true
+            ORDER BY p.ord ASC
+            LIMIT 50
+          `;
+          const probeNodes = collectNodeTypes(pProbe!["QUERY PLAN"][0]!.Plan);
+          expect(probeNodes.some(t => t.includes("Index"))).toBe(true);
+          expect(probeNodes).not.toContain("Seq Scan");
+          expect(probeNodes).not.toContain("Hash Join");
+
+          const [pPath] = await raw<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }[]>`
+            EXPLAIN (FORMAT JSON)
+            SELECT id, parent_id, path, name, type, system
+            FROM atom
+            WHERE path >= ${`${alphaPath}/`} AND path < ${`${alphaPath}0`}
+            ORDER BY path ASC
+            LIMIT 200
+          `;
+          const pathNodes = collectNodeTypes(pPath!["QUERY PLAN"][0]!.Plan);
+          expect(pathNodes.some(t => t.includes("Index"))).toBe(true);
+          expect(pathNodes).not.toContain("Seq Scan");
+
+          const [pMany] = await raw<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }[]>`
+            EXPLAIN (FORMAT JSON)
+            SELECT * FROM atom WHERE id = ANY(${raw.array([alpha.id, beta.id], "TEXT")})
+          `;
+          const manyNodes = collectNodeTypes(pMany!["QUERY PLAN"][0]!.Plan);
+          expect(manyNodes.some(t => t.includes("Index"))).toBe(true);
+          expect(manyNodes).not.toContain("Seq Scan");
+        } finally {
+          await raw.close();
+        }
+      } finally {
+        await k.close();
+      }
+    });
+  });
 });

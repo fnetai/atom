@@ -550,11 +550,11 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     const listTools = ((await listToolsRes.json()) as { result: { tools: Array<{ name: string }> } }).result.tools;
     expect(listTools.map(t => t.name)).toEqual(["atom_list_roots"]);
 
-    // Bound token sees atom_get, atom_list_roots, atom_list_children (NOT atom_search).
+    // Bound token sees atom_get, atom_list_roots, atom_list_children, file_read, tree, grep (NOT atom_search).
     const boundSess = await initSession(atom, aliceBoundToken);
     const boundToolsRes = await rpcPost(atom, aliceBoundToken, { jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-session-id": boundSess.sessionId });
     const boundTools = ((await boundToolsRes.json()) as { result: { tools: Array<{ name: string }> } }).result.tools;
-    expect(boundTools.map(t => t.name).sort()).toEqual(["atom_get", "atom_list_children", "atom_list_roots"]);
+    expect(boundTools.map(t => t.name).sort()).toEqual(["atom_get", "atom_list_children", "atom_list_roots", "file_read", "grep", "tree"]);
 
     // Calling atom_search with bound token returns isError: true permission.denied.
     const boundSearchRes = await rpcPost(
@@ -567,11 +567,11 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     expect(boundSearch.result.isError).toBe(true);
     expect(boundSearch.result.structuredContent).toEqual({ error: "permission.denied", permission: "atom.get" });
 
-    // Unbound Alice token sees all 4 Part 1 read tools, searches her note, gets her note, lists children.
+    // Unbound Alice token sees all read tools (including FL12 file_read, tree, grep), searches her note, gets her note, lists children.
     const aliceSess = await initSession(atom, aliceToken);
     const aliceToolsRes = await rpcPost(atom, aliceToken, { jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-session-id": aliceSess.sessionId });
     const aliceTools = ((await aliceToolsRes.json()) as { result: { tools: Array<{ name: string; annotations: { readOnlyHint: boolean } }> } }).result.tools;
-    expect(aliceTools.map(t => t.name).sort()).toEqual(["atom_get", "atom_list_children", "atom_list_roots", "atom_search"]);
+    expect(aliceTools.map(t => t.name).sort()).toEqual(["atom_get", "atom_list_children", "atom_list_roots", "atom_search", "file_read", "grep", "tree"]);
     expect(aliceTools.every(t => t.annotations.readOnlyHint)).toBe(true);
 
     const searchRes = await rpcPost(
@@ -1792,18 +1792,20 @@ export default class Engine {
       return b.result.tools.map(t => t.name);
     };
 
-    expect(await listNames(aliceEditOnlyToken)).toEqual(["atom_search", "atom_get", "atom_update"]);
-    expect(await listNames(aliceDeleteOnlyToken)).toEqual(["atom_search", "atom_get", "atom_delete"]);
+    expect(await listNames(aliceEditOnlyToken)).toEqual(["atom_search", "atom_get", "atom_update", "file_read", "file_write"]);
+    expect(await listNames(aliceDeleteOnlyToken)).toEqual(["atom_search", "atom_get", "atom_delete", "file_read"]);
     expect(await listNames(aliceWriteToken)).toEqual([
       "atom_search", "atom_get", "atom_list_roots", "atom_list_children",
       "atom_create", "atom_update", "atom_move", "atom_delete",
+      "file_read", "file_write", "tree", "grep",
     ]);
     expect(await listNames(aliceFlowOnlyToken)).toEqual(["flow_run"]);
-    expect(await listNames(aliceFlowListToken)).toEqual(["atom_search", "atom_get", "flow_list", "flow_run"]);
+    expect(await listNames(aliceFlowListToken)).toEqual(["atom_search", "atom_get", "flow_list", "flow_run", "file_read"]);
     expect(await listNames(adminAllToken)).toEqual([
       "atom_search", "atom_get", "atom_list_roots", "atom_list_children",
       "atom_create", "atom_update", "atom_move", "atom_delete",
       "flow_list", "flow_run",
+      "file_read", "file_write", "tree", "grep",
     ]);
   });
 

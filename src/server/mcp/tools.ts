@@ -47,6 +47,7 @@ import { matchesHold } from "../agents/holds";
 import type { AgentReads } from "../agents/reads";
 import { type Seen, seenBy } from "../agents/seen";
 import { assertNoProtectedDescendants, isSignInSettingsAtom, refuseCreate, refuseMove, refuseRemove, refuseUpdate, SIGN_IN_SETTINGS_URN } from "./bans";
+import { FILE_TOOLS, handleFileRead, handleFileWrite, handleGrep, handleTree } from "./files";
 import {
   frameAtomPayload,
   frameFlowsPayload,
@@ -294,6 +295,7 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
     outputSchema: UNTRUSTED_ENVELOPE_OUTPUT_SCHEMA,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  ...FILE_TOOLS,
 ]);
 
 export const READ_TOOLS: readonly McpToolDefinition[] = Object.freeze(ALL_TOOLS.slice(0, 4));
@@ -330,6 +332,16 @@ export function toolsForScope(scope: Scope, isAgent = false): readonly McpToolDe
         return hasOpen;
       case "held_call_get":
         return isAgent;
+      case "file_read":
+        return scope.permissions.includes("atom.get");
+      case "file_write":
+        return (
+          scope.permissions.includes("atom.get") &&
+          (scope.permissions.includes("atom.create") || scope.permissions.includes("atom.edit"))
+        );
+      case "tree":
+      case "grep":
+        return scope.permissions.includes("atom.get") && scope.permissions.includes("atom.list");
       default:
         return false;
     }
@@ -1207,6 +1219,22 @@ export async function callTool(
         case "gone":
           return toolDomainError("address.unknown");
       }
+    }
+
+    if (name === "file_read") {
+      return await handleFileRead(ctx, asker, args);
+    }
+
+    if (name === "file_write") {
+      return await handleFileWrite(ctx, asker, args, holdCtxOf(), nowFn);
+    }
+
+    if (name === "tree") {
+      return await handleTree(ctx, asker, args);
+    }
+
+    if (name === "grep") {
+      return await handleGrep(ctx, asker, args);
     }
 
     throw new JsonRpcError(-32602, `Unknown tool: ${name}`);

@@ -97,7 +97,7 @@ const RESOURCE_TEMPLATES = Object.freeze([
   }),
 ]);
 
-const WRITE_TOOL_NAMES = new Set(["atom_create", "atom_update"]);
+const WRITE_TOOL_NAMES = new Set(["atom_create", "atom_update", "file_write"]);
 
 const BASE_HEADERS: Record<string, string> = {
   "Cache-Control": "no-store",
@@ -1457,7 +1457,7 @@ export function openMcp(options: McpOptions): McpHub {
       return httpErrorResponse("input.invalid", 400);
     }
 
-    // MC4 step 8: enforce 64 KiB cap for all methods except `tools/call` for `atom_create` / `atom_update`.
+    // MC4 step 8, FL12: enforce 64 KiB cap for all methods except `tools/call` for `atom_create` / `atom_update` / `file_write`.
     const isLargeWrite =
       method === "tools/call" &&
       isPlainObject(parsed.params) &&
