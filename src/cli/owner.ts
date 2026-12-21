@@ -35,8 +35,10 @@ export interface OwnerContext {
   stderrIsTTY: boolean;
   /** Optional poll interval override for tests (defaults to 5000 ms). */
   pollIntervalMs?: number;
-  /** Optional live status callback (defaults to `process.stderr.write` on TTY). */
+  /** Optional live status callback (defaults to `writeStderr` / `process.stderr.write`). */
   onNotice?: (line: string) => void;
+  /** Optional stderr writer for streaming approval notices (defaults to `process.stderr.write`). */
+  writeStderr?: (chunk: string) => void;
   /** Optional hostname override for tests. */
   hostname?: string;
 }
@@ -522,7 +524,7 @@ export async function runApprovalFlow(
   command: ApprovalCommand,
   json: boolean,
   ctx: OwnerContext,
-): Promise<{ stdout: string }> {
+): Promise<{ stdout: string; stderr?: string }> {
   if (profile.origin.startsWith("unix:")) {
     throw new CliError("input.invalid", "browser approval requires an http or https origin; use --password instead", { exitCode: EXIT_USAGE });
   }
@@ -571,12 +573,17 @@ export async function runApprovalFlow(
     noticeLines.push(CLI_WORDS.approvalMac(code));
   } else {
     noticeLines.push(CLI_WORDS.approvalLinux(code));
-    if (ctx.stderrIsTTY || ctx.stdoutIsTTY) noticeLines.push(link);
+    // OW5: only print `/approve#<id>` when stderr itself is a TTY so redirecting stderr (`2>log`) never records the link.
+    if (ctx.stderrIsTTY) noticeLines.push(link);
   }
   const noticeText = `${noticeLines.join("\n")}\n`;
+  // OW5, AG16 (#190): always write the approval notice (code, and link where permitted) to stderr,
+  // TTY or not, so scripts and agents can relay the non-secret verification code to the person.
   if (ctx.onNotice) {
     ctx.onNotice(noticeText);
-  } else if (ctx.stderrIsTTY) {
+  } else if (ctx.writeStderr) {
+    ctx.writeStderr(noticeText);
+  } else {
     process.stderr.write(noticeText);
   }
 
@@ -669,7 +676,8 @@ export async function runApprovalFlow(
       ends,
     };
     if (json) return { stdout: `${JSON.stringify(out)}\n` };
-    return { stdout: `${CLI_WORDS.keyCreated(out.name)}\n${key}\n` };
+    // #203: keep the human notice on stderr so stdout holds only the raw key value.
+    return { stdout: `${key}\n`, stderr: `${CLI_WORDS.keyCreated(out.name)}\n` };
   }
 
   if (command.kind === "key_list") {

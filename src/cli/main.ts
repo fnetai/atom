@@ -35,6 +35,6 @@ function flushStream(stream: NodeJS.WriteStream, trailing: string): Promise<void
 const result = await dispatch(process.argv.slice(2), {
   writeStdout: chunk => writeStream(process.stdout, chunk),
 });
-await flushStream(process.stdout, result.stdout);
 await flushStream(process.stderr, result.stderr);
+await flushStream(process.stdout, result.stdout);
 process.exit(result.exitCode);

@@ -12,6 +12,7 @@ At each beta, the lines under `## Unreleased` move under `## <beta>`; at each st
 - **Waiting** now shows a quiet dismissible hint on a Mac when items are waiting and notifications are off — linking to **You › Notifications** when turned off in avioos, or pointing to **System Settings › Notifications** when denied by macOS.
 - Daily profile logs (`avioos logs`) now record metadata-only operational events (registry version changes, trigger changes, agent and key lifecycle, flow process start/stop/eviction, and updates/rollbacks — IDs, versions, and reasons only, never secrets or user-authored names), rolling over daily at UTC midnight without restarting.
 - You can now bind, change the pinned version of, and unbind a secret directly from **System › Vault**, stopping a runnable package version now asks for confirmation first, and `PUT …/<version>/runs` now preserves existing ask-role mappings when `roles` or `direct` is omitted (matching `secrets`; pass `roles: {}` or `direct: false` to clear them).
+- CLI browser-approval commands (`avioos login`, `avioos key create`, `avioos agent create`) now always print the verification code to `stderr` even when `stderr` is not a TTY, `avioos key create` prints its human notice to `stderr` and only the key to `stdout`, `--help` / `-h` on any subcommand prints help without contacting the server, and `avioos key list` no longer opens a browser approval unless explicitly asked with `--approve` (or `--password`).
 
 ## 0.1.0-beta.6
 

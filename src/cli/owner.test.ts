@@ -7,11 +7,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KeychainStore } from "../server/keychain";
+import { newProgramToken } from "../server/secrets";
 import type { Log } from "../server/serve";
 import { readSettings } from "../server/settings";
 import { start, type Started } from "../server/start";
 import { dispatch, type DispatchContext } from "./dispatch";
-import { EXIT_FAIL, EXIT_OK } from "./errors";
+import { EXIT_FAIL, EXIT_OK, EXIT_USAGE } from "./errors";
 import type { EnvMap } from "./paths";
 import type { PromptIO } from "./prompt";
 import type { CommandResult, CommandRunner } from "./service";
@@ -372,8 +373,8 @@ describe("CLI owner flows (OW5 to OW7, OW9, OW13 to OW15)", () => {
       expect(madeKey.name).toBe("planner");
       expect(madeKey.atoms).toEqual([dirId]);
 
-      // 3. `avioos token list --json` (alias) & `avioos key revoke <id> --json`.
-      const listRes = await approveWhenOpened(["token", "list", "--json"]);
+      // 3. `avioos token list --approve --json` (explicit opt-in) & `avioos key revoke <id> --json`.
+      const listRes = await approveWhenOpened(["token", "list", "--approve", "--json"]);
       expect(listRes.exitCode).toBe(EXIT_OK);
       expect((JSON.parse(listRes.stdout) as { tokens: Array<{ id: string }> }).tokens.some(t => t.id === madeKey.id)).toBe(true);
 
@@ -382,7 +383,7 @@ describe("CLI owner flows (OW5 to OW7, OW9, OW13 to OW15)", () => {
       expect(JSON.parse(revRes.stdout)).toEqual({ done: true, id: madeKey.id });
 
       // 4. Denied approval fails cleanly with `approval.denied` (exit 1).
-      const deniedRes = await approveWhenOpened(["key", "list"], true);
+      const deniedRes = await approveWhenOpened(["key", "list", "--approve"], true);
       expect(deniedRes.exitCode).toBe(EXIT_FAIL);
       expect(deniedRes.stderr).toContain("The request wasn't allowed.");
     } finally {
@@ -432,6 +433,7 @@ describe("CLI owner flows (OW5 to OW7, OW9, OW13 to OW15)", () => {
           runner: rec.runner,
           pollIntervalMs: 1,
           stdoutIsTTY: true,
+          writeStderr: () => {},
         });
         expect([c.label, res.exitCode]).toEqual([c.label, EXIT_FAIL]);
         expect(res.stdout).toBe("");
@@ -443,6 +445,204 @@ describe("CLI owner flows (OW5 to OW7, OW9, OW13 to OW15)", () => {
       } finally {
         srv.stop(true);
       }
+    }
+  });
+
+  test("OW5 OW13 AG16 (#190, #203): non-TTY stderr always receives approval code (never secret/key), key create puts notice on stderr & key alone on stdout, and --help / key list never open approvals", async () => {
+    const env = await bootProfile("darwin");
+    try {
+      const setup = await dispatch(["setup", "--name", "ada", "--password-stdin", "--json"], {
+        ...env.baseCtx,
+        io: scriptedIO([], { isTTY: false, rawStdin: Buffer.from("ada-strong-password\n") }),
+      });
+      expect(setup.exitCode).toBe(EXIT_OK);
+
+      const signIn = await fetch(`${env.atom.origin}/api/v1/sign-in/password`, {
+        method: "POST",
+        headers: { host: `localhost:${env.atom.port}`, origin: env.atom.origin, "content-type": "application/json" },
+        body: JSON.stringify({ name: "ada", password: "ada-strong-password" }),
+      });
+      const browserCookie = signIn.headers.getSetCookie()[0]!.split(";")[0]!;
+      const { guard: browserGuard } = (await signIn.json()) as { guard: string };
+
+      // 1. #203: `--help` / `-h` on subcommands and `key list` without `--approve` / `--password` NEVER open an approval or browser.
+      const callsBeforeNoOp = env.rec.calls.length;
+      for (const argv of [
+        ["key", "create", "--help"],
+        ["key", "create", "-h"],
+        ["key", "create", "--name", "--help"],
+        ["key", "--help"],
+        ["key", "list", "--help"],
+        ["key", "help"],
+        ["token", "create", "--help"],
+        ["agent", "create", "--help"],
+        ["login", "--help"],
+      ]) {
+        const helpRes = await dispatch(argv, { ...env.baseCtx, stderrIsTTY: false, stdoutIsTTY: false });
+        expect([argv.join(" "), helpRes.exitCode]).toEqual([argv.join(" "), EXIT_OK]);
+        expect(helpRes.stdout).toContain("Usage:");
+        expect(helpRes.stderr).toBe("");
+      }
+
+      const keyListHint = await dispatch(["key", "list"], { ...env.baseCtx, stderrIsTTY: false, stdoutIsTTY: false });
+      expect(keyListHint.exitCode).toBe(EXIT_OK);
+      expect(keyListHint.stdout).toContain("You › Keys for programs");
+      expect(keyListHint.stdout).toContain("--approve");
+      expect(keyListHint.stdout).toContain("--password");
+      expect(keyListHint.stderr).toBe("");
+
+      const keyListHintJson = await dispatch(["key", "list", "--json"], { ...env.baseCtx, stderrIsTTY: false, stdoutIsTTY: false });
+      expect(keyListHintJson.exitCode).toBe(EXIT_OK);
+      expect((JSON.parse(keyListHintJson.stdout) as { hint: string }).hint).toContain("You › Keys for programs");
+
+      const keyListBoth = await dispatch(["key", "list", "--approve", "--password"], { ...env.baseCtx, stderrIsTTY: false });
+      expect(keyListBoth.exitCode).toBe(EXIT_USAGE);
+
+      // Zero browser opens across all help and plain key-list invocations!
+      expect(env.rec.calls.slice(callsBeforeNoOp)).toHaveLength(0);
+
+      // 2. #190 + #203: with `stderrIsTTY: false` (and NO `onNotice`), approval notice carrying `code`
+      // is written to stderr immediately (never secret or key), and `key create` writes its human notice
+      // to stderr while keeping ONLY the raw key on stdout.
+      const callsBeforeMac = env.rec.calls.length;
+      let streamedStderr = "";
+      let triggered = false;
+      const macKeyRes = await dispatch(["key", "create", "--name", "script-bot"], {
+        ...env.baseCtx,
+        stderrIsTTY: false,
+        stdoutIsTTY: false,
+        writeStderr: chunk => {
+          streamedStderr += chunk;
+          const m = /([ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4})/.exec(chunk);
+          const osa = env.rec.calls.slice(callsBeforeMac).find(c => c.cmd === "/usr/bin/osascript");
+          const id = /\/approve#([A-Za-z0-9_-]{16,64})/.exec(osa?.stdin ?? "")?.[1] ?? "";
+          if (m && id && !triggered) {
+            triggered = true;
+            void fetch(`${env.atom.origin}/api/v1/approvals/${id}/allow`, {
+              method: "POST",
+              headers: {
+                host: `localhost:${env.atom.port}`,
+                origin: env.atom.origin,
+                cookie: browserCookie,
+                "x-atom-guard": browserGuard,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ verify: m[1]!, current: "ada-strong-password" }),
+            });
+          }
+        },
+      });
+      expect(macKeyRes.exitCode).toBe(EXIT_OK);
+      expect(streamedStderr).toMatch(/Type this code there: [ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}/);
+      expect(streamedStderr).not.toContain("atom_");
+      expect(streamedStderr).not.toContain("/approve#");
+      // #203: stdout holds ONLY the raw key (single line); human notice is on stderr!
+      const rawKey = macKeyRes.stdout.trim();
+      expect(macKeyRes.stdout).toBe(`${rawKey}\n`);
+      expect(rawKey).toStartWith("atom_");
+      expect(macKeyRes.stderr).toContain('Here is the key for "script-bot". It\'s shown only once:');
+      expect(macKeyRes.stderr).not.toContain(rawKey);
+    } finally {
+      await env.stop();
+    }
+
+    // 3. #190 on Linux with `stderrIsTTY: false, stdoutIsTTY: false`: code IS printed to stderr,
+    // while `/approve#` secret link stays omitted off-TTY (OW5).
+    const linuxSock = join(root, `linux-notty-${++seq}.sock`);
+    const linuxFakeKey = newProgramToken();
+    let pollCalls = 0;
+    const linuxSrv = Bun.serve({
+      unix: linuxSock,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === "/api/v1/approvals") {
+          return Response.json(
+            { id: "goodId12345678901234", secret: "s".repeat(24), code: "WXYZ-6789", until: "2030-01-01T00:00:00Z" },
+            { status: 201 },
+          );
+        }
+        if (path.endsWith("/poll")) {
+          pollCalls++;
+          return Response.json({
+            status: "approved",
+            user: { id: "u1", name: "ada" },
+            id: "t1",
+            token: linuxFakeKey,
+            permissions: ["atom.get", "atom.list"],
+            ends: "2030-01-01T00:00:00Z",
+          });
+        }
+        return Response.json({ up: true });
+      },
+    });
+    try {
+      const { env: lEnv } = makeHome("linux-notty");
+      const rec = recordingRunner();
+      const profDir = join(lEnv.XDG_DATA_HOME!, "avioos", "profiles", "default");
+      mkdirSync(profDir, { recursive: true, mode: 0o700 });
+      Bun.write(
+        join(profDir, "settings.json"),
+        JSON.stringify({ store: join(profDir, "atom.db"), files: join(profDir, "files"), key_file: join(profDir, "atom.key"), port: 4280, socket: linuxSock, logs: join(profDir, "logs") }),
+      );
+      // 3a. Linux with both stdout & stderr non-TTY: code printed to stderr, `/approve#` link omitted.
+      let linuxStderr = "";
+      const res = await dispatch(["login"], {
+        env: lEnv,
+        platform: "linux",
+        runner: rec.runner,
+        pollIntervalMs: 1,
+        stdoutIsTTY: false,
+        stderrIsTTY: false,
+        writeStderr: chunk => {
+          linuxStderr += chunk;
+        },
+      });
+      expect([res.exitCode, res.stderr]).toEqual([EXIT_OK, ""]);
+      expect(pollCalls).toBe(1);
+      expect(linuxStderr).toContain("WXYZ-6789");
+      expect(linuxStderr).not.toContain("/approve#");
+      expect(linuxStderr).not.toContain("s".repeat(24));
+      expect(linuxStderr).not.toContain("atom_");
+
+      // 3b. Linux with stdoutIsTTY: true, stderrIsTTY: false (`2>err.log`): code printed, `/approve#` STILL omitted (OW5)!
+      let linuxRedirectStderr = "";
+      const res2 = await dispatch(["login"], {
+        env: lEnv,
+        platform: "linux",
+        runner: rec.runner,
+        pollIntervalMs: 1,
+        stdoutIsTTY: true,
+        stderrIsTTY: false,
+        writeStderr: chunk => {
+          linuxRedirectStderr += chunk;
+        },
+      });
+      expect([res2.exitCode, res2.stderr]).toEqual([EXIT_OK, ""]);
+      expect(linuxRedirectStderr).toContain("WXYZ-6789");
+      expect(linuxRedirectStderr).not.toContain("/approve#");
+      expect(linuxRedirectStderr).not.toContain("s".repeat(24));
+      expect(linuxRedirectStderr).not.toContain("atom_");
+
+      // 3c. Linux with stdoutIsTTY: false, stderrIsTTY: true (`KEY=$(avioos ...)`): BOTH code and `/approve#` printed on TTY stderr!
+      let linuxPipeStderr = "";
+      const res3 = await dispatch(["login"], {
+        env: lEnv,
+        platform: "linux",
+        runner: rec.runner,
+        pollIntervalMs: 1,
+        stdoutIsTTY: false,
+        stderrIsTTY: true,
+        writeStderr: chunk => {
+          linuxPipeStderr += chunk;
+        },
+      });
+      expect([res3.exitCode, res3.stderr]).toEqual([EXIT_OK, ""]);
+      expect(linuxPipeStderr).toContain("WXYZ-6789");
+      expect(linuxPipeStderr).toContain("/approve#goodId12345678901234");
+      expect(linuxPipeStderr).not.toContain("s".repeat(24));
+      expect(linuxPipeStderr).not.toContain("atom_");
+    } finally {
+      linuxSrv.stop(true);
     }
   });
 });
