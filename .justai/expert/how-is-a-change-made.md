@@ -9,7 +9,7 @@ tags:
 summary: |
   A change to Atom is a rule first (an id, a sentence, a test), then code, then the documents
   (and a changelog fragment under `changes/<issue-or-pr>.md` when people see or do something different, RT10),
-  in one change. Before it reaches main it is read by roles that did not write it (six
+  in one change. Before it reaches main it is read by roles that did not write it (seven
   agents in .claude/agents, each with its own question), checked locally with `bun run test:fast`,
   and queued with `gh pr merge --auto --squash` (RT5): pull requests run one fast `ci` check on
   Ubuntu (widened for kernel/store changes, skipped for docs), and GitHub's merge queue runs
@@ -27,6 +27,9 @@ queries:
   - "How do I contribute a change to Atom?"
   - "How do I merge a pull request?"
   - "How do I run the fast tests locally?"
+  - "Who checks that avioos installs as the README says?"
+  - "Which role reads a change to install.sh or the Homebrew formula?"
+  - "How do I test installing avioos?"
 
   # Noun/keyword phrases
   - "CLAUDE.md"
@@ -37,6 +40,11 @@ queries:
   - "atom-platform-verifier"
   - "atom-knowledge-keeper"
   - "atom-design-director"
+  - "atom-install-keeper"
+  - "install.sh"
+  - "Dockerfile"
+  - "packaging/homebrew/avioos.rb"
+  - ".github/workflows/release.yml"
   - "Who reviews the design of the shell?"
   - "Who checks the shell on a phone?"
   - "design review of the shell"
@@ -100,6 +108,7 @@ repository, and reports only what it verified.
 | `atom-platform-verifier` | Is every Bun API what the code takes it to be, in the installed version, on Linux and on macOS? Did anything become a dependency? | uses a Bun API that is new to the repository, or changes `package.json`, `.bun-version` or a workflow |
 | `atom-knowledge-keeper` | Is every sentence in `.justai/` true of the code, and can it be found by what someone would type? Did anything private go into a public repository? | changes what a document says, or adds something a document should say |
 | `atom-design-director` | Is the shell made for people? It draws the shell in a browser at a phone's, a tablet's and a desktop's size, light and dark, walks it as a person would, and says what to change with the shell's own tokens and components, held to the standard of Apple's Human Interface Guidelines above the floor of UX1 to UX8. | touches `src/shell/` (its tokens, components or views) or what a document says people see |
+| `atom-install-keeper` | Can a stranger install, start, update and remove avioos as the README says? It pastes every documented command word for word in throwaway containers and folders, on every platform the README names, and says where a newcomer would stop. | changes the README's install section, `install.sh`, the Homebrew formula (`packaging/homebrew/`), the container image (`Dockerfile`), the updater, the release workflows (`release.yml`, `dev-release.yml`, `refresh-freshness.yml`), or what a release publishes |
 
 A change is merged when its tests pass and what the roles found is fixed or answered.
 
