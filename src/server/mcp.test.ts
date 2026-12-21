@@ -1100,6 +1100,150 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
       const env = JSON.parse(readHugeBody.result.contents[0]!.text);
       expect(env.untrusted_data.truncated).toBe(true);
       expect(env.untrusted_data.total_bytes).toBeGreaterThan(128 * 1024);
+
+      // 5. MC9 (#200): benign multiline whitespace (`\n`, `\t`) round-trips cleanly without `␊`/`␉` corruption,
+      // while wire JSON stays single-line (NDJSON safe), dangerous controls/BiDi/Tags stay neutralized,
+      // and single-line labels (`Resource.name`, object keys) still neutralize `\n`/`\t`.
+      const multilineBody = "# Heading\n\nLine 1\n\tIndented 2\nLine 3";
+      const multiFolderId = await atom.kernel.transaction(
+        async tx => (await tx.create({ parent_id: aliceDirId, doc: { name: "MultiFolder", type: "atom.folder" } }, aliceId)).id,
+        aliceId,
+      );
+      const createdMulti = await rpcPost(
+        atom,
+        adminToken,
+        {
+          jsonrpc: "2.0",
+          id: 6,
+          method: "tools/call",
+          params: {
+            name: "atom_create",
+            arguments: {
+              parent_id: multiFolderId,
+              doc: { name: "Multiline Note", type: "atom.folder", body: multilineBody },
+            },
+          },
+        },
+        { "mcp-session-id": sess.sessionId },
+      );
+      const createdMultiJson = (await createdMulti.json()) as {
+        result: { isError: boolean; structuredContent: { untrusted_data: { atom: { id: Id; doc: Record<string, unknown> } } } };
+      };
+      expect(createdMultiJson.result.isError).toBe(false);
+      const multiId = createdMultiJson.result.structuredContent.untrusted_data.atom.id;
+      expect(createdMultiJson.result.structuredContent.untrusted_data.atom.doc.body).toBe(multilineBody);
+
+      // atom_get: exact `\n` and `\t` preserved, zero `␊`/`␉`, and raw HTTP wire stays single-line JSON (no raw LF/TAB).
+      const getMulti = await rpcPost(
+        atom,
+        adminToken,
+        { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "atom_get", arguments: { id: multiId } } },
+        { "mcp-session-id": sess.sessionId },
+      );
+      const rawMultiWire = await getMulti.text();
+      expect(rawMultiWire).not.toContain("\n");
+      expect(rawMultiWire).not.toContain("\t");
+      expect(rawMultiWire).not.toContain("\u240a");
+      expect(rawMultiWire).not.toContain("\u2409");
+      const getMultiJson = JSON.parse(rawMultiWire) as {
+        result: {
+          content: Array<{ text: string }>;
+          structuredContent: { untrusted_data: { atom: { doc: Record<string, unknown> } } };
+        };
+      };
+      const readDoc = getMultiJson.result.structuredContent.untrusted_data.atom.doc;
+      expect(readDoc.body).toBe(multilineBody);
+      expect(JSON.parse(getMultiJson.result.content[0]!.text).untrusted_data.atom.doc.body).toBe(multilineBody);
+
+      // atom_list_children and resources/read also preserve `\n` and `\t`.
+      const listMulti = await rpcPost(
+        atom,
+        adminToken,
+        { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "atom_list_children", arguments: { id: multiFolderId } } },
+        { "mcp-session-id": sess.sessionId },
+      );
+      const listMultiJson = (await listMulti.json()) as {
+        result: { structuredContent: { untrusted_data: { atoms: Array<{ id: Id; doc?: { body?: string } }> } } };
+      };
+      const listedMulti = listMultiJson.result.structuredContent.untrusted_data.atoms.find(a => a.id === multiId);
+      expect(listedMulti?.doc?.body).toBe(multilineBody);
+
+      const resMulti = await rpcPost(
+        atom,
+        adminToken,
+        { jsonrpc: "2.0", id: 9, method: "resources/read", params: { uri: `atom://${multiId}` } },
+        { "mcp-session-id": sess.sessionId },
+      );
+      const resMultiJson = (await resMulti.json()) as { result: { contents: Array<{ text: string }> } };
+      expect(JSON.parse(resMultiJson.result.contents[0]!.text).untrusted_data.atom.doc.body).toBe(multilineBody);
+
+      // Round-trip atom_update using doc read via atom_get leaves exact real newlines in the store (zero `␊`).
+      const updatedBody = `${String(readDoc.body)}\nLine 4`;
+      const updMulti = await rpcPost(
+        atom,
+        adminToken,
+        {
+          jsonrpc: "2.0",
+          id: 10,
+          method: "tools/call",
+          params: { name: "atom_update", arguments: { id: multiId, doc: { ...readDoc, body: updatedBody } } },
+        },
+        { "mcp-session-id": sess.sessionId },
+      );
+      const updMultiJson = (await updMulti.json()) as {
+        result: { isError: boolean; structuredContent: { untrusted_data: { atom: { doc: { body: string } } } } };
+      };
+      expect(updMultiJson.result.isError).toBe(false);
+      expect(updMultiJson.result.structuredContent.untrusted_data.atom.doc.body).toBe(updatedBody);
+      const storedMulti = await atom.kernel.get(multiId);
+      expect(storedMulti?.doc.body).toBe(updatedBody);
+      expect(String(storedMulti?.doc.body)).not.toContain("\u240a");
+
+      // Dangerous controls (`\r`, NUL, BEL, BS, ESC, DEL, C1 CSI), BiDi, and Unicode Tags remain neutralized
+      // alongside preserved `\n`/`\t`; object keys and `Resource.name` still neutralize `\n`/`\t`.
+      let mixedId!: Id;
+      let nlRootId!: Id;
+      await atom.kernel.transaction(async tx => {
+        nlRootId = (await tx.create({ parent_id: null, doc: { name: "Line1\nLine2\tTab", type: "atom.folder" } }, adminId)).id;
+        const list = await tx.create({ parent_id: (await tx.byUrn("rbac"))!.id, doc: { name: nlRootId, type: "atom.rbac" } }, adminId);
+        await administratorsIn(tx, list, { user: adminId, how: "session" });
+        mixedId = (
+          await tx.create(
+            {
+              parent_id: aliceDirId,
+              doc: {
+                name: "MixedControls",
+                type: "atom.folder",
+                body: `a\nb\tc\rd\u0000e\u0007f\u0008g\u001bh\u007fi\u009bj\u202ek\ufeffl${tagPayload}m`,
+                "bad\nkey\there": "ok",
+              },
+            },
+            aliceId,
+          )
+        ).id;
+      }, adminId);
+
+      const getMixed = await rpcPost(
+        atom,
+        adminToken,
+        { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "atom_get", arguments: { id: mixedId } } },
+        { "mcp-session-id": sess.sessionId },
+      );
+      const getMixedJson = (await getMixed.json()) as {
+        result: { structuredContent: { untrusted_data: { atom: { doc: Record<string, unknown> } } } };
+      };
+      const mixedBody = String(getMixedJson.result.structuredContent.untrusted_data.atom.doc.body);
+      expect(mixedBody).toBe(
+        "a\nb\tc\u240dd\u2400e\u2407f\u2408g\u241bh\u2421i\u2039U+009B\u203aj\u2039U+202E\u203ak\u2039U+FEFF\u203al\u2039U+E0049\u203a\u2039U+E0047\u203a\u2039U+E004E\u203am",
+      );
+      const mixedKeys = Object.keys(getMixedJson.result.structuredContent.untrusted_data.atom.doc);
+      expect(mixedKeys).toContain("bad\u240akey\u2409here");
+      expect(mixedKeys).not.toContain("bad\nkey\there");
+
+      const resListNl = await rpcPost(atom, adminToken, { jsonrpc: "2.0", id: 12, method: "resources/list" }, { "mcp-session-id": sess.sessionId });
+      const resListNlJson = (await resListNl.json()) as { result: { resources: Array<{ uri: string; name: string }> } };
+      const nlResource = resListNlJson.result.resources.find(r => r.uri === `atom://${nlRootId}`);
+      expect(nlResource?.name).toBe("Line1\u240aLine2\u2409Tab");
     } finally {
       await mcpFetch(atom, "DELETE", "/mcp", { authorization: `Bearer ${adminToken}`, "mcp-session-id": sess.sessionId });
     }
@@ -1975,7 +2119,7 @@ export default class Engine {
         host: ALLOWED_FLOW_HOST,
         path: "/echo/sub",
         method: "POST",
-        params: { hello: "world" },
+        params: { hello: "world", note: "line1\n\tline2\r" },
         query: { k: "v" },
       },
       20,
@@ -1983,7 +2127,7 @@ export default class Engine {
     );
     expect(echoRes.body.result.isError).toBe(false);
     expect(echoRes.body.result.structuredContent.trusted).toEqual({ tool: "flow_run", status: "ok" });
-    expect(echoRes.body.result.structuredContent.untrusted_data.echo).toEqual({ hello: "world" });
+    expect(echoRes.body.result.structuredContent.untrusted_data.echo).toEqual({ hello: "world", note: "line1\n\tline2\u240d" });
     expect(echoRes.body.result.structuredContent.untrusted_data.query).toEqual({ k: "v" });
     expect(echoRes.body.result.structuredContent.untrusted_data.path).toEqual(["sub"]);
     expect(echoRes.body.result.structuredContent.untrusted_data.poison).not.toContain("\u202E");
