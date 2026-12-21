@@ -41,6 +41,7 @@ verified. Which roles read a change depends on what the change touches:
 | `atom-platform-verifier` | every Bun API the change uses, against the installed version and its page; dependencies; Linux and macOS | uses a Bun API that the repository did not use before, changes `package.json`, `.bun-version` or a workflow |
 | `atom-knowledge-keeper` | `.justai/` against the code; what a stranger and an agent will find | changes what a document says, or adds something a document should say |
 | `atom-design-director` | the shell as people see and use it, drawn at a phone's, a tablet's and a desktop's size, light and dark | touches `src/shell/` (its tokens, components or views) or what a document says people see |
+| `atom-install-keeper` | how avioos is installed, updated and removed: the scripts, the package managers and the documents, whole and saying the same thing; a quick container check when a script changes | changes the README's install section, `install.sh`, the Homebrew formula (`packaging/homebrew/`), the container image (`Dockerfile`), the updater, the release workflows (`release.yml`, `dev-release.yml`, `refresh-freshness.yml`), or what a release publishes |
 
 A change to a typo needs none of them. When in doubt, the role reads.
 
