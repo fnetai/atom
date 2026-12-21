@@ -4,6 +4,15 @@ Changes to avioos written for people as each change is made (RT10).
 Each user-visible pull request adds a fragment file under `changes/` (never editing this file directly).
 At each beta, `scripts/release/train.ts --fold` folds `changes/*.md` under `## <beta>` and removes the consumed fragments; at each stable release, the beta sections since the last stable move under `## <stable>`.
 
+## 0.1.0-beta.8
+
+Fixes: #221, #222, #223, #226
+
+- Mac test runs now use test-only bundle identifiers for every temporary `.app` bundle, unregister temp bundles before removal, and verify via `scripts/macos/clean-launchservices.ts --check` at the end of preflight that no stale `com.avioos.avioos*` LaunchServices registrations remain.
+- Releases now publish `install.sh` at the version-less channel pointer address (`releases/download/beta/install.sh` and `releases/download/stable/install.sh`) while `install.sh` continues to resolve and verify a pinned versioned release, and the README now provides one paste-able install command per published platform along with check, start, update, and uninstall steps.
+- Stable and beta releases now render `Formula/avioos.rb` (macOS Apple silicon and Linux x64/arm64) and publish it to `fnetai/homebrew-tap` from the approved `release` environment (never overwriting a published stable formula with a beta), and Homebrew-installed `avioos` instances tell administrators in both `avioos update` and the shell's update notice to run `brew upgrade avioos`.
+- macOS Homebrew uninstalls (`avioos uninstall`) now unregister `avioos.app` and its notification helper from LaunchServices so no stale registrations remain after `brew uninstall avioos`.
+
 ## 0.1.0-beta.7
 
 Fixes: #188, #190, #191, #200, #201, #202, #203, #204, #205, #206, #207, #208
