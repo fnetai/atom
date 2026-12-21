@@ -691,7 +691,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       });
       expect(appGrant.status).toBe(200);
       const appsList = await env.ask("GET", "/api/v1/apps", { session: env.admin });
-      const appId = appsList.body.apps[0].id as Id;
+      const appId = (appsList.body.apps as Array<{ id: Id; scope: string; name: string }>).find(a => a.scope === "@acme" && a.name === "viewer")!.id;
       const rootDir = (await env.kernel.child((await env.kernel.byUrn("userdirs"))!.id, env.admin.userId))!.id;
       const appFolder = (await env.kernel.create({ parent_id: rootDir, doc: { name: "app-doc", type: "atom.folder" } })).id;
       const openApp = await env.ask("POST", `/api/v1/apps/${appId}/open`, {

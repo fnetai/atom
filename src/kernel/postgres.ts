@@ -284,6 +284,10 @@ const PG_STEPS: Record<number, readonly string[]> = {
     // FL9, ST3, ST12: closed 5-URN `type/atom.file*` allowlist for `atom_text` search indexing;
     // empty SQL step so Format-11 Atoms refuse to open Format-12 stores instead of wiping `atom_text`.
   ],
+  13: [
+    // FL10, FL14, SU8, ST12, W17: `registry/avioos` joins W17's KEPT set; empty SQL step so
+    // Format-12 Atoms refuse to open Format-13 stores instead of allowing writes under `@avioos`.
+  ],
 };
 
 const PG_OPERATIONAL_DDL: readonly string[] = [

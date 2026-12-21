@@ -49,6 +49,7 @@ import { openRemoteFlows } from "./runner/client";
 import { FLOW_SECONDS_AT_MOST } from "./settings";
 import { flowRoutes } from "./flows/routes";
 import { appRoutes } from "./apps/routes";
+import { registerBuiltinManifest, syncBuiltinApps, type BuiltinAppSpec } from "./apps/builtin";
 import { protectedRoutes } from "./protected";
 import { SearchRate } from "./search/find";
 import { searchRoutes } from "./search/routes";
@@ -157,6 +158,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   updates?: UpdatesOptions;
   /** For tests: injectable macOS notification helper options (AG15). */
   notifications?: NotificationsOptions;
+  /** For tests: injectable built-in app manifest (simulates upgrades and `avioos rollback`, FL14). */
+  builtinApps?: readonly BuiltinAppSpec[];
   /** For tests: callback fired right after binding starting-mode listener on PostgreSQL (CL5). */
   onStarting?: (serving: Pick<Serving, "port" | "origin" | "urls">) => void | Promise<void>;
 }
@@ -305,6 +308,11 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       uploading: new Map(),
       now: () => Date.now(),
     };
+    if (options.builtinApps !== undefined) {
+      registerBuiltinManifest(kernel, options.builtinApps);
+    }
+    // FL13, FL14, CL8: sync embedded `@avioos/*` apps (uploads archives outside DB lock, then reconciles under `withUpgradeLock`) BEFORE `tidy()` sweeps unreferenced files.
+    await syncBuiltinApps(kernel, archives.files, log);
     await tidy(kernel, archives.files, archives.now(), archives.uploadMs);
     // F5, F6, VT6 to VT8, CL8, CL11, CL12: run flows via remote `avioos runner` when `AVIOOS_FLOW_RUNNER` is set;
     // otherwise run local flow processes under pod-local `AVIOOS_CACHE/running` (or beside local archives).

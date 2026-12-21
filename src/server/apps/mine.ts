@@ -8,6 +8,7 @@ import type { AskerOf } from "../atoms";
 import { bodyOf, changing, type Guard, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
 import { CHOICE, CONSENT, choose, records, takeBack } from "./consent";
+import { manifestFor } from "./builtin";
 import { appById } from "./marks";
 import { AppRefusal } from "./refusal";
 
@@ -53,8 +54,9 @@ export function chooseApp(at: Mine): Handler {
     const asker = await session(at, req, true);
     const body: JsonObject = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
     if (Object.keys(body).some(key => key !== "default_for")) throw new AtomError("input.invalid", "{ default_for: [types] }");
+    const manifest = manifestFor(at.kernel);
     return await changing(at.kernel, asker, async tx => {
-      const app = await appById(tx, params.id!);
+      const app = await appById(tx, params.id!, manifest);
       if (app === null) throw new AtomError("atom.not_found");
       const types = body.default_for;
       if (!Array.isArray(types) || !types.every(type => typeof type === "string" && app.let.opens.includes(type)) || new Set(types).size !== types.length) throw new AppRefusal("default_for");
@@ -68,8 +70,9 @@ export function chooseApp(at: Mine): Handler {
 export function forgetMine(at: Mine): Handler {
   return async (req, params) => {
     const asker = await session(at, req, true);
+    const manifest = manifestFor(at.kernel);
     return await changing(at.kernel, asker, async tx => {
-      if ((await appById(tx, params.id!)) === null) throw new AtomError("atom.not_found");
+      if ((await appById(tx, params.id!, manifest)) === null) throw new AtomError("atom.not_found");
       await takeBack(tx, asker.user, params.id!);
       return answer({ app: params.id! });
     });

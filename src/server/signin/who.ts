@@ -15,6 +15,7 @@ import { agentScope } from "../agents/scope";
 import { endFound } from "../agents/stop";
 import { anAdministratorBesides, nobodyCanSignIn } from "../store/users";
 import { appTokenStands, forget } from "../apps/tokens";
+import { manifestFor } from "../apps/builtin";
 import { hasPendingRecoveries } from "../yours/recoveries";
 import { cookieOf, type Gate, overPlainHttp } from "./gate";
 
@@ -94,7 +95,7 @@ async function bearer(gate: Gate, text: string, quiet = false): Promise<Asker> {
     throw new AtomError("token.ended", found.agentStopped ? "agent.stopped" : undefined);
   }
   // SH10, SH16: an app's token stands while its session is on and its app is an app.
-  if (typeof found.token.doc.app === "string" && !(await kernel.reading(tx => appTokenStands(tx, found.token)))) {
+  if (typeof found.token.doc.app === "string" && !(await kernel.reading(tx => appTokenStands(tx, found.token, manifestFor(kernel))))) {
     // SH10: an app's token that ended is removed, with its frame; none is kept ended.
     const owner = found.user.id;
     await kernel.transaction(tx => forget(tx, owner, found.token));

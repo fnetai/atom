@@ -53,8 +53,8 @@ export const KEPT = [
   // A1 to A3 rest on these: who the guest is, who root is, and the groups of who is signed in.
   "user/guest", "user/root",
   "group/authenticated", "group/authenticated/members", "group/unauthenticated", "group/unauthenticated/members",
-  // G22 keeps the registry's root; listed here, the grant list the seed gives it stays too.
-  "registry",
+  // G22, FL10, FL14 keeps the registry's root and the built-in `@avioos` scope; listed here, their grant lists stay too.
+  "registry", "registry/avioos",
   // GW16: and the gateway's, with its list.
   "gateway",
   // TR1, TR14: the root of the triggers, with its list, and what Atom keeps of their firings.

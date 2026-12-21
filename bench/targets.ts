@@ -64,10 +64,15 @@ try {
   const group = await kernel.create({ parent_id: await at("groups"), doc: { name: "readers", type: "atom.group" } });
   const members = await kernel.create({ parent_id: group.id, doc: { name: "members", type: "atom.group.member.folder" } });
   await kernel.create({ parent_id: members.id, doc: { name: user.id, type: "atom.group.member" } });
-  const role = await kernel.create({ parent_id: await at("roles"), doc: { name: "reader", type: "atom.role" } });
-  for (const permission of ["atom.get", "atom.list"]) {
-    await kernel.create({ parent_id: role.id, doc: { name: await at(`permission/${permission}`), type: "atom.role.permission" } });
-  }
+  const role =
+    (await kernel.byUrn("role/reader")) ??
+    (await (async () => {
+      const created = await kernel.create({ parent_id: await at("roles"), doc: { name: "reader", type: "atom.role" } });
+      for (const permission of ["atom.get", "atom.list"]) {
+        await kernel.create({ parent_id: created.id, doc: { name: await at(`permission/${permission}`), type: "atom.role.permission" } });
+      }
+      return created;
+    })());
   const list = await kernel.create({ parent_id: await at("rbac"), doc: { name: root.id, type: "atom.rbac" } });
   await kernel.create({ parent_id: list.id, doc: { name: group.id, type: "atom.rbac.group", role_id: role.id } });
 

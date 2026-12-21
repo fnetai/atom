@@ -1267,7 +1267,11 @@ export async function matchChanges(
     if (folders.registry !== null && (change.path.includes(folders.registry) || change.from?.path.includes(folders.registry) === true)) {
       const regIdx = change.path.indexOf(folders.registry);
       const depthBelowReg = regIdx === -1 ? -1 : change.path.length - 1 - regIdx;
-      const isAppMark = change.name.startsWith("app:") || change.was?.name.startsWith("app:") === true;
+      const isAppMark =
+        change.name.startsWith("app:") ||
+        change.was?.name.startsWith("app:") === true ||
+        change.name === "builtin:disabled" ||
+        change.was?.name === "builtin:disabled";
       const isRunsMark = change.name.startsWith("runs:") || change.was?.name.startsWith("runs:") === true;
       const isYankedOrWithdrawn =
         change.name.startsWith("yanked:") ||

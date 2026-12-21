@@ -37,8 +37,8 @@ export function requireChromeInCi(
 }
 
 export interface Page {
-  /** Sends a command of the protocol and waits for its answer. */
-  send(method: string, params?: Record<string, unknown>): Promise<any>;
+  /** Sends a command of the protocol and waits for its answer (optionally scoped to a flattened CDP sessionId, e.g. OOPIF). */
+  send(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<any>;
   /** Evaluates an expression in the page, awaiting it; its value, as JSON gives it. */
   evaluate<T = unknown>(expression: string): Promise<T>;
   /** Goes to an address and waits until the page has loaded. */
@@ -132,12 +132,12 @@ export async function openChrome(chrome: string): Promise<Page> {
       waiting.clear();
       for (const done of loaded.splice(0)) done.reject(gone);
     };
-    const send = (method: string, params: Record<string, unknown> = {}) =>
+    const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string) =>
       within(
         new Promise<any>((resolve, reject) => {
           const n = ++id;
           waiting.set(n, { resolve, reject });
-          open.send(JSON.stringify({ id: n, method, params }));
+          open.send(JSON.stringify(sessionId === undefined ? { id: n, method, params } : { id: n, sessionId, method, params }));
         }),
         method,
       );

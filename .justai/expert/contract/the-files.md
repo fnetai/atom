@@ -13,9 +13,9 @@ tags:
   - security
 
 summary: |
-  "One tree and Files" chapter contract (rules FL1 to FL18 for #193 and #195; Parts 1 to 4 built:
-  FL1 to FL12, seed revision 16, and store format 12, completing #193 plus core file types, search,
-  and MCP file tools for #195; Parts 5 to 6 designed for #195). Everything lives and is shown in one tree: the inspector separates Info from Content
+  "One tree and Files" chapter contract (rules FL1 to FL18 for #193 and #195; Parts 1 to 5 built:
+  FL1 to FL15, seed revision 17, and store format 13, completing #193 plus core file types, search,
+  MCP file tools, and built-in `@avioos/{text,json,yaml}` apps for #195; Part 6 designed for #195). Everything lives and is shown in one tree: the inspector separates Info from Content
   (FL1), system roots are hidden by default with a per-user toggle stored in `user.prefs` (FL2),
   protected folders (`system/vault`, `system/agents`, `held`) stay behind W14 with one narrow
   session-only locked listing that opens their apps (FL3, FL4), `atom.file` and its subtypes
@@ -85,7 +85,7 @@ queries:
 
 # One tree and Files
 
-**Status: Parts 1–4 built (`FL1`–`FL12`, seed revision 16, store format 12 — completing `#193` plus core file types, search, and MCP file tools for `#195`); Parts 5–6 designed (`#195`).** Rules `FL1` to `FL18` define the contract and threat
+**Status: Parts 1–5 built (`FL1`–`FL15`, seed revision 17, store format 13 — completing `#193` plus core file types, search, MCP file tools, and built-in `@avioos/{text,json,yaml}` apps for `#195`); Part 6 designed (`#195`).** Rules `FL1` to `FL18` define the contract and threat
 model. Parts 1 to 6 implement these rules incrementally, each citing the rules it builds and adding
 the tests listed under *Where it will be tested*.
 
@@ -173,7 +173,7 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 | | - **`tree({ path? \| id?, depth?, limit? })`** (`readOnlyHint: true`): requires `atom.list` + `atom.get` within allowed places; defaults root to caller's user directory when both `path` and `id` are omitted. `depth` integer `1..5` (default `2`, hard max `N = 5`); `limit` `1..200` (default `100`); bounded to at most `1,000` kernel atom visits total (`SC11`), omitting `W14` secret folders, `settings/sign-in`, `MC8`-banned subtrees, and unreadable subtrees (`W3`), returning `{ trusted: { root_id, depth, count, truncated }, untrusted_data: { nodes: [{ id, name, type, path, has_children }] } }` capped at `64 KiB` (`MC9`). |
 | | - **`grep({ pattern, path?, id?, case_sensitive?, limit? })`** (`readOnlyHint: true`): requires `atom.get` + `atom.list` within allowed places (defaults root to caller's user directory when both `path` and `id` are omitted; passing both is `400 input.invalid`). Matches **fixed literal substrings** (`pattern` 1–128 non-control characters; `case_sensitive` boolean defaulting to `false`; no arbitrary JS `RegExp` backtracking, eliminating ReDoS). `limit` `1..50` (default `20`); bounded by **all three** ceilings simultaneously: at most **`1,000` total kernel atoms visited** (preventing DoS over huge non-file or unreadable subtrees when punctuation bypasses `SR` pre-filtering), at most **`500` readable `atom.file*` atoms scanned**, and at most **`16 MiB` total text inspected** (setting `truncated: true` when any cap stops early). When `SR` word-index pre-filtering is used, every candidate is still filtered strictly to descendants of the resolved root, `scope.atoms`/`AG2`, and `W3`/`W14`/`MC8` readability. Returns `{ trusted: { root_id, count, truncated }, untrusted_data: { matches } }` where each match carries `{ id, path, name, line, snippet }` (`snippet <= 200` chars, `plainTextShown` + Unicode-Tag escaped, `64 KiB` total `MC9` envelope). Counts against both `SR11`'s `10/s` per-user search rate limit (`MC10`) and `MC10`'s `60/min` MCP rate limit. |
 
-### Built-in `@avioos` apps (Parts 5 and 6)
+### Built-in `@avioos` apps (Part 5 built; Part 6 designed)
 
 | Rule | |
 | --- | --- |
@@ -222,7 +222,7 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 | **Part 2** (built) | Protected folders shown locked (`GET /api/v1/protected/:id/children`, remove duplicate Vault row, add Vault to `⌘K`) | `FL3`, `FL4`, `FL18` | Security Reviewer (leads), Design Director, Contract Keeper |
 | **Part 3** (built) | `atom.file` + `markdown`/`text`/`json`/`yaml` types, bounded YAML/JSON parsing, search indexing, seed upgrade (rev 16), store format 11 → 12 | `FL5`–`FL10`, `FL18` | Kernel Reviewer, Security Reviewer, Contract Keeper, Install Keeper |
 | **Part 4** (built) | MCP file tools (`file_read`, `file_write`, `tree`, `grep`) + batched `KernelReader` scan helper | `FL11`, `FL12`, `FL18` | Security Reviewer, Kernel Reviewer, Contract Keeper |
-| **Part 5** | Built-in `@avioos` apps mechanism (`builtin: true`, deterministic binary embedding, store format 12 → 13) + `@avioos/text`, `@avioos/json`, `@avioos/yaml` | `FL10`, `FL13`–`FL15`, `FL18` | Security Reviewer, Platform Verifier, Kernel Reviewer, Design Director, Install Keeper |
+| **Part 5** (built) | Built-in `@avioos` apps mechanism (`builtin: true`, deterministic binary embedding, store format 12 → 13) + `@avioos/text`, `@avioos/json`, `@avioos/yaml` | `FL10`, `FL13`–`FL15`, `FL18` | Security Reviewer, Platform Verifier, Kernel Reviewer, Design Director, Install Keeper |
 | **Part 6** | `@avioos/markdown` app (CodeMirror 6, CommonMark, DOMPurify, frontmatter form, mobile-first, lazy) + `how-is-atom-built.md` update | `FL16`, `FL18` | Design Director (leads), Security Reviewer, Platform Verifier, Install Keeper |
 
 ## What other rules gain
@@ -236,14 +236,14 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 | `the-registry.md` (`G22`) | Notes `@avioos` and its look-alikes (`alikeUrn === "registry/avioos"`) reserved as Atom's built-in app scope (`409 atom.kept`, `FL14`). |
 | `the-types.md` (prose, `T10`, `T11`) | Adds `user.prefs` and the closed 5-URN `type/atom.file*` set to `T11` Atom-owned types; notes that closed 5-URN set as the sole `type/` exception allowed `search: true` with zero `extends` leakage to other `type/` types (`FL9`). |
 | `the-search.md` (`SR4`, `SR5`) | Allows `search: true` solely on the closed 5-URN `type/atom.file*` set across SQLite + PostgreSQL (text and iterative bounded markdown `doc.fields` projection shared with `SR8`, Format 12, `FL9`) while keeping all other `type/` types non-searchable and `W14` excluded. |
-| `the-store-and-its-upgrades.md` (`ST3`, `ST4`) | Store format **11 → 12** (built in Part 3, `FL9` `atom_text` allowlist) and planned **12 → 13** (Part 5 `FL10`/`FL14` `KEPT` `registry/avioos`) empty SQL steps on SQLite + PostgreSQL. |
-| `the-seed-upgrades.md` (`SU3`, `SU4`, `SU8`) | `user.prefs` (built in Part 1, rev 15), `atom.file*` (built in Part 3, rev 16), and planned `registry/avioos` (Part 5) seed revisions, `SU3`/`SU4` squatting guards, and `SU8` Format 13 pairing. |
+| `the-store-and-its-upgrades.md` (`ST3`, `ST4`) | Store format **11 → 12** (built in Part 3, `FL9` `atom_text` allowlist) and **12 → 13** (built in Part 5, `FL10`/`FL14` `KEPT` `registry/avioos`) empty SQL steps on SQLite + PostgreSQL. |
+| `the-seed-upgrades.md` (`SU3`, `SU4`, `SU8`) | `user.prefs` (built in Part 1, rev 15), `atom.file*` (built in Part 3, rev 16), and `registry/avioos` + `role/reader` (built in Part 5, rev 17) seed revisions, `SU3`/`SU4` squatting guards, and `SU8` Format 13 pairing. |
 | `the-mcp-server.md` (`MC4`, `MC5`, `MC8`, `MC10`) | Adds `file_read`, `file_write`, `tree`, `grep` (`FL11`, `FL12`), adds `file_write` to `MC8`'s write list and `MC4`/`MC10`'s `2.5 MiB` post-session body allowlist, notes `grep` under `SR11` in `MC10`, and confirms `/me/prefs` (`FL2`) and protected-folder listings (`FL3`) are never exposed over MCP (`MC8`). |
 | `the-shell-and-its-apps.md` (`SH6`, `SH7`, `SH12`, `SH16`, `SH19`, `SH21`) | Adds built-in `@avioos` apps carried deterministically in the binary (`FL13`), reserved `@avioos` scope + manifest-verified `builtin: true` mark unforgeable via `SH6` (`FL14`), entry-level admin `{ app: false }` disable persistence + bidirectional upgrade/rollback retirement via `SH16` + independent app versions, `group/authenticated` read on `registry/avioos` (`SH7`), updated `SH12` precedence, and `user.prefs` in `SH19`. |
 | `the-distribution.md` (intro, `DI10`, `Related`) | Notes built-in `@avioos` app archives carried inside `avioos` (`FL13`, `SH21`), bidirectional built-in app reconciliation on `avioos rollback`, and Format 12/13 store rollback behavior (`FL9`, `FL10`, `FL14`). |
 | `the-api.md` (`W1`, `W2`, `W13`, `W14`, `W17`) | Adds `GET`/`PUT /api/v1/me/prefs` (`FL2`) and session-only `GET /api/v1/protected/:id/children` (`FL3`) to `W1` and `W13` (pre-auth `Origin: null` refusal including `OPTIONS`), places `FL6`–`FL8` file validation after `W3`/`W4` in `W2`, confirms `W14` unchanged, and reserves `registry/avioos` in `W17` (Format 13). |
 | `failures.md` | Adds `413 file.too_large` (`FL6`), `400 file.blob_unsupported` (`FL6`), and `400 file.schema_invalid` (`FL8`, solely on invalid `config.schema` or schema-attached parse/validation failures), built in Part 3. |
-| `../where-is-atom-today.md` & `../expert.md` | Indexes `the-files.md` (Parts 1–4 built: `FL1`–`FL12`, seed revision 16, store format 12; Parts 5–6 designed: `FL13`–`FL18`, 9-threat security model). |
+| `../where-is-atom-today.md` & `../expert.md` | Indexes `the-files.md` (Parts 1–5 built: `FL1`–`FL15`, seed revision 17, store format 13; Part 6 designed: `FL16`, 9-threat security model). |
 
 ## Where it will be tested
 

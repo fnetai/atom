@@ -10,6 +10,7 @@ import { everyOne, folderOf, iso, SESSION, TOKEN } from "../store/folders";
 import { endedAt, sessionNumbers } from "../store/sessions";
 import { tokenEndedAt, tokenOf } from "../store/tokens";
 import { chance } from "../runs/places";
+import { BUILTIN_APPS, type BuiltinAppSpec } from "./builtin";
 import { appById } from "./marks";
 
 /** SH9, SH10: an opening lasts twelve hours at most. */
@@ -33,16 +34,25 @@ export async function sessionOn(kernel: KernelReader, digest: string, now = Date
 }
 
 /** SH10, SH16: an app's token stands while its session is on and its app is an app. */
-export async function appTokenStands(kernel: KernelReader, token: Atom): Promise<boolean> {
+export async function appTokenStands(kernel: KernelReader, token: Atom, manifest: readonly BuiltinAppSpec[] = BUILTIN_APPS): Promise<boolean> {
   const { app, session } = token.doc;
-  return typeof app === "string" && typeof session === "string" && (await sessionOn(kernel, session)) !== null && (await appById(kernel, app)) !== null;
+  return typeof app === "string" && typeof session === "string" && (await sessionOn(kernel, session)) !== null && (await appById(kernel, app, manifest)) !== null;
 }
 
 /**
  * SH9, SH10: a token for the app and the atom, with these permissions, and a key for its frame, both ending with the
  * session or in twelve hours. An app's token that ended is removed, and so is its frame.
  */
-export async function openFor(kernel: KernelWriter, user: Id, session: string, app: Id, atom: Id, permissions: string[], now = Date.now()): Promise<Opened> {
+export async function openFor(
+  kernel: KernelWriter,
+  user: Id,
+  session: string,
+  app: Id,
+  atom: Id,
+  permissions: string[],
+  now = Date.now(),
+  manifest: readonly BuiltinAppSpec[] = BUILTIN_APPS,
+): Promise<Opened> {
   const on = await sessionOn(kernel, session, now);
   const ends = Math.min(now + OPEN_MS, on === null ? now : Date.parse(String(on.doc.ends)));
   const folder = await folderOf(kernel, "tokens", user, true);
@@ -50,7 +60,7 @@ export async function openFor(kernel: KernelWriter, user: Id, session: string, a
   for (const token of await everyOne(kernel, "tokens", user, TOKEN)) {
     if (typeof token.doc.app !== "string") continue;
     // The same app on the same atom ends the one before; one that ended goes, with its frame.
-    if (tokenEndedAt(token, now) !== null || !(await appTokenStands(kernel, token)) || (token.doc.app === app && token.doc.place === atom)) {
+    if (tokenEndedAt(token, now) !== null || !(await appTokenStands(kernel, token, manifest)) || (token.doc.app === app && token.doc.place === atom)) {
       await forget(kernel, user, token);
     } else {
       held.push(token);
@@ -78,7 +88,12 @@ export async function forget(kernel: KernelWriter, user: Id, token: Atom): Promi
 }
 
 /** SH9: the frame a key names, where it stands: its token on, its session on, its app an app. */
-export async function frameOf(kernel: KernelReader, key: string, now = Date.now()): Promise<{ token: Atom; app: Id } | null> {
+export async function frameOf(
+  kernel: KernelReader,
+  key: string,
+  now = Date.now(),
+  manifest: readonly BuiltinAppSpec[] = BUILTIN_APPS,
+): Promise<{ token: Atom; app: Id } | null> {
   if (!/^[A-Za-z0-9_-]{22}$/.test(key)) return null;
   const frame = await kernel.byUrn(`frame/${digestOf(key)}`);
   if (frame === null || frame.type !== FRAME || typeof frame.doc.token !== "string") return null;
@@ -87,7 +102,7 @@ export async function frameOf(kernel: KernelReader, key: string, now = Date.now(
   if (token === null || token.type !== TOKEN || token.parent_id !== frame.parent_id || frame.doc.app !== token.doc.app) return null;
   const folder = frame.parent_id === null ? null : await kernel.get(frame.parent_id);
   if (folder === null || folder.parent_id !== (await kernel.byUrn("tokens"))?.id) return null;
-  if (tokenEndedAt(token, now) !== null || !(await appTokenStands(kernel, token))) return null;
+  if (tokenEndedAt(token, now) !== null || !(await appTokenStands(kernel, token, manifest))) return null;
   return { token, app: frame.doc.app as Id };
 }
 

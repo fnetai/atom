@@ -2,7 +2,7 @@
 // "Budget planner", `updated_by` "Updated by", `pageCount` "Page count", `URLPath` "URL path";
 // a known abbreviation in capitals. One list of abbreviations, here.
 
-const ABBREVIATIONS = new Set(["id", "url", "uri", "html", "json", "api"]);
+const ABBREVIATIONS = new Set(["id", "url", "uri", "html", "json", "yaml", "api"]);
 
 /** `name` as words: its parts split at `_`, `-`, `.`, a space and a change of case, the first in capitals. */
 export function asWords(name: string): string {

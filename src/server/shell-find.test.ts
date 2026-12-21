@@ -159,8 +159,8 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
 
     // ARIA combobox + listbox + options structure (and background shell marked inert).
-    // FL4: wait for passive admin Vault check in ⌘K Places so optionCount includes Vault deterministically.
-    expect(await page!.until(`document.querySelectorAll('#find-listbox [role="option"]').length === 8`)).toBe(true);
+    // FL4/FL14: wait for passive admin Vault check in ⌘K Places so optionCount includes Vault + 3 built-in apps deterministically.
+    expect(await page!.until(`document.querySelectorAll('#find-listbox [role="option"]').length === 11`)).toBe(true);
     const aria = await page!.evaluate<{
       dialogRole: string | null;
       modal: string | null;
@@ -205,7 +205,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       controls: "find-listbox",
       activeId: "find-opt-0",
       listboxRole: "listbox",
-      optionCount: 8, // Home, Waiting, My Atoms, Atoms, Sites, Activity, Vault + viewer app
+      optionCount: 11, // Home, Waiting, My Atoms, Atoms, Sites, Activity, Vault + 3 built-in @avioos apps + viewer app
       firstSelected: "true",
       secondSelected: "false",
       focused: true,

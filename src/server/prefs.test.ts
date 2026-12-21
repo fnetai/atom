@@ -260,7 +260,7 @@ describe("FL2, FL10: /api/v1/me/prefs and user.prefs", () => {
     });
     expect(appGrant.status).toBe(200);
     const appsList = await raw("GET", "/api/v1/apps", { session: admin });
-    const appId = appsList.body.apps[0].id as Id;
+    const appId = (appsList.body.apps as Array<{ id: Id; scope: string; name: string }>).find(a => a.scope === "@acme" && a.name === "prefsviewer")!.id;
     const adminDir = (await atom.kernel.child((await atom.kernel.byUrn("userdirs"))!.id, ids.admin!))!.id;
     const appFolder = (await atom.kernel.create({ parent_id: adminDir, doc: { name: "prefs-app-folder", type: "atom.folder" } })).id;
     const openApp = await raw("POST", `/api/v1/apps/${appId}/open`, {

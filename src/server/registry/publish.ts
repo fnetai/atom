@@ -11,6 +11,8 @@ import { typesOnPublish } from "../types/check";
 import { appSaid } from "../apps/said";
 import { changedBy, DIGEST, intoOf, namedBy, objectOr, onlyKeys, signedIn, versionBy, type Archives, type Into, type Registry } from "./asked";
 import { hold, sent, type Held } from "./files/waiting";
+import { refuseBuiltinScope } from "./kept";
+import { isBuiltinScope } from "./names";
 import { heldBy, isKind, placeOf, VERSIONS_AT_MOST } from "./places";
 import { alikeTaken, newScope } from "./scope";
 import { publishedDoc, RESERVED, shownWhole } from "./shown";
@@ -114,8 +116,12 @@ async function published(kernel: KernelWriter, archives: Archives, asker: Asker,
 export function publish(at: Registry): Handler {
   return async (req, params) => {
     const asker = await changedBy(at, req);
-    namedBy(params);
+    const { scope } = namedBy(params);
     versionBy(params);
+    if (isBuiltinScope(scope)) {
+      signedIn(asker);
+      refuseBuiltinScope(scope);
+    }
     const said = readPublish(params, await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large"));
     let logLine: string | null = null;
     const res = await changing(at.kernel, asker, tx =>

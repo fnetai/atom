@@ -13,6 +13,8 @@ import { changedBy, DIGEST, intoOf, namedBy, signedIn, type Archives, type Regis
 import type { Incoming } from "./files/folder";
 import { TarReader, type Read } from "./files/tar";
 import { gone, wait, WAITING_AT_MOST } from "./files/waiting";
+import { refuseBuiltinScope } from "./kept";
+import { isBuiltinScope } from "./names";
 import { placeOf } from "./places";
 
 /** G8, G16: who may send an archive for a name is who could publish that name: asked before the body is read. */
@@ -121,6 +123,10 @@ export function upload(at: Registry): Handler {
       const { scope, name } = namedBy(params);
       const digest = params.digest!;
       if (!DIGEST.test(digest)) throw new AtomError("input.invalid", "a digest: sha256-<64 hex, lower case>");
+      if (isBuiltinScope(scope)) {
+        signedIn(asker);
+        refuseBuiltinScope(scope);
+      }
       await kernel.reading(tx => maySend(tx, asker, scope, name));
       // G17, G21: whether it may come now.
       ended = begun(archives, asker.user);

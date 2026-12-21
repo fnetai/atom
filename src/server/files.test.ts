@@ -473,7 +473,7 @@ describe("server: the files of a version", () => {
   test("G21 archives are kept beside the store, by their digest, for their owner alone; an upload is refused when the disk runs short", async () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-files-"));
     const settings = () => readSettings({ AVIOOS_STORE: join(folder, "atom.db"), AVIOOS_KEY_FILE: join(folder, "atom.key"), AVIOOS_PORT: "0" });
-    let disk = await start(settings(), log, { askedBy });
+    let disk = await start(settings(), log, { askedBy, builtinApps: [] });
     try {
       // The folder is the store's name with `.files`, made at the start, for its owner alone.
       const files = join(folder, "atom.db.files");
@@ -534,7 +534,7 @@ describe("server: the files of a version", () => {
       await Bun.sleep(100);
       const begun = readdirSync(files).filter(name => name.startsWith("incoming-"));
       expect(begun).toHaveLength(1);
-      const other = await start(settings(), log, { askedBy });
+      const other = await start(settings(), log, { askedBy, builtinApps: [] });
       try {
         expect(readdirSync(files)).toContain(begun[0]!);
         // What the first one keeps, the second reads.
@@ -564,7 +564,7 @@ describe("server: the files of a version", () => {
       writeFileSync(join(files, "incoming-left-behind"), "half an upload");
       const hourAgo = new Date(Date.now() - 3600_000);
       utimesSync(join(files, "incoming-left-behind"), hourAgo, hourAgo);
-      disk = await start(settings(), log, { askedBy });
+      disk = await start(settings(), log, { askedBy, builtinApps: [] });
       expect(readdirSync(files).sort()).toEqual(["incoming-just-begun", sent.digest].sort());
       expect((await disk.kernel.child((await disk.kernel.byUrn("uploads"))!.id, users.diskRoot!))!.doc.waiting).toEqual([]);
       expect(await disk.kernel.child((await disk.kernel.byUrn("archives"))!.id, waiting.digest)).toBeNull();

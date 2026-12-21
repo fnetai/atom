@@ -238,6 +238,7 @@ describe("CL8: object storage validation, S3, workload-identity HTTPS, and 20-mi
 
       const atom = await start(settings, silentLog, {
         askedBy: async () => ({ how: "token", user: (await atom.kernel.byUrn("user/root"))!.id }),
+        builtinApps: [],
       });
       try {
         atom.archives.now = () => clockNow;

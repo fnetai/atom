@@ -6,6 +6,7 @@ import { getIn, order, refPaths, setIn, type Snapshot, type SnapshotAtom } from 
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { KEPT } from "../changes";
 import { holdsSealed } from "../key";
+import { BUILTIN_SCOPE, BUILTIN_SCOPE_URN } from "../registry/names";
 import type { Log } from "../serve";
 
 /** SU5: the kinds that people own once a store has them. Every other kind is Atom's own. */
@@ -146,7 +147,8 @@ export async function inferRevision(kernel: KernelReader, seed: Snapshot): Promi
     if (!atom.urn || typeof atom.since !== "number") continue;
     const type = atom.doc.type as string;
     const isAtomType = type === "atom.type" && atom.urn.startsWith("type/");
-    const isKeptFolder = KEPT_SET.has(atom.urn) && !PEOPLES_KINDS.has(type) && type !== "atom.role";
+    // FL10 (SU3): exclude `registry/avioos` so a pre-upgrade user-squatted scope cannot falsely raise an inferred revision.
+    const isKeptFolder = KEPT_SET.has(atom.urn) && !PEOPLES_KINDS.has(type) && type !== "atom.role" && atom.urn !== BUILTIN_SCOPE_URN;
     if (!isAtomType && !isKeptFolder) continue;
 
     const found = await kernel.placeByUrn(atom.urn);
@@ -260,11 +262,14 @@ export async function upgradeSeed(kernel: KernelWriter, seed: Snapshot, log: Log
         }
 
         if (found !== null) {
-          if (found.type === expectedType) {
+          // FL10 (SU4): `registry/avioos` is recognized as the seed's atom only when created by the seed (`created_by === null`) with exact name `"@avioos"`.
+          const isSeedBuiltinScope =
+            atom.urn !== BUILTIN_SCOPE_URN || (found.created_by === null && found.name === BUILTIN_SCOPE);
+          if (found.type === expectedType && isSeedBuiltinScope) {
             existing.set(local, found);
           } else {
             wrongType.add(local);
-            details.push({ kind: "wrong_type", place, reason: "wrong type" });
+            details.push({ kind: "wrong_type", place, reason: found.type === expectedType ? "not created by seed" : "wrong type" });
           }
         }
       }
