@@ -170,9 +170,12 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     const rootsOwn = (await atom!.kernel.byUrn("userdir/root"))!.id;
     for (let i = 0; i < 7; i++) await atom!.kernel.create({ parent_id: rootsOwn, doc: { name: `root note ${i}`, type: "atom" } });
     await visit("root", "/");
+    // SH4, FL2: Home never eagerly fetches /api/v1/me/prefs (stays within the 4-request Home budget).
+    expect(await page!.evaluate<boolean>(`performance.getEntriesByType("resource").some(e => e.name.includes("/api/v1/me/prefs"))`)).toBe(false);
     expect(await page!.until(`document.querySelector(".section-action")?.textContent === "See all"`)).toBe(true);
     expect(await page!.press("See all")).toBe(true);
-    expect(await page!.until(`location.pathname === "/atoms/${rootsOwn}"`)).toBe(true);
+    // FL2: with System hidden by default, My Atoms is all root sees in Atoms so See all lands at /atoms.
+    expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".crumbs")?.textContent === "My Atoms"`)).toBe(true);
     // Documents first, then folders where fewer than six are not.
     await visit("mixed", "/");
     expect(await page!.until(`document.querySelectorAll(".home .inset .row-title").length === 6`)).toBe(true);
@@ -217,7 +220,7 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
       expect(await page!.press("Viewer")).toBe(true);
       expect(await page!.until(`document.querySelector(".sheet")`)).toBe(true);
       expect(await page!.press("Go to My Atoms")).toBe(true);
-      expect(await page!.until(`location.pathname === "/atoms/${(await atom!.kernel.byUrn("userdir/root"))!.id}" && !document.querySelector(".sheet")`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms" && !document.querySelector(".sheet")`)).toBe(true);
     } finally {
       await size(1280, 800, false);
     }
@@ -257,9 +260,14 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     await size(1280, 800, false);
     const styleOf = `(h => { const s = getComputedStyle(h); return [s.fontSize, s.fontWeight, s.color, s.letterSpacing, s.textTransform].join(" "); })`;
     await visit("root", "/atoms");
-    expect(await page!.until(`document.querySelector(".section-heading")?.textContent === "System"`)).toBe(true);
-    const system = await page!.evaluate<string>(`${styleOf}(document.querySelector(".section-heading"))`);
-    expect(await page!.evaluate<boolean>(`(() => { const h = document.querySelector(".section-heading"); return document.querySelector(\`[aria-labelledby="\${h.id}"] ul, ul[aria-labelledby="\${h.id}"]\`) !== null; })()`)).toBe(true);
+    // FL2: System is hidden by default; toggle it on via More to verify UX16's System Section heading.
+    expect(await page!.until(`document.querySelector(".top-bar [aria-label='More']") !== null`)).toBe(true);
+    expect(await page!.press("More")).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
+    expect(await page!.press("Show system atoms")).toBe(true);
+    expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
+    const system = await page!.evaluate<string>(`${styleOf}(document.querySelector(".first-level .section-heading"))`);
+    expect(await page!.evaluate<boolean>(`(() => { const h = document.querySelector(".first-level .section-heading"); return document.querySelector(\`[aria-labelledby="\${h.id}"] ul, ul[aria-labelledby="\${h.id}"]\`) !== null; })()`)).toBe(true);
     await page!.go(`${origin}/`);
     expect(await page!.until(`document.querySelectorAll(".home .section-heading").length === 2`)).toBe(true);
     const home = await page!.evaluate<string[]>(`[...document.querySelectorAll(".home .section-heading")].map(${styleOf})`);
@@ -325,7 +333,7 @@ const consented = async () => {
 };
 const language = async (accept: string) => page!.send("Emulation.setUserAgentOverride", { userAgent: await page!.evaluate<string>("navigator.userAgent"), acceptLanguage: accept });
 const rows = (where: string) => page!.evaluate<string[]>(`[...document.querySelectorAll("${where} .row-title")].map(t => t.textContent)`);
-const about = () => page!.evaluate<string[][]>(`[...document.querySelectorAll(".inspector .fields.about .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])`);
+const info = () => page!.evaluate<string[][]>(`[...document.querySelectorAll(".inspector .fields.info .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])`);
 
 describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14, UX17, UX18)", () => {
   beforeAll(async () => {
@@ -399,11 +407,13 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
         expect(await page!.evaluate<string>(`document.querySelector(".main .back").getAttribute("aria-label")`)).toBe(`Back to ${band}`);
         expect(await page!.press(`Back to ${band}`)).toBe(true);
         expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
-        // A document no app opens, with two atoms below it, linked to: its inspector, Inside after Kind and Changed.
+        // A document no app opens, with two atoms below it, linked to: its inspector, Inside at top of phone stack + Info section with Kind and Changed (UX13, FL1).
         await page!.go(`${origin}/atoms/${ids.letter}`);
         expect(await page!.until(`document.querySelector(".inspector .field-row.inside")`)).toBe(true);
-        expect((await about()).map(([name]) => name)).toEqual(["Kind", "Changed", "Inside"]);
-        expect((await about())[2]).toEqual(["Inside", "2 items"]);
+        expect(await page!.evaluate<string[]>(`[document.querySelector(".inspector .field-row.inside dt").textContent, document.querySelector(".inspector .field-row.inside dd").textContent]`)).toEqual(["Inside", "2 items"]);
+        const infoRows = Object.fromEntries(await info());
+        expect(infoRows.Kind).toBe("Document");
+        expect(typeof infoRows.Changed).toBe("string");
         // The top bar names it whole: the heading is not drawn, and is still read.
         expect(await page!.evaluate<[string, boolean]>(`(() => { const h = document.querySelector(".inspector-name"); return [h.textContent, h.classList.contains("visually-hidden")]; })()`)).toEqual(["letter", true]);
         // Inside: its list, a step at the same address; back the inspector; forward and a reload the list.
@@ -427,7 +437,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
         expect(await page!.until(`document.querySelector(".inspector .field-row.inside dd")?.textContent === "100 or more"`)).toBe(true);
         await page!.go(`${origin}/atoms/${ids.none}`);
         expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "none"`)).toBe(true);
-        expect(await page!.until(`document.querySelectorAll(".inspector .fields.about .field-row").length === 2`)).toBe(true);
+        expect(await page!.until(`document.querySelectorAll(".inspector .fields.info .field-row").length >= 2`)).toBe(true);
         expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .field-row.inside")`)).toBe(true);
         // A name the top bar cuts: the heading is drawn.
         await page!.go(`${origin}/atoms/${ids.long}`);
@@ -471,17 +481,13 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await language("en-GB");
       await visit("root", `/atoms/${ids.june}`);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "june"`)).toBe(true);
-      expect(await about()).toEqual([
-        ["Kind", "Document"],
-        ["Changed", "10 June 2026 at 23:20"],
-      ]);
+      const gbInfo = Object.fromEntries(await info());
+      expect([gbInfo.Kind, gbInfo.Changed]).toEqual(["Document", "10 June 2026 at 23:20"]);
       await language("en-US");
       await page!.reload();
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "june"`)).toBe(true);
-      expect((await about()).map(([name, value]) => [name, value!.replace(/ /g, " ")])).toEqual([
-        ["Kind", "Document"],
-        ["Changed", "June 10, 2026 at 11:20 PM"],
-      ]);
+      const usInfo = Object.fromEntries((await info()).map(([name, value]) => [name, value!.replace(/ /g, " ")]));
+      expect([usInfo.Kind, usInfo.Changed]).toEqual(["Document", "June 10, 2026 at 11:20 PM"]);
       // A long value under its name, from the same edge; a short one beside it.
       await page!.go(`${origin}/atoms/${ids.fields}`);
       expect(await page!.until(`[...document.querySelectorAll(".inspector dt")].some(t => t.textContent === "Summary")`)).toBe(true);
@@ -491,7 +497,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       // 3,000 fields, each under its name: drawn, and the page free again, within a second and a half.
       const began = Date.now();
       await page!.go(`${origin}/atoms/${ids.heavy}`);
-      expect(await page!.until(`document.querySelectorAll(".inspector .field-row.under").length === 3000`)).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".inspector .fields.content .field-row.under").length === 3000`)).toBe(true);
       expect(Date.now() - began).toBeLessThan(1500 * (process.env.CI ? 3 : 1));
     } finally {
       await language("");
@@ -515,11 +521,47 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       expect(await page!.until(`${toggle}?.[0] === "Hide source"`)).toBe(true);
       expect(await page!.evaluate(toggle)).toEqual(["Hide source", "true", true]);
       expect(await page!.evaluate<string>(`document.querySelector(".inspector pre.source").textContent`)).toContain(`"pageCount": 3`);
-      // The names as words, the values as a person reads them.
-      const fields = await page!.evaluate<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll(".inspector .fields:not(.about) .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent]))`);
-      expect(fields).toMatchObject({ "Updated by": "ada", "Page count": "3", URL: "https://example.test/a", Done: "Yes", Draft: "No", Due: "2 March 2027", "URL path": "/a", "Line2 text": "x", "JSON URI": "y", "HTML API": "z", Type: "atom" });
-      // A time written as ISO 8601 said with its time.
-      expect(fields.Sent).toMatch(/^2 March 2027 at \d\d:\d\d$/);
+      // FL1, UX17: Content section comes before Info section (UX16 Sections, no segmented tabs);
+      // Content holds user doc fields + "Show source" (alongside Open in); Info holds read-only kernel metadata.
+      expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".inspector .section-heading")].map(h => h.textContent)`)).toEqual(["Content", "Info"]);
+      const contentFields = await page!.evaluate<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll(".inspector .fields.content .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent]))`);
+      expect(contentFields).toMatchObject({ "Updated by": "ada", "Page count": "3", URL: "https://example.test/a", Done: "Yes", Draft: "No", Due: "2 March 2027", "URL path": "/a", "Line2 text": "x", "JSON URI": "y", "HTML API": "z" });
+      expect(contentFields.Sent).toMatch(/^2 March 2027 at \d\d:\d\d$/);
+      const infoFields = Object.fromEntries(await info());
+      expect(infoFields).toMatchObject({ Kind: "Document", ID: ids.fields, Type: "atom", Revision: "1", "Created by": "avioos", "Updated by": "avioos" });
+      expect(infoFields.Path).toContain("fields");
+      // Technical details (ID, Type, Revision) appear last in quieter colour.
+      const infoOrder = (await info()).map(([k]) => k);
+      expect(infoOrder.slice(-3)).toEqual(["ID", "Type", "Revision"]);
+      const quietTech = await page!.evaluate<boolean>(
+        `[...document.querySelectorAll(".inspector .fields.info .field-row")].slice(-3).every(r => r.querySelector("dd")?.classList.contains("inspector-quiet"))`,
+      );
+      expect(quietTech).toBe(true);
+      // MK13: BiDi overrides and C0 controls in name, doc keys/values, and Show source are sanitized/escaped.
+      const bidiAtom = await atom!.kernel.create({
+        parent_id: await directoryOf((await atom!.kernel.byUrn("user/root"))!.id),
+        doc: { name: "invoice\u202efdp.exe", type: "atom", ["status\u202e"]: "approved\u202edeneid", note: "hello\u0007\u202eworld" },
+      });
+      try {
+        await page!.go(`${origin}/atoms/${bidiAtom.id}`);
+        expect(await page!.until(`document.querySelector(".inspector-name") !== null`)).toBe(true);
+        expect(await page!.press("Show source")).toBe(true);
+        expect(await page!.until(`document.querySelector(".inspector pre.source") !== null`)).toBe(true);
+        const bidiCheck = await page!.evaluate<{ hasRaw: boolean; dir: string | null; src: string }>(`(() => {
+          const el = document.querySelector(".inspector");
+          const pre = el.querySelector("pre.source");
+          const text = el.textContent ?? "";
+          return { hasRaw: /[\\u202e\\u0007]/.test(text), dir: pre.getAttribute("dir"), src: pre.textContent ?? "" };
+        })()`);
+        expect(bidiCheck.hasRaw).toBe(false);
+        expect(bidiCheck.dir).toBe("ltr");
+        expect(bidiCheck.src).toContain("\\u202E");
+        expect(bidiCheck.src).toContain("\\u0007");
+      } finally {
+        await atom!.kernel.remove(bidiAtom.id);
+      }
+      await page!.go(`${origin}/atoms/${ids.fields}`);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "fields"`)).toBe(true);
       // The other apps: a sheet titled "Open with", two of one name told apart by scope and version; Cancel closes it.
       expect(await page!.until(`[...document.querySelectorAll(".inspector button")].some(b => b.textContent === "Open with…")`)).toBe(true);
       expect(await page!.press("Open with…")).toBe(true);
@@ -546,13 +588,45 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await page!.go(`${origin}/atoms/${ids.none}`);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "none"`)).toBe(true);
       expect(await page!.evaluate(toggle)).toEqual(["Show source", "false", false]);
-      // An atom listed and not got (W7): no document, no source.
+      // An atom listed and not got (W7): minimal Info (Kind, Path, quiet Type), no Content section, no source, no Open in, zero /can or /apps?for= probes.
       await size(1280, 800, false);
       await visit("ada", "/atoms");
       expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "closed")`)).toBe(true);
+      await page!.evaluate(`performance.clearResourceTimings()`);
       expect(await page!.press("closed")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "closed"`)).toBe(true);
+      await nextFrames(page!, 4);
+      const w7Probes = await page!.evaluate<string[]>(
+        `performance.getEntriesByType("resource").map(e => e.name).filter(u => u.includes("/can/") || u.includes("/apps?for=") || u.includes("/registry/"))`,
+      );
+      expect(w7Probes).toEqual([]);
       expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .source-part")`)).toBe(true);
+      expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".inspector .section-heading")].map(h => h.textContent)`)).toEqual(["Info"]);
+      expect((await info()).map(([k]) => k)).toEqual(["Kind", "Path", "Type"]);
+      // FL1, AG12: atom written by an agent shows "by an agent" provenance and plain-word "You" / owner in Info.
+      const adaDir = await directoryOf(ids.ada!);
+      const agentWritten = await atom!.kernel.transaction(
+        tx => tx.create({ parent_id: adaDir, doc: { name: "agent-draft", type: "atom", note: "hello" } }),
+        { agent: "agent-demo-id", for: ids.ada! },
+      );
+      await visit("ada", `/atoms/${agentWritten.id}`);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "agent-draft" && document.querySelector(".inspector").innerText.includes("Permissions")`)).toBe(true);
+      const agInfo = Object.fromEntries(await info());
+      expect(agInfo.Owner).toBe("You");
+      expect(agInfo["Created by"]).toBe("You · by an agent");
+      expect(agInfo["Updated by"]).toBe("You · by an agent");
+      expect(agInfo.Permissions).toBe("Can view, edit, delete, and share");
+      expect(await page!.evaluate<string>(`document.querySelector(".inspector").innerText`)).not.toContain(ids.ada!);
+      // FL1: admin inspecting another user's atom under user.directories resolves Owner and actor names (never raw user IDs or "Managed by avioos").
+      await visit("root", `/atoms/${agentWritten.id}`);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "agent-draft" && document.querySelector(".inspector").innerText.includes("ada@atom.test")`)).toBe(true);
+      const adminViewInfo = Object.fromEntries(await info());
+      expect(adminViewInfo.Owner).toBe("ada@atom.test");
+      expect(adminViewInfo["Created by"]).toBe("ada@atom.test · by an agent");
+      expect(adminViewInfo["Updated by"]).toBe("ada@atom.test · by an agent");
+      expect(adminViewInfo.Permissions).toBe("Can view only");
+      expect(await page!.evaluate<string>(`document.querySelector(".inspector").innerText`)).not.toContain(ids.ada!);
+      await atom!.kernel.remove(agentWritten.id);
     } finally {
       await language("");
       await size(1280, 800, false);
@@ -572,6 +646,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
     const motion = () => page!.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
     try {
       await motion();
+      await page!.send("Page.resetNavigationHistory");
       await visit("root", `/atoms/${ids.place}`);
       expect(await page!.until(list("sub"))).toBe(true);
       await page!.evaluate(WATCH_MOVES);

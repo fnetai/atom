@@ -15,6 +15,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { chromeOf, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX8: CI has no Chrome to check the shell with");
@@ -160,6 +161,8 @@ beforeAll(async () => {
   // A site with files, a redirect and an unmet version so Sites draws healthy and problem rows (UX8).
   rootId = (await atom.kernel.byUrn("user/root"))!.id;
   guestId = (await atom.kernel.byUrn("user/guest"))!.id;
+  // FL2: show system roots so Atoms exposes system (and its Inspector) across all viewports/themes.
+  await keepPrefs(atom.kernel, rootId, { show_system_atoms: true });
   const gatewayId = (await atom.kernel.byUrn("gateway"))!.id;
   const sent = archive([{ path: "package/dist/app/esm/index.html", content: "<!doctype html><title>Hello</title>" }]);
   const headers = { host: `localhost:${atom.port}`, "x-test-as": rootId };

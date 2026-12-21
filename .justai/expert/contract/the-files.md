@@ -13,16 +13,17 @@ tags:
   - security
 
 summary: |
-  "One tree and Files" chapter contract (rules FL1 to FL18, designed in Part 0 for #193 and #195;
-  no product code yet). Everything lives and is shown in one tree: the inspector separates Info
-  from Content (FL1), system roots are hidden by default with a per-user toggle stored in
-  `user.prefs` (FL2), protected folders (`system/vault`, `system/agents`, `held`) stay behind W14
-  with one narrow session-only locked listing that opens their apps (FL3, FL4), `atom.file` and
-  its subtypes (`markdown`, `text`, `json`, `yaml`) keep byte-exact UTF-8 text with bounded
-  Bun.YAML frontmatter/schema parsing and W3/W14-safe search indexing (FL5 to FL10, store format
-  12 in Part 3 and format 13 in Part 5), MCP adds path-safe `file_read`, `file_write`, `tree`,
-  and `grep` tools (FL11, FL12), and built-in `@avioos` apps (Text, JSON, YAML, Markdown) ship
-  inside the binary under the exact same sandbox, token, and consent contract as third-party apps
+  "One tree and Files" chapter contract (rules FL1 to FL18 for #193 and #195; Part 1 built: FL1,
+  FL2, FL10 user.prefs seed revision 15; Parts 2 to 6 designed). Everything lives and is shown in
+  one tree: the inspector separates Info from Content (FL1), system roots are hidden by default
+  with a per-user toggle stored in `user.prefs` (FL2), protected folders (`system/vault`,
+  `system/agents`, `held`) stay behind W14 with one narrow session-only locked listing that opens
+  their apps (FL3, FL4), `atom.file` and its subtypes (`markdown`, `text`, `json`, `yaml`) keep
+  byte-exact UTF-8 text with bounded Bun.YAML frontmatter/schema parsing and W3/W14-safe search
+  indexing (FL5 to FL10, store format 12 in Part 3 and format 13 in Part 5), MCP adds path-safe
+  `file_read`, `file_write`, `tree`, and `grep` tools (FL11, FL12), and built-in `@avioos` apps
+  (Text, JSON, YAML, Markdown) ship inside the binary under the exact same sandbox, token, and
+  consent contract as third-party apps
   (FL13 to FL16), with wiki-links/backlinks and content-addressed blobs designed for later parts
   (FL6, FL17) and a 9-threat security model (FL18).
 
@@ -84,9 +85,9 @@ queries:
 
 # One tree and Files
 
-**Status: Designed (Part 0, `#193` + `#195`).** Rules `FL1` to `FL18` define the contract and threat
-model before any product code is written. Parts 1 to 6 implement these rules incrementally, each
-citing the rules it builds and adding the tests listed under *Where it will be tested*.
+**Status: Part 1 built (`FL1`, `FL2`, `FL10` `user.prefs` seed revision 15); Parts 2–6 designed (`#193` + `#195`).** Rules `FL1` to `FL18` define the contract and threat
+model. Parts 1 to 6 implement these rules incrementally, each citing the rules it builds and adding
+the tests listed under *Where it will be tested*.
 
 Atom's core promise is that everything you own is an atom in one tree (`the-hierarchy.md`,
 `the-record.md`). In early beta use (`#193`, `#195`), two gaps broke that mental model:
@@ -130,9 +131,9 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 | **Built-in apps follow the exact same app contract (`SH5`–`SH21`).** | `@avioos/text`, `@avioos/json`, `@avioos/yaml`, and `@avioos/markdown` are ordinary registry app modules built from `apps/<name>`, packed into byte-deterministic `.tgz` archives (normalized tar headers + gzip OS byte), and carried inside the compiled `avioos` binary (`SH21`). They run in origin-less `sandbox="allow-scripts allow-downloads"` frames with place-scoped tokens and user consent — zero privileged backdoors. Built-in trust is verified against the running binary's compiled manifest so snapshot imports can never forge `builtin: true`, and startup sync reconciles cleanly on both forward upgrades and `avioos rollback`. When Flownet's app CLI is ready, they can be built with `fnet` without changing a single rule here. |
 | **Bounded third-party packages inside `@avioos/markdown` only.** | Approved as an explicit narrow exception (joining Preact in `devDependencies`, documented in `../how-is-atom-built.md` in Part 6): `@avioos/markdown` bundles pinned exact versions of CodeMirror 6, a CommonMark parser, and DOMPurify inside its own lazy app archive (`<= 512 KiB` gzipped), keeping Atom's server 100% dependency-free and the shell's Home bundle under `SH4`'s `150 KiB`. Defense-in-depth combines strict DOMPurify allowlisting, `SH8` frame CSP, origin-less iframe sandboxing, and place-scoped tokens. |
 
-## The rules (`FL1` to `FL18` — designed in Part 0)
+## The rules (`FL1` to `FL18`)
 
-### One tree, Info vs Content, and hidden system atoms (Part 1)
+### One tree, Info vs Content, and hidden system atoms (Part 1 — built)
 
 | Rule | |
 | --- | --- |
@@ -216,8 +217,8 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 
 | Part | Scope | Rules | Lead / Required Roles |
 | --- | --- | --- | --- |
-| **Part 0** (this PR) | Design-only: `the-files.md` + contract amendments, no product code | `FL1`–`FL18` | All roles (Security first), reviewed before Part 1 |
-| **Part 1** | Inspector "Info vs Content" + hidden system atoms (`⌘⇧.`, `GET/PUT /api/v1/me/prefs`) | `FL1`, `FL2`, `FL10` (`user.prefs`) | Design Director, Security Reviewer, Contract Keeper |
+| **Part 0** (done) | Design-only: `the-files.md` + contract amendments, no product code | `FL1`–`FL18` | All roles (Security first), reviewed before Part 1 |
+| **Part 1** (built) | Inspector "Info vs Content" + hidden system atoms (`⌘⇧.`, `GET/PUT /api/v1/me/prefs`, seed revision 15 `user.prefs`) | `FL1`, `FL2`, `FL10` (`user.prefs`) | Design Director, Security Reviewer, Kernel Reviewer, Contract Keeper |
 | **Part 2** | Protected folders shown locked (`GET /api/v1/protected/:id/children`, remove duplicate Vault row, add Vault to `⌘K`) | `FL3`, `FL4`, `FL18` | Security Reviewer (leads), Design Director, Contract Keeper |
 | **Part 3** | `atom.file` + `markdown`/`text`/`json`/`yaml` types, bounded YAML/JSON parsing, search indexing, seed upgrade, store format 11 → 12 | `FL5`–`FL10`, `FL18` | Kernel Reviewer, Security Reviewer, Contract Keeper, Install Keeper |
 | **Part 4** | MCP file tools (`file_read`, `file_write`, `tree`, `grep`) + batched `KernelReader` scan helper | `FL11`, `FL12`, `FL18` | Security Reviewer, Kernel Reviewer, Contract Keeper |

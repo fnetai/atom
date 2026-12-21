@@ -152,6 +152,11 @@ function isS(event: KeyboardEvent): boolean {
   return /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() === "s" : event.code === "KeyS";
 }
 
+/** FL2: layout-safe `.` key match for `⌘⇧.` (US QWERTY emits `">"` with Shift, code `"Period"`). */
+function isPeriod(event: KeyboardEvent): boolean {
+  return event.key === "." || event.key === ">" || event.code === "Period";
+}
+
 /** UX21: the side bar a rail, or whole again; the focus stays on the button, its name now the other. */
 function toggleRail(): void {
   chooseRail(!rail.value);
@@ -182,6 +187,20 @@ export function Shell() {
       if (!sideBar.value || asking.value !== null || finding.value || document.querySelector("dialog[open]") !== null) return;
       event.preventDefault();
       toggleRail();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [signedIn]);
+  // FL2: ⌘⇧. on Apple platforms toggles "Show system atoms" (lazy-imported so Home chunk stays lean, SH4).
+  useLayoutEffect(() => {
+    if (!signedIn) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!isMac() || !event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey || !isPeriod(event)) return;
+      if (asking.value !== null || finding.value || document.querySelector("dialog[open]") !== null) return;
+      const target = event.target as HTMLElement | null;
+      if (target !== null && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+      event.preventDefault();
+      void import("../prefs").then(m => m.toggleShowSystemAtoms());
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

@@ -21,6 +21,7 @@ import { isFolder } from "../kinds";
 import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { MY_ATOMS, nameOf } from "../names";
 import { openIn } from "../opening";
+import { setShowSystemAtoms, showSystemAtoms } from "../prefs";
 import { Crumbs, type Crumb } from "../ui/crumbs";
 import { putBack, putBackPane, scrolled } from "../panes";
 import { inspecting, looking, me, place, notice, openFind, scrollTo, seeking, tries, way, type App, type AtomSeen } from "../state";
@@ -28,6 +29,7 @@ import { Banner, Button, Empty, IconButton, InfoIcon, List, LiveBanner, Pane, Ro
 import { EmptyView } from "../ui/empty-view";
 import { MoreIcon, VaultIcon } from "../ui/icons";
 import { columns, sideBar } from "../ui/layout";
+import { Sheet } from "../ui/sheet";
 import { said } from "../words";
 import { AtomRow } from "./atom-row";
 import { MovedBanner, MoreSheet, NewFolderSheet } from "./changes";
@@ -469,18 +471,20 @@ function useRowArrows(
 function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: AtomSeen) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const at = levels.value;
-  const update = useSystemUpdate(at?.vault === true);
+  const showSystem = showSystemAtoms.value;
+  const update = useSystemUpdate(showSystem && at?.vault === true);
   const [updateOpen, setUpdateOpen] = useState(false);
-  const hasUpdate = update !== null && update.available !== null;
-  const hasTooOldNotice = update?.notice === "system.too_old" && typeof update.message === "string";
+  const hasUpdate = showSystem && update !== null && update.available !== null;
+  const hasTooOldNotice = showSystem && update?.notice === "system.too_old" && typeof update.message === "string";
+  const hasSystemSection = showSystem && at !== null && (at.system.length > 0 || at.vault || hasUpdate || hasTooOldNotice);
   const allIds =
     at === null
       ? []
       : [
           ...(at.mine ? [at.mine.id] : []),
           ...at.others.map(a => a.id),
-          ...at.system.map(a => a.id),
-          ...(at.vault ? ["system:vault"] : []),
+          ...(showSystem ? at.system.map(a => a.id) : []),
+          ...(showSystem && at.vault ? ["system:vault"] : []),
           ...(hasUpdate ? ["system:update"] : []),
         ];
   useListFocus(ref, allIds, focusViewTitle);
@@ -490,7 +494,7 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
     if (at !== null) putBackPane(ref.current?.closest<HTMLElement>("[data-pane]") ?? null);
   }, [at !== null]);
   if (at === null) return <Waiting />;
-  if (at.mine === null && at.others.length === 0 && at.system.length === 0 && !at.vault && !hasUpdate && !hasTooOldNotice)
+  if (at.mine === null && at.others.length === 0 && !hasSystemSection)
     return (
       <EmptyView title="No atoms yet" sign="atoms">
         Atoms you keep, and atoms shared with you, will be here.
@@ -510,7 +514,7 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
     <div class="first-level" ref={ref}>
       {at.mine ? <List label={MY_ATOMS}>{[row(at.mine)]}</List> : null}
       {at.others.length > 0 ? <List label="Other atoms">{at.others.map(row)}</List> : null}
-      {at.system.length > 0 || at.vault || hasUpdate || hasTooOldNotice ? (
+      {hasSystemSection ? (
         <Section id="system-heading" title="System">
           <List labelledby="system-heading">
             {at.system.map(row)}
@@ -561,10 +565,32 @@ function EmptyOf({ atom, whole, make }: { atom: AtomSeen | undefined; whole: boo
   );
 }
 
-/** UX22: the way as crumbs, from the leading edge: Atoms, then each atom on it; where My Atoms is all, the way starts at it. */
+/** UX22, FL2: the way as crumbs, from the leading edge: Atoms, then each atom on it; where My Atoms is all, the way starts at it (keeping an Atoms escape back when deep-linked into a hidden system atom). */
 function crumbsOf(path: AtomSeen[]): Crumb[] {
   const steps: Crumb[] = path.map((atom, i) => ({ key: atom.id, label: nameOf(atom), current: i === path.length - 1, onClick: () => go({ place: "atoms", id: atom.id }) }));
-  return mineOnly.value ? steps : [{ key: "atoms", label: "Atoms", onClick: () => go({ place: "atoms", id: null }) }, ...steps];
+  const isMinePath = path.length > 0 && me.value?.directory !== null && me.value?.directory !== undefined && path[0]!.id === me.value.directory;
+  return mineOnly.value && isMinePath
+    ? steps
+    : [{ key: "atoms", label: "Atoms", onClick: () => go({ place: "atoms", id: null }) }, ...steps];
+}
+
+/** FL2: Atoms view-options sheet for toggling hidden system atoms. */
+function AtomsOptionsSheet({ onClose }: { onClose: () => void }) {
+  const shown = showSystemAtoms.value;
+  return (
+    <Sheet title="Atoms options" cancel="Cancel" onClose={onClose}>
+      <List label="Atoms options" inset>
+        <Row
+          title={shown ? "Hide system atoms" : "Show system atoms"}
+          action="accent"
+          onClick={() => {
+            onClose();
+            void setShowSystemAtoms(!shown);
+          }}
+        />
+      </List>
+    </Sheet>
+  );
 }
 
 /** A wide screen: the first level, a column for each atom on the way, and the inspector of the last. */
@@ -572,6 +598,7 @@ function Columns() {
   const path = way.value;
   const last = path.at(-1);
   const top = mineOnly.value;
+  const [optionsOpen, setOptionsOpen] = useState(false);
   useEffect(() => () => {
     pendingArrowInto = null;
   }, []);
@@ -599,17 +626,23 @@ function Columns() {
         lead
         title={<Crumbs items={crumbsOf(path)} />}
         actions={
-          making.may ? (
-            <Button kind="quiet" onClick={making.open}>
-              New folder
-            </Button>
-          ) : null
+          <>
+            {making.may ? (
+              <Button kind="quiet" onClick={making.open}>
+                New folder
+              </Button>
+            ) : null}
+            <IconButton label="More" onClick={() => setOptionsOpen(true)}>
+              <MoreIcon />
+            </IconButton>
+          </>
         }
       />
       <Notice />
       <MovedBanner />
       <LiveBanner />
       {making.sheet}
+      {optionsOpen ? <AtomsOptionsSheet onClose={() => setOptionsOpen(false)} /> : null}
       <div class="atoms-columns">
         {/* UX20: the view's main pane is its last column. */}
         <div class="columns" ref={columnsRef} data-main="last">
@@ -750,20 +783,24 @@ function Stack() {
   const stepped = here !== undefined && (inspecting.value || looking.value);
   const step = history.state as { over?: string } | null;
   const above = path.at(-2);
+  const isMinePath = path.length > 0 && me.value?.directory !== null && me.value?.directory !== undefined && path[0]!.id === me.value.directory;
+  const isMineHere = here !== undefined && me.value?.directory !== null && me.value?.directory !== undefined && here.id === me.value.directory;
   const back =
-    here === undefined || (top && path.length === 1 && !stepped)
+    here === undefined || (top && isMinePath && path.length === 1 && !stepped)
       ? undefined
       : stepped
         ? { label: step?.over ?? nameOf(here), onClick: closeStep }
-        : { label: above === undefined ? "Atoms" : nameOf(above), onClick: () => up({ place: "atoms", id: above?.id ?? null }) };
+        : { label: above === undefined ? (top ? MY_ATOMS : "Atoms") : nameOf(above), onClick: () => up({ place: "atoms", id: above?.id ?? null }) };
   useScrollKept(listed, showInspector);
   // What an app could not do is said of the document it was pressed on, and of no other.
   useEffect(() => {
     if (unopened.value !== null && unopened.value.id !== here?.id) unopened.value = null;
   }, [here?.id]);
   const title = here === undefined ? "Atoms" : nameOf(here);
-  // MK3: a folder's More holds New folder and About it (UX11): a phone's top bar keeps two controls at its end.
+  // MK3, FL2: a folder's More holds New folder, About it (UX11), and (on My Atoms) Show/Hide system atoms;
+  // on Atoms' first level, More holds Show/Hide system atoms. Keeps 2 controls max in phone top bar.
   const making = useNewFolder(folder ? path : []);
+  const [rootMore, setRootMore] = useState(false);
   const more = here !== undefined && sheetOpen.value?.sheet === "more" && sheetOpen.value.of === here.id;
   const showMore = (yes: boolean) => (sheetOpen.value = yes && here !== undefined ? { sheet: "more", of: here.id } : null);
   return (
@@ -772,8 +809,12 @@ function Stack() {
         title={title}
         back={back}
         actions={
-          folder && !showInspector ? (
-            making.may ? (
+          here === undefined ? (
+            <IconButton label="More" onClick={() => setRootMore(true)}>
+              <MoreIcon />
+            </IconButton>
+          ) : folder && !showInspector ? (
+            making.may || isMineHere ? (
               <IconButton label={`More for “${asShown(title)}”`} onClick={() => showMore(true)}>
                 <MoreIcon />
               </IconButton>
@@ -790,10 +831,22 @@ function Stack() {
       <Notice />
       <MovedBanner />
       <LiveBanner />
+      {rootMore && here === undefined ? <AtomsOptionsSheet onClose={() => setRootMore(false)} /> : null}
       {more && here !== undefined ? (
         <MoreSheet
           folder={here}
           makeable={making.may}
+          systemToggle={
+            isMineHere
+              ? {
+                  shown: showSystemAtoms.value,
+                  onToggle: () => {
+                    showMore(false);
+                    void setShowSystemAtoms(!showSystemAtoms.value);
+                  },
+                }
+              : undefined
+          }
           onClose={() => showMore(false)}
           onNewFolder={() => {
             showMore(false);

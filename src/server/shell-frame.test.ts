@@ -120,6 +120,8 @@ beforeAll(async () => {
   const kernel = atom.kernel;
   const users = (await kernel.byUrn("users"))!.id;
   ids.admin = (await kernel.children(users, { limit: 100 })).atoms.find(user => user.name === ADMIN.name)!.id;
+  // FL2: show system roots so column:top (first level) is present beside My Atoms for frame & roving-arrow checks.
+  expect((await asAdmin("PUT", "/api/v1/me/prefs", { show_system_atoms: true })).status).toBe(200);
   ids.other = await made(users, { name: OTHER.name, type: "atom.user" });
   expect((await asAdmin("PUT", `/api/v1/users/${ids.other}/password`, { password: OTHER.password, current: ADMIN.password })).status).toBe(200);
 

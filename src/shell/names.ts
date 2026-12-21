@@ -86,6 +86,24 @@ export function nameOf(atom: AtomSeen, under?: boolean): string {
   return known.value[atom.name] ?? "…";
 }
 
+/**
+ * FL1, UX6: plain-word display name for a user ID (`created_by` / `updated_by`) — never a raw ID.
+ * `null` is Atom itself ("avioos"); the signed-in user is "You"; another user resolves lazily
+ * via `ask()` to their name (for admins), "Removed user", or "Someone else".
+ */
+export function userNameOf(userId: string | null | undefined): string {
+  if (userId === undefined) return "";
+  if (userId === null) return "avioos";
+  if (me.value !== null && userId === me.value.id) return "You";
+  const resolved = known.value[userId];
+  if (resolved !== undefined) return resolved;
+  if (!asking.has(userId)) {
+    asking.add(userId);
+    void ask(userId);
+  }
+  return "…";
+}
+
 /** Forgets what was asked for who was signed in. */
 export function forgetNames(): void {
   gen++;

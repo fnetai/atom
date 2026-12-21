@@ -165,7 +165,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       ),
     ).toBe(true);
     const sectionTitles = await p.evaluate<string[]>(`[...document.querySelectorAll(".you-sections .section-heading")].map(el => el.textContent.trim())`);
-    expect(sectionTitles).toEqual(["Signing in", "Agents", "Keys for programs"]);
+    expect(sectionTitles).toEqual(["Signing in", "Preferences", "Agents", "Keys for programs"]);
 
     // Install clipboard stub to verify Copy key & Copy settings for MCP host (never includes key!).
     await p.evaluate(`(() => {
