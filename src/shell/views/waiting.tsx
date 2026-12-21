@@ -639,7 +639,7 @@ function groupWaitingItems(list: readonly WaitingItem[]): WaitingListEntry[] {
   return entries;
 }
 
-/** AG15: dismissed once per tab session when the user clicks "Not now" on the Waiting notification prompt. */
+/** AG15: dismissed once per tab session when the user clicks "Not now" or "OK" on the Waiting notification banner. */
 let notifPromptDismissed = false;
 
 interface WaitingNotifStatus {
@@ -727,10 +727,14 @@ export default function WaitingView() {
     setNotifError(null);
     if (res.data.permission === "allowed") {
       announce(WAITING_WORDS.notifyEnabled);
-    } else if (res.data.permission === "denied") {
-      announce(WAITING_WORDS.notifyDenied);
-      notice.value = { text: WAITING_WORDS.notifyDenied, tone: "info" };
     }
+  };
+
+  const dismissNotifBanner = () => {
+    recoverBannerFocus();
+    setNotifError(null);
+    notifPromptDismissed = true;
+    setNotifDismissed(true);
   };
 
   const showNotifPrompt =
@@ -740,6 +744,21 @@ export default function WaitingView() {
     notif.enabled === true &&
     notif.permission === "not_asked";
 
+  const showNotifOff =
+    hasWaiting &&
+    !notifDismissed &&
+    banner?.tone !== "failure" &&
+    notif?.supported === true &&
+    notif.enabled === false;
+
+  const showNotifDenied =
+    hasWaiting &&
+    !notifDismissed &&
+    banner?.tone !== "failure" &&
+    notif?.supported === true &&
+    notif.enabled === true &&
+    notif.permission === "denied";
+
   const notifBanner = notifError ? (
     <div ref={notifWrapRef}>
       <Banner
@@ -747,12 +766,7 @@ export default function WaitingView() {
         action={{ label: WAITING_WORDS.notifyTryAgain, onClick: () => void handleTurnOnNotifications() }}
         secondAction={{
           label: WAITING_WORDS.notifyNotNow,
-          onClick: () => {
-            recoverBannerFocus();
-            setNotifError(null);
-            notifPromptDismissed = true;
-            setNotifDismissed(true);
-          },
+          onClick: dismissNotifBanner,
         }}
       >
         {notifError}
@@ -765,14 +779,35 @@ export default function WaitingView() {
         action={{ label: WAITING_WORDS.notifyTurnOn, onClick: () => void handleTurnOnNotifications() }}
         secondAction={{
           label: WAITING_WORDS.notifyNotNow,
-          onClick: () => {
-            recoverBannerFocus();
-            notifPromptDismissed = true;
-            setNotifDismissed(true);
-          },
+          onClick: dismissNotifBanner,
         }}
       >
         {WAITING_WORDS.notifyPrompt}
+      </Banner>
+    </div>
+  ) : showNotifOff ? (
+    <div ref={notifWrapRef}>
+      <Banner
+        tone="info"
+        action={{ label: WAITING_WORDS.notifyManageInYou, onClick: () => go({ place: "you" }) }}
+        secondAction={{
+          label: WAITING_WORDS.notifyOk,
+          onClick: dismissNotifBanner,
+        }}
+      >
+        {WAITING_WORDS.notifyOff}
+      </Banner>
+    </div>
+  ) : showNotifDenied ? (
+    <div ref={notifWrapRef}>
+      <Banner
+        tone="info"
+        action={{
+          label: WAITING_WORDS.notifyOk,
+          onClick: dismissNotifBanner,
+        }}
+      >
+        {WAITING_WORDS.notifyDenied}
       </Banner>
     </div>
   ) : null;

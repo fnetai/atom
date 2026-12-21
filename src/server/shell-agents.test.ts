@@ -761,6 +761,35 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       expect(await p.evaluate<string>(`document.activeElement?.id`)).toBe("you-notify-mac");
       expect(helperCalls).toEqual([{ op: "clear-all" }]);
 
+      // 3a. #201: With notifications OFF in avioos and an item waiting, Waiting shows the quiet off hint
+      // with "Manage in You" (navigating to /you) and "OK" (dismissing with UX4 focus recovery to top-bar-title)!
+      await p.go(`${macOrigin}/waiting`);
+      expect(
+        await p.until(`document.querySelector('.banner.info[role="status"]')?.textContent?.includes(${JSON.stringify(WAITING_WORDS.notifyOff)}) ?? false`),
+      ).toBe(true);
+      expect(
+        await p.evaluate<boolean>(`[...document.querySelectorAll(".banner.info .banner-action")].some(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyManageInYou)})`),
+      ).toBe(true);
+      await p.evaluate(`[...document.querySelectorAll(".banner.info .banner-action")].find(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyManageInYou)}).click()`);
+      expect(await p.until(`location.pathname === "/you" && document.querySelector("#you-notify-mac") !== null`)).toBe(true);
+
+      // Return to /waiting, dismiss the off hint with "OK" -> banner closes and focus recovers to .top-bar-title!
+      await p.go(`${macOrigin}/waiting`);
+      expect(
+        await p.until(`document.querySelector('.banner.info[role="status"]')?.textContent?.includes(${JSON.stringify(WAITING_WORDS.notifyOff)}) ?? false`),
+      ).toBe(true);
+      await p.evaluate(`(() => {
+        const btn = [...document.querySelectorAll(".banner.info .banner-action")].find(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyOk)});
+        btn.focus();
+        btn.click();
+      })()`);
+      expect(await p.until(`document.querySelector(".banner.info") === null`)).toBe(true);
+      expect(await p.until(`document.activeElement?.classList?.contains("top-bar-title") === true`)).toBe(true);
+
+      // Navigate back to /you for 3b & 4.
+      await p.go(`${macOrigin}/you`);
+      expect(await p.until(`document.querySelector("#you-notify-mac") !== null`)).toBe(true);
+
       // 3b. #188: Toggle switch ON when macOS helper fails `request` -> stays aria-checked="false",
       // displays plain-English error under #you-notify-mac-error, and keeps focus on #you-notify-mac!
       perm = "not_asked";
@@ -788,6 +817,39 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       await resize(p, 390, 844, true, "dark");
       await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
       expect(await p.evaluate<boolean>(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`)).toBe(false);
+
+      // 4a. #201: Reload /waiting on phone dark with enabled=true & permission="denied" ->
+      // shows single denied hint banner (no "Manage in You" detour, no duplicate notice), zero overflow, and "OK" recovers focus!
+      await p.go(`${macOrigin}/waiting`);
+      expect(
+        await p.until(`document.querySelector('.banner.info[role="status"]')?.textContent?.includes(${JSON.stringify(WAITING_WORDS.notifyDenied)}) ?? false`),
+      ).toBe(true);
+      expect(await p.evaluate<number>(`document.querySelectorAll(".banner.info").length`)).toBe(1);
+      expect(
+        await p.evaluate<boolean>(`[...document.querySelectorAll(".banner.info .banner-action")].some(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyManageInYou)})`),
+      ).toBe(false);
+      await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      expect(await p.evaluate<boolean>(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`)).toBe(false);
+      await p.evaluate(`(() => {
+        const btn = [...document.querySelectorAll(".banner.info .banner-action")].find(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyOk)});
+        btn.focus();
+        btn.click();
+      })()`);
+      expect(await p.until(`document.querySelector(".banner.info") === null`)).toBe(true);
+      expect(await p.until(`document.activeElement?.classList?.contains("top-bar-title") === true`)).toBe(true);
+
+      // 4b. #201: Empty Waiting (after declining the waiting item) -> no banner shown and zero /api/v1/system/notifications fetches!
+      await p.evaluate(`document.querySelector(".ask-row")?.click()`);
+      expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === ${JSON.stringify(WAITING_WORDS.dontAllow)})`)).toBe(true);
+      await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === ${JSON.stringify(WAITING_WORDS.dontAllow)}).click()`);
+      expect(await p.until(`document.body.textContent.includes(${JSON.stringify(WAITING_WORDS.emptyTitle)})`)).toBe(true);
+      await p.go(`${macOrigin}/waiting`);
+      expect(await p.until(`document.body.textContent.includes(${JSON.stringify(WAITING_WORDS.emptyTitle)})`)).toBe(true);
+      await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      expect(await p.evaluate<boolean>(`document.querySelector(".banner.info") === null`)).toBe(true);
+      expect(
+        await p.evaluate<number>(`performance.getEntriesByType("resource").filter(e => e.name.endsWith("/api/v1/system/notifications")).length`),
+      ).toBe(0);
     } finally {
       await macAtom.stop();
       rmSync(tmpDir, { recursive: true, force: true });
