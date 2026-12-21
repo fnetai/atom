@@ -738,11 +738,14 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && location.pathname === "/vault" && document.querySelector('[data-live-id="vault:solo_key"]') === null`)).toBe(true);
 
-    // 11. Stop running on `1.0.0`, remove `v1`, then delete `service_key` (via `/vault` -> click `service_key` to exercise `canGoBackTo("/vault")`!) and verify Back never returns to `/vault/service_key`!
+    // 11. Stop running on `1.0.0` (MK7/MK11 destructive sheet: Cancel focused, Enter ignored), remove `v1`, then delete `service_key` (via `/vault` -> click `service_key` to exercise `canGoBackTo("/vault")`!) and verify Back never returns to `/vault/service_key`!
     await p.go(`${origin}/atoms/${versionAtomId}`);
-    expect(await p.until(`document.body.textContent.includes("Stop running")`)).toBe(true);
-    expect(await p.press("Stop running")).toBe(true);
-    expect(await p.until(`document.body.textContent.includes("Not allowed to run.")`)).toBe(true);
+    expect(await p.until(`document.body.textContent.includes("Stop running…")`)).toBe(true);
+    expect(await p.press("Stop running…")).toBe(true);
+    expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("Stop running this version?") ?? false`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.activeElement === document.querySelector("dialog[open] .sheet-cancel")`)).toBe(true);
+    await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.body.textContent.includes("Not allowed to run.")`)).toBe(true);
 
     await p.go(`${origin}/vault`);
     expect(await p.until(`document.querySelector('[data-live-id="vault:service_key"]') !== null`)).toBe(true);
@@ -842,4 +845,113 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(await p.until(`document.querySelector('input[name="name"]') !== null && document.querySelector("dialog[open]") === null`)).toBe(true);
     await p.evaluate(`if (window.__origFetch) window.fetch = window.__origFetch`);
   }, 45_000);
+
+  test("VT11, AS3 (#207): Bind to version…, change bound version, Unbind (destructive sheet), empty targets state, and roles preservation", async () => {
+    const p = page!;
+    await setViewport(p, 1280, 800, "light");
+    await p.send("Page.bringToFront");
+    await p.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+
+    // Re-sign in (previous test simulated 401 remoteSignOut).
+    await p.go(`${origin}/vault/edge_key`);
+    await p.until(`document.querySelector('input[name="name"]') !== null || document.body.textContent.includes("Bindings & reads")`);
+    const needsSignIn = await p.evaluate<boolean>(`document.querySelector('input[name="name"]') !== null`);
+    if (needsSignIn) {
+      await setInputValue(p, 'input[name="name"]', ADMIN.name);
+      await setInputValue(p, 'input[name="password"]', ADMIN.password);
+      await p.evaluate(`document.querySelector('button[type="submit"]').click()`);
+      expect(await p.until(`document.querySelector('input[name="name"]') === null`)).toBe(true);
+      await p.go(`${origin}/vault/edge_key`);
+    }
+    expect(await p.until(`document.body.textContent.includes("Bindings & reads")`)).toBe(true);
+
+    // 1. Calm empty state: 1.0.0 was stopped in test 1, so zero runnable versions declare secrets.
+    expect(await p.press("Bind to version…")).toBe(true);
+    expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("No runnable package versions declare any secrets yet.") ?? false`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.querySelector("dialog[open] #vault-proof-password") === null`)).toBe(true);
+    await p.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+
+    // 2. Re-enable 1.0.0 WITH ask roles + direct: true via API so we prove Vault bind/edit/unbind preserves roles!
+    const letRes = await apiReq("PUT", `/api/v1/registry/${PKG}/1.0.0/runs`, {
+      cookie: adminCookie,
+      guard: adminGuard,
+      body: {
+        runs: true,
+        file: FILE,
+        flows: ["main"],
+        roles: { approver: [`user:${viewerId}`] },
+        direct: true,
+        current: ADMIN.password,
+      },
+    });
+    expect(letRes.status).toBe(200);
+
+    // Add a second version to edge_key so we can test pinning to v1.
+    const putV2 = await apiReq("PUT", "/api/v1/vault/edge_key", {
+      cookie: adminCookie,
+      guard: adminGuard,
+      body: { value: "edge-case-secret-value-v2-9999", current: ADMIN.password },
+    });
+    expect(putV2.status).toBe(200);
+
+    await p.go(`${origin}/vault/edge_key`);
+    expect(await p.until(`document.body.textContent.includes("Current: v2")`)).toBe(true);
+
+    // 3. Bind `edge_key` to `@acme/vault-ui 1.0.0` (`api_key`, Follow latest) via Bind to version… sheet!
+    expect(await p.press("Bind to version…")).toBe(true);
+    expect(await p.until(`document.querySelector("dialog[open] #vault-bind-version") !== null`)).toBe(true);
+    // Single runnable version is auto-selected; choose declared secret `api_key`.
+    await p.evaluate(`document.querySelector("dialog[open] #vault-bind-slot").click()`);
+    expect(await p.until(`document.querySelectorAll("dialog[open]").length >= 2`)).toBe(true);
+    await p.evaluate(`(() => {
+      const dialogs = [...document.querySelectorAll("dialog[open]")];
+      const picker = dialogs.at(-1);
+      const opt = [...picker.querySelectorAll("button")].find(b => b.textContent.includes("api_key"));
+      opt.click();
+    })()`);
+    expect(await p.until(`document.querySelectorAll("dialog[open]").length === 1 && document.querySelector("dialog[open]").textContent.includes("Publisher note:")`)).toBe(true);
+    await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.body.textContent.includes("@acme/vault-ui") && document.body.textContent.includes("Follows latest")`)).toBe(true);
+
+    // Verify existing ask roles & direct: true were preserved on the server!
+    const afterBind = await apiReq("GET", `/api/v1/registry/${PKG}/1.0.0`, { cookie: adminCookie });
+    expect(afterBind.status).toBe(200);
+    expect(afterBind.body.version.runs.roles).toEqual({ approver: [`user:${viewerId}`] });
+    expect(afterBind.body.version.runs.direct).toBe(true);
+    expect(afterBind.body.version.runs.secrets).toEqual({ api_key: "edge_key" });
+
+    // 4. Pin binding to v1 via the row's `Version` button!
+    await p.evaluate(`document.querySelector('button[aria-label^="Change bound version for"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("Change bound version") ?? false`)).toBe(true);
+    await p.evaluate(`document.querySelector("dialog[open] #vault-bind-secret-version").click()`);
+    expect(await p.until(`document.querySelectorAll("dialog[open]").length >= 2`)).toBe(true);
+    await p.evaluate(`(() => {
+      const dialogs = [...document.querySelectorAll("dialog[open]")];
+      const picker = dialogs.at(-1);
+      const opt = [...picker.querySelectorAll("button")].find(b => b.textContent.trim() === "v1");
+      opt.click();
+    })()`);
+    expect(await p.until(`document.querySelectorAll("dialog[open]").length === 1`)).toBe(true);
+    await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
+    await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.body.textContent.includes("Pinned to v1")`)).toBe(true);
+
+    // 5. Unbind via the row's `Unbind` destructive sheet (Cancel focused, Enter ignored, A27 proof).
+    await p.evaluate(`document.querySelector('button[aria-label^="Unbind "]').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("Unbind “api_key”?") ?? false`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.activeElement === document.querySelector("dialog[open] .sheet-cancel")`)).toBe(true);
+    expect(await p.evaluate<boolean>(`document.querySelector('dialog[open] button[type="submit"]') === null`)).toBe(true);
+    await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
+    await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.body.textContent.includes("No flows bind this secret yet.")`)).toBe(true);
+
+    // Verify ask roles & direct: true are STILL preserved after unbinding!
+    const afterUnbind = await apiReq("GET", `/api/v1/registry/${PKG}/1.0.0`, { cookie: adminCookie });
+    expect(afterUnbind.status).toBe(200);
+    expect(afterUnbind.body.version.runs.roles).toEqual({ approver: [`user:${viewerId}`] });
+    expect(afterUnbind.body.version.runs.direct).toBe(true);
+    expect(afterUnbind.body.version.runs.secrets).toBeUndefined();
+  }, 60_000);
 });

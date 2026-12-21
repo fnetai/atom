@@ -42,6 +42,30 @@ export interface VaultBinding {
   read_by: { id: string; leg: number } | null;
 }
 
+export interface VaultTarget {
+  scope: string;
+  entry_name: string;
+  entry: string;
+  entry_id: string;
+  version: string;
+  file: string;
+  flows: string[];
+  declared: string[];
+  secrets_said: Record<string, string>;
+  secrets: Record<string, string | { secret: string; version: number }>;
+}
+
+export interface VaultTargetsResult {
+  targets: VaultTarget[];
+  truncated: boolean;
+}
+
+export interface RegistryVersionRunsInfo {
+  file: string;
+  flows: string[];
+  secrets?: Record<string, string | { secret: string; version: number }>;
+}
+
 export interface VaultSecret {
   name: string;
   description: string;
@@ -153,6 +177,37 @@ export function listVault(opts: { limit?: number; after?: string; passive?: bool
   if (opts.after !== undefined) params.set("after", opts.after);
   const qs = params.toString();
   return api<VaultListPage>(qs ? `/api/v1/vault?${qs}` : "/api/v1/vault", { passive: opts.passive });
+}
+
+export function listVaultTargets(): Promise<Answer<VaultTargetsResult>> {
+  return api<VaultTargetsResult>("/api/v1/vault/targets");
+}
+
+export function getRegistryVersionRuns(
+  scope: string,
+  entryName: string,
+  version: string,
+): Promise<Answer<{ version: { runs: RegistryVersionRunsInfo | false; withdrawn?: boolean } }>> {
+  return api<{ version: { runs: RegistryVersionRunsInfo | false; withdrawn?: boolean } }>(
+    `/api/v1/registry/${encodeURIComponent(scope)}/${encodeURIComponent(entryName)}/${encodeURIComponent(version)}`,
+  );
+}
+
+export function putRegistryVersionRuns(
+  scope: string,
+  entryName: string,
+  version: string,
+  body: {
+    runs: true;
+    file: string;
+    flows: string[];
+    secrets: Record<string, string | { secret: string; version: number }>;
+  } & ProofPayload,
+): Promise<Answer<{ version: { runs: RegistryVersionRunsInfo | false } }>> {
+  return api<{ version: { runs: RegistryVersionRunsInfo | false } }>(
+    `/api/v1/registry/${encodeURIComponent(scope)}/${encodeURIComponent(entryName)}/${encodeURIComponent(version)}/runs`,
+    { method: "PUT", body },
+  );
 }
 
 export function putVaultSecret(

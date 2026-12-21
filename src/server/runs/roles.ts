@@ -2,7 +2,8 @@
 // never live on the public `runs:<version>` mark under `registry`: they live in an atom of
 // type `run.roles` (named `<version>`) inside a `run.entry` folder (named `<entry.id>`) under
 // `runs`, written in the same transaction as `PUT .../runs` (F2) and removed on `runs: false`
-// or when omitted on a full `PUT .../runs` replacement.
+// or when explicitly cleared (`roles: {}` / `direct: false`). Omitting `roles` or `direct`
+// preserves the existing setting (matching `secrets`, VT5).
 
 import { AtomError, NAME_LIMIT, type Atom, type Id, type JsonObject } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
@@ -46,20 +47,23 @@ export function isTargetSyntax(target: unknown): target is string {
   return suffix.length > 0 && suffix.isWellFormed() && Buffer.byteLength(suffix) <= NAME_LIMIT && !CONTROL.test(suffix);
 }
 
-/** AS3 step 1 (pre-proof, in `saidBy`): validates `roles` and `direct` syntax, counts, and forbidden literals. */
+/** AS3 step 1 (pre-proof, in `saidBy`): validates `roles` and `direct` syntax, counts, and forbidden literals.
+ * Omitting `roles` or `direct` leaves it `undefined` (preserving existing values on write, matching VT5 `secrets`);
+ * passing `roles: {}` or `direct: false` explicitly clears that field.
+ */
 export function parseRolesInput(roles: unknown, direct: unknown): RunRoles {
   const out: RunRoles = {};
   if (direct !== undefined) {
     if (typeof direct !== "boolean") throw new AtomError("input.invalid", "direct: true or false");
-    if (direct) out.direct = true;
+    out.direct = direct;
   }
   if (roles !== undefined) {
     if (roles === null || typeof roles !== "object" || Array.isArray(roles)) {
-      throw new AtomError("input.invalid", `roles: an object mapping 1 to ${ROLES_AT_MOST} role names to principal lists`);
+      throw new AtomError("input.invalid", `roles: an object mapping 0 to ${ROLES_AT_MOST} role names to principal lists`);
     }
     const entries = Object.entries(roles as Record<string, unknown>);
-    if (entries.length < 1 || entries.length > ROLES_AT_MOST) {
-      throw new AtomError("input.invalid", `roles: 1 to ${ROLES_AT_MOST} role names`);
+    if (entries.length > ROLES_AT_MOST) {
+      throw new AtomError("input.invalid", `roles: at most ${ROLES_AT_MOST} role names`);
     }
     const parsed: Record<string, string[]> = Object.create(null);
     for (const [role, list] of entries) {
@@ -134,14 +138,20 @@ export async function resolveUserSuffix(kernel: KernelReader, suffix: string, bo
  * unauthenticated), canonicalizes `group:<urn>` to `group:<id>`, and rejects post-canonicalization duplicates.
  */
 export async function resolveRolesInput(kernel: KernelReader, input: RunRoles): Promise<RunRoles> {
-  const hasAny = input.roles !== undefined || input.direct === true;
-  if (!hasAny) return {};
+  const roleEntries = input.roles !== undefined ? Object.entries(input.roles) : [];
+  const needsStore = roleEntries.length > 0 || input.direct === true;
+  const out: RunRoles = {
+    ...(input.direct !== undefined ? { direct: input.direct } : {}),
+  };
+  if (!needsStore) {
+    if (input.roles !== undefined) out.roles = Object.create(null) as Record<string, string[]>;
+    return out;
+  }
   if ((await runsOf(kernel)) === null) throw new AtomError("store.failed", "the store has no runs");
   const bounds = await principalBounds(kernel);
-  const out: RunRoles = { ...(input.direct === true ? { direct: true } : {}) };
   if (input.roles !== undefined) {
     const resolved: Record<string, string[]> = Object.create(null);
-    for (const [role, targets] of Object.entries(input.roles)) {
+    for (const [role, targets] of roleEntries) {
       const seen = new Set<string>();
       const canonical: string[] = [];
       for (const target of targets) {
@@ -230,23 +240,53 @@ export function plainRoles(roles: Record<string, string[]>): Record<string, stri
 }
 
 /**
- * AS3: writes or removes the private `run.roles` atom for `(entry, version)` inside the caller's
- * transaction, creating `run.entry` when needed and pruning an empty `run.entry` when removed.
+ * AS3: writes, merges, or removes the private `run.roles` atom for `(entry, version)` inside the
+ * caller's transaction, creating `run.entry` when needed and pruning an empty `run.entry` when
+ * removed. Passing `null` (`runs: false`) clears all roles and `direct`; omitting `roles` or
+ * `direct` on a `RunRoles` patch preserves the existing value (matching VT5 `secrets`), while
+ * passing `roles: {}` or `direct: false` explicitly clears that field.
  * Returns `true` if the stored role configuration changed.
  */
 export async function writeRunRoles(kernel: KernelWriter, asker: Asker, entry: Id, version: string, value: RunRoles | null): Promise<boolean> {
-  const hasAny = value !== null && (value.roles !== undefined || value.direct === true);
   const runs = await runsOf(kernel);
-  if (runs === null) {
-    if (hasAny) throw new AtomError("store.failed", "the store has no runs");
-    return false;
-  }
-  const folder = await kernel.child(runs.id, entry);
+  const folder = runs === null ? null : await kernel.child(runs.id, entry);
   const entryFolder = folder !== null && folder.type === RUN_ENTRY ? folder : null;
   const existing = entryFolder === null ? null : await kernel.child(entryFolder.id, version);
   const before = parseRunRolesAtom(existing);
 
-  if (!hasAny) {
+  let merged: RunRoles | null;
+  if (value === null) {
+    merged = null;
+  } else {
+    const nextRoles =
+      value.roles === undefined
+        ? before?.roles
+        : Object.keys(value.roles).length === 0
+          ? undefined
+          : value.roles;
+    const nextDirect =
+      value.direct === undefined
+        ? before?.direct === true
+          ? true
+          : undefined
+        : value.direct === true
+          ? true
+          : undefined;
+    merged =
+      nextRoles !== undefined || nextDirect === true
+        ? {
+            ...(nextRoles !== undefined ? { roles: nextRoles } : {}),
+            ...(nextDirect === true ? { direct: true } : {}),
+          }
+        : null;
+  }
+
+  if (runs === null) {
+    if (merged !== null) throw new AtomError("store.failed", "the store has no runs");
+    return false;
+  }
+
+  if (merged === null) {
     if (existing === null) return false;
     await kernel.remove(existing.id, askedBy(asker));
     // Prune empty `run.entry` folder when its last `run.roles` atom is removed.
@@ -256,13 +296,13 @@ export async function writeRunRoles(kernel: KernelWriter, asker: Asker, entry: I
     return true;
   }
 
-  if (sameRunRoles(before, value)) return false;
+  if (sameRunRoles(before, merged)) return false;
   const targetFolder = entryFolder ?? (await kernel.create({ parent_id: runs.id, doc: { name: entry, type: RUN_ENTRY } }, askedBy(asker)));
   const doc: JsonObject = {
     name: version,
     type: RUN_ROLES,
-    ...(value.roles !== undefined ? { roles: plainRoles(value.roles) } : {}),
-    ...(value.direct === true ? { direct: true } : {}),
+    ...(merged.roles !== undefined ? { roles: plainRoles(merged.roles) } : {}),
+    ...(merged.direct === true ? { direct: true } : {}),
   };
   if (existing === null) await kernel.create({ parent_id: targetFolder.id, doc }, askedBy(asker));
   else await kernel.update(existing.id, { doc }, askedBy(asker));
