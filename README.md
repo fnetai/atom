@@ -44,19 +44,86 @@ the shell (its page) on [Preact](https://preactjs.com) and its signals, bundled 
 
 ## Installing avioos
 
-avioos runs on **macOS 26 (Tahoe) or later on Apple silicon** and **Linux** (Intel Macs are not supported, A56). Once the first signed release is published (DI6, DI11, DI12):
+avioos runs on **macOS 26 (Tahoe) or later on Apple silicon** and **Linux** (`x64` and `arm64`, glibc or musl; Intel Macs are not supported, A56). Choose your platform below (`DI11`, `DI12`, `DI15`).
 
-- **macOS (Apple silicon, 26+) & Linux (`install.sh`):**
-  ```sh
-  curl --proto '=https' --tlsv1.2 -fsSL https://github.com/fnetai/atom/releases/download/v<version>/install.sh | sh
-  avioos start
-  ```
-- **Homebrew:**
-  ```sh
-  brew install fnetai/tap/avioos
-  avioos start
-  ```
-- **Container (`ghcr.io/fnetai/avioos`):** distroless `nonroot` image running `avioos serve` with `/data` owned by `65532`, `AVIOOS_UPDATES=no`, and `AVIOOS_KEY_IN_ENVIRONMENT=no` (mount the installation key via `AVIOOS_KEY_FILE`, e.g. `/run/secrets/avioos_key`, and pass explicit TLS/origin settings per A42–A43).
+### macOS & Linux
+
+Install the latest release with one command (no version to type — the script resolves and verifies a pinned versioned release via `SHA256SUMS` and, on macOS, Apple Developer ID code signature; while avioos is in beta, it installs the newest beta):
+
+```sh
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://github.com/fnetai/atom/releases/download/beta/install.sh | sh
+```
+
+*(On macOS this installs `~/Applications/avioos.app` and links `~/.local/bin/avioos`; on Linux it installs `~/.local/bin/avioos`. If `~/.local/bin` is not yet on your `PATH`, add the `export PATH=...` line printed by the installer and open a new shell. On Alpine Linux, install `curl`, `libgcc`, and `libstdc++` first. To install a specific tag instead, pass it to `sh`: `curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://github.com/fnetai/atom/releases/download/beta/install.sh | AVIOOS_VERSION=v0.1.0-beta.7 sh`.)*
+
+Check it worked:
+
+```sh
+avioos --version
+```
+
+Start avioos and open it in your browser (on a headless server without a browser, run `avioos setup` instead of `avioos open`, or `avioos serve` under your own service manager):
+
+```sh
+avioos start
+avioos open
+```
+
+Update (or roll back with `avioos rollback`):
+
+```sh
+avioos update
+```
+
+Uninstall (keeps your profile data and keys by default; pass `--remove-data` to remove those too):
+
+```sh
+avioos uninstall
+```
+
+### Windows
+
+Windows 11 support (native installer and package managers) is planned and not published yet.
+
+### Package managers
+
+Homebrew (`fnetai/tap/avioos`) is not published yet — once published to `fnetai/homebrew-tap`, its install, upgrade, and uninstall commands will appear here. Until then, use the **macOS & Linux** installer above.
+
+### Docker
+
+The container image `ghcr.io/fnetai/avioos:beta` runs `avioos serve` on `gcr.io/distroless/base-debian12` as `nonroot` (uid `65532`) with `/data` owned by `65532`, `AVIOOS_UPDATES=no`, and `AVIOOS_KEY_IN_ENVIRONMENT=no` (`DI12`).
+
+Check it worked:
+
+```sh
+docker run --rm ghcr.io/fnetai/avioos:beta --version
+```
+
+Run as a server behind a TLS-terminating reverse proxy (mount a persistent `/data` volume owned by uid `65532`, mount a 64-hex-character installation key file readable by uid `65532` and not world-readable — `0400` owned by `65532` or `0440` `root:65532` — via `AVIOOS_KEY_FILE`, and set `AVIOOS_ORIGIN`, `AVIOOS_HOSTS`, and `AVIOOS_FRONT` to your proxy's IP/CIDR, or mount `AVIOOS_CERT` and `AVIOOS_CERT_KEY` to terminate TLS directly per `A41`–`A43` and `DI12`):
+
+```sh
+docker run --rm \
+  -p 127.0.0.1:4280:4280 \
+  -v avioos-data:/data \
+  -v /path/to/avioos.key:/run/secrets/avioos_key:ro \
+  -e AVIOOS_STORE=/data/atom.db \
+  -e AVIOOS_KEY_FILE=/run/secrets/avioos_key \
+  -e AVIOOS_LISTEN=0.0.0.0 \
+  -e AVIOOS_ORIGIN=https://atom.example.com \
+  -e AVIOOS_HOSTS=atom.example.com \
+  -e AVIOOS_FRONT=10.0.0.0/8 \
+  ghcr.io/fnetai/avioos:beta
+```
+
+*(For a local loopback-only smoke test without a reverse proxy or TLS, keep `-p 127.0.0.1:4280:4280` so Docker exposes loopback only, drop `AVIOOS_FRONT`/`AVIOOS_HOSTS`, and pass `-e AVIOOS_LISTEN=0.0.0.0 -e AVIOOS_ORIGIN=http://localhost:4280 -e AVIOOS_PLAIN_HTTP=yes`, then check `http://127.0.0.1:4280/health`.)*
+
+Update:
+
+```sh
+docker pull ghcr.io/fnetai/avioos:beta
+```
+
+Remove: stop and remove the container (`docker rm -f <container>`), and remove the volume (`docker volume rm avioos-data`) only if you want to delete stored data.
 
 ### Release verification keys & checksums (DI11)
 
