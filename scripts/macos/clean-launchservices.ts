@@ -5,7 +5,7 @@
 // and re-register the installed `avioos.app` and nested `Contents/Helpers/avioos-notify.app`.
 //
 // Usage:
-//   bun scripts/macos/clean-launchservices.ts [--keep ~/Applications/avioos.app] [--apply | --check]
+//   bun scripts/macos/clean-launchservices.ts [--keep ~/Applications/avioos.app] [--apply | --check | --expect-none]
 
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -65,10 +65,10 @@ export interface StaleLaunchServicesReport {
   stale: LaunchServicesEntry[];
 }
 
-export function checkLaunchServices(options: { keepApp?: string; dumpText?: string } = {}): StaleLaunchServicesReport {
+export function checkLaunchServices(options: { keepApp?: string; dumpText?: string; expectNone?: boolean } = {}): StaleLaunchServicesReport {
   const keepApp = options.keepApp ?? join(homedir(), "Applications", "avioos.app");
   const keepAbs = resolve(keepApp);
-  if (basename(keepAbs) !== "avioos.app") {
+  if (!options.expectNone && basename(keepAbs) !== "avioos.app") {
     throw new Error(`--keep must point to an avioos.app bundle (got: ${keepApp})`);
   }
   const keepNorm = normalizePath(keepAbs);
@@ -94,10 +94,12 @@ export function checkLaunchServices(options: { keepApp?: string; dumpText?: stri
   }
 
   const entries = parseLaunchServicesBundlePaths(dumpText);
-  const stale = entries.filter(e => {
-    const norm = normalizePath(e.path);
-    return norm !== keepNorm && norm !== keepHelperNorm;
-  });
+  const stale = options.expectNone
+    ? [...entries]
+    : entries.filter(e => {
+        const norm = normalizePath(e.path);
+        return norm !== keepNorm && norm !== keepHelperNorm;
+      });
   return { keepApp: keepAbs, entries, stale };
 }
 
@@ -105,13 +107,17 @@ function main(): void {
   const args = process.argv.slice(2);
   let apply = false;
   let checkOnly = false;
+  let expectNone = false;
   let keepApp = join(homedir(), "Applications", "avioos.app");
+  let keepExplicit = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--apply") {
       apply = true;
     } else if (arg === "--check") {
       checkOnly = true;
+    } else if (arg === "--expect-none") {
+      expectNone = true;
     } else if (arg === "--keep") {
       const val = args[++i];
       if (!val || val.startsWith("-") || CONTROL_CHAR_RE.test(val)) {
@@ -119,16 +125,22 @@ function main(): void {
         process.exit(2);
       }
       keepApp = val;
+      keepExplicit = true;
     } else if (arg === "-h" || arg === "--help") {
-      console.log("Usage: bun scripts/macos/clean-launchservices.ts [--keep ~/Applications/avioos.app] [--apply | --check]");
+      console.log("Usage: bun scripts/macos/clean-launchservices.ts [--keep ~/Applications/avioos.app] [--apply | --check | --expect-none]");
       process.exit(0);
     } else {
       console.error(`Unknown option: ${arg}`);
       process.exit(2);
     }
   }
-  if (apply && checkOnly) {
-    console.error("Cannot combine --apply and --check.");
+  const modeCount = Number(apply) + Number(checkOnly) + Number(expectNone);
+  if (modeCount > 1) {
+    console.error("Cannot combine --apply, --check, and --expect-none.");
+    process.exit(2);
+  }
+  if (expectNone && keepExplicit) {
+    console.error("Cannot combine --expect-none with --keep.");
     process.exit(2);
   }
   if (process.platform !== "darwin") {
@@ -142,7 +154,7 @@ function main(): void {
 
   let report: StaleLaunchServicesReport;
   try {
-    report = checkLaunchServices({ keepApp });
+    report = checkLaunchServices({ keepApp, expectNone });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(msg);
@@ -150,6 +162,17 @@ function main(): void {
   }
   const { keepApp: keepAbs, entries, stale } = report;
   const keepHelperAbs = join(keepAbs, "Contents", "Helpers", "avioos-notify.app");
+
+  if (expectNone) {
+    console.log(`Found ${entries.length} LaunchServices registration(s) for com.avioos.avioos* (expected 0).`);
+    for (const entry of entries) {
+      console.log(`  leftover [${entry.bundleId}]: ${entry.path}`);
+    }
+    if (entries.length > 0) {
+      process.exit(1);
+    }
+    return;
+  }
 
   console.log(`Found ${entries.length} LaunchServices registration(s) for com.avioos.avioos*; ${stale.length} stale.`);
   for (const s of stale) {

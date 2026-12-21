@@ -577,4 +577,94 @@ describe("RT12: GitHub Actions workflow invariants", () => {
       rmSync(scratch, { recursive: true, force: true });
     }
   });
+
+  test("DI11, RT12 (#226): install-check.yml is read-only, secret-free, runs only after release or dispatch, and executes README commands verbatim", () => {
+    const { stripped, parsed } = readWorkflow("install-check.yml");
+    const triggers = triggerKeys(parsed.on);
+    expect([...triggers].sort()).toEqual(["workflow_dispatch", "workflow_run"]);
+    expect(triggers.has("pull_request")).toBe(false);
+    expect(triggers.has("pull_request_target")).toBe(false);
+    expect(triggers.has("push")).toBe(false);
+    expect(triggers.has("schedule")).toBe(false);
+
+    const wfRunCfg = (parsed.on as Record<string, { workflows?: string[]; types?: string[] }>).workflow_run;
+    expect(wfRunCfg?.workflows).toEqual(["release"]);
+    expect(wfRunCfg?.types).toEqual(["completed"]);
+    const dispatchCfg = (parsed.on as Record<string, { inputs?: Record<string, { required?: boolean }> }>).workflow_dispatch;
+    expect(dispatchCfg?.inputs?.tag?.required).toBe(false);
+
+    // Strictly read-only permissions, zero secrets, zero environments, never signs.
+    expect(parsed.permissions).toEqual({ contents: "read" });
+    expect(stripped).not.toMatch(/\bsecrets\.[A-Za-z0-9_]+/);
+    expect(workflowHasUngatedSigning("install-check.yml", parsed)).toBe(false);
+
+    const jobs = parsed.jobs ?? {};
+    expect(Object.keys(jobs).sort()).toEqual(["alpine", "container", "homebrew", "native", "resolve"]);
+
+    for (const [name, job] of Object.entries(jobs)) {
+      expect(job.permissions).toBeUndefined();
+      expect(job.environment).toBeUndefined();
+      // Never interpolate `${{ ... }}` directly into shell `run:` scripts (prevents tag/README injection).
+      expect(allStepRuns(job)).not.toContain("${{");
+      for (const step of job.steps ?? []) {
+        if (step.uses?.startsWith("actions/checkout@")) {
+          // Never persist credentials and never check out an untrusted ref on workflow_run.
+          expect(step.with?.["persist-credentials"]).toBe(false);
+          expect(step.with?.ref).toBeUndefined();
+        }
+      }
+      if (name !== "resolve") {
+        expect(needsList(job.needs)).toEqual(["resolve"]);
+      }
+    }
+
+    // `resolve` gates workflow_run strictly on success + v* tag and calls extract-readme-install.ts --resolve.
+    const resolveIf = normalizeExpr(jobs.resolve?.if);
+    expect(resolveIf).toContain("github.event_name == 'workflow_dispatch'");
+    expect(resolveIf).toContain("github.event.workflow_run.conclusion == 'success'");
+    expect(resolveIf).toContain("startsWith(github.event.workflow_run.head_branch, 'v')");
+    expect(allStepRuns(jobs.resolve)).toContain("scripts/ci/extract-readme-install.ts --resolve");
+
+    // `native` covers macos-26 (Apple silicon), ubuntu-latest (x64), ubuntu-24.04-arm (arm64) and verifies LaunchServices cleanup.
+    const nativeMatrix = (jobs.native as unknown as { strategy?: { matrix?: { os?: string[] } } })?.strategy?.matrix?.os;
+    expect(nativeMatrix).toEqual(["macos-26", "ubuntu-latest", "ubuntu-24.04-arm"]);
+    const nativeRuns = allStepRuns(jobs.native);
+    expect(nativeRuns).toContain("scripts/ci/extract-readme-install.ts --field install_cmd");
+    expect(nativeRuns).toContain("scripts/ci/extract-readme-install.ts --field version_cmd");
+    expect(nativeRuns).toContain("scripts/ci/extract-readme-install.ts --field start_cmd");
+    expect(nativeRuns).toContain("scripts/ci/extract-readme-install.ts --field update_cmd");
+    expect(nativeRuns).toContain("scripts/ci/extract-readme-install.ts --field uninstall_cmd");
+    expect(nativeRuns).toContain('grep -Fq "avioos ${EXPECTED_VERSION} ("');
+    expect(nativeRuns).toContain("TARGET_CHANNEL_LATEST_VERSION");
+    expect(nativeRuns).toContain("scripts/macos/clean-launchservices.ts --expect-none");
+    expect(nativeRuns).toContain("http://127.0.0.1:4280/health");
+    expect(stripped).not.toContain("macos-latest");
+
+    // `alpine`, `container`, and `homebrew` legs extract commands verbatim from README and check /health + clean removal.
+    const alpineRuns = allStepRuns(jobs.alpine);
+    expect(alpineRuns).toContain("alpine:3.21");
+    expect(alpineRuns).toContain("scripts/ci/extract-readme-install.ts --field install_cmd");
+    expect(alpineRuns).toContain('grep -Fq "avioos ${EXPECTED_VERSION} ("');
+    expect(alpineRuns).toContain("update.managed");
+
+    const containerRuns = allStepRuns(jobs.container);
+    expect(containerRuns).toContain("scripts/ci/extract-readme-install.ts --field docker_pull_cmd");
+    expect(containerRuns).toContain("scripts/ci/extract-readme-install.ts --field docker_version_cmd");
+    expect(containerRuns).toContain('grep -Fq "avioos ${CHANNEL_LATEST_VERSION} ("');
+    expect(containerRuns).toContain('if [ "${EXPECTED_VERSION}" != "${CHANNEL_LATEST_VERSION}" ]');
+    expect(containerRuns).toContain("http://127.0.0.1:4280/health");
+    expect(containerRuns).toContain("update.managed");
+
+    const hbMatrix = (jobs.homebrew as unknown as { strategy?: { matrix?: { os?: string[] } } })?.strategy?.matrix?.os;
+    expect(hbMatrix).toEqual(["macos-26", "ubuntu-latest"]);
+    const hbIf = normalizeExpr(jobs.homebrew?.if);
+    expect(hbIf).toContain("needs.resolve.outputs.homebrew_published == 'true'");
+    expect(hbIf).toContain("needs.resolve.outputs.readme_has_homebrew == 'true'");
+    const hbRuns = allStepRuns(jobs.homebrew);
+    expect(hbRuns).toContain("HOMEBREW_VERSION_ERROR");
+    expect(hbRuns).toContain('grep -Fq "avioos ${HOMEBREW_EXPECTED_VERSION} ("');
+    expect(hbRuns).toContain("update.homebrew");
+    expect(hbRuns).toContain("brew upgrade");
+    expect(hbRuns).toContain("scripts/macos/clean-launchservices.ts --expect-none");
+  });
 });

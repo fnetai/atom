@@ -946,6 +946,31 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     // #188: ensure any implicit LaunchServices entry for temp bundle is unregistered before mocked uninstall deletes it.
     unregisterTestBundlesUnder(work);
 
+    // #226, DI13, DI15: Homebrew macOS uninstall clears notifications and unregisters LaunchServices
+    // (both helper and outer app) while leaving the Homebrew-managed bundle intact on disk.
+    const hbCalls: Array<{ cmd: string; args: string[]; stdin?: string }> = [];
+    const hbRes = await dispatch(["uninstall", "--json"], {
+      env: { HOME: work, USER: "alice" },
+      platform: "darwin",
+      execPath: mainExec,
+      isHomebrew: true,
+      uid: process.getuid ? process.getuid() : 501,
+      runner: (cmd, args, stdin) => {
+        hbCalls.push({ cmd, args, stdin });
+        return { exitCode: 0, stdout: '{"ok":true}\n', stderr: "" };
+      },
+    });
+    expect(hbRes.exitCode).toBe(EXIT_OK);
+    const hbJson = JSON.parse(hbRes.stdout) as { removed: string[]; kept: string[] };
+    expect(hbJson.kept).toContain(appPath);
+    expect(existsSync(appPath)).toBe(true);
+    const hbClearIdx = hbCalls.findIndex(c => c.cmd === helperExec && c.args[0] === "--stdin" && c.stdin === '{"op":"clear-all"}');
+    const hbUnregHelperIdx = hbCalls.findIndex(c => c.cmd === MACOS_LSREGISTER && c.args[0] === "-u" && c.args[1] === helperApp);
+    const hbUnregOuterIdx = hbCalls.findIndex(c => c.cmd === MACOS_LSREGISTER && c.args[0] === "-u" && c.args[1] === appPath);
+    expect(hbClearIdx).toBeGreaterThanOrEqual(0);
+    expect(hbUnregHelperIdx).toBeGreaterThan(hbClearIdx);
+    expect(hbUnregOuterIdx).toBeGreaterThan(hbUnregHelperIdx);
+
     // Uninstall calls clear-all on avioos-notify BEFORE unregistering & deleting avioos.app.
     const uninstallCalls: Array<{ cmd: string; args: string[]; stdin?: string }> = [];
     const uninstallCtx: DispatchContext = {
