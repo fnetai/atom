@@ -7,7 +7,13 @@
 
 import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { clearMacNotificationsOnUninstall, resolveMacBundle, unregisterBundleWithLaunchServices } from "./bundle";
+import {
+  bundlePathFromExec,
+  clearMacNotificationsOnUninstall,
+  resolveMacBundle,
+  resolveStableLaunchdExecPath,
+  unregisterBundleWithLaunchServices,
+} from "./bundle";
 import {
   channelFilePath,
   dataDir,
@@ -207,6 +213,16 @@ export function performUninstall(ctx: UninstallContext): UninstallOutcome {
   }
   let homebrewProgram: string | undefined;
   if (homebrew) {
+    if (macBundle !== null && isRealOwnedDir(macBundle.bundlePath)) {
+      // #226, DI13, DI15: Homebrew formulae have no uninstall hook to invoke `lsregister -u`, so
+      // unregister both the stable `opt/avioos/avioos.app` path (if mapped) and the Cellar bundle
+      // (plus nested `avioos-notify.app`) before the user runs `brew uninstall avioos`.
+      const stableBundle = bundlePathFromExec(resolveStableLaunchdExecPath(ctx.execPath));
+      if (stableBundle !== null && stableBundle !== macBundle.bundlePath) {
+        unregisterBundleWithLaunchServices(stableBundle, ctx.serviceCtx.runner);
+      }
+      unregisterBundleWithLaunchServices(macBundle.bundlePath, ctx.serviceCtx.runner);
+    }
     homebrewProgram = macBundle !== null ? macBundle.bundlePath : ctx.execPath;
     kept.push(homebrewProgram);
   } else if (macBundle !== null) {

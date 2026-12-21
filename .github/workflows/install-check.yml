@@ -1,0 +1,590 @@
+name: install-check
+
+# DI11 (#226): runs the README's `## Installing avioos` commands verbatim on clean hosted runners.
+# - Triggered ONLY after `release.yml` completes (stable or beta) or manually via `workflow_dispatch`.
+# - Never triggered on `pull_request` or `schedule`.
+# - Read-only (`contents: read`), zero secrets, zero signing.
+on:
+  workflow_run:
+    workflows: ["release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional release tag to verify (e.g. v0.1.0-beta.8). Leave blank for the latest published release."
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      channel: ${{ steps.plan.outputs.channel }}
+      channel_latest_version: ${{ steps.plan.outputs.channel_latest_version }}
+      target_channel_latest_version: ${{ steps.plan.outputs.target_channel_latest_version }}
+      default_install_version: ${{ steps.plan.outputs.default_install_version }}
+      expected_version: ${{ steps.plan.outputs.expected_version }}
+      pin_version: ${{ steps.plan.outputs.pin_version }}
+      readme_has_homebrew: ${{ steps.plan.outputs.readme_has_homebrew }}
+      homebrew_published: ${{ steps.plan.outputs.homebrew_published }}
+      homebrew_expected_version: ${{ steps.plan.outputs.homebrew_expected_version }}
+      homebrew_version_error: ${{ steps.plan.outputs.homebrew_version_error }}
+      docker_image: ${{ steps.plan.outputs.docker_image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - id: plan
+        name: Extract README install commands and resolve target release
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+          DISPATCH_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          bun scripts/ci/extract-readme-install.ts --resolve --github-output "$GITHUB_OUTPUT"
+
+  native:
+    needs: resolve
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install avioos via verbatim README command
+        env:
+          PIN_VERSION: ${{ needs.resolve.outputs.pin_version }}
+        run: |
+          set -euo pipefail
+          INSTALL_CMD="$(bun scripts/ci/extract-readme-install.ts --field install_cmd)"
+          printf 'Running README install command: %s\n' "${INSTALL_CMD}"
+          if [ -n "${PIN_VERSION}" ]; then
+            AVIOOS_VERSION="${PIN_VERSION}" sh -eu -c "${INSTALL_CMD}"
+          else
+            sh -eu -c "${INSTALL_CMD}"
+          fi
+          test -x "$HOME/.local/bin/avioos"
+          if [ "$(uname -s)" = "Darwin" ]; then
+            test -d "$HOME/Applications/avioos.app"
+            test -L "$HOME/.local/bin/avioos"
+          fi
+          printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Verify PATH, version, start, /health, update, and clean uninstall in a new shell
+        env:
+          EXPECTED_VERSION: ${{ needs.resolve.outputs.expected_version }}
+          TARGET_CHANNEL_LATEST_VERSION: ${{ needs.resolve.outputs.target_channel_latest_version }}
+        run: |
+          set -euo pipefail
+          VERSION_CMD="$(bun scripts/ci/extract-readme-install.ts --field version_cmd)"
+          START_CMD="$(bun scripts/ci/extract-readme-install.ts --field start_cmd)"
+          UPDATE_CMD="$(bun scripts/ci/extract-readme-install.ts --field update_cmd)"
+          UNINSTALL_CMD="$(bun scripts/ci/extract-readme-install.ts --field uninstall_cmd)"
+
+          RESOLVED_BIN="$(command -v avioos)"
+          printf 'avioos on PATH: %s\n' "${RESOLVED_BIN}"
+          test "${RESOLVED_BIN}" = "$HOME/.local/bin/avioos"
+
+          VER_OUT="$(sh -eu -c "${VERSION_CMD}")"
+          printf 'version output: %s\n' "${VER_OUT}"
+          printf '%s\n' "${VER_OUT}" | grep -Fq "avioos ${EXPECTED_VERSION} ("
+          JSON_VER="$(avioos --version --json | bun -e 'const d = JSON.parse(await Bun.stdin.text()); console.log(d.version ?? "");')"
+          test "${JSON_VER}" = "${EXPECTED_VERSION}"
+
+          SERVE_PID=""
+          SERVE_TMP=""
+          cleanup_bg() {
+            if [ -n "${SERVE_PID}" ]; then
+              kill "${SERVE_PID}" 2>/dev/null || true
+              wait "${SERVE_PID}" 2>/dev/null || true
+            fi
+            if [ -n "${SERVE_TMP}" ]; then
+              rm -rf "${SERVE_TMP}"
+            fi
+          }
+          trap cleanup_bg EXIT
+
+          OS="$(uname -s)"
+          UNIT_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/avioos@default.service"
+          if [ "${OS}" = "Darwin" ]; then
+            SSH_CONNECTION="ci-headless" sh -eu -c "${START_CMD}"
+            test -f "$HOME/Library/LaunchAgents/com.avioos.default.plist"
+          elif systemctl --user show-environment >/dev/null 2>&1; then
+            SSH_CONNECTION="ci-headless" sh -eu -c "${START_CMD}"
+            test -f "${UNIT_FILE}"
+          else
+            printf 'No systemd --user session on this runner; falling back to background avioos serve.\n'
+            SERVE_TMP="$(mktemp -d)"
+            chmod 0700 "${SERVE_TMP}"
+            KEY_FILE="${SERVE_TMP}/avioos.key"
+            od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > "${KEY_FILE}"
+            chmod 0600 "${KEY_FILE}"
+            AVIOOS_STORE="${SERVE_TMP}/atom.db" \
+              AVIOOS_KEY_FILE="${KEY_FILE}" \
+              AVIOOS_PORT="4280" \
+              avioos serve >"${SERVE_TMP}/serve.log" 2>&1 &
+            SERVE_PID="$!"
+          fi
+
+          HEALTH_BODY=""
+          for _ in $(seq 1 40); do
+            if HEALTH_BODY="$(curl -fsS --max-time 2 http://127.0.0.1:4280/health 2>/dev/null)"; then
+              break
+            fi
+            sleep 0.5
+          done
+          if [ -z "${HEALTH_BODY}" ]; then
+            echo "avioos failed to answer /health within timeout" >&2
+            if [ -n "${SERVE_TMP}" ] && [ -f "${SERVE_TMP}/serve.log" ]; then
+              cat "${SERVE_TMP}/serve.log" >&2 || true
+            else
+              avioos logs >&2 || true
+            fi
+            exit 1
+          fi
+          printf 'health: %s\n' "${HEALTH_BODY}"
+          if printf '%s\n' "${HEALTH_BODY}" | grep -Fq "${EXPECTED_VERSION}"; then
+            echo "/health leaked version ${EXPECTED_VERSION}" >&2
+            exit 1
+          fi
+
+          UPDATE_OUT="$(sh -eu -c "${UPDATE_CMD}" 2>&1)"
+          printf 'update output: %s\n' "${UPDATE_OUT}"
+          if [ "${EXPECTED_VERSION}" = "${TARGET_CHANNEL_LATEST_VERSION}" ]; then
+            printf '%s\n' "${UPDATE_OUT}" | grep -Fq "Already up to date (${EXPECTED_VERSION})"
+          else
+            printf '%s\n' "${UPDATE_OUT}" | grep -Eq "Already up to date|Updated avioos from ${EXPECTED_VERSION}"
+          fi
+
+          if [ -n "${SERVE_PID}" ]; then
+            kill "${SERVE_PID}" 2>/dev/null || true
+            wait "${SERVE_PID}" 2>/dev/null || true
+            SERVE_PID=""
+          fi
+
+          UNINSTALL_OUT="$(sh -eu -c "${UNINSTALL_CMD}" 2>&1)"
+          printf 'uninstall output: %s\n' "${UNINSTALL_OUT}"
+
+          test ! -e "$HOME/.local/bin/avioos"
+          test ! -L "$HOME/.local/bin/avioos"
+          test ! -e "$HOME/.local/bin/avioos.previous"
+          if [ "${OS}" = "Darwin" ]; then
+            test ! -e "$HOME/Applications/avioos.app"
+            test ! -e "$HOME/Applications/.avioos.previous"
+            test ! -e "$HOME/Library/LaunchAgents/com.avioos.default.plist"
+            bun scripts/macos/clean-launchservices.ts --expect-none
+          else
+            test ! -e "${UNIT_FILE}"
+          fi
+
+          for _ in $(seq 1 20); do
+            if ! curl -fsS --max-time 1 http://127.0.0.1:4280/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
+          done
+          if curl -fsS --max-time 1 http://127.0.0.1:4280/health >/dev/null 2>&1; then
+            echo "avioos still answered /health after uninstall" >&2
+            exit 1
+          fi
+
+  alpine:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Verify verbatim README install, serve, update, and uninstall on Alpine Linux (musl)
+        env:
+          EXPECTED_VERSION: ${{ needs.resolve.outputs.expected_version }}
+          PIN_VERSION: ${{ needs.resolve.outputs.pin_version }}
+        run: |
+          set -euo pipefail
+          INSTALL_CMD="$(bun scripts/ci/extract-readme-install.ts --field install_cmd)"
+          VERSION_CMD="$(bun scripts/ci/extract-readme-install.ts --field version_cmd)"
+          UPDATE_CMD="$(bun scripts/ci/extract-readme-install.ts --field update_cmd)"
+          UNINSTALL_CMD="$(bun scripts/ci/extract-readme-install.ts --field uninstall_cmd)"
+
+          docker run --rm -i \
+            -e INSTALL_CMD="${INSTALL_CMD}" \
+            -e VERSION_CMD="${VERSION_CMD}" \
+            -e UPDATE_CMD="${UPDATE_CMD}" \
+            -e UNINSTALL_CMD="${UNINSTALL_CMD}" \
+            -e EXPECTED_VERSION="${EXPECTED_VERSION}" \
+            -e PIN_VERSION="${PIN_VERSION}" \
+            alpine:3.21 sh -eu -c '
+              cat > /tmp/verify.sh
+              chmod 0644 /tmp/verify.sh
+              apk add --no-cache curl libgcc libstdc++ >/dev/null
+              adduser -D tester
+              su -s /bin/sh tester -c "sh /tmp/verify.sh"
+            ' <<'ALPINE_VERIFY'
+          #!/bin/sh
+          set -eu
+          if [ -n "${PIN_VERSION:-}" ]; then
+            AVIOOS_VERSION="${PIN_VERSION}" sh -eu -c "${INSTALL_CMD}"
+          else
+            sh -eu -c "${INSTALL_CMD}"
+          fi
+          test -x "$HOME/.local/bin/avioos"
+
+          # Verify fresh login shell finds avioos on PATH and matches expected version exactly.
+          VER_OUT="$(sh -elc 'export PATH="$HOME/.local/bin:$PATH" && test "$(command -v avioos)" = "$HOME/.local/bin/avioos" && sh -eu -c "$VERSION_CMD"')"
+          printf 'alpine version: %s\n' "${VER_OUT}"
+          printf '%s\n' "${VER_OUT}" | grep -Fq "avioos ${EXPECTED_VERSION} ("
+          export PATH="$HOME/.local/bin:$PATH"
+          VER_JSON="$(avioos --version --json)"
+          printf '%s\n' "${VER_JSON}" | grep -Fq "\"version\":\"${EXPECTED_VERSION}\""
+
+          TMP_DIR="$(mktemp -d)"
+          chmod 0700 "${TMP_DIR}"
+          KEY_FILE="${TMP_DIR}/avioos.key"
+          od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > "${KEY_FILE}"
+          chmod 0600 "${KEY_FILE}"
+
+          AVIOOS_STORE="${TMP_DIR}/atom.db" \
+            AVIOOS_KEY_FILE="${KEY_FILE}" \
+            AVIOOS_PORT="4280" \
+            avioos serve >"${TMP_DIR}/serve.log" 2>&1 &
+          SERVE_PID="$!"
+          cleanup_alpine() {
+            if [ -n "${SERVE_PID:-}" ]; then
+              kill "${SERVE_PID}" 2>/dev/null || true
+              wait "${SERVE_PID}" 2>/dev/null || true
+            fi
+            rm -rf "${TMP_DIR}"
+          }
+          trap cleanup_alpine EXIT
+
+          HEALTH_BODY=""
+          i=0
+          while [ "$i" -lt 40 ]; do
+            if HEALTH_BODY="$(curl -fsS --max-time 2 http://127.0.0.1:4280/health 2>/dev/null)"; then
+              break
+            fi
+            i=$((i + 1))
+            sleep 0.5
+          done
+          if [ -z "${HEALTH_BODY}" ]; then
+            echo "alpine avioos failed to answer /health within timeout" >&2
+            cat "${TMP_DIR}/serve.log" >&2 || true
+            exit 1
+          fi
+          printf 'alpine health: %s\n' "${HEALTH_BODY}"
+          if printf '%s\n' "${HEALTH_BODY}" | grep -Fq "${EXPECTED_VERSION}"; then
+            echo "/health leaked version" >&2
+            exit 1
+          fi
+
+          set +e
+          UPDATE_OUT="$(sh -eu -c "${UPDATE_CMD}" 2>&1)"
+          UPDATE_RC="$?"
+          set -e
+          printf 'alpine update (rc=%s): %s\n' "${UPDATE_RC}" "${UPDATE_OUT}"
+          test "${UPDATE_RC}" -ne 0
+          printf '%s\n' "${UPDATE_OUT}" | grep -Fq "update.managed"
+
+          kill "${SERVE_PID}" 2>/dev/null || true
+          wait "${SERVE_PID}" 2>/dev/null || true
+          SERVE_PID=""
+
+          sh -eu -c "${UNINSTALL_CMD}"
+          test ! -e "$HOME/.local/bin/avioos"
+          test ! -L "$HOME/.local/bin/avioos"
+          test ! -e "$HOME/.local/bin/avioos.previous"
+          if curl -fsS --max-time 1 http://127.0.0.1:4280/health >/dev/null 2>&1; then
+            echo "avioos still answered /health after stop + uninstall" >&2
+            exit 1
+          fi
+          ALPINE_VERIFY
+
+  container:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Verify verbatim README container image pull, version, /health, update guard, and clean removal
+        env:
+          CHANNEL_LATEST_VERSION: ${{ needs.resolve.outputs.channel_latest_version }}
+          EXPECTED_VERSION: ${{ needs.resolve.outputs.expected_version }}
+        run: |
+          set -euo pipefail
+          DOCKER_PULL_CMD="$(bun scripts/ci/extract-readme-install.ts --field docker_pull_cmd)"
+          DOCKER_VERSION_CMD="$(bun scripts/ci/extract-readme-install.ts --field docker_version_cmd)"
+          DOCKER_IMAGE="$(bun scripts/ci/extract-readme-install.ts --field docker_image)"
+
+          sh -eu -c "${DOCKER_PULL_CMD}"
+          VER_OUT="$(sh -eu -c "${DOCKER_VERSION_CMD}")"
+          printf 'container version: %s\n' "${VER_OUT}"
+          printf '%s\n' "${VER_OUT}" | grep -Fq "avioos ${CHANNEL_LATEST_VERSION} ("
+          CH_JSON_VER="$(docker run --rm "${DOCKER_IMAGE}" --version --json | bun -e 'const d = JSON.parse(await Bun.stdin.text()); console.log(d.version ?? "");')"
+          test "${CH_JSON_VER}" = "${CHANNEL_LATEST_VERSION}"
+
+          SMOKE_IMAGE="${DOCKER_IMAGE}"
+          if [ "${EXPECTED_VERSION}" != "${CHANNEL_LATEST_VERSION}" ]; then
+            SMOKE_IMAGE="ghcr.io/fnetai/avioos:${EXPECTED_VERSION}"
+            docker pull "${SMOKE_IMAGE}"
+            PIN_VER_OUT="$(docker run --rm "${SMOKE_IMAGE}" --version)"
+            printf 'target container version: %s\n' "${PIN_VER_OUT}"
+            printf '%s\n' "${PIN_VER_OUT}" | grep -Fq "avioos ${EXPECTED_VERSION} ("
+            PIN_JSON_VER="$(docker run --rm "${SMOKE_IMAGE}" --version --json | bun -e 'const d = JSON.parse(await Bun.stdin.text()); console.log(d.version ?? "");')"
+            test "${PIN_JSON_VER}" = "${EXPECTED_VERSION}"
+          fi
+
+          RUN_ID="avioos-install-check-${GITHUB_RUN_ID:-0}-${GITHUB_RUN_ATTEMPT:-1}"
+          DATA_VOL="${RUN_ID}-data"
+          KEY_VOL="${RUN_ID}-key"
+          CID="${RUN_ID}-srv"
+          cleanup_docker() {
+            docker rm -f "${CID}" >/dev/null 2>&1 || true
+            docker volume rm -f "${DATA_VOL}" "${KEY_VOL}" >/dev/null 2>&1 || true
+          }
+          trap cleanup_docker EXIT
+
+          docker volume create "${DATA_VOL}" >/dev/null
+          docker volume create "${KEY_VOL}" >/dev/null
+          docker run --rm -v "${KEY_VOL}:/run/secrets" alpine:3.21 sh -eu -c '
+            od -An -tx1 -N32 /dev/urandom | tr -d " \n" > /run/secrets/avioos_key
+            chown 65532:65532 /run/secrets/avioos_key
+            chmod 0400 /run/secrets/avioos_key
+          '
+
+          docker run -d --name "${CID}" \
+            -p 127.0.0.1:4280:4280 \
+            -v "${DATA_VOL}:/data" \
+            -v "${KEY_VOL}:/run/secrets:ro" \
+            -e AVIOOS_STORE=/data/atom.db \
+            -e AVIOOS_KEY_FILE=/run/secrets/avioos_key \
+            -e AVIOOS_LISTEN=0.0.0.0 \
+            -e AVIOOS_ORIGIN=http://localhost:4280 \
+            -e AVIOOS_PLAIN_HTTP=yes \
+            "${SMOKE_IMAGE}" >/dev/null
+
+          HEALTH_BODY=""
+          for _ in $(seq 1 40); do
+            if HEALTH_BODY="$(curl -fsS --max-time 2 http://127.0.0.1:4280/health 2>/dev/null)"; then
+              break
+            fi
+            sleep 0.5
+          done
+          if [ -z "${HEALTH_BODY}" ]; then
+            echo "container avioos failed to answer /health within timeout" >&2
+            docker logs "${CID}" >&2 || true
+            exit 1
+          fi
+          printf 'container health: %s\n' "${HEALTH_BODY}"
+          if printf '%s\n' "${HEALTH_BODY}" | grep -Fq "${EXPECTED_VERSION}"; then
+            echo "container /health leaked version" >&2
+            exit 1
+          fi
+
+          set +e
+          UPDATE_OUT="$(docker run --rm "${SMOKE_IMAGE}" update 2>&1)"
+          UPDATE_RC="$?"
+          set -e
+          printf 'container update (rc=%s): %s\n' "${UPDATE_RC}" "${UPDATE_OUT}"
+          test "${UPDATE_RC}" -ne 0
+          printf '%s\n' "${UPDATE_OUT}" | grep -Fq "update.managed"
+
+          docker rm -f "${CID}" >/dev/null
+          docker volume rm -f "${DATA_VOL}" "${KEY_VOL}" >/dev/null
+          if curl -fsS --max-time 1 http://127.0.0.1:4280/health >/dev/null 2>&1; then
+            echo "container still answered /health after docker rm -f" >&2
+            exit 1
+          fi
+
+  homebrew:
+    needs: resolve
+    if: needs.resolve.outputs.homebrew_published == 'true' || needs.resolve.outputs.readme_has_homebrew == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Ensure Homebrew is on PATH and install avioos
+        env:
+          README_HAS_HOMEBREW: ${{ needs.resolve.outputs.readme_has_homebrew }}
+          HOMEBREW_VERSION_ERROR: ${{ needs.resolve.outputs.homebrew_version_error }}
+        run: |
+          set -euo pipefail
+          if [ -n "${HOMEBREW_VERSION_ERROR}" ]; then
+            echo "${HOMEBREW_VERSION_ERROR}" >&2
+            exit 1
+          fi
+          if [ -x /opt/homebrew/bin/brew ]; then
+            eval "$(/opt/homebrew/bin/brew shellenv)"
+            printf '%s\n' "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          elif [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; then
+            eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+            printf '%s\n' "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+          fi
+          command -v brew
+
+          if [ "${README_HAS_HOMEBREW}" = "true" ]; then
+            HB_INSTALL_CMD="$(bun scripts/ci/extract-readme-install.ts --field homebrew_install_cmd)"
+          else
+            HB_INSTALL_CMD="brew install fnetai/tap/avioos"
+          fi
+          printf 'Running Homebrew install command: %s\n' "${HB_INSTALL_CMD}"
+          HOMEBREW_NO_AUTO_UPDATE=1 sh -eu -c "${HB_INSTALL_CMD}"
+      - name: Verify PATH, version, start, /health, brew update notice, and clean uninstall in a new shell
+        env:
+          HOMEBREW_EXPECTED_VERSION: ${{ needs.resolve.outputs.homebrew_expected_version }}
+          README_HAS_HOMEBREW: ${{ needs.resolve.outputs.readme_has_homebrew }}
+        run: |
+          set -euo pipefail
+          VERSION_CMD="$(bun scripts/ci/extract-readme-install.ts --field version_cmd)"
+          START_CMD="$(bun scripts/ci/extract-readme-install.ts --field start_cmd)"
+          UPDATE_CMD="$(bun scripts/ci/extract-readme-install.ts --field update_cmd)"
+          UNINSTALL_CMD="$(bun scripts/ci/extract-readme-install.ts --field uninstall_cmd)"
+          if [ "${README_HAS_HOMEBREW}" = "true" ]; then
+            HB_UNINSTALL_CMD="$(bun scripts/ci/extract-readme-install.ts --field homebrew_uninstall_cmd)"
+          else
+            HB_UNINSTALL_CMD="brew uninstall avioos"
+          fi
+
+          RESOLVED_BIN="$(command -v avioos)"
+          printf 'Homebrew avioos on PATH: %s\n' "${RESOLVED_BIN}"
+
+          VER_OUT="$(sh -eu -c "${VERSION_CMD}")"
+          printf 'Homebrew version output: %s\n' "${VER_OUT}"
+          printf '%s\n' "${VER_OUT}" | grep -Fq "avioos ${HOMEBREW_EXPECTED_VERSION} ("
+          JSON_VER="$(avioos --version --json | bun -e 'const d = JSON.parse(await Bun.stdin.text()); console.log(d.version ?? "");')"
+          test "${JSON_VER}" = "${HOMEBREW_EXPECTED_VERSION}"
+
+          SERVE_PID=""
+          SERVE_TMP=""
+          cleanup_bg() {
+            if [ -n "${SERVE_PID}" ]; then
+              kill "${SERVE_PID}" 2>/dev/null || true
+              wait "${SERVE_PID}" 2>/dev/null || true
+            fi
+            if [ -n "${SERVE_TMP}" ]; then
+              rm -rf "${SERVE_TMP}"
+            fi
+          }
+          trap cleanup_bg EXIT
+
+          OS="$(uname -s)"
+          UNIT_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/avioos@default.service"
+          if [ "${OS}" = "Darwin" ]; then
+            SSH_CONNECTION="ci-headless" sh -eu -c "${START_CMD}"
+            test -f "$HOME/Library/LaunchAgents/com.avioos.default.plist"
+          elif systemctl --user show-environment >/dev/null 2>&1; then
+            SSH_CONNECTION="ci-headless" sh -eu -c "${START_CMD}"
+            test -f "${UNIT_FILE}"
+          else
+            SERVE_TMP="$(mktemp -d)"
+            chmod 0700 "${SERVE_TMP}"
+            KEY_FILE="${SERVE_TMP}/avioos.key"
+            od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > "${KEY_FILE}"
+            chmod 0600 "${KEY_FILE}"
+            AVIOOS_STORE="${SERVE_TMP}/atom.db" \
+              AVIOOS_KEY_FILE="${KEY_FILE}" \
+              AVIOOS_PORT="4280" \
+              avioos serve >"${SERVE_TMP}/serve.log" 2>&1 &
+            SERVE_PID="$!"
+          fi
+
+          HEALTH_BODY=""
+          for _ in $(seq 1 40); do
+            if HEALTH_BODY="$(curl -fsS --max-time 2 http://127.0.0.1:4280/health 2>/dev/null)"; then
+              break
+            fi
+            sleep 0.5
+          done
+          if [ -z "${HEALTH_BODY}" ]; then
+            echo "Homebrew avioos failed to answer /health within timeout" >&2
+            if [ -n "${SERVE_TMP}" ] && [ -f "${SERVE_TMP}/serve.log" ]; then
+              cat "${SERVE_TMP}/serve.log" >&2 || true
+            else
+              avioos logs >&2 || true
+            fi
+            exit 1
+          fi
+          printf 'Homebrew health: %s\n' "${HEALTH_BODY}"
+          if printf '%s\n' "${HEALTH_BODY}" | grep -Fq "${HOMEBREW_EXPECTED_VERSION}"; then
+            echo "Homebrew /health leaked version ${HOMEBREW_EXPECTED_VERSION}" >&2
+            exit 1
+          fi
+
+          set +e
+          UPDATE_OUT="$(sh -eu -c "${UPDATE_CMD}" 2>&1)"
+          UPDATE_RC="$?"
+          set -e
+          printf 'Homebrew update (rc=%s): %s\n' "${UPDATE_RC}" "${UPDATE_OUT}"
+          test "${UPDATE_RC}" -ne 0
+          printf '%s\n' "${UPDATE_OUT}" | grep -Fq "update.homebrew"
+          printf '%s\n' "${UPDATE_OUT}" | grep -Fq "brew upgrade"
+
+          if [ -n "${SERVE_PID}" ]; then
+            kill "${SERVE_PID}" 2>/dev/null || true
+            wait "${SERVE_PID}" 2>/dev/null || true
+            SERVE_PID=""
+          fi
+
+          UNINSTALL_OUT="$(sh -eu -c "${UNINSTALL_CMD}" 2>&1)"
+          printf 'avioos uninstall output: %s\n' "${UNINSTALL_OUT}"
+          printf '%s\n' "${UNINSTALL_OUT}" | grep -Fq "brew uninstall"
+
+          HOMEBREW_NO_AUTO_UPDATE=1 sh -eu -c "${HB_UNINSTALL_CMD}"
+          HOMEBREW_NO_AUTO_UPDATE=1 brew untap fnetai/tap || true
+
+          if command -v avioos >/dev/null 2>&1; then
+            echo "avioos still found on PATH after brew uninstall" >&2
+            exit 1
+          fi
+          if [ "${OS}" = "Darwin" ]; then
+            test ! -e "$HOME/Library/LaunchAgents/com.avioos.default.plist"
+            bun scripts/macos/clean-launchservices.ts --expect-none
+          else
+            test ! -e "${UNIT_FILE}"
+          fi
+
+          for _ in $(seq 1 20); do
+            if ! curl -fsS --max-time 1 http://127.0.0.1:4280/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
+          done
+          if curl -fsS --max-time 1 http://127.0.0.1:4280/health >/dev/null 2>&1; then
+            echo "avioos still answered /health after uninstall" >&2
+            exit 1
+          fi
