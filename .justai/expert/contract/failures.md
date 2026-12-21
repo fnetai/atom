@@ -295,9 +295,9 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `approval.denied` | polling a browser approval (`POST /api/v1/approvals/:id/poll`) that the person explicitly refused (`Don't Allow`): `403` | OW13 |
 | `approval.ended` | allowing, denying, or polling a browser approval that expired, was already taken/resolved, or ended after five wrong codes: `410` | OW13 |
 | `approval.slow_down` | polling a browser approval (`POST /api/v1/approvals/:id/poll`) sooner than five seconds after the previous poll: `429`, with `Retry-After: 5` and `{ error, wait: 5 }` | OW13 |
-| `file.too_large` *(planned, Part 3)* | writing an inline `atom.file` (or subtype) whose serialized `doc` exceeds `DOC_LIMIT` (`1 MiB`): `413` | FL6 |
-| `file.blob_unsupported` *(planned, Part 3)* | writing an `atom.file` (or subtype) with `doc.blob` before content-addressed file blobs are built: `400` | FL6 |
-| `file.schema_invalid` *(planned, Part 3)* | writing an invalid or unsupported `config.schema`, or writing an `atom.file.json` or `atom.file.yaml` with an attached `config.schema` that fails parsing or schema validation (never when `config.schema` is absent): `400`, with safe path and reason | FL8 |
+| `file.too_large` | writing an inline `atom.file` (or subtype) whose serialized `doc` exceeds `DOC_LIMIT` (`1 MiB`): `413` | FL6 |
+| `file.blob_unsupported` | writing an `atom.file` (or subtype) with `doc.blob` before content-addressed file blobs are built: `400` | FL6 |
+| `file.schema_invalid` | writing an invalid or unsupported `config.schema`, or writing an `atom.file.json` or `atom.file.yaml` with an attached `config.schema` that fails parsing or schema validation (never when `config.schema` is absent): `400`, with safe `path` and `rule` | FL8 |
 | `server.failed` | something without a name of its own failed while a request was answered: `500`; what it was is in the log | W5 |
 
 A read of something that is not there is `null` in the kernel: that is an answer, not a

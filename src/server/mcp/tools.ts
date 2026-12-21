@@ -40,6 +40,7 @@ import { STATUS } from "../serve";
 import { TriggerRefusal } from "../triggers/refusal";
 import { TypeRefusal } from "../types/refusal";
 import { VaultRefusal } from "../vault/refusal";
+import { FileRefusal } from "../files/refusal";
 import { isHeldNotice, keepHeldCall, parseHeldMeta, shownToAgent } from "../agents/held";
 import { readHeldCallForAgent } from "../agents/held-answer";
 import { matchesHold } from "../agents/holds";
@@ -484,7 +485,8 @@ function mapDomainError(error: unknown): McpToolResult {
       error instanceof AddressRefusal ||
       error instanceof TriggerRefusal ||
       error instanceof AppRefusal ||
-      error instanceof VaultRefusal
+      error instanceof VaultRefusal ||
+      error instanceof FileRefusal
     ) {
       return toolDomainError(error.code, error.said);
     }

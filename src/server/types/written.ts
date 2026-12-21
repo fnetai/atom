@@ -3,6 +3,7 @@
 
 import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
+import { isNonSearchableBuiltinTypeUrn, MARKDOWN_FILE_TYPE_URN } from "../../kernel/text";
 import { allTypes, BASE, CHAIN_AT_MOST, KINDS, typeIsThere, readPaths, readValidations, shapeOf, TYPE, TYPES_AT_MOST } from "./read";
 import { refused } from "./refusal";
 
@@ -40,8 +41,8 @@ export async function checkWrittenType(
   const there = new Set([name, ...all.map(atom => atom.name)]);
   const shape = await shapeOf(written.doc, written.config, type => there.has(type), true);
   if (typeof shape === "string") throw refused("T10", { type: name });
-  // SR4, T11: Atom's own types mark no search paths and may not inherit any through extends.
-  if (written.urn !== undefined && written.urn !== null && written.urn.startsWith("type/")) {
+  // SR4, T11, FL9: Atom's own types outside the closed 5-URN `type/atom.file*` allowlist mark no search paths and may not inherit any through extends.
+  if (isNonSearchableBuiltinTypeUrn(written.urn)) {
     if (shape.paths.some(rule => rule.search === true)) throw refused("T10", { type: name });
     const byName = new Map(all.map(atom => [atom.name, atom]));
     const seenExt = new Set<string>([name]);
@@ -49,6 +50,7 @@ export async function checkWrittenType(
       seenExt.add(at);
       const parent = byName.get(at);
       if (!parent) break;
+      if (parent.urn === MARKDOWN_FILE_TYPE_URN) throw refused("T10", { type: name });
       const pPaths = await readPaths(parent.doc.paths, () => true, "lenient");
       if (typeof pPaths !== "string" && pPaths.some(rule => rule.search === true)) throw refused("T10", { type: name });
       at = typeof parent.doc.extends === "string" ? parent.doc.extends : null;
@@ -65,6 +67,26 @@ export async function checkWrittenType(
       starts.add(type);
       grew = true;
     }
+  }
+  // SR4, T10, FL9: also refuse adding `search: true` (or extending a searchable ancestor) on a user type
+  // when any descendant type is a non-searchable Atom-owned `type/*` atom (closes two-step inheritance).
+  const byNameForSearch = new Map(all.map(atom => [atom.name, atom]));
+  const hasSearchInChain = async (): Promise<boolean> => {
+    if (written.urn === MARKDOWN_FILE_TYPE_URN || shape.paths.some(rule => rule.search === true)) return true;
+    const seen = new Set<string>([name]);
+    for (let at = shape.extends; at !== null && at !== BASE && !seen.has(at); ) {
+      seen.add(at);
+      const parent = byNameForSearch.get(at);
+      if (!parent) break;
+      if (parent.urn === MARKDOWN_FILE_TYPE_URN) return true;
+      const pPaths = await readPaths(parent.doc.paths, () => true, "lenient");
+      if (typeof pPaths !== "string" && pPaths.some(rule => rule.search === true)) return true;
+      at = typeof parent.doc.extends === "string" ? parent.doc.extends : null;
+    }
+    return false;
+  };
+  if ([...starts].some(t => t !== name && isNonSearchableBuiltinTypeUrn(byNameForSearch.get(t)?.urn))) {
+    if (await hasSearchInChain()) throw refused("T10", { type: name });
   }
   for (const start of starts) {
     const seen = new Set<string>([start]);

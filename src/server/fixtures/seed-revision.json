@@ -1,6 +1,6 @@
 {
-  "revision": 15,
-  "format": 11,
+  "revision": 16,
+  "format": 12,
   "formats": {
     "1": 1,
     "2": 2,
@@ -16,7 +16,8 @@
     "12": 8,
     "13": 9,
     "14": 11,
-    "15": 11
+    "15": 11,
+    "16": 12
   },
   "atoms": {
     "0": {
@@ -1470,6 +1471,46 @@
       "urn": "type/user.prefs",
       "since": 15,
       "digest": "80d45b5d77383fb688272ebdb11c41322ff128723efdc566f8a41f6f0fd9d6f1"
+    },
+    "199": {
+      "parent_id": "2",
+      "name": "atom.file",
+      "type": "atom.type",
+      "urn": "type/atom.file",
+      "since": 16,
+      "digest": "8c88ab0f2064969eb6f07678c7f54ae5908a977953c2ade4520b294bfbf8b1ca"
+    },
+    "200": {
+      "parent_id": "2",
+      "name": "atom.file.markdown",
+      "type": "atom.type",
+      "urn": "type/atom.file.markdown",
+      "since": 16,
+      "digest": "a4c4a190245dd70692c0080002c453182f474ead2446dc55d31b27895ffb0478"
+    },
+    "201": {
+      "parent_id": "2",
+      "name": "atom.file.text",
+      "type": "atom.type",
+      "urn": "type/atom.file.text",
+      "since": 16,
+      "digest": "b9590e4b0245ee63296ba6ee8e798d8105da004b1b64914d29583c187af4ce8a"
+    },
+    "202": {
+      "parent_id": "2",
+      "name": "atom.file.json",
+      "type": "atom.type",
+      "urn": "type/atom.file.json",
+      "since": 16,
+      "digest": "41004b26481e54a5fc09bce29b06947dc2e519a0d5cab728aee71e2ec4d878b5"
+    },
+    "203": {
+      "parent_id": "2",
+      "name": "atom.file.yaml",
+      "type": "atom.type",
+      "urn": "type/atom.file.yaml",
+      "since": 16,
+      "digest": "7e694e9fbb599588fef1b3b7a24ec5c4607b7c07b2af03c20b57a0ee8ebb5779"
     }
   },
   "signInSettings": {

@@ -22,10 +22,31 @@ export const SWEEP_DOC_BYTES = 64 * 1024 * 1024;
 /** T2: maximum `extends` steps in a type chain (excluding `atom`). */
 export const TYPE_CHAIN_MAX = 8;
 
+/** FL9: exact closed 5-URN allowlist of Atom-owned file types allowed `search: true` text indexing. */
+export const SEARCHABLE_BUILTIN_TYPE_URNS: ReadonlySet<string> = new Set([
+  "type/atom.file",
+  "type/atom.file.markdown",
+  "type/atom.file.text",
+  "type/atom.file.json",
+  "type/atom.file.yaml",
+]);
+
+/** FL9: markdown file type URN that additionally contributes bounded plain-text `doc.fields` projection. */
+export const MARKDOWN_FILE_TYPE_URN = "type/atom.file.markdown";
+
+/** FL9: bounds for the kernel-side iterative plain-text projection of `doc.fields`. */
+export const FIELDS_MAX_DEPTH = 16;
+export const FIELDS_MAX_NODES = 1_000;
+
+/** FL9, SR4: true for Atom-owned `type/*` URNs outside the closed 5-URN `type/atom.file*` allowlist. */
+export function isNonSearchableBuiltinTypeUrn(urn: string | null | undefined): boolean {
+  return urn !== null && urn !== undefined && urn.startsWith("type/") && !SEARCHABLE_BUILTIN_TYPE_URNS.has(urn);
+}
+
 export interface SearchPath {
   name: string;
   parts: string[];
-  kind: "string" | "list";
+  kind: "string" | "list" | "fields";
 }
 
 const isObject = (value: unknown): value is JsonObject => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -91,8 +112,68 @@ export function cutUtf8(text: string, maxBytes = TEXT_LIMIT): string {
 }
 
 /**
- * SR4: extracts an atom's searchable text from `doc` along `paths` in order. A `string` field
- * contributes itself; a `list` field contributes each string element on a line of its own;
+ * FL9, SR4, SR5: search paths contributed by one type atom in an `extends` chain.
+ * For `type/atom.file.markdown`, prepends the synthetic `fields` projection path before any
+ * `doc.paths` entries (and therefore before inherited `atom.file`'s `text` path).
+ * Returns `[]` for any `type/*` URN outside the closed 5-URN `type/atom.file*` allowlist.
+ */
+export function searchPathsOfTypeAtom(urn: string | null, doc: JsonObject): SearchPath[] {
+  if (isNonSearchableBuiltinTypeUrn(urn)) return [];
+  const own = searchPathsFromDoc(doc);
+  if (urn !== MARKDOWN_FILE_TYPE_URN) return own;
+  return [{ name: "fields", parts: ["fields"], kind: "fields" }, ...own.filter(p => p.name !== "fields")];
+}
+
+/**
+ * FL9: iterative, bounded plain-text projection of string and string-list values inside `doc.fields`
+ * in deterministic sorted own-key order (depth <= 16, total visited nodes <= 1,000, sharing SR4's
+ * 64 KiB text ceiling). Safe against malformed or deeply nested snapshot-imported `doc.fields`.
+ */
+export function projectFieldsText(value: unknown): string {
+  if (!isObject(value)) return "";
+  const lines: string[] = [];
+  const stack: Array<{ val: Json; depth: number }> = [{ val: value, depth: 0 }];
+  let nodes = 0;
+  let bytes = 0;
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    nodes += 1;
+    if (nodes > FIELDS_MAX_NODES) break;
+    const cur = frame.val;
+    if (typeof cur === "string") {
+      if (cur.length > 0) {
+        lines.push(cur);
+        bytes += Buffer.byteLength(cur, "utf8") + 1;
+        if (bytes >= TEXT_LIMIT) break;
+      }
+      continue;
+    }
+    if (frame.depth >= FIELDS_MAX_DEPTH) continue;
+    const remaining = FIELDS_MAX_NODES - nodes;
+    if (remaining <= 0) break;
+    if (Array.isArray(cur)) {
+      const limit = Math.min(cur.length, remaining);
+      for (let i = limit - 1; i >= 0; i--) {
+        const item = cur[i];
+        if (item !== undefined) stack.push({ val: item, depth: frame.depth + 1 });
+      }
+    } else if (isObject(cur)) {
+      const keys = Object.keys(cur).sort();
+      const limit = Math.min(keys.length, remaining);
+      for (let i = limit - 1; i >= 0; i--) {
+        const k = keys[i]!;
+        const v = cur[k];
+        if (v !== undefined) stack.push({ val: v, depth: frame.depth + 1 });
+      }
+    }
+  }
+  return cutUtf8(lines.join("\n"), TEXT_LIMIT);
+}
+
+/**
+ * SR4, FL9: extracts an atom's searchable text from `doc` along `paths` in order. A `string` field
+ * contributes itself; a `list` field contributes each string element on a line of its own; a
+ * `fields` path contributes a bounded deterministic plain-text projection of `doc.fields`;
  * non-empty fields are joined with a blank line between; capped at 64 KiB of UTF-8.
  */
 export function extractText(doc: JsonObject, paths: readonly SearchPath[]): string {
@@ -103,6 +184,9 @@ export function extractText(doc: JsonObject, paths: readonly SearchPath[]): stri
     if (value === undefined) continue;
     if (path.kind === "string") {
       if (typeof value === "string" && value.length > 0) blocks.push(value);
+    } else if (path.kind === "fields") {
+      const projected = projectFieldsText(value);
+      if (projected.length > 0) blocks.push(projected);
     } else if (Array.isArray(value)) {
       const lines: string[] = [];
       for (const item of value) {

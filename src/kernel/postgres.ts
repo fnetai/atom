@@ -102,9 +102,10 @@ import { FORMAT, type StoreOptions } from "./store";
 import {
   extractText,
   fingerprintOfPaths,
+  isNonSearchableBuiltinTypeUrn,
   pgTokensOf,
   pgTsQueryOf,
-  searchPathsFromDoc,
+  searchPathsOfTypeAtom,
   SEARCH_WORDS_MAX,
   SWEEP_ATOMS_LIMIT,
   SWEEP_DOC_BYTES,
@@ -276,6 +277,10 @@ const PG_STEPS: Record<number, readonly string[]> = {
       count    bigint NOT NULL,
       PRIMARY KEY (agent_id, day)
     )`,
+  ],
+  12: [
+    // FL9, ST3, ST12: closed 5-URN `type/atom.file*` allowlist for `atom_text` search indexing;
+    // empty SQL step so Format-11 Atoms refuse to open Format-12 stores instead of wiping `atom_text`.
   ],
 };
 
@@ -2085,7 +2090,7 @@ export class PostgresKernel implements Kernel {
         hasUrn = true;
       } else if (r.tag === "typedef") {
         typeDefFound = true;
-        if (r.urn !== null && r.urn.startsWith("type/")) typeDefBuiltIn = true;
+        if (isNonSearchableBuiltinTypeUrn(r.urn)) typeDefBuiltIn = true;
       }
     }
 
@@ -3667,14 +3672,14 @@ export class PostgresKernel implements Kernel {
         WHERE p.urn = 'types' AND c.type = 'atom.type' AND c.name = ${currentName}
       `;
       if (!row) break;
-      if (row.urn !== null && row.urn.startsWith("type/")) {
+      if (isNonSearchableBuiltinTypeUrn(row.urn)) {
         if (depth === 0) return [];
         const doc = JSON.parse(row.doc) as JsonObject;
         currentName = typeof doc.extends === "string" && doc.extends !== BASE_TYPE ? doc.extends : null;
         continue;
       }
       const doc = JSON.parse(row.doc) as JsonObject;
-      for (const path of searchPathsFromDoc(doc)) {
+      for (const path of searchPathsOfTypeAtom(row.urn, doc)) {
         if (!seenPaths.has(path.name)) {
           seenPaths.add(path.name);
           collected.push(path);
@@ -3715,12 +3720,12 @@ export class PostgresKernel implements Kernel {
         seenTypes.add(currentName);
         const entry = rawByName.get(currentName);
         if (!entry) break;
-        if (entry.urn !== null && entry.urn.startsWith("type/")) {
+        if (isNonSearchableBuiltinTypeUrn(entry.urn)) {
           if (depth === 0) break;
           currentName = typeof entry.doc.extends === "string" && entry.doc.extends !== BASE_TYPE ? entry.doc.extends : null;
           continue;
         }
-        for (const path of searchPathsFromDoc(entry.doc)) {
+        for (const path of searchPathsOfTypeAtom(entry.urn, entry.doc)) {
           if (!seenPaths.has(path.name)) {
             seenPaths.add(path.name);
             collected.push(path);

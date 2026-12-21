@@ -316,6 +316,10 @@ export type ErrorCode =
   | "files.withdrawn"
   | "files.busy"
   | "files.no_space"
+  // Of atom.file* content atoms (the-files.md).
+  | "file.too_large"
+  | "file.blob_unsupported"
+  | "file.schema_invalid"
   | "address.refused"
   | "address.unknown"
   | "range.unsatisfiable"
