@@ -63,6 +63,8 @@ export interface NotificationStatusView {
   supported: boolean;
   enabled?: boolean;
   permission?: NotificationPermission;
+  /** True when macOS failed to process a permission request (`AG15`, #188). */
+  request_failed?: true;
 }
 
 export interface MacNotifications {
@@ -528,6 +530,14 @@ export function openMacNotifications(input: {
         }
         if (!stopped) {
           input.log.info(`macOS notification permission checked (count=0, outcome=${sanitizeOutcome(reqRes.outcome)})`);
+        }
+
+        if (!reqRes.ok && cachedPermission !== "allowed") {
+          // AG15 (#188): do not silently leave the profile enabled when macOS rejected/failed the request.
+          const reverted: NotificationProfileState = { owner: ownerId, enabled: false };
+          writeNotificationProfileState(profileDir, reverted);
+          state = reverted;
+          return { supported: true, enabled: false, permission: cachedPermission, request_failed: true };
         }
 
         if (cachedPermission === "allowed") {

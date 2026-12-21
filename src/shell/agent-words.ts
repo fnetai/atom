@@ -158,6 +158,7 @@ export const AGENT_WORDS = {
   notifyDeniedHint: "Notifications are turned off in System Settings.",
   notifyTurnedOn: "Notifications are on for this Mac.",
   notifyTurnedOff: "Notifications are off for this Mac.",
+  notifyRequestFailed: "macOS couldn’t turn on notifications for avioos. Try again, check System Settings › Notifications, or reinstall avioos.",
 } as const;
 
 export function detectPreset(permissions: readonly string[]): PermissionPreset {

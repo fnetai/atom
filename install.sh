@@ -131,6 +131,11 @@ main() {
       printf 'avioos install: AVIOOS_APP_DIR must be an absolute path without control characters.\n' >&2
       exit 1
     fi
+    LSREGISTER="${AVIOOS_LSREGISTER:-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister}"
+    if ! match_re "$LSREGISTER" '^/[^[:cntrl:]]+$'; then
+      printf 'avioos install: AVIOOS_LSREGISTER must be an absolute path without control characters.\n' >&2
+      exit 1
+    fi
   else
     ASSET="avioos-${TARGET}.gz"
   fi
@@ -463,8 +468,7 @@ main() {
 
     # Best-effort LaunchServices registration so Login Items immediately recognizes `com.avioos.avioos`
     # and Notification Center recognizes nested `com.avioos.avioos.notify` (AG15, DI15).
-    LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-    if [ -x "$LSREGISTER" ]; then
+    if [ -f "$LSREGISTER" ] && [ -x "$LSREGISTER" ]; then
       "$LSREGISTER" -f "$APP_PATH" >/dev/null 2>&1 || true
       if [ -d "${APP_PATH}/Contents/Helpers/avioos-notify.app" ] && [ ! -L "${APP_PATH}/Contents/Helpers/avioos-notify.app" ]; then
         "$LSREGISTER" -f "${APP_PATH}/Contents/Helpers/avioos-notify.app" >/dev/null 2>&1 || true

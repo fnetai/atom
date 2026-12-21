@@ -7,10 +7,13 @@
 //      check-idle.ts on ./avioos]
 //   4. `bun bench/targets.ts 3` on a quiet CPU after tests finish
 
-import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { MACOS_CODESIGN, MACOS_LSREGISTER, notifyExecPathOf, notifyHelperPathOf } from "../../src/cli/bundle";
 import { discoverFormats } from "../ci/tier";
+import { assembleMacBundle, compileNotifyHelperCached } from "../release/build-macos-bundle";
 import {
   formatDuration,
   JSON_BEGIN,
@@ -58,12 +61,13 @@ function collectTestFiles(root: string): string[] {
 
 async function runCmd(
   cmd: string[],
-  opts: { env?: Record<string, string | undefined>; cwd?: string } = {},
+  opts: { env?: Record<string, string | undefined>; cwd?: string; stdin?: string } = {},
 ): Promise<{ code: number; stdout: string; stderr: string; ms: number }> {
   const t0 = performance.now();
   const proc = Bun.spawn(cmd, {
     cwd: opts.cwd ?? REPO_ROOT,
     env: { ...process.env, ...opts.env },
+    stdin: opts.stdin !== undefined ? new Response(opts.stdin) : undefined,
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -73,6 +77,79 @@ async function runCmd(
     proc.exited,
   ]);
   return { code, stdout, stderr, ms: Math.round(performance.now() - t0) };
+}
+
+/**
+ * #188: Real macOS notify helper smoke check.
+ * Assembles a temp `avioos.app` using a test-only `com.avioos.test.preflight.*` bundle ID,
+ * ad-hoc signs inside-out, registers both outer and nested helper with real `lsregister -f`,
+ * runs `avioos-notify --stdin` with `{"op":"status"}` to verify `usernoted` validates the helper,
+ * and ALWAYS unregisters both bundles (`lsregister -u`) and removes the temp directory in `finally`.
+ */
+async function runMacNotifySmokeCheck(builtBin: string, tmpBase: string): Promise<StepResult> {
+  const t0 = performance.now();
+  const smokeDir = realpathSync(mkdtempSync(join(tmpBase, "av-n-")));
+  const appPath = join(smokeDir, "avioos.app");
+  const helperApp = notifyHelperPathOf(appPath);
+  const helperExec = notifyExecPathOf(appPath);
+  const bundleId = `com.avioos.test.preflight.${process.pid}.${randomBytes(3).toString("hex")}`;
+  const notifyBundleId = `${bundleId}.notify`;
+  try {
+    assembleMacBundle({
+      binaryPath: builtBin,
+      outAppPath: appPath,
+      version: "0.0.0-dev.1",
+      notifyBinaryPath: compileNotifyHelperCached(),
+      includeNotifyHelper: true,
+      bundleId,
+      notifyBundleId,
+    });
+    const signHelper = await runCmd([MACOS_CODESIGN, "--force", "--sign", "-", "--options", "runtime", helperApp]);
+    if (signHelper.code !== 0) {
+      return { ok: false, ms: Math.round(performance.now() - t0), detail: `codesign helper: ${combineOutput(signHelper.stdout, signHelper.stderr)}` };
+    }
+    const signApp = await runCmd([MACOS_CODESIGN, "--force", "--sign", "-", "--options", "runtime", appPath]);
+    if (signApp.code !== 0) {
+      return { ok: false, ms: Math.round(performance.now() - t0), detail: `codesign app: ${combineOutput(signApp.stdout, signApp.stderr)}` };
+    }
+    const regApp = await runCmd([MACOS_LSREGISTER, "-f", appPath]);
+    if (regApp.code !== 0) {
+      return { ok: false, ms: Math.round(performance.now() - t0), detail: `lsregister -f app: ${combineOutput(regApp.stdout, regApp.stderr)}` };
+    }
+    const regHelper = await runCmd([MACOS_LSREGISTER, "-f", helperApp]);
+    if (regHelper.code !== 0) {
+      return { ok: false, ms: Math.round(performance.now() - t0), detail: `lsregister -f helper: ${combineOutput(regHelper.stdout, regHelper.stderr)}` };
+    }
+    const probe = await runCmd([helperExec, "--stdin"], { stdin: '{"op":"status"}\n' });
+    const rawOut = probe.stdout.trim();
+    if (probe.code !== 0) {
+      return {
+        ok: false,
+        ms: Math.round(performance.now() - t0),
+        detail: `avioos-notify status exited ${probe.code}: ${combineOutput(probe.stdout, probe.stderr)}`,
+      };
+    }
+    let parsed: { ok?: unknown; status?: unknown } | null = null;
+    try {
+      parsed = JSON.parse(rawOut) as { ok?: unknown; status?: unknown };
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || parsed.ok !== true || !["allowed", "not_asked", "denied"].includes(String(parsed.status))) {
+      return {
+        ok: false,
+        ms: Math.round(performance.now() - t0),
+        detail: `unexpected avioos-notify status response: ${rawOut || "(empty)"}`,
+      };
+    }
+    return { ok: true, ms: Math.round(performance.now() - t0), detail: String(parsed.status) };
+  } catch (err) {
+    return { ok: false, ms: Math.round(performance.now() - t0), detail: String(err) };
+  } finally {
+    await runCmd([MACOS_LSREGISTER, "-u", helperApp]).catch(() => {});
+    await runCmd([MACOS_LSREGISTER, "-u", appPath]).catch(() => {});
+    rmSync(smokeDir, { recursive: true, force: true });
+  }
 }
 
 function note(os: PreflightOs, msg: string): void {
@@ -203,6 +280,7 @@ async function main(): Promise<void> {
   const buildDir = testsOnly ? "" : resolve(builtBin, "..");
   let buildOk = false;
   let idlePromise: Promise<void> = Promise.resolve();
+  let notifySmokePromise: Promise<void> = Promise.resolve();
   try {
     if (!testsOnly) {
       note(os, "building single binary...");
@@ -233,9 +311,26 @@ async function main(): Promise<void> {
       }
     }
 
-    // 4. Parallel: [fresh kernel + all store format legs in isolated TMPDIRs] alongside [check-idle.ts]
+    // 4. Parallel: [fresh kernel + all store format legs in isolated TMPDIRs] alongside [check-idle.ts] and [macOS notify smoke]
     const formats = discoverFormats(REPO_ROOT);
-    note(os, `running kernel fresh + ${formats.length} format legs (jobs=${formatJobs})${buildOk ? " + check-idle" : ""}...`);
+    const runNotifySmoke = !testsOnly && buildOk && os === "macos" && process.platform === "darwin";
+    note(
+      os,
+      `running kernel fresh + ${formats.length} format legs (jobs=${formatJobs})${buildOk ? " + check-idle" : ""}${runNotifySmoke ? " + notify-smoke" : ""}...`,
+    );
+
+    notifySmokePromise = runNotifySmoke
+      ? (async () => {
+          const smoke = await runMacNotifySmokeCheck(builtBin, tmpBase);
+          result.notifySmoke = smoke;
+          if (!smoke.ok) {
+            errors.push("notify-smoke");
+            note(os, `notify-smoke FAILED (${formatDuration(smoke.ms)}): ${smoke.detail ?? "unknown error"}`);
+          } else {
+            note(os, `notify-smoke ok (status=${smoke.detail ?? "?"}, ${formatDuration(smoke.ms)})`);
+          }
+        })()
+      : Promise.resolve();
 
     idlePromise =
       !testsOnly && buildOk
@@ -293,7 +388,7 @@ async function main(): Promise<void> {
     });
     const kernelPoolMs = Math.round(performance.now() - tKernel);
 
-    await idlePromise;
+    await Promise.all([idlePromise, notifySmokePromise]);
 
     let fmtPassed = 0;
     let fmtPassCount = 0;
@@ -344,7 +439,7 @@ async function main(): Promise<void> {
       errors.push(`formats [${failedFormats.join(",")}]`);
     }
   } finally {
-    await idlePromise.catch(() => {});
+    await Promise.all([idlePromise.catch(() => {}), notifySmokePromise.catch(() => {})]);
     if (buildDir) rmSync(buildDir, { recursive: true, force: true });
   }
 

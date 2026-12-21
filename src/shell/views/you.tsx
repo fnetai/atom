@@ -327,7 +327,12 @@ function YouOverview() {
     ]);
     if (wRes.ok && wRes.data) setWays(wRes.data.ways);
     if (tRes.ok && tRes.data) setKeys(tRes.data.tokens);
-    if (nRes.ok && nRes.data) setNotif(nRes.data);
+    if (nRes.ok && nRes.data) {
+      setNotif(nRes.data);
+      if (nRes.data.permission === "allowed" || nRes.data.permission === "denied") {
+        setNotifError("");
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -371,7 +376,7 @@ function YouOverview() {
     const who = me.value?.id;
     setNotifBusy(true);
     setNotifError("");
-    const res = await api<NotificationStatus & { error?: string }>("/api/v1/system/notifications", {
+    const res = await api<NotificationStatus & { request_failed?: boolean; error?: string }>("/api/v1/system/notifications", {
       method: "POST",
       body: { enabled: next },
     });
@@ -382,9 +387,13 @@ function YouOverview() {
       return;
     }
     setNotif(res.data);
+    if (next && (res.data.request_failed || res.data.permission === "not_asked")) {
+      setNotifError(AGENT_WORDS.notifyRequestFailed);
+      return;
+    }
     if (res.data.enabled && res.data.permission === "denied") {
       announce(AGENT_WORDS.notifyDeniedHint);
-    } else if (res.data.enabled) {
+    } else if (res.data.enabled && res.data.permission === "allowed") {
       announce(AGENT_WORDS.notifyTurnedOn);
     } else {
       announce(AGENT_WORDS.notifyTurnedOff);

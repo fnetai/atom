@@ -211,6 +211,36 @@ private func runStdinMode() -> Int32 {
     }
   }
 
+  // Validate `notify` parameters BEFORE touching `UNUserNotificationCenter.current()` so invalid
+  // stdin payloads never contact `usernoted` or implicitly register test bundles.
+  var notifyCount = 0
+  var notifyProfile = ""
+  var notifySilent = false
+  if op == "notify" {
+    guard let countNum = obj["count"] as? NSNumber,
+          CFGetTypeID(countNum) != CFBooleanGetTypeID(),
+          let profile = obj["profile"] as? String,
+          isValidProfileSlug(profile) else {
+      writeJSON(["ok": false, "error": "invalid_notify"])
+      return 1
+    }
+    let count = countNum.intValue
+    if Double(count) != countNum.doubleValue || count < 1 || count > MAX_COUNT {
+      writeJSON(["ok": false, "error": "invalid_count"])
+      return 1
+    }
+    if let s = obj["silent"] {
+      // Strictly require a JSON boolean (reject NSNumber 0/1 bridging).
+      guard let sNum = s as? NSNumber, CFGetTypeID(sNum) == CFBooleanGetTypeID() else {
+        writeJSON(["ok": false, "error": "invalid_silent"])
+        return 1
+      }
+      notifySilent = sNum.boolValue
+    }
+    notifyCount = count
+    notifyProfile = profile
+  }
+
   let center = UNUserNotificationCenter.current()
   let sem = DispatchSemaphore(value: 0)
   var response: [String: Any] = ["ok": false, "error": "timeout"]
@@ -246,36 +276,12 @@ private func runStdinMode() -> Int32 {
     }
 
   case "notify":
-    guard let countNum = obj["count"] as? NSNumber,
-          CFGetTypeID(countNum) != CFBooleanGetTypeID(),
-          let profile = obj["profile"] as? String,
-          isValidProfileSlug(profile) else {
-      writeJSON(["ok": false, "error": "invalid_notify"])
-      return 1
-    }
-    let count = countNum.intValue
-    if Double(count) != countNum.doubleValue || count < 1 || count > MAX_COUNT {
-      writeJSON(["ok": false, "error": "invalid_count"])
-      return 1
-    }
-    let silent: Bool
-    if let s = obj["silent"] {
-      // Strictly require a JSON boolean (reject NSNumber 0/1 bridging).
-      guard let sNum = s as? NSNumber, CFGetTypeID(sNum) == CFBooleanGetTypeID() else {
-        writeJSON(["ok": false, "error": "invalid_silent"])
-        return 1
-      }
-      silent = sNum.boolValue
-    } else {
-      silent = false
-    }
-
     // AG15: strictly fixed words (zero names, zero reasons, zero atom titles, zero URLs).
     let content = UNMutableNotificationContent()
     content.title = "avioos"
-    content.body = count == 1 ? "1 request is waiting" : "\(count) requests are waiting"
-    content.sound = silent ? nil : .default
-    content.userInfo = ["profile": profile]
+    content.body = notifyCount == 1 ? "1 request is waiting" : "\(notifyCount) requests are waiting"
+    content.sound = notifySilent ? nil : .default
+    content.userInfo = ["profile": notifyProfile]
 
     let request = UNNotificationRequest(identifier: FIXED_GROUP_ID, content: content, trigger: nil)
     center.add(request) { err in

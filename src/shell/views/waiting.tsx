@@ -708,8 +708,7 @@ export default function WaitingView() {
     if (notifBusy) return;
     const who = me.value?.id;
     setNotifBusy(true);
-    setNotifError(null);
-    const res = await api<WaitingNotifStatus & { error?: string }>("/api/v1/system/notifications", {
+    const res = await api<WaitingNotifStatus & { request_failed?: boolean; error?: string }>("/api/v1/system/notifications", {
       method: "POST",
       body: { enabled: true },
     });
@@ -719,8 +718,13 @@ export default function WaitingView() {
       setNotifError(said(res.data?.error));
       return;
     }
-    recoverBannerFocus();
     setNotif(res.data);
+    if (res.data.request_failed || res.data.permission === "not_asked") {
+      setNotifError(WAITING_WORDS.notifyRequestFailed);
+      return;
+    }
+    recoverBannerFocus();
+    setNotifError(null);
     if (res.data.permission === "allowed") {
       announce(WAITING_WORDS.notifyEnabled);
     } else if (res.data.permission === "denied") {
@@ -740,7 +744,7 @@ export default function WaitingView() {
     <div ref={notifWrapRef}>
       <Banner
         tone="failure"
-        action={{ label: "Try again", onClick: () => void handleTurnOnNotifications() }}
+        action={{ label: WAITING_WORDS.notifyTryAgain, onClick: () => void handleTurnOnNotifications() }}
         secondAction={{
           label: WAITING_WORDS.notifyNotNow,
           onClick: () => {
