@@ -112,9 +112,9 @@ describe("DI11 (#226): scripts/ci/extract-readme-install.ts", () => {
     expect(cmds.startCmd).toBe("avioos start");
     expect(cmds.updateCmd).toBe("avioos update");
     expect(cmds.uninstallCmd).toBe("avioos uninstall");
-    expect(cmds.homebrewInstallCmd).toBeNull();
-    expect(cmds.homebrewUpgradeCmd).toBeNull();
-    expect(cmds.homebrewUninstallCmd).toBeNull();
+    expect(cmds.homebrewInstallCmd).toBe("brew install fnetai/tap/avioos");
+    expect(cmds.homebrewUpgradeCmd).toBe("brew upgrade avioos");
+    expect(cmds.homebrewUninstallCmd).toBe("brew uninstall avioos");
     expect(cmds.dockerVersionCmd).toBe("docker run --rm ghcr.io/fnetai/avioos:beta --version");
     expect(cmds.dockerImage).toBe("ghcr.io/fnetai/avioos:beta");
     expect(cmds.dockerPullCmd).toBe("docker pull ghcr.io/fnetai/avioos:beta");
