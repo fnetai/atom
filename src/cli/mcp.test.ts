@@ -331,4 +331,235 @@ describe("cli: avioos mcp (MC3)", () => {
     stdin2.end();
     expect(atom.mcp.sessionCount).toBe(0);
   });
+
+  test("MC3 (#191): transparently re-initializes and retries once after idle session expires (404), coalesces concurrent calls, restores subscriptions, and still fails on 401 token revocation", async () => {
+    let clock = Date.now();
+    const expProfile = await createLocalProfile(profileEnv, "expire");
+    const expAtom = await start(
+      readSettings({
+        AVIOOS_STORE: expProfile.settings.store,
+        AVIOOS_FILES: expProfile.settings.files,
+        AVIOOS_KEY_FILE: expProfile.settings.key_file ?? undefined,
+        AVIOOS_PORT: "0",
+        AVIOOS_SOCKET: expProfile.settings.socket!,
+      }),
+      quietLog,
+      { mcp: { now: () => clock, idleSessionMs: 1_000, lookMs: 40, batchMs: 15, keepaliveMs: 500 } },
+    );
+    try {
+      expProfile.settings.port = expAtom.port;
+      expProfile.origin = `http://localhost:${expAtom.port}`;
+      writeFileSync(expProfile.settingsPath, `${JSON.stringify(expProfile.settings, null, 2)}\n`, { mode: 0o600 });
+
+      const k = expAtom.kernel;
+      const rootId = (await k.byUrn("user/root"))!.id;
+      const rootDirAtom = (await k.byUrn("userdir/root"))!;
+      const expNoteId = await k.transaction(
+        async tx => (await tx.create({ parent_id: rootDirAtom.id, doc: { name: "Idle Note", type: "atom.folder", body: "v1" } }, rootId)).id,
+        rootId,
+      );
+      const minted = await k.transaction(async tx =>
+        makeToken(tx, rootId, { label: "idle-mcp", permissions: ["atom.get", "atom.list"], atoms: null, days: 30 }),
+      );
+      writeProfileToken(expProfile, minted.token);
+      const reloaded = loadProfile(profileEnv, "expire");
+
+      // 1. Single call + concurrent calls recover transparently after idle expiry (no 404/400 on stdout).
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const out = collectLines(stdout);
+      const err = collectLines(stderr);
+      const bridge = runMcpBridge(reloaded, { stdin, stdout, stderr, signals: false });
+      try {
+        stdin.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "idle-test", version: "1" } },
+          })}\n${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+        );
+        await out.waitFor(1);
+        expect(expAtom.mcp.sessionCount).toBe(1);
+
+        // First tool call succeeds normally.
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "atom_get", arguments: { id: expNoteId } } })}\n`);
+        const [, call1Line] = await out.waitFor(2);
+        expect((JSON.parse(call1Line!) as { result: { isError: boolean } }).result.isError).toBe(false);
+
+        // Advance past idleSessionMs -> next call hits 404, bridge re-initializes and retries once transparently!
+        clock += 5_000;
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "atom_get", arguments: { id: expNoteId } } })}\n`);
+        const [, , call2Line] = await out.waitFor(3);
+        const call2 = JSON.parse(call2Line!) as { id: number; error?: unknown; result?: { isError: boolean; structuredContent: { untrusted_data: { atom: { doc: { body: string } } } } } };
+        expect(call2.error).toBeUndefined();
+        expect(call2.result?.isError).toBe(false);
+        expect(call2.result?.structuredContent.untrusted_data.atom.doc.body).toBe("v1");
+        expect(expAtom.mcp.sessionCount).toBe(1);
+
+        // Expire again and fire two concurrent tool calls -> single-flight re-init serves both without spawning 2 sessions.
+        clock += 5_000;
+        stdin.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "atom_get", arguments: { id: expNoteId } } })}\n` +
+            `${JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "atom_list_roots", arguments: {} } })}\n`,
+        );
+        const lines5 = await out.waitFor(5);
+        const replies = lines5.slice(3, 5).map(l => JSON.parse(l) as { id: number; error?: unknown; result?: { isError: boolean } });
+        expect(replies.map(r => r.id).sort()).toEqual([4, 5]);
+        expect(replies.every(r => r.error === undefined && r.result?.isError === false)).toBe(true);
+        expect(expAtom.mcp.sessionCount).toBe(1);
+        expect(err.allText()).toContain("re-initialized");
+
+        // Now revoke the token -> server rejects with 401, bridge emits JSON-RPC -32001 and exits 1.
+        await k.transaction(async tx => {
+          const tokAtom = (await tx.get(minted.atom.id))!;
+          await tx.update(minted.atom.id, { doc: { ...tokAtom.doc, ended: new Date(clock - 1_000).toISOString() } }, rootId);
+        }, rootId);
+        clock += 5_000;
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "atom_get", arguments: { id: expNoteId } } })}\n`);
+        const lines6 = await out.waitFor(6);
+        const authErr = JSON.parse(lines6[5]!) as { id: number; error?: { code: number } };
+        expect(authErr.id).toBe(6);
+        expect(authErr.error?.code).toBe(-32001);
+      } finally {
+        stdin.end();
+      }
+      expect(await bridge).toBe(1);
+
+      // 2. Active subscription restoration across a server restart (404 on SSE & POST):
+      const restartTok = await k.transaction(async tx =>
+        (await makeToken(tx, rootId, { label: "restart-mcp", permissions: ["atom.get", "atom.list"], atoms: null, days: 30 })).token,
+      );
+      writeProfileToken(expProfile, restartTok);
+      const reloaded2 = loadProfile(profileEnv, "expire");
+      const stdin2 = new PassThrough();
+      const stdout2 = new PassThrough();
+      const stderr2 = new PassThrough();
+      const out2 = collectLines(stdout2);
+      const bridge2 = runMcpBridge(reloaded2, { stdin: stdin2, stdout: stdout2, stderr: stderr2, signals: false });
+      let restartedAtom: Started | null = null;
+      try {
+        stdin2.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "sub-restore", version: "1" } },
+          })}\n${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+        );
+        await out2.waitFor(1);
+        stdin2.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "resources/subscribe", params: { uri: `atom://${expNoteId}` } })}\n`);
+        await out2.waitFor(2);
+        expect(expAtom.mcp.sseCount).toBe(1);
+
+        // Restart the Atom server on the exact same store, port, and socket (all in-memory MCP sessions are now gone -> 404!).
+        const samePort = String(expAtom.port);
+        await expAtom.stop();
+        restartedAtom = await start(
+          readSettings({
+            AVIOOS_STORE: expProfile.settings.store,
+            AVIOOS_FILES: expProfile.settings.files,
+            AVIOOS_KEY_FILE: expProfile.settings.key_file ?? undefined,
+            AVIOOS_PORT: samePort,
+            AVIOOS_SOCKET: expProfile.settings.socket!,
+          }),
+          quietLog,
+          { mcp: { lookMs: 40, batchMs: 15, keepaliveMs: 500 } },
+        );
+
+        // Send a tool call after restart -> hits 404, transparently re-initializes AND re-subscribes `expNoteId` + reopens SSE!
+        stdin2.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "atom_get", arguments: { id: expNoteId } } })}\n`);
+        const linesAfterRestart = await out2.waitFor(3);
+        expect((JSON.parse(linesAfterRestart[2]!) as { result?: { isError: boolean } }).result?.isError).toBe(false);
+        const sseReadyDeadline = Date.now() + 2_000;
+        while (restartedAtom.mcp.sseCount < 1 && Date.now() < sseReadyDeadline) await Bun.sleep(15);
+        expect(restartedAtom.mcp.sseCount).toBe(1);
+
+        // Edit the subscribed atom on the restarted server -> live notification arrives on stdout!
+        const rk = restartedAtom.kernel;
+        const rRoot = (await rk.byUrn("user/root"))!.id;
+        await rk.transaction(async tx => {
+          const cur = (await tx.get(expNoteId))!;
+          await tx.update(expNoteId, { doc: { ...cur.doc, body: "v2-after-restart" } }, rRoot);
+        }, rRoot);
+        const linesWithNotif = await out2.waitFor(4);
+        expect(JSON.parse(linesWithNotif[3]!)).toEqual({
+          jsonrpc: "2.0",
+          method: "notifications/resources/updated",
+          params: { uri: `atom://${expNoteId}` },
+        });
+      } finally {
+        stdin2.end();
+        await bridge2;
+        if (restartedAtom !== null) await restartedAtom.stop();
+      }
+
+      // 3. Bounded retry (strictly 1 retry on persistent 404, zero loop) and 401 specifically during reinitializeSession:
+      for (const mode of ["double-404", "reinit-401"] as const) {
+        const mockSock = join(rootDir, `mock-${mode}.sock`);
+        let initCalls = 0;
+        let toolCalls = 0;
+        const mockSrv = Bun.serve({
+          unix: mockSock,
+          async fetch(req) {
+            if (req.method === "DELETE") return new Response(null, { status: 204 });
+            const body = (await req.json()) as { id?: unknown; method?: string };
+            if (body.method === "initialize") {
+              initCalls++;
+              if (mode === "reinit-401" && initCalls === 2) {
+                return new Response(JSON.stringify({ error: "token.ended" }), {
+                  status: 401,
+                  headers: { "content-type": "application/json", "x-atom-agent": "stopped" },
+                });
+              }
+              return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-11-25" } }), {
+                status: 200,
+                headers: { "content-type": "application/json", "mcp-session-id": `sid-${initCalls}` },
+              });
+            }
+            if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+            toolCalls++;
+            return new Response(JSON.stringify({ error: "mcp.session_unknown" }), { status: 404 });
+          },
+        });
+        try {
+          const mockProf = addRemoteProfile(profileEnv, `mock-${mode}`, `unix:${mockSock}`, token);
+          const stdinM = new PassThrough();
+          const stdoutM = new PassThrough();
+          const stderrM = new PassThrough();
+          const outM = collectLines(stdoutM);
+          const bridgeM = runMcpBridge(loadProfile(profileEnv, mockProf.name), { stdin: stdinM, stdout: stdoutM, stderr: stderrM, signals: false });
+          try {
+            stdinM.write(
+              `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: mode, version: "1" } } })}\n` +
+                `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+            );
+            await outM.waitFor(1);
+            stdinM.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "atom_list_roots", arguments: {} } })}\n`);
+            const linesM = await outM.waitFor(2);
+            const errReply = JSON.parse(linesM[1]!) as { id: number; error?: { code: number; message: string } };
+            expect(errReply.id).toBe(2);
+            if (mode === "double-404") {
+              expect(errReply.error?.code).toBe(-32000);
+              expect(errReply.error?.message).toBe("HTTP 404");
+              expect(initCalls).toBe(2); // initial + 1 re-init, never loops!
+              expect(toolCalls).toBe(2); // original + 1 retry, never loops!
+            } else {
+              expect(errReply.error?.code).toBe(-32001);
+              expect(initCalls).toBe(2);
+              expect(toolCalls).toBe(1); // stopped immediately on re-init 401 without retrying tool call!
+            }
+          } finally {
+            stdinM.end();
+          }
+          expect(await bridgeM).toBe(mode === "double-404" ? 0 : 1);
+        } finally {
+          mockSrv.stop(true);
+        }
+      }
+    } finally {
+      await expAtom.stop().catch(() => {});
+    }
+  });
 });
