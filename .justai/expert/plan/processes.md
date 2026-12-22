@@ -8,46 +8,56 @@ tags:
 summary: |
   Design, for the owner to decide, of avioos as what starts, follows and ends trees of processes: what a
   system that runs other people's programs owes for each of them, what Atom does today, and what is
-  missing. Atom is told what it started and from what, follows the whole tree and not only its group,
-  ends it in order and leaves nothing it can prove is its own, bounds what a tree may use, shows it with
-  the end of its output, and keeps a service running that an administrator turned on. Says where Flownet
-  stops and Atom starts, what Linux and macOS do not allow, the threats, the parts in order, and what is
-  left for the owner.
+  missing. Atom keeps a record of what it started and from what, follows the whole tree and not only its
+  group, ends it in order and leaves nothing it can show to be its own, bounds what a tree may hold, shows
+  it with the end of its output, and keeps a service running that an administrator turned on. Says where
+  Flownet stops and Atom starts, what Linux and macOS do not allow, what it would change in rules already
+  written, the threats, the parts in order, and what is left for the owner.
 
 queries:
   # Questions
   - "Does avioos manage processes and their children?"
   - "How does avioos orchestrate process trees?"
   - "Can avioos keep a program running as a service?"
+  - "Can a flow leave a program running in the background?"
   - "What happens to a child process that left its group when avioos ends a flow?"
-  - "Can I limit the memory or CPU of a flow?"
-  - "Can I see the output of a flow's process?"
+  - "How much memory and how many processes may a flow use?"
+  - "What if a flow starts processes without end?"
+  - "Can I see what a flow printed?"
+  - "How do I end a stuck flow process?"
+  - "What happens when a service crashes or does not start?"
+  - "How long does a service get to end?"
+  - "Can a flow in Atom call an installed program with call: bin:?"
   - "What does Flownet clean up and what does Atom clean up?"
   - "What is left running when avioos crashes?"
   - "Why can macOS not prove that an orphan process is ours?"
+  - "Which decisions about processes are open?"
   # Noun/keyword phrases
   - "process tree"
   - "service supervision restart backoff"
   - "cgroup scope subreaper"
   - "orphan process"
-  - "PT1"
+  - "fork bomb"
+  - "keep Qdrant running with avioos"
+  - "PT1 PT2 PT3 PT4 PT5 PT6 PT7 PT8 PT9 PT10 PT11 PT12"
   # Paths
   - "plan/processes.md"
 ---
 
 # Processes
 
-**Status: proposed on 2026-12-22, for the owner to decide. Nothing here is built, but for the clean end (F6, #256), which is in
-review.** Rule ids are `PT*` and are proposals until a contract chapter takes them.
+**Status: proposed on 2026-12-22, for the owner to decide. Nothing here is built.** The clean end of F6 that it builds on
+(issue #256) is written and not merged. Rule ids are `PT*` and are proposals until a contract chapter takes them. This is the
+design of the chapter *Services* in `../where-is-atom-today.md`, and first of what the flows need of it already.
 
-avioos starts programs that others wrote: a flow, an app's flow, later a package's service. A system that does that answers for
-each of them from its start to its end. This plan says what that means, part by part.
+avioos starts programs that others wrote: a flow, later a package's service. A system that does that answers for each of them
+from its start to its end. This plan says what that means, part by part.
 
 ## Asked the Flownet expert
 
 | Question | What it said | What it did not |
 | --- | --- | --- |
-| What happens to child processes when a flow ends, times out or is interrupted? | Every step that runs a program ends its children itself: `SIGTERM`, up to five seconds, `SIGKILL`; `call: bin:` puts each in a group of its own on purpose (`call-a-node-binary-from-a-flow.md`) | How `shell:` and `fork:` clean up; that is being written with fnetai/cli#515 |
+| What happens to child processes when a flow ends, times out or is interrupted? | `call: bin:` ends its children itself: `SIGTERM`, up to five seconds, `SIGKILL`; each is in a group of its own on purpose (`call-a-node-binary-from-a-flow.md`) | How `shell:` and `fork:` clean up on Bun; that is being written with fnetai/cli#515, which records what they leave behind today |
 | How is a long-running program kept running? | `@fnet/service` hands it to launchd, systemd or Windows' service manager: register, start, stop, status, health, logs | Anything about a service that a host such as Atom keeps |
 | What does a host that runs flows do, and what does Flownet do? | "Flownet is the language and the tools; Atom is the place" (`what-is-atom.md`); isolation is the container's job (`how-is-atom-built.md`) | Who answers for a tree when the flow does not end it |
 
@@ -55,105 +65,134 @@ each of them from its start to its end. This plan says what that means, part by 
 
 | Expected | Today |
 | --- | --- |
-| Who started what, from which version, by whose word | Built: F1 to F4, TR, AC1 to AC5 |
+| Who started what, from which version, by whose word | Built: F1 to F4, TR1 to TR24, AC1 to AC5 |
 | Started by a request, a time or a change | Built: F7, TR1 to TR24 |
 | Work that waits survives a restart | Built: RN1 to RN19 |
 | What fails again and again is not started without end | Built: F11 |
-| Ended in order: told, given time, then ended | #256 (F6) |
-| Nothing of the tree left behind | Only what is in the process's group. What left it stays, and nobody is told |
-| A tree cannot take the whole machine | Time and count only (F10, F11). No memory, no processor, no number of processes |
-| What runs can be seen | Atom's own processes (AC5); not their children, not what they use, not what they said |
+| Ended in order: told, given time, then ended | Written, not merged (#256) |
+| Nothing of the tree left behind | Only what is in the process's group is ended. What left it stays, and nobody is told. On Linux under `avioos start`, systemd ends it when Atom itself ends; on macOS and in a container nothing does |
+| A tree cannot take the whole machine | Time and count only (F10, F11). No memory, no number of processes |
+| What runs can be seen | The flows' processes (AC5); not their children, not what they use, not what they said |
 | A program that stays | Not there: a process ends after five minutes without a run (F6) |
 | After a crash of Atom, nothing old goes on | A flow's process ends itself when it finds Atom gone (F6); its children do not |
 | Work on more machines | One runner (CL11). Nothing chooses among several |
 
 ## Where Flownet stops and Atom starts
 
-**Flownet answers for the tree inside a step. Atom answers for every tree on the machine it started.** A flow knows which child
+**Flownet answers for the tree inside a step. Atom answers for every tree it started on the machine.** A flow knows which child
 belongs to which branch, when a terminal is there, and what an orderly end is; Atom knows none of it and does not guess. Atom
-knows that a tree exists, what it may use and that it has to be gone, whether the flow did its part or not. So Flownet ends
-cleanly, and Atom makes sure. The contract on Flownet's side is fnetai/cli#515; F6's ten seconds are its five and room.
+knows that a tree exists, what it may hold and that it has to be gone, whether the flow did its part or not. So Flownet ends
+cleanly, and Atom makes sure. Flownet's side is fnetai/cli#515. The ten seconds #256 gives a process to end are the five that
+issue proposes for every step, and room; until they are decided, a `shell:` step on Bun can ask for more and is cut off.
 
 ## Rules
 
 | Id | Rule |
 | --- | --- |
-| PT1 | **Every process Atom starts has a record of its own.** What it is (a flow, a service), the entry, the version and the file, what asked for it first (an address, a trigger, a run), who let it run, when it started and why it ended (idle, taken back, over a limit, by a person, by itself with its code). Kept while it runs and for the last hundred that ended, in memory and with the names of AC5's; a pid is never said outside Atom. |
-| PT2 | **Atom follows the tree, not the group.** While a process lives, Atom looks at who descends from it: soon after it starts and after each run begins in it, then less and less often to F6's look, and once more right before it ends it; where the system tells of a new process (`kqueue`'s `NOTE_FORK` on macOS, to be tried), after that. A descendant is kept by its number *and* the time it started, counted from the machine's start where the system does so (`/proc/<pid>/stat`), else to the microsecond (`proc_pidinfo`), so that a number used again is another process. One that was seen under the process stays its descendant after its parent ended and wherever its group is. A parent that ends within milliseconds may still hide its child: see what a system does not allow. |
-| PT3 | **The end of a tree is F6's, and then what is left of it.** Nothing of the tree is touched while the flow has its time to end (F6): a child may be writing for it. After it, all that Atom had seen and that still lives, number and start time both the same, is told to end at once (`SIGTERM`; all together, since a parent that watches its child starts it again when the child goes first), has a second, is looked at again, and is ended (`SIGKILL`), each with its identity read right before its signal, or by a handle on the process where the system has one (`pidfd` on Linux). Atom looks again after that, three times at most, until nothing is left. What cannot be shown to be Atom's own is not signalled. It is written to the log and to the record (PT1), so that somebody knows. So a flow cannot leave a program behind, also not one that goes to the background on purpose (an `ssh` that is kept, `gpg-agent`, a build daemon): who needs one makes it a service (PT8). |
-| PT4 | **Where the system can hold a tree, Atom lets it.** On Linux with a systemd of the user, each process starts in a scope of its own (a cgroup): ending it is `cgroup.kill`, which takes all of it whatever left the group, and PT5's limits are the kernel's. Where there is none (a container, another init), and on macOS, PT2 and PT3 are what there is. `avioos status` says which of the two holds. |
-| PT5 | **A tree has a limit of memory and of processes.** Said with `runs` (F2) by the administrator who lets the version run, with defaults from the start settings. The memory is what the tree really holds, never the addresses it reserved, of which Bun reserves many. Over a limit, the tree is ended in order, its runs are `502 flow.failed`, and the record says so. In a cgroup the kernel holds it (`memory.max`, `pids.max`, `memory.oom.group`); elsewhere Atom's look finds it, so a tree can be over it for as long as one look. The processor is shown, not bounded, but for `cpu.max` in a cgroup. |
-| PT6 | **The last of what a process said is kept, for administrators.** The last 64 KiB of its output and its errors, in memory, gone a while after the process. Atom always reads it, so that a process that says much does not stop at a full pipe, and never waits for the pipe's end to say that a process has ended: a child that stayed holds it open. A secret given to one of its legs is cut out where it stands in it (as VT8 looks for it), which is no promise: a program can write it another way. Read by an administrator's session alone; never in Atom's log, a backup, the API of tokens or MCP. |
-| PT7 | **Activity › Processes shows trees.** Each process with its descendants, what they use, how long, what it was started for, the end of its output, and *End*, which asks first when runs are on their way. Phone and desktop alike. What an administrator ends is written with their name. |
-| PT8 | **A service is a program Atom keeps running.** A version says in its manifest that it holds one (PK20, `service`); an administrator turns it on with proof, as F2, and off. It starts with Atom and ends with it, after the flows. **Up** is when it says so on the channel F5 uses, or, for a program that knows nothing of Atom, when it answers at its socket or port, on a path it may name; within a time it may set (two minutes at most). **Down** is when its process ends, or when three checks in a row, ten seconds apart, have no answer in five: one slow moment ends nothing. One that is down though it runs is ended as any (PT3), in the time it says it needs (a database that writes needs more than F6's ten seconds; a minute at most), which Atom's own stop and DI5 count too. It is started again when the *whole* old tree is gone, so that the new one does not find its port taken: after a second, then two, four, to a minute. After five starts that did not come up in a row, or twenty in a day however long each was up, it is left down and the administrators are told in Waiting; they are told at the third already that it does not start. |
-| PT9 | **A service gets little, and is told where.** A folder of its own that stays (`services/<entry>`, the account's alone), a Unix socket or a port on this machine that Atom chose, its bound secrets, and none of Atom's environment (F5). It has places of its own, not of the eight (F6). In a cluster one Atom keeps it, by a lease in the store as TR5's; one that loses the lease ends its service first of all, and the next holder waits for as long as that may take, so that no two have the folder; until the parts say otherwise it does not run where there is a runner (PK14). |
-| PT10 | **After a crash, the old ones are ended first.** Atom writes each process's number, start time and descendants beside its folder in `running`, whole or not at all (a new file put in place of the old), with the name of the machine's start (`/proc/sys/kernel/random/boot_id`, `kern.bootsessionuuid`): after a restart of the machine a number and a time can be a stranger's, and nothing written before it counts. At its start Atom ends what still lives of them and is the same process, one by one and never by the number of a group, before it starts any. |
-| PT11 | **Watching costs nothing when nothing runs.** No timer and no look without a process (DI14). A look reads the system's list in Atom's own process (`/proc`, `sysctl`, `libproc`) and never starts a program for it: `ps` costs 126 ms here, the call 30. |
+| PT1 | **Every process Atom starts has a record of its own.** What it is (a flow's, a service), the entries and versions it serves and its file, what asked for it first (an address, a trigger, a run), who let it run, when it started and why it ended (idle, taken back, over a limit, by a person, by itself and with what code). Kept while it runs and for the last hundred that ended, in memory. A process's number is never said outside Atom. |
+| PT2 | **Atom follows the tree, not the group.** Atom looks at who descends from a process soon after it starts and after each run begins in it, then less and less often until F6's look, and once more right before it ends it. A descendant is kept by its number *and* the time it started, so that a number used again is another process; it is one only where it did not start before its parent. One seen under the process stays its descendant after its parent ended and wherever its group is. |
+| PT3 | **The end of a tree is F6's, and then what is left of it.** Nothing of the tree is touched while the flow has its time to end: a child may be writing for it. After it, all that Atom had seen and that still lives is told to end, all together (a parent that watches its child starts it again when the child goes first), has a second, and is ended, each with number and start time read again right before its signal. Atom looks again, three times at most, until nothing is left. What cannot be shown to be Atom's own is not signalled; it is written to the log and to the record, so that somebody knows. So what a flow leaves by habit is ended (a kept `ssh`, `gpg-agent`, a build daemon: who needs one makes it a service). What hides, or what another program starts for the flow (`launchctl`, `at`, `docker run -d`), is not. |
+| PT4 | **Where the system can hold a tree, Atom lets it.** On Linux with systemd each tree has a cgroup of its own *below Atom's unit*, so that ending it takes what left the group too (`cgroup.kill`) and systemd still ends all of it with Atom. Where there is none, and on macOS, PT2 and PT3 are what there is. `avioos status` says which of the two holds. This holds what leaves by accident or by habit, not code that means to leave: a process of the same account can change its cgroup or go to another. |
+| PT5 | **A tree has a limit of memory and of processes.** Said with `runs` (F2) by the administrator who lets the version run, never above a most of the start settings, which also hold the defaults; a process that serves several versions has the smallest. Memory is what the tree really holds, not the addresses it reserved. In a cgroup the kernel ends the tree at once when it is full (`memory.max`, `memory.swap.max`, `memory.oom.group`), and refuses a process too many (`pids.max`). Elsewhere a look finds it, and the tree is ended at once, all of it, not in order: ten seconds more are ten seconds more of growing. Its runs are `502 flow.failed` and the record says why. |
+| PT6 | **The last of what a process said is kept, for an administrator who proves to be one.** The last 64 KiB of its output and its errors, in memory, gone ten minutes after the process. It can hold what people sent and what a secret was. So it is read in a session with the proof of A27, and that it was read is said as a reveal is (VT14, VT15). The secrets given to the process are cut out before it is kept, which is a help and no promise: a program can write one another way. Never in Atom's log, a backup, a token's answer or MCP. Atom always reads the pipe, so that a process that says much does not stop, and never waits for its end to say that a process has ended. |
+| PT7 | **Activity › Processes shows trees.** Each process with its descendants (the program's name, never its arguments), what they hold, how long, what it was started for, and *End*: an administrator's session with the guard (W11), which says first how many runs go with it. No token, no agent. *End* of a service turns it off. |
+| PT8 | **A service is a program Atom keeps running, turned on by an administrator and asked again.** A version's manifest says it holds one (PK20, `service`); an administrator's session turns it on with proof, never a token or an agent (PK13). It is of that one version. At each start and each look Atom asks again, as F4 does: the version is not withdrawn, and who turned it on is still an administrator and on. Else it is ended and left off, and the administrators are told. |
+| PT9 | **Up, down, and given up.** **Up** is when it says so on the channel of F5, or, for a program that knows nothing of Atom, when it answers at its socket or port, within a time it may set (two minutes at most). **Down** is when its process ended, or when three checks in a row, ten seconds apart, had no answer in five. It is then ended as any tree, in the time it says it needs (F6's ten seconds, a minute at most: a database that writes needs more), which Atom's own stop and DI5 count too. It is **started again** when the whole old tree is gone: after a second, two, four, to a minute. It is **given up** after five starts in a row that did not come up, or twenty in a day however long each was up; administrators are told at the third failure and at the end, in Waiting. The count is kept with the service, so that one that takes Atom down with it is counted as well. |
+| PT10 | **A service is given little; it can take what Atom's account can (PK14, A37).** A folder of its own that stays, by source and package (`services/<source>/<package>`), closed to other accounts; its bound secrets in a file, never as an argument; none of Atom's environment. It is asked to listen on a Unix socket in its folder, or, where it cannot, on a port of this machine with a key Atom made for this start. Atom sends it nothing and calls it up only after it has seen that who listens is a process of this tree and on this machine alone: another account can take a free port first. Places for services are counted apart from the flows' eight. |
+| PT11 | **One Atom keeps a service, and the folder shows it.** Where more than one Atom has the store, on one machine or in a cluster, one keeps the service by a lease in the store: a new thing, with an end, renewed, and claimed with the conditional write of TR5. A holder that cannot renew it, also because the store is away, ends the service before that end. The folder is held besides by a lock of the system that the service's processes inherit, so that it is free only when the last of them is gone; where a lock cannot say so (another machine), the service is not started by itself, and an administrator is told. Where there is a runner it does not run until the parts say otherwise (PK14). |
+| PT12 | **What an Atom that is gone left is ended first, and only that.** Beside each folder in `running` lies a record: the process and its descendants by number and start time, the Atom that started them by the same, and the machine's start (`boot_id`, `kern.bootsessionuuid`), after which nothing written before counts. An Atom that starts, and `avioos stop`, `uninstall` and `profile remove` where none runs, end what still lives of an Atom that is gone, one by one, never by the number of a group. What belongs to an Atom that lives is not touched. A record is input: read with a limit, no link followed, no path in it, a number above 1 and none of Atom's own or its parents'; one that does not read so is thrown away. |
+
+Watching costs nothing when nothing runs: no timer and no look without a process (DI14). A look reads the system's list in Atom's
+own process and starts no program for it. Measured on macOS 27.3 with Bun 1.5.0 and some 730 processes: under 1 ms, where `ps`
+takes 10 to 36.
 
 ## What a system does not allow
 
-| | Linux with a user's systemd | Linux without | macOS |
+| | Linux, a cgroup below Atom's unit | Linux without | macOS |
 | --- | --- | --- | --- |
-| An orphan that left its group before Atom saw it | held by the cgroup | found if Atom takes orphans to itself (`PR_SET_CHILD_SUBREAPER`, not inherited by children, since 3.4); it has then to take their end too, or they stay as zombies, which may meet Bun's own waiting for its children: to be tried first | **cannot be proven ours; it may stay** |
-| Atom itself is killed (`SIGKILL`) | the scope goes on; PT10 ends it | PT10 | PT10, as far as it was seen |
-| A limit of memory | kernel | at a look | at a look |
+| A child whose parent ended before Atom saw it, and that left the group | held | found if Atom takes orphans to itself (`PR_SET_CHILD_SUBREAPER`) | **cannot be shown to be ours; it may stay** |
+| Atom itself is killed | systemd ends all of it | PT12 | PT12, as far as it was seen |
+| A limit of memory | the kernel's | at a look: it can be over by all a program takes in between, which can be all there is (1 GiB was written in 75 ms here) | the same |
+| Disk, network, processor | not bounded; the processor can be (`cpu.max`) | not bounded | not bounded |
 
-Tried on 2026-12-22, macOS 27.3, Bun 1.5.0: a mark in the environment, which children inherit, is read back in 30 ms for 800
-processes (`sysctl KERN_PROCARGS2`), but not of the system's own programs (`/bin/sleep`, `/bin/sh`, `/usr/bin/perl`), whose
-environment macOS hides. So a mark can help to find a stray one and can never show that there is none. Measured by the Flownet
-side the same day with F6's change: `isolate: true`, 55 ms, or 5.0 s where the child ignores `SIGTERM`; nothing left.
+| Tried on 2026-12-22, macOS 27.3, Bun 1.5.0 | |
+| --- | --- |
+| Start time of a process to the microsecond, from Bun | works. `sysctl KERN_PROC_PID` also for a child that runs as root, `proc_pidinfo` not for that one |
+| A mark in the environment, which children inherit | read back for other programs, not for the system's own (`/bin/sleep`, `/bin/sh`), whose environment macOS hides. A help to find a stray one, never a sign that there is none |
+| A flow's own clean end, a real host build, by the Flownet side (then with the signal to the whole group) | `isolate: true` 55 ms; 5.0 s where the child ignores the signal; nothing left |
+| **To be tried first in part 2** | `kqueue`'s `NOTE_FORK`, so that a look follows a new process and not a clock; taking orphans on Linux, whose end Atom then has to take too, beside Bun's own waiting; a cgroup below the unit (`Delegate=`) |
 
 ## Threats
 
 | Threat | Answer |
 | --- | --- |
-| A signal to somebody else's process (a number used again) | Number and start time both the same, read right before the signal; else none (PT2, PT3). macOS's `ps` says the start to the second: too coarse, `proc_pidinfo` is to be tried in part 2 |
-| A flow that makes processes without end | `pids.max`, or the look's count, ends the tree (PT5) |
-| A flow that fills the memory | The tree is over its limit before the machine is, where a cgroup holds it; at a look elsewhere, said openly (PT5) |
-| Secrets in output | Administrators only, in memory only, known values cut out (PT6) |
-| A service as a way in | Full trust until a sandbox exists (PK14): administrators only, with proof, never by an update alone, listening on this machine only (PT8, PT9) |
-| A service that is down and up without end | Longer and longer waits, then left down and said (PT8) |
-| Reading who runs what | AC5's rules: administrators, no numbers, no paths (PT1, PT7) |
-| Code that hides from the look on purpose | Not held outside a cgroup. A flow is let run by an administrator and is trusted as Atom is (F2, A37) |
+| A signal to somebody else's process | Number and start time read right before it, else none (PT2, PT3). F6's own signal to a group goes by its number alone, in the moment after its head ended: small, there today |
+| An Atom that starts ends another's processes on the same store | Only those of an Atom that is gone (PT12) |
+| A record in `running` that a flow wrote | It is input (PT12); a flow can signal the same processes itself while it runs |
+| Processes without end, memory without end | `pids.max` refuses the next, `memory.max` ends the tree; elsewhere a look does, said openly (PT5) |
+| Secrets and people's data in output | Proof, a record of who read it, in memory only, known values cut out (PT6) |
+| Another account answers in a service's place, or listens beside it | A socket in a closed folder; else a key for each start, and nothing sent before Atom saw who listens (PT10). Atom can see where a program listens and end it; it cannot prevent it |
+| A service whose administrator is one no more | Asked again at every look (PT8) |
+| Two of one service on one folder | A lease with an end, and a lock the processes hold (PT11) |
+| Hostile code | Not held by any of this. A flow or a service is let run by an administrator and is trusted as Atom is (F2, A37, PK14). The wall is CL11's, or another account |
+
+## What it changes in what is written
+
+| Where | Says today | With this |
+| --- | --- | --- |
+| F5 and "What is not here" in `../contract/the-flows-atom-runs.md` | Output is thrown away; cgroups are the operator's job | PT6; PT4 and PT5 |
+| AC5 and "What it is not" in `../contract/the-activity.md` | No output; a process that serves several runs is not ended from the page | PT6 asks more than AC5; *End* says how many runs go with it (PT7) |
+| DI14 | An idle Atom keeps no process | A service that is on is not idle |
+| PK14 | A process's memory is not bounded | PT5, where the system can |
+| PK21 | A package's service starts when it is needed and stops when idle | The owner's question 4 below |
+| `find-anything.md` §3.5 | Qdrant's output in log files; never started by a cluster's pods | PT6: in memory; PT11: by one Atom, or not at all. §3.5 follows what is decided here |
 
 ## In what order
 
 | Part | What | Needs |
 | --- | --- | --- |
-| 1 | The clean end (F6, #256): its ten seconds rest on Flownet's five, which fnetai/cli#515 makes a bound for every step | in review |
-| 2 | Records, following and ending the whole tree, what a crash left (PT1 to PT3, PT10, PT11). First three trials: `NOTE_FORK` and `proc_pidinfo` from Bun on macOS, taking orphans on Linux | 1 |
-| 3 | Seeing it: trees, use, the end of the output, *End* (PT6, PT7) | 2 |
-| 4 | Limits, and cgroup scopes on Linux (PT4, PT5) | 2 |
-| 5 | Services (PT8, PT9) | 2 to 4. Before Part 6 of the package store: Qdrant and an embedder are services |
+| 1 | The clean end (F6, #256) | written, not merged |
+| 2 | Records, following and ending the whole tree, what an Atom that is gone left (PT1 to PT3, PT12). First the three trials above | 1 |
+| 3 | Seeing it: trees, what they hold, the end of the output, *End* (PT6, PT7) | 2 |
+| 4 | Limits, and cgroups on Linux (PT4, PT5) | 2 |
+| 5 | Services (PT8 to PT11) | 2 to 4, and the manifest (Part 1 of the package store). It brings the `service` point that Part 6 of the store lists: Qdrant is one, and an embedder may bring one |
 | 6 | More than one runner, and which of them runs what | Cloud |
-
-## Who read it
-
-The Flownet side, both of its agents, on 2026-12-22 (#258): from them come the signal to the process alone (F6), what "up" is for a
-program that knows nothing of Atom, a service's own time to end, the count of checks and of starts, the machine's start in PT10,
-the second look in PT3, and what a pipe may do in PT6. What is not taken: nothing; what is open is marked "to be tried".
 
 ## What it is not
 
-- **No sandbox.** A tree that is followed and bounded is not a tree that is walled in (PK14, "The wall").
+- **No sandbox.** A tree that is followed and bounded is not walled in. That is CL11's runner, or a container.
 - **No scheduler of containers.** Kubernetes and Docker do that; avioos runs in them as well.
 - **No replacement of `@fnet/service`.** Who wants a program the operating system keeps running, without avioos, uses that.
 
 ## Left for the owner
 
-1. **What a process said (PT6): kept or not?** Recommended: the last 64 KiB in memory, administrators only, never on disk.
-2. **Limits when nobody says one (PT5).** Recommended: 1 GiB and 256 processes for a flow's tree, changed per version (twenty steps side by side, each a pipeline, make some eighty); a service
-   says its own and the administrator sees it when turning it on.
+1. **What a process said (PT6): kept or not?** It helps to find out why a flow fails, and it can hold secrets and what people
+   sent. Recommended: the last 64 KiB in memory, for an administrator who proves it again, each reading recorded, never on disk.
+2. **Limits when nobody says one (PT5).** Recommended: 1 GiB and 256 processes for a flow's tree (twenty steps side by side, each
+   a pipeline, make some eighty); a service says its own, and the administrator sees it when turning it on.
 3. **May a flow in an Atom call an installed program (`call: bin:`)?** Today it cannot: it looks in the home folder, and a flow's
-   is its own empty one. Recommended: not. A package brings its program as a service, and an administrator lets it run.
-4. **The order.** Recommended: parts 2 and 3 after Files Part 6; 4 and 5 before the package store's Part 6.
+   is its own empty one. Recommended: not. It is something the machine's owner installed, not something the version brought. A
+   package brings its program as a service, and an administrator lets it run.
+4. **Is a service always on, or on when needed (PK21)?** Recommended: what the package says, seen when it is turned on; on when
+   needed as the default, so that an avioos where nobody searches by meaning spends nothing on it.
+5. **The order.** Recommended: parts 2 and 3 after Files Part 6; 4 and 5 before Part 6 of the package store.
+
+## Left for the contract chapter
+
+What the readings found and the owner need not decide: PT12 before F5's sweep of `running`, with the records touched as the
+folders are, and none for a store in memory; orphans that come to Atom from its own helpers, which are written down and not
+ended; who sees which part of a record (AC5 also answers a token); cutting secrets before the last 64 KiB are kept and across
+pieces, for as long as the output lives; whether an end for a limit counts for F11; the path of a service's check held to a form,
+without redirects and with a bounded answer; what becomes of a service's folder when it is turned off or removed; a service's
+secrets under VT7; and who follows trees in a runner, whose output is not trusted (CL10 to CL13).
 
 ## Related
 
 - `../contract/the-flows-atom-runs.md`: F5 to F14, a flow's process today
 - `../contract/the-activity.md`: AC5, what is shown of processes
 - `../contract/the-cloud.md`: CL11 to CL14, the runner and stopping
-- `store-and-repositories.md`: PK14, PK20, PK21, packages that run code
+- `../where-is-atom-today.md`: the chapters in order, *Services* among them
+- `store-and-repositories.md`: PK13, PK14, PK20, PK21, packages that run code
 - `find-anything.md`: §3.5, Qdrant as a service
 - fnetai/cli#515: Flownet's contract for the processes of a step
 - Linux: https://man7.org/linux/man-pages/man2/pr_set_child_subreaper.2const.html, https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html
