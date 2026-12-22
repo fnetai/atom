@@ -9,8 +9,10 @@ export type UpdateStep =
   | { at: "downloading"; done: number; total: number }
   | { at: "checking" }
   | { at: "placing" }
-  | { at: "restarting"; profile: string; seconds: number }
-  | { at: "not_restarted"; profile: string };
+  /** `waits`: the command is there until it is done (`launchctl`); systemd goes on by itself. */
+  | { at: "restarting"; profile: string; seconds: number; waits: boolean }
+  /** `ran`: it runs, as the service manager said; else nobody could say whether it does. */
+  | { at: "not_restarted"; profile: string; ran: boolean };
 
 export interface UpdateSayer {
   say(step: UpdateStep): void;
@@ -56,9 +58,9 @@ export function updateSayer(write: (text: string) => void, terminal: boolean): U
         case "placing":
           return line(CLI_WORDS.updatePlacing);
         case "restarting":
-          return line(CLI_WORDS.updateRestarting(step.profile, step.seconds));
+          return line(CLI_WORDS.updateRestarting(step.profile, step.seconds, step.waits));
         case "not_restarted":
-          return line(CLI_WORDS.updateNotRestarted(step.profile));
+          return line(step.ran ? CLI_WORDS.updateNotRestarted(step.profile) : CLI_WORDS.updateUnsure(step.profile));
       }
     },
   };

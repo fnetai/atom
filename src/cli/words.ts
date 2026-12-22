@@ -36,8 +36,11 @@ export const CLI_WORDS = {
   updateDownloaded: (percent: number, bytes: number) => `Downloading: ${percent}% of ${megabytes(bytes)}`,
   updateChecking: "Checking that it is the real avioos.",
   updatePlacing: "Putting it in place.",
-  updateRestarting: (name: string, seconds: number) => `Restarting avioos (${name}). It finishes what it is doing first, which can take up to ${seconds} seconds.`,
-  updateNotRestarted: (name: string) => `avioos (${name}) did not start again. Start it with: avioos start --profile ${name}`,
+  updateRestarting: (name: string, seconds: number, waits: boolean) =>
+    `Restarting avioos (${name}). It finishes what it is doing first, which can take up to ${seconds} seconds${waits ? "." : " and goes on after this command ends."}`,
+  updateNotRestarted: (name: string) => `avioos (${name}) was not restarted. Restart it with: avioos start --profile ${name}`,
+  updateUnsure: (name: string) =>
+    `This computer does not say whether avioos (${name}) is running. If it is, restart it with: avioos start --profile ${name}`,
   // OW15: `avioos start`
   startFirstMac: "avioos is running. Finish setting it up in your browser.",
   startFirstMacFallback: "If the page didn't open, use this link. It works once, for 10 minutes:",

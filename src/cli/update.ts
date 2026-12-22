@@ -58,7 +58,7 @@ import {
   queryServiceStatus,
   serviceInstalled,
   startService,
-  stopSeconds,
+  secondsToStop,
   stopService,
   unsure,
   type CommandRunner,
@@ -220,10 +220,10 @@ export function detectReleaseTarget(platform: NodeJS.Platform = process.platform
  * the next time it is loaded, and Atom is restarted with the one that is. launchctl returns when the old one is gone, and Atom
  * hears that it is to stop only while it waits for nothing: so nothing waits for that launchctl.
  */
-export function restartRunningService(ctx: ServiceContext, profile: LocalProfile, self = false, before?: () => void): boolean {
+export function restartRunningService(ctx: ServiceContext, profile: LocalProfile, self = false, before?: (seconds: number) => void): boolean {
   const status = queryServiceStatus(ctx, profile);
   if (!status.running) return false;
-  before?.();
+  before?.(secondsToStop(ctx, profile, status));
   if (ctx.platform === "darwin") {
     if (needsLegacyPlistRefresh(ctx, profile, status.exitTimeout)) {
       if (!self) {
@@ -248,6 +248,33 @@ export function restartRunningService(ctx: ServiceContext, profile: LocalProfile
     return res.exitCode === 0;
   }
   return false;
+}
+
+/**
+ * DI10: restarts each profile that runs, and says so as it begins. The program is the new one already, so one that is not
+ * restarted keeps none of the others from it; it is named, as is one of which the service manager does not say whether it runs.
+ */
+export function restartEach(ctx: ServiceContext, locals: readonly LocalProfile[], say: (step: UpdateStep) => void): { restarted: string[]; notRestarted: string[] } {
+  const restarted: string[] = [];
+  const notRestarted: string[] = [];
+  for (const p of locals) {
+    let ran = false;
+    let again = false;
+    try {
+      again = restartRunningService(ctx, p, false, seconds => {
+        ran = true;
+        say({ at: "restarting", profile: p.name, seconds, waits: ctx.platform === "darwin" });
+      });
+    } catch (error) {
+      if (!(error instanceof CliError)) throw error;
+    }
+    if (again) restarted.push(p.name);
+    else if (ran || unsure(ctx, p, queryServiceStatus(ctx, p))) {
+      notRestarted.push(p.name);
+      say({ at: "not_restarted", profile: p.name, ran });
+    }
+  }
+  return { restarted, notRestarted };
 }
 
 /** Atomically saves `execPath` as `avioos.previous` via hard link + rename. */
@@ -298,6 +325,8 @@ export interface UpdateOutcome {
   from: string;
   to: string;
   restarted: string[];
+  /** The profiles that ran and were not restarted, and those of which the service manager did not say whether they run. */
+  notRestarted?: string[];
   notice?: UpdateNotice;
   message?: string;
 }
@@ -459,26 +488,22 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
       }
     }
 
-    const restarted: string[] = [];
+    const locals: LocalProfile[] = [];
     if (!ctx.deferRestart) {
       for (const p of listProfiles(ctx.profileEnv)) {
         if (p.kind !== "local") continue;
         logProfileEvent(p, `system update: ${ctx.currentVersion} -> ${check.available.version}`, ctx.now);
-        let ran = false;
-        const again = restartRunningService(ctx.serviceCtx, p, false, () => {
-          ran = true;
-          say({ at: "restarting", profile: p.name, seconds: stopSeconds(p) });
-        });
-        if (again) restarted.push(p.name);
-        else if (ran) say({ at: "not_restarted", profile: p.name });
+        locals.push(p);
       }
     }
+    const { restarted, notRestarted } = restartEach(ctx.serviceCtx, locals, say);
 
     return {
       updated: true,
       from: ctx.currentVersion,
       to: check.available.version,
       restarted,
+      ...(notRestarted.length > 0 ? { notRestarted } : {}),
       ...(check.notice !== undefined ? { notice: check.notice, message: check.message } : {}),
     };
   });

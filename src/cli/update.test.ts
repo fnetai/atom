@@ -21,7 +21,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { unregisterTestBundlesUnder } from "../../scripts/release/build-macos-bundle";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { FORMAT } from "../kernel/store";
@@ -43,8 +43,9 @@ import {
 import { buildTestMacBundleZip } from "./testing-zip";
 import type { PromptIO } from "./prompt";
 import type { CommandRunner } from "./service";
-import { detectReleaseTarget, performRollback } from "./update";
-import { updateSayer } from "./update-says";
+import type { LocalProfile } from "./profiles";
+import { detectReleaseTarget, performRollback, restartEach } from "./update";
+import { updateSayer, type UpdateStep } from "./update-says";
 import { checkForUpdate } from "./updates";
 
 // Use short root under /tmp so macOS Unix socket paths (sun_path <= 103 bytes) fit.
@@ -180,11 +181,50 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       "Downloading 1 MB.",
       "Checking that it is the real avioos.",
       "Putting it in place.",
-      "Restarting avioos (default). It finishes what it is doing first, which can take up to 56 seconds.",
-      "Restarting avioos (work). It finishes what it is doing first, which can take up to 56 seconds.",
-      "avioos (work) did not start again. Start it with: avioos start --profile work",
+      "Restarting avioos (default). It finishes what it is doing first, which can take up to 90 seconds and goes on after this command ends.",
+      "Restarting avioos (work). It finishes what it is doing first, which can take up to 90 seconds and goes on after this command ends.",
+      "avioos (work) was not restarted. Restart it with: avioos start --profile work",
       "",
     ]);
+
+    // A program is told of it too, and hears nothing else.
+    said = "";
+    const asked = await dispatch(["update", "--json"], ctx);
+    expect([asked.exitCode, JSON.parse(asked.stdout), said]).toEqual([EXIT_OK, { updated: true, from: "1.0.0", to: "2.0.0", not_restarted: ["work"] }, ""]);
+
+    // A shell that the service manager does not answer: a profile whose service is installed is named, and nobody says that it was restarted.
+    mkdirSync(dirname(systemdUnitPath("work", env)), { recursive: true });
+    writeFileSync(systemdUnitPath("work", env), "[Service]\n");
+    said = "";
+    const deaf = mockRunner(() => ({ exitCode: 1 }));
+    expect((await dispatch(["update"], { ...ctx, runner: deaf.runner })).exitCode).toBe(EXIT_OK);
+    expect(said.split("\n").slice(5)).toEqual(["This computer does not say whether avioos (work) is running. If it is, restart it with: avioos start --profile work", ""]);
+  });
+
+  test("DI10 on macOS a profile that launchctl does not load again is named, and keeps none of the others from its restart", () => {
+    const home = join(tmpRoot, "says-mac");
+    const env = { HOME: home, USER: "alice" };
+    const profile = (name: string) => ({ kind: "local", name, dir: join(home, name), settingsPath: join(home, name, "settings.json"), settings: {} }) as unknown as LocalProfile;
+    // The first one's agent is an older avioos', with launchd's own five seconds, so it is loaded anew, and that fails.
+    const plist = launchdPlistPath("old", env);
+    mkdirSync(dirname(plist), { recursive: true });
+    writeFileSync(plist, "<key>ExitTimeOut</key>\n  <integer>5</integer>");
+    let gone = false;
+    const mock = mockRunner((_, args) => {
+      const old = args.some(arg => arg.includes("com.avioos.old"));
+      if (args[0] === "bootout") gone = true;
+      if (args[0] === "print") return old && gone ? { exitCode: 113 } : { exitCode: 0, stdout: `state = running\npid = 77\nexit timeout = ${old ? 5 : 56}\n` };
+      return { exitCode: args[0] === "bootstrap" ? 5 : 0 };
+    });
+    const steps: UpdateStep[] = [];
+    const serviceCtx = { env, platform: "darwin" as const, execPath: join(home, "avioos"), uid: 501, user: "alice", runner: mock.runner };
+    expect(restartEach(serviceCtx, [profile("old"), profile("work")], step => steps.push(step))).toEqual({ restarted: ["work"], notRestarted: ["old"] });
+    expect(steps).toEqual([
+      { at: "restarting", profile: "old", seconds: 56, waits: true },
+      { at: "not_restarted", profile: "old", ran: true },
+      { at: "restarting", profile: "work", seconds: 56, waits: true },
+    ]);
+    expect(mock.calls.filter(c => c.args[0] === "kickstart").map(c => c.args.at(-1))).toEqual(["gui/501/com.avioos.work"]);
   });
 
   test("DI10 at a terminal the download is one line, written over at each percent; elsewhere one plain line", () => {

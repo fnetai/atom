@@ -1238,6 +1238,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         updated: outcome.updated,
         from: outcome.from,
         to: outcome.to,
+        ...(outcome.notRestarted !== undefined ? { not_restarted: outcome.notRestarted } : {}),
         ...(outcome.notice !== undefined ? { notice: outcome.notice, message: outcome.message } : {}),
       };
       if (json) return jsonOut(out);
