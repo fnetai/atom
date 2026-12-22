@@ -314,9 +314,14 @@ export function startService(ctx: ServiceContext, profile: LocalProfile): Servic
     if (reload.exitCode !== 0) {
       throw new CliError("server.failed", `systemctl daemon-reload failed: ${reload.stderr.trim() || `exit ${reload.exitCode}`}`, { exitCode: EXIT_FAIL });
     }
-    const enable = ctx.runner("systemctl", ["--user", "enable", "--now", unit]);
+    const enable = ctx.runner("systemctl", ["--user", "enable", unit]);
     if (enable.exitCode !== 0) {
-      throw new CliError("server.failed", `systemctl enable --now failed: ${enable.stderr.trim() || `exit ${enable.exitCode}`}`, { exitCode: EXIT_FAIL });
+      throw new CliError("server.failed", `systemctl enable failed: ${enable.stderr.trim() || `exit ${enable.exitCode}`}`, { exitCode: EXIT_FAIL });
+    }
+    // As on macOS: what runs from here on is this program, with the unit as it is written now, also where one ran before.
+    const restart = ctx.runner("systemctl", ["--user", "restart", unit]);
+    if (restart.exitCode !== 0) {
+      throw new CliError("server.failed", `systemctl restart failed: ${restart.stderr.trim() || `exit ${restart.exitCode}`}`, { exitCode: EXIT_FAIL });
     }
     // DI5: enable lingering so user service survives logout; if disallowed, warn clearly.
     let lingerWarning: string | undefined;
@@ -362,7 +367,9 @@ export function stopService(ctx: ServiceContext, profile: LocalProfile): { unit:
   if (ctx.platform === "linux") {
     const unit = systemdUnitName(profile.name);
     const unitPath = systemdUnitPath(profile.name, ctx.env);
+    // `systemctl` waits until it is gone, or gives up: what comes next may take its store away.
     ctx.runner("systemctl", ["--user", "disable", "--now", unit]);
+    if (queryServiceStatus(ctx, profile).running) throw new CliError("server.failed", CLI_WORDS.stillStopping(profile.name), { exitCode: EXIT_FAIL });
     const existed = existsSync(unitPath);
     if (existed) {
       rmSync(unitPath, { force: true });
@@ -391,10 +398,10 @@ export function queryServiceStatus(ctx: ServiceContext, profile: LocalProfile): 
     const unit = systemdUnitName(profile.name);
     const res = ctx.runner("systemctl", ["--user", "show", "-p", "ActiveState", "-p", "MainPID", unit]);
     if (res.exitCode !== 0) return { running: false };
-    // One that is ending has the store open still.
-    const active = /^ActiveState=(?:active|activating|deactivating|reloading)$/m.test(res.stdout);
     const pidMatch = /^MainPID=(\d+)$/m.exec(res.stdout);
     const pid = pidMatch !== null ? Number(pidMatch[1]) : undefined;
+    // One that is ending has the store open still; one between two starts has no process.
+    const active = /^ActiveState=active$/m.test(res.stdout) || (pid !== undefined && pid > 0 && /^ActiveState=(?:activating|deactivating|reloading)$/m.test(res.stdout));
     return active ? { running: true, ...(pid !== undefined && pid > 0 ? { pid } : {}) } : { running: false };
   }
 

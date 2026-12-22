@@ -317,7 +317,7 @@ function logProfileEvent(profile: LocalProfile, line: string, now?: () => Date):
 
 export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOutcome> {
   if (ctx.isHomebrew ?? isHomebrewPath(ctx.execPath, ctx.env)) {
-    throw new CliError("update.homebrew", "This avioos is managed by Homebrew. Run `brew upgrade avioos` to update it.", {
+    throw new CliError("update.homebrew", "This avioos is managed by Homebrew. Run `brew upgrade avioos` and then `avioos start` to update it.", {
       exitCode: EXIT_FAIL,
     });
   }

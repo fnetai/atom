@@ -17,7 +17,7 @@ import { CliError, EXIT_FAIL, EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "./errors
 import { dataDir, keyFilePath, launchdPlistPath, profileDir, runDir, shortSocketPath, systemdUnitPath } from "./paths";
 import { loadProfile, removeDirNoFollow, removeLocalProfileKey, removeLocalProfileSocket } from "./profiles";
 import type { PromptIO } from "./prompt";
-import { needsLegacyPlistRefresh, renderLaunchdPlist, renderSystemdUnit, startService, stopService, type CommandRunner, type ServiceContext } from "./service";
+import { needsLegacyPlistRefresh, queryServiceStatus, renderLaunchdPlist, renderSystemdUnit, startService, stopService, type CommandRunner, type ServiceContext } from "./service";
 import { restartProfiles } from "../server/updates";
 import { restartRunningService } from "./update";
 
@@ -450,6 +450,29 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     // Nothing runs: nothing is waited for.
     stopService(ctx, profile);
     expect(asked()).toEqual(["print", "bootout"]);
+  });
+
+  test("DI5 on Linux too, a start puts this program in place of the one that runs, and a stop that did not stop it is a failure", async () => {
+    const lin = freshHome("di5-linux-stop");
+    const dispatched: DispatchContext = { env: lin.env, platform: "linux", user: "alice", execPath: "/home/alice/.local/bin/avioos", version: { version: "1.0.0", channel: "stable", commit: "abcdef1" }, runner: mockRunner().runner, isPortFree: async () => true };
+    expect((await dispatch(["profile", "create", "default", "--json"], dispatched)).exitCode).toBe(EXIT_OK);
+    const profile = loadProfile({ env: lin.env, platform: "linux", channel: "stable" }, "default");
+    if (profile.kind !== "local") throw new Error("expected local profile");
+    let state = "ActiveState=active\nMainPID=77\n";
+    const { runner, calls } = mockRunner((_cmd, args) => (args[1] === "show" ? { exitCode: 0, stdout: state } : { exitCode: args[1] === "disable" ? 1 : 0 }));
+    const ctx: ServiceContext = { env: lin.env, platform: "linux", execPath: "/home/alice/.local/bin/avioos", uid: 1000, user: "alice", runner };
+    startService(ctx, profile);
+    expect(calls.filter(c => c.cmd === "systemctl").map(c => c.args[1])).toEqual(["daemon-reload", "enable", "restart"]);
+    const unit = systemdUnitPath("default", lin.env);
+    expect(() => stopService(ctx, profile)).toThrow("has not stopped yet");
+    expect(existsSync(unit)).toBe(true);
+    // One that is ending has a process still; one between two starts has none.
+    for (const [said, running] of [["deactivating\nMainPID=77", true], ["activating\nMainPID=77", true], ["activating\nMainPID=0", false], ["inactive\nMainPID=0", false]] as const) {
+      state = `ActiveState=${said}\n`;
+      expect([said, queryServiceStatus(ctx, profile).running]).toEqual([said, running]);
+    }
+    stopService(ctx, profile);
+    expect(existsSync(unit)).toBe(false);
   });
 
   test("DI10 DI5 an Atom that updated restarts the other profiles first, one that fails among them, and itself last, without unloading its agent or waiting for launchctl", async () => {

@@ -941,7 +941,11 @@ export function openFlows(at: Keeping): Flows {
       for (const one of all) end(one, "shutdown");
       // F6: those told to end just before are waited for too.
       await leaving.gone();
-      if (made !== null) rmSync(made, { recursive: true, force: true });
+      try {
+        if (made !== null) rmSync(made, { recursive: true, force: true });
+      } catch {
+        // A folder a flow made read-only in it stays, in the system's own place for such things: Atom stops all the same.
+      }
       root = made = null;
     },
   };
