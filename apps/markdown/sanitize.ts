@@ -48,7 +48,7 @@ const ALLOWED_TAGS = [
   "dd",
 ];
 
-const ALLOWED_ATTR = ["href", "src", "alt", "title", "align", "colspan", "rowspan", "class", "start", "target", "rel"];
+const ALLOWED_ATTR = ["href", "src", "alt", "title", "align", "colspan", "rowspan", "class", "start", "rel"];
 
 const FORBID_TAGS = [
   "script",
@@ -95,6 +95,20 @@ export function isAllowedLinkHref(raw: string): boolean {
   if (colon <= 0) return false;
   const scheme = uri.slice(0, colon).toLowerCase();
   return scheme === "http" || scheme === "https" || scheme === "mailto";
+}
+
+/** Prefix for generated preview heading IDs so they can never clash with app DOM IDs. */
+export const HEADING_ID_PREFIX = "md-h-";
+
+/** Produces a deterministic URL-safe slug for a Markdown heading or `#fragment`. */
+export function slugifyHeading(raw: string): string {
+  const slug = raw
+    .normalize("NFC")
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "section";
 }
 
 /** FL16: `<img src>` allows strictly raster `data:image/(png|jpeg|gif|webp);base64,...` (never SVG or remote tracking pixels). */
@@ -176,11 +190,12 @@ export function createMarkdownRenderer(win: WindowLike): MarkdownRenderer {
   purify.addHook("afterSanitizeAttributes", node => {
     if (node.tagName.toLowerCase() === "a") {
       const href = node.getAttribute("href");
+      // No `target` attribute: SH8's sandbox intentionally omits `allow-popups`, so clicks are
+      // handled in-app (showing the full address with Copy/Close rather than promising a new tab).
+      node.removeAttribute("target");
       if (href !== null && /^https?:/i.test(href)) {
-        node.setAttribute("target", "_blank");
         node.setAttribute("rel", "noopener noreferrer");
       } else {
-        node.removeAttribute("target");
         node.removeAttribute("rel");
       }
       // Belt-and-suspenders: ensure `download` never survives.

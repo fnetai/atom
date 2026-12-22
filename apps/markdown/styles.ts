@@ -169,6 +169,46 @@ const MARKDOWN_CSS = `
   margin: 0;
 }
 
+.md-link-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.625rem 0.875rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.md-link-bar[hidden] {
+  display: none;
+}
+
+.md-link-prompt {
+  font-size: 1.0625rem;
+  color: var(--ink);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.md-link-url {
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+
+.md-preview h1:focus,
+.md-preview h2:focus,
+.md-preview h3:focus,
+.md-preview h4:focus,
+.md-preview h5:focus,
+.md-preview h6:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 0.25rem;
+}
+
 /* Structured frontmatter fields pane */
 .md-fields {
   flex: 1 1 auto;
@@ -334,6 +374,7 @@ const MARKDOWN_CSS = `
 
   .md-preview,
   .md-empty,
+  .md-link-prompt,
   .md-fields-error-title,
   .md-fields-error-msg,
   .md-field-input,

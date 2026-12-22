@@ -12,7 +12,7 @@ import {
   serializeWithFrontmatter,
   splitFrontmatter,
 } from "../../apps/markdown/frontmatter";
-import { isAllowedImageSrc, isAllowedLinkHref } from "../../apps/markdown/sanitize";
+import { isAllowedImageSrc, isAllowedLinkHref, slugifyHeading } from "../../apps/markdown/sanitize";
 import type { Id } from "../../contract/model";
 import { BUILTIN_APPS } from "./apps/builtin";
 import { compileBuiltinApps } from "./apps/builtin-macro";
@@ -203,6 +203,10 @@ describe("FL16: @avioos/markdown frontmatter, sanitizer URI guards, budget, and 
     ]) {
       expect(isAllowedImageSrc(bad)).toBe(false);
     }
+
+    expect(slugifyHeading("Security Check")).toBe("security-check");
+    expect(slugifyHeading("  Hello, World! (2026)  ")).toBe("hello-world-2026");
+    expect(slugifyHeading("!!!")).toBe("section");
   });
 
   test("FL13, FL16, DI14, UX4: @avioos/markdown archive is deterministic, <= 512 KiB gzipped, and icon meets WCAG AA", () => {
@@ -294,12 +298,19 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
       '<a href="blob:https://example.com/abc">Blob link</a>',
       '<a href="mailto:user@example.com">Mail link</a>',
       '<a href="#security-check">Anchor link</a>',
+      '<a href="#deep-section">Deep link</a>',
+      '<a href="#missing-part">Missing anchor</a>',
       '<img src="data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9ImFsZXJ0KDEpIi8+" alt="svg-data">',
       '<img src="https://tracker.example/pixel.png" alt="remote-tracker">',
       `<img src="${PNG_1X1_DATA_URI}" alt="valid-png">`,
       "",
       "- [x] Checked item",
       "- [ ] Open item",
+      "",
+      ...Array.from({ length: 30 }, (_, i) => `Spacer paragraph ${i + 1}.\n`),
+      "## Deep Section",
+      "",
+      "Reached the bottom section.",
       "",
     ].join("\n");
 
@@ -529,18 +540,18 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(audit.safeLink).toEqual({
       href: "https://example.com/docs",
       rel: "noopener noreferrer",
-      target: "_blank",
+      target: null,
       hasDownload: false,
     });
     expect(audit.upperHttps).toEqual({
       href: "https://evil.example/upper",
       rel: "noopener noreferrer",
-      target: "_blank",
+      target: null,
     });
     expect(audit.mixedHttp).toEqual({
       href: "http://evil.example/mixed",
       rel: "noopener noreferrer",
-      target: "_blank",
+      target: null,
     });
     expect(audit.mailtoHref).toBe("mailto:user@example.com");
     expect(audit.anchorHref).toBe("#security-check");
@@ -548,6 +559,88 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(audit.trackerImgSrc).toBeNull();
     expect(audit.validPngSrc).toBe(PNG_1X1_DATA_URI);
     expect(audit.taskChecks).toBe(2);
+
+    // Real click tests inside SH8 no-popup sandbox (desktop 1280x800):
+    // 1. Click external https: link -> shows "This link goes to https://...", selectable input, Copy & Close, no navigation.
+    await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'Safe link').click()`);
+    expect(await waitFor(`!document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
+    const httpsClick = await evalInAppFrame<{ prompt: string; urlVal: string; copyVisible: boolean; origin: string }>(`({
+      prompt: document.querySelector('[data-role="link-prompt"]').textContent,
+      urlVal: document.querySelector('[data-role="link-url"]').value,
+      copyVisible: !document.querySelector('[data-role="link-copy"]').hidden,
+      origin: window.origin,
+    })`);
+    expect(httpsClick).toEqual({
+      prompt: "This link goes to https://example.com/docs",
+      urlVal: "https://example.com/docs",
+      copyVisible: true,
+      origin: "null",
+    });
+    await evalInAppFrame(`document.querySelector('[data-role="link-copy"]').click()`);
+    expect(
+      await waitFor(`['Copied', 'Selected'].includes(document.querySelector('[data-role="link-copy"]').textContent)`),
+    ).toBe(true);
+    await evalInAppFrame(`document.querySelector('[data-role="link-close"]').click()`);
+    expect(await waitFor(`document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
+
+    // 2. Click mailto: link -> shows mailto address and Escape closes it.
+    await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'Mail link').click()`);
+    expect(await waitFor(`!document.querySelector('[data-role="link-bar"]').hidden && document.querySelector('[data-role="link-url"]').value === 'mailto:user@example.com'`)).toBe(true);
+    await evalInAppFrame(`document.querySelector('[data-role="link-bar"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    expect(await waitFor(`document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
+
+    // 3. Click #deep-section -> prefixed heading ID `md-h-deep-section`, scrolls preview without opening link bar.
+    const headingIds = await evalInAppFrame<{ h1: string; h2: string }>(`({
+      h1: document.querySelector('[data-role="preview-content"] h1').id,
+      h2: document.querySelector('[data-role="preview-content"] h2').id,
+    })`);
+    expect(headingIds).toEqual({ h1: "md-h-security-check", h2: "md-h-deep-section" });
+    await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'Deep link').click()`);
+    expect(await waitFor(`document.querySelector('[data-role="preview-content"]').scrollTop > 0`)).toBe(true);
+    expect(await evalInAppFrame<boolean>(`document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
+
+    // 4. Click #missing-part -> calm "This part of the note was not found." notice with URL & Copy hidden.
+    await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'Missing anchor').click()`);
+    expect(
+      await waitFor(`!document.querySelector('[data-role="link-bar"]').hidden && document.querySelector('[data-role="link-prompt"]').textContent === 'This part of the note was not found.'`),
+    ).toBe(true);
+    expect(await evalInAppFrame<boolean>(`document.querySelector('[data-role="link-url"]').hidden && document.querySelector('[data-role="link-copy"]').hidden`)).toBe(true);
+    await evalInAppFrame(`document.querySelector('[data-role="link-close"]').click()`);
+    expect(await waitFor(`document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
+
+    // 5. Phone viewport (390x844): click external link in Preview -> >= 44x44 Copy/Close, >= 17px prompt/URL, zero horizontal overflow.
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await evalInAppFrame(`document.querySelector('[data-mode="preview"]').click()`);
+    expect(await waitFor(`document.querySelector('#md-pane-preview').getBoundingClientRect().width > 200 && document.querySelector('#md-pane-write').getBoundingClientRect().width === 0`)).toBe(true);
+    await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'Safe link').click()`);
+    expect(await waitFor(`!document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
+    const phoneLinkMetrics = await evalInAppFrame<{
+      copyH: number;
+      closeH: number;
+      promptPx: number;
+      urlPx: number;
+      overflowX: boolean;
+    }>(`(() => {
+      const copy = document.querySelector('[data-role="link-copy"]');
+      const close = document.querySelector('[data-role="link-close"]');
+      const prompt = document.querySelector('[data-role="link-prompt"]');
+      const url = document.querySelector('[data-role="link-url"]');
+      return {
+        copyH: copy.getBoundingClientRect().height,
+        closeH: close.getBoundingClientRect().height,
+        promptPx: parseFloat(getComputedStyle(prompt).fontSize),
+        urlPx: parseFloat(getComputedStyle(url).fontSize),
+        overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    })()`);
+    expect(phoneLinkMetrics.copyH).toBeGreaterThanOrEqual(44);
+    expect(phoneLinkMetrics.closeH).toBeGreaterThanOrEqual(44);
+    expect(phoneLinkMetrics.promptPx).toBeGreaterThanOrEqual(17);
+    expect(phoneLinkMetrics.urlPx).toBeGreaterThanOrEqual(17);
+    expect(phoneLinkMetrics.overflowX).toBe(false);
+
+    // Restore desktop viewport for subsequent tests.
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   }, 30_000);
 
   test("FL16: CodeMirror 6 + Fields form preserves CRLF, BOM, and non-text doc fields, and handles 412 conflict recovery", async () => {
