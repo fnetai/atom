@@ -18,6 +18,7 @@ import { answer, failure, type Handler, type Params } from "../serve";
 import { typeNamed } from "../types/read";
 import {
   BUILTIN_DISABLED_MARK,
+  BUILTIN_GRANTS_MARK,
   findBuiltinManifest,
   isSeedBuiltinScope,
   manifestFor,
@@ -157,6 +158,23 @@ async function enableBuiltin(
   }
   const disabled = await kernel.child(entry.id, BUILTIN_DISABLED_MARK);
   if (disabled !== null) await kernel.remove(disabled.id, askedBy(asker));
+  // FL14, SH6: persist entry-level grant narrowing (`builtin:grants`) when the admin leaves out any
+  // permission declared in the manifest's `asks`, or clear it when the admin explicitly allows them all.
+  const isNarrowed = spec.asks.some(g => !let_.grants.includes(g));
+  const grantsMark = await kernel.child(entry.id, BUILTIN_GRANTS_MARK);
+  if (isNarrowed) {
+    const grantsDoc = { name: BUILTIN_GRANTS_MARK, type: MARK, grants: [...let_.grants] };
+    if (grantsMark === null) {
+      await kernel.create({ parent_id: entry.id, doc: grantsDoc }, askedBy(asker));
+    } else if (grantsMark.type !== MARK) {
+      await kernel.remove(grantsMark.id, askedBy(asker));
+      await kernel.create({ parent_id: entry.id, doc: grantsDoc }, askedBy(asker));
+    } else if (JSON.stringify(grantsMark.doc.grants) !== JSON.stringify(let_.grants) || grantsMark.updated_by !== asker.user) {
+      await kernel.update(grantsMark.id, { doc: grantsDoc }, askedBy(asker));
+    }
+  } else if (grantsMark !== null) {
+    await kernel.remove(grantsMark.id, askedBy(asker));
+  }
   const name = markName("app", version.name);
   // Retire any other `app:*` mark under this entry.
   for (let from: string | undefined = "app:"; ; ) {

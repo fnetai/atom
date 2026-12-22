@@ -13,6 +13,7 @@ import {
   isBuiltinDisabled,
   isSeedBuiltinScope,
   markMatchesBuiltinManifest,
+  readBuiltinNarrowedGrants,
   versionArchiveDigest,
   versionMatchesBuiltinManifest,
   type BuiltinAppSpec,
@@ -59,12 +60,13 @@ async function standsBy(kernel: KernelReader, id: Id | null): Promise<boolean> {
 
 /**
  * SH6, FL14: the app of a version, where it is one:
- * - For `builtin: true` marks, ALL four anti-forgery conditions must hold:
+ * - For marks under `registry/avioos` or carrying `builtin: true`, ALL six anti-forgery conditions must hold:
  *   (1) `scope` is the genuine seed `registry/avioos` scope (`created_by === null && name === "@avioos"`),
  *   (2) `mark.doc.builtin === true`,
- *   (3) written by Atom itself (`mark.created_by === null && mark.updated_by === null`), and
- *   (4) `(entry.name, version.name, archive.digest)` matches the running binary's compiled-in manifest,
- *   plus the entry is not disabled by an administrator (`builtin:disabled`).
+ *   (3) written by Atom itself (`mark.created_by === null && mark.updated_by === null`),
+ *   (4) the entry has no `builtin:disabled` mark,
+ *   (5) the version's `(entry.name, version.name, archive.digest, doc.app)` match the running binary's compiled-in manifest, and
+ *   (6) the mark's `(opens, grants, defaults)` stay within what that manifest declares (and any entry-level `builtin:grants` narrowing).
  * - Otherwise, the mark must be said by an active administrator (`standsBy`).
  * In both cases the version must be neither yanked nor withdrawn.
  */
@@ -89,7 +91,8 @@ export async function appOf(
       return null;
     }
     const spec = findBuiltinManifest(entry.name, version.name, versionArchiveDigest(version), manifest);
-    if (spec === null || !versionMatchesBuiltinManifest(version, spec) || !markMatchesBuiltinManifest(let_, spec)) {
+    const narrowed = await readBuiltinNarrowedGrants(kernel, entry.id);
+    if (spec === null || !versionMatchesBuiltinManifest(version, spec) || !markMatchesBuiltinManifest(let_, spec, narrowed)) {
       return null;
     }
   } else if (!(await standsBy(kernel, authorOf(mark)))) {

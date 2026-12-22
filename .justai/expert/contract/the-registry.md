@@ -322,7 +322,7 @@ With `ST8` (`the-cloud.md`, `CL6`–`CL8`), `avioos export --archives` and `avio
   with a grant list that the administrators own, which stays as the seed's other lists do
   (W17): grants are made and removed in it, and the list itself is not removed.
 - A scope `@avioos` under `registry` (`urn: registry/avioos`, type `registry.scope`, no system atom, kept by W17/G22, `the-files.md`, `FL10`/`FL14`), with its own grant list `rbac/registry/avioos` granting `group/administrators` `role/owner` and `group/authenticated` `role/builtin-app-reader`.
-- A role `role/publisher` that holds `atom.create` and `atom.get` and nothing else (G8), and `role/builtin-app-reader` (`name: builtin-app-reader`, revision 17) that holds `atom.get` and `atom.list` alone for reading `@avioos` built-in apps (`the-files.md`, `FL14`). Of
+- A role `role/publisher` that holds `atom.create` and `atom.get` and nothing else (G8), and `role/builtin-app-reader` (`name: builtin-app-reader`, revision 17) that holds `atom.get` and `atom.list` alone for reading `@avioos` built-in apps (`the-files.md`, `FL14`). Do not widen or reuse `role/builtin-app-reader` elsewhere — everyone signed in holds it on `@avioos`; make your own role instead. Of
   the seed's other roles `role/owner` holds every permission, and granting that on
   `registry` would give sharing it too; `role/visitor` holds `address.open` alone, for the
   gateway.
