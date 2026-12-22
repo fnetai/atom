@@ -1,0 +1,49 @@
+name: probe-mac-lane
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.head_ref == 'probe/mac-lane-release'
+    runs-on: ${{ vars.RUNNER_MACOS }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with: { bun-version-file: .bun-version }
+      - name: tools
+        run: |
+          sw_vers; bun --version; id -un; bash --version | head -1
+          for t in gh jq openssl base64 security ditto git; do printf '%s: ' "$t"; command -v "$t" || echo MISSING; done
+          for t in notarytool stapler swiftc; do printf '%s: ' "$t"; xcrun -f "$t" || echo MISSING; done
+          for t in /usr/bin/codesign /usr/sbin/spctl /usr/bin/swiftc /usr/bin/plutil; do ls "$t" || echo "MISSING $t"; done
+          gh --version | head -1 || true; security list-keychains -d user || true
+      - name: build, sign with a throwaway certificate as release.yml does
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          mkdir -p dist
+          bun build --compile --target=bun-darwin-arm64 --splitting --minify-whitespace --minify-syntax --public-path / src/cli/main.ts --outfile dist/avioos-darwin-arm64
+          D="$(mktemp -d "${RUNNER_TEMP}/probe.XXXXXX")"; K="$D/p.keychain-db"; P="$(openssl rand -hex 24)"
+          trap 'security delete-keychain "$K" 2>/dev/null || true; security list-keychains -d user -s "${HOME}/Library/Keychains/login.keychain-db" 2>/dev/null || true; rm -rf "$D"' EXIT
+          printf '[req]\ndistinguished_name=dn\nx509_extensions=e\nprompt=no\n[dn]\nCN=probe throwaway\n[e]\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n' > "$D/c.cnf"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -config "$D/c.cnf" -keyout "$D/k.pem" -out "$D/c.pem" 2>/dev/null
+          openssl pkcs12 -export -inkey "$D/k.pem" -in "$D/c.pem" -out "$D/c.p12" -passout "pass:$P" -legacy 2>/dev/null || openssl pkcs12 -export -inkey "$D/k.pem" -in "$D/c.pem" -out "$D/c.p12" -passout "pass:$P"
+          security create-keychain -p "$P" "$K"; security set-keychain-settings -lut 21600 "$K"; security unlock-keychain -p "$P" "$K"
+          security import "$D/c.p12" -P "$P" -T /usr/bin/codesign -t cert -f pkcs12 -k "$K"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$P" "$K" >/dev/null
+          security list-keychains -d user -s "$K"
+          bun scripts/release/build-macos-bundle.ts --binary dist/avioos-darwin-arm64 --version 0.1.0-beta.9 --out-app dist/avioos.app
+          H=dist/avioos.app/Contents/Helpers/avioos-notify.app
+          ID="$(security find-identity "$K" | awk '/probe throwaway/{print $2; exit}')"
+          /usr/bin/codesign --force --sign "$ID" --keychain "$K" --options runtime "$H"
+          /usr/bin/codesign --force --sign "$ID" --keychain "$K" --options runtime --entitlements scripts/release/entitlements.plist dist/avioos.app
+          /usr/bin/codesign --verify --deep --strict --verbose=2 dist/avioos.app || true
+          /usr/bin/codesign -dv dist/avioos.app 2>&1 | grep -E 'Identifier|flags'
+          bun scripts/release/build-macos-bundle.ts --zip-only dist/avioos.app --out-zip dist/a.zip
+      - name: reach Apple's timestamp and notary services
+        run: |
+          curl -s -o /dev/null -m 15 -w 'timestamp %{http_code}\n' http://timestamp.apple.com/ts01 || true
+          curl -s -o /dev/null -m 15 -w 'notary %{http_code}\n' https://appstoreconnect.apple.com/notary/v2/submissions || true
