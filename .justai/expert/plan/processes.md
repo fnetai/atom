@@ -11,8 +11,10 @@ summary: |
   missing. Atom keeps a record of what it started and from what, follows the whole tree and not only its
   group, ends it in order and leaves nothing it can show to be its own, bounds what a tree may hold, shows
   it with the end of its output, and keeps a service running that an administrator turned on. Says where
-  Flownet stops and Atom starts, what Linux and macOS do not allow, what it would change in rules already
-  written, the threats, the parts in order, and what the owner decided.
+  Flownet stops and Atom starts, what Linux and macOS do not allow, the Part 2 OS trials and what follows
+  for PT2 (macOS unique IDs and best-effort NOTE_FORK worker; Linux PR_SET_CHILD_SUBREAPER and container
+  PID 1 targeted zombie reaping without waitpid(-1)), what it would change in rules already written, the
+  threats, the parts in order, and what the owner decided.
 
 queries:
   # Questions
@@ -38,6 +40,10 @@ queries:
   - "Can I limit the CPU of a flow?"
   - "Is a service always on or started when needed?"
   - "Can two Atoms run the same service?"
+  - "Does avioos reap zombie processes as PID 1 in a container?"
+  - "Why can't Atom use waitpid(-1) with Bun.spawn?"
+  - "How does PT2 track process trees on macOS and Linux?"
+  - "Does kqueue NOTE_FORK catch background forks under CPU load on macOS?"
   # Noun/keyword phrases
   - "process tree"
   - "service supervision restart backoff"
@@ -47,7 +53,10 @@ queries:
   - "keep Qdrant running with avioos"
   - "NOTE_FORK NOTE_TRACK macOS"
   - "PROC_PIDUNIQIDENTIFIERINFO"
+  - "p_uniqueid p_puniqueid flavor 17"
   - "PR_SET_CHILD_SUBREAPER Bun.spawn"
+  - "PID 1 zombie waitpid ECHILD"
+  - "@fnet/end-tree @fnet/shell-flow FNET_RUNS"
   - "PT1 PT2 PT3 PT4 PT5 PT6 PT7 PT8 PT9 PT10 PT11 PT12"
   # Paths
   - "plan/processes.md"
@@ -69,7 +78,7 @@ from its start to its end. This plan says what that means, part by part.
 | What happens to child processes when a flow ends, times out or is interrupted? | `call: bin:` ends its children itself: `SIGTERM`, up to five seconds, `SIGKILL`; each is in a group of its own on purpose (`call-a-node-binary-from-a-flow.md`) | How `shell:` and `fork:` clean up on Bun; that is being written with fnetai/cli#515, which records what they leave behind today |
 | How is a long-running program kept running? | `@fnet/service` hands it to launchd, systemd or Windows' service manager: register, start, stop, status, health, logs | Anything about a service that a host such as Atom keeps |
 | What does a host that runs flows do, and what does Flownet do? | "Flownet is the language and the tools; Atom is the place" (`what-is-atom.md`); isolation is the container's job (`how-is-atom-built.md`) | Who answers for a tree when the flow does not end it |
-| What do `@fnet/end-tree` and `@fnet/shell-flow` do for a step's tree, and what do they leave to the host? *(2026-12-22, Part 2)* | `@fnet/end-tree` (used by `@fnet/shell-flow`, `call: bin:`, and `pipeline:`) finds a step's tree by parent chain, macOS creator unique id, or `FNET_RUNS`, sends `SIGTERM`, waits 5 s, then `SIGKILL` (`end-a-process-and-everything-below-it.md`, `how-does-flownet-know-which-processes-are-its-own.md`). It leaves detached services, background children on normal exit, and on macOS a system binary behind two shells (`what-happens-to-the-programs-of-a-flow-when-it-is-told-to-end.md`) | Host-side cleanup after a crash or `SIGKILL`, macOS `NOTE_FORK` and flavor 17 limits, and Linux subreaper coexistence with `Bun.spawn` |
+| What do `@fnet/end-tree` and `@fnet/shell-flow` do for a step's tree, and what do they leave to the host? *(2026-12-22, Part 2)* | `@fnet/end-tree` (used by `@fnet/shell-flow`, `call: bin:`, and `pipeline:`) finds a step's tree by parent chain, macOS creator unique id, or `FNET_RUNS`, sends `SIGTERM`, waits 5 s, then `SIGKILL` (`end-a-process-and-everything-below-it.md`, `how-does-flownet-know-which-processes-are-its-own.md`). Today's published packages leave detached services, background children on a normal exit (changing under fnetai/cli#515 so `frun` ends everything it started however it ends — a flow in Atom does not run under `frun`, so Atom still ends what is left itself), and on macOS a system binary behind two shells (`what-happens-to-the-programs-of-a-flow-when-it-is-told-to-end.md`) | Host-side cleanup after a crash or `SIGKILL`, macOS `NOTE_FORK` and flavor 17 limits, and Linux subreaper coexistence with `Bun.spawn` |
 
 ## What is expected, and what is there
 
@@ -120,7 +129,7 @@ takes 10 to 36.
 
 | | Linux, a cgroup below Atom's unit | Linux without | macOS |
 | --- | --- | --- | --- |
-| A child whose parent ended before Atom saw it, and that left the group | held | found if Atom takes orphans to itself (`PR_SET_CHILD_SUBREAPER`, tried in part 2 below) | **direct orphan found via `PROC_PIDUNIQIDENTIFIERINFO`; unseen multi-hop chain cannot be proven without a fast `NOTE_FORK` worker** (tried in part 2 below) |
+| A child whose parent ended before Atom saw it, and that left the group | held | found if Atom takes orphans to itself (`PR_SET_CHILD_SUBREAPER`, tried in part 2 below) | **direct orphan found via `PROC_PIDUNIQIDENTIFIERINFO`; unseen multi-hop chain cannot be proven reliably (a fast `NOTE_FORK` worker catches it mostly, less under load)** (tried in part 2 below) |
 | Atom itself is killed | systemd ends all of it | PT12 | PT12, as far as it was seen |
 | A limit of memory | the kernel's | at a look: it can be over by all a program takes in between, which can be all there is (1 GiB was written in 75 ms here) | the same |
 | Disk, network, processor | not bounded; the processor can be (`cpu.max`) | not bounded | not bounded |
