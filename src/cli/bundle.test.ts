@@ -390,6 +390,9 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     let codesignCount = 0;
 
     let unloaded = false;
+    // How long the Atom told to end is still there, and until when.
+    let ending = 0;
+    let gone = 0;
     // Hybrid runner: executes real codesign, osascript (JXA renamex_np), and cp on macOS; mocks launchctl/lsregister!
     const runner: CommandRunner = (cmd, args, stdin, extraEnv) => {
       calls.push({ cmd, args });
@@ -412,10 +415,13 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
           ? defaultCommandRunner(cmd, args, stdin, extraEnv)
           : defaultCommandRunner("cp", ["-pR", args[1]!, args[2]!]);
       }
-      if (cmd === MACOS_LAUNCHCTL && args[0] === "bootout") unloaded = true;
+      if (cmd === MACOS_LAUNCHCTL && args[0] === "bootout") {
+        unloaded = true;
+        gone = Date.now() + ending;
+      }
       if (cmd === MACOS_LAUNCHCTL && args[0] === "bootstrap") unloaded = false;
       if (cmd === MACOS_LAUNCHCTL && args[0] === "print") {
-        return args[1]?.endsWith(".default") && !unloaded
+        return args[1]?.endsWith(".default") && (!unloaded || Date.now() < gone)
           ? { exitCode: 0, stdout: "state = running\npid = 999\n", stderr: "" }
           : { exitCode: 113, stdout: "", stderr: "not found" };
       }
@@ -467,8 +473,17 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
 
     // 1. Update v1 -> v2 via symlink `cliLink`: hidden `.avioos.previous` created (no `.app` duplicate!),
     // signature stays valid, legacy plist refreshed with AssociatedBundleIdentifiers, lsregister called!
-    const upd1 = await dispatch(["update", "--json"], baseCtx);
-    expect(upd1.exitCode).toBe(EXIT_OK);
+    // Its Atom takes longer to end than a person would be left waiting without a word; with `--json` nothing is said of it.
+    let heard = "";
+    ending = 2200;
+    const upd1 = await dispatch(["update", "--json"], {
+      ...baseCtx,
+      writeStderr: text => {
+        heard += text;
+      },
+    });
+    ending = 0;
+    expect([upd1.exitCode, upd1.stderr, heard]).toEqual([EXIT_OK, "", ""]);
     expect(JSON.parse(upd1.stdout)).toEqual({ updated: true, from: "1.0.0-dev.1", to: "1.0.0-dev.2" });
     expect(existsSync(join(appDir, "avioos.previous.app"))).toBe(false);
     expect(existsSync(prevApp)).toBe(true);

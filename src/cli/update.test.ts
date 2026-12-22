@@ -140,7 +140,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     const mock = mockRunner((cmd, args) => {
       const name = args.at(-1);
       if (cmd === "systemctl" && args[1] === "show") return { exitCode: 0, stdout: name === "avioos@off.service" ? "ActiveState=inactive\nMainPID=0\n" : "ActiveState=active\nMainPID=1234\n" };
-      return { exitCode: cmd === "systemctl" && args[1] === "restart" && name === "avioos@work.service" ? 1 : 0 };
+      return cmd === "systemctl" && args[1] === "restart" && name === "avioos@work.service" ? { exitCode: 1, stderr: "Transaction is destructive.\n" } : { exitCode: 0 };
     });
     let said = "";
     const ctx: DispatchContext = {
@@ -164,6 +164,9 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     for (const name of ["default", "work", "off"]) expect((await dispatch(["profile", "create", name, "--json"], ctx)).exitCode).toBe(EXIT_OK);
     expect((await dispatch(["feed", feedBase, "--json"], ctx)).exitCode).toBe(EXIT_OK);
 
+    const workLogs = join(profileDir("work", env, "linux"), "logs");
+    mkdirSync(workLogs, { recursive: true, mode: 0o700 });
+
     // A download that fails at a terminal: the failure begins on a line of its own, and nothing after it is said.
     cut = true;
     said = "";
@@ -186,6 +189,8 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       "avioos (work) was not restarted. Restart it with: avioos start --profile work",
       "",
     ]);
+
+    expect(readDailyLogs(workLogs).map(entry => entry.message)).toContain("system update: not restarted: Transaction is destructive.");
 
     // A program is told of it too, and hears nothing else.
     said = "";
@@ -211,6 +216,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     const fk = generateTestKeyPair();
     const fixtures = join(import.meta.dir, "..", "server", "fixtures");
     let said = "";
+    let atTerminal = true;
     let saidAtFirstRequest: string | null = null;
     const server = Bun.serve({
       hostname: "127.0.0.1",
@@ -220,12 +226,15 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
         saidAtFirstRequest ??= said;
         const bytes = readFileSync(join(relDir, new URL(req.url).pathname.split("/").pop()!));
         const quarter = Math.ceil(bytes.length / 4);
+        const paced = req.url.endsWith(".gz") && atTerminal;
         return new Response(
           new ReadableStream({
             async start(out) {
               for (let at = 0; at < bytes.length; at += quarter) {
                 out.enqueue(bytes.subarray(at, at + quarter));
-                await Bun.sleep(20);
+                // The next piece goes out when this one was said, however busy the machine is.
+                const percent = Math.floor((Math.min(at + quarter, bytes.length) / bytes.length) * 100);
+                for (let waited = 0; paced && !said.includes(` ${percent}%`) && waited < 5000; waited += 5) await Bun.sleep(5);
               }
               out.close();
             },
@@ -259,11 +268,11 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       expect((await dispatch(["update"], ctx)).exitCode).toBe(EXIT_OK);
       expect(saidAtFirstRequest as string | null).toBe("Looking for a newer avioos.\n");
       const percents = [...said.matchAll(/\rDownloading: (\d+)%/g)].map(found => Number(found[1]));
-      expect([percents[0], percents.at(-1)]).toEqual([0, 100]);
-      expect(percents.filter(percent => percent > 0 && percent < 100).length).toBeGreaterThanOrEqual(2);
+      expect([percents[0], percents.length, percents.at(-1)]).toEqual([0, 5, 100]);
       expect([programWhenPlacing, readFileSync(execPath, "utf8").includes("v2-binary")]).toEqual(["v1", true]);
 
       said = "";
+      atTerminal = false;
       expect((await dispatch(["update"], { ...ctx, env: { ...ctx.env, TERM: "dumb" } })).exitCode).toBe(EXIT_OK);
       expect([said.includes("\r"), said.includes("\nDownloading 1 MB.\n")]).toEqual([false, true]);
     } finally {
@@ -284,19 +293,22 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       const old = args.some(arg => arg.includes("com.avioos.old"));
       if (args[0] === "bootout") gone = true;
       if (args[0] === "print") return old && gone ? { exitCode: 113 } : { exitCode: 0, stdout: `state = running\npid = 77\nexit timeout = ${old ? 5 : 56}\n` };
+      if (args[0] === "kickstart" && args.at(-1)!.endsWith(".busy")) return { exitCode: 5, stderr: "Could not kickstart service: 5\n" };
       return { exitCode: args[0] === "bootstrap" ? 5 : 0 };
     });
     const steps: UpdateStep[] = [];
     const logged: string[] = [];
     const serviceCtx = { env, platform: "darwin" as const, execPath: join(home, "avioos"), uid: 501, user: "alice", runner: mock.runner };
-    expect(restartEach(serviceCtx, [profile("old"), profile("work")], step => steps.push(step), (p, line) => logged.push(`${p.name}: ${line}`))).toEqual({ restarted: ["work"], notRestarted: ["old"] });
+    expect(restartEach(serviceCtx, [profile("old"), profile("busy"), profile("work")], step => steps.push(step), (p, line) => logged.push(`${p.name}: ${line}`))).toEqual({ restarted: ["work"], notRestarted: ["old", "busy"] });
     expect(steps).toEqual([
       { at: "restarting", profile: "old", seconds: 56, waits: true },
       { at: "not_restarted", profile: "old", ran: true },
+      { at: "restarting", profile: "busy", seconds: 56, waits: true },
+      { at: "not_restarted", profile: "busy", ran: true },
       { at: "restarting", profile: "work", seconds: 56, waits: true },
     ]);
-    expect(logged).toEqual([expect.stringMatching(/^old: system update: not restarted: .*bootstrap/)]);
-    expect(mock.calls.filter(c => c.args[0] === "kickstart").map(c => c.args.at(-1))).toEqual(["gui/501/com.avioos.work"]);
+    expect(logged).toEqual([expect.stringMatching(/^old: system update: not restarted: .*bootstrap/), "busy: system update: not restarted: Could not kickstart service: 5"]);
+    expect(mock.calls.filter(c => c.args[0] === "kickstart").map(c => c.args.at(-1))).toEqual(["gui/501/com.avioos.busy", "gui/501/com.avioos.work"]);
   });
 
   test("DI10 at a terminal the download is one line, written over at each percent; elsewhere one plain line", () => {

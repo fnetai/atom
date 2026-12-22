@@ -61,6 +61,7 @@ import {
   secondsToStop,
   stopService,
   unsure,
+  type CommandResult,
   type CommandRunner,
   writeLaunchdPlist,
   type ServiceContext,
@@ -214,16 +215,26 @@ export function detectReleaseTarget(platform: NodeJS.Platform = process.platform
   throw new CliError("system.unsupported", `unsupported platform for updates: ${platform}`, { exitCode: EXIT_FAIL });
 }
 
+/** What the one who restarts a service is told: how long it may take, before it begins; and why it was refused. */
+export interface RestartHears {
+  before?: (seconds: number) => void;
+  refused?: (reason: string) => void;
+}
+
 /**
  * DI10, DI15: restarts a running local profile asynchronously (refreshing older macOS plists first). `self`: asked by that
  * profile's own Atom, which launchd ends when its agent is unloaded, before it could load it again: its agent is written for
  * the next time it is loaded, and Atom is restarted with the one that is. launchctl returns when the old one is gone, and Atom
  * hears that it is to stop only while it waits for nothing: so nothing waits for that launchctl.
  */
-export function restartRunningService(ctx: ServiceContext, profile: LocalProfile, self = false, before?: (seconds: number) => void): boolean {
+export function restartRunningService(ctx: ServiceContext, profile: LocalProfile, self = false, hears: RestartHears = {}): boolean {
   const status = queryServiceStatus(ctx, profile);
   if (!status.running) return false;
-  before?.(secondsToStop(ctx, profile, status));
+  hears.before?.(secondsToStop(ctx, profile, status));
+  const done = (res: CommandResult): boolean => {
+    if (res.exitCode !== 0) hears.refused?.(res.stderr.trim() || `exit ${res.exitCode}`);
+    return res.exitCode === 0;
+  };
   if (ctx.platform === "darwin") {
     if (needsLegacyPlistRefresh(ctx, profile, status.exitTimeout)) {
       if (!self) {
@@ -240,12 +251,11 @@ export function restartRunningService(ctx: ServiceContext, profile: LocalProfile
       start(MACOS_LAUNCHCTL, again);
       return true;
     }
-    return ctx.runner(MACOS_LAUNCHCTL, again).exitCode === 0;
+    return done(ctx.runner(MACOS_LAUNCHCTL, again));
   }
   if (ctx.platform === "linux") {
     const unit = systemdUnitName(profile.name);
-    const res = ctx.runner("systemctl", ["--user", "restart", "--no-block", unit]);
-    return res.exitCode === 0;
+    return done(ctx.runner("systemctl", ["--user", "restart", "--no-block", unit]));
   }
   return false;
 }
@@ -266,9 +276,12 @@ export function restartEach(
     let ran = false;
     let again = false;
     try {
-      again = restartRunningService(ctx, p, false, seconds => {
-        ran = true;
-        say({ at: "restarting", profile: p.name, seconds, waits: ctx.platform === "darwin" });
+      again = restartRunningService(ctx, p, false, {
+        before: seconds => {
+          ran = true;
+          say({ at: "restarting", profile: p.name, seconds, waits: ctx.platform === "darwin" });
+        },
+        refused: reason => log(p, `system update: not restarted: ${reason}`),
       });
     } catch (error) {
       if (!(error instanceof CliError)) throw error;
