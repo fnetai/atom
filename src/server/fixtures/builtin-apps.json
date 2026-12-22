@@ -10,5 +10,9 @@
   "yaml@1.0.0": {
     "archive": "sha256-aa3601fbc02dfa1a143ba83f2660d2bdf82aa44153e6fad1f7b447d5f6e7defe",
     "manifest": "sha256-3ca59e8ee979322572ea35a61f5f78575cea985ded342fa3e2dcd976146b8561"
+  },
+  "markdown@1.0.0": {
+    "archive": "sha256-ce2d77d43a9d34ed1179f12893cfcd7dc9b3a4d529fe63c293d415bb7c39dba9",
+    "manifest": "sha256-e22b4b64b77497eab899e910fd0574aa2f41ee8962d63eaf173f52d7c9c35137"
   }
 }

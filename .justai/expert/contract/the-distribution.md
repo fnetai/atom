@@ -86,7 +86,7 @@ code and rules; **atoms** are what is kept in it ("avioos's atoms"). On a person
 on many machines still).
 
 Atom is already one program (SH21): about 90 MB on macOS (arm64) and 110 MB on Linux (x64),
-most of it Bun's runtime, with the seed, the shell, and the byte-deterministic built-in `@avioos` app archives (`FL13`–`FL15`) inside, needing nothing beside it (a
+most of it Bun's runtime, with the seed, the shell, and the byte-deterministic built-in `@avioos` app archives (`FL13`–`FL16`) inside, needing nothing beside it (a
 download, compressed, is a little under half of that). What was missing is everything around it:
 - how a person gets it;
 - how it runs as a service;
@@ -227,5 +227,5 @@ The same program serves all three.
 - `the-shell-and-its-apps.md`: SH21
 - `the-store-and-its-upgrades.md`: ST5, ST6, ST12
 - `the-seed-upgrades.md`: SU1 to SU9, what an update brings to the seed
-- `the-files.md`: FL9, FL10, FL13 to FL15 (built in Parts 3 and 5: seed revision 17 / store format 13, `registry/avioos`, built-in `@avioos/{text,json,yaml}` archives `SH21`, and rollback reconciliation); planned FL16 (Part 6, `@avioos/markdown`)
+- `the-files.md`: FL9, FL10, FL13 to FL16 (built in Parts 3, 5, and 6: seed revision 17 / store format 13, `registry/avioos`, built-in `@avioos/{text,json,yaml,markdown}` archives `SH21`, and rollback reconciliation)
 - `who-is-asking.md`: A10, A23, A27, A33, A34, A37, A38, A40 to A43, A47, A55, A56

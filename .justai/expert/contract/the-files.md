@@ -13,9 +13,9 @@ tags:
   - security
 
 summary: |
-  "One tree and Files" chapter contract (rules FL1 to FL18 for #193 and #195; Parts 1 to 5 built:
-  FL1 to FL15, seed revision 17, and store format 13, completing #193 plus core file types, search,
-  MCP file tools, and built-in `@avioos/{text,json,yaml}` apps for #195; Part 6 designed for #195). Everything lives and is shown in one tree: the inspector separates Info from Content
+  "One tree and Files" chapter contract (rules FL1 to FL18 for #193 and #195; Parts 1 to 6 built:
+  FL1 to FL16, seed revision 17, and store format 13, completing #193 and #195; FL17 wiki-links
+  designed for later). Everything lives and is shown in one tree: the inspector separates Info from Content
   (FL1), system roots are hidden by default with a per-user toggle stored in `user.prefs` (FL2),
   protected folders (`system/vault`, `system/agents`, `held`) stay behind W14 with one narrow
   session-only locked listing that opens their apps (FL3, FL4), `atom.file` and its subtypes
@@ -39,7 +39,7 @@ queries:
   - "How does Atom prevent YAML alias bombs and Markdown XSS?"
   - "How do wiki-links and backlinks work across renames?"
   - "How does search index atom.file text and markdown frontmatter?"
-  - "How do I edit a text, JSON or YAML file in Atom?"
+  - "How do I edit a text, JSON, YAML, or Markdown file in Atom?"
   - "How do I turn off a built-in app?"
   - "How do I change or release a built-in app?"
 
@@ -68,6 +68,9 @@ queries:
   - "@avioos/json"
   - "@avioos/yaml"
   - "@avioos/markdown"
+  - "CodeMirror"
+  - "marked"
+  - "DOMPurify"
   - "registry/avioos"
   - "builtin: true"
   - "builtin:disabled"
@@ -100,7 +103,7 @@ queries:
 
 # One tree and Files
 
-**Status: Parts 1–5 built (`FL1`–`FL15`, seed revision 17, store format 13 — completing `#193` plus core file types, search, MCP file tools, and built-in `@avioos/{text,json,yaml}` apps for `#195`); Part 6 designed (`#195`).** Rules `FL1` to `FL18` define the contract and threat
+**Status: Parts 1–6 built (`FL1`–`FL16`, seed revision 17, store format 13 — completing `#193` and `#195`; `FL17` wiki-links designed for later).** Rules `FL1` to `FL18` define the contract and threat
 model. Parts 1 to 6 implement these rules incrementally, each citing the rules it builds and adding
 the tests listed under *Where it will be tested*.
 
@@ -188,7 +191,7 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 | | - **`tree({ path? \| id?, depth?, limit? })`** (`readOnlyHint: true`): requires `atom.list` + `atom.get` within allowed places; defaults root to caller's user directory when both `path` and `id` are omitted. `depth` integer `1..5` (default `2`, hard max `N = 5`); `limit` `1..200` (default `100`); bounded to at most `1,000` kernel atom visits total (`SC11`), omitting `W14` secret folders, `settings/sign-in`, `MC8`-banned subtrees, and unreadable subtrees (`W3`), returning `{ trusted: { root_id, depth, count, truncated }, untrusted_data: { nodes: [{ id, name, type, path, has_children }] } }` capped at `64 KiB` (`MC9`). |
 | | - **`grep({ pattern, path?, id?, case_sensitive?, limit? })`** (`readOnlyHint: true`): requires `atom.get` + `atom.list` within allowed places (defaults root to caller's user directory when both `path` and `id` are omitted; passing both is `400 input.invalid`). Matches **fixed literal substrings** (`pattern` 1–128 non-control characters; `case_sensitive` boolean defaulting to `false`; no arbitrary JS `RegExp` backtracking, eliminating ReDoS). `limit` `1..50` (default `20`); bounded by **all three** ceilings simultaneously: at most **`1,000` total kernel atoms visited** (preventing DoS over huge non-file or unreadable subtrees when punctuation bypasses `SR` pre-filtering), at most **`500` readable `atom.file*` atoms scanned**, and at most **`16 MiB` total text inspected** (setting `truncated: true` when any cap stops early). When `SR` word-index pre-filtering is used, every candidate is still filtered strictly to descendants of the resolved root, `scope.atoms`/`AG2`, and `W3`/`W14`/`MC8` readability. Returns `{ trusted: { root_id, count, truncated }, untrusted_data: { matches } }` where each match carries `{ id, path, name, line, snippet }` (`snippet <= 200` chars, `plainTextShown` + Unicode-Tag escaped, `64 KiB` total `MC9` envelope). Counts against both `SR11`'s `10/s` per-user search rate limit (`MC10`) and `MC10`'s `60/min` MCP rate limit. |
 
-### Built-in `@avioos` apps (Part 5 built; Part 6 designed)
+### Built-in `@avioos` apps (Parts 5–6 — built)
 
 | Rule | |
 | --- | --- |
@@ -240,7 +243,7 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 | **Part 3** (built) | `atom.file` + `markdown`/`text`/`json`/`yaml` types, bounded YAML/JSON parsing, search indexing, seed upgrade (rev 16), store format 11 → 12 | `FL5`–`FL10`, `FL18` | Kernel Reviewer, Security Reviewer, Contract Keeper, Install Keeper |
 | **Part 4** (built) | MCP file tools (`file_read`, `file_write`, `tree`, `grep`) + batched `KernelReader` scan helper | `FL11`, `FL12`, `FL18` | Security Reviewer, Kernel Reviewer, Contract Keeper |
 | **Part 5** (built) | Built-in `@avioos` apps mechanism (`builtin: true`, deterministic binary embedding, store format 12 → 13) + `@avioos/text`, `@avioos/json`, `@avioos/yaml` | `FL10`, `FL13`–`FL15`, `FL18` | Security Reviewer, Platform Verifier, Kernel Reviewer, Design Director, Install Keeper |
-| **Part 6** | `@avioos/markdown` app (CodeMirror 6, CommonMark, DOMPurify, frontmatter form, mobile-first, lazy) + `how-is-atom-built.md` update | `FL16`, `FL18` | Design Director (leads), Security Reviewer, Platform Verifier, Install Keeper |
+| **Part 6** (built) | `@avioos/markdown` app (CodeMirror 6, CommonMark, DOMPurify, frontmatter form, mobile-first, lazy) + `how-is-atom-built.md` update | `FL16`, `FL18` | Design Director (leads), Security Reviewer, Platform Verifier, Install Keeper |
 
 ## What other rules gain
 
@@ -260,7 +263,7 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 | `the-distribution.md` (intro, `DI10`, `Related`) | Notes built-in `@avioos` app archives carried inside `avioos` (`FL13`, `SH21`), bidirectional built-in app reconciliation on `avioos rollback`, and Format 12/13 store rollback behavior (`FL9`, `FL10`, `FL14`). |
 | `the-api.md` (`W1`, `W2`, `W13`, `W14`, `W17`) | Adds `GET`/`PUT /api/v1/me/prefs` (`FL2`) and session-only `GET /api/v1/protected/:id/children` (`FL3`) to `W1` and `W13` (pre-auth `Origin: null` refusal including `OPTIONS`), places `FL6`–`FL8` file validation after `W3`/`W4` in `W2`, confirms `W14` unchanged, and reserves `registry/avioos` in `W17` (Format 13). |
 | `failures.md` | Adds `413 file.too_large` (`FL6`), `400 file.blob_unsupported` (`FL6`), and `400 file.schema_invalid` (`FL8`, solely on invalid `config.schema` or schema-attached parse/validation failures), built in Part 3. |
-| `../where-is-atom-today.md` & `../expert.md` | Indexes `the-files.md` (Parts 1–5 built: `FL1`–`FL15`, seed revision 17, store format 13; Part 6 designed: `FL16`, 9-threat security model). |
+| `../where-is-atom-today.md` & `../expert.md` | Indexes `the-files.md` (Parts 1–6 built: `FL1`–`FL16`, seed revision 17, store format 13, 9-threat security model; `FL17` wiki-links designed for later). |
 
 ## Where it will be tested
 
@@ -279,11 +282,11 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 - **Part 4 (`src/server/mcp-files.test.ts`):**
   - `file_read`, `file_write`, `tree`, `grep` over `/mcp`: `path`/`id` mutual exclusion and defaults, path traversal (`..`, `.`, `//`, `\`, trailing `/`, `%2e%2e` non-decoding, NUL/BiDi/Tag, `> 64` depth), `W3`/`W14`/`MC8` bans (reads and writes), same-`WriteTx` `file_write` atomicity, hidden-leaf `W3` non-oracle, `revision` on missing path refusal, `revision` conflict (`atom.changed`), omitted `type`/`content_type` preservation on update, exact `file_write` `outputSchema`, agent places (`AG2`), held calls (`AG9` + `512 KiB` cap), put-back trail (`AG13`), rates (`AG17`/`SR11`/`MC10`), `MC9` framing (`content_type` in `untrusted_data` + `plainTextShown` + Unicode-Tag escaping), and `grep` fixed-string (`case_sensitive` default `false`) + `1,000` visited-atom / `500` file / `16 MiB` caps.
 - **Part 5 (`src/server/builtin-apps.test.ts`, `scripts/ci/builtin-pins.test.ts`, `src/server/watch.test.ts`, `src/kernel/store.test.ts`, `src/server/seed-upgrades.test.ts`, `src/server/one-program.test.ts`):**
-  - `@avioos` and look-alike (`@avio-os`, `@avio_os`, `@avio.os`) HTTP publish/upload/yank/withdraw/flow writes refused (`409 atom.kept`, including `F2` order before body/404/403 while guest gets `403`), backed by store format **12 → 13** (older binary refuses Format-13 store); `SU3` excludes `registry/avioos` and `SU4` rejects user-squatted `registry/avioos` (fails closed); upgrading a Format-12 store that already has a user-made `reader` role still adds `role/builtin-app-reader` and lets ordinary signed-in users list and open all three built-in apps; upgrading a Format-12 store that already has a user-made `builtin-app-reader` role fails closed, logs the metadata-only startup warning (`group/authenticated lacks atom.get and atom.list on registry/avioos`), and recovers cleanly once an administrator grants a read role in `rbac/registry/avioos`.
+  - `@avioos` and look-alike (`@avio-os`, `@avio_os`, `@avio.os`) HTTP publish/upload/yank/withdraw/flow writes refused (`409 atom.kept`, including `F2` order before body/404/403 while guest gets `403`), backed by store format **12 → 13** (older binary refuses Format-13 store); `SU3` excludes `registry/avioos` and `SU4` rejects user-squatted `registry/avioos` (fails closed); upgrading a Format-12 store that already has a user-made `reader` role still adds `role/builtin-app-reader` and lets ordinary signed-in users list and open all four built-in apps; upgrading a Format-12 store that already has a user-made `builtin-app-reader` role fails closed, logs the metadata-only startup warning (`group/authenticated lacks atom.get and atom.list on registry/avioos`), and recovers cleanly once an administrator grants a read role in `rbac/registry/avioos`.
   - Byte-deterministic `.tgz` packing verified across rebuilds (tar headers + gzip OS byte fixed at `0x03`) and pinned against `src/server/fixtures/builtin-apps.json` (`{ archive, manifest }` covering archive bytes plus `entry`, `icon`, `opens`, `asks`, `defaults`, checked inside the build macro on every build host and append-only against `main` via `scripts/ci/builtin-pins.ts` on pull requests, with the merge queue verifying both Ubuntu and macOS); startup sync serialized under `withUpgradeLock` publishes embedded `@avioos/{text,json,yaml}` with manifest-verified `builtin: true` (unforgeable via `SH6` or crafted `ST8` snapshot import); entry-level admin `{ app: false }` and `{ app: true, ... }` require `A27` proof (`401 sign_in.again` without proof); `{ app: false }` persists across restarts, upgrades, AND `avioos rollback` (triggering `LV5` `apps: true` live updates on `builtin:disabled`, and cleared by explicit admin re-enable); entry-level narrowed grants (`builtin:grants`) revoke prior consents/tokens via `forgetApp`, survive upgrades AND `avioos rollback`, keep newly added manifest permissions out until allowed, and clear when full asks are restored; `SH20` verifies missing `permission/app.grant` refuses token creation (`400 permission.unknown`) while an administrator session still lets an app; bidirectional reconciliation retires both older and newer built-in marks via `SH16` `forgetApp` on upgrade and `avioos rollback` without withdrawing versions; independent app versions preserve user consents across unrelated CLI updates; non-admin users list and open built-in apps through `SH7`/`SH8`/`SH10`/`SH13` with zero sandbox shortcuts; admin defaults and user choices win over built-in defaults (`SH12`); compiled single binary (`SH21`) carries all built-in apps within `DI14` size/idle bounds; Text/JSON/YAML editors preserve `\r\n`/BOM, handle `412 atom.changed` recovery, read-only mode, `400 file.schema_invalid`, load-failure retry, WCAG AA contrast/icons, and phone/desktop layouts.
-- **Part 6 (`src/server/shell-markdown.test.ts`, `src/server/shell-design.test.ts`):**
-  - `@avioos/markdown` editor + live preview + frontmatter form in light/dark at `390×844` (`Write`/`Preview`/`Fields` single-pane) and `1280×800` (split view) (`UX2` 17px/15px/13px, `UX3` 44×44, `UX4` AA contrast, `SH4` Home payload `<= 150 KiB`, gzipped archive `<= 512 KiB`, `\r\n`/BOM preservation, `412 atom.changed` recovery, read-only mode, `frontmatter_error` graceful yield).
-  - Markdown XSS suite (`<script>`, `<img onerror>`, `<svg onload>`, `style="..."`, `<a download>`, `javascript:`/`data:`/`blob:` links, `data:image/svg+xml`, HTML forms, external tracking images) blocked by DOMPurify + `SH8` CSP + origin-less sandbox.
+- **Part 6 (`src/server/shell-markdown.test.ts`, `src/server/builtin-apps.test.ts`, `src/server/one-program.test.ts`, `src/server/seed-upgrades.test.ts`):**
+  - `@avioos/markdown` CodeMirror 6 editor + live preview + structured frontmatter form in light/dark at `390×844` (`Write`/`Preview`/`Fields` single-pane switcher) and `1280×800` (split view with visible `Preview`/`Fields` switcher) (`UX2` 17px/15px/13px, `UX3` 44×44, `UX4` AA contrast, keyboard focus/tablist navigation, `SH4` Home payload `<= 150 KiB` verified in `one-program.test.ts` and `shell.test.ts`, gzipped archive `<= 512 KiB`, direct CodeMirror editing + `Mod-s` save with `\r\n`/BOM preservation, `412 atom.changed` recovery, `413 file.too_large`, read-only mode, `frontmatter_error` graceful yield).
+  - Markdown XSS suite (`<script>`, `<img onerror>`, `<svg onload>`, `style="..."`, `<a download>`, mixed-case `HTTPS://` links, `javascript:`/`data:`/`blob:` links, `data:image/svg+xml`, HTML forms, external tracking images) blocked by DOMPurify + `SH8` CSP + origin-less sandbox.
 
 ## Related
 
