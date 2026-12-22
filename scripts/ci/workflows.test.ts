@@ -333,7 +333,7 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(signMacRuns).toContain("grep -o '<key>'");
     expect(signMacRuns).toContain("xcrun stapler staple");
     expect(signMacRuns).toContain('codesign --verify --deep --strict -R "${PINNED_REQ}"');
-    expect(signMacRuns).toContain("/usr/sbin/spctl --assess");
+    expect(signMacRuns).toMatch(/spctl --status \| grep -q 'assessments enabled'\n\s*\/usr\/sbin\/spctl --assess/);
 
     // AG15, DI15: release.yml signs nested avioos-notify.app FIRST (inside-out) with Hardened Runtime,
     // secure timestamp, and ZERO entitlements, verifies pinned com.avioos.avioos.notify requirement,
@@ -431,6 +431,23 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(relStripped).not.toContain("darwin-x64");
     expect(relStripped).not.toContain("macos-15-intel");
     expect(relStripped).toContain("macos-26");
+    // DI6, RT3 (#234): both Mac jobs run on fnetai's own macOS lane, or on GitHub's without the variable. The build reads no
+    // secret and has no environment; the one job that signs waits for the approval of `release`.
+    for (const wf of [readWorkflow("release.yml").parsed, readWorkflow("dev-release.yml").parsed]) {
+      expect(JSON.stringify(wf.jobs?.build)).toContain("vars.RUNNER_MACOS || 'macos-26'");
+      expect(JSON.stringify(wf.jobs?.build)).not.toMatch(/\bsecrets\b|"environment"/);
+      expect(JSON.stringify((wf as { env?: unknown }).env ?? null)).not.toMatch(/\bsecrets\b/);
+    }
+    const signs = readWorkflow("release.yml").parsed.jobs?.["sign-and-publish"];
+    // A job that holds a signing key takes Bun itself, never the copy that another job may have written to the cache.
+    for (const file of ["release.yml", "dev-release.yml", "refresh-freshness.yml"]) {
+      for (const job of Object.values(readWorkflow(file).parsed.jobs ?? {})) {
+        if (!/SIGNING_KEY/.test(JSON.stringify(job))) continue;
+        const buns = (job.steps ?? []).filter(step => step.uses?.startsWith("oven-sh/setup-bun@"));
+        expect([file, buns.length, buns.every(step => (step.with as Record<string, unknown> | undefined)?.["no-cache"] === true)]).toEqual([file, 1, true]);
+      }
+    }
+    expect([signs?.["runs-on"], signs?.environment]).toEqual(["${{ vars.RUNNER_MACOS || 'macos-26' }}", "release"]);
 
     // End-to-end RT10/RT12 verification: train.ts refuses a real lightweight git tag and an annotated tag with wrong heading.
     const scratch = mkdtempSync(join(tmpdir(), "atom-rt12-git-"));

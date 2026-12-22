@@ -178,7 +178,7 @@ Each program archive (`.gz` on Linux and `.zip` on macOS) also carries a GitHub 
 gh attestation verify <file> -R fnetai/atom --signer-workflow fnetai/atom/.github/workflows/release.yml
 ```
 
-(For `dev` builds, pass `--signer-workflow fnetai/atom/.github/workflows/dev-release.yml`.)
+(For `dev` builds, pass `--signer-workflow fnetai/atom/.github/workflows/dev-release.yml`. The archives of a release are attested on fnetai's own machine, so `--deny-self-hosted-runners` refuses them.)
 
 ## Working on it
 

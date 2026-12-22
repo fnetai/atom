@@ -9,6 +9,7 @@ name: release
 #   `release` environment, which requires a person's approval before it reads the release signing
 #   keys or the Apple Developer ID credentials. A release therefore asks for one approval. The
 #   `container` job reads no environment secret and runs only after that job.
+# - Its Mac jobs run on fnetai's own macOS lane (`vars.RUNNER_MACOS`), or on `macos-26` without it (#234, RT3).
 # - Gated on repository variable `RELEASE_ENABLED == 'true'` so workflows skip cleanly until
 #   the signing environments and secrets are configured.
 on:
@@ -74,7 +75,8 @@ jobs:
             alpine_platform: linux/arm64
           - target: darwin-arm64
             bun_target: bun-darwin-arm64
-            os: macos-26
+            # RT3: fnetai's own macOS lane; without the variable, GitHub's. This job reads no secret.
+            os: ${{ vars.RUNNER_MACOS || 'macos-26' }}
             musl: false
     runs-on: ${{ matrix.os }}
     steps:
@@ -132,7 +134,9 @@ jobs:
     # The one job of a release that a person approves (`release` environment): it signs,
     # notarizes and publishes in one place, so a release asks for one approval, not one per job.
     environment: release
-    runs-on: macos-26
+    # The owner's decision (#234): on fnetai's own macOS lane, in a VM made for this one job; without the variable, GitHub's.
+    runs-on: ${{ vars.RUNNER_MACOS || 'macos-26' }}
+    timeout-minutes: 60
     permissions:
       contents: write
       id-token: write
@@ -145,6 +149,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
+          # Bun itself, not the copy another job left in the cache: it runs with the signing keys (DI6).
+          no-cache: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: bin-darwin-arm64
@@ -288,6 +294,8 @@ jobs:
 
           xcrun stapler staple "${APP}"
           xcrun stapler validate "${APP}"
+          # With Gatekeeper off, as an image for CI may have it, spctl accepts anything.
+          /usr/sbin/spctl --status | grep -q 'assessments enabled'
           /usr/sbin/spctl --assess --type execute --verbose=2 "${APP}"
           /usr/bin/codesign --verify --deep --strict -R "${PINNED_REQ}" "${APP}"
           /usr/bin/codesign --verify --strict -R "${HELPER_PINNED_REQ}" "${HELPER_APP}"

@@ -90,7 +90,8 @@ jobs:
             alpine_platform: linux/arm64
           - target: darwin-arm64
             bun_target: bun-darwin-arm64
-            os: macos-26
+            # RT3: fnetai's own macOS lane; without the variable, GitHub's. This job reads no secret.
+            os: ${{ vars.RUNNER_MACOS || 'macos-26' }}
             musl: false
     runs-on: ${{ matrix.os }}
     steps:
@@ -196,6 +197,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
+          # Bun itself, not the copy another job left in the cache: it runs with the signing keys (DI6).
+          no-cache: true
       - name: Download all 5 dev targets
         run: mkdir -p release-in release-out
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

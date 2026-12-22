@@ -26,6 +26,9 @@ queries:
   - "How many approvals does a release need?"
   - "release.yml is waiting for approval"
   - "When do nightly dev builds run?"
+  - "Where is a release signed?"
+  - "release.yml is queued and no Mac takes it"
+  - "What do I do when the macOS lane is off?"
 
   # Noun/keyword phrases
   - "make-keys.ts"
@@ -36,6 +39,7 @@ queries:
   - "AVIOOS_RELEASE_SIGNING_KEY"
   - "APPLE_DEVELOPER_ID_CERT_P12"
   - "RELEASE_ENABLED"
+  - "RUNNER_MACOS"
   - "Fixes: #"
   - "Patch: security"
   - "Patch: data-loss"
@@ -249,6 +253,21 @@ gh variable set DEV_RELEASE_ENABLED -R fnetai/atom --body true
 gh variable set FRESHNESS_ENABLED   -R fnetai/atom --body true
 ```
 
+### 6b. Where the Mac jobs run (`RUNNER_MACOS`, RT3)
+
+The Mac jobs of `release.yml` (`build`, `sign-and-publish`) and `dev-release.yml` (`build`) run on fnetai's own macOS lane when the repository variable `RUNNER_MACOS` names it, and on GitHub's `macos-26` when it is not set. So whoever may change this variable decides which machine the signing keys enter. `install-check.yml` always runs on GitHub's machines.
+
+**A Mac job stays "queued".** First see whether the lane is only busy: it runs the merge queue's Mac tests too. If it is off, the job does not move to GitHub by itself. Unset the variable, then cancel the run and run it again (a job that waits keeps the machine it asked for; that a second run reads the changed variable was not tried yet):
+
+```sh
+gh variable delete RUNNER_MACOS -R fnetai/atom
+gh run list -R fnetai/atom -w release.yml --limit 1
+gh run cancel <run id> -R fnetai/atom
+gh run rerun <run id> -R fnetai/atom
+```
+
+Approve the `release` deployment again. For a dev build, cancel the run of `test.yml` and start a new one with `gh workflow run test.yml -R fnetai/atom --ref main`. While the variable is not set, the merge queue's Mac tests run on `macos-26` too. When the lane is back: `gh variable set RUNNER_MACOS -R fnetai/atom --body fnetai-macos-arm64`.
+
 ---
 
 ## 7. Clean up local copies
@@ -263,7 +282,7 @@ rm -rf "$KEYS_DIR"
 
 ## Cutting a beta or stable release (RT7 to RT10)
 
-A beta or stable release asks for one approval: the `release` environment deployment of `release.yml`'s one job `sign-and-publish`, which signs, notarizes and publishes. The container image follows without another approval.
+A beta or stable release asks for one approval: the `release` environment deployment of `release.yml`'s one job `sign-and-publish`, which signs, notarizes and publishes. It runs on fnetai's own macOS lane (`vars.RUNNER_MACOS`), in a VM made for that one job and destroyed after it, or on GitHub's `macos-26` when the variable is not set (6b). The Developer ID certificate, the notary key and the release keys enter that machine only after the approval. The container image follows without another approval.
 
 Nightly `dev` builds run automatically from `test.yml` once a night (or via `workflow_dispatch` on `main`) when `main` passed the full suite and moved since the newest `dev-N` tag (`RT7`).
 
