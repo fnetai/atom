@@ -9,6 +9,7 @@ import { readable, type AskerOf } from "../atoms";
 import { bodyOf, type Guard, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
 import { consent, consented, needsConsent } from "./consent";
+import { manifestFor, type BuiltinAppSpec } from "./builtin";
 import { appById, type App } from "./marks";
 import { appsFor } from "./list";
 import { openFor } from "./tokens";
@@ -31,8 +32,8 @@ function saidBy(body: JsonObject): { atom: string; consent: string | null } {
 }
 
 /** SH10: the app, and the atom the one who asks may get, of a type it opens or one it extends; else not there alike. */
-async function found(kernel: KernelReader, asker: Asker, id: string, atomId: string): Promise<{ app: App; atom: Atom }> {
-  const app = await appById(kernel, id);
+async function found(kernel: KernelReader, asker: Asker, id: string, atomId: string, manifest: readonly BuiltinAppSpec[]): Promise<{ app: App; atom: Atom }> {
+  const app = await appById(kernel, id, manifest);
   const atom = await readable(kernel, asker, await kernel.get(atomId));
   if (app === null || atom === null || (await appsFor(kernel, [app], atom)).length === 0) throw new AtomError("atom.not_found");
   return { app, atom };
@@ -47,8 +48,9 @@ export function openApp(at: Opening): Handler {
     if (asker.how !== "session" || asker.session === undefined) throw new AtomError("session.unknown");
     at.guard(req, asker);
     const said = saidBy(await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large"));
+    const manifest = manifestFor(kernel);
     const opened = await writingAs(kernel, asker, async tx => {
-      const { app, atom } = await found(tx, asker, params.id!, said.atom);
+      const { app, atom } = await found(tx, asker, params.id!, said.atom, manifest);
       let permissions = app.let.grants.filter(grant => READING.includes(grant));
       if (await needsConsent(tx, app, atom)) {
         if (!(await consented(tx, asker.user, app, atom))) {
@@ -60,7 +62,7 @@ export function openApp(at: Opening): Handler {
         }
         permissions = [...app.let.grants];
       }
-      const made = await openFor(tx, asker.user, asker.session!, app.mark.id, atom.id, permissions);
+      const made = await openFor(tx, asker.user, asker.session!, app.mark.id, atom.id, permissions, Date.now(), manifest);
       return { ...made, app: app.mark.id };
     });
     return answer({ frame: `/api/v1/apps/${opened.app}/frames/${opened.key}/`, token: opened.token, ends: new Date(opened.ends).toISOString() });

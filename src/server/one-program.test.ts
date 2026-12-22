@@ -280,6 +280,44 @@ describe("SH21 Atom as one program", () => {
 
     ws.close(1000);
 
+    // FL13, FL14, SH21, DI14: built-in `@avioos/{text,json,yaml}` apps are embedded in the single
+    // binary, synced on startup without repo files beside the binary, and serve icons & frame assets.
+    const builtinList = await fetch(`${origin}/api/v1/apps`, { headers: { cookie } });
+    expect(builtinList.status).toBe(200);
+    const builtinApps = ((await builtinList.json()) as { apps: Array<{ id: string; scope: string; name: string; version: string; icon: string | null }> }).apps.filter(
+      a => a.scope === "@avioos",
+    );
+    expect(builtinApps.map(a => a.name).sort()).toEqual(["json", "text", "yaml"]);
+    for (const app of builtinApps) {
+      expect(app.icon).not.toBeNull();
+      const iconRes = await fetch(`${origin}${app.icon}`, { headers: { cookie } });
+      expect(iconRes.status).toBe(200);
+      expect(iconRes.headers.get("content-type")).toBe("image/svg+xml");
+      const verRes = await fetch(`${origin}/api/v1/registry/@avioos/${app.name}/${app.version}`, { headers: { cookie } });
+      expect(verRes.status).toBe(200);
+      const verBody = (await verRes.json()) as { version: { files: { build: { size: number } } } };
+      expect(verBody.version.files.build.size).toBeLessThanOrEqual(64 * 1024);
+    }
+    const meRes = await fetch(`${origin}/api/v1/me`, { headers: { cookie } });
+    const meBody = (await meRes.json()) as { directory: string | { id: string } };
+    const myDirId = typeof meBody.directory === "string" ? meBody.directory : meBody.directory.id;
+    const textFile = await ask("POST", "/api/v1/atoms", {
+      parent_id: myDirId,
+      doc: { name: "hello.txt", type: "atom.file.text", text: "from compiled binary" },
+    });
+    expect(textFile.status).toBe(201);
+    const textApp = builtinApps.find(a => a.name === "text")!;
+    const openedText = await fetch(`${origin}/api/v1/apps/${textApp.id}/open`, {
+      method: "POST",
+      headers: { ...json, cookie, "x-atom-guard": guard },
+      body: JSON.stringify({ atom: textFile.body.id, consent: textFile.body.id }),
+    });
+    expect(openedText.status).toBe(200);
+    const { frame: textFrame } = (await openedText.json()) as { frame: string };
+    const bundleRes = await fetch(`${origin}${textFrame}dist/app/esm/index.js`);
+    expect(bundleRes.status).toBe(200);
+    expect(await bundleRes.text()).toContain("createApp");
+
     // Server stack traces stay readable in the compiled program (no identifier minification): trigger a 502
     // `provider.unreachable` in `src/server/oidc.ts` against Atom's own loopback port and verify the stderr
     // log line still names the server functions (`fetched` and `askDiscovery`).

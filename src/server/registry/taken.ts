@@ -14,6 +14,8 @@ import { answer, type Handler, type Params } from "../serve";
 import { isAdministrator } from "../store/users";
 import { changedBy, namedBy, onlyKeys, signedIn, versionBy, type Registry } from "./asked";
 import { gone, release } from "./files/waiting";
+import { refuseBuiltinScope } from "./kept";
+import { isBuiltinScope } from "./names";
 import { MARK, markName, placeOf, type Mark } from "./places";
 import { shownWhole } from "./shown";
 
@@ -41,8 +43,12 @@ async function mark(kernel: KernelWriter, asker: Asker, entry: Atom, version: At
 export function yank(at: Registry): Handler {
   return async (req, params) => {
     const asker = await changedBy(at, req);
-    namedBy(params);
+    const { scope } = namedBy(params);
     versionBy(params);
+    if (isBuiltinScope(scope)) {
+      signedIn(asker, "atom.edit");
+      refuseBuiltinScope(scope);
+    }
     const body: JsonObject = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
     onlyKeys(body, ["yanked"]);
     if (typeof body.yanked !== "boolean") throw new AtomError("input.invalid", "yanked: true or false");
@@ -68,8 +74,12 @@ export function yank(at: Registry): Handler {
 export function withdraw(at: Registry): Handler {
   return async (req, params) => {
     const asker = await changedBy(at, req);
-    namedBy(params);
+    const { scope } = namedBy(params);
     versionBy(params);
+    if (isBuiltinScope(scope)) {
+      signedIn(asker, "atom.delete");
+      refuseBuiltinScope(scope);
+    }
     const body: JsonObject = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
     onlyKeys(body, ["withdrawn"]);
     if (body.withdrawn !== true) throw new AtomError("input.invalid", "withdrawn: true");

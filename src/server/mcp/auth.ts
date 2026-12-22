@@ -7,6 +7,7 @@ import type { ErrorCode, Id } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import type { Asker, Scope } from "../asker";
 import { appTokenStands, forget } from "../apps/tokens";
+import { manifestFor } from "../apps/builtin";
 import { digestOf } from "../secrets";
 import { recordTokenAsker } from "../signin/who";
 import { tokenOf } from "../store/tokens";
@@ -65,7 +66,7 @@ export async function authenticateMcp(kernel: Kernel, req: Request, quiet: boole
 
   // SH10, SH18, MC4: refuse app frame tokens before writing `used` (401 token.ended if ended, 403 permission.denied if live).
   if (typeof found.token.doc.app === "string") {
-    const stands = await kernel.reading(tx => appTokenStands(tx, found.token));
+    const stands = await kernel.reading(tx => appTokenStands(tx, found.token, manifestFor(kernel)));
     if (!stands) {
       const owner = found.user.id;
       await kernel.transaction(tx => forget(tx, owner, found.token));

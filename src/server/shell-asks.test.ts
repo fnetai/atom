@@ -401,6 +401,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       dangerBg: string | null;
     }>(`(() => {
       const apiReqs = performance.getEntriesByType("resource")
+        .filter(e => e.initiatorType !== "img")
         .map(e => new URL(e.name).pathname)
         .filter(p => p.startsWith("/api/v1/"));
       const headings = [...document.querySelectorAll(".section-heading")].map(e => e.textContent.trim());

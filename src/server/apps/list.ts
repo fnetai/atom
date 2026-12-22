@@ -9,6 +9,7 @@ import type { Unpacked } from "../gateway/unpacked";
 import { answer, type Handler } from "../serve";
 import { chainOf, typeNamed } from "../types/read";
 import { choices } from "./consent";
+import { manifestFor } from "./builtin";
 import { allApps, appById, type App } from "./marks";
 import { PACKAGE } from "./said";
 
@@ -32,8 +33,9 @@ async function typesOf(kernel: KernelReader, atom: Atom): Promise<string[]> {
 }
 
 /**
- * SH12: of the apps that open the atom's type or one it extends, the nearest type's first; among one type's, the
- * user's own choice (SH15), then the administrator's, then the one let first, by the time of its mark and then by its id.
+ * SH12, FL14: of the apps that open the atom's type or one it extends, the nearest type's first; among one type's, the
+ * user's own choice (SH15), then the administrator's default, then the built-in default (FL14), then the one let first,
+ * by the time of its mark and then by its id.
  */
 export async function appsFor(kernel: KernelReader, apps: App[], atom: Atom, chosen: ReadonlyMap<string, string> = new Map()): Promise<App[]> {
   const ordered: App[] = [];
@@ -46,7 +48,8 @@ export async function appsFor(kernel: KernelReader, apps: App[], atom: Atom, cho
 
   function rank(app: App, type: string): number {
     if (chosen.get(type) === app.mark.id) return 0;
-    return app.let.defaults.includes(type) ? 1 : 2;
+    if (app.let.defaults.includes(type)) return app.let.builtin === true ? 2 : 1;
+    return 3;
   }
 }
 
@@ -60,9 +63,10 @@ export function listApps(kernel: Kernel, askerOf: AskerOf): Handler {
     // SH7: to who has signed in.
     if (asker.how === "guest") throw new AtomError("session.unknown");
     const of = new URL(req.url).searchParams.get("for");
+    const manifest = manifestFor(kernel);
     return await kernel.reading(async tx => {
       const apps: App[] = [];
-      for (const app of await allApps(tx)) if (await gets(tx, asker, app)) apps.push(app);
+      for (const app of await allApps(tx, manifest)) if (await gets(tx, asker, app)) apps.push(app);
       if (of === null) return answer({ apps: apps.map(shown) });
       // W3, W14: an atom that may not be got, one in a secret folder among them, is not there.
       const atom = await readable(tx, asker, await tx.get(of));
@@ -76,8 +80,9 @@ export function listApps(kernel: Kernel, askerOf: AskerOf): Handler {
 export function appIcon(kernel: Kernel, askerOf: AskerOf, unpacked: Unpacked): Handler {
   return async (req, params) => {
     const asker = await askerOf(req);
+    const manifest = manifestFor(kernel);
     const app = await kernel.reading(async tx => {
-      const found = await appById(tx, params.id!);
+      const found = await appById(tx, params.id!, manifest);
       return found !== null && (await gets(tx, asker, found)) && found.said.icon !== undefined ? found : null;
     });
     if (app === null) throw new AtomError("atom.not_found");

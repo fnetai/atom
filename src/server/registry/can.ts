@@ -8,10 +8,12 @@ import { isAdministrator } from "../store/users";
 import { readable } from "../atoms";
 import { answer, type Handler } from "../serve";
 import { intoOf, namedBy, type Registry } from "./asked";
+import { isBuiltinScope } from "./names";
 import { heldBy, isKind, placeOf, VERSIONS_AT_MOST } from "./places";
 import { alikeTaken } from "./scope";
 
 async function couldPublish(kernel: KernelReader, asker: Asker, scope: string, name: string): Promise<boolean> {
+  if (isBuiltinScope(scope)) return false;
   const place = await placeOf(kernel, scope, name);
   const at = await intoOf(kernel, asker, place);
   // G8: the guest publishes nothing, whatever it is granted.
@@ -29,6 +31,7 @@ async function couldPublish(kernel: KernelReader, asker: Asker, scope: string, n
  * scope or the registry it would be made in). What it may get decides where that is, as a publish finds it (G7).
  */
 async function couldLetRun(kernel: KernelReader, asker: Asker, scope: string, name: string): Promise<boolean> {
+  if (isBuiltinScope(scope)) return false;
   if (asker.how === "guest" || !(await isAdministrator(kernel, asker))) return false;
   if (asker.scope === undefined) return true;
   // A token that may not get the version is answered as not there when it lets it run: it has to name `atom.get` too.

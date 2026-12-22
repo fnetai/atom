@@ -7,15 +7,27 @@ import type { Atom, Id } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
 import { marked, markName, registryOf } from "../registry/places";
 import { memberOfAdministrators } from "../store/users";
+import {
+  BUILTIN_APPS,
+  findBuiltinManifest,
+  isBuiltinDisabled,
+  isSeedBuiltinScope,
+  markMatchesBuiltinManifest,
+  versionArchiveDigest,
+  versionMatchesBuiltinManifest,
+  type BuiltinAppSpec,
+} from "./builtin";
 import { appSaid, ASKS, type Ask, type AppSaid } from "./said";
 
 const USER = "atom.user";
 
-/** SH6: what a mark says. */
+/** SH6, FL14: what a mark says. */
 export interface AppMark {
   opens: string[];
   grants: Ask[];
   defaults: string[];
+  /** FL14: true only for system-marked built-in `@avioos` apps verified against the running binary's manifest. */
+  builtin?: boolean;
 }
 
 /** An app as it stands: its mark, where it lies, what its version says and what it was let. */
@@ -30,12 +42,13 @@ export interface App {
 
 const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === "string");
 
-/** What a mark's doc says, where it says it as SH6 writes it. */
+/** What a mark's doc says, where it says it as SH6 / FL14 writes it. */
 export function readMark(mark: Atom | null): AppMark | null {
   if (mark === null) return null;
-  const { opens, grants, defaults } = mark.doc;
+  const { opens, grants, defaults, builtin } = mark.doc;
   if (!isStrings(opens) || !isStrings(grants) || !isStrings(defaults) || !grants.every(grant => (ASKS as readonly string[]).includes(grant))) return null;
-  return { opens, grants: grants as Ask[], defaults };
+  if (builtin !== undefined && typeof builtin !== "boolean") return null;
+  return { opens, grants: grants as Ask[], defaults, ...(builtin === true ? { builtin: true } : {}) };
 }
 
 /** SH6: the one who said the mark is a user that is there, is on, and is a member of the administrators. */
@@ -44,11 +57,44 @@ async function standsBy(kernel: KernelReader, id: Id | null): Promise<boolean> {
   return user !== null && user.type === USER && user.doc.off !== true && (await memberOfAdministrators(kernel, user.id));
 }
 
-/** SH6: the app of a version, where it is one: its mark is as SH6 writes it, said by an administrator, and the version is neither taken back nor withdrawn. */
-export async function appOf(kernel: KernelReader, scope: Atom, entry: Atom, version: Atom): Promise<App | null> {
+/**
+ * SH6, FL14: the app of a version, where it is one:
+ * - For `builtin: true` marks, ALL four anti-forgery conditions must hold:
+ *   (1) `scope` is the genuine seed `registry/avioos` scope (`created_by === null && name === "@avioos"`),
+ *   (2) `mark.doc.builtin === true`,
+ *   (3) written by Atom itself (`mark.created_by === null && mark.updated_by === null`), and
+ *   (4) `(entry.name, version.name, archive.digest)` matches the running binary's compiled-in manifest,
+ *   plus the entry is not disabled by an administrator (`builtin:disabled`).
+ * - Otherwise, the mark must be said by an active administrator (`standsBy`).
+ * In both cases the version must be neither yanked nor withdrawn.
+ */
+export async function appOf(
+  kernel: KernelReader,
+  scope: Atom,
+  entry: Atom,
+  version: Atom,
+  manifest: readonly BuiltinAppSpec[] = BUILTIN_APPS,
+): Promise<App | null> {
   const mark = await kernel.child(entry.id, markName("app", version.name));
   const let_ = readMark(mark);
-  if (mark === null || let_ === null || !(await standsBy(kernel, authorOf(mark)))) return null;
+  if (mark === null || let_ === null) return null;
+  if (let_.builtin === true || isSeedBuiltinScope(scope)) {
+    if (
+      let_.builtin !== true ||
+      !isSeedBuiltinScope(scope) ||
+      mark.created_by !== null ||
+      mark.updated_by !== null ||
+      (await isBuiltinDisabled(kernel, entry.id))
+    ) {
+      return null;
+    }
+    const spec = findBuiltinManifest(entry.name, version.name, versionArchiveDigest(version), manifest);
+    if (spec === null || !versionMatchesBuiltinManifest(version, spec) || !markMatchesBuiltinManifest(let_, spec)) {
+      return null;
+    }
+  } else if (!(await standsBy(kernel, authorOf(mark)))) {
+    return null;
+  }
   if ((await marked(kernel, entry.id, "yanked", version.name)) || (await marked(kernel, entry.id, "withdrawn", version.name))) return null;
   let said: AppSaid | null;
   try {
@@ -60,7 +106,7 @@ export async function appOf(kernel: KernelReader, scope: Atom, entry: Atom, vers
 }
 
 /** The app whose mark has this id, where it is one. */
-export async function appById(kernel: KernelReader, id: Id): Promise<App | null> {
+export async function appById(kernel: KernelReader, id: Id, manifest: readonly BuiltinAppSpec[] = BUILTIN_APPS): Promise<App | null> {
   const mark = await kernel.get(id);
   if (mark === null || !mark.name.startsWith("app:") || mark.parent_id === null) return null;
   const entry = await kernel.get(mark.parent_id);
@@ -68,7 +114,7 @@ export async function appById(kernel: KernelReader, id: Id): Promise<App | null>
   const registry = await registryOf(kernel);
   if (entry === null || scope === null || scope.parent_id !== registry.id) return null;
   const version = await kernel.child(entry.id, mark.name.slice("app:".length));
-  return version === null ? null : await appOf(kernel, scope, entry, version);
+  return version === null ? null : await appOf(kernel, scope, entry, version, manifest);
 }
 
 const PAGE = 1000;
@@ -87,7 +133,7 @@ async function* namesUnder(kernel: KernelReader, parent: Id, after?: string): As
  * SH7: every app there is. The marks lie beside their versions, so every entry is asked for the names that begin `app:`,
  * from that name on: one search for an entry without one. As many entries as the registry has; a home cloud has few.
  */
-export async function allApps(kernel: KernelReader): Promise<App[]> {
+export async function allApps(kernel: KernelReader, manifest: readonly BuiltinAppSpec[] = BUILTIN_APPS): Promise<App[]> {
   const registry = await registryOf(kernel);
   const apps: App[] = [];
   for await (const scopeName of namesUnder(kernel, registry.id)) {
@@ -99,7 +145,7 @@ export async function allApps(kernel: KernelReader): Promise<App[]> {
       for await (const name of namesUnder(kernel, entry.id, "app:")) {
         if (!name.startsWith("app:")) break;
         const version = await kernel.child(entry.id, name.slice("app:".length));
-        const app = version === null ? null : await appOf(kernel, scope, entry, version);
+        const app = version === null ? null : await appOf(kernel, scope, entry, version, manifest);
         if (app !== null) apps.push(app);
       }
     }

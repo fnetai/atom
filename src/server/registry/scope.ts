@@ -6,7 +6,8 @@ import { askedBy, type Asker } from "../asker";
 import { administratorsIn, changing, mayDo, need } from "../changes";
 import { answer, type Handler } from "../serve";
 import { changedBy, intoOf, signedIn, type Registry } from "./asked";
-import { alikeUrn, readScope } from "./names";
+import { refuseBuiltinScope } from "./kept";
+import { alikeUrn, isBuiltinScope, readScope } from "./names";
 import { placeOf, SCOPE } from "./places";
 import { shownScope } from "./shown";
 
@@ -37,6 +38,10 @@ export function makeScope(at: Registry): Handler {
   return async (req, params) => {
     const asker = await changedBy(at, req);
     const name = readScope(params.scope!);
+    if (name !== undefined && isBuiltinScope(name)) {
+      signedIn(asker);
+      refuseBuiltinScope(name);
+    }
     return await changing(at.kernel, asker, async tx => {
       const place = await placeOf(tx, name);
       const { scope, taken } = await intoOf(tx, asker, place);

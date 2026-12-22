@@ -21,3 +21,12 @@ export function readName(part: string): string {
 export function alikeUrn(scope: string): string {
   return `registry/${scope.slice(1).replace(/[-._]/g, "")}`;
 }
+
+/** FL10, FL14: Atom's reserved built-in app scope (`@avioos`) and its canonical urn. */
+export const BUILTIN_SCOPE = "@avioos";
+export const BUILTIN_SCOPE_URN = "registry/avioos";
+
+/** FL14, G22: true for `@avioos` and any look-alike (`@avio-os`, `@avio_os`, `@avio.os`). */
+export function isBuiltinScope(scope: string): boolean {
+  return alikeUrn(scope) === BUILTIN_SCOPE_URN;
+}

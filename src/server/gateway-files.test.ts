@@ -553,7 +553,7 @@ describe("server: the gateway serves files", () => {
   test("GW12 on disk: one file for an archive, no name of it a name on disk, made again when it is missing, read again when it is there", async () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-gateway-"));
     const settings = (more: Record<string, string> = {}) => readSettings({ AVIOOS_STORE: join(folder, "atom.db"), AVIOOS_KEY_FILE: join(folder, "atom.key"), AVIOOS_PORT: "0", ...more });
-    let disk = await start(settings(), log, { askedBy: tested(() => disk.kernel), askedOnHost: tested(() => disk.kernel) });
+    let disk = await start(settings(), log, { askedBy: tested(() => disk.kernel), askedOnHost: tested(() => disk.kernel), builtinApps: [] });
     const unpacked = join(folder, "atom.db.files", "unpacked");
     try {
       const k = disk.kernel;

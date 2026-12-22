@@ -8,6 +8,7 @@ import type { Kernel } from "../../kernel/kernel";
 import type { Unpacked } from "../gateway/unpacked";
 import { typeOf } from "../gateway/media";
 import { partsOf } from "../registry/files/paths";
+import { manifestFor } from "./builtin";
 import { appById } from "./marks";
 import { PACKAGE } from "./said";
 import { frameOf } from "./tokens";
@@ -59,9 +60,10 @@ export async function framed(at: Framing, req: Request, path: string): Promise<R
   const refused = (error: string, status: number) =>
     new Response(JSON.stringify({ error }), { status, headers: { "Content-Type": "application/json", "Content-Security-Policy": "sandbox; default-src 'none'; frame-ancestors 'none'", "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
   if (req.method !== "GET" && req.method !== "HEAD") return refused("method.unknown", 405);
+  const manifest = manifestFor(at.kernel);
   const found = await at.kernel.reading(async tx => {
-    const frame = await frameOf(tx, key);
-    return frame === null || frame.app !== id ? null : await appById(tx, id);
+    const frame = await frameOf(tx, key, Date.now(), manifest);
+    return frame === null || frame.app !== id ? null : await appById(tx, id, manifest);
   });
   if (found === null) return refused("address.unknown", 404);
   // Made of what was found: the app's id and a key that is one.

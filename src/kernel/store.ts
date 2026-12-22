@@ -10,7 +10,7 @@ import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 12;
+export const FORMAT = 13;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -201,6 +201,11 @@ export const STEPS: Record<number, string[]> = {
     // bounded markdown frontmatter indexing in `atom_text`. An Atom of format 11 hard-codes all
     // `type/*` URNs as non-searchable and would wipe `atom.file*` rows from `atom_text` and thrash
     // `type_search` sweeps; ST12 stops it from opening a format-12 store.
+  ],
+  13: [
+    // FL10, FL14, SU8, ST12, W17: `registry/avioos` joins W17's KEPT set and reserves `@avioos`
+    // (and look-alikes) for Atom's built-in apps. An Atom of format 12 would let HTTP registry or
+    // flow requests write under `@avioos`; ST12 stops it from opening a format-13 store.
   ],
 };
 

@@ -70,7 +70,7 @@ async function app(name: string, icon?: string, scope = "@ux12"): Promise<void> 
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, builtinApps: [] });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
   rootId = (await kernel.byUrn("user/root"))!.id;

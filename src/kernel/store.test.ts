@@ -1013,6 +1013,47 @@ describe("kernel: store", () => {
     expect(astray(file)).toBe(0);
   });
 
+  test("FL10 ST7 a store of format 12 is brought to format 13 with its copy: preserves atom.file* and agent_trail and stops an Atom of format 12", async () => {
+    const file = newFile();
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-12.sqlite", import.meta.url)), file);
+    expect(formatOf(file)).toBe(12);
+    const olderPlan: Plan = { format: 12, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 12)) };
+    const openOlder = new Database(file);
+    const before = openOlder.query("select count(*) as atoms, (select count(*) from change) as changes, (select count(*) from agent_trail) as trail from atom").get() as {
+      atoms: number;
+      changes: number;
+      trail: number;
+    };
+    expect(before.trail).toBe(1);
+
+    const upgraded = await Kernel.open(file, { unindexed: ["sessions", "vault", "agents", "held"] });
+    expect(upgraded.pragma("user_version")).toBe(FORMAT);
+    expect(upgraded.copy).toBe(`${file}.format-12.copy`);
+    expect(formatOf(upgraded.copy!)).toBe(12);
+    // ST12: an Atom of format 12 sees a newer format and stops with store.too_new
+    expect((openOlder.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(FORMAT);
+    openOlder.close(true);
+    expect(await codeOf(() => Kernel.open(file, { plan: olderPlan }))).toBe("store.too_new");
+
+    // Existing format-12 atoms (including atom.file.markdown) and agent_trail stay intact
+    expect(await upgraded.byUrn("type/atom.file.markdown")).not.toBeNull();
+    const notes = (await upgraded.child(null, "notes"))!;
+    expect((await upgraded.child(notes.id, "sample.md"))?.type).toBe("atom.file.markdown");
+    const owner = (await upgraded.byUrn("user/root"))!.id;
+    expect((await upgraded.agentTrailUsage(owner, Date.parse("2026-12-21T00:00:00Z"))).count).toBe(1);
+    await upgraded.close();
+
+    const db = new Database(file);
+    const counted = db.query("select count(*) as atoms, (select count(*) from change) as changes, (select count(*) from agent_trail) as trail from atom").get() as {
+      atoms: number;
+      changes: number;
+      trail: number;
+    };
+    expect(counted).toEqual(before);
+    db.close(true);
+    expect(astray(file)).toBe(0);
+  });
+
   test("ST7 the steps of a format that is on main are what they were", () => {
     // The fingerprint of the steps of each format, taken when the format went to main.
     // A step is never edited: a change to what is stored is a new format, with a new line here
@@ -1030,6 +1071,7 @@ describe("kernel: store", () => {
       10: "6d61af5805ce75f1dcc1683540bb10f52aa65747eb17cb123d9846dde453c07a",
       11: "7afc055251dae4e2a85bbf6c28f74005412e821e1ef93bbcc9712bbee64d0849",
       12: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      13: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);

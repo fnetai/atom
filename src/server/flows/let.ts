@@ -9,8 +9,10 @@ import { askedBy, within, type Asker } from "../asker";
 import { bodyOf, changing, OTHER_BODY_LIMIT } from "../changes";
 import { RUN } from "../gateway/places";
 import type { Unpacked } from "../gateway/unpacked";
-import { changedBy, namedBy, onlyKeys, versionBy, type Registry } from "../registry/asked";
+import { changedBy, namedBy, onlyKeys, signedIn, versionBy, type Registry } from "../registry/asked";
 import { partsOf } from "../registry/files/paths";
+import { refuseBuiltinScope } from "../registry/kept";
+import { isBuiltinScope } from "../registry/names";
 import { MARK, markName, marked } from "../registry/places";
 import { FLOWS_AT_MOST, isFlowName, runsOf, type Runs } from "../registry/runs";
 import { shownWhole } from "../registry/shown";
@@ -142,8 +144,12 @@ async function mark(
 export function letRun(at: Letting): Handler {
   return async (req, params) => {
     const asker = await changedBy(at, req);
-    namedBy(params);
+    const { scope } = namedBy(params);
     versionBy(params);
+    if (isBuiltinScope(scope)) {
+      signedIn(asker, RUN);
+      refuseBuiltinScope(scope);
+    }
     const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
     const said = saidBy(body);
     if (said !== null) {

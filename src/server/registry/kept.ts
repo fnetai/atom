@@ -6,6 +6,7 @@ import { AtomError, type Atom } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import { isAdministrator } from "../store/users";
+import { isBuiltinScope } from "./names";
 import { belowAnEntry, inRegistry, REGISTRY, SCOPE } from "./places";
 
 const GRANT_TO_USER = "atom.rbac.user";
@@ -13,6 +14,11 @@ const GRANT_TO_USER = "atom.rbac.user";
 /** G22: a request about atoms makes, changes, moves and removes nothing at or below `registry`. */
 export async function keptInRegistry(kernel: KernelReader, atom: Atom | null): Promise<void> {
   if (await inRegistry(kernel, atom)) throw new AtomError("atom.kept", "the registry: what is there is what was published");
+}
+
+/** FL14, G22, W17: HTTP registry and flow writes under `@avioos` (and any look-alike) are refused with `409 atom.kept`. */
+export function refuseBuiltinScope(scope: string): void {
+  if (isBuiltinScope(scope)) throw new AtomError("atom.kept", "the @avioos scope is reserved for Atom's built-in apps");
 }
 
 /**

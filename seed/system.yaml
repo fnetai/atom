@@ -1,5 +1,5 @@
 version: 0.1.1
-revision: 16
+revision: 17
 atoms:
   - id: '0'
     parent_id: null
@@ -2814,3 +2814,102 @@ atoms:
       - '199'
     deferredDependsOn: []
     since: 16
+  - id: '204'
+    parent_id: '5'
+    doc:
+      name: builtin-app-reader
+      type: atom.role
+      system: true
+    config: null
+    urn: role/builtin-app-reader
+    dependsOn:
+      - '5'
+      - '39'
+    deferredDependsOn: []
+    since: 17
+  - id: '205'
+    parent_id: '204'
+    doc:
+      name: '14'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '204'
+      - '14'
+      - '35'
+    deferredDependsOn: []
+    since: 17
+  - id: '206'
+    parent_id: '204'
+    doc:
+      name: '78'
+      type: atom.role.permission
+      system: true
+    config: null
+    urn: null
+    dependsOn:
+      - '204'
+      - '78'
+      - '35'
+    deferredDependsOn: []
+    since: 17
+  - id: '207'
+    parent_id: '138'
+    doc:
+      name: '@avioos'
+      type: registry.scope
+    config: null
+    urn: registry/avioos
+    dependsOn:
+      - '138'
+      - '135'
+    deferredDependsOn: []
+    since: 17
+  - id: '208'
+    parent_id: '3'
+    doc:
+      name: '207'
+      type: atom.rbac
+      system: true
+    config: null
+    urn: rbac/registry/avioos
+    dependsOn:
+      - '3'
+      - '207'
+      - '45'
+    deferredDependsOn: []
+    since: 17
+  - id: '209'
+    parent_id: '208'
+    doc:
+      name: '75'
+      type: atom.rbac.group
+      system: true
+      role_id: '18'
+    config: null
+    urn: null
+    dependsOn:
+      - '208'
+      - '75'
+      - '18'
+      - '59'
+    deferredDependsOn: []
+    since: 17
+  - id: '210'
+    parent_id: '208'
+    doc:
+      name: '81'
+      type: atom.rbac.group
+      system: true
+      role_id: '204'
+    config: null
+    urn: null
+    dependsOn:
+      - '208'
+      - '81'
+      - '204'
+      - '59'
+    deferredDependsOn: []
+    since: 17

@@ -1,6 +1,6 @@
 {
-  "revision": 16,
-  "format": 12,
+  "revision": 17,
+  "format": 13,
   "formats": {
     "1": 1,
     "2": 2,
@@ -17,7 +17,8 @@
     "13": 9,
     "14": 11,
     "15": 11,
-    "16": 12
+    "16": 12,
+    "17": 13
   },
   "atoms": {
     "0": {
@@ -1511,6 +1512,62 @@
       "urn": "type/atom.file.yaml",
       "since": 16,
       "digest": "7e694e9fbb599588fef1b3b7a24ec5c4607b7c07b2af03c20b57a0ee8ebb5779"
+    },
+    "204": {
+      "parent_id": "5",
+      "name": "builtin-app-reader",
+      "type": "atom.role",
+      "urn": "role/builtin-app-reader",
+      "since": 17,
+      "digest": "285db894f6ca9897956c7a08ab62770dfae3ddd58d5065a011892df6d748eaa6"
+    },
+    "205": {
+      "parent_id": "204",
+      "name": "14",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 17,
+      "digest": "92fda5d0d6c7473fbf28bb2ae5e127c6868feda31fa6ac4d65e6801fb748892e"
+    },
+    "206": {
+      "parent_id": "204",
+      "name": "78",
+      "type": "atom.role.permission",
+      "urn": null,
+      "since": 17,
+      "digest": "3824134b799c81961d484c5c2a4409d24a4daf14883faaf9924588340cb698d4"
+    },
+    "207": {
+      "parent_id": "138",
+      "name": "@avioos",
+      "type": "registry.scope",
+      "urn": "registry/avioos",
+      "since": 17,
+      "digest": "26308f8ea98fa26e34fa69aa2e6eb4abb14e6117ec9155b2e53655b76774ce25"
+    },
+    "208": {
+      "parent_id": "3",
+      "name": "207",
+      "type": "atom.rbac",
+      "urn": "rbac/registry/avioos",
+      "since": 17,
+      "digest": "8699e57876487264c0265d80c52515bb8147daecf50ab3fab3757df1ef3f49c0"
+    },
+    "209": {
+      "parent_id": "208",
+      "name": "75",
+      "type": "atom.rbac.group",
+      "urn": null,
+      "since": 17,
+      "digest": "b57dac33fcb7a82a47ae257f10a9dc4eea01604c106147605114f3f8bc353cdd"
+    },
+    "210": {
+      "parent_id": "208",
+      "name": "81",
+      "type": "atom.rbac.group",
+      "urn": null,
+      "since": 17,
+      "digest": "2c818c50edd6f567db39fab58b2a53ee797d6f96e12a1a605ff6e90dfbb5502d"
     }
   },
   "signInSettings": {
