@@ -496,3 +496,13 @@ jobs:
         run: |
           set -euo pipefail
           cosign sign --yes "ghcr.io/fnetai/avioos@${IMAGE_DIGEST}"
+
+  install-check:
+    # DI11 (#226): what was just published, installed as the README says. It holds nothing back: all is published by now.
+    # Reads no secret; none is passed to it.
+    needs: [meta, sign-and-publish, container]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/install-check.yml
+    with:
+      tag: ${{ needs.meta.outputs.tag }}

@@ -44,9 +44,9 @@ export interface InstallCheckPlan {
 
 export interface ResolvePlanOptions {
   commands: ReadmeInstallCommands;
-  eventName: "workflow_run" | "workflow_dispatch";
-  workflowRunTag?: string;
-  dispatchTag?: string;
+  /** `release`: called by a release that was just published, of `tag`; `dispatch`: by hand, `tag` or the newest. */
+  checkFor: "release" | "dispatch";
+  tag?: string;
   repo?: string;
   tapRepo?: string;
   releaseHost?: string;
@@ -467,11 +467,11 @@ export async function resolveInstallCheckPlan(options: ResolvePlanOptions): Prom
   }
 
   let expectedVersion: string;
-  if (options.eventName === "workflow_run") {
-    const rawTag = (options.workflowRunTag ?? "").trim();
+  if (options.checkFor === "release") {
+    const rawTag = (options.tag ?? "").trim();
     const match = PINNED_TAG_RE.exec(rawTag);
     if (!match) {
-      throw new Error(`workflow_run head_branch must be a pinned v* release tag (got ${JSON.stringify(rawTag)})`);
+      throw new Error(`the release's tag must be a pinned v* tag (got ${JSON.stringify(rawTag)})`);
     }
     expectedVersion = match[1]!;
     const tagChannel: ReleaseChannel = expectedVersion.includes("-") ? "beta" : "stable";
@@ -482,7 +482,7 @@ export async function resolveInstallCheckPlan(options: ResolvePlanOptions): Prom
       );
     }
   } else {
-    const rawTag = (options.dispatchTag ?? "").trim();
+    const rawTag = (options.tag ?? "").trim();
     if (rawTag !== "") {
       const match = PINNED_TAG_RE.exec(rawTag);
       if (!match) {
@@ -604,15 +604,14 @@ async function main(): Promise<void> {
   const commands = extractReadmeInstallCommands(readmeText);
 
   if (resolveMode) {
-    const rawEvent = process.env.EVENT_NAME ?? "workflow_dispatch";
-    if (rawEvent !== "workflow_run" && rawEvent !== "workflow_dispatch") {
-      throw new Error(`Unsupported EVENT_NAME: ${rawEvent}`);
+    const checkFor = process.env.CHECK_FOR ?? "dispatch";
+    if (checkFor !== "release" && checkFor !== "dispatch") {
+      throw new Error(`Unsupported CHECK_FOR: ${checkFor}`);
     }
     const plan = await resolveInstallCheckPlan({
       commands,
-      eventName: rawEvent,
-      workflowRunTag: process.env.WORKFLOW_RUN_TAG ?? "",
-      dispatchTag: process.env.DISPATCH_TAG ?? "",
+      checkFor,
+      tag: process.env.CHECK_TAG ?? "",
       repo: process.env.INSTALL_CHECK_REPO || "fnetai/atom",
       tapRepo: process.env.INSTALL_CHECK_TAP_REPO || "fnetai/homebrew-tap",
     });
