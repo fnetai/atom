@@ -574,7 +574,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
   const stdoutIsTTY = ctx.stdoutIsTTY ?? Boolean(process.stdout.isTTY);
 
   const profileEnv: ProfileEnv = { env, platform, channel, keychain: ctx.keychain, isPortFree: ctx.isPortFree };
-  const serviceCtx: ServiceContext = { env, platform, execPath, uid, user, runner };
+  const serviceCtx: ServiceContext = { env, platform, execPath, uid, user, runner, notice: text => (ctx.writeStderr ?? (said => process.stderr.write(said)))(`${text}\n`) };
   const ownerCtx: OwnerContext = {
     env,
     platform,

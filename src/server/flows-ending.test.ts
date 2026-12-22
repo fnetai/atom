@@ -2,7 +2,7 @@
 // (`SIGKILL`); and how many are on their way out at once. On processes themselves; through Atom in `flows-run.test.ts`.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GRACE_MS } from "./flows/grace";
@@ -95,6 +95,18 @@ describe("flows: how a process is ended (F6)", () => {
     expect([one.heard, one.exits()]).toEqual([[{ ready: true }], 1]);
   });
 
+  test("F6 the process alone is told: what it ends itself is not told twice", async () => {
+    const told = join(root, "told");
+    // A program in the group that writes down each time it is told, and a flow that tells it once, waits for it a little and ends.
+    const one = await tried(`
+const heeds = spawn("/bin/sh", ["-c", ${JSON.stringify(`trap 'echo told >> ${told}' TERM; while :; do sleep 0.02; done`)}], { stdio: "ignore" });
+process.on("SIGTERM", () => { heeds.kill("SIGTERM"); setTimeout(() => process.exit(0), 400); });
+await new Promise(resolve => setTimeout(resolve, 200));`);
+    one.process.end();
+    await one.process.ended;
+    expect(readFileSync(told, "utf8")).toBe("told\n");
+  });
+
   test("F6 one that does not end in its time is ended with its group; what left the group and it did not end itself stays", async () => {
     const one = await tried(STUBBORN, 400);
     const began = performance.now();
@@ -107,6 +119,16 @@ describe("flows: how a process is ended (F6)", () => {
     // The wall: Atom ends a group. Nothing here says who started what left it.
     expect(alive(one.apart)).toBe(true);
     process.kill(one.apart, "SIGKILL");
+  });
+
+  test("F6 one that leaves a folder that cannot be removed is gone all the same: who waits for it is told", async () => {
+    const one = await tried(`import { chmodSync, mkdirSync } from "node:fs"; mkdirSync("kept"); writeFileSync("kept/file", "1"); chmodSync("kept", 0o500);`);
+    const kept = join(one.process.folder, "kept");
+    const leaving = endings(1);
+    leaving.end(one.process);
+    await leaving.gone();
+    expect([one.exits(), alive(one.process.pid), existsSync(kept)]).toEqual([1, false, process.getuid?.() !== 0]);
+    if (existsSync(kept)) chmodSync(kept, 0o700);
   });
 
   test("F6 so many are on their way out at once: one more ends the oldest of them now; who waits for them waits for all", async () => {

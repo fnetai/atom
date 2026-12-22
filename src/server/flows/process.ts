@@ -20,9 +20,10 @@ export interface Process {
   /** A message for Atom's caller. */
   send(message: unknown): void;
   /**
-   * F6: ends the process whole: its group is told to end (`SIGTERM`), so that a flow can end what it started, what left its
-   * group too; what is left of the group after `graceMs` is ended (`SIGKILL`). To who asked for it the process is gone at
-   * once: `exit` is called, and nothing it says after is passed on.
+   * F6: ends the process whole: it is told to end (`SIGTERM`), so that a flow can end what it started, what left its group
+   * too; its group is ended (`SIGKILL`) when it has, or after `graceMs`. The process alone is told, and not its group: what a
+   * flow ends itself would be told twice, and many a program takes the second for "now". To who asked for it the process is
+   * gone at once: `exit` is called, and nothing it says after is passed on.
    */
   end(): void;
   /** F6: ends its group now, with no time to do so in order. */
@@ -83,7 +84,12 @@ export function startProcess(folder: string, code: Uint8Array, on: { message(mes
       }
       exited = true;
       if (grace !== null) clearTimeout(grace);
-      rmSync(folder, { recursive: true, force: true });
+      try {
+        rmSync(folder, { recursive: true, force: true });
+      } catch {
+        // What it left may refuse to go (a folder it made read-only): it is gone all the same, and who waits for it is told.
+        // A later start tries again, as with what a crash left.
+      }
       leave();
       gone();
     },
@@ -111,12 +117,8 @@ export function startProcess(folder: string, code: Uint8Array, on: { message(mes
     end() {
       if (exited || ending) return;
       ending = true;
-      try {
-        process.kill(-child.pid, "SIGTERM");
-        grace = setTimeout(kill, graceMs);
-      } catch {
-        kill();
-      }
+      child.kill("SIGTERM");
+      grace = setTimeout(kill, graceMs);
       // Not within this call: who ends it says first that it did.
       queueMicrotask(leave);
     },

@@ -1,4 +1,6 @@
 Fixes: #256
 
-- A flow now gets a moment to finish cleanly when avioos stops it: it is asked to end first, and is only killed if it is still there ten seconds later, so programs it started are not left running
-- Stopping or restarting avioos on a Mac no longer cuts off work after five seconds
+- When avioos stops a flow, it now asks it to end first, so the flow can finish and end the programs it started. What is still there after ten seconds is ended
+- On a Mac, avioos now has the time it needs to finish its work when it is stopped or restarted, in place of five seconds. If avioos already runs on your Mac, run `avioos start` once after this update
+- Updating from Settings on a Mac no longer leaves avioos unreachable for some seconds and then ends it by force
+- `avioos stop` and `avioos rollback --store` now wait until avioos has really stopped, and say so when that takes a while

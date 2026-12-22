@@ -53,6 +53,7 @@ import {
 } from "./release";
 import {
   defaultCommandRunner,
+  detachedCommand,
   needsLegacyPlistRefresh,
   queryServiceStatus,
   startService,
@@ -211,13 +212,14 @@ export function detectReleaseTarget(platform: NodeJS.Platform = process.platform
 /**
  * DI10, DI15: restarts a running local profile asynchronously (refreshing older macOS plists first). `self`: asked by that
  * profile's own Atom, which launchd ends when its agent is unloaded, before it could load it again: its agent is written for
- * the next time it is loaded, and Atom is restarted with the one that is.
+ * the next time it is loaded, and Atom is restarted with the one that is. launchctl returns when the old one is gone, and Atom
+ * hears that it is to stop only while it waits for nothing: so nothing waits for that launchctl.
  */
 export function restartRunningService(ctx: ServiceContext, profile: LocalProfile, self = false): boolean {
   const status = queryServiceStatus(ctx, profile);
   if (!status.running) return false;
   if (ctx.platform === "darwin") {
-    if (needsLegacyPlistRefresh(ctx, profile)) {
+    if (needsLegacyPlistRefresh(ctx, profile, status.exitTimeout)) {
       if (!self) {
         startService(ctx, profile);
         return true;
@@ -225,8 +227,14 @@ export function restartRunningService(ctx: ServiceContext, profile: LocalProfile
       writeLaunchdPlist(ctx, profile);
     }
     const label = launchdLabel(profile.name);
-    const res = ctx.runner(MACOS_LAUNCHCTL, ["kickstart", "-k", `gui/${ctx.uid}/${label}`]);
-    return res.exitCode === 0;
+    const again = ["kickstart", "-k", `gui/${ctx.uid}/${label}`];
+    if (self) {
+      // A runner that is not the real one is a test's, and what it is asked stays with it.
+      const start = ctx.detached ?? (ctx.runner === defaultCommandRunner ? detachedCommand : ctx.runner);
+      start(MACOS_LAUNCHCTL, again);
+      return true;
+    }
+    return ctx.runner(MACOS_LAUNCHCTL, again).exitCode === 0;
   }
   if (ctx.platform === "linux") {
     const unit = systemdUnitName(profile.name);

@@ -18,6 +18,7 @@ import { dataDir, keyFilePath, launchdPlistPath, profileDir, runDir, shortSocket
 import { loadProfile, removeDirNoFollow, removeLocalProfileKey, removeLocalProfileSocket } from "./profiles";
 import type { PromptIO } from "./prompt";
 import { needsLegacyPlistRefresh, renderLaunchdPlist, renderSystemdUnit, startService, stopService, type CommandRunner, type ServiceContext } from "./service";
+import { restartProfiles } from "../server/updates";
 import { restartRunningService } from "./update";
 
 // Use short root under /tmp so macOS Unix socket paths (sun_path <= 103 bytes) always fit.
@@ -381,8 +382,14 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     // What launchd holds: a service told to end is there for three looks more.
     let looks = 0;
     let runs = true;
+    // The seconds the agent that is loaded gives, and what `bootout` answers: 36 is "in progress".
+    let given = 56;
+    let bootout = 0;
     const { runner, calls } = mockRunner((cmd, args) => {
-      if (args[0] === "bootout") looks = 3;
+      if (args[0] === "bootout") {
+        looks = 3;
+        return { exitCode: bootout };
+      }
       if (args[0] === "bootstrap") {
         // As launchd answers where the one before is still ending.
         if (runs) return { exitCode: 5, stderr: "Bootstrap failed: 5: Input/output error" };
@@ -390,7 +397,7 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
       }
       if (args[0] === "print") {
         if (looks > 0 && --looks === 0) runs = false;
-        return runs ? { exitCode: 0, stdout: "state = running\npid = 42424\n" } : { exitCode: 113, stderr: "not found" };
+        return runs ? { exitCode: 0, stdout: `state = running\npid = 42424\nexit timeout = ${given}\n` } : { exitCode: 113, stderr: "not found" };
       }
       return { exitCode: 0 };
     });
@@ -401,35 +408,107 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     const ctx: ServiceContext = { env: mac.env, platform: "darwin", execPath: "/Users/example/.local/bin/avioos", uid: 501, user: "alice", runner };
     const asked = () => calls.splice(0).map(c => c.args[0]);
 
-    // CL14's 25 seconds, F6's ten, and five to close: or the profile's own in place of the first. A setting Atom would not start with is not counted.
+    // A run a trigger began just before (F6's ten seconds to load, F10's thirty, the one it has to stop) or CL14's 25 where they are more; F6's ten to end;
+    // and five to close: with the profile's own in place of those. A setting Atom would not start with is not counted.
     const longer = (shutdown_seconds: number) => ({ ...profile, settings: { ...profile.settings, shutdown_seconds } });
-    expect(renderLaunchdPlist(profile, ctx.execPath)).toContain("<key>ExitTimeOut</key>\n  <integer>40</integer>");
+    expect(renderLaunchdPlist(profile, ctx.execPath)).toContain("<key>ExitTimeOut</key>\n  <integer>56</integer>");
+    expect(renderLaunchdPlist({ ...profile, settings: { ...profile.settings, flow_seconds: 240 } }, ctx.execPath)).toContain("<integer>266</integer>");
     expect(renderLaunchdPlist(longer(300), ctx.execPath)).toContain("<key>ExitTimeOut</key>\n  <integer>315</integer>");
-    expect(renderLaunchdPlist(longer(0), ctx.execPath)).toContain("<key>ExitTimeOut</key>\n  <integer>40</integer>");
+    expect(renderLaunchdPlist(longer(0), ctx.execPath)).toContain("<key>ExitTimeOut</key>\n  <integer>56</integer>");
     // Never less than systemd gives a service that says nothing.
-    expect(renderSystemdUnit(profile, "/usr/bin/avioos")).toContain("\nTimeoutStopSec=90\n");
+    expect(renderSystemdUnit(profile, "/usr/bin/avioos")).toContain("\nKillMode=mixed\nTimeoutStopSec=90\n");
     expect(renderSystemdUnit(longer(300), "/usr/bin/avioos")).toContain("\nTimeoutStopSec=315\n");
 
+    const ended = ["print", "bootout", "print", "print", "print"];
     startService(ctx, profile);
-    expect(asked()).toEqual(["bootout", "print", "print", "print", "enable", "bootstrap", "kickstart"]);
+    expect(asked()).toEqual([...ended, "enable", "bootstrap", "kickstart"]);
     expect(needsLegacyPlistRefresh(ctx, profile)).toBe(false);
 
     // An agent an older avioos wrote: loaded again with the time in it, but not by the Atom it runs.
     const agent = launchdPlistPath("default", mac.env);
+    given = 5;
     const older = readFileSync(agent, "utf8").replace(/ {2}<key>ExitTimeOut<\/key>\n {2}<integer>\d+<\/integer>\n/, "");
     expect(older).not.toContain("ExitTimeOut");
     writeFileSync(agent, older);
-    expect(restartRunningService(ctx, profile, true)).toBe(true);
-    expect(asked()).toEqual(["print", "kickstart"]);
-    expect(readFileSync(agent, "utf8")).toContain("ExitTimeOut");
-    writeFileSync(agent, older);
+    // Nor does it wait for launchctl, which waits for it: the command is started and left.
+    const left: string[][] = [];
+    expect(restartRunningService({ ...ctx, detached: (cmd, args) => left.push([cmd, ...args]) }, profile, true)).toBe(true);
+    expect([asked(), left]).toEqual([["print"], [["/bin/launchctl", "kickstart", "-k", "gui/501/com.avioos.default"]]]);
+    expect(needsLegacyPlistRefresh(ctx, profile)).toBe(false);
+    // What is written is right now, what is loaded is not: another's restart loads it.
     expect(restartRunningService(ctx, profile)).toBe(true);
-    expect(asked()).toEqual(["print", "bootout", "print", "print", "print", "enable", "bootstrap", "kickstart"]);
-    expect(readFileSync(agent, "utf8")).toContain("ExitTimeOut");
+    expect(asked()).toEqual(["print", ...ended, "enable", "bootstrap", "kickstart"]);
+    given = 56;
+    expect(restartRunningService(ctx, profile)).toBe(true);
+    expect(asked()).toEqual(["print", "kickstart"]);
 
+    // Asked to stop while it is stopping already, which launchd refuses: it is waited for all the same.
+    bootout = 36;
     stopService(ctx, profile);
-    expect(asked()).toEqual(["bootout", "print", "print", "print"]);
+    expect(asked()).toEqual(ended);
     expect(existsSync(agent)).toBe(false);
+    // Nothing runs: nothing is waited for.
+    stopService(ctx, profile);
+    expect(asked()).toEqual(["print", "bootout"]);
+  });
+
+  test("DI10 DI5 an Atom that updated restarts the other profiles first, one that fails among them, and itself last, without unloading its agent or waiting for launchctl", async () => {
+    const mac = freshHome("di10-restart");
+    const dispatched: DispatchContext = { env: mac.env, platform: "darwin", uid: 501, execPath: "/Users/example/.local/bin/avioos", version: { version: "1.0.0", channel: "stable", commit: "abcdef1" }, runner: mockRunner().runner, isPortFree: async () => true };
+    const profiles = [];
+    for (const name of ["default", "broken", "side"]) {
+      expect((await dispatch(["profile", "create", name, "--json"], dispatched)).exitCode).toBe(EXIT_OK);
+      const profile = loadProfile({ env: mac.env, platform: "darwin", channel: "stable" }, name);
+      if (profile.kind !== "local") throw new Error("expected local profile");
+      profiles.push(profile);
+    }
+    // Every one runs, with an agent an older avioos wrote and loaded.
+    const down = new Set<string>();
+    const { runner, calls } = mockRunner((_cmd, args) => {
+      const label = args.at(-1)!;
+      if (args[0] === "bootout") down.add(label);
+      if (args[0] === "bootstrap" && label.includes("broken")) return { exitCode: 1, stderr: "no" };
+      if (args[0] === "print") return down.has(label) ? { exitCode: 113 } : { exitCode: 0, stdout: "state = running\npid = 42424\nexit timeout = 5\n" };
+      return { exitCode: 0 };
+    });
+    const left: string[] = [];
+    const failed: string[] = [];
+    const ctx: ServiceContext = { env: mac.env, platform: "darwin", execPath: "/Users/example/.local/bin/avioos", uid: 501, user: "alice", runner, detached: (_cmd, args) => left.push(args.join(" ")) };
+    mkdirSync(join(mac.env.HOME!, "Library/LaunchAgents"), { recursive: true });
+    for (const profile of profiles) writeFileSync(launchdPlistPath(profile.name, mac.env), "<plist></plist>");
+    restartProfiles(ctx, profiles, { socket: profiles[0]!.settings.socket, store: profiles[0]!.settings.store }, { info: () => {}, error: line => failed.push(line) });
+    const of = (name: string) => calls.filter(c => c.args.at(-1)!.includes(`com.avioos.${name}`)).map(c => c.args[0]);
+    expect(of("side")).toEqual(["print", "print", "bootout", "print", "enable", "bootstrap", "kickstart"]);
+    expect(of("broken")).toEqual(["print", "print", "bootout", "print", "enable", "bootstrap"]);
+    expect(failed).toEqual(["system update: a profile was not restarted"]);
+    expect([of("default"), left]).toEqual([["print"], ["kickstart -k gui/501/com.avioos.default"]]);
+    expect(calls.at(-1)!.args).toEqual(["print", "gui/501/com.avioos.default"]);
+    expect(readFileSync(launchdPlistPath("default", mac.env), "utf8")).toContain("<integer>56</integer>");
+  });
+
+  test("DI5 one that does not end in the time it has is a failure, said to who waits, and its agent stays", async () => {
+    const mac = freshHome("di5-stuck");
+    const dispatched: DispatchContext = { env: mac.env, platform: "darwin", uid: 501, execPath: "/Users/example/.local/bin/avioos", version: { version: "1.0.0", channel: "stable", commit: "abcdef1" }, runner: mockRunner().runner, isPortFree: async () => true };
+    expect((await dispatch(["profile", "create", "default", "--json"], dispatched)).exitCode).toBe(EXIT_OK);
+    const profile = loadProfile({ env: mac.env, platform: "darwin", channel: "stable" }, "default");
+    if (profile.kind !== "local") throw new Error("expected local profile");
+    // The time goes on by itself here: a second at every look.
+    let ahead = 0;
+    const said: string[] = [];
+    const ctx: ServiceContext = {
+      env: mac.env,
+      platform: "darwin",
+      execPath: "/Users/example/.local/bin/avioos",
+      uid: 501,
+      user: "alice",
+      runner: mockRunner((cmd, args) => (args[0] === "print" ? { exitCode: 0, stdout: "state = running\npid = 42424\nexit timeout = 120\n" } : { exitCode: 0 })).runner,
+      notice: text => said.push(text),
+      now: () => (ahead += 1000),
+    };
+    expect(() => stopService(ctx, profile)).toThrow("has not stopped yet");
+    // As long as the agent that is loaded gives it, which is more than the settings say now.
+    expect(ahead).toBeGreaterThan(120_000);
+    expect(said).toEqual(["avioos (default) is finishing what it is doing. This can take up to 120 seconds."]);
   });
 
   test("DI5 macOS launchd plist and Linux systemd unit set ONLY AVIOOS_SETTINGS, handle start/stop/status, open omits setup code, and logs keep 7 days", async () => {

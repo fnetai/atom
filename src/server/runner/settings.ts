@@ -9,8 +9,7 @@ import { isIP } from "node:net";
 import { resolve } from "node:path";
 import { AtomError } from "../../../contract/model";
 import { isPostgresUrl } from "../../kernel/pg-url";
-import { FLOWS, FLOW_SECONDS, FLOW_SECONDS_AT_MOST, readSecretFile } from "../settings";
-import { SHUTDOWN_SECONDS, SHUTDOWN_SECONDS_AT_MOST } from "../shutdown";
+import { FLOWS, FLOW_SECONDS, FLOW_SECONDS_AT_MOST, readSecretFile, SHUTDOWN_SECONDS, SHUTDOWN_SECONDS_AT_MOST } from "../settings";
 import { isObjectFilesUrl } from "../registry/files/object";
 import { parseRunnerSecretHex, RUNNER_ID_RE } from "./protocol";
 

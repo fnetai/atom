@@ -12,7 +12,7 @@ import { AtomError, type Id, type JsonObject } from "../../contract/model";
 import { CliError } from "../cli/errors";
 import { trustRootsForChannel, type TrustRoots } from "../cli/keys";
 import type { EnvMap } from "../cli/paths";
-import { listProfiles, type ProfileEnv } from "../cli/profiles";
+import { listProfiles, type LocalProfile, type ProfileEnv } from "../cli/profiles";
 import type { ReleaseTarget } from "../cli/release";
 import { defaultCommandRunner, type CommandRunner, type ServiceContext } from "../cli/service";
 import { isHomebrewPath, isManagedInstall, isUnbundledMacBinary, performUpdate, restartRunningService } from "../cli/update";
@@ -197,6 +197,22 @@ async function requireUpdateReadAdmin(kernel: KernelReader, asker: Asker): Promi
   }
 }
 
+/**
+ * DI10: restarts every local profile that runs, the asking Atom's own last, so that its end does not cut the others' short, and
+ * as its own (`self`): it must neither unload its own agent nor wait for `launchctl`. One that does not start again keeps none
+ * of the others from it.
+ */
+export function restartProfiles(ctx: ServiceContext, locals: readonly LocalProfile[], own: { socket: string | null; store: string }, log?: Log): void {
+  const isSelf = (p: LocalProfile) => (own.socket !== null && p.settings.socket === own.socket) || (own.store !== ":memory:" && p.settings.store === own.store);
+  for (const p of [...locals.filter(p => !isSelf(p)), ...locals.filter(isSelf)]) {
+    try {
+      restartRunningService(ctx, p, isSelf(p));
+    } catch (error) {
+      log?.error("system update: a profile was not restarted", error);
+    }
+  }
+}
+
 /** DI9, DI10: `GET` and `POST /api/v1/system/update`. */
 export function updateRoutes(at: UpdateRoutesAt): Routes {
   const opts = at.options ?? {};
@@ -310,15 +326,7 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
                 opts.onRestart();
                 return;
               }
-              const locals = listProfiles(profileEnv).filter(p => p.kind === "local");
-              const isSelf = (p: (typeof locals)[number]) =>
-                (at.settings.socket !== null && p.settings.socket === at.settings.socket) ||
-                (at.settings.store !== ":memory:" && p.settings.store === at.settings.store);
-              const others = locals.filter(p => !isSelf(p));
-              const selfProfiles = locals.filter(p => isSelf(p));
-              for (const p of [...others, ...selfProfiles]) {
-                restartRunningService(serviceCtx, p, isSelf(p));
-              }
+              restartProfiles(serviceCtx, listProfiles(profileEnv).filter(p => p.kind === "local"), at.settings, at.log);
             }, 50);
             restartTimer.unref();
           }
