@@ -75,6 +75,9 @@ function Marked({ text, ranges }: { text: string; ranges: readonly [number, numb
 const LISTBOX_ID = "find-listbox";
 const DEBOUNCE_MS = 120;
 
+/** The id of an item's row: of the item and not of its place, so that `aria-activedescendant` changes when, and only when, another is chosen. */
+const optionId = (item: FindItem): string => `find-opt-${item.key}`;
+
 /** Case- and Turkish-i-aware local folding for instant matching of places and apps (SC9, SC7). */
 function foldLocal(text: string): string {
   return text.normalize("NFC").replace(/[İIı]/g, "i").toLowerCase();
@@ -117,10 +120,12 @@ export function Find() {
   const [activeAgentCount, setActiveAgentCount] = useState<number>(0);
   const [canVault, setCanVault] = useState<boolean>(() => levels.value?.vault === true);
   const [foundAtoms, setFoundAtoms] = useState<SearchAtom[]>([]);
+  // The words `foundAtoms` answers: until the answer to what is typed now comes, the atoms of the words before are still shown.
+  const [foundFor, setFoundFor] = useState("");
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; retryable: boolean } | null>(null);
-  // SC7: the key of the item chosen with the arrow keys, never its place: an item that comes later moves places. `null`: the first.
+  // SC7: the key of the chosen item, never its place: an item that comes later moves places. `null`: none yet for these words, so the first.
   const [chosen, setChosen] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -231,6 +236,7 @@ export function Find() {
       }).then(answer => {
         if (gone || controller?.signal.aborted || answer.aborted || me.value === null || me.value.id !== who) return;
         setBusy(false);
+        setFoundFor(trimmed);
         if (answer.ok && answer.data !== null) {
           setFoundAtoms(answer.data.atoms);
           setMore(answer.data.more);
@@ -346,17 +352,24 @@ export function Find() {
     }
   }
 
-  // SC7: the item the arrow keys chose stays chosen while the list grows or shrinks around it; what is typed chooses the first again.
+  // SC7: what is shown as chosen stays chosen while the list changes around it, also the first that nobody chose with a key: an
+  // answer that comes late never takes Enter from it. Only a first atom of the words typed before is not kept: the answer to
+  // these words may put another before it. Where the chosen item itself goes, the first is chosen.
   const placeOf = (key: string | null) => Math.max(0, items.findIndex(item => item.key === key));
   const safeActive = items.length > 0 ? placeOf(chosen) : -1;
-  const activeId = safeActive >= 0 ? `find-opt-${safeActive}` : undefined;
+  useLayoutEffect(() => {
+    if (chosen !== null && items.some(item => item.key === chosen)) return;
+    const first = items[0];
+    const next = first !== undefined && (first.group !== "atoms" || foundFor === trimmed) ? first.key : null;
+    if (next !== chosen) setChosen(next);
+  });
+  const activeId = safeActive >= 0 ? optionId(items[safeActive]!) : undefined;
 
-  // Keep active option scrolled into view on arrow-key navigation.
+  // Keep the chosen option in view: when another is chosen, and when others come or go before it.
   useEffect(() => {
     if (activeId === undefined) return;
-    const el = boxRef.current?.querySelector<HTMLElement>(`#${activeId}`);
-    el?.scrollIntoView({ block: "nearest" });
-  }, [activeId]);
+    document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+  }, [activeId, safeActive]);
 
   const choose = (item: FindItem) => {
     navigatedRef.current = true;
@@ -417,9 +430,10 @@ export function Find() {
               spellcheck={false}
               value={query}
               onInput={event => {
+                const typed = (event.target as HTMLInputElement).value;
                 setAttempt(0);
-                setChosen(null);
-                setQuery((event.target as HTMLInputElement).value);
+                if (typed.trim() !== trimmed) setChosen(null);
+                setQuery(typed);
               }}
               onKeyDown={onInputKeyDown}
             />
@@ -454,7 +468,7 @@ export function Find() {
                   {group.entries.map(({ item, index }) => (
                     <Row
                       key={item.key}
-                      id={`find-opt-${index}`}
+                      id={optionId(item)}
                       option
                       title={item.title}
                       detail={item.detail}

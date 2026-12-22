@@ -78,6 +78,7 @@ beforeAll(async () => {
   await kernel.transaction(async tx => {
     ids.work = (await tx.create({ parent_id: mine, doc: { name: "Work", type: "atom.folder" } })).id;
     ids.report = (await tx.create({ parent_id: ids.work, doc: { name: "Quarterly Report", type: "atom" } })).id;
+    await tx.create({ parent_id: ids.work, doc: { name: "All hands", type: "atom" } });
     ids.turkish = (await tx.create({ parent_id: ids.work, doc: { name: "Işık Ölçümleri", type: "atom" } })).id;
     // SR9: searchable note type and atoms for text passage, MK13 RTL override + markup, and near match
     const types = (await tx.byUrn("types"))!;
@@ -203,7 +204,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       autocomplete: "list",
       expanded: "true",
       controls: "find-listbox",
-      activeId: "find-opt-0",
+      activeId: "find-opt-place:home",
       listboxRole: "listbox",
       optionCount: 11, // Home, Waiting, My Atoms, Atoms, Sites, Activity, Vault + 3 built-in @avioos apps + viewer app
       firstSelected: "true",
@@ -428,17 +429,17 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     await key("ArrowDown"); // 2 My Atoms
     await key("ArrowDown"); // 3 Atoms
     await key("ArrowDown"); // 4 Sites
-    expect(await page!.evaluate<string>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBe("find-opt-4");
+    expect(await page!.evaluate<string>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBe("find-opt-place:sites");
     await key("ArrowDown"); // 5 viewer
     await key("ArrowUp"); // back to 4 Sites
-    expect(await page!.evaluate<string>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBe("find-opt-4");
+    expect(await page!.evaluate<string>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBe("find-opt-place:sites");
     await key("Enter");
     expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/sites"`)).toBe(true);
 
     // Clicking an option opens it directly.
     await page!.evaluate(`document.querySelector(".side-search").click()`);
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
-    await page!.evaluate(`document.querySelector("#find-opt-0").click()`);
+    await page!.evaluate(`document.getElementById("find-opt-place:home").click()`);
     expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/"`)).toBe(true);
 
     // SC7: nothing of a search kept in browser storage or the URL (the side bar's choice may be there, UX21).
@@ -467,42 +468,109 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
   }, 30_000);
 
-  test("SC7 the chosen item stays chosen when an item that comes later makes the list longer; typing chooses the first match again", async () => {
+  test("SC7 what is shown as chosen stays chosen while the list changes around it; other words, Clear, and the chosen item going away choose the first", async () => {
     await as("root");
     await page!.go(origin);
     expect(await page!.until(`document.querySelector(".side-search") && document.querySelector(".app")`)).toBe(true);
-    // The agents' answer is held back, so that `Stop all agents` comes between the places and the apps after the arrow keys.
+    // The agents' answer is held back until it is let go, so that `Stop all agents` comes late, between the places and the apps; and, when told to, a search's.
     await page!.evaluate(`(() => {
       const real = window.fetch.bind(window);
-      window.heldBack = { real, release: () => {}, asked: 0 };
-      window.fetch = (input, init) => {
-        const url = typeof input === "string" ? input : input.url ?? String(input);
-        if (!url.includes("/api/v1/me/agents")) return real(input, init);
-        window.heldBack.asked++;
-        return new Promise(resolve => {
-          window.heldBack.release = () => resolve(new Response(JSON.stringify({ agents: [{ stopped: null }] }), { status: 200, headers: { "content-type": "application/json" } }));
-        });
+      const held = (window.heldBack = { real, agents: null, search: null, holdSearch: false });
+      window.fetch = (url, init) => {
+        if (String(url).startsWith("/api/v1/me/agents")) {
+          return new Promise(resolve => {
+            held.agents = () => resolve(new Response(JSON.stringify({ agents: [{ stopped: null }] }), { status: 200, headers: { "content-type": "application/json" } }));
+          });
+        }
+        if (url === "/api/v1/search" && held.holdSearch) return new Promise((resolve, reject) => (held.search = () => real(url, init).then(resolve, reject)));
+        return real(url, init);
       };
     })()`);
-    const chosen = () => page!.evaluate<string | null>(`document.querySelector("#" + document.querySelector(".find-input").getAttribute("aria-activedescendant") + " .row-title")?.textContent?.trim() ?? null`);
-    const stopShown = `[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Stop all agents")`;
+    const titles = `[...document.querySelectorAll('[role="option"] .row-title')].map(e => e.textContent.trim())`;
+    const chosenIs = (title: string) => `document.getElementById(document.querySelector(".find-input").getAttribute("aria-activedescendant"))?.querySelector(".row-title")?.textContent?.trim() === ${JSON.stringify(title)}`;
+    const chosen = () => page!.evaluate<string>(`document.getElementById(document.querySelector(".find-input").getAttribute("aria-activedescendant")).querySelector(".row-title").textContent.trim()`);
+    const opened = async () => {
+      await page!.evaluate(`window.heldBack.agents = null; document.querySelector(".side-search").click()`);
+      expect(await page!.until(`document.querySelector(".find-box") && window.heldBack.agents !== null && ${titles}.includes("Viewer")`)).toBe(true);
+      expect(await page!.evaluate<string[]>(titles)).not.toContain("Stop all agents");
+    };
+    const late = async () => {
+      await page!.evaluate(`window.heldBack.agents()`);
+      expect(await page!.until(`${titles}.includes("Stop all agents")`)).toBe(true);
+    };
+    const closed = async () => {
+      await key("Escape");
+      expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
+    };
     try {
+      // An item chosen with the arrow keys: one above the late item, and one the late item moves down, which stays in sight.
       for (const [keyName, title] of [["ArrowDown", "Waiting"], ["ArrowUp", "Viewer"]] as const) {
-        await page!.evaluate(`document.querySelector(".side-search").click()`);
-        expect(await page!.until(`document.querySelector(".find-box") && window.heldBack.asked > 0 && [...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Viewer")`)).toBe(true);
-        expect(await page!.evaluate<boolean>(stopShown)).toBe(false);
-        await key(keyName); // The second item; or, going up from the first, the last one: the app, which the late item moves down.
+        await opened();
+        await key(keyName);
+        expect(await page!.until(chosenIs(title))).toBe(true);
+        await late();
         expect(await chosen()).toBe(title);
-        await page!.evaluate(`window.heldBack.release()`);
-        expect(await page!.until(stopShown)).toBe(true);
-        expect(await chosen()).toBe(title);
-        // What is typed next chooses its first match again.
-        await typeInFind("s");
-        expect(await page!.until(`document.querySelector(".find-input").getAttribute("aria-activedescendant") === "find-opt-0"`)).toBe(true);
-        await key("Escape");
-        expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
-        await page!.evaluate(`window.heldBack.asked = 0`);
+        expect(
+          await page!.until(`(() => { const row = document.getElementById(document.querySelector(".find-input").getAttribute("aria-activedescendant")).getBoundingClientRect(), box = document.querySelector(".find-body").getBoundingClientRect(); return row.top >= box.top - 1 && row.bottom <= box.bottom + 1; })()`),
+        ).toBe(true);
+        await closed();
       }
+
+      // The first, which no key chose: a late item that takes the first place does not take Enter from it.
+      await opened();
+      await typeInFind("all");
+      expect(await page!.until(`${titles}.includes("All hands")`)).toBe(true);
+      const first = await chosen();
+      expect(first).toBe((await page!.evaluate<string[]>(titles))[0]!);
+      await late();
+      expect((await page!.evaluate<string[]>(titles))[0]).toBe("Stop all agents");
+      expect(await chosen()).toBe(first);
+      await closed();
+
+      // Other words choose the first again, also when the chosen item still matches them; a space after them, which changes nothing found, does not; Clear does.
+      await opened();
+      await key("ArrowUp");
+      expect(await page!.until(chosenIs("Viewer"))).toBe(true);
+      await typeInFind("e");
+      expect(await page!.until(chosenIs("Home"))).toBe(true);
+      expect(await page!.evaluate<string[]>(titles)).toContain("Viewer");
+      await key("ArrowDown");
+      expect(await page!.until(`!(${chosenIs("Home")})`)).toBe(true);
+      const second = await chosen();
+      await typeInFind("e ");
+      await Bun.sleep(50);
+      expect(await chosen()).toBe(second);
+      expect(await page!.press("Clear search")).toBe(true);
+      expect(await page!.until(chosenIs("Home"))).toBe(true);
+
+      // The atoms of the words before are shown until the answer to these comes. One chosen among them stays where the answer has it too ...
+      await typeInFind("bulk-match-");
+      expect(await page!.until(`${titles}.filter(t => t.startsWith("bulk-match-")).length === 20`)).toBe(true);
+      const has = (await page!.evaluate<string[]>(titles)).filter(t => t.startsWith("bulk-match-0"));
+      const choose = async (title: string) => {
+        for (let i = 0; i < 30 && (await chosen()) !== title; i++) {
+          await key("ArrowDown");
+          await page!.evaluate(`new Promise(done => requestAnimationFrame(() => done(true)))`);
+        }
+        expect(await chosen()).toBe(title);
+      };
+      const letGo = async () => {
+        expect(await page!.until(`window.heldBack.search !== null`)).toBe(true);
+        await page!.evaluate(`window.heldBack.search(); window.heldBack.search = null`);
+      };
+      await page!.evaluate(`window.heldBack.holdSearch = true`);
+      await typeInFind("bulk-match-0");
+      await choose(has.at(-1)!);
+      await letGo();
+      expect(await page!.until(`${titles}.length > 0 && ${titles}.every(t => t.startsWith("bulk-match-0"))`)).toBe(true);
+      expect(await chosen()).toBe(has.at(-1)!);
+      // ... and where it goes, the first is chosen, and the one that went does not come back as chosen.
+      await typeInFind("bulk-match-1");
+      await choose(has.at(-1)!);
+      await letGo();
+      expect(await page!.until(`${titles}.length > 0 && ${titles}.every(t => t.startsWith("bulk-match-1"))`)).toBe(true);
+      expect(await chosen()).toBe((await page!.evaluate<string[]>(titles))[0]!);
+      await closed();
     } finally {
       await page!.evaluate(`window.fetch = window.heldBack.real; delete window.heldBack`);
     }
