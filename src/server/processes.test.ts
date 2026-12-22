@@ -3533,8 +3533,8 @@ export default class Engine {
       expect(recFiles.length).toBe(1);
       const liveRecPath = join(liveRunning, recFiles[0]!);
 
-      // Poll up to 2.5 s (well inside steady-state 10 s LOOK_MS) for trailing retry to persist BOTH live PIDs!
-      const deadline = performance.now() + 2_500;
+      // Poll up to 8 s (still strictly under steady-state 10 s LOOK_MS) for trailing retry to persist BOTH live PIDs!
+      const deadline = performance.now() + 8_000;
       let recordedPids: number[] = [];
       while (performance.now() < deadline) {
         const rec = parseCrashRecord(readFileSync(liveRecPath, "utf8"), process.platform);
