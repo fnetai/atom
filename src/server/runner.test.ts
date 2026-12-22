@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { AtomError, type Id } from "../../contract/model";
 import { dispatch } from "../cli/dispatch";
 import type { Kernel } from "../kernel/kernel";
+import { spawn, type SpawnedProcess } from "../process/spawn";
 import type { Asker } from "./asker";
 import { archive } from "./registry/files/testing";
 import { openRemoteFlows } from "./runner/client";
@@ -1312,11 +1313,11 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
     const cliEntry = join(import.meta.dir, "..", "cli", "main.ts");
     const storeDir = join(tempRoot, "subproc-atom");
     mkdirSync(storeDir, { recursive: true, mode: 0o700 });
-    let child: ReturnType<typeof Bun.spawn> | null = null;
+    let child: SpawnedProcess | null = null;
     let atom: Started | null = null;
 
     try {
-      child = Bun.spawn([process.execPath, cliEntry, "runner"], {
+      child = spawn([process.execPath, cliEntry, "runner"], {
         env: {
           PATH: process.env.PATH ?? "/usr/bin:/bin",
           HOME: process.env.HOME ?? tempRoot,

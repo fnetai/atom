@@ -5,6 +5,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawn } from "../../process/spawn";
 
 const STATIC_PLACES = [
   "/usr/bin/google-chrome",
@@ -76,7 +77,9 @@ export async function openChrome(chrome: string): Promise<Page> {
   const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars"];
   // Chrome's sandbox refuses to run as root (as in a container); as any other user it is kept.
   if (process.getuid?.() === 0) flags.push("--no-sandbox");
-  const process_ = Bun.spawn([chrome, ...flags, "about:blank"], { stdout: "ignore", stderr: "pipe" });
+  // PT13/PT14: route through the spawn door so an in-process Linux reaper running inside a shell
+  // test never reaps headless Chrome before `process_.exited` settles.
+  const process_ = spawn([chrome, ...flags, "about:blank"], { stdout: "ignore", stderr: "pipe" });
   // What Chrome writes, as it comes: the port is in it as soon as Chrome listens.
   let said = "";
   const hearing = (async () => {
