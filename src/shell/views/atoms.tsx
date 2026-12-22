@@ -533,7 +533,7 @@ function FirstLevel({ chosen, onChoose }: { chosen?: AtomSeen; onChoose: (atom: 
                 key="system:update"
                 icon={<InfoIcon />}
                 title={`avioos ${update.available.version} is out`}
-                detail={update.managed === "homebrew" ? "Run brew upgrade avioos" : "Update available"}
+                detail={update.managed === "homebrew" ? "Run brew upgrade avioos, then avioos start" : "Update available"}
                 chevron
                 liveId="system:update"
                 tabIndex={tabIndexFor("system:update")}

@@ -43,7 +43,7 @@ import {
   type PoolProcessSnapshot,
   type PoolSnapshot,
 } from "../flows/pool";
-import { endings, startProcess, type Process } from "../flows/process";
+import { endings, removeFlowDir, startProcess, type Process } from "../flows/process";
 import type { Log } from "../serve";
 import { DECLARED_NAME, READS_AT_MOST } from "../vault/places";
 import {
@@ -218,7 +218,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     try {
       const full = join(runningDir, name);
       if (now() - lstatSync(full).mtimeMs > LEFT_MS) {
-        rmSync(full, { recursive: true, force: true });
+        removeFlowDir(full);
       }
     } catch {
       // Ignore concurrent removal.
@@ -1128,7 +1128,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     }
   } catch (error) {
     for (const s of servers) s.stop(true);
-    if (tempCacheRoot !== null) rmSync(tempCacheRoot, { recursive: true, force: true });
+    if (tempCacheRoot !== null) removeFlowDir(tempCacheRoot);
     throw error;
   }
 
@@ -1204,7 +1204,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
         await Promise.allSettled(servers.map(s => s.stop(true)));
         if (tempCacheRoot !== null) {
           try {
-            rmSync(tempCacheRoot, { recursive: true, force: true });
+            removeFlowDir(tempCacheRoot);
           } catch {
             // Ignore temp cleanup error.
           }

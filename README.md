@@ -153,7 +153,10 @@ Update:
 
 ```sh
 docker pull ghcr.io/fnetai/avioos:beta
+docker stop avioos
 ```
+
+Then run the container again with the `docker run` command above (if it was not started with `--rm`, remove the stopped container with `docker rm avioos` first).
 
 Stop: `docker stop avioos` lets avioos finish what it is doing first, for up to the 60 seconds said above (Docker gives 10 where nothing is said).
 

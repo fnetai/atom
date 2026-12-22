@@ -36,6 +36,7 @@ import {
   FOLDING,
   fold,
   hasAccents,
+  ID_NAMED_TYPES,
   NEAR_QUERY_MAX,
   NEAR_QUERY_MIN,
   strip,
@@ -3088,7 +3089,7 @@ export class PostgresKernel implements Kernel {
           if (taken.has(id)) continue;
           taken.add(id);
           const row = await seenRowOf(id);
-          if (row && (await visible(row))) these.push(row);
+          if (row && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) these.push(row);
         }
         these.sort(compareNameTier);
         for (const row of these) {
@@ -3120,7 +3121,7 @@ export class PostgresKernel implements Kernel {
           if (taken.has(id)) continue;
           taken.add(id);
           const row = await seenRowOf(id);
-          if (row && (await visible(row))) these.push(row);
+          if (row && !ID_NAMED_TYPES.has(row.type) && (await visible(row))) these.push(row);
         }
         these.sort(compareTextTier);
         for (const row of these) {
@@ -3160,7 +3161,7 @@ export class PostgresKernel implements Kernel {
             if (taken.has(id)) continue;
             taken.add(id);
             const row = await seenRowOf(id);
-            if (!row) continue;
+            if (!row || ID_NAMED_TYPES.has(row.type)) continue;
             const matched = matchNearInName(row.name, qNearChars);
             if (matched.length === 0) continue;
             if (await visible(row)) these.push({ place: row, matched });

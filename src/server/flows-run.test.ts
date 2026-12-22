@@ -11,6 +11,7 @@ import { AtomError, type Atom, type Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import type { Asker } from "./asker";
 import { answerOf, ENDS_MS, IDLE_MS, LEFT_MS, LONGEST, LOOK_MS, RUNS_AT_ONCE } from "./flows/pool";
+import { removeFlowDir } from "./flows/process";
 import { fromElsewhere } from "./flows/origin";
 import { pathOf, queryOf } from "./flows/request";
 import { archive } from "./registry/files/testing";
@@ -804,6 +805,70 @@ describe("flows: the process (F5, F6)", () => {
       }
     } finally {
       rmSync(files, { recursive: true, force: true });
+    }
+  });
+
+  test("F5 F6 (#262) read-only folders left in running are made writable inside themselves and removed without following any symlink", async () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "atom-flows-ro-"));
+    const files = join(sandbox, "files");
+    const running = join(files, "running");
+    const elsewhere = join(sandbox, "elsewhere");
+    const elsewhereFile = join(elsewhere, "kept");
+    try {
+      // Outside directory kept read-only (0o500) with a read-only file (0o400): symlinks to it must NEVER be followed or chmodded.
+      mkdirSync(elsewhere, { recursive: true, mode: 0o700 });
+      writeFileSync(elsewhereFile, "do not touch", { mode: 0o400 });
+      chmodSync(elsewhere, 0o500);
+
+      // 1. Stale read-only folder in `running` (nested 0o500/0o000 dirs, 0o400 file, and symlinks pointing to `elsewhere` and `elsewhereFile`).
+      const stale = join(running, "left-readonly");
+      const nested = join(stale, "locked", "deep");
+      mkdirSync(nested, { recursive: true, mode: 0o700 });
+      writeFileSync(join(nested, "ro.txt"), "readonly", { mode: 0o400 });
+      symlinkSync(elsewhere, join(stale, "escape-dir"));
+      symlinkSync(elsewhereFile, join(nested, "escape-file"));
+      const long = new Date(Date.now() - LEFT_MS - 60_000);
+      chmodSync(nested, 0o500);
+      chmodSync(join(stale, "locked"), 0o000);
+      chmodSync(stale, 0o500);
+      utimesSync(stale, long, long);
+
+      const one = await served({}, files);
+      try {
+        expect(readdirSync(running)).toEqual([]);
+        // `elsewhere` and its file remain completely untouched with original permissions!
+        expect(statSync(elsewhere).mode & 0o777).toBe(0o500);
+        expect(statSync(elsewhereFile).mode & 0o777).toBe(0o400);
+        expect(await Bun.file(elsewhereFile).text()).toBe("do not touch");
+      } finally {
+        await one.atom.stop();
+      }
+
+      // 2. Direct unit check on `removeFlowDir`: top-level symlink to read-only outside dir removes ONLY the symlink.
+      const topLink = join(sandbox, "top-link");
+      symlinkSync(elsewhere, topLink);
+      removeFlowDir(topLink);
+      expect(existsSync(topLink)).toBe(false);
+      expect(statSync(elsewhere).mode & 0o777).toBe(0o500);
+      expect(await Bun.file(elsewhereFile).text()).toBe("do not touch");
+
+      // 3. Direct unit check on `removeFlowDir`: 0o000 root directory with nested 0o000 subdir + 0o400 file + symlink is cleaned completely.
+      const lockedRoot = join(sandbox, "locked-root");
+      const lockedSub = join(lockedRoot, "sub");
+      mkdirSync(lockedSub, { recursive: true, mode: 0o700 });
+      writeFileSync(join(lockedSub, "secret.txt"), "x", { mode: 0o400 });
+      symlinkSync(elsewhere, join(lockedSub, "sym"));
+      chmodSync(lockedSub, 0o000);
+      chmodSync(lockedRoot, 0o000);
+      removeFlowDir(lockedRoot);
+      expect(existsSync(lockedRoot)).toBe(false);
+      expect(statSync(elsewhere).mode & 0o777).toBe(0o500);
+      expect(statSync(elsewhereFile).mode & 0o777).toBe(0o400);
+    } finally {
+      try {
+        chmodSync(elsewhere, 0o700);
+      } catch {}
+      removeFlowDir(sandbox);
     }
   });
 });

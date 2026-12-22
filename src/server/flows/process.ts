@@ -4,8 +4,8 @@
 // read and its output thrown away; and as the head of a group of processes of its own, so
 // that ending it ends what it started.
 
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import caller from "./caller.mjs" with { type: "text" };
 import { GRACE_MS } from "./grace";
 
@@ -30,6 +30,64 @@ export interface Process {
   kill(): void;
   /** When it is gone, and its folder with it. */
   ended: Promise<void>;
+}
+
+/**
+ * F5, F6 (#262): removes a flow's folder (or a stale entry in `running`), even when a flow made
+ * subdirectories inside it read-only (`0o500`/`0o000`). Makes only real directories strictly inside
+ * `target` owner-writable (`0o700`) via `lstatSync` — never following or `chmod`ing any symlink or
+ * touching anything outside `target`.
+ */
+export function removeFlowDir(target: string): void {
+  if (!isAbsolute(target)) return;
+  const resolved = resolve(target);
+  if (resolved === dirname(resolved)) return;
+  let rootInfo;
+  try {
+    rootInfo = lstatSync(resolved);
+  } catch {
+    return;
+  }
+  if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
+    rmSync(resolved, { force: true });
+    return;
+  }
+  const stack: string[] = [resolved];
+  while (stack.length > 0) {
+    const dir = stack.pop()!;
+    let info;
+    try {
+      info = lstatSync(dir);
+    } catch {
+      continue;
+    }
+    if (info.isSymbolicLink() || !info.isDirectory()) continue;
+    if ((info.mode & 0o700) !== 0o700) {
+      try {
+        chmodSync(dir, 0o700);
+      } catch {
+        // Best-effort; `rmSync` still attempts removal.
+      }
+    }
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      const child = join(dir, name);
+      let childInfo;
+      try {
+        childInfo = lstatSync(child);
+      } catch {
+        continue;
+      }
+      if (childInfo.isSymbolicLink()) continue;
+      if (childInfo.isDirectory()) stack.push(child);
+    }
+  }
+  rmSync(resolved, { recursive: true, force: true });
 }
 
 /**
@@ -85,9 +143,9 @@ export function startProcess(folder: string, code: Uint8Array, on: { message(mes
       exited = true;
       if (grace !== null) clearTimeout(grace);
       try {
-        rmSync(folder, { recursive: true, force: true });
+        removeFlowDir(folder);
       } catch {
-        // What it left may refuse to go (a folder it made read-only): it is gone all the same, and who waits for it is told.
+        // What it left may still refuse to go: it is gone all the same, and who waits for it is told.
       }
       leave();
       gone();

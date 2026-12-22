@@ -58,7 +58,7 @@ export function Button({
       aria-expanded={expanded === undefined ? undefined : expanded ? "true" : "false"}
     >
       {busy && slow ? <span class="spinner" aria-hidden="true" /> : null}
-      {children}
+      <span class="button-label">{children}</span>
     </button>
   );
 }
