@@ -43,7 +43,7 @@ import {
   type PoolProcessSnapshot,
   type PoolSnapshot,
 } from "../flows/pool";
-import { startProcess, type Process } from "../flows/process";
+import { endings, startProcess, type Process } from "../flows/process";
 import type { Log } from "../serve";
 import { DECLARED_NAME, READS_AT_MOST } from "../vault/places";
 import {
@@ -76,6 +76,8 @@ const BASE_PROBE_HEADERS = {
 export interface RunnerOptions {
   now?: () => number;
   readyMs?: number;
+  /** F6: how long a process told to end has to do so in order. */
+  graceMs?: number;
   lookMs?: number;
   heartbeatMs?: number;
   idleMs?: number;
@@ -330,6 +332,8 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
   const channels = new Set<ChannelData>();
   const seenNonces = new Map<string, number>();
   const kept = new Map<string, RunnerProcess>();
+  /** F6: the processes told to end, whose places are given up already. */
+  const leaving = endings(settings.flows);
   const heldUntil = new Map<string, HeldRecord>();
   const ends = new Map<string, number[]>();
   const runsByReqId = new Map<string, { one: RunnerProcess; ipcId: number; active: RunnerActiveRun }>();
@@ -480,7 +484,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     one.byAtom = true;
     one.ended = true;
     forget(one);
-    one.process?.end();
+    leaving.end(one.process);
     notifyExit(one);
   }
 
@@ -589,7 +593,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
       ) {
         one.ended = true;
         forget(one);
-        one.process?.end();
+        leaving.end(one.process);
         return;
       }
       const ipcId = id as number;
@@ -620,7 +624,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     if (answer === null) {
       one.ended = true;
       forget(one);
-      one.process?.end();
+      leaving.end(one.process);
       return;
     }
     const active = one.runs.get(answer.id);
@@ -655,7 +659,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
           say(false);
           exited(one);
         },
-      });
+      }, options.graceMs);
     } catch (error) {
       forget(one);
       one.ended = true;
@@ -1195,7 +1199,8 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
         channels.clear();
         const all = [...kept.values()];
         for (const one of all) end(one);
-        await Promise.allSettled(all.map(one => one.process?.ended));
+        // F6: those told to end just before are waited for too.
+        await leaving.gone();
         await Promise.allSettled(servers.map(s => s.stop(true)));
         if (tempCacheRoot !== null) {
           try {

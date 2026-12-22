@@ -389,6 +389,7 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     let failSecondCodesign = false;
     let codesignCount = 0;
 
+    let unloaded = false;
     // Hybrid runner: executes real codesign, osascript (JXA renamex_np), and cp on macOS; mocks launchctl/lsregister!
     const runner: CommandRunner = (cmd, args, stdin, extraEnv) => {
       calls.push({ cmd, args });
@@ -411,8 +412,10 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
           ? defaultCommandRunner(cmd, args, stdin, extraEnv)
           : defaultCommandRunner("cp", ["-pR", args[1]!, args[2]!]);
       }
+      if (cmd === MACOS_LAUNCHCTL && args[0] === "bootout") unloaded = true;
+      if (cmd === MACOS_LAUNCHCTL && args[0] === "bootstrap") unloaded = false;
       if (cmd === MACOS_LAUNCHCTL && args[0] === "print") {
-        return args[1]?.endsWith(".default")
+        return args[1]?.endsWith(".default") && !unloaded
           ? { exitCode: 0, stdout: "state = running\npid = 999\n", stderr: "" }
           : { exitCode: 113, stdout: "", stderr: "not found" };
       }

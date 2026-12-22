@@ -14,6 +14,7 @@ import { isPattern, withoutPort } from "./gateway/names";
 import { PROFILE_NAME_RE } from "./keychain";
 import { isLoopbackIp, parseFrontCidr } from "./network";
 import { parseFlowRunnerUrl, parseRunnerSecretHex } from "./runner/protocol";
+import { SHUTDOWN_SECONDS, SHUTDOWN_SECONDS_AT_MOST } from "./shutdown";
 import {
   isHttpsFilesUrl,
   isObjectFilesUrl,
@@ -134,9 +135,6 @@ export const RUN_DAYS = 30;
 /** CL5: startup upgrade lock wait timeout in seconds (1..3600, default 300). */
 export const UPGRADE_SECONDS = 300;
 export const UPGRADE_SECONDS_AT_MOST = 3600;
-/** CL14: graceful shutdown drain timeout in seconds (1..300, default 25). */
-export const SHUTDOWN_SECONDS = 25;
-export const SHUTDOWN_SECONDS_AT_MOST = 300;
 const SECRET_FILE_MAX_BYTES = 64 * 1024;
 const MIB = 1024 * 1024;
 

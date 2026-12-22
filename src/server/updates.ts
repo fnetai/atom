@@ -317,7 +317,7 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
               const others = locals.filter(p => !isSelf(p));
               const selfProfiles = locals.filter(p => isSelf(p));
               for (const p of [...others, ...selfProfiles]) {
-                restartRunningService(serviceCtx, p);
+                restartRunningService(serviceCtx, p, isSelf(p));
               }
             }, 50);
             restartTimer.unref();

@@ -30,6 +30,8 @@ export interface LocalProfileSettings {
   logs: string;
   profile_name?: string;
   origin?: string;
+  /** CL14: as `AVIOOS_SHUTDOWN_SECONDS`, where the profile says its own. */
+  shutdown_seconds?: number;
 }
 
 export interface RemoteProfileConfig {

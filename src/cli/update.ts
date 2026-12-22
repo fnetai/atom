@@ -58,6 +58,7 @@ import {
   startService,
   stopService,
   type CommandRunner,
+  writeLaunchdPlist,
   type ServiceContext,
 } from "./service";
 import { checkForUpdate, type UpdateNotice } from "./updates";
@@ -207,14 +208,21 @@ export function detectReleaseTarget(platform: NodeJS.Platform = process.platform
   throw new CliError("system.unsupported", `unsupported platform for updates: ${platform}`, { exitCode: EXIT_FAIL });
 }
 
-/** DI10, DI15: restarts a running local profile asynchronously (refreshing legacy macOS plists first). */
-export function restartRunningService(ctx: ServiceContext, profile: LocalProfile): boolean {
+/**
+ * DI10, DI15: restarts a running local profile asynchronously (refreshing older macOS plists first). `self`: asked by that
+ * profile's own Atom, which launchd ends when its agent is unloaded, before it could load it again: its agent is written for
+ * the next time it is loaded, and Atom is restarted with the one that is.
+ */
+export function restartRunningService(ctx: ServiceContext, profile: LocalProfile, self = false): boolean {
   const status = queryServiceStatus(ctx, profile);
   if (!status.running) return false;
   if (ctx.platform === "darwin") {
     if (needsLegacyPlistRefresh(ctx, profile)) {
-      startService(ctx, profile);
-      return true;
+      if (!self) {
+        startService(ctx, profile);
+        return true;
+      }
+      writeLaunchdPlist(ctx, profile);
     }
     const label = launchdLabel(profile.name);
     const res = ctx.runner(MACOS_LAUNCHCTL, ["kickstart", "-k", `gui/${ctx.uid}/${label}`]);

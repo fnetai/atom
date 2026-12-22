@@ -17,7 +17,8 @@ import { CliError, EXIT_FAIL, EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "./errors
 import { dataDir, keyFilePath, launchdPlistPath, profileDir, runDir, shortSocketPath, systemdUnitPath } from "./paths";
 import { loadProfile, removeDirNoFollow, removeLocalProfileKey, removeLocalProfileSocket } from "./profiles";
 import type { PromptIO } from "./prompt";
-import { renderLaunchdPlist, renderSystemdUnit, type CommandRunner } from "./service";
+import { needsLegacyPlistRefresh, renderLaunchdPlist, renderSystemdUnit, startService, stopService, type CommandRunner, type ServiceContext } from "./service";
+import { restartRunningService } from "./update";
 
 // Use short root under /tmp so macOS Unix socket paths (sun_path <= 103 bytes) always fit.
 const root = realpathSync(mkdtempSync("/tmp/av-"));
@@ -375,6 +376,62 @@ describe("DI4: remote profiles, HTTPS enforcement, 0600 token, redirect & path-e
 });
 
 describe("DI5: launchd & systemd service units, daily log rotation, open, and setup-code", () => {
+  test("DI5 F6 CL14 the service manager gives Atom the time it takes to stop, started or stopped is when the one before is gone, and an Atom that restarts itself never unloads its own agent", async () => {
+    const mac = freshHome("di5-stop");
+    // What launchd holds: a service told to end is there for three looks more.
+    let looks = 0;
+    let runs = true;
+    const { runner, calls } = mockRunner((cmd, args) => {
+      if (args[0] === "bootout") looks = 3;
+      if (args[0] === "bootstrap") {
+        // As launchd answers where the one before is still ending.
+        if (runs) return { exitCode: 5, stderr: "Bootstrap failed: 5: Input/output error" };
+        runs = true;
+      }
+      if (args[0] === "print") {
+        if (looks > 0 && --looks === 0) runs = false;
+        return runs ? { exitCode: 0, stdout: "state = running\npid = 42424\n" } : { exitCode: 113, stderr: "not found" };
+      }
+      return { exitCode: 0 };
+    });
+    const dispatched: DispatchContext = { env: mac.env, platform: "darwin", uid: 501, execPath: "/Users/example/.local/bin/avioos", version: { version: "1.0.0", channel: "stable", commit: "abcdef1" }, runner: mockRunner().runner, isPortFree: async () => true };
+    expect((await dispatch(["profile", "create", "default", "--json"], dispatched)).exitCode).toBe(EXIT_OK);
+    const profile = loadProfile({ env: mac.env, platform: "darwin", channel: "stable" }, "default");
+    if (profile.kind !== "local") throw new Error("expected local profile");
+    const ctx: ServiceContext = { env: mac.env, platform: "darwin", execPath: "/Users/example/.local/bin/avioos", uid: 501, user: "alice", runner };
+    const asked = () => calls.splice(0).map(c => c.args[0]);
+
+    // CL14's 25 seconds, F6's ten, and five to close: or the profile's own in place of the first. A setting Atom would not start with is not counted.
+    const longer = (shutdown_seconds: number) => ({ ...profile, settings: { ...profile.settings, shutdown_seconds } });
+    expect(renderLaunchdPlist(profile, ctx.execPath)).toContain("<key>ExitTimeOut</key>\n  <integer>40</integer>");
+    expect(renderLaunchdPlist(longer(300), ctx.execPath)).toContain("<key>ExitTimeOut</key>\n  <integer>315</integer>");
+    expect(renderLaunchdPlist(longer(0), ctx.execPath)).toContain("<key>ExitTimeOut</key>\n  <integer>40</integer>");
+    // Never less than systemd gives a service that says nothing.
+    expect(renderSystemdUnit(profile, "/usr/bin/avioos")).toContain("\nTimeoutStopSec=90\n");
+    expect(renderSystemdUnit(longer(300), "/usr/bin/avioos")).toContain("\nTimeoutStopSec=315\n");
+
+    startService(ctx, profile);
+    expect(asked()).toEqual(["bootout", "print", "print", "print", "enable", "bootstrap", "kickstart"]);
+    expect(needsLegacyPlistRefresh(ctx, profile)).toBe(false);
+
+    // An agent an older avioos wrote: loaded again with the time in it, but not by the Atom it runs.
+    const agent = launchdPlistPath("default", mac.env);
+    const older = readFileSync(agent, "utf8").replace(/ {2}<key>ExitTimeOut<\/key>\n {2}<integer>\d+<\/integer>\n/, "");
+    expect(older).not.toContain("ExitTimeOut");
+    writeFileSync(agent, older);
+    expect(restartRunningService(ctx, profile, true)).toBe(true);
+    expect(asked()).toEqual(["print", "kickstart"]);
+    expect(readFileSync(agent, "utf8")).toContain("ExitTimeOut");
+    writeFileSync(agent, older);
+    expect(restartRunningService(ctx, profile)).toBe(true);
+    expect(asked()).toEqual(["print", "bootout", "print", "print", "print", "enable", "bootstrap", "kickstart"]);
+    expect(readFileSync(agent, "utf8")).toContain("ExitTimeOut");
+
+    stopService(ctx, profile);
+    expect(asked()).toEqual(["bootout", "print", "print", "print"]);
+    expect(existsSync(agent)).toBe(false);
+  });
+
   test("DI5 macOS launchd plist and Linux systemd unit set ONLY AVIOOS_SETTINGS, handle start/stop/status, open omits setup code, and logs keep 7 days", async () => {
     // 1. macOS launchd
     const mac = freshHome("di5-mac");

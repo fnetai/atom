@@ -4,7 +4,9 @@
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { GRACE_MS } from "../server/flows/grace";
 import { programTokenShape } from "../server/secrets";
+import { SHUTDOWN_SECONDS, SHUTDOWN_SECONDS_AT_MOST } from "../server/shutdown";
 import { hasControlOrBidi } from "../server/signin/welcome";
 import {
   bundlePathFromExec,
@@ -95,11 +97,26 @@ function xmlEscape(text: string): string {
     .replace(/'/g, "&apos;");
 }
 
+/** What the closing of the store, and of all that is not waited for with a time of its own, may take beside the rest. */
+const CLOSING_SECONDS = 5;
+/** What systemd gives a service that says nothing. */
+const SYSTEMD_STOP_SECONDS = 90;
+
+/**
+ * DI5: how long the service manager waits for the profile's Atom to end when it told it to, before it kills it: the requests on
+ * their way (CL14), then the flows' processes (F6), then the store. launchd gives five seconds where nothing is said.
+ */
+export function stopSeconds(profile: LocalProfile): number {
+  const said = profile.settings.shutdown_seconds;
+  const drain = typeof said === "number" && Number.isInteger(said) && said >= 1 && said <= SHUTDOWN_SECONDS_AT_MOST ? said : SHUTDOWN_SECONDS;
+  return drain + GRACE_MS / 1000 + CLOSING_SECONDS;
+}
+
 /**
  * DI5, DI15: renders the macOS launchd plist for `com.avioos.<profile>`.
  * Runs `<execPath> serve` with ONLY `AVIOOS_SETTINGS=<profile>/settings.json` in EnvironmentVariables
  * (never any key, token, password, or other `AVIOOS_` variable), `RunAtLoad`, `KeepAlive` on failure,
- * and `AssociatedBundleIdentifiers = ["com.avioos.avioos"]` so Login Items shows "avioos" with its icon.
+ * `ExitTimeOut` (`stopSeconds`), and `AssociatedBundleIdentifiers = ["com.avioos.avioos"]` so Login Items shows "avioos" with its icon.
  */
 export function renderLaunchdPlist(profile: LocalProfile, execPath: string): string {
   assertNoControlChars(execPath, "executable path");
@@ -132,6 +149,8 @@ export function renderLaunchdPlist(profile: LocalProfile, execPath: string): str
     <key>SuccessfulExit</key>
     <false/>
   </dict>
+  <key>ExitTimeOut</key>
+  <integer>${stopSeconds(profile)}</integer>
   <key>StandardOutPath</key>
   <string>/dev/null</string>
   <key>StandardErrorPath</key>
@@ -174,6 +193,7 @@ StandardOutput=null
 StandardError=null
 Restart=on-failure
 RestartSec=2
+TimeoutStopSec=${Math.max(SYSTEMD_STOP_SECONDS, stopSeconds(profile))}
 
 [Install]
 WantedBy=default.target
@@ -192,22 +212,36 @@ export interface ServiceStatus {
   pid?: number;
 }
 
+/** DI5: `bootout` may return while Atom is still ending: waits until it is gone, for as long as it may take. */
+function waitUntilGone(ctx: ServiceContext, profile: LocalProfile): void {
+  const sleep = new Int32Array(new SharedArrayBuffer(4));
+  const end = Date.now() + (stopSeconds(profile) + 1) * 1000;
+  while (Date.now() < end && queryServiceStatus(ctx, profile).running) Atomics.wait(sleep, 0, 0, 100);
+}
+
+/** DI5, DI15: writes the launchd agent of `profile` as this program renders it. */
+export function writeLaunchdPlist(ctx: ServiceContext, profile: LocalProfile): string {
+  const plistPath = launchdPlistPath(profile.name, ctx.env);
+  mkdirSync(launchAgentsDir(ctx.env), { recursive: true, mode: 0o755 });
+  writeFileSync(plistPath, renderLaunchdPlist(profile, resolveStableLaunchdExecPath(ctx.execPath)), { mode: 0o644 });
+  chmodSync(plistPath, 0o644);
+  return plistPath;
+}
+
 /** DI5, DI15: installs and starts the user service for `profile`. Never requires sudo. */
 export function startService(ctx: ServiceContext, profile: LocalProfile): ServiceStartResult {
   if (ctx.platform === "darwin") {
     const label = launchdLabel(profile.name);
-    const plistPath = launchdPlistPath(profile.name, ctx.env);
     const launchExec = resolveStableLaunchdExecPath(ctx.execPath);
     const bundlePath = bundlePathFromExec(launchExec);
     if (bundlePath !== null) {
       registerBundleWithLaunchServices(bundlePath, ctx.runner);
     }
-    mkdirSync(launchAgentsDir(ctx.env), { recursive: true, mode: 0o755 });
-    writeFileSync(plistPath, renderLaunchdPlist(profile, launchExec), { mode: 0o644 });
-    chmodSync(plistPath, 0o644);
+    const plistPath = writeLaunchdPlist(ctx, profile);
     const domain = `gui/${ctx.uid}`;
     // Unload any previous definition quietly before bootstrapping the fresh plist.
     const unloaded = ctx.runner(MACOS_LAUNCHCTL, ["bootout", `${domain}/${label}`]);
+    if (unloaded.exitCode === 0) waitUntilGone(ctx, profile);
     ctx.runner(MACOS_LAUNCHCTL, ["enable", `${domain}/${label}`]);
     let boot = ctx.runner(MACOS_LAUNCHCTL, ["bootstrap", domain, plistPath]);
     if (
@@ -258,8 +292,8 @@ export function startService(ctx: ServiceContext, profile: LocalProfile): Servic
 }
 
 /**
- * DI15: returns true if an existing macOS launchd plist is missing `AssociatedBundleIdentifiers`
- * or points to a different executable than `resolveStableLaunchdExecPath(ctx.execPath)`.
+ * DI5, DI15: returns true if an existing macOS launchd plist is missing `AssociatedBundleIdentifiers`
+ * or the time Atom has to stop (`ExitTimeOut`), or points to a different executable than `resolveStableLaunchdExecPath(ctx.execPath)`.
  */
 export function needsLegacyPlistRefresh(ctx: ServiceContext, profile: LocalProfile): boolean {
   if (ctx.platform !== "darwin") return false;
@@ -268,7 +302,7 @@ export function needsLegacyPlistRefresh(ctx: ServiceContext, profile: LocalProfi
   try {
     const text = readFileSync(plistPath, "utf8");
     const expectedExec = xmlEscape(resolveStableLaunchdExecPath(ctx.execPath));
-    return !text.includes("<key>AssociatedBundleIdentifiers</key>") || !text.includes(`<string>${expectedExec}</string>`);
+    return !text.includes("<key>AssociatedBundleIdentifiers</key>") || !text.includes("<key>ExitTimeOut</key>") || !text.includes(`<string>${expectedExec}</string>`);
   } catch {
     return false;
   }
@@ -279,7 +313,8 @@ export function stopService(ctx: ServiceContext, profile: LocalProfile): { unit:
   if (ctx.platform === "darwin") {
     const label = launchdLabel(profile.name);
     const plistPath = launchdPlistPath(profile.name, ctx.env);
-    ctx.runner(MACOS_LAUNCHCTL, ["bootout", `gui/${ctx.uid}/${label}`]);
+    // Stopped is when it is gone: who asks for it next takes its store away, or puts another in its place.
+    if (ctx.runner(MACOS_LAUNCHCTL, ["bootout", `gui/${ctx.uid}/${label}`]).exitCode === 0) waitUntilGone(ctx, profile);
     const existed = existsSync(plistPath);
     if (existed) rmSync(plistPath, { force: true });
     return { unit: label, removedUnit: existed };
