@@ -133,7 +133,8 @@ jobs:
     # The one job of a release that a person approves (`release` environment): it signs,
     # notarizes and publishes in one place, so a release asks for one approval, not one per job.
     environment: release
-    runs-on: macos-26
+    # The owner's decision (#234): on fnetai's own macOS lane, in a VM made for this one job; without the variable, GitHub's.
+    runs-on: ${{ vars.RUNNER_MACOS || 'macos-26' }}
     permissions:
       contents: write
       id-token: write
