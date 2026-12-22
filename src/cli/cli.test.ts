@@ -12,14 +12,19 @@ import { dailyLogger, readDailyLogs } from "../server/logs";
 import { readSettings } from "../server/settings";
 import { start, type Started } from "../server/start";
 import { codeAt, stepOf } from "../server/steps";
+import { probeProfileRunning } from "./client";
 import { dispatch, type DispatchContext } from "./dispatch";
 import { CliError, EXIT_FAIL, EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "./errors";
 import { dataDir, keyFilePath, launchdPlistPath, profileDir, runDir, shortSocketPath, systemdUnitPath } from "./paths";
 import { loadProfile, removeDirNoFollow, removeLocalProfileKey, removeLocalProfileSocket } from "./profiles";
 import type { PromptIO } from "./prompt";
-import { needsLegacyPlistRefresh, queryServiceStatus, renderLaunchdPlist, renderSystemdUnit, startService, stopSeconds, stopService, type CommandRunner, type ServiceContext } from "./service";
+import { needsLegacyPlistRefresh, queryServiceStatus, renderLaunchdPlist, renderSystemdUnit, resolveProfileRunningDir, startService, stopSeconds, stopService, sweepStoppedProfileCrashLeftovers, type CommandRunner, type ServiceContext } from "./service";
 import { restartProfiles } from "../server/updates";
+import { readHostBootId, readHostLinuxPidNs } from "../process/crash";
 import { TREE_END_MS } from "../process/end";
+import { readLinuxProcess } from "../process/linux-proc";
+import { readMacProcess } from "../process/macos-proc";
+import { isValidPid, spawn } from "../process/spawn";
 import { probeProcessTracking } from "../process/status";
 import { restartRunningService } from "./update";
 import { CLI_WORDS } from "./words";
@@ -767,7 +772,7 @@ describe("DI8: Unix socket transport, stale/active socket handling, login (and 2
     const sockPath = join(dir, "avioos.sock");
 
     // 1. Leave a stale socket behind (listen in a child process and SIGKILL it so socket stays on disk) -> start() replaces it cleanly!
-    const holder = Bun.spawn([
+    const holder = spawn([
       process.execPath,
       "-e",
       `const net = require("node:net"); const s = net.createServer(); s.on("error", e => { console.error(e.message); process.exit(1); }); s.listen(${JSON.stringify(sockPath)}, () => console.log("READY")); setInterval(() => {}, 10000);`,
@@ -1524,4 +1529,189 @@ describe("PT16: avioos status process tracking reporting (macOS and Linux)", () 
     expect(macDegText.stdout).toContain(CLI_WORDS.processTrackingFallback);
     expect(macDegText.stdout).not.toContain("flavor17_unavailable");
   });
+});
+
+describe("PT12: CLI stop, profile remove, and uninstall crash-leftover recovery", () => {
+  const isAlive = (pid: number): boolean => {
+    if (!isValidPid(pid)) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  async function spawnLeftoverRecord(runningDir: string): Promise<{ pid: number; recordPath: string; folderPath: string }> {
+    mkdirSync(runningDir, { recursive: true, mode: 0o700 });
+    const deadOwner = spawn(["/bin/sh", "-c", "exit 0"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    const deadOwnerPid = deadOwner.pid;
+    await deadOwner.exited;
+
+    const leftover = spawn(["/bin/sh", "-c", "trap '' TERM; while :; do sleep 1; done"], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      detached: true,
+    });
+    leftover.unref();
+    const pid = leftover.pid;
+    const row = process.platform === "darwin" ? readMacProcess(pid, true) : readLinuxProcess(pid);
+    expect(row).not.toBeNull();
+    const bootId = readHostBootId(process.platform)!;
+    expect(bootId).not.toBeNull();
+    const pidNs = process.platform === "linux" ? readHostLinuxPidNs("linux")! : undefined;
+
+    const uuid = crypto.randomUUID();
+    const folderPath = join(runningDir, uuid);
+    mkdirSync(folderPath, { mode: 0o700 });
+    const recordPath = join(runningDir, `${uuid}.process.json`);
+    writeFileSync(
+      recordPath,
+      JSON.stringify({
+        version: 1,
+        boot_id: bootId,
+        ...(pidNs !== undefined ? { pid_ns: pidNs } : {}),
+        owner: { pid: deadOwnerPid, startTime: "1" },
+        root: {
+          pid: row!.pid,
+          startTime: row!.startTime,
+          ...("uniqueId" in row! && row.uniqueId !== undefined ? { uniqueId: row.uniqueId } : {}),
+        },
+        descendants: [],
+      }),
+      { mode: 0o600 },
+    );
+    return { pid, recordPath, folderPath };
+  }
+
+  test("PT12: avioos stop, profile remove, and uninstall end dead-owner crash leftovers after confirming no Atom runs and safely skip :memory:, remote files, missing/symlink running", async () => {
+    const { home, env } = freshHome("pt12-cli");
+    const stoppedRunner: CommandRunner = (cmd, args) => {
+      if (cmd.endsWith("launchctl") && args[0] === "print") return { exitCode: 113, stdout: "", stderr: "" };
+      if (cmd === "systemctl" && args[1] === "show") return { exitCode: 0, stdout: "ActiveState=inactive\nMainPID=0\n", stderr: "" };
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const baseCtx: DispatchContext = {
+      env,
+      platform: process.platform,
+      execPath: join(home, "bin", "avioos"),
+      isHomebrew: false,
+      version: { version: "0.1.0-beta.10", channel: "beta", commit: "test" },
+      runner: stoppedRunner,
+      keychain: memoryKeychain(),
+      isPortFree: async () => true,
+    };
+    const pidsToClean: number[] = [];
+
+    try {
+      // 1. `avioos stop` sweeps dead-owner crash leftover in `<profile>/files/running`.
+      expect((await dispatch(["profile", "create", "alpha", "--json"], baseCtx)).exitCode).toBe(EXIT_OK);
+      const alphaDir = profileDir("alpha", env, process.platform);
+      const alphaLeft = await spawnLeftoverRecord(join(alphaDir, "files", "running"));
+      pidsToClean.push(alphaLeft.pid);
+      expect(isAlive(alphaLeft.pid)).toBe(true);
+
+      const stopRes = await dispatch(["--profile", "alpha", "stop", "--json"], baseCtx);
+      expect(stopRes.exitCode).toBe(EXIT_OK);
+      const dl1 = performance.now() + 3_000;
+      while (performance.now() < dl1 && isAlive(alphaLeft.pid)) await Bun.sleep(15);
+      expect(isAlive(alphaLeft.pid)).toBe(false);
+      expect(existsSync(alphaLeft.recordPath)).toBe(false);
+      expect(existsSync(alphaLeft.folderPath)).toBe(false);
+
+      // 2. `avioos profile remove --remove-data --yes` ends leftover BEFORE removing profile data!
+      const alphaLeft2 = await spawnLeftoverRecord(join(alphaDir, "files", "running"));
+      pidsToClean.push(alphaLeft2.pid);
+      const rmRes = await dispatch(["profile", "remove", "alpha", "--remove-data", "--yes", "--json"], baseCtx);
+      expect(rmRes.exitCode).toBe(EXIT_OK);
+      const dl2 = performance.now() + 3_000;
+      while (performance.now() < dl2 && isAlive(alphaLeft2.pid)) await Bun.sleep(15);
+      expect(isAlive(alphaLeft2.pid)).toBe(false);
+      expect(existsSync(alphaDir)).toBe(false);
+
+      // 3. `avioos uninstall --remove-data --yes` ends leftover BEFORE removing profile data!
+      expect((await dispatch(["profile", "create", "beta", "--json"], baseCtx)).exitCode).toBe(EXIT_OK);
+      const betaDir = profileDir("beta", env, process.platform);
+      const betaLeft = await spawnLeftoverRecord(join(betaDir, "files", "running"));
+      pidsToClean.push(betaLeft.pid);
+      const unRes = await dispatch(["uninstall", "--remove-data", "--yes", "--json"], baseCtx);
+      expect(unRes.exitCode).toBe(EXIT_OK);
+      const dl3 = performance.now() + 3_000;
+      while (performance.now() < dl3 && isAlive(betaLeft.pid)) await Bun.sleep(15);
+      expect(isAlive(betaLeft.pid)).toBe(false);
+      expect(existsSync(betaDir)).toBe(false);
+
+      // 4. Safe skips (`:memory:`, remote `s3://`, missing `running`, symlink `running`) + live-Atom guard!
+      expect((await dispatch(["profile", "create", "safe", "--json"], baseCtx)).exitCode).toBe(EXIT_OK);
+      const safeProfile = loadProfile({ env, platform: process.platform, channel: "beta" }, "safe");
+      expect(safeProfile.kind).toBe("local");
+      if (safeProfile.kind === "local") {
+        // Missing `running/` -> null (safe skip)
+        expect(resolveProfileRunningDir(safeProfile)).toBeNull();
+        // `:memory:` store -> null
+        expect(resolveProfileRunningDir({ ...safeProfile, settings: { ...safeProfile.settings, store: ":memory:" } })).toBeNull();
+        // Remote `s3://` files -> null
+        expect(resolveProfileRunningDir({ ...safeProfile, settings: { ...safeProfile.settings, files: "s3://bucket/prefix" } })).toBeNull();
+        // Symlink `running/` -> null (never followed!)
+        const outsideDir = join(home, "outside-running");
+        mkdirSync(outsideDir, { recursive: true, mode: 0o700 });
+        mkdirSync(safeProfile.settings.files, { recursive: true, mode: 0o700 });
+        symlinkSync(outsideDir, join(safeProfile.settings.files, "running"));
+        expect(resolveProfileRunningDir(safeProfile)).toBeNull();
+        expect((await dispatch(["--profile", "safe", "stop", "--json"], baseCtx)).exitCode).toBe(EXIT_OK);
+
+        // Live-Atom guard: when probeHealth says true, sweepStoppedProfileCrashLeftovers does NOT sweep!
+        rmSync(join(safeProfile.settings.files, "running"), { force: true });
+        const guardedLeft = await spawnLeftoverRecord(join(safeProfile.settings.files, "running"));
+        pidsToClean.push(guardedLeft.pid);
+        const svcCtx: ServiceContext = {
+          env,
+          platform: process.platform,
+          uid: process.getuid ? process.getuid() : 501,
+          user: "tester",
+          execPath: baseCtx.execPath!,
+          runner: stoppedRunner,
+        };
+        const skipped = await sweepStoppedProfileCrashLeftovers(svcCtx, safeProfile, async () => true);
+        expect(skipped).toBeNull();
+        expect(isAlive(guardedLeft.pid)).toBe(true);
+        expect(existsSync(guardedLeft.recordPath)).toBe(true);
+
+        // Silent-socket timeout guard (`probeProfileRunning`): a Unix socket that accepts and never responds
+        // returns `true` ("somebody is there") within its timeout bound rather than hanging, and blocks PT12 sweep!
+        const { createServer } = await import("node:net");
+        const silentSockets: Array<{ destroy(): void }> = [];
+        const silentServer = createServer(sock => {
+          silentSockets.push(sock);
+          // Deliberately stay silent (never send an HTTP response).
+        });
+        await new Promise<void>((resolveListen, rejectListen) => {
+          silentServer.once("error", rejectListen);
+          silentServer.listen(safeProfile.settings.socket, () => resolveListen());
+        });
+        try {
+          const t0 = performance.now();
+          const silentSkipped = await sweepStoppedProfileCrashLeftovers(svcCtx, safeProfile, p => probeProfileRunning(p, 150));
+          const elapsed = performance.now() - t0;
+          expect(silentSkipped).toBeNull();
+          expect(elapsed).toBeLessThan(1_500);
+          expect(isAlive(guardedLeft.pid)).toBe(true);
+          expect(existsSync(guardedLeft.recordPath)).toBe(true);
+        } finally {
+          for (const s of silentSockets) s.destroy();
+          await new Promise<void>(r => silentServer.close(() => r()));
+          rmSync(safeProfile.settings.socket, { force: true });
+        }
+      }
+    } finally {
+      for (const p of pidsToClean) {
+        if (isValidPid(p)) {
+          try {
+            process.kill(p, "SIGKILL");
+          } catch {}
+        }
+      }
+    }
+  }, 25_000);
 });

@@ -31,7 +31,7 @@ import {
   verifyLegToken,
   verifyServerAuth,
 } from "./runner/protocol";
-import { startRunner } from "./runner/server";
+import { startRunner, type StartedRunner } from "./runner/server";
 import { readRunnerSettings } from "./runner/settings";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
@@ -480,7 +480,7 @@ describe("CL12/CL14/CL15: runner probes, auth wall, bundle verification, and hea
       AVIOOS_RUNNER_SECRET_FILE: secretFile,
       AVIOOS_REPLICA_ID: "runner-hb-1",
     });
-    const runner = startRunner(settings, log, { heartbeatMs: 40 });
+    const runner = await startRunner(settings, log, { heartbeatMs: 40 });
     try {
       // DI14: zero timers at idle.
       expect(runner.timerCount).toBe(0);
@@ -673,11 +673,11 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
 
     const storeDir = join(tempRoot, "e2e-atom");
     mkdirSync(storeDir, { recursive: true, mode: 0o700 });
-    let runner: ReturnType<typeof startRunner> | null = null;
+    let runner: StartedRunner | null = null;
     let atom: Started | null = null;
 
     try {
-      runner = startRunner(runnerSettings, runnerLog.log);
+      runner = await startRunner(runnerSettings, runnerLog.log);
       const atomSettings = readSettings({
         AVIOOS_STORE: join(storeDir, "atom.db"),
         AVIOOS_FILES: join(storeDir, "files"),
@@ -1152,11 +1152,11 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
     const secretFile = writeSecretFile("busy-runner.secret", RUNNER_SECRET_HEX);
     const storeDir = join(tempRoot, "busy-atom");
     mkdirSync(storeDir, { recursive: true, mode: 0o700 });
-    let runner: ReturnType<typeof startRunner> | null = null;
+    let runner: StartedRunner | null = null;
     let atom: Started | null = null;
 
     try {
-      runner = startRunner(
+      runner = await startRunner(
         readRunnerSettings({
           AVIOOS_RUNNER_LISTEN: "127.0.0.1",
           AVIOOS_RUNNER_PORT: "0",
@@ -1250,11 +1250,11 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
         return false;
       }
     };
-    let runner: ReturnType<typeof startRunner> | null = null;
+    let runner: StartedRunner | null = null;
     let atom: Started | null = null;
     try {
       const own = { AVIOOS_FLOWS: "1", AVIOOS_FLOW_SECONDS: "5" };
-      runner = startRunner(readRunnerSettings({ AVIOOS_RUNNER_LISTEN: "127.0.0.1", AVIOOS_RUNNER_PORT: "0", AVIOOS_RUNNER_SECRET_FILE: secretFile, AVIOOS_REPLICA_ID: "runner-ending-1", ...own }), makeLog().log, { graceMs: 4000 });
+      runner = await startRunner(readRunnerSettings({ AVIOOS_RUNNER_LISTEN: "127.0.0.1", AVIOOS_RUNNER_PORT: "0", AVIOOS_RUNNER_SECRET_FILE: secretFile, AVIOOS_REPLICA_ID: "runner-ending-1", ...own }), makeLog().log, { graceMs: 4000 });
       atom = await start(
         readSettings({ AVIOOS_STORE: join(storeDir, "atom.db"), AVIOOS_FILES: join(storeDir, "files"), AVIOOS_PORT: "0", AVIOOS_GATEWAY_HOSTS: "flows.example.test", AVIOOS_FLOW_RUNNER: runner.wsUrl, AVIOOS_RUNNER_SECRET_FILE: secretFile, AVIOOS_KEY: ATOM_KEY_HEX, ...own }),
         makeLog().log,
@@ -1300,11 +1300,11 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
     const secretFile = writeSecretFile("drain-runner.secret", RUNNER_SECRET_HEX);
     const storeDir = join(tempRoot, "drain-atom");
     mkdirSync(storeDir, { recursive: true, mode: 0o700 });
-    let runner: ReturnType<typeof startRunner> | null = null;
+    let runner: StartedRunner | null = null;
     let atom: Started | null = null;
 
     try {
-      runner = startRunner(
+      runner = await startRunner(
         readRunnerSettings({
           AVIOOS_RUNNER_LISTEN: "127.0.0.1",
           AVIOOS_RUNNER_PORT: "0",
@@ -1454,7 +1454,7 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
     const runnerSecret = randomBytes(32).toString("hex");
     const { log: runnerLog } = makeLog();
     const { log: atomLog } = makeLog();
-    const runner = startRunner(
+    const runner = await startRunner(
       readRunnerSettings({
         AVIOOS_RUNNER_LISTEN: "127.0.0.1",
         AVIOOS_RUNNER_PORT: "0",

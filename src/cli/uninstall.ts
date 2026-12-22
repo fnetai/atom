@@ -33,7 +33,7 @@ import {
   removeLocalProfileSocket,
   type ProfileEnv,
 } from "./profiles";
-import { stopService, type ServiceContext } from "./service";
+import { stopService, sweepStoppedProfileCrashLeftovers, type ServiceContext } from "./service";
 import { isHomebrewPath } from "./update";
 
 export interface UninstallContext {
@@ -120,8 +120,8 @@ function removeMatchingBundleSymlink(linkPath: string, expectedBinaryPath: strin
   }
 }
 
-/** DI13, DI15: executes uninstall cleanly, returning every removed and kept path. */
-export function performUninstall(ctx: UninstallContext): UninstallOutcome {
+/** DI13, DI15, PT12: executes uninstall cleanly, sweeping crash leftovers before `--remove-data` removal. */
+export async function performUninstall(ctx: UninstallContext): Promise<UninstallOutcome> {
   const removed: string[] = [];
   const kept: string[] = [];
   const homebrew = ctx.isHomebrew ?? isHomebrewPath(ctx.execPath, ctx.env);
@@ -137,11 +137,12 @@ export function performUninstall(ctx: UninstallContext): UninstallOutcome {
   // DI13: never traverse into a symlinked data or profiles root.
   const profiles = safeProfilesRoot ? listProfiles(ctx.profileEnv) : [];
 
-  // 1. Stop and remove the service of every local profile.
+  // 1. Stop and remove the service of every local profile, then sweep PT12 crash leftovers before `--remove-data`.
   for (const profile of profiles) {
     if (profile.kind === "local") {
       const stopped = stopService(ctx.serviceCtx, profile);
       if (stopped.removedUnit) removed.push(stopped.unit);
+      await sweepStoppedProfileCrashLeftovers(ctx.serviceCtx, profile);
     }
   }
 

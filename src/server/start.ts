@@ -10,6 +10,7 @@ import seedText from "../../seed/system.yaml" with { type: "text" };
 import { Kernel, type AgentTrailLimits } from "../kernel/kernel";
 import { isPostgresUrl } from "../kernel/pg-url";
 import { FORMAT, PLAN } from "../kernel/store";
+import { sweepCrashLeftovers } from "../process/crash";
 import { openLinuxReaper } from "../process/linux-reaper";
 import { openProcessLedger, type ProcessLedger } from "../process/records";
 import { openTreeFollower, type TreeFollower } from "../process/tree";
@@ -335,6 +336,11 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       isTrackedDescendant: pid => treeFollower.isTrackedDescendant(pid),
     });
     cleanup.push(() => linuxReaper.stop());
+    // PT12: sweep dead-owner crash records ONLY for persistent stores (never `:memory:`), strictly BEFORE `openFlows`'s `F5` `LEFT_MS` folder sweep.
+    const persistentCrashRecords = settings.flowRunner === null && settings.store !== ":memory:" && localCacheRoot !== null;
+    if (persistentCrashRecords) {
+      await sweepCrashLeftovers(join(localCacheRoot, "running"), { log });
+    }
     const flows: Flows =
       settings.flowRunner !== null
         ? openRemoteFlows({
@@ -356,6 +362,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
             most: settings.flows,
             seconds: settings.flowSeconds,
             folder: localCacheRoot,
+            crashRecords: persistentCrashRecords,
             unpacked,
             still: (entry, version, digest, file) => kernel.reading(tx => stillRuns(tx, entry, version, digest, file)),
             readyMs: options.flows?.readyMs ?? READY_MS,

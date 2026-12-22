@@ -1,9 +1,37 @@
 // PT13: one door for starting a process in Atom, and its static guard.
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  lutimesSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import {
+  CRASH_RECORD_FILE_RE,
+  isRealOwnedDir,
+  MAX_CRASH_DESCENDANTS,
+  MAX_CRASH_RECORD_BYTES,
+  MIN_CRASH_WRITE_INTERVAL_MS,
+  openCrashRecordStore,
+  parseCrashRecord,
+  readHostBootId,
+  readHostLinuxPidNs,
+  sweepCrashLeftovers,
+  touchNoFollow,
+} from "../process/crash";
 import {
   bindLinuxPidfd,
   endProcessTree,
@@ -44,9 +72,13 @@ import {
   type ProcessSnapshotRow,
   type TreeOsAdapter,
 } from "../process/tree";
-import { openFlows, RUNS_AT_ONCE } from "./flows/pool";
+import { LEFT_MS, openFlows, RUNS_AT_ONCE, swept } from "./flows/pool";
 import type { Unpacked } from "./gateway/unpacked";
+import { startRunner } from "./runner/server";
+import { readRunnerSettings } from "./runner/settings";
 import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start } from "./start";
 
 const REPO_ROOT = join(import.meta.dir, "../..");
 const SRC_ROOT = join(REPO_ROOT, "src");
@@ -2353,4 +2385,1177 @@ export default class Engine {
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 25_000);
+});
+
+describe("PT12: crash-leftover recovery (<uuid>.process.json, boot_id, Linux pid_ns, hostile-input defense)", () => {
+  test("PT12: schema allowlist, atomic 0600 writer, fail-closed host identity, <= 512 descendants cap, and symlink-safe lutimesSync touch", () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "atom-pt12-unit-")));
+    const runningDir = join(tmp, "running");
+    mkdirSync(runningDir, { mode: 0o700 });
+    try {
+      // 1. Strict schema parser accepts valid Linux & macOS records and rejects every malformed/hostile variant.
+      const validMac = JSON.stringify({
+        version: 1,
+        boot_id: "BOOT-MAC-1234",
+        owner: { pid: 100, startTime: "1000", uniqueId: "5001" },
+        root: { pid: 200, startTime: "1001", uniqueId: "5002" },
+        descendants: [{ pid: 201, startTime: "1002", uniqueId: "5003" }],
+      });
+      expect(parseCrashRecord(validMac, "darwin")).not.toBeNull();
+      expect(parseCrashRecord(validMac, "linux")).toBeNull(); // Linux requires pid_ns!
+
+      const validLinux = JSON.stringify({
+        version: 1,
+        boot_id: "boot-linux-1234",
+        pid_ns: "pid:[4026531836]",
+        owner: { pid: 100, startTime: "1000" },
+        root: { pid: 200, startTime: "1001" },
+        descendants: [{ pid: 201, startTime: "1002" }],
+      });
+      expect(parseCrashRecord(validLinux, "linux")).not.toBeNull();
+      expect(parseCrashRecord(validLinux, "darwin")).toBeNull(); // macOS forbids extra pid_ns key!
+
+      // Hostile payloads: bad JSON, __proto__, extra keys, bad version, bad PIDs (<=1, >INT32_MAX, 4294967296+pid, 0xffffffff), >512 descendants.
+      const badPayloads = [
+        "not json{",
+        "[]",
+        "null",
+        `{"__proto__":{"polluted":true},"version":1,"boot_id":"b","owner":{"pid":10,"startTime":"1"},"root":{"pid":11,"startTime":"2"},"descendants":[]}`,
+        JSON.stringify({ version: 1, boot_id: "b", extra: 1, owner: { pid: 10, startTime: "1" }, root: { pid: 11, startTime: "2" }, descendants: [] }),
+        JSON.stringify({ version: 2, boot_id: "b", owner: { pid: 10, startTime: "1" }, root: { pid: 11, startTime: "2" }, descendants: [] }),
+        JSON.stringify({ version: 1, boot_id: "", owner: { pid: 10, startTime: "1" }, root: { pid: 11, startTime: "2" }, descendants: [] }),
+        JSON.stringify({ version: 1, boot_id: "b", owner: { pid: 1, startTime: "1" }, root: { pid: 11, startTime: "2" }, descendants: [] }),
+        JSON.stringify({ version: 1, boot_id: "b", owner: { pid: 10, startTime: "1" }, root: { pid: 0, startTime: "2" }, descendants: [] }),
+        JSON.stringify({ version: 1, boot_id: "b", owner: { pid: 10, startTime: "1" }, root: { pid: -5, startTime: "2" }, descendants: [] }),
+        JSON.stringify({ version: 1, boot_id: "b", owner: { pid: 10, startTime: "1" }, root: { pid: 4294967296 + process.pid, startTime: "2" }, descendants: [] }),
+        JSON.stringify({ version: 1, boot_id: "b", owner: { pid: 10, startTime: "1" }, root: { pid: 0xffffffff, startTime: "2" }, descendants: [] }),
+        JSON.stringify({ version: 1, boot_id: "b", owner: { pid: 10, startTime: "abc" }, root: { pid: 11, startTime: "2" }, descendants: [] }),
+        JSON.stringify({ version: 1, boot_id: "b", owner: { pid: 10, startTime: "1" }, root: { pid: 11, startTime: "2", uniqueId: "-1" }, descendants: [] }),
+        JSON.stringify({
+          version: 1,
+          boot_id: "b",
+          owner: { pid: 10, startTime: "1" },
+          root: { pid: 11, startTime: "2" },
+          descendants: Array.from({ length: MAX_CRASH_DESCENDANTS + 1 }, (_, i) => ({ pid: 1000 + i, startTime: "3" })),
+        }),
+      ];
+      for (const bad of badPayloads) {
+        expect(parseCrashRecord(bad, "darwin")).toBeNull();
+      }
+      expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+
+      // 2. Fail-closed writer: missing boot_id, missing Linux pid_ns, or PID 1 owner -> enabled=false, zero writes.
+      const uuid = crypto.randomUUID();
+      const disabledNoBoot = openCrashRecordStore(runningDir, {
+        platform: "linux",
+        selfPid: 500,
+        bootId: null,
+        pidNs: "pid:[123]",
+        readProcess: p => ({ pid: p, ppid: 1, startTime: "100", name: "atom" }),
+      });
+      expect(disabledNoBoot.enabled).toBe(false);
+      expect(disabledNoBoot.write(uuid, { pid: 600, startTime: "101" })).toBe(false);
+
+      const disabledNoNs = openCrashRecordStore(runningDir, {
+        platform: "linux",
+        selfPid: 500,
+        bootId: "boot-1",
+        pidNs: null,
+        readProcess: p => ({ pid: p, ppid: 1, startTime: "100", name: "atom" }),
+      });
+      expect(disabledNoNs.enabled).toBe(false);
+      expect(disabledNoNs.write(uuid, { pid: 600, startTime: "101" })).toBe(false);
+
+      const disabledPid1 = openCrashRecordStore(runningDir, {
+        platform: "linux",
+        selfPid: 1,
+        bootId: "boot-1",
+        pidNs: "pid:[123]",
+        readProcess: p => ({ pid: p, ppid: 0, startTime: "1", name: "atom" }),
+      });
+      expect(disabledPid1.enabled).toBe(false);
+      expect(readdirSync(runningDir)).toEqual([]);
+
+      // 3. Atomic 0600 writer caps descendants at 512, stays < 64 KiB, and rejects non-UUID names.
+      const store = openCrashRecordStore(runningDir, {
+        platform: "linux",
+        selfPid: 500,
+        bootId: "boot-ok",
+        pidNs: "pid:[4026531836]",
+        readProcess: p => ({ pid: p, ppid: 1, startTime: "100", name: "atom" }),
+      });
+      expect(store.enabled).toBe(true);
+      expect(store.write("not-a-uuid", { pid: 600, startTime: "101" })).toBe(false);
+
+      const manyDescs = Array.from({ length: 600 }, (_, i) => ({ pid: 2000 + i, startTime: String(200 + i), name: `c-${i}` }));
+      expect(store.write(uuid, { pid: 600, startTime: "101" }, manyDescs)).toBe(true);
+      const recordPath = join(runningDir, `${uuid}.process.json`);
+      const st = lstatSync(recordPath);
+      expect(st.mode & 0o777).toBe(0o600);
+      expect(st.size).toBeLessThanOrEqual(MAX_CRASH_RECORD_BYTES);
+      const parsed = parseCrashRecord(readFileSync(recordPath, "utf8"), "linux");
+      expect(parsed?.descendants.length).toBe(MAX_CRASH_DESCENDANTS);
+      expect(parsed?.boot_id).toBe("boot-ok");
+      expect(parsed?.pid_ns).toBe("pid:[4026531836]");
+      expect(readdirSync(runningDir)).toEqual([`${uuid}.process.json`]); // No leftover temp files.
+
+      // 4. `touchNoFollow` touches regular files without touching a symlink's target!
+      const outsideTarget = join(tmp, "outside-sentinel.txt");
+      writeFileSync(outsideTarget, "keep");
+      const oldDate = new Date(1_700_000_000_000);
+      lutimesSync(outsideTarget, oldDate, oldDate);
+      const beforeTargetMtime = lstatSync(outsideTarget).mtimeMs;
+      const symPath = join(runningDir, "sym-check");
+      symlinkSync(outsideTarget, symPath);
+      touchNoFollow(symPath, Date.now());
+      expect(lstatSync(outsideTarget).mtimeMs).toBe(beforeTargetMtime);
+
+      store.remove(uuid);
+      expect(existsSync(recordPath)).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("PT12: sweepCrashLeftovers rejects hostile records (non-UUID, symlink, FIFO, dir, >64 KiB, bad JSON, __proto__, bad PID, self/ancestor), honors boot_id/live-owner/other-pid_ns + F5 swept(), and ends dead-owner trees in one batched wave", async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "atom-pt12-sweep-")));
+    const runningDir = join(tmp, "running");
+    mkdirSync(runningDir, { mode: 0o700 });
+    const outsideSentinel = join(tmp, "outside-keep.txt");
+    writeFileSync(outsideSentinel, "do-not-delete");
+
+    try {
+      const bootId = "boot-current-uuid";
+      const pidNs = "pid:[4026531836]";
+      const otherPidNs = "pid:[4026539999]";
+      const selfPid = 500;
+      const ancestorPid = 400;
+
+      // Hostile 1: non-UUID `.process.json` (`...process.json`)
+      writeFileSync(join(runningDir, "...process.json"), "{}");
+
+      // Hostile 2: symlink named `<uuid>.process.json` pointing outside `running/`
+      const symUuid = crypto.randomUUID();
+      const symFolder = join(runningDir, symUuid);
+      mkdirSync(symFolder, { mode: 0o700 });
+      symlinkSync(outsideSentinel, join(runningDir, `${symUuid}.process.json`));
+
+      // Hostile 3: real POSIX FIFO named `<uuid>.process.json` (must NOT block because of O_NONBLOCK!)
+      const fifoUuid = crypto.randomUUID();
+      const fifoPath = join(runningDir, `${fifoUuid}.process.json`);
+      const mkfifoRes = spawnSync(["mkfifo", fifoPath]);
+      expect(mkfifoRes.exitCode).toBe(0);
+
+      // Hostile 4: directory named `<uuid>.process.json` (must NOT call removeFlowDir!)
+      const dirUuid = crypto.randomUUID();
+      const dirAsRecord = join(runningDir, `${dirUuid}.process.json`);
+      mkdirSync(dirAsRecord, { mode: 0o700 });
+      writeFileSync(join(dirAsRecord, "inside.txt"), "stay");
+
+      // Hostile 5: oversized (> 64 KiB)
+      const bigUuid = crypto.randomUUID();
+      writeFileSync(join(runningDir, `${bigUuid}.process.json`), "x".repeat(MAX_CRASH_RECORD_BYTES + 100));
+
+      // Hostile 6: bad JSON, __proto__, >INT32_MAX PID
+      const badJsonUuid = crypto.randomUUID();
+      writeFileSync(join(runningDir, `${badJsonUuid}.process.json`), "{bad");
+      const protoUuid = crypto.randomUUID();
+      writeFileSync(
+        join(runningDir, `${protoUuid}.process.json`),
+        `{"__proto__":{"x":1},"version":1,"boot_id":"${bootId}","pid_ns":"${pidNs}","owner":{"pid":900,"startTime":"1"},"root":{"pid":901,"startTime":"2"},"descendants":[]}`,
+      );
+      const wrapPidUuid = crypto.randomUUID();
+      writeFileSync(
+        join(runningDir, `${wrapPidUuid}.process.json`),
+        JSON.stringify({
+          version: 1,
+          boot_id: bootId,
+          pid_ns: pidNs,
+          owner: { pid: 900, startTime: "1" },
+          root: { pid: 4294967296 + selfPid, startTime: "2" },
+          descendants: [],
+        }),
+      );
+
+      // Hostile 7: targets `selfPid` and `ancestorPid` -> rejected WITHOUT calling `removeFlowDir` on sibling folder!
+      const selfTargetUuid = crypto.randomUUID();
+      const selfTargetFolder = join(runningDir, selfTargetUuid);
+      mkdirSync(selfTargetFolder, { mode: 0o700 });
+      writeFileSync(
+        join(runningDir, `${selfTargetUuid}.process.json`),
+        JSON.stringify({
+          version: 1,
+          boot_id: bootId,
+          pid_ns: pidNs,
+          owner: { pid: 900, startTime: "1" },
+          root: { pid: selfPid, startTime: "50" },
+          descendants: [],
+        }),
+      );
+      const ancTargetUuid = crypto.randomUUID();
+      const ancTargetFolder = join(runningDir, ancTargetUuid);
+      mkdirSync(ancTargetFolder, { mode: 0o700 });
+      writeFileSync(
+        join(runningDir, `${ancTargetUuid}.process.json`),
+        JSON.stringify({
+          version: 1,
+          boot_id: bootId,
+          pid_ns: pidNs,
+          owner: { pid: 900, startTime: "1" },
+          root: { pid: 950, startTime: "50" },
+          descendants: [{ pid: ancestorPid, startTime: "40" }],
+        }),
+      );
+
+      // Case 8: mismatched boot_id -> `.process.json` deleted without signalling
+      const staleBootUuid = crypto.randomUUID();
+      writeFileSync(
+        join(runningDir, `${staleBootUuid}.process.json`),
+        JSON.stringify({
+          version: 1,
+          boot_id: "old-boot-id",
+          pid_ns: pidNs,
+          owner: { pid: 900, startTime: "1" },
+          root: { pid: 1200, startTime: "20" },
+          descendants: [],
+        }),
+      );
+
+      // Case 9: live owner -> untouched!
+      const liveOwnerUuid = crypto.randomUUID();
+      const liveOwnerFolder = join(runningDir, liveOwnerUuid);
+      mkdirSync(liveOwnerFolder, { mode: 0o700 });
+      writeFileSync(
+        join(runningDir, `${liveOwnerUuid}.process.json`),
+        JSON.stringify({
+          version: 1,
+          boot_id: bootId,
+          pid_ns: pidNs,
+          owner: { pid: 1300, startTime: "100" },
+          root: { pid: 1301, startTime: "101" },
+          descendants: [],
+        }),
+      );
+
+      // Case 10: other Linux pid_ns — one fresh (< LEFT_MS) and one stale (> LEFT_MS)
+      const nowMs = Date.now();
+      const freshOtherNsUuid = crypto.randomUUID();
+      const freshOtherNsFile = join(runningDir, `${freshOtherNsUuid}.process.json`);
+      writeFileSync(
+        freshOtherNsFile,
+        JSON.stringify({
+          version: 1,
+          boot_id: bootId,
+          pid_ns: otherPidNs,
+          owner: { pid: 1400, startTime: "100" },
+          root: { pid: 1401, startTime: "101" },
+          descendants: [],
+        }),
+      );
+      const staleOtherNsUuid = crypto.randomUUID();
+      const staleOtherNsFile = join(runningDir, `${staleOtherNsUuid}.process.json`);
+      writeFileSync(
+        staleOtherNsFile,
+        JSON.stringify({
+          version: 1,
+          boot_id: bootId,
+          pid_ns: otherPidNs,
+          owner: { pid: 1450, startTime: "100" },
+          root: { pid: 1451, startTime: "101" },
+          descendants: [],
+        }),
+      );
+      const oldTime = new Date(nowMs - LEFT_MS - 60_000);
+      lutimesSync(staleOtherNsFile, oldTime, oldTime);
+
+      // Case 11: two dead-owner crash records (ended in ONE batched parent-before-child wave, including stubborn + EPERM + reused PID)
+      const dead1Uuid = crypto.randomUUID();
+      const dead1Folder = join(runningDir, dead1Uuid);
+      mkdirSync(dead1Folder, { mode: 0o700 });
+      writeFileSync(
+        join(runningDir, `${dead1Uuid}.process.json`),
+        JSON.stringify({
+          version: 1,
+          boot_id: bootId,
+          pid_ns: pidNs,
+          owner: { pid: 1500, startTime: "100" },
+          root: { pid: 1501, startTime: "200" },
+          descendants: [
+            { pid: 1502, startTime: "205" }, // stubborn -> SIGTERM then SIGKILL
+            { pid: 1503, startTime: "210" }, // recycled PID -> never signalled!
+          ],
+        }),
+      );
+      const dead2Uuid = crypto.randomUUID();
+      const dead2Folder = join(runningDir, dead2Uuid);
+      mkdirSync(dead2Folder, { mode: 0o700 });
+      writeFileSync(
+        join(runningDir, `${dead2Uuid}.process.json`),
+        JSON.stringify({
+          version: 1,
+          boot_id: bootId,
+          pid_ns: pidNs,
+          owner: { pid: 1600, startTime: "100" },
+          root: { pid: 1601, startTime: "150" }, // older than 1501 -> signalled first in batched wave!
+          descendants: [{ pid: 1602, startTime: "250" }], // EPERM -> still unlinks record + removes folder
+        }),
+      );
+
+      const rows = new Map<number, ProcessSnapshotRow>([
+        [selfPid, { pid: selfPid, ppid: ancestorPid, startTime: "50", name: "atom" }],
+        [ancestorPid, { pid: ancestorPid, ppid: 1, startTime: "40", name: "init" }],
+        [1200, { pid: 1200, ppid: 1, startTime: "20", name: "other-boot" }],
+        [1300, { pid: 1300, ppid: 1, startTime: "100", name: "live-atom" }],
+        [1301, { pid: 1301, ppid: 1300, startTime: "101", name: "live-flow" }],
+        [1401, { pid: 1401, ppid: 1, startTime: "101", name: "other-ns-proc" }],
+        [1501, { pid: 1501, ppid: 1, startTime: "200", name: "dead1-root" }],
+        [1502, { pid: 1502, ppid: 1, startTime: "205", name: "dead1-stubborn" }],
+        [1503, { pid: 1503, ppid: 1, startTime: "9999", name: "reused-unrelated" }], // DIFFERENT startTime!
+        [1601, { pid: 1601, ppid: 1, startTime: "150", name: "dead2-root" }],
+        [1602, { pid: 1602, ppid: 1, startTime: "250", name: "dead2-eperm" }],
+      ]);
+
+      // Fail-closed check FIRST: missing bootId or pidNs -> failedClosed=true, zero signals, zero deletions!
+      const signalledClosed: number[] = [];
+      const fc = await sweepCrashLeftovers(runningDir, {
+        platform: "linux",
+        selfPid,
+        bootId: null,
+        pidNs,
+        readProcess: p => rows.get(p) ?? null,
+        ancestors: new Set([ancestorPid, 1]),
+        pidfd: null,
+        killProcess: p => {
+          signalledClosed.push(p);
+          return "signalled";
+        },
+      });
+      expect(fc.failedClosed).toBe(true);
+      expect(signalledClosed).toEqual([]);
+      expect(existsSync(join(runningDir, `${dead1Uuid}.process.json`))).toBe(true);
+
+      // Now run the real sweep!
+      const signals: Array<{ pid: number; sig: SignalName }> = [];
+      let clockMs = 0;
+      const res = await sweepCrashLeftovers(runningDir, {
+        platform: "linux",
+        selfPid,
+        bootId,
+        pidNs,
+        readProcess: p => rows.get(p) ?? null,
+        ancestors: new Set([ancestorPid, 1]),
+        pidfd: null,
+        killProcess: (pid, sig) => {
+          signals.push({ pid, sig });
+          if (pid === 1602) return "eperm";
+          if (pid === 1502 && sig === "SIGTERM") return "signalled"; // stubborn until SIGKILL
+          rows.delete(pid);
+          return "signalled";
+        },
+        passMs: 200,
+        pollMs: 15,
+        now: () => clockMs,
+        sleep: async ms => {
+          clockMs += ms;
+        },
+      });
+
+      expect(res.failedClosed).toBe(false);
+      expect(res.swept).toBe(2);
+      expect(res.rejected).toBe(10); // non-UUID + sym + fifo + dir + big + badJson + proto + wrapPid + selfTarget + ancTarget
+      expect(res.clearedStaleBoot).toBe(1);
+      expect(res.skippedLiveOwner).toBe(1);
+      expect(res.skippedOtherPidNs).toBe(2);
+
+      // Verify batched parent-before-child ordering (1601@150 -> 1501@200 -> 1502@205 -> 1602@250) and SIGKILL ONLY on stubborn 1502!
+      const terms = signals.filter(s => s.sig === "SIGTERM").map(s => s.pid);
+      const kills = signals.filter(s => s.sig === "SIGKILL").map(s => s.pid);
+      expect(terms).toEqual([1601, 1501, 1502, 1602]);
+      expect(kills).toEqual([1502]);
+      // Never signalled: selfPid, ancestorPid, reused 1503, stale boot 1200, live owner 1300/1301, other pid_ns 1401!
+      for (const forbidden of [selfPid, ancestorPid, 1503, 1200, 1300, 1301, 1401]) {
+        expect(signals.some(s => s.pid === forbidden)).toBe(false);
+      }
+
+      // Hostile files unlinked safely; outside sentinel & hostile sibling folders & directory record untouched!
+      expect(existsSync(outsideSentinel)).toBe(true);
+      expect(readFileSync(outsideSentinel, "utf8")).toBe("do-not-delete");
+      expect(existsSync(join(runningDir, "...process.json"))).toBe(false);
+      expect(existsSync(join(runningDir, `${symUuid}.process.json`))).toBe(false);
+      expect(existsSync(symFolder)).toBe(true); // never called removeFlowDir on hostile symlink!
+      expect(existsSync(fifoPath)).toBe(false);
+      expect(existsSync(join(dirAsRecord, "inside.txt"))).toBe(true); // directory record never removed!
+      expect(existsSync(selfTargetFolder)).toBe(true);
+      expect(existsSync(ancTargetFolder)).toBe(true);
+      expect(existsSync(join(runningDir, `${staleBootUuid}.process.json`))).toBe(false);
+
+      // Live owner & BOTH other-pid_ns records untouched by PT12!
+      expect(existsSync(join(runningDir, `${liveOwnerUuid}.process.json`))).toBe(true);
+      expect(existsSync(liveOwnerFolder)).toBe(true);
+      expect(existsSync(freshOtherNsFile)).toBe(true);
+      expect(existsSync(staleOtherNsFile)).toBe(true);
+
+      // Dead-owner records and sibling folders removed!
+      expect(existsSync(join(runningDir, `${dead1Uuid}.process.json`))).toBe(false);
+      expect(existsSync(dead1Folder)).toBe(false);
+      expect(existsSync(join(runningDir, `${dead2Uuid}.process.json`))).toBe(false);
+      expect(existsSync(dead2Folder)).toBe(false);
+
+      // Now run F5 `swept(runningDir, nowMs)`: reclaims stale other-pid_ns file (> LEFT_MS) while keeping fresh one!
+      swept(runningDir, nowMs);
+      expect(existsSync(freshOtherNsFile)).toBe(true);
+      expect(existsSync(staleOtherNsFile)).toBe(false);
+
+      // Verify per-sweep `maxRecords` cap leaves excess dead-owner records intact for next sweep!
+      const capRecordsDir = join(tmp, "cap-records-running");
+      mkdirSync(capRecordsDir, { mode: 0o700 });
+      const cap1 = crypto.randomUUID();
+      const cap2 = crypto.randomUUID();
+      for (const id of [cap1, cap2]) {
+        writeFileSync(
+          join(capRecordsDir, `${id}.process.json`),
+          JSON.stringify({
+            version: 1,
+            boot_id: bootId,
+            pid_ns: pidNs,
+            owner: { pid: 1700, startTime: "100" },
+            root: { pid: 1701, startTime: "200" },
+            descendants: [],
+          }),
+        );
+      }
+      const capped = await sweepCrashLeftovers(capRecordsDir, {
+        platform: "linux",
+        selfPid,
+        bootId,
+        pidNs,
+        readProcess: () => null,
+        ancestors: new Set([1]),
+        pidfd: null,
+        maxRecords: 1,
+      });
+      expect(capped.swept).toBe(1);
+      const remainingCap = [cap1, cap2].filter(id => existsSync(join(capRecordsDir, `${id}.process.json`)));
+      expect(remainingCap.length).toBe(1);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("PT12: live end-to-end persistence (server + runner persistent vs :memory:/ephemeral) and startup crash-leftover recovery", async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "atom-pt12-live-")));
+    const persistentDir = join(tmp, "persistent-files");
+    const storeDir = join(tmp, "atom-store");
+    const runnerCache = join(tmp, "runner-cache");
+    mkdirSync(persistentDir, { recursive: true, mode: 0o700 });
+    mkdirSync(storeDir, { recursive: true, mode: 0o700 });
+    mkdirSync(runnerCache, { recursive: true, mode: 0o700 });
+    const pidFile = join(tmp, "desc.pid");
+    let leakedServerPid = -1;
+    let leakedRunnerPid = -1;
+    let extraDescPid = -1;
+
+    const isAlive = (pid: number): boolean => {
+      if (!isValidPid(pid)) return false;
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const ledger = openProcessLedger();
+    const follower = openTreeFollower({ ledger, scheduleTimers: false });
+    const reaper = openLinuxReaper({ isTrackedDescendant: pid => follower.isTrackedDescendant(pid) });
+
+    const code = `
+import { writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+export default class Engine {
+  flow() {
+    return {
+      run: async () => {
+        const c = spawn("/bin/sh", ["-c", "trap '' TERM; while :; do sleep 1; done"], { stdio: "ignore", detached: true });
+        c.unref();
+        writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));
+        return { pid: c.pid };
+      },
+    };
+  }
+}
+`;
+    const codeBytes = new TextEncoder().encode(code);
+    const unpacked = {
+      async of() {
+        return {
+          files: new Map([["flow.js", { path: "flow.js", size: codeBytes.byteLength }]]),
+          part: () => codeBytes,
+        };
+      },
+      drop() {},
+    } as unknown as Unpacked;
+    let fakeNow = Date.now();
+    const persistentFlows = openFlows({
+      most: 2,
+      seconds: 10,
+      readyMs: 5_000,
+      folder: persistentDir,
+      unpacked,
+      still: () => true,
+      now: () => fakeNow,
+      graceMs: 300,
+      ledger,
+      tree: follower,
+      onProcessExited: () => reaper.trigger(),
+    });
+    const memFlows = openFlows({
+      most: 2,
+      seconds: 10,
+      readyMs: 5_000,
+      folder: null, // `:memory:` -> NO crash records!
+      unpacked,
+      still: () => true,
+      now: () => fakeNow,
+      graceMs: 300,
+    });
+
+    try {
+      // 1. Persistent `openFlows` writes `0600` `<uuid>.process.json`, updates it with discovered descendant,
+      //    touches it at `look()`, and removes it strictly after PT3 finishes!
+      const res = await persistentFlows.run(
+        { digest: "d1", file: "flow.js", scope: "@a", entry: "e1", version: "1.0.0", still: () => true },
+        { flow: "go", params: {}, request: { method: "POST", path: [], query: {} }, run: { id: "r1", key: "k", leg: 1, again: 0 }, ends: fakeNow + 60_000 },
+      );
+      expect(res.kind).toBe("value");
+      extraDescPid = Number(readFileSync(pidFile, "utf8").trim());
+      expect(isAlive(extraDescPid)).toBe(true);
+
+      const runningDir = join(persistentDir, "running");
+      const files = readdirSync(runningDir).filter(f => CRASH_RECORD_FILE_RE.test(f));
+      expect(files.length).toBe(1);
+      const recPath = join(runningDir, files[0]!);
+      expect(lstatSync(recPath).mode & 0o777).toBe(0o600);
+
+      // Trigger tree look -> `.process.json` updates with the detached descendant!
+      const activeRec = ledger.active()[0]!;
+      follower.lookNow(activeRec.id);
+      const updated = parseCrashRecord(readFileSync(recPath, "utf8"), process.platform);
+      expect(updated).not.toBeNull();
+      expect(updated!.descendants.some(d => d.pid === extraDescPid)).toBe(true);
+
+      // `look()` touches both folder and `.process.json` via `lutimesSync`.
+      const oldTouch = new Date(fakeNow - 30_000);
+      lutimesSync(recPath, oldTouch, oldTouch);
+      fakeNow += 5_000;
+      await persistentFlows.look();
+      expect(lstatSync(recPath).mtimeMs).toBeGreaterThan(oldTouch.getTime());
+
+      // Stopping ends root + descendant (PT3) and removes `.process.json` and folder!
+      await persistentFlows.stop();
+      const dl1 = performance.now() + 3_000;
+      while (performance.now() < dl1 && isAlive(extraDescPid)) {
+        reaper.sweep({ force: true });
+        await Bun.sleep(15);
+      }
+      expect(isAlive(extraDescPid)).toBe(false);
+      expect(existsSync(recPath)).toBe(false);
+
+      // `:memory:` store with `AVIOOS_FILES` (`crashRecords: false`) must NEVER write `.process.json` while running!
+      const memFilesDir = join(tmp, "mem-files");
+      mkdirSync(memFilesDir, { recursive: true, mode: 0o700 });
+      const memWithFiles = openFlows({
+        most: 2,
+        seconds: 10,
+        readyMs: 5_000,
+        folder: memFilesDir,
+        crashRecords: false,
+        unpacked: {
+          async of() {
+            const simple = new TextEncoder().encode("export default class Engine { flow() { return { run: async () => ({ ok: true }) }; } }");
+            return {
+              files: new Map([["flow.js", { path: "flow.js", size: simple.byteLength }]]),
+              part: () => simple,
+            };
+          },
+          drop() {},
+        } as unknown as Unpacked,
+        still: () => true,
+        now: () => fakeNow,
+        graceMs: 300,
+      });
+      try {
+        const mr = await memWithFiles.run(
+          { digest: "dm", file: "flow.js", scope: "@a", entry: "em", version: "1.0.0", still: () => true },
+          { flow: "go", params: {}, request: { method: "POST", path: [], query: {} }, run: { id: "rm", key: "k", leg: 1, again: 0 }, ends: fakeNow + 60_000 },
+        );
+        expect(mr.kind).toBe("value");
+        const memRunning = join(memFilesDir, "running");
+        expect(readdirSync(memRunning).filter(f => f.endsWith(".process.json"))).toEqual([]);
+      } finally {
+        await memWithFiles.stop();
+      }
+      // `start()` with `AVIOOS_STORE: ":memory:"` + `AVIOOS_FILES` must neither sweep nor write `.process.json`!
+      const memSrvFiles = join(tmp, "mem-srv-files");
+      const memSrvRunning = join(memSrvFiles, "running");
+      mkdirSync(memSrvRunning, { recursive: true, mode: 0o700 });
+      const sentinelCrash = join(memSrvRunning, `${crypto.randomUUID()}.process.json`);
+      writeFileSync(sentinelCrash, "{}", { mode: 0o600 });
+      const memAtom = await start(
+        readSettings({
+          AVIOOS_STORE: ":memory:",
+          AVIOOS_FILES: memSrvFiles,
+          AVIOOS_PORT: "0",
+          AVIOOS_KEY: randomBytes(32).toString("hex"),
+          AVIOOS_KEY_IN_ENVIRONMENT: "yes",
+        }),
+        { info() {}, error() {} },
+      );
+      try {
+        expect(existsSync(sentinelCrash)).toBe(true);
+      } finally {
+        await memAtom.stop();
+      }
+      await memFlows.stop();
+
+      // 2. Simulated crash leftover recovered at `start()` (server) AND `startRunner()` (persistent AVIOOS_CACHE)!
+      //    Backdate both records past `LEFT_MS` so this proves PT12 runs strictly BEFORE F5's `swept()`!
+      const hostBootId = readHostBootId(process.platform);
+      expect(hostBootId).not.toBeNull();
+      const hostPidNs = process.platform === "linux" ? readHostLinuxPidNs("linux") : undefined;
+      if (process.platform === "linux") expect(hostPidNs).not.toBeNull();
+
+      // Spawn a dead short-lived owner process so we have a guaranteed-dead owner PID + startTime.
+      const deadOwner = spawn(["/bin/sh", "-c", "exit 0"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      const deadOwnerPid = deadOwner.pid;
+      await deadOwner.exited;
+
+      // Spawn a stubborn detached leftover for `start()` to recover!
+      const serverLeftover = spawn(["/bin/sh", "-c", "trap '' TERM; while :; do sleep 1; done"], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        detached: true,
+      });
+      serverLeftover.unref();
+      leakedServerPid = serverLeftover.pid;
+      const serverLeftRow = follower.readProcess(leakedServerPid)!;
+      expect(serverLeftRow).not.toBeNull();
+
+      const serverFilesDir = join(storeDir, "files");
+      const serverRunningDir = join(serverFilesDir, "running");
+      mkdirSync(serverRunningDir, { recursive: true, mode: 0o700 });
+      const serverCrashUuid = crypto.randomUUID();
+      const serverCrashFolder = join(serverRunningDir, serverCrashUuid);
+      mkdirSync(serverCrashFolder, { mode: 0o700 });
+      const serverCrashFile = join(serverRunningDir, `${serverCrashUuid}.process.json`);
+      writeFileSync(
+        serverCrashFile,
+        JSON.stringify({
+          version: 1,
+          boot_id: hostBootId,
+          ...(hostPidNs !== undefined ? { pid_ns: hostPidNs } : {}),
+          owner: { pid: deadOwnerPid, startTime: "1" },
+          root: {
+            pid: serverLeftRow.pid,
+            startTime: serverLeftRow.startTime,
+            ...(serverLeftRow.uniqueId !== undefined ? { uniqueId: serverLeftRow.uniqueId } : {}),
+          },
+          descendants: [],
+        }),
+        { mode: 0o600 },
+      );
+      const staleTime = new Date(Date.now() - LEFT_MS - 60_000);
+      lutimesSync(serverCrashFile, staleTime, staleTime);
+      lutimesSync(serverCrashFolder, staleTime, staleTime);
+
+      const atom = await start(
+        readSettings({
+          AVIOOS_STORE: join(storeDir, "atom.db"),
+          AVIOOS_FILES: serverFilesDir,
+          AVIOOS_PORT: "0",
+          AVIOOS_KEY: randomBytes(32).toString("hex"),
+          AVIOOS_KEY_IN_ENVIRONMENT: "yes",
+        }),
+        { info() {}, error() {} },
+      );
+      try {
+        const dl2 = performance.now() + 3_000;
+        while (performance.now() < dl2 && isAlive(leakedServerPid)) await Bun.sleep(15);
+        expect(isAlive(leakedServerPid)).toBe(false);
+        expect(existsSync(serverCrashFile)).toBe(false);
+        expect(existsSync(serverCrashFolder)).toBe(false);
+      } finally {
+        await atom.stop();
+      }
+
+      // 3. Same live crash-leftover recovery on `startRunner()` with persistent `AVIOOS_CACHE`!
+      const runnerLeftover = spawn(["/bin/sh", "-c", "trap '' TERM; while :; do sleep 1; done"], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        detached: true,
+      });
+      runnerLeftover.unref();
+      leakedRunnerPid = runnerLeftover.pid;
+      const runnerLeftRow = follower.readProcess(leakedRunnerPid)!;
+      expect(runnerLeftRow).not.toBeNull();
+
+      const runnerRunningDir = join(runnerCache, "running");
+      mkdirSync(runnerRunningDir, { recursive: true, mode: 0o700 });
+      chmodSync(runnerCache, 0o700);
+      chmodSync(runnerRunningDir, 0o700);
+      const runnerCrashUuid = crypto.randomUUID();
+      const runnerCrashFolder = join(runnerRunningDir, runnerCrashUuid);
+      mkdirSync(runnerCrashFolder, { mode: 0o700 });
+      const runnerCrashFile = join(runnerRunningDir, `${runnerCrashUuid}.process.json`);
+      writeFileSync(
+        runnerCrashFile,
+        JSON.stringify({
+          version: 1,
+          boot_id: hostBootId,
+          ...(hostPidNs !== undefined ? { pid_ns: hostPidNs } : {}),
+          owner: { pid: deadOwnerPid, startTime: "1" },
+          root: {
+            pid: runnerLeftRow.pid,
+            startTime: runnerLeftRow.startTime,
+            ...(runnerLeftRow.uniqueId !== undefined ? { uniqueId: runnerLeftRow.uniqueId } : {}),
+          },
+          descendants: [],
+        }),
+        { mode: 0o600 },
+      );
+      lutimesSync(runnerCrashFile, staleTime, staleTime);
+      lutimesSync(runnerCrashFolder, staleTime, staleTime);
+
+      const runner = await startRunner(
+        readRunnerSettings({
+          AVIOOS_RUNNER_LISTEN: "127.0.0.1",
+          AVIOOS_RUNNER_PORT: "0",
+          AVIOOS_RUNNER_SECRET: randomBytes(32).toString("hex"),
+          AVIOOS_CACHE: runnerCache,
+          AVIOOS_REPLICA_ID: "runner-pt12-1",
+        }),
+        { info() {}, error() {} },
+      );
+      try {
+        const dl3 = performance.now() + 3_000;
+        while (performance.now() < dl3 && isAlive(leakedRunnerPid)) await Bun.sleep(15);
+        expect(isAlive(leakedRunnerPid)).toBe(false);
+        expect(existsSync(runnerCrashFile)).toBe(false);
+        expect(existsSync(runnerCrashFolder)).toBe(false);
+      } finally {
+        await runner.stop(0);
+      }
+    } finally {
+      await persistentFlows.stop();
+      await memFlows.stop();
+      follower.stop();
+      for (const p of [leakedServerPid, leakedRunnerPid, extraDescPid]) {
+        if (isValidPid(p)) {
+          try {
+            process.kill(p, "SIGKILL");
+          } catch {}
+        }
+      }
+      reaper.stop();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("PT12: security hardening — trailing-slash symlink defense, async TOCTOU runningDir swap, dead-PID non-starvation, macOS uniqueId non-poisoning, maxTargets/maxInspected caps, 1 Hz write throttle, and macOS sysctl ancestor rejection", async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "atom-pt12-sec-")));
+    try {
+      // 1. Trailing-slash symlink bypass defense in `isRealOwnedDir`.
+      const realTarget = join(tmp, "real-target");
+      mkdirSync(realTarget, { mode: 0o700 });
+      const symLink = join(tmp, "sym-dir");
+      symlinkSync(realTarget, symLink);
+      expect(isRealOwnedDir(realTarget)).toBe(true);
+      expect(isRealOwnedDir(`${realTarget}/`)).toBe(true);
+      expect(isRealOwnedDir(symLink)).toBe(false);
+      expect(isRealOwnedDir(`${symLink}/`)).toBe(false);
+      expect(isRealOwnedDir(`${symLink}///`)).toBe(false);
+      expect(isRealOwnedDir(`${tmp}/real-target/../real-target`)).toBe(false);
+
+      // 2. Async TOCTOU `runningDir` symlink swap across `runTerminationWave`:
+      //    swapping `runningDir` for a symlink to a victim directory during the wave MUST abort post-wave cleanup!
+      const toctouDir = join(tmp, "toctou-running");
+      const toctouMoved = join(tmp, "toctou-moved");
+      const victimDir = join(tmp, "victim");
+      mkdirSync(toctouDir, { mode: 0o700 });
+      mkdirSync(victimDir, { mode: 0o700 });
+      const toctouUuid = crypto.randomUUID();
+      const victimFolder = join(victimDir, toctouUuid);
+      mkdirSync(victimFolder, { mode: 0o700 });
+      writeFileSync(join(victimFolder, "precious.txt"), "keep");
+      writeFileSync(
+        join(toctouDir, `${toctouUuid}.process.json`),
+        JSON.stringify({
+          version: 1,
+          boot_id: "b1",
+          pid_ns: "pid:[100]",
+          owner: { pid: 2000, startTime: "10" },
+          root: { pid: 2001, startTime: "20" },
+          descendants: [],
+        }),
+      );
+      let toctouClock = 0;
+      let swapped = false;
+      const toctouRes = await sweepCrashLeftovers(toctouDir, {
+        platform: "linux",
+        selfPid: 500,
+        bootId: "b1",
+        pidNs: "pid:[100]",
+        readProcess: p => (p === 2001 ? { pid: 2001, ppid: 1, startTime: "20", name: "decoy" } : null),
+        ancestors: new Set([1]),
+        pidfd: null,
+        killProcess: () => "signalled",
+        passMs: 50,
+        pollMs: 15,
+        now: () => toctouClock,
+        sleep: async ms => {
+          toctouClock += ms;
+          if (!swapped) {
+            swapped = true;
+            // Swap runningDir with a symlink to victimDir mid-wave!
+            const { renameSync } = await import("node:fs");
+            renameSync(toctouDir, toctouMoved);
+            symlinkSync(victimDir, toctouDir);
+          }
+        },
+      });
+      expect(toctouRes.swept).toBe(0);
+      expect(existsSync(join(victimFolder, "precious.txt"))).toBe(true);
+
+      // 3. Dead-PID decoy non-starvation, `maxTargets` cap, and macOS flavor-17 `uniqueId` non-poisoning!
+      const capDir = join(tmp, "cap-running");
+      mkdirSync(capDir, { mode: 0o700 });
+      const deadDecoyUuid = "00000000-0000-4000-8000-000000000001";
+      const poisonDecoyUuid = "00000000-0000-4000-8000-000000000002";
+      const realLiveUuid1 = "10000000-0000-4000-8000-000000000003";
+      const realLiveUuid2 = "20000000-0000-4000-8000-000000000004";
+      // Decoy 1: 10 dead PIDs — must NOT consume `maxTargets: 1`!
+      writeFileSync(
+        join(capDir, `${deadDecoyUuid}.process.json`),
+        JSON.stringify({
+          version: 1,
+          boot_id: "b-mac",
+          owner: { pid: 3000, startTime: "10", uniqueId: "10" },
+          root: { pid: 3001, startTime: "11", uniqueId: "11" },
+          descendants: Array.from({ length: 10 }, (_, i) => ({ pid: 3100 + i, startTime: "12", uniqueId: String(100 + i) })),
+        }),
+      );
+      // Decoy 2: same (pid, startTime) as real live target 5001, but WRONG uniqueId "999" — must NOT poison dedup!
+      writeFileSync(
+        join(capDir, `${poisonDecoyUuid}.process.json`),
+        JSON.stringify({
+          version: 1,
+          boot_id: "b-mac",
+          owner: { pid: 3000, startTime: "10", uniqueId: "10" },
+          root: { pid: 5001, startTime: "500", uniqueId: "999" },
+          descendants: [],
+        }),
+      );
+      // Real live 1: matches real live PID 5001 with uniqueId "777"!
+      writeFileSync(
+        join(capDir, `${realLiveUuid1}.process.json`),
+        JSON.stringify({
+          version: 1,
+          boot_id: "b-mac",
+          owner: { pid: 3000, startTime: "10", uniqueId: "10" },
+          root: { pid: 5001, startTime: "500", uniqueId: "777" },
+          descendants: [],
+        }),
+      );
+      // Real live 2: exceeds `maxTargets: 1`, so MUST remain intact for a subsequent sweep!
+      writeFileSync(
+        join(capDir, `${realLiveUuid2}.process.json`),
+        JSON.stringify({
+          version: 1,
+          boot_id: "b-mac",
+          owner: { pid: 3000, startTime: "10", uniqueId: "10" },
+          root: { pid: 5002, startTime: "501", uniqueId: "888" },
+          descendants: [],
+        }),
+      );
+      const capRows = new Map<number, ProcessSnapshotRow>([
+        [5001, { pid: 5001, ppid: 1, startTime: "500", uniqueId: "777", name: "live1" }],
+        [5002, { pid: 5002, ppid: 1, startTime: "501", uniqueId: "888", name: "live2" }],
+      ]);
+      const capSignalled: number[] = [];
+      const capRes = await sweepCrashLeftovers(capDir, {
+        platform: "darwin",
+        useFlavor17: true,
+        selfPid: 500,
+        bootId: "b-mac",
+        readProcess: p => capRows.get(p) ?? null,
+        ancestors: new Set([1]),
+        pidfd: null,
+        maxTargets: 1,
+        killProcess: p => {
+          capSignalled.push(p);
+          capRows.delete(p);
+          return "signalled";
+        },
+        passMs: 50,
+        sleep: async () => {},
+      });
+      expect(capSignalled).toEqual([5001]); // Decoys neither starved nor poisoned 5001!
+      expect(capRes.swept).toBe(3); // deadDecoy + poisonDecoy + realLive1
+      expect(existsSync(join(capDir, `${realLiveUuid2}.process.json`))).toBe(true); // deferred by maxTargets!
+
+      // 4. `maxInspected` bounds hostile file floods cleanly.
+      const floodDir = join(tmp, "flood-running");
+      mkdirSync(floodDir, { mode: 0o700 });
+      for (let i = 0; i < 6; i++) {
+        writeFileSync(join(floodDir, `bad-${i}.process.json`), "{}");
+      }
+      const floodRes = await sweepCrashLeftovers(floodDir, {
+        platform: "linux",
+        selfPid: 500,
+        bootId: "b",
+        pidNs: "pid:[1]",
+        readProcess: () => null,
+        ancestors: new Set([1]),
+        maxInspected: 2,
+      });
+      expect(floodRes.rejected).toBe(2);
+      expect(readdirSync(floodDir).length).toBe(4);
+
+      // 5. `CrashRecordStore` 1 Hz throttle + byte-identical payload dedup (churn past #512 writes 0 bytes!).
+      const throttleDir = join(tmp, "throttle-running");
+      mkdirSync(throttleDir, { mode: 0o700 });
+      const store = openCrashRecordStore(throttleDir, {
+        platform: "linux",
+        selfPid: 500,
+        bootId: "b-th",
+        pidNs: "pid:[42]",
+        readProcess: p => ({ pid: p, ppid: 1, startTime: "100", name: "atom" }),
+      });
+      const thUuid = crypto.randomUUID();
+      expect(store.write(thUuid, { pid: 600, startTime: "101" }, [], { nowMs: 1_000 })).toBe(true);
+      // First 0 -> >0 descendant transition writes immediately so newly spawned children are captured right away!
+      expect(store.write(thUuid, { pid: 600, startTime: "101" }, [{ pid: 601, startTime: "102", name: "c1" }], { nowMs: 1_020 })).toBe(true);
+      // Subsequent churn within 1 Hz window: periodic write is throttled (`false`), force write succeeds (`true`).
+      expect(store.write(thUuid, { pid: 600, startTime: "101" }, [{ pid: 601, startTime: "102", name: "c1" }, { pid: 602, startTime: "103", name: "c2" }], { nowMs: 1_050 })).toBe(false);
+      expect(store.write(thUuid, { pid: 600, startTime: "101" }, [{ pid: 601, startTime: "102", name: "c1" }, { pid: 602, startTime: "103", name: "c2" }], { nowMs: 1_050, force: true })).toBe(true);
+      // Past 1 Hz window: succeeds; churning descendant #513 (past 512 cap) is byte-identical and writes nothing.
+      const list512 = Array.from({ length: MAX_CRASH_DESCENDANTS }, (_, i) => ({ pid: 2000 + i, startTime: "200", name: "c" }));
+      expect(store.write(thUuid, { pid: 600, startTime: "101" }, list512, { nowMs: 1_050 + MIN_CRASH_WRITE_INTERVAL_MS })).toBe(true);
+      const mtimeBefore = lstatSync(join(throttleDir, `${thUuid}.process.json`)).mtimeMs;
+      const list513 = [...list512, { pid: 9999, startTime: "201", name: "extra" }];
+      expect(store.write(thUuid, { pid: 600, startTime: "101" }, list513, { nowMs: 10_000 })).toBe(true);
+      expect(lstatSync(join(throttleDir, `${thUuid}.process.json`)).mtimeMs).toBe(mtimeBefore);
+
+      // 6. Real macOS `sysctl` ancestor (`process.ppid`) rejection when running on darwin!
+      if (process.platform === "darwin" && isValidPid(process.ppid)) {
+        const macDir = join(tmp, "mac-anc-running");
+        mkdirSync(macDir, { mode: 0o700 });
+        const macUuid = crypto.randomUUID();
+        const macFolder = join(macDir, macUuid);
+        mkdirSync(macFolder, { mode: 0o700 });
+        const macBoot = readHostBootId("darwin")!;
+        writeFileSync(
+          join(macDir, `${macUuid}.process.json`),
+          JSON.stringify({
+            version: 1,
+            boot_id: macBoot,
+            owner: { pid: 999_999, startTime: "1" },
+            root: { pid: process.ppid, startTime: "1" },
+            descendants: [],
+          }),
+        );
+        const macSignalled: number[] = [];
+        const macRes = await sweepCrashLeftovers(macDir, {
+          platform: "darwin",
+          killProcess: p => {
+            macSignalled.push(p);
+            return "signalled";
+          },
+        });
+        expect(macRes.rejected).toBe(1);
+        expect(macSignalled).toEqual([]);
+        expect(existsSync(macFolder)).toBe(true);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("PT12: throttled descendant change within 1 s is never lost — trailing retry persists BOTH live child PIDs to .process.json via shared timer", async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "atom-pt12-retry-")));
+    const filesDir = join(tmp, "files");
+    const runningDir = join(filesDir, "running");
+    mkdirSync(runningDir, { recursive: true, mode: 0o700 });
+
+    // 1. Deterministic virtual-clock test: second descendant arrives inside the 1 s throttle window
+    //    even while steady-state backoff is 10 s away; trailing retry flushes exact PIDs at t = 1,050 ms.
+    let vClock = 0;
+    let tSeq = 0;
+    const tState: { pending: { id: number; at: number; fn: () => void } | null } = { pending: null };
+    const vRows = new Map<number, ProcessSnapshotRow>([
+      [500, { pid: 500, ppid: 1, startTime: "100", name: "atom" }],
+      [600, { pid: 600, ppid: 500, startTime: "101", name: "root" }],
+      [601, { pid: 601, ppid: 600, startTime: "102", name: "sleep1" }],
+    ]);
+    const vStore = openCrashRecordStore(runningDir, {
+      platform: "linux",
+      selfPid: 500,
+      bootId: "b-retry",
+      pidNs: "pid:[77]",
+      readProcess: p => vRows.get(p) ?? null,
+    });
+    const vUuid = crypto.randomUUID();
+    expect(vStore.write(vUuid, { pid: 600, startTime: "101" }, [], { nowMs: 0 })).toBe(true);
+    const vLedger = openProcessLedger();
+    const vFollower = openTreeFollower({
+      ledger: vLedger,
+      selfPid: 500,
+      now: () => vClock,
+      backoffMs: [50, 250, 10_000],
+      costFactor: 0,
+      os: {
+        platform: "linux",
+        useFlavor17: false,
+        readProcess: p => vRows.get(p) ?? null,
+        snapshot: () => [...vRows.values()],
+      },
+      schedule: {
+        set(fn, ms) {
+          const id = ++tSeq;
+          tState.pending = { id, at: vClock + ms, fn };
+          return id;
+        },
+        clear(handle) {
+          if (tState.pending !== null && tState.pending.id === handle) tState.pending = null;
+        },
+      },
+    });
+    const vRec = vLedger.start({ kind: "flow", sources: [{ entry: "e", version: "1" }], file: "f.js", first: { kind: "run", id: "r" }, started: 1 });
+    vFollower.track({
+      recordId: vRec,
+      rootPid: 600,
+      folder: join(runningDir, vUuid),
+      onDescendantsChanged: descs => {
+        const res = vStore.writeOutcome(vUuid, { pid: 600, startTime: "101" }, descs, { nowMs: vClock });
+        if (res.status === "throttled") return res.retryAfterMs;
+      },
+    });
+    const vPath = join(runningDir, `${vUuid}.process.json`);
+
+    // t = 50: first look discovers 601 -> writes immediately (0 -> 1 transition).
+    vClock = 50;
+    tState.pending!.fn();
+    expect(parseCrashRecord(readFileSync(vPath, "utf8"), "linux")!.descendants.map(d => d.pid)).toEqual([601]);
+
+    // t = 150: second child 602 spawns; t = 300: second look sees [601, 602] -> throttled (750 ms left)!
+    vRows.set(602, { pid: 602, ppid: 600, startTime: "103", name: "sleep2" });
+    vClock = 300;
+    tState.pending!.fn();
+    // Still only 601 on disk at t = 300, AND shared timer is scheduled at t = 1050 (NOT 10,300)!
+    expect(parseCrashRecord(readFileSync(vPath, "utf8"), "linux")!.descendants.map(d => d.pid)).toEqual([601]);
+    expect(tState.pending?.at).toBe(1_050);
+    expect(vFollower.activeTimerCount()).toBe(1);
+
+    // t = 1050: trailing retry fires -> writes BOTH exact PIDs [601, 602] to disk!
+    vClock = 1_050;
+    tState.pending!.fn();
+    expect(parseCrashRecord(readFileSync(vPath, "utf8"), "linux")!.descendants.map(d => d.pid).sort()).toEqual([601, 602]);
+    vFollower.stop();
+    expect(vFollower.activeTimerCount()).toBe(0);
+    rmSync(vPath, { force: true });
+
+    // 2. Live OS reproduction matching real two-sleep flow (`sleep 30 &`, wait 150 ms, `sleep 31 &`):
+    //    both live PIDs must appear in `.process.json` after the 1 s window (comparing exact PIDs, not counts!).
+    const liveFiles = join(tmp, "live-files");
+    mkdirSync(liveFiles, { recursive: true, mode: 0o700 });
+    const twoSleepCode = new TextEncoder().encode(`
+import { spawn } from "node:child_process";
+export default class Engine {
+  flow() {
+    return {
+      run: async () => {
+        const s1 = spawn("/bin/sleep", ["30"], { stdio: "ignore", detached: true });
+        s1.unref();
+        await new Promise(r => setTimeout(r, 150));
+        const s2 = spawn("/bin/sleep", ["31"], { stdio: "ignore", detached: true });
+        s2.unref();
+        return { pid1: s1.pid, pid2: s2.pid };
+      },
+    };
+  }
+}
+`);
+    const liveUnpacked = {
+      async of() {
+        return {
+          files: new Map([["flow.js", { path: "flow.js", size: twoSleepCode.byteLength }]]),
+          part: () => twoSleepCode,
+        };
+      },
+      drop() {},
+    } as unknown as Unpacked;
+    const liveLedger = openProcessLedger();
+    const liveFollower = openTreeFollower({ ledger: liveLedger, scheduleTimers: true });
+    const liveReaper = openLinuxReaper({ isTrackedDescendant: p => liveFollower.isTrackedDescendant(p) });
+    const liveFlows = openFlows({
+      most: 2,
+      seconds: 10,
+      readyMs: 5_000,
+      folder: liveFiles,
+      unpacked: liveUnpacked,
+      still: () => true,
+      now: () => Date.now(),
+      graceMs: 300,
+      ledger: liveLedger,
+      tree: liveFollower,
+      onProcessExited: () => liveReaper.trigger(),
+    });
+    let pid1 = -1;
+    let pid2 = -1;
+    try {
+      const r = await liveFlows.run(
+        { digest: "d2s", file: "flow.js", scope: "@a", entry: "e2s", version: "1.0.0", still: () => true },
+        { flow: "go", params: {}, request: { method: "POST", path: [], query: {} }, run: { id: "r2s", key: "k", leg: 1, again: 0 }, ends: Date.now() + 60_000 },
+      );
+      expect(r.kind).toBe("value");
+      if (r.kind === "value") {
+        const parsed = JSON.parse(r.text) as { pid1: number; pid2: number };
+        pid1 = parsed.pid1;
+        pid2 = parsed.pid2;
+      }
+      expect(isValidPid(pid1)).toBe(true);
+      expect(isValidPid(pid2)).toBe(true);
+
+      const liveRunning = join(liveFiles, "running");
+      const recFiles = readdirSync(liveRunning).filter(f => CRASH_RECORD_FILE_RE.test(f));
+      expect(recFiles.length).toBe(1);
+      const liveRecPath = join(liveRunning, recFiles[0]!);
+
+      // Poll up to 2.5 s (well inside steady-state 10 s LOOK_MS) for trailing retry to persist BOTH live PIDs!
+      const deadline = performance.now() + 2_500;
+      let recordedPids: number[] = [];
+      while (performance.now() < deadline) {
+        const rec = parseCrashRecord(readFileSync(liveRecPath, "utf8"), process.platform);
+        recordedPids = rec?.descendants.map(d => d.pid) ?? [];
+        if (recordedPids.includes(pid1) && recordedPids.includes(pid2)) break;
+        await Bun.sleep(40);
+      }
+      expect(recordedPids).toContain(pid1);
+      expect(recordedPids).toContain(pid2);
+    } finally {
+      await liveFlows.stop();
+      liveFollower.stop();
+      for (const p of [pid1, pid2]) {
+        if (isValidPid(p)) {
+          try {
+            process.kill(p, "SIGKILL");
+          } catch {}
+        }
+      }
+      liveReaper.stop();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 20_000);
 });
