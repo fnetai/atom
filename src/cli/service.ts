@@ -2,11 +2,11 @@
 // Uses injectable `CommandRunner` and `uid` so tests strictly operate inside temporary homes and
 // never touch the user's real ~/Library/LaunchAgents or host launchctl/systemctl.
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { isRealOwnedDir, sweepCrashLeftovers, type SweepCrashResult } from "../process/crash";
-import { TREE_END_MS } from "../process/end";
-import { spawn, spawnSync } from "../process/spawn";
+import { readSelfAncestors, TREE_END_MS } from "../process/end";
+import { isValidPid, spawn, spawnSync } from "../process/spawn";
 import { GRACE_MS } from "../server/flows/grace";
 import { READY_MS, STOP_MS } from "../server/flows/pool";
 import { isObjectFilesUrl } from "../server/registry/files/object";
@@ -479,6 +479,107 @@ export async function sweepStoppedProfileCrashLeftovers(
   if (svc.running || svc.unknown) return null;
   if (await probeHealth(profile)) return null;
   return await sweepCrashLeftovers(runningDir, { platform: ctx.platform });
+}
+
+const MAX_SELF_CGROUP_BYTES = 65_536;
+
+/** Linux: bounded non-blocking read of `/proc/self/cgroup` (`null` off Linux or if unreadable). */
+export function readSelfCgroup(platform: NodeJS.Platform = process.platform): string | null {
+  if (platform !== "linux" || process.platform !== "linux") return null;
+  let fd: number | null = null;
+  try {
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+    fd = openSync("/proc/self/cgroup", flags);
+    const buf = Buffer.allocUnsafe(MAX_SELF_CGROUP_BYTES);
+    let total = 0;
+    while (total < MAX_SELF_CGROUP_BYTES) {
+      const n = readSync(fd, buf, total, MAX_SELF_CGROUP_BYTES - total, null);
+      if (n <= 0) break;
+      total += n;
+    }
+    return buf.subarray(0, total).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+/**
+ * DI10 (#285): checks whether `/proc/self/cgroup` text places the calling process inside the given
+ * systemd user unit (e.g. `avioos@default.service`), matching exact path segments so sibling names
+ * like `avioos@default-2.service` never false-match while nested sub-cgroups below the unit do.
+ */
+export function isInSystemdUnitCgroup(cgroupText: string | null | undefined, unit: string): boolean {
+  if (typeof cgroupText !== "string" || cgroupText === "" || unit === "" || unit.includes("/")) return false;
+  for (const rawLine of cgroupText.split("\n")) {
+    const c1 = rawLine.indexOf(":");
+    if (c1 < 0) continue;
+    const c2 = rawLine.indexOf(":", c1 + 1);
+    if (c2 < 0) continue;
+    let cgroupPath = rawLine.slice(c2 + 1).trim();
+    if (cgroupPath.endsWith(" (deleted)")) {
+      cgroupPath = cgroupPath.slice(0, -" (deleted)".length);
+    }
+    if (cgroupPath === "") continue;
+    if (cgroupPath.split("/").includes(unit)) return true;
+  }
+  return false;
+}
+
+export interface CallerIdentityProbe {
+  selfPid?: number;
+  ancestors?: ReadonlySet<number>;
+  /** Linux: raw contents of `/proc/self/cgroup` (`null` when unavailable). */
+  cgroupText?: string | null;
+}
+
+/**
+ * DI10 (#285): returns the name of the first profile in `targets` that the calling CLI process is
+ * running inside — via process ancestry (`readSelfAncestors`, macOS + Linux) or Linux systemd
+ * cgroup membership (`/proc/self/cgroup`, which still holds detached children no longer below Atom
+ * in the process tree and works even without a systemd user bus) — or `null` if outside all targets.
+ */
+export function findSelfStoppingProfile(
+  platform: NodeJS.Platform,
+  targets: readonly { profile: LocalProfile; status: ServiceStatus }[],
+  probe?: CallerIdentityProbe,
+): string | null {
+  if (targets.length === 0) return null;
+  const selfPid = probe?.selfPid ?? process.pid;
+  let ancestors: ReadonlySet<number> | undefined;
+  let cgroupText: string | null | undefined;
+
+  const getAncestors = (): ReadonlySet<number> => {
+    if (ancestors === undefined) {
+      ancestors = probe?.ancestors ?? readSelfAncestors(platform, selfPid);
+    }
+    return ancestors;
+  };
+  const getCgroup = (): string | null => {
+    if (cgroupText === undefined) {
+      cgroupText = probe?.cgroupText !== undefined ? probe.cgroupText : readSelfCgroup(platform);
+    }
+    return cgroupText;
+  };
+
+  for (const { profile, status } of targets) {
+    if (status.pid !== undefined && isValidPid(status.pid)) {
+      if (status.pid === selfPid || getAncestors().has(status.pid)) {
+        return profile.name;
+      }
+    }
+    if (platform === "linux" && isInSystemdUnitCgroup(getCgroup(), systemdUnitName(profile.name))) {
+      return profile.name;
+    }
+  }
+  return null;
 }
 
 /** DI5: opens a URL in the system browser (strictly origin only — never setup code or token in URL!). */

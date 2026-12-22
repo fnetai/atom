@@ -443,6 +443,7 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
       isManaged: false,
       isPortFree: async () => true,
       probeVersion: bin => (readFileSync(bin, "utf8").includes("v2-bundle") ? "1.0.0-dev.2" : "1.0.0-dev.1"),
+      caller: { selfPid: 2_000_000, ancestors: new Set([1]), cgroupText: null },
     };
 
     // Unbundled macOS binary fails with `update.reinstall` on BOTH update and rollback!
@@ -565,9 +566,16 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
       expect(rbCalls.some(c => c.cmd === MACOS_LSREGISTER && c.args[0] === "-f" && c.args[1] === notifyHelperPathOf(liveApp))).toBe(true);
     }
 
+    const copyMtimeIso = lstatSync(`${storePath}.format-${FORMAT}.copy`).mtime.toISOString();
     const rb2 = await dispatch(["rollback", "--store", "--yes", "--json"], rbCtx);
     expect(rb2.exitCode).toBe(EXIT_OK);
-    expect(JSON.parse(rb2.stdout)).toEqual({ from: "1.0.0-dev.3", to: "1.0.0-dev.2", store: "put back", stopped: ["default"] });
+    expect(JSON.parse(rb2.stdout)).toEqual({
+      from: "1.0.0-dev.3",
+      to: "1.0.0-dev.2",
+      store: "put back",
+      stores_put_back: [{ profile: "default", copied: copyMtimeIso }],
+      stopped: ["default"],
+    });
     expect(readFileSync(join(liveApp, "Contents/MacOS/avioos"), "utf8")).toContain("v2-bundle"); // still v2, NOT flipped back to v3!
     const restoredDb = new Database(storePath, { readonly: true });
     expect(restoredDb.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(FORMAT);

@@ -43,7 +43,7 @@ import {
 } from "./release";
 import { buildTestMacBundleZip } from "./testing-zip";
 import type { PromptIO } from "./prompt";
-import type { CommandRunner } from "./service";
+import { isInSystemdUnitCgroup, type CallerIdentityProbe, type CommandRunner } from "./service";
 import { loadProfile, type LocalProfile } from "./profiles";
 import { detectReleaseTarget, performRollback, restartEach } from "./update";
 import { updateSayer, type UpdateStep } from "./update-says";
@@ -55,6 +55,14 @@ afterAll(() => {
   unregisterTestBundlesUnder(tmpRoot);
   rmSync(tmpRoot, { recursive: true, force: true });
 });
+
+// Explicit outside caller probe for mocked-PID rollback tests so low fake PIDs (e.g. MainPID=9/1234)
+// can never collide with real container/CI ancestor PIDs.
+const OUTSIDE_CALLER: CallerIdentityProbe = {
+  selfPid: 2_000_000,
+  ancestors: new Set<number>([1]),
+  cgroupText: null,
+};
 
 function scriptedIO(lines: string[]): PromptIO {
   const queue = [...lines];
@@ -321,6 +329,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       isPortFree: async () => true,
       probeVersion: () => "1.0.0",
       previousMaxFormat: FORMAT,
+      caller: OUTSIDE_CALLER,
       stderrIsTTY: false,
       writeStderr: text => events.push(`${text.split(" ")[0]} program=${readFileSync(execPath, "utf8")} store=${formatOf() - FORMAT}`),
     };
@@ -354,6 +363,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
         previousMaxFormat: FORMAT,
         isHomebrew: false,
         isManaged: false,
+        caller: OUTSIDE_CALLER,
         ...(onStep !== undefined ? { onStep } : {}),
       });
     expect(() => rollback(step => steps.push(step))).toThrow("has not stopped yet");
@@ -437,6 +447,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       isPortFree: async () => true,
       probeVersion: () => "1.0.0",
       previousMaxFormat: FORMAT,
+      caller: OUTSIDE_CALLER,
       stderrIsTTY: false,
       writeStderr: text => {
         said += text;
@@ -486,10 +497,18 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect(said).toContain("Putting back the copy of the data of avioos (ahead)");
     expect(said).not.toContain("Putting back the copy of the data of avioos (same)");
 
-    // With `--json` nobody is shown what would be lost: it is left just the same.
+    // With `--json` nobody is shown what would be lost: it is left just the same, and `stores_put_back` names the restored profile and its copy date.
     asBefore();
+    const aheadCopyIso = statSync(`${storeOf("ahead")}.format-${FORMAT}.copy`).mtime.toISOString();
     const json = await dispatch(["rollback", "--store", "--yes", "--json"], ctx);
-    expect([json.exitCode, JSON.parse(json.stdout).store, noteOf("same"), noteOf("ahead")]).toEqual([EXIT_OK, "put back", "today", "before the update"]);
+    const jsonParsed = JSON.parse(json.stdout) as { store: string; stores_put_back?: Array<{ profile: string; copied: string }> };
+    expect([json.exitCode, jsonParsed.store, jsonParsed.stores_put_back, noteOf("same"), noteOf("ahead")]).toEqual([
+      EXIT_OK,
+      "put back",
+      [{ profile: "ahead", copied: aheadCopyIso }],
+      "today",
+      "before the update",
+    ]);
 
     // Where no store was upgraded, nobody is warned of a loss, and it is said that nothing was put back.
     const readable = () => {
@@ -826,6 +845,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       isManaged: false,
       isPortFree: async () => true,
       probeVersion: () => "1.0.0",
+      caller: OUTSIDE_CALLER,
     };
 
     // Create default (running) and work (stopped) profiles, and configure custom feed.
@@ -1001,6 +1021,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
         previousMaxFormat: FORMAT,
         isHomebrew: false,
         isManaged: false,
+        caller: OUTSIDE_CALLER,
       }),
     ).toThrow("avioos (work) has not stopped yet");
     expect([...runs].sort()).toEqual([unitOf("default"), unitOf("work")]);
@@ -1192,6 +1213,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       isHomebrew: false,
       isManaged: false,
       isPortFree: async () => true,
+      caller: OUTSIDE_CALLER,
     };
     expect((await dispatch(["feed", feedBase, "--json"], baseCtx)).exitCode).toBe(EXIT_OK);
 
@@ -1690,5 +1712,389 @@ describe("DI13: clean uninstall (keeps data unless confirmed, symlink-safe, leav
     });
     expect(checkedNew.available?.version).toBe("2.0.0");
     expect(checkedNew.notice).toBeUndefined();
+  });
+
+  test("DI1, DI10 (#285): rollback --store --yes --json names every restored profile with its copy date and omits stores_put_back when kept", async () => {
+    const home = join(tmpRoot, "json-stores-285");
+    const env = { HOME: home, XDG_DATA_HOME: join(home, ".local", "share"), XDG_CONFIG_HOME: join(home, ".config") };
+    const binDir = join(home, ".local", "bin");
+    mkdirSync(binDir, { recursive: true });
+    const execPath = join(binDir, "avioos");
+    writeFileSync(join(binDir, "avioos.previous"), "older", { mode: 0o755 });
+    const resetBin = () => {
+      rmSync(execPath, { force: true });
+      writeFileSync(execPath, "newer", { mode: 0o755 });
+    };
+    const ctx: DispatchContext = {
+      env,
+      platform: "linux",
+      execPath,
+      uid: 1000,
+      version: { version: "2.0.0", channel: "stable", commit: "def5678" },
+      runner: mockRunner((cmd, args) => ({ exitCode: 0, stdout: cmd === "systemctl" && args[1] === "show" ? "ActiveState=inactive\nMainPID=0\n" : "" })).runner,
+      isHomebrew: false,
+      isManaged: false,
+      isPortFree: async () => true,
+      probeVersion: () => "1.0.0",
+      previousMaxFormat: FORMAT,
+    };
+    const storeOf = (name: string) => join(profileDir(name, env, "linux"), "atom.db");
+    const writeDb = (path: string, format: number) => {
+      for (const file of [path, `${path}-wal`, `${path}-shm`]) rmSync(file, { force: true });
+      const db = new Database(path);
+      db.run(`PRAGMA user_version = ${format}`);
+      db.close();
+    };
+    for (const name of ["alpha", "beta", "kept"]) {
+      expect((await dispatch(["profile", "create", name, "--json"], ctx)).exitCode).toBe(EXIT_OK);
+    }
+
+    resetBin();
+    writeDb(storeOf("alpha"), FORMAT + 1);
+    writeDb(storeOf("beta"), FORMAT + 1);
+    writeDb(storeOf("kept"), FORMAT);
+    const alphaCopy = `${storeOf("alpha")}.format-${FORMAT}.copy`;
+    const betaCopy = `${storeOf("beta")}.format-${FORMAT}.copy`;
+    writeDb(alphaCopy, FORMAT);
+    writeDb(betaCopy, FORMAT);
+    writeDb(`${storeOf("kept")}.format-${FORMAT - 1}.copy`, FORMAT - 1);
+    const tAlpha = new Date("2026-12-20T10:15:00.000Z");
+    const tBeta = new Date("2026-12-21T18:45:00.000Z");
+    utimesSync(alphaCopy, tAlpha, tAlpha);
+    utimesSync(betaCopy, tBeta, tBeta);
+
+    const restored = await dispatch(["rollback", "--store", "--yes", "--json"], ctx);
+    expect(restored.exitCode).toBe(EXIT_OK);
+    const parsedRestored = JSON.parse(restored.stdout) as Record<string, unknown>;
+    expect(parsedRestored).toEqual({
+      from: "2.0.0",
+      to: "1.0.0",
+      store: "put back",
+      stores_put_back: [
+        { profile: "alpha", copied: statSync(alphaCopy).mtime.toISOString() },
+        { profile: "beta", copied: statSync(betaCopy).mtime.toISOString() },
+      ],
+      stopped: ["alpha", "beta", "kept"],
+    });
+    expect(restored.stdout).not.toContain(home);
+
+    // When all stores are already readable (`store: "kept"`), `stores_put_back` is omitted.
+    resetBin();
+    const keptRun = await dispatch(["rollback", "--store", "--yes", "--json"], ctx);
+    expect(keptRun.exitCode).toBe(EXIT_OK);
+    const parsedKept = JSON.parse(keptRun.stdout) as Record<string, unknown>;
+    expect(parsedKept.store).toBe("kept");
+    expect("stores_put_back" in parsedKept).toBe(false);
+  });
+
+  test("DI10 (#285): rollback refuses before prompting or stopping any profile when started from inside a service it stops", async () => {
+    // 1. Unit checks for exact Linux cgroup unit matching (v2, v1, nested sub-cgroups, deleted suffix, no prefix collisions).
+    expect(isInSystemdUnitCgroup("0::/user.slice/user-1000.slice/user@1000.service/app.slice/avioos@work.service\n", "avioos@work.service")).toBe(true);
+    expect(isInSystemdUnitCgroup("0::/user.slice/user-1000.slice/user@1000.service/app.slice/avioos@work.service/flow-1\n", "avioos@work.service")).toBe(true);
+    expect(isInSystemdUnitCgroup("1:name=systemd:/user.slice/user-1000.slice/avioos@work.service\n", "avioos@work.service")).toBe(true);
+    expect(isInSystemdUnitCgroup("0::/user.slice/avioos@work.service (deleted)\n", "avioos@work.service")).toBe(true);
+    expect(isInSystemdUnitCgroup("0::/user.slice/user-1000.slice/user@1000.service/app.slice/avioos@work-2.service\n", "avioos@work.service")).toBe(false);
+    expect(isInSystemdUnitCgroup("0::/user.slice/user-1000.slice/session-1.scope\n", "avioos@work.service")).toBe(false);
+    expect(isInSystemdUnitCgroup(null, "avioos@work.service")).toBe(false);
+
+    const home = join(tmpRoot, "inside-self-285");
+    const env = { HOME: home, XDG_DATA_HOME: join(home, ".local", "share"), XDG_CONFIG_HOME: join(home, ".config") };
+    const binDir = join(home, ".local", "bin");
+    mkdirSync(binDir, { recursive: true });
+    const execPath = join(binDir, "avioos");
+    writeFileSync(execPath, "newer", { mode: 0o755 });
+    writeFileSync(join(binDir, "avioos.previous"), "older", { mode: 0o755 });
+
+    const stoppedUnits: string[] = [];
+    const pids = new Map<string, number>([
+      ["avioos@alpha.service", 40100],
+      ["avioos@work.service", 40200],
+    ]);
+    const linuxRunner = mockRunner((cmd, args) => {
+      const unit = args.at(-1)!;
+      if (cmd === "systemctl" && args[1] === "stop") {
+        stoppedUnits.push(unit);
+        pids.delete(unit);
+      }
+      if (cmd === "systemctl" && args[1] === "show") {
+        const pid = pids.get(unit);
+        return { exitCode: 0, stdout: pid !== undefined ? `ActiveState=active\nMainPID=${pid}\n` : "ActiveState=inactive\nMainPID=0\n" };
+      }
+      return { exitCode: 0, stdout: "" };
+    }).runner;
+
+    const baseCtx: DispatchContext = {
+      env,
+      platform: "linux",
+      execPath,
+      uid: 1000,
+      version: { version: "2.0.0", channel: "stable", commit: "def5678" },
+      runner: linuxRunner,
+      isHomebrew: false,
+      isManaged: false,
+      isPortFree: async () => true,
+      probeVersion: () => "1.0.0",
+      previousMaxFormat: FORMAT,
+      writeStderr: () => {},
+    };
+    for (const name of ["alpha", "work"]) {
+      expect((await dispatch(["profile", "create", name, "--json"], baseCtx)).exitCode).toBe(EXIT_OK);
+      const db = new Database(join(profileDir(name, env, "linux"), "atom.db"));
+      db.run(`PRAGMA user_version = ${FORMAT + 1}`);
+      db.close();
+      const copy = new Database(`${join(profileDir(name, env, "linux"), "atom.db")}.format-${FORMAT}.copy`);
+      copy.run(`PRAGMA user_version = ${FORMAT}`);
+      copy.close();
+    }
+
+    // 2. Linux detached flow child (not in `ancestors`, still in `avioos@work.service` cgroup):
+    //    refused BEFORE prompting and BEFORE stopping `alpha` or `work`, both interactively and with `--json --yes`.
+    let prompted = false;
+    const noPromptIO: PromptIO = {
+      ...scriptedIO(["rollback"]),
+      readLine: async () => {
+        prompted = true;
+        return "rollback";
+      },
+    };
+    const detachedCgroupCaller = {
+      selfPid: 55000,
+      ancestors: new Set<number>([1]),
+      cgroupText: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/avioos@work.service\n",
+    };
+    const interactiveRefused = await dispatch(["rollback", "--store"], {
+      ...baseCtx,
+      io: noPromptIO,
+      caller: detachedCgroupCaller,
+    });
+    expect(interactiveRefused.exitCode).toBe(EXIT_FAIL);
+    expect(interactiveRefused.stdout).toBe("");
+    expect(interactiveRefused.stderr).toContain("started from inside avioos (work), which it would stop, so nothing was changed.");
+    expect(interactiveRefused.stderr).toContain("Run avioos rollback --store from a shell of your own, outside avioos.");
+    expect(prompted).toBe(false);
+    expect(stoppedUnits).toEqual([]);
+    expect(readFileSync(execPath, "utf8")).toBe("newer");
+
+    const jsonRefused = await dispatch(["rollback", "--store", "--yes", "--json"], {
+      ...baseCtx,
+      caller: detachedCgroupCaller,
+    });
+    expect(jsonRefused.exitCode).toBe(EXIT_FAIL);
+    expect(jsonRefused.stdout).toBe("");
+    expect(JSON.parse(jsonRefused.stderr).error).toBe("server.failed");
+    expect(JSON.parse(jsonRefused.stderr).message).toContain("avioos (work)");
+    expect(stoppedUnits).toEqual([]);
+
+    // 3. Plain `avioos rollback` (without `--store`) also refuses when the caller's profile has a too-new store that rollback would stop.
+    const plainRefused = await dispatch(["rollback"], {
+      ...baseCtx,
+      caller: detachedCgroupCaller,
+    });
+    expect(plainRefused.exitCode).toBe(EXIT_FAIL);
+    expect(plainRefused.stderr).toContain("Run avioos rollback from a shell of your own, outside avioos.");
+    expect(stoppedUnits).toEqual([]);
+
+    // 3b. Linux cgroup caller with NO systemd user bus (`unsure`: installed unit + `systemctl show` non-zero)
+    //     or with `MainPID=0` / `ActiveState=inactive` STILL refuses with `rollbackFromInside` (never `serviceUnknown`)!
+    mkdirSync(dirname(systemdUnitPath("work", env)), { recursive: true });
+    writeFileSync(systemdUnitPath("work", env), "[Unit]\n");
+    const noBusRunner = mockRunner((cmd, args) => {
+      if (cmd === "systemctl" && args[1] === "stop") stoppedUnits.push(args.at(-1)!);
+      if (cmd === "systemctl" && args[1] === "show") return { exitCode: 1, stderr: "Failed to connect to bus" };
+      return { exitCode: 0, stdout: "" };
+    }).runner;
+    const noBusJsonRefused = await dispatch(["rollback", "--store", "--yes", "--json"], {
+      ...baseCtx,
+      runner: noBusRunner,
+      caller: detachedCgroupCaller,
+    });
+    expect(noBusJsonRefused.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(noBusJsonRefused.stderr).message).toContain("started from inside avioos (work)");
+    expect(stoppedUnits).toEqual([]);
+
+    const noBusPlainRefused = await dispatch(["rollback"], {
+      ...baseCtx,
+      runner: noBusRunner,
+      caller: detachedCgroupCaller,
+    });
+    expect(noBusPlainRefused.exitCode).toBe(EXIT_FAIL);
+    expect(noBusPlainRefused.stderr).toContain("started from inside avioos (work)");
+    expect(stoppedUnits).toEqual([]);
+
+    const inactiveRunner = mockRunner((cmd, args) => {
+      if (cmd === "systemctl" && args[1] === "stop") stoppedUnits.push(args.at(-1)!);
+      if (cmd === "systemctl" && args[1] === "show") return { exitCode: 0, stdout: "ActiveState=inactive\nMainPID=0\n" };
+      return { exitCode: 0, stdout: "" };
+    }).runner;
+    const inactiveCgroupRefused = await dispatch(["rollback", "--store", "--yes", "--json"], {
+      ...baseCtx,
+      runner: inactiveRunner,
+      caller: detachedCgroupCaller,
+    });
+    expect(inactiveCgroupRefused.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(inactiveCgroupRefused.stderr).message).toContain("started from inside avioos (work)");
+    expect(stoppedUnits).toEqual([]);
+    rmSync(systemdUnitPath("work", env), { force: true });
+
+    // 4. Real OS `readSelfAncestors` path (no injected `caller`): mocking `work` with `process.ppid` refuses on Linux,
+    //    while PID 1 is never treated as an avioos service root.
+    if (process.platform === "linux" && process.ppid > 1) {
+      const liveParentRunner = mockRunner((cmd, args) => {
+        const unit = args.at(-1)!;
+        if (cmd === "systemctl" && args[1] === "stop") stoppedUnits.push(unit);
+        if (cmd === "systemctl" && args[1] === "show") {
+          return {
+            exitCode: 0,
+            stdout: unit === "avioos@work.service" ? `ActiveState=active\nMainPID=${process.ppid}\n` : "ActiveState=active\nMainPID=1\n",
+          };
+        }
+        return { exitCode: 0, stdout: "" };
+      }).runner;
+      const liveRefused = await dispatch(["rollback", "--store", "--yes", "--json"], {
+        ...baseCtx,
+        runner: liveParentRunner,
+      });
+      expect(liveRefused.exitCode).toBe(EXIT_FAIL);
+      expect(JSON.parse(liveRefused.stderr).message).toContain("avioos (work)");
+      expect(stoppedUnits).toEqual([]);
+    }
+
+    // 5. Process ancestry refusal on Linux & macOS (including live macOS `readSelfAncestors` walk with `process.ppid`).
+    const ancestorsRefused = await dispatch(["rollback", "--store", "--yes", "--json"], {
+      ...baseCtx,
+      caller: {
+        selfPid: 55000,
+        ancestors: new Set<number>([54000, 40200, 1]),
+        cgroupText: null,
+      },
+    });
+    expect(ancestorsRefused.exitCode).toBe(EXIT_FAIL);
+    expect(stoppedUnits).toEqual([]);
+
+    const macBundleDir = join(tmpRoot, "mac-inside-285");
+    const macAppBin = join(macBundleDir, "avioos.app", "Contents", "MacOS", "avioos");
+    const macPrevBin = join(macBundleDir, ".avioos.previous", "Contents", "MacOS", "avioos");
+    mkdirSync(dirname(macAppBin), { recursive: true });
+    mkdirSync(dirname(macPrevBin), { recursive: true });
+    writeFileSync(macAppBin, "newer", { mode: 0o755 });
+    writeFileSync(macPrevBin, "older", { mode: 0o755 });
+    const macHome = join(tmpRoot, "mac-home-285");
+    const macEnv = { HOME: macHome };
+    const macStopped: string[] = [];
+    const macRunner = mockRunner((cmd, args) => {
+      if (cmd === "/usr/bin/codesign") return { exitCode: 0, stdout: "", stderr: "" };
+      if (cmd === "/bin/launchctl" && args[0] === "bootout") macStopped.push(args[1] ?? "");
+      if (cmd === "/bin/launchctl" && args[0] === "print") {
+        const target = args[1] ?? "";
+        const pid = target.endsWith("com.avioos.work") ? 40200 : target.endsWith("com.avioos.alpha") ? 40100 : 0;
+        return pid > 0 ? { exitCode: 0, stdout: `\tstate = running\n\tpid = ${pid}\n` } : { exitCode: 113, stdout: "" };
+      }
+      return { exitCode: 0, stdout: "" };
+    }).runner;
+    const macCtx: DispatchContext = {
+      env: macEnv,
+      platform: "darwin",
+      execPath: macAppBin,
+      uid: 501,
+      version: { version: "2.0.0", channel: "dev", commit: "def5678" },
+      runner: macRunner,
+      isHomebrew: false,
+      isManaged: false,
+      isPortFree: async () => true,
+      probeVersion: () => "1.0.0",
+      previousMaxFormat: FORMAT,
+      writeStderr: () => {},
+    };
+    for (const name of ["alpha", "work"]) {
+      expect((await dispatch(["profile", "create", name, "--json"], macCtx)).exitCode).toBe(EXIT_OK);
+    }
+    const macAncestorsRefused = await dispatch(["rollback", "--store", "--yes", "--json"], {
+      ...macCtx,
+      caller: {
+        selfPid: 55000,
+        ancestors: new Set<number>([40200, 1]),
+      },
+    });
+    expect(macAncestorsRefused.exitCode).toBe(EXIT_FAIL);
+    expect(JSON.parse(macAncestorsRefused.stderr).message).toContain("avioos (work)");
+    expect(macStopped).toEqual([]);
+
+    // Real macOS `readSelfAncestors` live walk with `process.ppid` when running on darwin.
+    if (process.platform === "darwin" && process.ppid > 1) {
+      const liveMacRunner = mockRunner((cmd, args) => {
+        if (cmd === "/usr/bin/codesign") return { exitCode: 0, stdout: "", stderr: "" };
+        if (cmd === "/bin/launchctl" && args[0] === "bootout") macStopped.push(args[1] ?? "");
+        if (cmd === "/bin/launchctl" && args[0] === "print") {
+          const target = args[1] ?? "";
+          if (target.endsWith("com.avioos.work")) return { exitCode: 0, stdout: `\tstate = running\n\tpid = ${process.ppid}\n` };
+          if (target.endsWith("com.avioos.alpha")) return { exitCode: 0, stdout: `\tstate = running\n\tpid = 1\n` };
+          return { exitCode: 113, stdout: "" };
+        }
+        return { exitCode: 0, stdout: "" };
+      }).runner;
+      const liveMacRefused = await dispatch(["rollback", "--store", "--yes", "--json"], {
+        ...macCtx,
+        runner: liveMacRunner,
+      });
+      expect(liveMacRefused.exitCode).toBe(EXIT_FAIL);
+      expect(JSON.parse(liveMacRefused.stderr).message).toContain("avioos (work)");
+      expect(macStopped).toEqual([]);
+    }
+
+    // 6. Plain `avioos rollback` with compatible store (`!tooNew`) does NOT stop `work` -> does NOT trigger `rollbackFromInside`;
+    //    and a `byHand` profile (not stopped by rollback) whose store stays does NOT trigger `rollbackFromInside`.
+    for (const name of ["alpha", "work"]) {
+      const db = new Database(join(profileDir(name, env, "linux"), "atom.db"));
+      db.run(`PRAGMA user_version = ${FORMAT}`);
+      db.close();
+    }
+    const plainCompatible = await dispatch(["rollback", "--json"], {
+      ...baseCtx,
+      caller: detachedCgroupCaller,
+    });
+    expect(plainCompatible.exitCode).toBe(EXIT_OK);
+    expect(stoppedUnits).toEqual([]);
+
+    // Re-create newer binary and test `byHand` exclusion via `performRollback`: `work` is in `byHand` so it is not stopped.
+    rmSync(execPath, { force: true });
+    writeFileSync(execPath, "newer", { mode: 0o755 });
+    const byHandOutcome = performRollback({
+      env,
+      platform: "linux",
+      execPath,
+      currentVersion: "2.0.0",
+      binaryChannel: "stable",
+      serviceCtx: { env, platform: "linux", execPath, uid: 1000, user: "alice", runner: linuxRunner },
+      profileEnv: { env, platform: "linux", channel: "stable" },
+      restoreStore: true,
+      byHand: new Set(["work"]),
+      probeVersion: () => "1.0.0",
+      previousMaxFormat: FORMAT,
+      isHomebrew: false,
+      isManaged: false,
+      caller: detachedCgroupCaller,
+    });
+    expect(byHandOutcome.off.byHand).toEqual(["work"]);
+
+    // 7. PID 1 in service status never causes a false refusal, and outside caller proceeds cleanly.
+    rmSync(execPath, { force: true });
+    writeFileSync(execPath, "newer", { mode: 0o755 });
+    for (const name of ["alpha", "work"]) {
+      const db = new Database(join(profileDir(name, env, "linux"), "atom.db"));
+      db.run(`PRAGMA user_version = ${FORMAT + 1}`);
+      db.close();
+    }
+    pids.set("avioos@alpha.service", 1);
+    pids.delete("avioos@work.service");
+    const outsideOk = await dispatch(["rollback", "--store", "--yes", "--json"], {
+      ...baseCtx,
+      caller: {
+        selfPid: 55000,
+        ancestors: new Set<number>([1]),
+        cgroupText: "0::/user.slice/user-1000.slice/session-1.scope\n",
+      },
+    });
+    expect(outsideOk.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(outsideOk.stdout).store).toBe("put back");
   });
 });

@@ -92,6 +92,8 @@ describe("CLI words (OW15)", () => {
       { key: "rollbackOver", text: Object.values(CLI_WORDS.rollbackOver).join("") },
       { key: "rollbackCopyUnusable", text: CLI_WORDS.rollbackCopyUnusable("default", "atom.db.format-9.copy") },
       { key: "rollbackByHand", text: CLI_WORDS.rollbackByHand("default") },
+      { key: "rollbackFromInside", text: CLI_WORDS.rollbackFromInside("default", true) },
+      { key: "rollbackFromInside", text: CLI_WORDS.rollbackFromInside("default", false) },
       { key: "rollbackStoreUnsure", text: CLI_WORDS.rollbackStoreUnsure("default", "atom.db", "in use") },
       { key: "rollbackStoreChanged", text: CLI_WORDS.rollbackStoreChanged("default") },
       { key: "rollbackStarting", text: CLI_WORDS.rollbackStarting("default") },

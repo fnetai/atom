@@ -66,6 +66,8 @@ export const CLI_WORDS = {
     `The copy of the data of avioos (${name}) cannot be used, so nothing was changed: ${copy}. Move it away and run this again.`,
   rollbackByHand: (name: string) =>
     `avioos (${name}) was started by hand and is still running, so nothing was changed. Stop it where you started it, and run this again.`,
+  rollbackFromInside: (name: string, restoreStore: boolean) =>
+    `This command was started from inside avioos (${name}), which it would stop, so nothing was changed. Run ${restoreStore ? "avioos rollback --store" : "avioos rollback"} from a shell of your own, outside avioos.`,
   rollbackStoreChanged: (name: string) =>
     `The data of avioos (${name}) has changed since you were asked, so nothing was changed. Run this again: avioos rollback --store`,
   rollbackStarting: (name: string) => `Starting avioos (${name}).`,
