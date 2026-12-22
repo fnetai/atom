@@ -431,6 +431,14 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(relStripped).not.toContain("darwin-x64");
     expect(relStripped).not.toContain("macos-15-intel");
     expect(relStripped).toContain("macos-26");
+    // DI6, RT3 (#234): the darwin build may run on fnetai's own macOS lane, so it reads no secret and has no environment;
+    // the one job that holds the signing keys stays on GitHub's machine.
+    for (const wf of [readWorkflow("release.yml").parsed, readWorkflow("dev-release.yml").parsed]) {
+      expect(JSON.stringify(wf.jobs?.build)).toContain("vars.RUNNER_MACOS || 'macos-26'");
+      expect(JSON.stringify(wf.jobs?.build)).not.toMatch(/secrets\.|"environment"/);
+    }
+    expect(relStripped.match(/RUNNER_MACOS/g)?.length).toBe(1);
+    expect(readWorkflow("release.yml").parsed.jobs?.["sign-and-publish"]?.["runs-on"]).toBe("macos-26");
 
     // End-to-end RT10/RT12 verification: train.ts refuses a real lightweight git tag and an annotated tag with wrong heading.
     const scratch = mkdtempSync(join(tmpdir(), "atom-rt12-git-"));

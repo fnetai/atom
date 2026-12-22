@@ -74,7 +74,8 @@ jobs:
             alpine_platform: linux/arm64
           - target: darwin-arm64
             bun_target: bun-darwin-arm64
-            os: macos-26
+            # RT3: fnetai's own macOS lane; without the variable, GitHub's. This job reads no secret.
+            os: ${{ vars.RUNNER_MACOS || 'macos-26' }}
             musl: false
     runs-on: ${{ matrix.os }}
     steps:

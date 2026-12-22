@@ -1311,7 +1311,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(devWf).toContain("release-out/avioos-*.gz");
     expect(devWf).toContain("release-out/avioos-*.zip");
     expect(devWf).toContain("build-macos-bundle.ts");
-    expect(devWf).toContain("os: macos-26");
+    expect(devWf).toContain("os: ${{ vars.RUNNER_MACOS || 'macos-26' }}");
     expect(devWf).not.toContain("darwin-x64");
     expect(devWf).not.toContain("macos-15-intel");
     expect(devWf).not.toContain("macos-latest");
@@ -1359,7 +1359,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(relWf).toContain("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8");
     expect(relWf).toContain("release-out/avioos-*.zip");
     expect(relWf).toContain("release-out/avioos-*.gz");
-    expect(relWf).toContain("os: macos-26");
+    expect(relWf).toContain("os: ${{ vars.RUNNER_MACOS || 'macos-26' }}");
     expect(relWf).toContain("runs-on: macos-26");
     expect(relWf).not.toContain("darwin-x64");
     expect(relWf).not.toContain("macos-15-intel");
