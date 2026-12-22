@@ -396,6 +396,97 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect(events.filter(event => !event.startsWith("["))).toEqual([]);
   });
 
+  test("DI10 rollback --store leaves data that the older version can read, also where a copy from an earlier update is beside it", async () => {
+    const home = join(tmpRoot, "keeps-readable");
+    const env = { HOME: home, XDG_DATA_HOME: join(home, ".local", "share"), XDG_CONFIG_HOME: join(home, ".config") };
+    const binDir = join(home, ".local", "bin");
+    mkdirSync(binDir, { recursive: true });
+    const execPath = join(binDir, "avioos");
+    writeFileSync(join(binDir, "avioos.previous"), "older", { mode: 0o755 });
+    let said = "";
+    let asked = "";
+    const answers = (word: string) => ({
+      ...scriptedIO([word]),
+      readLine: async (prompt: string) => {
+        asked = prompt;
+        return word;
+      },
+    });
+    const ctx: DispatchContext = {
+      env,
+      platform: "linux",
+      execPath,
+      uid: 1000,
+      version: { version: "2.0.0", channel: "stable", commit: "def5678" },
+      runner: mockRunner((cmd, args) => ({ exitCode: 0, stdout: cmd === "systemctl" && args[1] === "show" ? "ActiveState=inactive\nMainPID=0\n" : "" })).runner,
+      isHomebrew: false,
+      isManaged: false,
+      isPortFree: async () => true,
+      probeVersion: () => "1.0.0",
+      previousMaxFormat: FORMAT,
+      stderrIsTTY: false,
+      writeStderr: text => {
+        said += text;
+      },
+    };
+    // `same`: not upgraded since, with the copy of an update long ago beside it. `ahead`: upgraded by the newer version.
+    const storeOf = (name: string) => join(profileDir(name, env, "linux"), "atom.db");
+    const write = (path: string, format: number, note: string) => {
+      rmSync(path, { force: true });
+      const db = new Database(path);
+      db.run("CREATE TABLE note (text TEXT)");
+      db.run("INSERT INTO note VALUES (?)", [note]);
+      db.run(`PRAGMA user_version = ${format}`);
+      db.close();
+    };
+    const noteOf = (name: string) => {
+      const db = new Database(storeOf(name), { readonly: true });
+      try {
+        return db.query<{ text: string }, []>("SELECT text FROM note").get()!.text;
+      } finally {
+        db.close();
+      }
+    };
+    const asBefore = () => {
+      writeFileSync(execPath, "newer", { mode: 0o755 });
+      write(storeOf("same"), FORMAT, "today");
+      write(storeOf("ahead"), FORMAT + 1, "today");
+    };
+    for (const name of ["same", "ahead"]) expect((await dispatch(["profile", "create", name, "--json"], ctx)).exitCode).toBe(EXIT_OK);
+    asBefore();
+    write(`${storeOf("same")}.format-${FORMAT - 2}.copy`, FORMAT - 2, "long ago");
+    write(`${storeOf("ahead")}.format-${FORMAT}.copy`, FORMAT, "before the update");
+
+    const both = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
+    expect([both.exitCode, both.stdout.includes("(store: put back)"), noteOf("same"), noteOf("ahead")]).toEqual([EXIT_OK, true, "today", "before the update"]);
+    expect(asked).toContain("Warning: putting the store back will permanently lose everything");
+    expect(asked).toContain(`  - ahead: format ${FORMAT} backup from `);
+    expect(asked).toContain("  - same: the data stays as it is, because the older avioos can use it\n");
+    expect(asked).not.toContain("- same: format");
+    expect(said).toContain("Putting back the copy of the data of avioos (ahead)");
+    expect(said).not.toContain("Putting back the copy of the data of avioos (same)");
+
+    // With `--json` nobody is shown what would be lost: it is left just the same.
+    asBefore();
+    const json = await dispatch(["rollback", "--store", "--yes", "--json"], ctx);
+    expect([json.exitCode, JSON.parse(json.stdout).store, noteOf("same"), noteOf("ahead")]).toEqual([EXIT_OK, "put back", "today", "before the update"]);
+
+    // Where no store was upgraded, nobody is warned of a loss, and it is said that nothing was put back.
+    writeFileSync(execPath, "newer", { mode: 0o755 });
+    write(storeOf("same"), FORMAT, "today");
+    write(storeOf("ahead"), FORMAT, "today");
+    const none = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
+    expect([none.exitCode, none.stdout.includes("(store: kept)"), noteOf("same"), noteOf("ahead")]).toEqual([EXIT_OK, true, "today", "today"]);
+    expect(asked).toStartWith("No data is put back.\n");
+    expect(asked).not.toContain("Warning");
+
+    // A store that nobody can read any more is what the copy is for.
+    writeFileSync(execPath, "newer", { mode: 0o755 });
+    writeFileSync(storeOf("ahead"), "this is no database, and longer than the head of one is, so that nobody takes it for one that is only new.....");
+    const broken = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
+    expect([broken.exitCode, noteOf("same"), noteOf("ahead")]).toEqual([EXIT_OK, "today", "before the update"]);
+  });
+
   test("DI10 on macOS a profile that launchctl does not load again is named, and keeps none of the others from its restart", () => {
     const home = join(tmpRoot, "says-mac");
     const env = { HOME: home, USER: "alice" };
@@ -610,8 +701,8 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
         db.close();
       }
     };
-    const tooNew = () => {
-      const db = new Database(storePath);
+    const tooNew = (path = storePath) => {
+      const db = new Database(path);
       db.run(`PRAGMA user_version = ${FORMAT + 1}`);
       db.close();
     };
@@ -752,6 +843,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect([formatOf(storePath), formatOf(workStore)]).toEqual([FORMAT, FORMAT]);
     // Nor does one whose store cannot be put back: it keeps the store it has, stays off and is named, and its log does not say otherwise.
     tooNew();
+    tooNew(workStore);
     runs.add(unitOf("default"));
     newer();
     // What stands in the way of a store's log going: a folder of its name.
@@ -793,7 +885,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     rbSaid = "";
     const none = await dispatch(["rollback", "--store", "--yes", "--json"], { ...rbCtx, runner: well.runner });
     expect(rbSaid).toBe("");
-    expect([none.exitCode, JSON.parse(none.stdout)]).toEqual([EXIT_OK, { from: "2.0.0", to: "1.0.0", store: "put back", stopped: ["default"] }]);
+    expect([none.exitCode, JSON.parse(none.stdout)]).toEqual([EXIT_OK, { from: "2.0.0", to: "1.0.0", store: "kept", stopped: ["default"] }]);
     // A plain rollback, which would touch no store, does not pass over a service nobody can ask about either.
     newer();
     const quiet = await dispatch(["rollback"], { ...rbCtx, runner: silent.runner });

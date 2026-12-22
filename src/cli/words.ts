@@ -50,6 +50,7 @@ export const CLI_WORDS = {
     `Stopping avioos (${name}). It finishes what it is doing first, which can take up to ${seconds} seconds.`,
   rollbackStore: (name: string, copied: Date) =>
     `Putting back the copy of the data of avioos (${name}) from ${copied.toISOString().slice(0, 16).replace("T", " ")} UTC.`,
+  rollbackStoreStays: (name: string) => `  - ${name}: the data stays as it is, because the older avioos can use it`,
   rollbackStarting: (name: string) => `Starting avioos (${name}).`,
   // OW15: `avioos start`
   startFirstMac: "avioos is running. Finish setting it up in your browser.",

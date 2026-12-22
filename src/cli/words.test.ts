@@ -82,6 +82,7 @@ describe("CLI words (OW15)", () => {
       { key: "rollbackStopping", text: CLI_WORDS.rollbackStopping("default", 56) },
       { key: "rollbackStore", text: CLI_WORDS.rollbackStore("default", new Date(0)) },
       { key: "rollbackChecking", text: CLI_WORDS.rollbackChecking },
+      { key: "rollbackStoreStays", text: CLI_WORDS.rollbackStoreStays("default") },
       { key: "rollbackStarting", text: CLI_WORDS.rollbackStarting("default") },
       { key: "stopping", text: CLI_WORDS.stopping("default", 56) },
       { key: "stillStopping", text: CLI_WORDS.stillStopping("default") },

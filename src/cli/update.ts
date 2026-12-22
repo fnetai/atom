@@ -746,6 +746,15 @@ function assertStoreReplaceable(store: string, copy: string, maxFormat: number):
 }
 
 /**
+ * DI10: the copy that `avioos rollback --store` puts back for a store, or null where it stays: one that the older program can
+ * read was not upgraded since, so a copy beside it is from an earlier update, and putting that one back would lose what came after.
+ */
+export function copyToPutBack(store: string, maxFormat: number): ReturnType<typeof findLatestStoreCopy> {
+  const format = readStoreFormat(store);
+  return format !== null && format <= maxFormat ? null : findLatestStoreCopy(store, maxFormat);
+}
+
+/**
  * ST6, DI10: the copy in place of the store, by one rename. Its Atom is gone. What the store before had beside it goes first: the
  * log of one store beside another is taken for that one's own, also where this is cut off in between.
  */
@@ -769,7 +778,7 @@ function putStoreBack(store: string, copy: string): void {
  * - Without `--store`: leaves stores untouched; stops any profile whose store format is newer than
  *   the older program supports, and names it (`off`).
  * - With `--store` (after caller has verified typed `rollback` confirmation): restores each
- *   profile's latest ST6 `<store>.format-<n>.copy` backup before restarting.
+ *   profile's latest ST6 `<store>.format-<n>.copy` backup before restarting, where the older program cannot read its store.
  * - Whatever is stopped is stopped before the program is changed; where one does not stop, or the program cannot be changed,
  *   nothing is, and what was stopped is started again.
  */
@@ -789,7 +798,7 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
     const plans = listProfiles(ctx.profileEnv)
       .filter((p): p is LocalProfile => p.kind === "local")
       .map(p => {
-        const copy = ctx.restoreStore ? findLatestStoreCopy(p.settings.store, maxFormat) : null;
+        const copy = ctx.restoreStore ? copyToPutBack(p.settings.store, maxFormat) : null;
         if (copy !== null) assertStoreReplaceable(p.settings.store, copy.path, maxFormat);
         const format = readStoreFormat(p.settings.store);
         const status = queryServiceStatus(ctx.serviceCtx, p);
@@ -909,7 +918,7 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
     return {
       from: ctx.currentVersion,
       to: targetVersion,
-      store: ctx.restoreStore ? "put back" : "kept",
+      store: restoredStores.length > 0 ? "put back" : "kept",
       restarted,
       restoredStores,
       off,
