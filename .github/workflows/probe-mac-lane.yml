@@ -47,3 +47,12 @@ jobs:
         run: |
           curl -s -o /dev/null -m 15 -w 'timestamp %{http_code}\n' http://timestamp.apple.com/ts01 || true
           curl -s -o /dev/null -m 15 -w 'notary %{http_code}\n' https://appstoreconnect.apple.com/notary/v2/submissions || true
+      - name: Gatekeeper, and what the release job's spctl line says here
+        run: |
+          /usr/sbin/spctl --status || true
+          echo "--- a throwaway signature, as it is"; /usr/sbin/spctl --assess --type execute --verbose=2 dist/avioos.app; echo "exit $?"
+          sudo -n /usr/sbin/spctl --global-enable; echo "enable exit $?"
+          /usr/sbin/spctl --status || true
+          echo "--- the same, after enabling"; /usr/sbin/spctl --assess --type execute --verbose=2 dist/avioos.app; echo "exit $?"
+          echo "--- the published beta.8, notarized"; curl -sL -o b8.zip https://github.com/fnetai/atom/releases/download/v0.1.0-beta.8/avioos-darwin-arm64.zip && mkdir b8 && ditto -x -k b8.zip b8 && /usr/sbin/spctl --assess --type execute --verbose=2 b8/avioos.app; echo "exit $?"
+        shell: bash {0}
