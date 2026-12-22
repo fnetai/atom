@@ -20,7 +20,6 @@ import {
   realpathSync,
   renameSync,
   rmSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,6 +43,13 @@ import {
   type PoolSnapshot,
 } from "../flows/pool";
 import { endings, removeFlowDir, startProcess, type Process, type ProcessExitInfo } from "../flows/process";
+import {
+  openCrashRecordStore,
+  sweepCrashLeftovers,
+  touchNoFollow,
+  type CrashProcessRef,
+  type CrashRecordStore,
+} from "../../process/crash";
 import { endProcessTree } from "../../process/end";
 import { openLinuxReaper, type LinuxReaper } from "../../process/linux-reaper";
 import {
@@ -151,6 +157,9 @@ interface RunnerProcess {
   sources: Map<string, { entry: Id; version: string }>;
   first: ProcessFirstAsker;
   recordId: string | null;
+  folderUuid: string | null;
+  rootCrashRef: CrashProcessRef | null;
+  crashRemoved: boolean;
   endReason: ProcessEndReason | null;
   byAtom: boolean;
   ended: boolean;
@@ -212,7 +221,7 @@ function ensurePrivateSubdir(dir: string, label: string): void {
 }
 
 /** Starts the isolated `avioos runner` WebSocket & probe server (`CL11`, `CL12`, `CL14`, `CL15`). */
-export function startRunner(settings: RunnerSettings, log: Log, options: RunnerOptions = {}): StartedRunner {
+export async function startRunner(settings: RunnerSettings, log: Log, options: RunnerOptions = {}): Promise<StartedRunner> {
   const now = options.now ?? (() => Date.now());
   const readyMs = options.readyMs ?? READY_MS;
   const lookMs = options.lookMs ?? LOOK_MS;
@@ -223,6 +232,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
   const processLedger = openProcessLedger();
   let treeFollower: TreeFollower | null = null;
   let linuxReaper: LinuxReaper | null = null;
+  let crashStore: CrashRecordStore | null = null;
 
   // Bounded 0700 cache root: `bundles/` (strictly keyed by hex SHA-256 `fileHash`) and `running/` (isolated child dirs).
   let tempCacheRoot: string | null = null;
@@ -234,6 +244,11 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
   const runningDir = join(cacheRoot, "running");
   ensurePrivateSubdir(bundlesDir, "bundles");
   ensurePrivateSubdir(runningDir, "running");
+
+  // PT12: sweep dead-owner crash leftovers in persistent `AVIOOS_CACHE/running` strictly BEFORE F5's LEFT_MS sweep.
+  if (settings.cache !== null) {
+    await sweepCrashLeftovers(runningDir, { log });
+  }
 
   // Sweep stale leftover `running/` dirs older than LEFT_MS (1 hour, F5).
   for (const name of readdirSync(runningDir)) {
@@ -508,7 +523,12 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     one.byAtom = true;
     one.ended = true;
     if (one.endReason === null) one.endReason = reason;
-    if (one.recordId !== null) treeFollower?.lookNow(one.recordId);
+    if (one.recordId !== null) {
+      const seen = treeFollower?.lookNow(one.recordId);
+      if (seen !== undefined && !one.crashRemoved && one.folderUuid !== null && one.rootCrashRef !== null) {
+        crashStore?.write(one.folderUuid, one.rootCrashRef, seen, { force: true });
+      }
+    }
     forget(one);
     leaving.end(one.process);
     notifyExit(one);
@@ -611,6 +631,9 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
           ...(stray !== undefined ? { stray } : {}),
         });
       }
+      // PT12: remove `<uuid>.process.json` strictly AFTER `PT3` completes (before `removeFlowDir` / `ended`).
+      one.crashRemoved = true;
+      if (one.folderUuid !== null) crashStore?.remove(one.folderUuid);
       linuxReaper?.trigger();
     }
   }
@@ -624,10 +647,11 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
         end(one, "idle");
         continue;
       }
-      try {
-        utimesSync(one.process.folder, new Date(t), new Date(t));
-      } catch {
-        // Process folder removed concurrently.
+      // F5, PT12: touch both folder and `.process.json` without following symlinks.
+      if (crashStore !== null && one.folderUuid !== null) {
+        crashStore.touch(one.folderUuid, t);
+      } else {
+        touchNoFollow(one.process.folder, t);
       }
     }
     linuxReaper?.trigger();
@@ -646,7 +670,12 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
       ) {
         one.ended = true;
         if (one.endReason === null) one.endReason = "self";
-        if (one.recordId !== null) treeFollower?.lookNow(one.recordId);
+        if (one.recordId !== null) {
+          const seen = treeFollower?.lookNow(one.recordId);
+          if (seen !== undefined && !one.crashRemoved && one.folderUuid !== null && one.rootCrashRef !== null) {
+            crashStore?.write(one.folderUuid, one.rootCrashRef, seen, { force: true });
+          }
+        }
         forget(one);
         leaving.end(one.process);
         return;
@@ -679,7 +708,12 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     if (answer === null) {
       one.ended = true;
       if (one.endReason === null) one.endReason = "self";
-      if (one.recordId !== null) treeFollower?.lookNow(one.recordId);
+      if (one.recordId !== null) {
+        const seen = treeFollower?.lookNow(one.recordId);
+        if (seen !== undefined && !one.crashRemoved && one.folderUuid !== null && one.rootCrashRef !== null) {
+          crashStore?.write(one.folderUuid, one.rootCrashRef, seen, { force: true });
+        }
+      }
       forget(one);
       leaving.end(one.process);
       return;
@@ -705,8 +739,9 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     const loaded = new Promise<boolean>(resolve => {
       say = resolve;
     });
+    const folderUuid = crypto.randomUUID();
     try {
-      one.process = startProcess(join(runningDir, crypto.randomUUID()), code, {
+      one.process = startProcess(join(runningDir, folderUuid), code, {
         message(message) {
           if (one.ended) return;
           if (one.said) heard(one, message);
@@ -726,6 +761,18 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
           return afterRootExit(one, info);
         },
       }, options.graceMs);
+      one.folderUuid = folderUuid;
+      if (crashStore !== null && crashStore.enabled && !one.crashRemoved) {
+        const rootRow = treeFollower?.readProcess(one.process.pid) ?? crashStore.readProcess(one.process.pid);
+        if (rootRow !== null && !rootRow.zombie) {
+          one.rootCrashRef = {
+            pid: rootRow.pid,
+            startTime: rootRow.startTime,
+            ...(rootRow.uniqueId !== undefined ? { uniqueId: rootRow.uniqueId } : {}),
+          };
+          crashStore.write(folderUuid, one.rootCrashRef, []);
+        }
+      }
       const pending = one.process.ended;
       cleaning.add(pending);
       void pending.finally(() => cleaning.delete(pending));
@@ -746,7 +793,17 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
         first: one.first,
         started: one.started,
       });
-      treeFollower?.track({ recordId: one.recordId, rootPid: one.process.pid, folder: one.process.folder });
+      treeFollower?.track({
+        recordId: one.recordId,
+        rootPid: one.process.pid,
+        folder: one.process.folder,
+        onDescendantsChanged: descendants => {
+          if (!one.crashRemoved && one.folderUuid !== null && one.rootCrashRef !== null && crashStore !== null) {
+            const res = crashStore.writeOutcome(one.folderUuid, one.rootCrashRef, descendants);
+            if (res.status === "throttled") return res.retryAfterMs;
+          }
+        },
+      });
     } catch (error) {
       forget(one);
       one.ended = true;
@@ -814,6 +871,9 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
         sources: new Map([[`${msg.entry} ${msg.version}`, { entry: msg.entry, version: msg.version }]]),
         first: firstAsker,
         recordId: null,
+        folderUuid: null,
+        rootCrashRef: null,
+        crashRemoved: false,
         endReason: null,
         byAtom: false,
         ended: false,
@@ -1239,6 +1299,10 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
 
   const activeTreeFollower = openTreeFollower({ ledger: processLedger, log });
   treeFollower = activeTreeFollower;
+  // PT12: write crash records ONLY when `AVIOOS_CACHE` is persistent (never ephemeral temp cache).
+  if (settings.cache !== null) {
+    crashStore = openCrashRecordStore(runningDir, { log });
+  }
   linuxReaper = openLinuxReaper({
     log,
     now,

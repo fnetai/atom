@@ -207,7 +207,7 @@ describe.skipIf(!HAS_CLUSTER)("CL5/CL8–CL16: 3-replica local cluster rehearsal
         const runnerLog = makeLog();
         const runnerCache = join(tempDir, "runner-cache");
         mkdirSync(runnerCache, { recursive: true, mode: 0o700 });
-        runner = startRunner(
+        runner = await startRunner(
           readRunnerSettings({
             AVIOOS_RUNNER_LISTEN: "127.0.0.1",
             AVIOOS_RUNNER_PORT: "0",

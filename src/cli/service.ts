@@ -3,11 +3,13 @@
 // never touch the user's real ~/Library/LaunchAgents or host launchctl/systemctl.
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { GRACE_MS } from "../server/flows/grace";
+import { dirname, isAbsolute, join } from "node:path";
+import { isRealOwnedDir, sweepCrashLeftovers, type SweepCrashResult } from "../process/crash";
 import { TREE_END_MS } from "../process/end";
 import { spawn, spawnSync } from "../process/spawn";
+import { GRACE_MS } from "../server/flows/grace";
 import { READY_MS, STOP_MS } from "../server/flows/pool";
+import { isObjectFilesUrl } from "../server/registry/files/object";
 import { programTokenShape } from "../server/secrets";
 import { FLOW_SECONDS, FLOW_SECONDS_AT_MOST, SHUTDOWN_SECONDS, SHUTDOWN_SECONDS_AT_MOST } from "../server/settings";
 import { hasControlOrBidi } from "../server/signin/welcome";
@@ -20,6 +22,7 @@ import {
   registerBundleWithLaunchServices,
   resolveStableLaunchdExecPath,
 } from "./bundle";
+import { probeProfileRunning } from "./client";
 import { CliError, EXIT_FAIL, EXIT_USAGE } from "./errors";
 import {
   launchAgentsDir,
@@ -31,7 +34,7 @@ import {
   validateProfileName,
   type EnvMap,
 } from "./paths";
-import type { LocalProfile } from "./profiles";
+import type { LocalProfile, LocalProfileSettings } from "./profiles";
 import { CLI_WORDS } from "./words";
 
 export interface CommandResult {
@@ -441,6 +444,41 @@ export function queryServiceStatus(ctx: ServiceContext, profile: LocalProfile): 
   }
 
   return { running: false };
+}
+
+/**
+ * PT12: resolves a local profile's persistent `running/` directory for CLI crash-leftover recovery,
+ * safely skipping `:memory:`, remote `files` (`s3://`/`https://`), or missing/non-directory/symlink paths.
+ */
+export function resolveProfileRunningDir(profile: LocalProfile): string | null {
+  const settings = profile.settings as LocalProfileSettings & { cache?: unknown };
+  const store = typeof settings.store === "string" ? settings.store.trim() : "";
+  if (store === "" || store === ":memory:") return null;
+  const cache = typeof settings.cache === "string" ? settings.cache.trim() : "";
+  const files = typeof settings.files === "string" ? settings.files.trim() : "";
+  const base = cache !== "" ? cache : files !== "" && !isObjectFilesUrl(files) ? files : "";
+  if (base === "" || !isAbsolute(base)) return null;
+  if (!isRealOwnedDir(base)) return null;
+  const runningDir = join(base, "running");
+  if (!isRealOwnedDir(runningDir)) return null;
+  return runningDir;
+}
+
+/**
+ * PT12: sweeps dead-owner crash records for a local profile strictly after confirming no Atom runs
+ * for it (neither via its service manager nor over its Unix socket).
+ */
+export async function sweepStoppedProfileCrashLeftovers(
+  ctx: ServiceContext,
+  profile: LocalProfile,
+  probeHealth: (profile: LocalProfile) => Promise<boolean> = probeProfileRunning,
+): Promise<SweepCrashResult | null> {
+  const runningDir = resolveProfileRunningDir(profile);
+  if (runningDir === null) return null;
+  const svc = queryServiceStatus(ctx, profile);
+  if (svc.running || svc.unknown) return null;
+  if (await probeHealth(profile)) return null;
+  return await sweepCrashLeftovers(runningDir, { platform: ctx.platform });
 }
 
 /** DI5: opens a URL in the system browser (strictly origin only — never setup code or token in URL!). */

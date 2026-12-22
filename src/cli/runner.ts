@@ -27,7 +27,7 @@ export async function runRunner(env: Record<string, string | undefined> = proces
   const log = runnerLogger();
   try {
     const settings = readRunnerSettings(env);
-    const runner = startRunner(settings, log);
+    const runner = await startRunner(settings, log);
     log.info(`runner ${runner.runnerId} listening on ${runner.urls.join(", ")}`);
 
     await new Promise<void>(resolve => {

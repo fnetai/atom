@@ -66,6 +66,7 @@ export interface MacLibSystem {
   readBsdInfo(pid: number): { pid: number; ppid: number; startTimeUs: string; name: string; zombie?: boolean } | null;
   readUniqInfo(pid: number): { uniqueId: string; parentUniqueId: string } | null;
   readKinfoProc(pid: number): { pid: number; ppid: number; startTimeUs: string; name: string; zombie?: boolean } | null;
+  readBootSessionUuid?(): string | null;
 }
 
 function readCString(bytes: Uint8Array, offset: number, maxLen: number): string {
@@ -99,6 +100,10 @@ export function bindMacLibSystem(platform: NodeJS.Platform = process.platform): 
         args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64],
         returns: FFIType.i32,
       },
+      sysctlbyname: {
+        args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64],
+        returns: FFIType.i32,
+      },
     });
 
     let pidBuf = new Int32Array(4096);
@@ -110,6 +115,9 @@ export function bindMacLibSystem(platform: NodeJS.Platform = process.platform): 
     const kinfoBuf = new Uint8Array(KINFO_SIZE);
     const kinfoDv = new DataView(kinfoBuf.buffer);
     const kinfoLen = new BigUint64Array(1);
+    const bootUuidKey = new TextEncoder().encode("kern.bootsessionuuid\0");
+    const bootUuidBuf = new Uint8Array(128);
+    const bootUuidLen = new BigUint64Array(1);
 
     cachedMacLib = {
       listAllPids(): number[] {
@@ -167,6 +175,16 @@ export function bindMacLibSystem(platform: NodeJS.Platform = process.platform): 
         const usec = BigInt(kinfoDv.getInt32(KINFO_START_USEC_OFF, true));
         const name = readCString(kinfoBuf, KINFO_COMM_OFF, KINFO_COMM_LEN);
         return { pid, ppid, startTimeUs: toMicrosString(sec, usec), name, ...(stat === MAC_SZOMB ? { zombie: true } : {}) };
+      },
+
+      readBootSessionUuid() {
+        bootUuidLen[0] = BigInt(bootUuidBuf.byteLength);
+        const rc = lib.symbols.sysctlbyname(ptr(bootUuidKey), ptr(bootUuidBuf), ptr(bootUuidLen), null, 0n);
+        if (rc !== 0) return null;
+        const n = Number(bootUuidLen[0]);
+        if (!Number.isSafeInteger(n) || n <= 1 || n > bootUuidBuf.byteLength) return null;
+        const value = readCString(bootUuidBuf, 0, n).trim();
+        return value.length > 0 ? value : null;
       },
     };
     return cachedMacLib;

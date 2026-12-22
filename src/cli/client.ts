@@ -30,6 +30,8 @@ export interface RequestOptions {
   guard?: string;
   /** Override origin header when needed. */
   extraHeaders?: Record<string, string>;
+  /** Optional abort signal for bounding probe/request duration. */
+  signal?: AbortSignal;
 }
 
 /** Verifies a Unix socket and its parent directory belong to the current user and are not group/world writable. */
@@ -203,6 +205,7 @@ export function clientFor(profile: Profile, platform: NodeJS.Platform = process.
       body: payload,
       // DI4: never follow redirects; a 3xx response must fail without resending tokens.
       redirect: "manual",
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
     };
 
     if (socketPath !== null) {
@@ -339,6 +342,9 @@ export function seg(value: string): string {
   return encodeURIComponent(value);
 }
 
+/** Default timeout when probing a local profile's Unix socket for a live Atom (3 s). */
+export const PROBE_TIMEOUT_MS = 3_000;
+
 /** Probes whether a local profile's Atom is currently answering `/health` over its Unix socket. */
 export async function probeProfileHealth(profile: Profile): Promise<boolean> {
   try {
@@ -347,5 +353,37 @@ export async function probeProfileHealth(profile: Profile): Promise<boolean> {
     return res.ok && res.body?.up === true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * DI10, PT12: probes whether a local profile's Atom is alive on its Unix socket with a hard
+ * `timeoutMs` bound (default `3 s`). A socket that accepts the connection and stays silent past
+ * `timeoutMs` counts as `true` ("somebody is there") so neither `avioos rollback` nor `PT12`
+ * crash sweeps ever treat a wedged live Atom as stopped.
+ */
+export async function probeProfileRunning(
+  profile: Profile,
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<boolean> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, Math.max(1, timeoutMs));
+  timer.unref?.();
+  try {
+    const client = clientFor(profile);
+    const res = await client.request<{ up?: boolean }>({
+      path: "/health",
+      auth: false,
+      signal: controller.signal,
+    });
+    return res.ok && res.body?.up === true;
+  } catch {
+    return timedOut;
+  } finally {
+    clearTimeout(timer);
   }
 }

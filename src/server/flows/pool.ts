@@ -3,10 +3,16 @@
 // process is ended whole, and when it is not needed; it has so many runs on their way, and
 // is not started without end; and of a process Atom takes only what its caller writes.
 
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, utimesSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError, type Change, type Id, type JsonObject } from "../../../contract/model";
+import {
+  openCrashRecordStore,
+  touchNoFollow,
+  type CrashProcessRef,
+  type CrashRecordStore,
+} from "../../process/crash";
 import { endProcessTree } from "../../process/end";
 import {
   assertArchiveRelativeFile,
@@ -177,6 +183,8 @@ export interface Keeping {
   seconds: number;
   /** F5: the folder of the archives, in which `running` lies; none for a store in memory. */
   folder: string | null;
+  /** PT12: whether to write `<uuid>.process.json` beside persistent `running/` folders (defaults to `folder !== null`; false for `:memory:` stores). */
+  crashRecords?: boolean;
   unpacked: Unpacked;
   /** F6: whether a version that may run still says this archive and this file. */
   still(entry: Id, version: string, digest: string, file: string): boolean | Promise<boolean>;
@@ -275,6 +283,12 @@ interface Kept {
   first: ProcessFirstAsker;
   /** PT1: opaque in-memory process record id once `startProcess` succeeds. */
   recordId: string | null;
+  /** PT12: UUID folder name in `running/` (used for `<uuid>.process.json` beside persistent folders). */
+  folderUuid: string | null;
+  /** PT12: captured root process identity for updating `<uuid>.process.json` as descendants change. */
+  rootCrashRef: CrashProcessRef | null;
+  /** PT12: sticky flag once `<uuid>.process.json` is removed after PT3 so late callbacks never recreate it. */
+  crashRemoved: boolean;
   /** PT1: end reason recorded when Atom initiates termination (or F12 malformed IPC). */
   endReason: ProcessEndReason | null;
   /** Atom ended it itself (F6, F10): not counted (F11). */
@@ -388,8 +402,8 @@ function folderAt(running: string): boolean {
   return true;
 }
 
-/** F5: what a crash left in `running` for more than an hour goes; a folder a process lives in is touched at every look. */
-function swept(running: string, now: number): void {
+/** F5, PT12: what a crash left in `running` for more than an hour goes (including stale other-`pid_ns` `.process.json` files); a folder a process lives in is touched at every look. */
+export function swept(running: string, now: number): void {
   if (!folderAt(running)) return;
   for (const name of readdirSync(running)) {
     try {
@@ -417,6 +431,7 @@ export function openFlows(at: Keeping): Flows {
   let logSuppressed = 0;
   let root: string | null = null;
   let made: string | null = null;
+  let crashStore: CrashRecordStore | null = null;
   if (at.folder !== null) swept(join(at.folder, "running"), at.now());
 
   /** DI5, F14: non-fatal, rate-limited lifecycle info logger (shutdown/changed exempt from throttling). */
@@ -480,6 +495,10 @@ export function openFlows(at: Keeping): Flows {
       // As it is named when all that links to it is followed: a process says where it is so. Only the account opens it, whoever made it.
       root = realpathSync(join(at.folder, "running"));
       chmodSync(root, 0o700);
+      // PT12: write `<uuid>.process.json` crash records ONLY for persistent stores (never `:memory:`).
+      if (at.crashRecords !== false) {
+        crashStore = openCrashRecordStore(root, { log: at.log });
+      }
     }
     return root;
   }
@@ -506,7 +525,12 @@ export function openFlows(at: Keeping): Flows {
     one.byAtom = true;
     one.ended = true;
     if (one.endReason === null) one.endReason = mapPoolEndReason(reason);
-    if (one.recordId !== null) at.tree?.lookNow(one.recordId);
+    if (one.recordId !== null) {
+      const seen = at.tree?.lookNow(one.recordId);
+      if (seen !== undefined && !one.crashRemoved && one.folderUuid !== null && one.rootCrashRef !== null) {
+        crashStore?.write(one.folderUuid, one.rootCrashRef, seen, { force: true });
+      }
+    }
     forget(one);
     leaving.end(one.process);
     notifyExit(one);
@@ -562,6 +586,9 @@ export function openFlows(at: Keeping): Flows {
           ...(stray !== undefined ? { stray } : {}),
         });
       }
+      // PT12: remove `<uuid>.process.json` strictly AFTER `PT3` completes (and before `removeFlowDir` / `ended`).
+      one.crashRemoved = true;
+      if (one.folderUuid !== null) crashStore?.remove(one.folderUuid);
       at.onProcessExited?.();
     }
   }
@@ -603,7 +630,12 @@ export function openFlows(at: Keeping): Flows {
       if (req === null) {
         one.ended = true;
         if (one.endReason === null) one.endReason = "self";
-        if (one.recordId !== null) at.tree?.lookNow(one.recordId);
+        if (one.recordId !== null) {
+          const seen = at.tree?.lookNow(one.recordId);
+          if (seen !== undefined && !one.crashRemoved && one.folderUuid !== null && one.rootCrashRef !== null) {
+            crashStore?.write(one.folderUuid, one.rootCrashRef, seen, { force: true });
+          }
+        }
         forget(one);
         leaving.end(one.process);
         return;
@@ -642,7 +674,12 @@ export function openFlows(at: Keeping): Flows {
     if (answer === null) {
       one.ended = true;
       if (one.endReason === null) one.endReason = "self";
-      if (one.recordId !== null) at.tree?.lookNow(one.recordId);
+      if (one.recordId !== null) {
+        const seen = at.tree?.lookNow(one.recordId);
+        if (seen !== undefined && !one.crashRemoved && one.folderUuid !== null && one.rootCrashRef !== null) {
+          crashStore?.write(one.folderUuid, one.rootCrashRef, seen, { force: true });
+        }
+      }
       forget(one);
       leaving.end(one.process);
       return;
@@ -730,8 +767,9 @@ export function openFlows(at: Keeping): Flows {
     if (one.ended) return { kind: "failed" };
     let say: (loaded: boolean) => void = () => {};
     const loaded = new Promise<boolean>(resolve => (say = resolve));
+    const folderUuid = crypto.randomUUID();
     try {
-      one.process = startProcess(join(rootOf(), crypto.randomUUID()), code, {
+      one.process = startProcess(join(rootOf(), folderUuid), code, {
         message(message) {
           // What it says after it was ended is heard no more: its word that it loaded neither.
           if (one.ended) return;
@@ -750,6 +788,18 @@ export function openFlows(at: Keeping): Flows {
           return afterRootExit(one, info);
         },
       }, at.graceMs);
+      one.folderUuid = folderUuid;
+      if (crashStore !== null && crashStore.enabled && !one.crashRemoved) {
+        const rootRow = at.tree?.readProcess(one.process.pid) ?? crashStore.readProcess(one.process.pid);
+        if (rootRow !== null && !rootRow.zombie) {
+          one.rootCrashRef = {
+            pid: rootRow.pid,
+            startTime: rootRow.startTime,
+            ...(rootRow.uniqueId !== undefined ? { uniqueId: rootRow.uniqueId } : {}),
+          };
+          crashStore.write(folderUuid, one.rootCrashRef, []);
+        }
+      }
       const pending = one.process.ended;
       cleaning.add(pending);
       void pending.finally(() => cleaning.delete(pending));
@@ -782,7 +832,17 @@ export function openFlows(at: Keeping): Flows {
           first: one.first,
           started: one.started,
         });
-        at.tree?.track({ recordId: one.recordId, rootPid: one.process.pid, folder: one.process.folder });
+        at.tree?.track({
+          recordId: one.recordId,
+          rootPid: one.process.pid,
+          folder: one.process.folder,
+          onDescendantsChanged: descendants => {
+            if (!one.crashRemoved && one.folderUuid !== null && one.rootCrashRef !== null && crashStore !== null) {
+              const res = crashStore.writeOutcome(one.folderUuid, one.rootCrashRef, descendants);
+              if (res.status === "throttled") return res.retryAfterMs;
+            }
+          },
+        });
       } catch (error) {
         forget(one);
         one.ended = true;
@@ -824,6 +884,9 @@ export function openFlows(at: Keeping): Flows {
       sourceAllowedBy: new Map(),
       first: asked.first ?? { kind: "run", id: "unknown" },
       recordId: null,
+      folderUuid: null,
+      rootCrashRef: null,
+      crashRemoved: false,
       endReason: null,
       byAtom: false,
       ended: false,
@@ -1055,12 +1118,12 @@ export function openFlows(at: Keeping): Flows {
             continue;
           }
         }
-        // F5: a folder a process lives in is no leftover of a crash.
+        // F5, PT12: touch both the folder and its `.process.json` without following symlinks (`lutimesSync`/`O_NOFOLLOW`).
         if (one.ended || one.process === null) continue;
-        try {
-          utimesSync(one.process.folder, new Date(now), new Date(now));
-        } catch {
-          // It went with its process meanwhile.
+        if (crashStore !== null && one.folderUuid !== null) {
+          crashStore.touch(one.folderUuid, now);
+        } else {
+          touchNoFollow(one.process.folder, now);
         }
       }
     },
@@ -1125,6 +1188,7 @@ export function openFlows(at: Keeping): Flows {
         // What refused to go in the system's temp folder stays: Atom stops all the same.
       }
       root = made = null;
+      crashStore = null;
     },
   };
 }

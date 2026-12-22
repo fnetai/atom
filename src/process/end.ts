@@ -12,7 +12,7 @@
 import { dlopen, FFIType } from "bun:ffi";
 import type { Log } from "../server/serve";
 import { readLinuxAncestors } from "./linux-proc";
-import { readMacAncestors } from "./macos-proc";
+import { readMacAncestors, type MacLibSystem } from "./macos-proc";
 import { sanitizeProgramBasename } from "./records";
 import { isValidPid } from "./spawn";
 import type { ProcessSnapshotRow, TrackedDescendant, TreeFollower } from "./tree";
@@ -183,8 +183,9 @@ export function defaultKillProcess(pid: number, signal: SignalName): SignalOutco
 export function readSelfAncestors(
   platform: NodeJS.Platform = process.platform,
   selfPid: number = process.pid,
+  macLib?: MacLibSystem | null,
 ): Set<number> {
-  if (platform === "darwin") return readMacAncestors(selfPid);
+  if (platform === "darwin") return readMacAncestors(selfPid, macLib);
   if (platform === "linux") return readLinuxAncestors(selfPid);
   return new Set();
 }

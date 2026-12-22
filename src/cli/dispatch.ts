@@ -11,7 +11,7 @@ import { MACOS_OSASCRIPT, resolveMacBundle } from "./bundle";
 import type { KeychainStore } from "../server/keychain";
 import { readDailyLogs } from "../server/logs";
 import { runAgentConnect } from "./agent";
-import { clientFor, probeProfileHealth, seg, throwApiError, type ProfileClient } from "./client";
+import { clientFor, probeProfileHealth, probeProfileRunning, seg, throwApiError, type ProfileClient } from "./client";
 import { asCliError, CliError, EXIT_FAIL, EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "./errors";
 import type { TrustRoots } from "./keys";
 import { createUserToken, listUserTokens, loginProfile, revokeUserToken } from "./login";
@@ -41,6 +41,7 @@ import {
   queryServiceStatus,
   startService,
   stopService,
+  sweepStoppedProfileCrashLeftovers,
   unsure,
   type CommandRunner,
   type ServiceContext,
@@ -816,6 +817,8 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         }
 
         stopService(serviceCtx, profile);
+        // PT12: sweep dead-owner crash leftovers after confirming no Atom runs and strictly before `--remove-data`.
+        await sweepStoppedProfileCrashLeftovers(serviceCtx, profile);
         if (removeData) {
           removeLocalProfileKey(profileEnv, profile);
           removeLocalProfileSocket(profileEnv, profile);
@@ -885,6 +888,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos stop", { exitCode: EXIT_USAGE });
       const profile = requireLocal(await resolveProfile(profileEnv, parsed.profile, { createDefault: false }), "stop");
       const stopped = stopService(serviceCtx, profile);
+      await sweepStoppedProfileCrashLeftovers(serviceCtx, profile);
       const out = { profile: profile.name, done: true as const, unit: stopped.unit };
       return json ? jsonOut(out) : ok(`Stopped ${profile.name}.\n`);
     }
@@ -1288,7 +1292,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
           if (p.kind !== "local") continue;
           const status = queryServiceStatus(serviceCtx, p);
           if (status.running || unsure(serviceCtx, p, status)) continue;
-          if (await Promise.race([probeProfileHealth(p), Bun.sleep(3_000).then(() => true)])) names.add(p.name);
+          if (await probeProfileRunning(p)) names.add(p.name);
         }
         return names;
       };
@@ -1441,7 +1445,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
           }
         }
       }
-      const outcome = performUninstall({
+      const outcome = await performUninstall({
         env,
         platform,
         execPath,

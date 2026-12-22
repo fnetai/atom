@@ -8,14 +8,14 @@ tags:
   - distribution
 
 summary: |
-  Processes, Part 2 (PT1, PT2, PT3, PT13, PT14, and PT16 built; PT12 and PT15 decided, not built
+  Processes, Part 2 (PT1, PT2, PT3, PT12, PT13, PT14, and PT16 built; PT15 decided, not built
   yet; issue #270, closing #272): rules PT1, PT2, PT3, PT12, and PT13 to PT16 for tracking, ending,
   and recovering whole process trees started by Atom. Part 1 (F6 clean end, #256/#263) is already
   built; PT4 to PT11 (cgroups, limits, output, Activity Processes UI, and services) come in Parts 3
   to 5 per `../plan/processes.md`. Defines in-memory process records without OS PIDs or host paths
   (PT1, built), OS-native whole-tree following (PT2, built), ordered post-F6 and self-exit tree
   cleanup with DI5 `stopSeconds` (+3 s once) (PT3, built), untrusted-input-safe crash recovery
-  records beside `running` with boot_id, Linux pid_ns, and F5 stale cleanup (PT12), one
+  records beside `running` with boot_id, Linux pid_ns, and F5 stale cleanup (PT12, built), one
   process-start door with a static CI guard (PT13, built), Linux `PR_SET_CHILD_SUBREAPER` and
   container PID 1 targeted main-thread zombie reaping closing #272 (PT14, built), bounded macOS
   `NOTE_FORK` watching with `EVFILT_USER` teardown (PT15), plain-language `avioos status` fallback
@@ -54,6 +54,7 @@ queries:
   - "src/process/linux-proc.ts"
   - "src/process/tree.ts"
   - "src/process/end.ts"
+  - "src/process/crash.ts"
   - "src/process/linux-reaper.ts"
   - "src/process/status.ts"
   - ".process.json running"
@@ -63,6 +64,7 @@ queries:
   - "container PID 1 zombie reaper"
   - "one spawn door static test guard"
   - "PT12 running crash record boot_id pid_ns kern.bootsessionuuid"
+  - "sweepCrashLeftovers openCrashRecordStore touchNoFollow"
   - "stopSeconds TREE_END_MS DI5 ExitTimeOut"
   - "endProcessTree pidfd_open pidfd_send_signal"
   - "avioos status process_tracking fallback"
@@ -82,7 +84,7 @@ queries:
 
 # The processes
 
-**Status: `PT1`, `PT2`, `PT3` (with `DI5` `stopSeconds` `+3 s`), `PT13`, `PT14` (closes #272), and `PT16` (macOS and Linux) are built (`src/process/{spawn,records,macos-proc,linux-proc,tree,end,linux-reaper,status}.ts`, `src/server/processes.test.ts`, `src/server/flows-ending.test.ts`, `src/server/activity.test.ts`, `src/server/runner.test.ts`, `src/cli/cli.test.ts`); `PT12` and `PT15` are decided for Processes, Part 2 (issue #270) and not built yet.**
+**Status: `PT1`, `PT2`, `PT3` (with `DI5` `stopSeconds` `+3 s`), `PT12`, `PT13`, `PT14` (closes #272), and `PT16` (macOS and Linux) are built (`src/process/{spawn,records,macos-proc,linux-proc,tree,end,crash,linux-reaper,status}.ts`, `src/server/processes.test.ts`, `src/server/flows-ending.test.ts`, `src/server/activity.test.ts`, `src/server/runner.test.ts`, `src/cli/cli.test.ts`); `PT15` is decided for Processes, Part 2 (issue #270) and evaluated next.**
 Part 1 (the clean end of `F6`, issue #256, merged in #263) is already built (`the-flows-atom-runs.md`).
 Rules `PT4` to `PT11` (Linux cgroups, memory/process limits, process output, Activity › Processes tree UI, and managed services) remain proposals in `../plan/processes.md` until Parts 3 to 5 take them. All OS trial measurements live in `../plan/processes.md` (#271).
 
@@ -115,7 +117,7 @@ The words: a **root process** is a process Atom started directly (today a flow's
 
 ## The rules
 
-Decided for the new Atom (kind new). `PT1`, `PT2`, `PT3`, `PT13`, `PT14`, and `PT16` are built and tested; `PT12` and `PT15` are not built yet, and each rule names the exact tests that will verify it when built.
+Decided for the new Atom (kind new). `PT1`, `PT2`, `PT3`, `PT12`, `PT13`, `PT14`, and `PT16` are built and tested; `PT15` is not built yet, and names the exact tests that will verify it if built.
 
 | Rule | |
 | --- | --- |
@@ -143,13 +145,13 @@ Stated openly, based on the 2026-12-22 empirical trials in `../plan/processes.md
 
 ## Tests for every rule
 
-Each built rule carries automated tests using its exact rule id; planned rules (`PT12`, `PT15`) name the tests that will verify them when built:
+Each built rule carries automated tests using its exact rule id; the remaining planned rule (`PT15`) names the tests that will verify it if built:
 
 | Rule | Test files | What the tests verify |
 | --- | --- | --- |
 | `PT1` | `src/server/processes.test.ts`, `src/server/activity.test.ts`, `src/server/runner.test.ts` | Record created for every started flow process with opaque id, `kind: "flow"`, `sources` (`allowedBy` on server, omitted on runner), archive-relative `file`, `first`, `started`, and descendant count/deduplicated sanitized basenames (≤ 64 entries, control/BiDi stripped, ≤ 64 UTF-8 bytes); ring buffer keeps the last 100 ended records with `ended`, `why` (`idle`, `revoked`, `evicted`, `timeout`, `self` incl. `F12`, `unloadable`, `stopping`), and `stray`; OS PIDs, `p_uniqueid`, host paths, and arguments never appear in any serialized `PT1`/`AC5` output; `AC5` HTTP shape stays unchanged in Part 2. |
 | `PT2` | `src/server/processes.test.ts` | Direct child that leaves its process group (`setsid`) is followed and retained after parent exit on macOS (flavor 17 `p_puniqueid`, including `/bin/sleep`) and Linux (`PPid` + positive `HOME`/`cwd` attribution for adopted children, verifying sibling flows' live children and unattributed non-flow orphans are never cross-attributed); child with `start_time < parent.start_time` is rejected; Linux `/proc/<pid>/stat` parser tested with `comm` containing spaces and `)`; tree-following itself tested in fallback mode (`pid + start_time`) when flavor 17 / subreaper is disabled; single shared timer across all trees with coalesced backoff (`50 ms → 250 ms → 1 s → 4 s → 10 s`), cost-adaptive `20×` look gap (counted test proving 8 trees make no more looks than 1 tree and slow snapshots spread timed looks out while `lookNow` stays immediate), and zero look timers when idle (`DI14`). |
-| `PT3` | `src/server/processes.test.ts`, `src/server/flows-ending.test.ts`, `src/server/runner.test.ts`, `src/cli/cli.test.ts` | Descendants are untouched during `F6`'s grace period; both after `F6` ends the root **and** on root self-exit (`why === "self"`), seen `setsid` descendants receive `SIGTERM` parent-before-child, get up to 1 s (returning early once gone), and receive `SIGKILL` if stubborn (using Linux `pidfd` with fallback); a child spawned during the 1 s window is caught on pass 2 (≤ 3 passes within `TREE_END_MS`); a reused PID is never signalled and never counted as `stray`; confirmed-alive or `EPERM` survivors after 3 passes are recorded in `stray` and logged once (capped per tree); `ended` settles and the folder (`removeFlowDir`) is removed only after `PT3` finishes (crash-record removal verified with `PT12`); `DI5` `stopSeconds` test verifies `+ TREE_END_MS / 1000` (`+ 3 s` once, independent of `AVIOOS_FLOWS`) in `stopSeconds()`, `renderLaunchdPlist()`, and `renderSystemdUnit()`. |
+| `PT3` | `src/server/processes.test.ts`, `src/server/flows-ending.test.ts`, `src/server/runner.test.ts`, `src/cli/cli.test.ts` | Descendants are untouched during `F6`'s grace period; both after `F6` ends the root **and** on root self-exit (`why === "self"`), seen `setsid` descendants receive `SIGTERM` parent-before-child, get up to 1 s (returning early once gone), and receive `SIGKILL` if stubborn (using Linux `pidfd` with fallback); a child spawned during the 1 s window is caught on pass 2 (≤ 3 passes within `TREE_END_MS`); a reused PID is never signalled and never counted as `stray`; confirmed-alive or `EPERM` survivors after 3 passes are recorded in `stray` and logged once (capped per tree); `ended` settles and the `PT12` crash record and folder (`removeFlowDir`) are removed only after `PT3` finishes; `DI5` `stopSeconds` test verifies `+ TREE_END_MS / 1000` (`+ 3 s` once, independent of `AVIOOS_FLOWS`) in `stopSeconds()`, `renderLaunchdPlist()`, and `renderSystemdUnit()`. |
 | `PT12` | `src/server/processes.test.ts`, `src/cli/cli.test.ts` | Atomic `0600` `<uuid>.process.json` (non-`.process.json` temp file, ≤ 512 descendants, decimal-string `startTime`/`uniqueId`, mandatory `boot_id` + Linux `pid_ns`, touched via `lutimesSync`/`O_NOFOLLOW` at `LOOK_MS`, removed after `PT3`) for persistent `running/` (server persistent store and runner `AVIOOS_CACHE`; none for `:memory:` or ephemeral runner cache). Startup (before `F5` `swept`) and CLI `stop`/`uninstall`/`profile remove` (after confirming no Atom runs, before `--remove-data`, skipping `:memory:`/remote/missing/symlink `running`) end dead-owner targets in one batched wave (≤ 1,024 records / 4,096 targets, never `-pid`) and remove verified sibling folders (`dirname === runningDir`); live-owner records are untouched; mismatched `boot_id` deletes `.process.json` without signalling; **other-`pid_ns` records** are skipped untouched by `PT12` while fresh (< `LEFT_MS`, kept fresh by peer `LOOK_MS` touches) and removed cleanly as files by `F5`'s `swept(running, now)` once older than `LEFT_MS`; hostile records (`...process.json`, symlinks, FIFOs via `O_NONBLOCK`, directories, > 64 KiB, bad JSON, `__proto__`/extra keys, `pid <= 1` or `pid > INT32_MAX` such as `4294967296 + process.pid` or `0xffffffff`, own PID, macOS `sysctl` ancestor PID, > 512 descendants) are rejected without following links, blocking, calling `removeFlowDir`, or signalling. |
 | `PT13` | `src/server/processes.test.ts` | Static scan across all production `src/` files (excluding `*.test.ts`, `src/**/testing/**`, `src/process/spawn.ts`, the macOS `PT15` worker module, and `src/server/apps/builtin-macro.ts`) fails on any raw `Bun.spawn`, `Bun.spawnSync`, `Bun.$`, `"child_process"`, `"node:child_process"`, `new Worker`, `"worker_threads"`, or `"node:worker_threads"`; unit tests confirm async spawn registers synchronously in `directPids`, removes on exit, and `.unref()`'d children do not keep the event loop alive. |
 | `PT14` | `src/server/processes.test.ts` | On Linux (and mocked reaper unit tests on macOS): double-fork orphans are adopted and reaped cleanly (`0` zombies left, closing #272) alongside concurrent `Bun.spawn` children under an artificial main-thread stall (zero `ECHILD`, zero stolen exit codes); live unattributed orphan is logged once (sanitized basename, bounded seen-set) and not killed, then reaped once `Z` and the conditional `10 s` `unref()` timer clears on empty (`DI14`); `stop()` restores `PR_SET_CHILD_SUBREAPER` before its final sweep when Atom set it; `waitpid` FFI binding failure degrades cleanly even when `process.pid === 1`. |
@@ -159,7 +161,7 @@ Each built rule carries automated tests using its exact rule id; planned rules (
 ## What other rules gain
 
 - **`F5`, `F6` (`the-flows-atom-runs.md`):** Flow process startup routes through the one door (`PT13`) and records a `PT1` record and (for persistent `running` dirs) a `PT12` crash record touched via `lutimesSync`/`O_NOFOLLOW` at each `F6` look. Ending a flow process (or root self-exit) runs `PT3` before settling `ended` and removing the folder/record; `PT12` runs at startup strictly before `F5`'s `LEFT_MS` `swept(running, now)` sweep, and `F5`'s `swept()` also reclaims stale (`> LEFT_MS`) `.process.json` files left by crashed peers from other Linux PID namespaces.
-- **`DI1`, `DI5`, `DI13`, `DI14` (`the-distribution.md`):** `avioos status` gains `PT16` tracking reporting; **`DI5`'s `stopSeconds` adds `+ 3 s` (`TREE_END_MS / 1000`) once** for `PT3`'s parallel passes (updating macOS launchd `ExitTimeOut` — rewritten automatically on `avioos update` since beta.9 — and Linux systemd `TimeoutStopSec`); `avioos stop`, `avioos uninstall`, and `avioos profile remove` run `PT12` when no Atom is running; `DI14` idle bound includes zero look timers (`PT2`), zero orphan-sweep timers (`PT14`), and zero `NOTE_FORK` worker (`PT15`).
+- **`DI1`, `DI3`, `DI5`, `DI13`, `DI14` (`the-distribution.md`):** `avioos status` gains `PT16` tracking reporting; **`DI5`'s `stopSeconds` adds `+ 3 s` (`TREE_END_MS / 1000`) once** for `PT3`'s parallel passes (updating macOS launchd `ExitTimeOut` — rewritten automatically on `avioos update` since beta.9 — and Linux systemd `TimeoutStopSec`); `avioos stop`, `avioos uninstall`, and `avioos profile remove` run `PT12` when no Atom is running; `DI14` idle bound includes zero look timers (`PT2`), zero orphan-sweep timers (`PT14`), and zero `NOTE_FORK` worker (`PT15`).
 - **`AC5` (`the-activity.md`):** Keeps its existing admin-only `system.get` gate, unchanged HTTP response shape in Part 2, and zero-PID guarantee (`PT1`), with `PT1`'s in-memory records preparing the ground for Part 3 (`PT6`, `PT7`).
 - **`CL10`, `CL11`, `CL12` (`the-cloud.md`):** `avioos runner` applies `PT1` (without server-only auth metadata), `PT2`, `PT3`, `PT13`, `PT14`, `PT15`, and (when `AVIOOS_CACHE` is set) `PT12` locally to the flow processes it starts; Atom server keeps `CL10` allowlist validation over runner snapshots.
 
@@ -171,7 +173,7 @@ Built as six small pull requests in order, each useful on its own:
 2. **(b) Linux subreaper and targeted zombie reaper (`PT14`, Linux `PT16`, closes #272 — built):** `PR_SET_CHILD_SUBREAPER` + container PID 1 unconditional `waitpid` binding, main-thread targeted reaper skipping `directPids` (triggered on `SIGCHLD`, flow exit, PID-1 run finish, periodic look, and conditional 10 s orphan timer), Linux `avioos status` probe, and regression tests proving zero zombies and zero `ECHILD` races.
 3. **(c) Process records and tree following without the watcher (`PT1`, `PT2`, macOS `PT16` — built):** in-memory `PT1` records (live + 100 ended), macOS flavor 17 `p_uniqueid`/`p_puniqueid` + `sysctl` ancestor lookup + fallback, Linux `/proc/<pid>/stat` + positive `HOME`/`cwd` adopted-orphan attribution, and macOS `avioos status` probe.
 4. **(d) Whole-tree end and `DI5` stop time (`PT3`, `DI5` — built):** ordered ≤ 3-pass cleanup after `F6` grace and on self-exit, parent-before-child signalling with identity re-verification (and Linux `pidfd`), post-`PT3` cleanup ordering, and `+ 3 s` once in `stopSeconds`.
-5. **(e) Crash-leftover recovery (`PT12`):** `<uuid>.process.json` records beside persistent `running/` folders, untrusted-input-safe startup and CLI (`stop`/`uninstall`/`profile remove`) sweeps, `boot_id` + Linux `pid_ns`, and `F5` stale other-namespace file cleanup.
+5. **(e) Crash-leftover recovery (`PT12` — built):** `<uuid>.process.json` records beside persistent `running/` folders, untrusted-input-safe startup and CLI (`stop`/`uninstall`/`profile remove`) sweeps, `boot_id` + Linux `pid_ns`, and `F5` stale other-namespace file cleanup.
 6. **(f) macOS `NOTE_FORK` watcher (`PT15`):** built last because it promises least and costs most (private ABI, a `Worker`, `bun:ffi`); after (e) lands, re-evaluate whether (f) is still worth carrying.
 
 ## What is not here (deferred to Parts 3 to 5)
@@ -185,7 +187,7 @@ Built as six small pull requests in order, each useful on its own:
 - `../plan/processes.md`: full design (Parts 1 to 6), owner decisions, Flownet expert Q/A, and Part 2 trial measurements (#271)
 - `the-flows-atom-runs.md`: `F5` to `F14`, flow process startup and `F6` clean end (Part 1, #256/#263)
 - `the-activity.md`: `AC5`, existing read-only `GET /api/v1/activity/processes`
-- `the-distribution.md`: `DI1`, `DI5`, `DI13`, `DI14`, `avioos status`, `stop`, `uninstall`, and idle bound
+- `the-distribution.md`: `DI1`, `DI3`, `DI5`, `DI13`, `DI14`, `avioos status`, `stop`, `profile remove`, `uninstall`, and idle bound
 - `the-cloud.md`: `CL10` to `CL14`, runner processes
 - `the-contract-of-atom.md`: chapter index
 - Issues #270 (Processes, Part 2), #272 (container PID 1 zombies), and `fnetai/cli#515` (Flownet step cleanup)

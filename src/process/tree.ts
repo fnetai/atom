@@ -81,6 +81,13 @@ export interface RegisterTreeInput {
   rootPid: number;
   /** Process working/HOME folder (used on Linux for positive adopted-child attribution). */
   folder: string;
+  /**
+   * PT12: optional callback invoked when the tracked descendant identity set changes.
+   * Return a positive millisecond retry delay when persistence was held back by a rate limit:
+   * the follower will not mark the new set persisted yet and will schedule a trailing look via
+   * the shared timer at the end of that delay.
+   */
+  onDescendantsChanged?(descendants: readonly TrackedDescendant[]): number | void;
 }
 
 export interface TreeFollower {
@@ -119,6 +126,9 @@ interface TrackedTreeState {
   exitedUniqueIds: Set<string>;
   backoffIndex: number;
   dueAt: number;
+  pendingWriteRetryAt: number | null;
+  lastDescendantSig: string;
+  onDescendantsChanged?: (descendants: readonly TrackedDescendant[]) => number | void;
 }
 
 function parseBigIntSafe(s: string): bigint | null {
@@ -255,7 +265,9 @@ export function openTreeFollower(options: TreeFollowerOptions): TreeFollower {
     }
     let earliest = Infinity;
     for (const tree of trees.values()) {
-      if (tree.dueAt < earliest) earliest = tree.dueAt;
+      const treeNext =
+        tree.pendingWriteRetryAt !== null ? Math.min(tree.dueAt, tree.pendingWriteRetryAt) : tree.dueAt;
+      if (treeNext < earliest) earliest = treeNext;
     }
     const targetAt = Math.max(earliest, nextTimedLookNotBefore);
     if (sharedTimer !== null && sharedTimerDueAt === targetAt) return;
@@ -267,7 +279,12 @@ export function openTreeFollower(options: TreeFollowerOptions): TreeFollower {
       sharedTimerDueAt = null;
       if (stopped || trees.size === 0) return;
       const scanStart = now();
-      runScan();
+      for (const tree of trees.values()) {
+        if (tree.pendingWriteRetryAt !== null && tree.pendingWriteRetryAt <= scanStart + firstDelay) {
+          tree.pendingWriteRetryAt = null;
+        }
+      }
+      runScan(false);
       const scanEnd = now();
       const scanMs = Math.max(0, scanEnd - scanStart);
       const minGap = Math.max(firstDelay, Math.ceil(scanMs * costFactor));
@@ -308,7 +325,7 @@ export function openTreeFollower(options: TreeFollowerOptions): TreeFollower {
     syncSharedTimer();
   }
 
-  function runScan(): void {
+  function runScan(syncIfRetryScheduled = true): void {
     if (trees.size === 0) return;
     const rows = adapter.snapshot();
     const byPid = new Map<number, ProcessSnapshotRow>();
@@ -510,12 +527,38 @@ export function openTreeFollower(options: TreeFollowerOptions): TreeFollower {
       }
     }
 
-    // Step 4: publish descendant counts & deduplicated sanitized basenames to PT1 ledger.
+    // Step 4: publish descendant counts & deduplicated sanitized basenames to PT1 ledger (and notify PT12 on change).
+    let scheduledRetry = false;
     for (const tree of trees.values()) {
       const names: string[] = [];
       for (const d of tree.descendants.values()) names.push(d.name);
       options.ledger.updateDescendants(tree.recordId, tree.descendants.size, names);
+      if (tree.onDescendantsChanged !== undefined) {
+        const list = [...tree.descendants.values()];
+        const sig = list
+          .map(d => `${d.pid}:${d.startTime}:${d.uniqueId ?? ""}`)
+          .sort()
+          .join(",");
+        if (sig !== tree.lastDescendantSig) {
+          let retryAfterMs: number | void;
+          try {
+            retryAfterMs = tree.onDescendantsChanged(list);
+          } catch {
+            // Never allow crash-record persistence errors to disrupt tree tracking.
+            retryAfterMs = undefined;
+          }
+          if (typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+            // Write was held back by rate limit: do NOT remember `sig` yet, and schedule a trailing flush.
+            tree.pendingWriteRetryAt = now() + retryAfterMs;
+            scheduledRetry = true;
+          } else {
+            tree.lastDescendantSig = sig;
+            tree.pendingWriteRetryAt = null;
+          }
+        }
+      }
     }
+    if (scheduledRetry && syncIfRetryScheduled) syncSharedTimer();
   }
 
   return {
@@ -547,6 +590,9 @@ export function openTreeFollower(options: TreeFollowerOptions): TreeFollower {
         exitedUniqueIds,
         backoffIndex: 0,
         dueAt: now() + firstDelay,
+        pendingWriteRetryAt: null,
+        lastDescendantSig: "",
+        onDescendantsChanged: input.onDescendantsChanged,
       };
       trees.set(input.recordId, state);
       if (folder !== null) folderToTreeId.set(folder, input.recordId);
