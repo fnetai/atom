@@ -109,13 +109,19 @@ export interface ProcessExitInfo {
 }
 
 /**
- * Starts it. `message` is called with each message of the process, and `exit` once, when it
- * is gone, however it went, or was told to end.
+ * Starts it. `message` is called with each message of the process, `exit` once when it is
+ * gone or told to end (releasing pool slots immediately per F6), and optional `afterRootExit`
+ * runs after the root OS process has exited and its process group received `SIGKILL` — strictly
+ * before `removeFlowDir(folder)` and before `ended` settles (`PT3`).
  */
 export function startProcess(
   folder: string,
   code: Uint8Array,
-  on: { message(message: unknown): void; exit(info?: ProcessExitInfo): void },
+  on: {
+    message(message: unknown): void;
+    exit(info?: ProcessExitInfo): void;
+    afterRootExit?(info: ProcessExitInfo): void | Promise<void>;
+  },
   graceMs = GRACE_MS,
 ): Process {
   laid(folder, code);
@@ -130,6 +136,14 @@ export function startProcess(
     on.exit(info);
   };
   const ended = new Promise<void>(resolve => (gone = resolve));
+  const finishFolderAndSettle = () => {
+    try {
+      removeFlowDir(folder);
+    } catch {
+      // What it left may still refuse to go: it is gone all the same, and who waits for it is told.
+    }
+    gone();
+  };
   const child = spawn([process.execPath, "--no-install", "--no-env-file", `--config=${join(folder, SETTINGS)}`, join(folder, CALLER), join(folder, FILE)], {
     cwd: folder,
     // None of Atom's environment: that folder as its home, what makes a compiled Atom start as `bun` itself, and no cache of
@@ -153,16 +167,21 @@ export function startProcess(
       }
       exited = true;
       if (grace !== null) clearTimeout(grace);
-      try {
-        removeFlowDir(folder);
-      } catch {
-        // What it left may still refuse to go: it is gone all the same, and who waits for it is told.
-      }
-      leave({
+      const info: ProcessExitInfo = {
         exitCode: typeof exitCode === "number" ? exitCode : null,
         signal: typeof signalCode === "string" ? signalCode : null,
-      });
-      gone();
+      };
+      leave(info);
+      if (on.afterRootExit !== undefined) {
+        // PT3: run whole-tree cleanup strictly after F6 finishes the root and strictly before
+        // removing the process folder and settling `ended`.
+        void Promise.resolve()
+          .then(() => on.afterRootExit!(info))
+          .catch(() => {})
+          .finally(finishFolderAndSettle);
+      } else {
+        finishFolderAndSettle();
+      }
     },
   });
   const kill = () => {

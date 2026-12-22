@@ -44,6 +44,7 @@ import {
   type PoolSnapshot,
 } from "../flows/pool";
 import { endings, removeFlowDir, startProcess, type Process, type ProcessExitInfo } from "../flows/process";
+import { endProcessTree } from "../../process/end";
 import { openLinuxReaper, type LinuxReaper } from "../../process/linux-reaper";
 import {
   isArchiveRelativeFile,
@@ -355,6 +356,8 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
   const kept = new Map<string, RunnerProcess>();
   /** F6: the processes told to end, whose places are given up already. */
   const leaving = endings(settings.flows);
+  /** PT3: all started runner processes whose `ended` (including post-exit PT3 cleanup) has not settled yet. */
+  const cleaning = new Set<Promise<void>>();
   const heldUntil = new Map<string, HeldRecord>();
   const ends = new Map<string, number[]>();
   const runsByReqId = new Map<string, { one: RunnerProcess; ipcId: number; active: RunnerActiveRun }>();
@@ -565,24 +568,9 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     active.stopTimer = stopTimer;
   }
 
-  function exited(one: RunnerProcess, exitInfo?: ProcessExitInfo): void {
+  function exited(one: RunnerProcess): void {
     one.ended = true;
     forget(one);
-    if (one.recordId !== null) {
-      const recordId = one.recordId;
-      one.recordId = null;
-      if (one.endReason === null) treeFollower?.lookNow(recordId);
-      treeFollower?.untrack(recordId);
-      // PT1: a child that exits before `{ ready: true }` without F12 malformed IPC is `"unloadable"`.
-      const why = one.endReason ?? (!one.said ? "unloadable" : "self");
-      processLedger.end(recordId, {
-        ended: now(),
-        why,
-        ...(why === "self" && exitInfo !== undefined
-          ? { exitCode: exitInfo.exitCode, signal: exitInfo.signal }
-          : {}),
-      });
-    }
     for (const [ipcId, active] of [...one.runs]) {
       if (active.settled) {
         active.clearLate();
@@ -592,7 +580,6 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     }
     one.runs.clear();
     notifyExit(one);
-    linuxReaper?.trigger();
     if (one.byAtom || !one.said) return;
     const t = now();
     const recent = [...(ends.get(one.key) ?? []), t].filter(when => t - when < ENDS_MS);
@@ -600,6 +587,31 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     if (recent.length >= ENDS) {
       heldUntil.set(one.key, { until: t + ENDS_MS, file: one.file, sources: new Map(one.sources) });
       broadcastSnapshot("held");
+    }
+  }
+
+  async function afterRootExit(one: RunnerProcess, exitInfo: ProcessExitInfo): Promise<void> {
+    let stray: number | undefined;
+    const recordId = one.recordId;
+    one.recordId = null;
+    try {
+      if (recordId !== null && treeFollower !== null) {
+        const res = await endProcessTree({ recordId, tree: treeFollower, log });
+        stray = res.stray;
+      }
+    } finally {
+      if (recordId !== null) {
+        treeFollower?.untrack(recordId);
+        // PT1: a child that exits before `{ ready: true }` without F12 malformed IPC is `"unloadable"`.
+        const why = one.endReason ?? (!one.said ? "unloadable" : "self");
+        processLedger.end(recordId, {
+          ended: now(),
+          why,
+          ...(why === "self" ? { exitCode: exitInfo.exitCode, signal: exitInfo.signal } : {}),
+          ...(stray !== undefined ? { stray } : {}),
+        });
+      }
+      linuxReaper?.trigger();
     }
   }
 
@@ -706,11 +718,17 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
             heard(one, null);
           }
         },
-        exit(info) {
+        exit() {
           say(false);
-          exited(one, info);
+          exited(one);
+        },
+        afterRootExit(info) {
+          return afterRootExit(one, info);
         },
       }, options.graceMs);
+      const pending = one.process.ended;
+      cleaning.add(pending);
+      void pending.finally(() => cleaning.delete(pending));
     } catch (error) {
       forget(one);
       one.ended = true;
@@ -1296,8 +1314,9 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
         channels.clear();
         const all = [...kept.values()];
         for (const one of all) end(one, "stopping");
-        // F6: those told to end just before are waited for too.
+        // F6, PT3: wait for every ending process (and any self-exited process still running PT3).
         await leaving.gone();
+        while (cleaning.size > 0) await Promise.all([...cleaning]);
         activeTreeFollower.stop();
         linuxReaper?.stop();
         await Promise.allSettled(servers.map(s => s.stop(true)));

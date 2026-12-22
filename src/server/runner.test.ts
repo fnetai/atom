@@ -71,6 +71,7 @@ const makeLog = (): { log: Log; lines: string[]; errors: string[] } => {
 
 const ENGINE = `
 import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const hash = s => createHash("sha256").update(s).digest("hex");
 export default class Engine {
@@ -93,6 +94,14 @@ export default class Engine {
       stubborn: async () => {
         process.on("SIGTERM", () => {});
         return { pid: process.pid };
+      },
+      detached_stubborn: async () => {
+        const c = spawn("/bin/sh", ["-c", "trap '' TERM; while :; do sleep 1; done"], {
+          stdio: "ignore",
+          detached: true,
+        });
+        c.unref();
+        return { pid: c.pid };
       },
       heed: async () =>
         await new Promise(resolve => {
@@ -148,7 +157,7 @@ export default class Engine {
 }
 `;
 
-const FLOW_LIST = ["echo", "stubborn", "slow", "heed", "heed_secret_on_abort", "secret_hash", "secret_leak", "secret_many_caught"];
+const FLOW_LIST = ["echo", "stubborn", "detached_stubborn", "slow", "heed", "heed_secret_on_abort", "secret_hash", "secret_leak", "secret_many_caught"];
 
 const testedAsker = (of: () => Kernel) =>
   (async (req: Request): Promise<Asker> => {
@@ -1436,4 +1445,82 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
       }
     }
   }, 20_000);
+
+  test("PT3, CL11: avioos runner ends detached (setsid) flow descendants on stop() and records stray=0", async () => {
+    const runnerCache = join(tempRoot, "pt3-runner-cache");
+    const storeDir = join(tempRoot, "pt3-runner-atom");
+    mkdirSync(runnerCache, { recursive: true, mode: 0o700 });
+    mkdirSync(storeDir, { recursive: true, mode: 0o700 });
+    const runnerSecret = randomBytes(32).toString("hex");
+    const { log: runnerLog } = makeLog();
+    const { log: atomLog } = makeLog();
+    const runner = startRunner(
+      readRunnerSettings({
+        AVIOOS_RUNNER_LISTEN: "127.0.0.1",
+        AVIOOS_RUNNER_PORT: "0",
+        AVIOOS_RUNNER_SECRET: runnerSecret,
+        AVIOOS_CACHE: runnerCache,
+        AVIOOS_REPLICA_ID: "runner-pt3-1",
+      }),
+      runnerLog,
+      { graceMs: 300 },
+    );
+    let atom: Started | null = null;
+    let detachedPid = -1;
+    const isAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      atom = await start(
+        readSettings({
+          AVIOOS_STORE: join(storeDir, "atom.db"),
+          AVIOOS_FILES: join(storeDir, "files"),
+          AVIOOS_PORT: "0",
+          AVIOOS_GATEWAY_HOSTS: "flows.example.test",
+          AVIOOS_FLOW_RUNNER: `http://127.0.0.1:${runner.port}`,
+          AVIOOS_RUNNER_SECRET: runnerSecret,
+          AVIOOS_KEY: ATOM_KEY_HEX,
+          AVIOOS_KEY_IN_ENVIRONMENT: "yes",
+        }),
+        atomLog,
+        {
+          askedBy: testedAsker(() => atom!.kernel),
+          askedOnHost: testedAsker(() => atom!.kernel),
+        },
+      );
+      const { adminId, hostName } = await setupAtomWithFlow(atom);
+
+      const res = await api(atom, "POST", "/detached_stubborn", { host: hostName, as: adminId, body: {} });
+      expect(res.status).toBe(200);
+      detachedPid = res.body.pid as number;
+      expect(detachedPid).toBeGreaterThan(1);
+      expect(isAlive(detachedPid)).toBe(true);
+
+      // Let runner's tree follower see the detached child, then stop runner (triggers PT3!).
+      const rec = runner.processLedger.active()[0]!;
+      runner.treeFollower.lookNow(rec.id);
+      expect(runner.treeFollower.descendantsOf(rec.id).some(d => d.pid === detachedPid)).toBe(true);
+
+      await runner.stop(0);
+      const deadline = performance.now() + 3_000;
+      while (performance.now() < deadline && isAlive(detachedPid)) await Bun.sleep(15);
+      expect(isAlive(detachedPid)).toBe(false);
+      expect(runner.timerCount).toBe(0);
+      expect(runner.processLedger.get(rec.id)?.why).toBe("stopping");
+      expect(runner.processLedger.get(rec.id)?.stray).toBe(0);
+    } finally {
+      await atom?.stop();
+      await runner.stop(0);
+      if (detachedPid > 1) {
+        try {
+          process.kill(detachedPid, "SIGKILL");
+        } catch {}
+      }
+    }
+  }, 25_000);
 });

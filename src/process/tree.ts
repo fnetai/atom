@@ -92,6 +92,8 @@ export interface TreeFollower {
   onRunStarted(recordId: string): void;
   /** Performs an immediate synchronous look across tracked trees and returns `recordId`'s descendants. */
   lookNow(recordId?: string): TrackedDescendant[];
+  /** Reads a single live process identity through this follower's OS adapter (for PT3 verification). */
+  readProcess(pid: number): ProcessSnapshotRow | null;
   /** Returns currently tracked descendants for `recordId` without re-scanning. */
   descendantsOf(recordId: string): TrackedDescendant[];
   /** Whether `pid` is currently tracked as a descendant of any active tree (wired to PT14). */
@@ -208,6 +210,7 @@ export function openTreeFollower(options: TreeFollowerOptions): TreeFollower {
       track() {},
       onRunStarted() {},
       lookNow: () => [],
+      readProcess: () => null,
       descendantsOf: () => [],
       isTrackedDescendant: () => false,
       untrack() {},
@@ -566,6 +569,10 @@ export function openTreeFollower(options: TreeFollowerOptions): TreeFollower {
       if (recordId === undefined) return [];
       const tree = trees.get(recordId);
       return tree !== undefined ? [...tree.descendants.values()] : [];
+    },
+
+    readProcess(pid) {
+      return adapter.readProcess(pid);
     },
 
     descendantsOf(recordId) {

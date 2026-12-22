@@ -17,8 +17,9 @@ import { CliError, EXIT_FAIL, EXIT_OK, EXIT_STOPPED, EXIT_USAGE } from "./errors
 import { dataDir, keyFilePath, launchdPlistPath, profileDir, runDir, shortSocketPath, systemdUnitPath } from "./paths";
 import { loadProfile, removeDirNoFollow, removeLocalProfileKey, removeLocalProfileSocket } from "./profiles";
 import type { PromptIO } from "./prompt";
-import { needsLegacyPlistRefresh, queryServiceStatus, renderLaunchdPlist, renderSystemdUnit, startService, stopService, type CommandRunner, type ServiceContext } from "./service";
+import { needsLegacyPlistRefresh, queryServiceStatus, renderLaunchdPlist, renderSystemdUnit, startService, stopSeconds, stopService, type CommandRunner, type ServiceContext } from "./service";
 import { restartProfiles } from "../server/updates";
+import { TREE_END_MS } from "../process/end";
 import { probeProcessTracking } from "../process/status";
 import { restartRunningService } from "./update";
 import { CLI_WORDS } from "./words";
@@ -387,7 +388,7 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     let looks = 0;
     let runs = true;
     // The seconds the agent that is loaded gives, and what `bootout` answers: 36 is "in progress".
-    let given = 56;
+    let given = 59;
     let bootout = 0;
     const { runner, calls } = mockRunner((cmd, args) => {
       if (args[0] === "bootout") {
@@ -413,15 +414,20 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     const asked = () => calls.splice(0).map(c => c.args[0]);
 
     // A run a trigger began just before (F6's ten seconds to load, F10's thirty, the one it has to stop) or CL14's 25 where they are more; F6's ten to end;
-    // and five to close: with the profile's own in place of those. A setting Atom would not start with is not counted.
+    // PT3's TREE_END_MS (3 s) once for parallel whole-tree cleanup; and five to close: with the profile's own in place of those. A setting Atom would not start with is not counted.
     const longer = (shutdown_seconds: number) => ({ ...profile, settings: { ...profile.settings, shutdown_seconds } });
-    expect(renderLaunchdPlist(profile, ctx.execPath)).toContain("<key>ExitTimeOut</key>\n  <integer>56</integer>");
-    expect(renderLaunchdPlist({ ...profile, settings: { ...profile.settings, flow_seconds: 240 } }, ctx.execPath)).toContain("<integer>266</integer>");
-    expect(renderLaunchdPlist(longer(300), ctx.execPath)).toContain("<key>ExitTimeOut</key>\n  <integer>315</integer>");
-    expect(renderLaunchdPlist(longer(0), ctx.execPath)).toContain("<key>ExitTimeOut</key>\n  <integer>56</integer>");
+    expect(TREE_END_MS).toBe(3_000);
+    expect(stopSeconds(profile)).toBe(59);
+    // PT3, DI5: `+ TREE_END_MS / 1000` (+3 s) is added ONCE, independent of AVIOOS_FLOWS (`flows`).
+    expect(stopSeconds({ ...profile, settings: { ...profile.settings, flows: 1 } as typeof profile.settings })).toBe(59);
+    expect(stopSeconds({ ...profile, settings: { ...profile.settings, flows: 16 } as typeof profile.settings })).toBe(59);
+    expect(renderLaunchdPlist(profile, ctx.execPath)).toContain("<key>ExitTimeOut</key>\n  <integer>59</integer>");
+    expect(renderLaunchdPlist({ ...profile, settings: { ...profile.settings, flow_seconds: 240 } }, ctx.execPath)).toContain("<integer>269</integer>");
+    expect(renderLaunchdPlist(longer(300), ctx.execPath)).toContain("<key>ExitTimeOut</key>\n  <integer>318</integer>");
+    expect(renderLaunchdPlist(longer(0), ctx.execPath)).toContain("<key>ExitTimeOut</key>\n  <integer>59</integer>");
     // Never less than systemd gives a service that says nothing.
     expect(renderSystemdUnit(profile, "/usr/bin/avioos")).toContain("\nKillMode=mixed\nTimeoutStopSec=90\n");
-    expect(renderSystemdUnit(longer(300), "/usr/bin/avioos")).toContain("\nTimeoutStopSec=315\n");
+    expect(renderSystemdUnit(longer(300), "/usr/bin/avioos")).toContain("\nTimeoutStopSec=318\n");
 
     const ended = ["print", "bootout", "print", "print", "print"];
     startService(ctx, profile);
@@ -442,7 +448,7 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     // What is written is right now, what is loaded is not: another's restart loads it.
     expect(restartRunningService(ctx, profile)).toBe(true);
     expect(asked()).toEqual(["print", ...ended, "enable", "bootstrap", "kickstart"]);
-    given = 56;
+    given = 59;
     expect(restartRunningService(ctx, profile)).toBe(true);
     expect(asked()).toEqual(["print", "kickstart"]);
 
@@ -555,7 +561,7 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     expect(failed).toEqual(["system update: a profile was not restarted"]);
     expect([of("default"), left]).toEqual([["print"], ["kickstart -k gui/501/com.avioos.default"]]);
     expect(calls.at(-1)!.args).toEqual(["print", "gui/501/com.avioos.default"]);
-    expect(readFileSync(launchdPlistPath("default", mac.env), "utf8")).toContain("<integer>56</integer>");
+    expect(readFileSync(launchdPlistPath("default", mac.env), "utf8")).toContain("<integer>59</integer>");
   });
 
   test("DI5 one that does not end in the time it has is a failure, said to who waits, and its agent stays", async () => {
