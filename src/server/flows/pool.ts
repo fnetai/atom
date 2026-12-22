@@ -16,8 +16,10 @@ import {
 import { endProcessTree } from "../../process/end";
 import {
   assertArchiveRelativeFile,
+  isArchiveRelativeFile,
   type ProcessEndReason,
   type ProcessFirstAsker,
+  type ProcessKind,
   type ProcessLedger,
   type ProcessSource,
 } from "../../process/records";
@@ -136,20 +138,60 @@ export interface Taken {
   abort(): void;
 }
 
-/** AC6: process lifecycle transitions (never per-request run ticks). */
-export type PoolLifecycleEvent = "started" | "ready" | "exited" | "held" | "cooldown_ended";
+/** AC6, PT7: process lifecycle transitions (never per-request run ticks). */
+export type PoolLifecycleEvent = "started" | "ready" | "ending" | "exited" | "held" | "cooldown_ended";
 
-/** AC5: read-only snapshot of one live flow process in this Atom's pool. */
+export type PoolProcessOutputState = "available" | "empty" | "remote";
+export type PoolEndedOutputState = "available" | "empty" | "expired" | "remote";
+
+export interface PoolProcessSource {
+  entry: Id;
+  version: string;
+  /** PT1, PT7: administrator user id who last wrote this version's `runs` mark (omitted in `avioos runner`, CL11). */
+  allowedBy?: Id;
+}
+
+/** AC5, PT7: read-only snapshot of one live (or ending) flow process in this Atom's pool. */
 export interface PoolProcessSnapshot {
-  state: "loading" | "ready";
-  sources: Array<{ entry: Id; version: string }>;
+  id: string;
+  kind: ProcessKind;
+  state: "loading" | "ready" | "ending";
+  sources: PoolProcessSource[];
   file: string;
+  first: ProcessFirstAsker;
   running: number;
   waiting: number;
   byChange: number;
   started: number;
   asked: number;
   idleEnds?: number;
+  descendants: {
+    count: number;
+    names: string[];
+  };
+  memoryBytes: number | null;
+  output?: PoolProcessOutputState;
+}
+
+/** AC5, PT1, PT7: read-only snapshot of one recently ended flow process (in-memory FIFO ring, up to 100). */
+export interface PoolEndedProcessSnapshot {
+  id: string;
+  kind: ProcessKind;
+  sources: PoolProcessSource[];
+  file: string;
+  first: ProcessFirstAsker;
+  started: number;
+  ended: number;
+  why: ProcessEndReason;
+  exitCode?: number | null;
+  signal?: string | null;
+  endedBy?: Id;
+  descendants: {
+    count: number;
+    names: string[];
+  };
+  stray: number;
+  output?: PoolEndedOutputState;
 }
 
 /** AC5: read-only snapshot of one active cooldown in this Atom's pool. */
@@ -159,7 +201,7 @@ export interface PoolHeldSnapshot {
   until: number;
 }
 
-/** AC5: read-only snapshot of this Atom's flow process pool. */
+/** AC5, PT7: read-only snapshot of this Atom's flow process pool. */
 export interface PoolSnapshot {
   limits: {
     processes: number;
@@ -170,7 +212,15 @@ export interface PoolSnapshot {
   };
   processes: PoolProcessSnapshot[];
   held: PoolHeldSnapshot[];
+  /** PT1, PT7: recently ended processes newest first (up to 100, local/connected-runner only). */
+  ended?: PoolEndedProcessSnapshot[];
 }
+
+/** PT7: synchronous result of an administrator-initiated `POST /api/v1/activity/processes/:id/end`. */
+export type EndProcessResult =
+  | { kind: "ending"; id: string; affectedRuns: number }
+  | { kind: "already_over" }
+  | { kind: "not_found" };
 
 export interface Keeping {
   /** F6: how many processes are kept. */
@@ -222,6 +272,8 @@ export interface Flows {
   size(): number;
   /** AC5: strictly read-only snapshot of this Atom's pool (never updates `asked`, never starts processes). */
   snapshot(): PoolSnapshot;
+  /** PT7: synchronously marks one live process `ending` (`why: "person"`), fails its in-flight runs, and starts `F6` + `PT3` tree termination. */
+  endProcess?(id: string, byUserId: Id): EndProcessResult;
   /** AC6: subscribes to process lifecycle transitions (never per-request run ticks); returns unsubscribe. */
   onLifecycle(listener: (event: PoolLifecycleEvent) => void): () => void;
   /** CL10, CL11: when backed by a remote `avioos runner`, returns its namespaced `runner:<id>` row key (or null if disconnected). */
@@ -253,6 +305,8 @@ interface ActiveRun {
 }
 
 interface Kept {
+  /** PT1, PT7: single opaque UUID assigned once at `"loading"` and kept through `"ready"`, `"ending"`, and `"ended"`. */
+  readonly id: string;
   key: string;
   digest: string;
   file: string;
@@ -281,7 +335,7 @@ interface Kept {
   sourceAllowedBy: Map<string, Id>;
   /** PT1: opaque asker that caused this process to start. */
   first: ProcessFirstAsker;
-  /** PT1: opaque in-memory process record id once `startProcess` succeeds. */
+  /** PT1: equals `id` once `at.ledger.start` succeeds. */
   recordId: string | null;
   /** PT12: UUID folder name in `running/` (used for `<uuid>.process.json` beside persistent folders). */
   folderUuid: string | null;
@@ -291,10 +345,17 @@ interface Kept {
   crashRemoved: boolean;
   /** PT1: end reason recorded when Atom initiates termination (or F12 malformed IPC). */
   endReason: ProcessEndReason | null;
-  /** Atom ended it itself (F6, F10): not counted (F11). */
+  /** PT7: administrator user id when `endReason === "person"`. */
+  endedBy?: Id;
+  /** Atom ended it itself (F6, F10, PT7): not counted (F11). */
   byAtom: boolean;
   ended: boolean;
-  /** AC6: ensures `"exited"` is emitted at most once per process. */
+  /** PT7: true once `afterRootExit` finished `PT3` and moved the record to `ended[]`. */
+  afterExitDone: boolean;
+  /** PT7: optional wake callback for `load()` waiting on `{ ready: true }`. */
+  wakeLoad: (() => void) | null;
+  /** AC6, PT7: ensures `"ending"` and `"exited"` are each emitted at most once per process. */
+  notifiedEnding: boolean;
   notifiedExit: boolean;
   /** The number of the run sent last: its own, so that a file learns nothing of the runs of others. */
   ids: number;
@@ -418,6 +479,10 @@ export function swept(running: string, now: number): void {
 
 export function openFlows(at: Keeping): Flows {
   const kept = new Map<string, Kept>();
+  /** PT7: started processes currently in `F6` grace + `PT3` cleanup, visible as `state: "ending"` until `afterRootExit` moves them to `ended[]`. */
+  const endingById = new Map<string, Kept>();
+  /** PT7: fallback ring of recently ended ids when `openFlows` is constructed without an external `ledger`. */
+  const fallbackEndedIds = new Set<string>();
   /** F6: the processes told to end, whose places are given up already. */
   const leaving = endings(at.most);
   /** PT3: all started processes whose `ended` (including post-exit PT3 cleanup) has not settled yet. */
@@ -507,24 +572,66 @@ export function openFlows(at: Keeping): Flows {
     if (kept.get(one.key) === one) kept.delete(one.key);
   };
 
+  function notifyEnding(one: Kept): void {
+    if (one.notifiedEnding || one.notifiedExit) return;
+    one.notifiedEnding = true;
+    emitLifecycle("ending");
+  }
+
   function notifyExit(one: Kept): void {
     if (one.notifiedExit) return;
     one.notifiedExit = true;
     emitLifecycle("exited");
   }
 
-  function mapPoolEndReason(reason: "evicted" | "idle" | "changed" | "timeout" | "unloadable" | "shutdown"): ProcessEndReason {
+  function rememberFallbackEnded(id: string): void {
+    if (at.ledger !== undefined) return;
+    fallbackEndedIds.delete(id);
+    fallbackEndedIds.add(id);
+    while (fallbackEndedIds.size > 100) {
+      const oldest = fallbackEndedIds.values().next().value;
+      if (oldest === undefined) break;
+      fallbackEndedIds.delete(oldest);
+    }
+  }
+
+  function buildSourcesWithAllowedBy(one: Kept): PoolProcessSource[] {
+    const out: PoolProcessSource[] = [];
+    for (const [k, s] of one.sources) {
+      const allowedBy = one.sourceAllowedBy.get(k);
+      out.push(allowedBy !== undefined ? { entry: s.entry, version: s.version, allowedBy } : { entry: s.entry, version: s.version });
+    }
+    return out;
+  }
+
+  function failInFlightRuns(one: Kept): void {
+    for (const active of one.runs.values()) {
+      active.clearLate();
+      active.given.length = 0;
+      active.settle?.({ kind: "failed" });
+    }
+    one.runs.clear();
+  }
+
+  function mapPoolEndReason(reason: "evicted" | "idle" | "changed" | "timeout" | "unloadable" | "shutdown" | "person"): ProcessEndReason {
     if (reason === "changed") return "revoked";
     if (reason === "shutdown") return "stopping";
     return reason;
   }
 
-  /** F6: ended by Atom itself: its group told to end, and its place and its runs given up at once. */
-  function end(one: Kept, reason: "evicted" | "idle" | "changed" | "timeout" | "unloadable" | "shutdown"): void {
+  /** F6, PT7: ended by Atom itself (or an administrator): its group told to end, and its place and its runs given up at once. */
+  function end(
+    one: Kept,
+    reason: "evicted" | "idle" | "changed" | "timeout" | "unloadable" | "shutdown" | "person",
+    endedBy?: Id,
+  ): void {
     const hadProcess = !one.ended && one.process !== null;
     one.byAtom = true;
     one.ended = true;
     if (one.endReason === null) one.endReason = mapPoolEndReason(reason);
+    if (reason === "person" && endedBy !== undefined && one.endedBy === undefined) {
+      one.endedBy = endedBy;
+    }
     if (one.recordId !== null) {
       const seen = at.tree?.lookNow(one.recordId);
       if (seen !== undefined && !one.crashRemoved && one.folderUuid !== null && one.rootCrashRef !== null) {
@@ -532,9 +639,39 @@ export function openFlows(at: Keeping): Flows {
       }
     }
     forget(one);
-    leaving.end(one.process);
-    notifyExit(one);
-    if (hadProcess) {
+    one.wakeLoad?.();
+    failInFlightRuns(one);
+    if (one.process !== null) {
+      if (!one.afterExitDone) endingById.set(one.id, one);
+      leaving.end(one.process);
+      notifyEnding(one);
+    } else {
+      // Ended while still unpacking before OS spawn: record in ledger immediately on the same UUID.
+      if (at.ledger !== undefined && one.recordId === null && isArchiveRelativeFile(one.file)) {
+        try {
+          one.recordId = at.ledger.start({
+            id: one.id,
+            kind: "flow",
+            sources: buildSourcesWithAllowedBy(one),
+            file: one.file,
+            first: one.first,
+            started: one.started,
+          });
+          const why = one.endReason ?? "unloadable";
+          at.ledger.end(one.recordId, {
+            ended: at.now(),
+            why,
+            ...(why === "person" && one.endedBy !== undefined ? { endedBy: one.endedBy } : {}),
+            stray: 0,
+          });
+        } catch {
+          // Best-effort ledger entry on pre-spawn cancellation.
+        }
+      }
+      rememberFallbackEnded(one.id);
+      notifyExit(one);
+    }
+    if (hadProcess && reason !== "person") {
       logLifecycle(
         `flow process ${reason === "evicted" ? "evicted" : "stopped"}: ${one.primary} reason=${reason}`,
         reason === "shutdown" || reason === "changed",
@@ -546,13 +683,13 @@ export function openFlows(at: Keeping): Flows {
   function exited(one: Kept): void {
     one.ended = true;
     forget(one);
-    for (const active of one.runs.values()) {
-      active.clearLate();
-      active.given.length = 0;
-      active.settle?.({ kind: "failed" });
+    failInFlightRuns(one);
+    if (one.process !== null && !one.afterExitDone) {
+      endingById.set(one.id, one);
+      notifyEnding(one);
+    } else {
+      notifyExit(one);
     }
-    one.runs.clear();
-    notifyExit(one);
     // A process Atom ended itself is not counted; one that never loaded is held by what found that (F6).
     if (one.byAtom || !one.said) return;
     const now = at.now();
@@ -564,7 +701,7 @@ export function openFlows(at: Keeping): Flows {
     }
   }
 
-  /** PT3, PT14: runs strictly after the root OS process has exited (after F6 grace/SIGKILL or self-exit). */
+  /** PT3, PT7, PT14: runs strictly after the root OS process has exited (after F6 grace/SIGKILL or self-exit). */
   async function afterRootExit(one: Kept, exitInfo: ProcessExitInfo): Promise<void> {
     let stray: number | undefined;
     const recordId = one.recordId;
@@ -575,6 +712,8 @@ export function openFlows(at: Keeping): Flows {
         stray = res.stray;
       }
     } finally {
+      one.afterExitDone = true;
+      endingById.delete(one.id);
       if (recordId !== null) {
         at.tree?.untrack(recordId);
         // PT1: a child that exits before `{ ready: true }` without F12 malformed IPC is `"unloadable"`.
@@ -583,12 +722,15 @@ export function openFlows(at: Keeping): Flows {
           ended: at.now(),
           why,
           ...(why === "self" ? { exitCode: exitInfo.exitCode, signal: exitInfo.signal } : {}),
+          ...(why === "person" && one.endedBy !== undefined ? { endedBy: one.endedBy } : {}),
           ...(stray !== undefined ? { stray } : {}),
         });
       }
+      rememberFallbackEnded(one.id);
       // PT12: remove `<uuid>.process.json` strictly AFTER `PT3` completes (and before `removeFlowDir` / `ended`).
       one.crashRemoved = true;
       if (one.folderUuid !== null) crashStore?.remove(one.folderUuid);
+      notifyExit(one);
       at.onProcessExited?.();
     }
   }
@@ -637,7 +779,9 @@ export function openFlows(at: Keeping): Flows {
           }
         }
         forget(one);
+        if (one.process !== null && !one.afterExitDone) endingById.set(one.id, one);
         leaving.end(one.process);
+        notifyEnding(one);
         return;
       }
       const active = one.runs.get(req.id);
@@ -767,6 +911,7 @@ export function openFlows(at: Keeping): Flows {
     if (one.ended) return { kind: "failed" };
     let say: (loaded: boolean) => void = () => {};
     const loaded = new Promise<boolean>(resolve => (say = resolve));
+    one.wakeLoad = () => say(false);
     const folderUuid = crypto.randomUUID();
     try {
       one.process = startProcess(join(rootOf(), folderUuid), code, {
@@ -826,6 +971,7 @@ export function openFlows(at: Keeping): Flows {
           );
         }
         one.recordId = at.ledger.start({
+          id: one.id,
           kind: "flow",
           sources: recordSources,
           file: one.file,
@@ -855,7 +1001,10 @@ export function openFlows(at: Keeping): Flows {
     const late = setTimeout(() => say(false), at.readyMs);
     const ready = await loaded;
     clearTimeout(late);
+    one.wakeLoad = null;
     if (ready) return "ready";
+    // PT7, F6: if Atom or an administrator already ended this loading process, do not penalize it with a cooldown.
+    if (one.byAtom) return { kind: "failed" };
     // F6, F11: it did not say in time that it loaded, or ended first: not started again for a minute.
     heldUntil.set(one.key, { until: at.now() + ENDS_MS, file: one.file, sources: new Map(one.sources) });
     emitLifecycle("held");
@@ -866,6 +1015,7 @@ export function openFlows(at: Keeping): Flows {
   function begin(asked: Asked, isolated: boolean): Kept {
     const now = at.now();
     const one: Kept = {
+      id: crypto.randomUUID(),
       key: keyOf(asked, isolated),
       digest: asked.digest,
       file: asked.file,
@@ -890,6 +1040,9 @@ export function openFlows(at: Keeping): Flows {
       endReason: null,
       byAtom: false,
       ended: false,
+      afterExitDone: false,
+      wakeLoad: null,
+      notifiedEnding: false,
       notifiedExit: false,
       ids: 0,
       byChange: 0,
@@ -1132,22 +1285,35 @@ export function openFlows(at: Keeping): Flows {
       const now = at.now();
       if (pruneHeld(now)) emitLifecycle("cooldown_ended");
       const processes: PoolProcessSnapshot[] = [];
-      for (const one of kept.values()) {
-        if (one.ended) continue;
-        const state = one.said ? "ready" : "loading";
-        const running = one.runs.size;
-        const waiting = one.waiting;
-        processes.push({
+      const toLiveSnapshot = (one: Kept, state: "loading" | "ready" | "ending"): PoolProcessSnapshot => {
+        const rec = at.ledger?.get(one.id);
+        const running = state === "ending" ? 0 : one.runs.size;
+        const waiting = state === "ending" ? 0 : one.waiting;
+        const byChange = state === "ending" ? 0 : one.byChange;
+        return {
+          id: one.id,
+          kind: "flow",
           state,
-          sources: [...one.sources.values()],
+          sources: buildSourcesWithAllowedBy(one),
           file: one.file,
+          first: rec !== undefined ? { kind: rec.first.kind, id: rec.first.id } : { kind: one.first.kind, id: one.first.id },
           running,
           waiting,
-          byChange: one.byChange,
+          byChange,
           started: one.started,
           asked: one.asked,
           ...(state === "ready" && running === 0 && waiting === 0 ? { idleEnds: one.asked + IDLE_MS } : {}),
-        });
+          descendants: rec !== undefined ? { count: rec.descendants.count, names: [...rec.descendants.names] } : { count: 0, names: [] },
+          memoryBytes: rec !== undefined ? rec.memoryBytes : null,
+          output: "empty",
+        };
+      };
+      for (const one of kept.values()) {
+        if (one.ended) continue;
+        processes.push(toLiveSnapshot(one, one.said ? "ready" : "loading"));
+      }
+      for (const one of endingById.values()) {
+        processes.push(toLiveSnapshot(one, "ending"));
       }
       const held: PoolHeldSnapshot[] = [];
       for (const record of heldUntil.values()) {
@@ -1156,6 +1322,30 @@ export function openFlows(at: Keeping): Flows {
           sources: [...record.sources.values()],
           file: record.file,
           until: record.until,
+        });
+      }
+      const endedRecords = at.ledger?.ended() ?? [];
+      const ended: PoolEndedProcessSnapshot[] = [];
+      for (let i = endedRecords.length - 1; i >= 0; i--) {
+        const rec = endedRecords[i]!;
+        if (rec.ended === undefined || rec.why === undefined) continue;
+        ended.push({
+          id: rec.id,
+          kind: rec.kind,
+          sources: rec.sources.map(s =>
+            s.allowedBy !== undefined ? { entry: s.entry, version: s.version, allowedBy: s.allowedBy } : { entry: s.entry, version: s.version },
+          ),
+          file: rec.file,
+          first: { kind: rec.first.kind, id: rec.first.id },
+          started: rec.started,
+          ended: rec.ended,
+          why: rec.why,
+          ...(rec.exitCode !== undefined ? { exitCode: rec.exitCode } : {}),
+          ...(rec.signal !== undefined ? { signal: rec.signal } : {}),
+          ...(rec.endedBy !== undefined ? { endedBy: rec.endedBy } : {}),
+          descendants: { count: rec.descendants.count, names: [...rec.descendants.names] },
+          stray: rec.stray ?? 0,
+          output: "empty",
         });
       }
       return {
@@ -1168,7 +1358,23 @@ export function openFlows(at: Keeping): Flows {
         },
         processes,
         held,
+        ended,
       };
+    },
+    endProcess(id, byUserId) {
+      if (endingById.has(id)) return { kind: "already_over" };
+      for (const one of kept.values()) {
+        if (one.id === id) {
+          if (one.ended) return { kind: "already_over" };
+          const affectedRuns = one.runs.size + one.waiting;
+          end(one, "person", byUserId);
+          return { kind: "ending", id: one.id, affectedRuns };
+        }
+      }
+      const existing = at.ledger?.get(id);
+      if (existing !== undefined && existing.ended !== undefined) return { kind: "already_over" };
+      if (fallbackEndedIds.has(id)) return { kind: "already_over" };
+      return { kind: "not_found" };
     },
     onLifecycle(listener) {
       lifecycleListeners.add(listener);

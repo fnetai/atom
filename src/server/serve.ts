@@ -92,8 +92,8 @@ export interface ServeOptions {
 const FRAME_PATH = /^\/api\/v1\/apps\/([^/]+\/frames\/|frame\.js$)/;
 /** AS5, AS7: session-only ask routes that refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const ASK_PATH = /^\/api\/v1\/(me\/asks(\/[^/]+)?|runs\/[^/]+\/answer)$/;
-/** AC1 to AC5, AG13: Activity read routes and manual cancel route refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
-const ACTIVITY_PATH = /^\/api\/v1\/(activity\/(runs(\/[^/]+)?|triggers(\/[^/]+)?|processes|agents(\/[^/]+)?)|runs\/[^/]+\/cancel)$/;
+/** AC1 to AC5, AG13, PT6, PT7: Activity routes and manual cancel route refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
+const ACTIVITY_PATH = /^\/api\/v1\/(activity\/(runs(\/[^/]+)?|triggers(\/[^/]+)?|processes(\/.*)?|agents(\/[^/]+)?)|runs\/[^/]+\/cancel)$/;
 /** VT3: Vault routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const VAULT_PATH = /^\/api\/v1\/vault(\/|$)/;
 /** DI9, DI10, AG15: System update and notification routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
@@ -958,6 +958,7 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "run.not_waiting": 409,
   "run.over": 409,
   "run.too_many": 507,
+  "process.over": 409,
   "ask.invalid": 422,
   "app.refused": 400,
   "app.unconsented": 403,

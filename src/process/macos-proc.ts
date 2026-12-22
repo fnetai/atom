@@ -7,7 +7,9 @@ import { dlopen, FFIType, ptr } from "bun:ffi";
 import { isValidPid } from "./spawn";
 
 export const PROC_PIDTBSDINFO = 3;
+export const PROC_PIDTASKINFO = 4;
 export const PROC_PIDUNIQIDENTIFIERINFO = 17;
+export const RUSAGE_INFO_V4 = 4;
 export const CTL_KERN = 1;
 export const KERN_PROC = 14;
 export const KERN_PROC_PID = 1;
@@ -26,6 +28,14 @@ const BSD_NAME_OFF = 64;
 const BSD_NAME_LEN = 32;
 const BSD_START_SEC_OFF = 120;
 const BSD_START_USEC_OFF = 128;
+
+// `struct proc_taskinfo` (96 bytes):
+const TASK_SIZE = 96;
+const TASK_RESIDENT_OFF = 8;
+
+// `struct rusage_info_v4` (296 bytes, `<sys/resource.h>`):
+const RUSAGE_V4_SIZE = 296;
+const RUSAGE_PHYS_FOOTPRINT_OFF = 72;
 
 // `struct proc_uniqidentifierinfo` (56 bytes, private XNU `proc_info_private.h`):
 const UNIQ_SIZE = 56;
@@ -66,6 +76,8 @@ export interface MacLibSystem {
   readBsdInfo(pid: number): { pid: number; ppid: number; startTimeUs: string; name: string; zombie?: boolean } | null;
   readUniqInfo(pid: number): { uniqueId: string; parentUniqueId: string } | null;
   readKinfoProc(pid: number): { pid: number; ppid: number; startTimeUs: string; name: string; zombie?: boolean } | null;
+  /** PT7: reads `ri_phys_footprint` (`proc_pid_rusage` V4), falling back to `PROC_PIDTASKINFO` `pti_resident_size`. */
+  readMemoryBytes?(pid: number): number | null;
   readBootSessionUuid?(): string | null;
 }
 
@@ -96,6 +108,7 @@ export function bindMacLibSystem(platform: NodeJS.Platform = process.platform): 
     const lib = dlopen("libSystem.B.dylib", {
       proc_listallpids: { args: [FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
       proc_pidinfo: { args: [FFIType.i32, FFIType.i32, FFIType.u64, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
+      proc_pid_rusage: { args: [FFIType.i32, FFIType.i32, FFIType.ptr], returns: FFIType.i32 },
       sysctl: {
         args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64],
         returns: FFIType.i32,
@@ -111,6 +124,10 @@ export function bindMacLibSystem(platform: NodeJS.Platform = process.platform): 
     const bsdDv = new DataView(bsdBuf.buffer);
     const uniqBuf = new Uint8Array(64);
     const uniqDv = new DataView(uniqBuf.buffer);
+    const taskBuf = new Uint8Array(TASK_SIZE);
+    const taskDv = new DataView(taskBuf.buffer);
+    const rusageBuf = new Uint8Array(RUSAGE_V4_SIZE);
+    const rusageDv = new DataView(rusageBuf.buffer);
     const mib = new Int32Array([CTL_KERN, KERN_PROC, KERN_PROC_PID, 0]);
     const kinfoBuf = new Uint8Array(KINFO_SIZE);
     const kinfoDv = new DataView(kinfoBuf.buffer);
@@ -177,6 +194,21 @@ export function bindMacLibSystem(platform: NodeJS.Platform = process.platform): 
         return { pid, ppid, startTimeUs: toMicrosString(sec, usec), name, ...(stat === MAC_SZOMB ? { zombie: true } : {}) };
       },
 
+      readMemoryBytes(pid: number) {
+        if (!isValidPid(pid)) return null;
+        const rc = lib.symbols.proc_pid_rusage(pid, RUSAGE_INFO_V4, ptr(rusageBuf));
+        if (rc === 0) {
+          const footprint = Number(rusageDv.getBigUint64(RUSAGE_PHYS_FOOTPRINT_OFF, true));
+          if (Number.isSafeInteger(footprint) && footprint >= 0) return footprint;
+        }
+        const ret = lib.symbols.proc_pidinfo(pid, PROC_PIDTASKINFO, 0n, ptr(taskBuf), taskBuf.byteLength);
+        if (ret >= TASK_SIZE) {
+          const res = Number(taskDv.getBigUint64(TASK_RESIDENT_OFF, true));
+          if (Number.isSafeInteger(res) && res >= 0) return res;
+        }
+        return null;
+      },
+
       readBootSessionUuid() {
         bootUuidLen[0] = BigInt(bootUuidBuf.byteLength);
         const rc = lib.symbols.sysctlbyname(ptr(bootUuidKey), ptr(bootUuidBuf), ptr(bootUuidLen), null, 0n);
@@ -202,6 +234,15 @@ export function probeMacFlavor17(
   if (lib === null) return false;
   const info = lib.readUniqInfo(selfPid);
   return info !== null && info.uniqueId !== "0";
+}
+
+/**
+ * PT7: reads live physical memory footprint (`ri_phys_footprint`, falling back to `pti_resident_size`)
+ * for one tracked macOS PID (~0.5 µs/PID, excluding clean shared binary/dyld pages).
+ */
+export function readMacMemoryBytes(pid: number, lib: MacLibSystem | null = bindMacLibSystem()): number | null {
+  if (lib === null || !isValidPid(pid)) return null;
+  return lib.readMemoryBytes?.(pid) ?? null;
 }
 
 /**

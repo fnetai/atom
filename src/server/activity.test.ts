@@ -17,7 +17,7 @@ import { guardOf } from "./secrets";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { makeSession } from "./store/sessions";
+import { endSession, makeSession } from "./store/sessions";
 import { AGENT, ownerFolderOf } from "./agents/kept";
 import { PAYLOAD_MAX_BYTES, sanitizePayloadValue } from "./activity/payload";
 import { makeAgentKey, makeToken } from "./store/tokens";
@@ -1670,6 +1670,7 @@ describe("Activity AC5: GET /api/v1/activity/processes", () => {
       limits: { processes: 8, runs_per_process: 16, change_runs_per_process: 8, idle_seconds: 300, run_seconds: 30 },
       processes: [],
       held: [],
+      ended: [],
     });
 
     // Start a flow process via a quick gateway request.
@@ -1686,7 +1687,7 @@ describe("Activity AC5: GET /api/v1/activity/processes", () => {
     expect(snap1.body.processes.length).toBe(1);
     const p = snap1.body.processes[0];
     expect(p.state).toBe("ready");
-    expect(p.sources).toEqual([{ entry: PKG, version: "1.0.0" }]);
+    expect(p.sources).toEqual([{ entry: PKG, version: "1.0.0", allowed_by: { id: env.root, name: "root" } }]);
     expect(p.file).toBe(FILE);
     expect(p.running).toBe(0);
     expect(p.waiting).toBe(0);
@@ -1720,8 +1721,11 @@ describe("Activity AC5: GET /api/v1/activity/processes", () => {
     // Advance past IDLE_MS -> pool.look() ends the idle process!
     ahead += IDLE_MS;
     await env.atom.flows.look();
+    await waitUntil(() => env.atom.flows.snapshot().processes.length === 0);
     const snap3 = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
     expect(snap3.body.processes).toEqual([]);
+    expect(snap3.body.ended.length).toBe(1);
+    expect(snap3.body.ended[0].why).toBe("idle");
 
     // Unloadable flow enters cooldown (`held`), then prunes when cooldown expires!
     const badPkg = "@acme/badproc";
@@ -1780,22 +1784,37 @@ describe("Activity AC5: GET /api/v1/activity/processes", () => {
     expect(rec.sources).toEqual([{ entry: env.entry, version: "1.0.0", allowedBy: env.root }]);
     expect(JSON.stringify(rec)).not.toMatch(/\bpid\b|uniqueId|p_uniqueid|folder|cwd|argv/i);
 
-    // 2. AC5 HTTP response keeps exact Part 2 wire shape (no pid, allowedBy, or PT1 fields leaked).
+    // 2. AC5 HTTP response returns enriched Part 3 tree shape with zero OS PIDs, paths, or args!
     const ac5 = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
     expect(ac5.status).toBe(200);
     expect(ac5.body.processes.length).toBe(1);
+    expect(ac5.body.processes[0].id).toBe(rec.id);
     expect(Object.keys(ac5.body.processes[0]).sort()).toEqual([
       "asked",
       "by_change",
+      "can_end",
+      "can_read_output",
+      "descendants",
       "file",
+      "first",
+      "id",
       "idle_ends",
+      "kind",
+      "memory_bytes",
+      "output",
       "running",
       "sources",
       "started",
       "state",
       "waiting",
     ]);
-    expect(JSON.stringify(ac5.body)).not.toMatch(/\bpid\b|uniqueId|allowedBy|allowed_by/i);
+    expect(ac5.body.processes[0].sources).toEqual([{ entry: PKG, version: "1.0.0", allowed_by: { id: env.root, name: "root" } }]);
+    expect(ac5.body.processes[0].first).toEqual({ kind: "address", id: addrId, name: "pt1addr", openable: true });
+    expect(ac5.body.processes[0].can_end).toBe(true);
+    expect(ac5.body.processes[0].can_read_output).toBe(false);
+    expect(ac5.body.processes[0].output).toBe("empty");
+    expect(ac5.body.processes[0].memory_bytes).toBeGreaterThan(0);
+    expect(JSON.stringify(ac5.body)).not.toMatch(/\bpid\b|uniqueId|p_uniqueid|folder|cwd|argv/i);
 
     // 3. Idle expiration moves record to ended ring buffer with why="idle" after PT3 completes and leaves 0 tree look timers (DI14).
     ahead += IDLE_MS;
@@ -1808,7 +1827,324 @@ describe("Activity AC5: GET /api/v1/activity/processes", () => {
     expect(endedIdle?.ended).toBeGreaterThanOrEqual(rec.started);
     expect(endedIdle?.exitCode).toBeUndefined();
     expect(endedIdle?.stray).toBe(0);
+
+    const ac5Ended = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
+    expect(ac5Ended.body.processes).toEqual([]);
+    expect(ac5Ended.body.ended.length).toBe(1);
+    expect(ac5Ended.body.ended[0].id).toBe(rec.id);
+    expect(ac5Ended.body.ended[0].why).toBe("idle");
+    expect(ac5Ended.body.ended[0].can_end).toBe(false);
+    expect(ac5Ended.body.ended[0].stray).toBe(0);
   });
+
+  test("PT7: enriched AC5 W14/W3/P18 first isolation (system.get-only token never leaks atom names), removed user refs, and POST .../end full check-order + 16 concurrent runs in flight", async () => {
+    const dir = tempDir("atom-pt7-http-");
+    ahead = 0;
+    const logs: string[] = [];
+    const capLog = {
+      info: (line: string) => logs.push(line),
+      error: (line: string) => logs.push(`ERROR: ${line}`),
+    };
+    const settings = readSettings({
+      AVIOOS_STORE: join(dir, "store.sqlite"),
+      AVIOOS_FILES: join(dir, "files"),
+      AVIOOS_PORT: "0",
+      AVIOOS_GATEWAY_HOSTS: "site.example.test",
+      AVIOOS_FLOW_SECONDS: "30",
+      AVIOOS_RUN_DAYS: "7",
+      AVIOOS_RUNS: "1000",
+      AVIOOS_FRONT: "127.0.0.1,::1",
+      AVIOOS_PLAIN_HTTP: "1",
+    });
+    const atom = await start(settings, capLog, {
+      flows: { now: clock, readyMs: 5_000, graceMs: 300, lookMs: 60_000 },
+      fires: { readMs: 60_000, lookMs: 60_000 },
+    });
+    const root = await atom.kernel.reading(async tx => (await tx.byUrn("user/root"))!.id);
+    const gatewayId = await atom.kernel.reading(async tx => (await tx.byUrn("gateway"))!.id);
+    const triggersId = await atom.kernel.reading(async tx => (await tx.byUrn("triggers"))!.id);
+    const adminFullTok = await makeTokenFor(atom, root, [
+      "atom.get",
+      "atom.list",
+      "atom.create",
+      "atom.edit",
+      "atom.delete",
+      "address.open",
+      "system.get",
+      "system.list",
+      "system.create",
+      "system.edit",
+      "system.delete",
+      "flow.run",
+    ]);
+    const hostRes = await http(atom, "POST", A, {
+      token: adminFullTok,
+      body: { parent_id: gatewayId, doc: { name: "site.example.test", type: "gateway.host" } },
+    });
+    expect(hostRes.status).toBe(201);
+    const env: Env = { atom, kernel: atom.kernel, root, host: hostRes.body.id, triggers: triggersId, entry: "", dir };
+    envs.push(env);
+
+    // Publish flow that supports slow 16-way concurrent runs and spawning a detached descendant.
+    const pt7Code = `
+import { spawn } from "node:child_process";
+export default class Engine {
+  flow(name) {
+    const flows = {
+      slow16: async params => {
+        await new Promise(r => setTimeout(r, Number(params?.ms ?? 25000)));
+        return { done: true };
+      },
+      detached: async () => {
+        const c = spawn("/bin/sh", ["-c", "trap '' TERM; while :; do sleep 1; done"], { stdio: "ignore", detached: true });
+        c.unref();
+        return { pid: c.pid };
+      },
+    };
+    if (!Object.hasOwn(flows, name)) throw new Error("No flow " + name);
+    return { run: flows[name] };
+  }
+}
+`;
+    await publishFlowPackage(atom, adminFullTok, PKG, "1.0.0", pt7Code, ["slow16", "detached"]);
+
+    const admin2 = await createUser(atom.kernel, "TempAdmin", { admin: true });
+    const bob = await createUser(atom.kernel, "BobNonAdmin");
+    const adminSession = await makeSessionFor(atom, root);
+    const bobSession = await makeSessionFor(atom, bob);
+    const sysOnlyTok = await makeTokenFor(atom, root, ["system.get"]);
+    const flowRunTok = await makeTokenFor(atom, root, ["system.get", "flow.run"]);
+
+    const slowAddrId = (
+      await http(atom, "POST", A, {
+        token: adminFullTok,
+        body: { parent_id: env.host, doc: { name: "secret-named-addr", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "slow16" } } } },
+      })
+    ).body.id as Id;
+    await http(atom, "POST", A, {
+      token: adminFullTok,
+      body: { parent_id: env.host, doc: { name: "detached-addr", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "detached" } } } },
+    });
+
+    // Spawn process + detached stubborn child so both descendants & PT3 cleanup are verified.
+    let detachedPid = -1;
+    const isAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      // Warm via slowAddr first so `first` is `secret-named-addr`!
+      const warmRes = await http(atom, "POST", "/secret-named-addr", {
+        host: "site.example.test",
+        token: adminFullTok,
+        body: { ms: 5 },
+      });
+      expect(warmRes.status).toBe(200);
+      const detRes = await http(atom, "POST", "/detached-addr", {
+        host: "site.example.test",
+        token: adminFullTok,
+        body: {},
+      });
+      expect(detRes.status).toBe(200);
+      detachedPid = detRes.body.pid as number;
+      expect(isAlive(detachedPid)).toBe(true);
+
+      const procId = atom.flows.snapshot().processes[0]!.id;
+      atom.treeFollower.lookNow(procId);
+
+      // 1. Admin session sees `first.name`, `openable: true`, `descendants`, `memory_bytes`, `can_end: true`.
+      const asAdmin = await http(atom, "GET", "/api/v1/activity/processes", { session: adminSession });
+      expect(asAdmin.status).toBe(200);
+      const pAdmin = asAdmin.body.processes[0];
+      expect(pAdmin.id).toBe(procId);
+      expect(pAdmin.first).toEqual({ kind: "address", id: slowAddrId, name: "secret-named-addr", openable: true });
+      expect(pAdmin.descendants.count).toBeGreaterThanOrEqual(1);
+      expect(pAdmin.memory_bytes).toBeGreaterThan(0);
+      expect(pAdmin.can_end).toBe(true);
+      expect(pAdmin.can_read_output).toBe(false);
+
+      // 2. Unbound `system.get`-only admin token NEVER learns atom name (`W3`/`P18`), and gets `can_end: false` (`A34`)!
+      const asSysTok = await http(atom, "GET", "/api/v1/activity/processes", { token: sysOnlyTok });
+      expect(asSysTok.status).toBe(200);
+      const pTok = asSysTok.body.processes[0];
+      expect(pTok.first).toEqual({ kind: "address", id: slowAddrId, openable: false });
+      expect(pTok.first.name).toBeUndefined();
+      expect(pTok.can_end).toBe(false);
+      expect(pTok.can_read_output).toBe(false);
+
+      // 3. `POST /api/v1/activity/processes/:id/end` exact check order:
+      // (a) Pre-auth `Origin: null` on POST and OPTIONS -> 403 request.forged, NO ACAO!
+      const nullPost = await http(atom, "POST", `/api/v1/activity/processes/${procId}/end`, {
+        origin: "null",
+        session: adminSession,
+      });
+      expect(nullPost.status).toBe(403);
+      expect(nullPost.body.error).toBe("request.forged");
+      expect(nullPost.headers.get("access-control-allow-origin")).toBeNull();
+      const nullOpt = await http(atom, "OPTIONS", `/api/v1/activity/processes/${procId}/end`, {
+        origin: "null",
+      });
+      expect(nullOpt.status).toBe(403);
+      expect(nullOpt.headers.get("access-control-allow-origin")).toBeNull();
+
+      // (b) Explicit pre-askerOf non-loopback plain HTTP refusal (A43) even with a bearer token or guest!
+      const plainTok = await http(atom, "POST", `/api/v1/activity/processes/${procId}/end`, {
+        token: flowRunTok,
+        headers: { "x-forwarded-for": "203.0.113.9" },
+      });
+      expect(plainTok.status).toBe(403);
+      expect(plainTok.body.error).toBe("sign_in.way_off");
+
+      // (c) Session-only (A34): bad bearer -> 401 token.unknown; valid admin tokens & guest -> 401 session.unknown!
+      const badBearer = await http(atom, "POST", `/api/v1/activity/processes/${procId}/end`, { token: "bogus-token" });
+      expect(badBearer.status).toBe(401);
+      expect(badBearer.body.error).toBe("token.unknown");
+      for (const tok of [sysOnlyTok, flowRunTok, adminFullTok]) {
+        const resTok = await http(atom, "POST", `/api/v1/activity/processes/${procId}/end`, { token: tok });
+        expect(resTok.status).toBe(401);
+        expect(resTok.body.error).toBe("session.unknown");
+      }
+      const asGuest = await http(atom, "POST", `/api/v1/activity/processes/${procId}/end`);
+      expect(asGuest.status).toBe(401);
+      expect(asGuest.body.error).toBe("session.unknown");
+
+      // (d) Missing/wrong W11 CSRF guard -> 403 request.forged.
+      const noGuard = await http(atom, "POST", `/api/v1/activity/processes/${procId}/end`, {
+        session: adminSession,
+        guard: null,
+      });
+      expect(noGuard.status).toBe(403);
+      expect(noGuard.body.error).toBe("request.forged");
+
+      // (e) Non-admin session -> 403 permission.denied naming system.get BEFORE validating `:id` or body!
+      const bobBadId = await http(atom, "POST", "/api/v1/activity/processes/not-a-uuid/end", {
+        session: bobSession,
+        rawBody: "not json{",
+        contentType: "text/plain",
+      });
+      expect(bobBadId.status).toBe(403);
+      expect(bobBadId.body).toEqual({ error: "permission.denied", permission: "system.get" });
+
+      // (f) Body validation (<= 1 KiB, empty or `{}`) + UUID `:id` validation.
+      const badId = await http(atom, "POST", "/api/v1/activity/processes/not-a-uuid/end", { session: adminSession });
+      expect(badId.status).toBe(400);
+      expect(badId.body.error).toBe("input.invalid");
+      const tooBig = await http(atom, "POST", `/api/v1/activity/processes/${procId}/end`, {
+        session: adminSession,
+        rawBody: "x".repeat(2048),
+        contentType: "application/json",
+      });
+      expect(tooBig.status).toBe(413);
+      expect(tooBig.body.error).toBe("request.too_large");
+      const extraKey = await http(atom, "POST", `/api/v1/activity/processes/${procId}/end`, {
+        session: adminSession,
+        body: { force: true },
+      });
+      expect(extraKey.status).toBe(400);
+      expect(extraKey.body.error).toBe("input.invalid");
+
+      // (g) Unknown UUID -> 404 atom.not_found.
+      const unknownRes = await http(atom, "POST", `/api/v1/activity/processes/${crypto.randomUUID()}/end`, {
+        session: adminSession,
+      });
+      expect(unknownRes.status).toBe(404);
+      expect(unknownRes.body.error).toBe("atom.not_found");
+
+      // (h) Revoked session -> 401 session.ended with Set-Cookie clearing cookie.
+      const tempSession = await makeSessionFor(atom, admin2);
+      await atom.kernel.transaction(async tx => {
+        const cur = await tx.get(tempSession.sessionId);
+        if (cur) await endSession(tx, cur, "revoked");
+      });
+      const revokedRes = await http(atom, "POST", `/api/v1/activity/processes/${procId}/end`, {
+        session: tempSession,
+      });
+      expect(revokedRes.status).toBe(401);
+      expect(revokedRes.body.error).toBe("session.ended");
+      expect(revokedRes.headers.get("set-cookie")).toContain("Max-Age=0");
+
+      // 4. Happy path with 16 concurrent HTTP requests in flight -> ALL 16 get 502 flow.failed with ZERO hangs!
+      const inFlight16 = Array.from({ length: 16 }, () =>
+        http(atom, "POST", "/secret-named-addr", {
+          host: "site.example.test",
+          token: adminFullTok,
+          body: { ms: 25_000 },
+        }),
+      );
+      await waitUntil(() => (atom.flows.snapshot().processes[0]?.running ?? 0) === 16);
+
+      const admin2Session = await makeSessionFor(atom, admin2);
+      const changeBefore = (await atom.kernel.reading(tx => tx.changes(0, 1000))).last;
+      const endRes = await http(atom, "POST", `/api/v1/activity/processes/${procId}/end`, {
+        session: admin2Session,
+        body: {},
+      });
+      expect(endRes.status).toBe(200);
+      expect(endRes.headers.get("cache-control")).toBe("no-store");
+      expect(endRes.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(endRes.body).toEqual({
+        id: procId,
+        state: "ending",
+        why: "person",
+        ended_by: { id: admin2, name: "TempAdmin" },
+        affected_runs: 16,
+      });
+
+      // Exact DI5 log line emitted and ZERO C1 store changes written!
+      expect(logs).toContain(`process ended: id=${procId} by=${admin2} reason=person runs=16`);
+      const changeAfter = (await atom.kernel.reading(tx => tx.changes(0, 1000))).last;
+      expect(changeAfter).toBe(changeBefore);
+
+      // Immediate second POST .../end answers 409 process.over (unlogged under W5!).
+      const logsBefore409 = logs.length;
+      const dupEnd = await http(atom, "POST", `/api/v1/activity/processes/${procId}/end`, { session: adminSession });
+      expect(dupEnd.status).toBe(409);
+      expect(dupEnd.body).toEqual({ error: "process.over" });
+      expect(logs.length).toBe(logsBefore409);
+
+      // EVERY ONE of the 16 in-flight HTTP requests resolves promptly with 502 flow.failed (zero hangs!).
+      const answers16 = await Promise.race([
+        Promise.all(inFlight16),
+        Bun.sleep(5_000).then(() => null),
+      ]);
+      expect(answers16).not.toBeNull();
+      expect(answers16!.length).toBe(16);
+      for (const ans of answers16!) {
+        expect(ans.status).toBe(502);
+        expect(ans.body).toEqual({ error: "flow.failed" });
+      }
+
+      // Detached descendant ended by PT3, and process moves to ended[] on the exact same UUID!
+      await waitUntil(() => !isAlive(detachedPid) && atom.flows.snapshot().processes.length === 0, 5_000);
+      expect(isAlive(detachedPid)).toBe(false);
+
+      // Remove admin2 user -> `ended_by` gracefully resolves `name: null` (`VT15` / `PT7`)!
+      await atom.kernel.transaction(tx => tx.remove(admin2));
+      const afterEnded = await http(atom, "GET", "/api/v1/activity/processes", { session: adminSession });
+      expect(afterEnded.status).toBe(200);
+      expect(afterEnded.body.processes).toEqual([]);
+      expect(afterEnded.body.ended[0].id).toBe(procId);
+      expect(afterEnded.body.ended[0].why).toBe("person");
+      expect(afterEnded.body.ended[0].ended_by).toEqual({ id: admin2, name: null });
+      expect(afterEnded.body.ended[0].stray).toBe(0);
+      expect(afterEnded.body.ended[0].can_end).toBe(false);
+
+      // Calling POST .../end on an already-ended process still returns 409 process.over.
+      const endedAgain = await http(atom, "POST", `/api/v1/activity/processes/${procId}/end`, { session: adminSession });
+      expect(endedAgain.status).toBe(409);
+      expect(endedAgain.body).toEqual({ error: "process.over" });
+    } finally {
+      if (detachedPid > 1) {
+        try {
+          process.kill(detachedPid, "SIGKILL");
+        } catch {}
+      }
+    }
+  }, 25_000);
 });
 
 describe("Activity AC6 & AC7: watch: { activity: true } live updates & older stores", () => {

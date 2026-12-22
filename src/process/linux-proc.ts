@@ -24,6 +24,84 @@ export interface LinuxProcessSnapshotEntry {
   /** Field 22 `starttime` in kernel clock ticks as a canonical unsigned decimal string. */
   startTime: string;
   name: string;
+  /** Field 24 `rss * pageSize` fallback bytes when `/proc/<pid>/smaps_rollup` is unavailable. */
+  rssBytes?: number;
+}
+
+const DEFAULT_LINUX_PAGE_SIZE = 4096;
+const AT_PAGESZ = 6n;
+let cachedLinuxPageSize: number | undefined;
+
+/**
+ * PT7: reads the kernel page size from `/proc/self/auxv` (`AT_PAGESZ`, works in distroless
+ * containers without spawning `getconf`), falling back to 4096 bytes.
+ */
+export function parseLinuxAuxvPageSize(auxv: Uint8Array, wordBytes: 4 | 8 = process.arch === "arm" || process.arch === "ia32" ? 4 : 8): number | null {
+  const entryBytes = wordBytes * 2;
+  if (auxv.byteLength < entryBytes) return null;
+  const dv = new DataView(auxv.buffer, auxv.byteOffset, auxv.byteLength);
+  for (let off = 0; off + entryBytes <= auxv.byteLength; off += entryBytes) {
+    const type = wordBytes === 8 ? dv.getBigUint64(off, true) : BigInt(dv.getUint32(off, true));
+    const val = wordBytes === 8 ? dv.getBigUint64(off + wordBytes, true) : BigInt(dv.getUint32(off + wordBytes, true));
+    if (type === AT_PAGESZ) {
+      const n = Number(val);
+      return Number.isSafeInteger(n) && n >= 4096 && n <= 65_536 && (n & (n - 1)) === 0 ? n : null;
+    }
+    if (type === 0n) break;
+  }
+  return null;
+}
+
+export function readLinuxPageSize(): number {
+  if (cachedLinuxPageSize !== undefined) return cachedLinuxPageSize;
+  try {
+    const parsed = parseLinuxAuxvPageSize(readFileSync("/proc/self/auxv"));
+    cachedLinuxPageSize = parsed ?? DEFAULT_LINUX_PAGE_SIZE;
+  } catch {
+    cachedLinuxPageSize = DEFAULT_LINUX_PAGE_SIZE;
+  }
+  return cachedLinuxPageSize;
+}
+
+/**
+ * PT7: parses `Pss:` (in KiB) from `/proc/<pid>/smaps_rollup` into bytes.
+ * Returns `null` if the line is missing or malformed.
+ */
+export function parseSmapsRollupPss(text: string): number | null {
+  const match = /^Pss:\s+(\d{1,16})\s+kB\s*$/m.exec(text);
+  if (match === null) return null;
+  const kb = Number(match[1]);
+  if (!Number.isSafeInteger(kb) || kb < 0) return null;
+  const bytes = kb * 1024;
+  return Number.isSafeInteger(bytes) ? bytes : null;
+}
+
+/**
+ * PT7: reads live proportional resident memory (`Pss` from `/proc/<pid>/smaps_rollup`) for one
+ * tracked Linux PID so shared binary/library pages are not overcounted across a tree of Bun
+ * processes; falls back to `/proc/<pid>/stat` `rss * pageSize` on kernels < 4.14 or when
+ * `smaps_rollup` cannot be read.
+ */
+export function readLinuxMemoryBytes(pid: number, fallbackRssBytes?: number): number | null {
+  if (!isValidPid(pid)) return null;
+  try {
+    const pss = parseSmapsRollupPss(readFileSync(`/proc/${pid}/smaps_rollup`, "utf8"));
+    if (pss !== null) return pss;
+  } catch {
+    // Kernel < 4.14, EACCES, or process exited concurrently -> fall back below.
+  }
+  if (fallbackRssBytes !== undefined && Number.isSafeInteger(fallbackRssBytes) && fallbackRssBytes >= 0) {
+    return fallbackRssBytes;
+  }
+  try {
+    const parsed = parseProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
+    if (parsed === null || parsed.pid !== pid || parsed.rssPages === undefined) return null;
+    if (parsed.state === "Z" || parsed.state === "X" || parsed.state === "x") return null;
+    const bytes = parsed.rssPages * readLinuxPageSize();
+    return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -36,11 +114,16 @@ export function readLinuxProcess(pid: number): LinuxProcessSnapshotEntry | null 
     const parsed = parseProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
     if (parsed === null || parsed.pid !== pid) return null;
     if (parsed.state === "Z" || parsed.state === "X" || parsed.state === "x") return null;
+    const rssBytes =
+      parsed.rssPages !== undefined && Number.isSafeInteger(parsed.rssPages * readLinuxPageSize())
+        ? parsed.rssPages * readLinuxPageSize()
+        : undefined;
     return {
       pid: parsed.pid,
       ppid: parsed.ppid,
       startTime: parsed.startTimeTicks,
       name: parsed.comm,
+      ...(rssBytes !== undefined ? { rssBytes } : {}),
     };
   } catch {
     return null;

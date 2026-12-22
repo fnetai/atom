@@ -15,6 +15,7 @@ const MAX_FIRST_ID_BYTES = 128;
 const HAS_UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
+export const PROCESS_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export type ProcessKind = "flow" | "service";
 
@@ -60,6 +61,8 @@ export interface ProcessRecord {
     readonly count: number;
     readonly names: readonly string[];
   };
+  /** PT7: live tree physical/proportional resident memory in bytes (null while unsampled or once ended). */
+  readonly memoryBytes: number | null;
   readonly ended?: number;
   readonly why?: ProcessEndReason;
   readonly exitCode?: number | null;
@@ -69,6 +72,8 @@ export interface ProcessRecord {
 }
 
 export interface StartRecordInput {
+  /** PT7: optional pre-assigned UUID id (shared from `"loading"` through `"ready"`, `"ending"`, and `"ended"`). */
+  id?: string;
   kind: ProcessKind;
   sources: ProcessSource[];
   file: string;
@@ -92,6 +97,8 @@ export interface ProcessLedger {
   addSource(id: string, source: ProcessSource): void;
   /** Updates live descendant count and deduplicated sanitized program basenames (<= 64 entries). */
   updateDescendants(id: string, count: number, rawNames: Iterable<string>): void;
+  /** PT7: updates live tree resident memory in bytes (cleared to `null` once ended). */
+  updateMemory(id: string, bytes: number | null): void;
   /** Moves an active record to the 100-entry FIFO ended ring buffer (idempotent if already ended). */
   end(id: string, info: EndRecordInput): void;
   /** Read-only clones of all currently running records. */
@@ -111,6 +118,7 @@ interface MutableRecord {
   started: number;
   descendantCount: number;
   descendantNames: string[];
+  memoryBytes: number | null;
   ended?: number;
   why?: ProcessEndReason;
   exitCode?: number | null;
@@ -217,6 +225,7 @@ function snapshotRecord(r: MutableRecord): ProcessRecord {
       count: r.descendantCount,
       names: [...r.descendantNames],
     },
+    memoryBytes: r.memoryBytes,
     ...(r.ended !== undefined ? { ended: r.ended } : {}),
     ...(r.why !== undefined ? { why: r.why } : {}),
     ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}),
@@ -235,7 +244,10 @@ export function openProcessLedger(maxEnded = MAX_ENDED_RECORDS): ProcessLedger {
   return {
     start(input) {
       const file = assertArchiveRelativeFile(input.file);
-      const id = crypto.randomUUID();
+      const id =
+        input.id !== undefined && PROCESS_UUID_RE.test(input.id) && !live.has(input.id) && !finishedById.has(input.id)
+          ? input.id
+          : crypto.randomUUID();
       const sources = new Map<string, ProcessSource>();
       for (const s of input.sources) sources.set(sourceKey(s), cloneSource(s));
       live.set(id, {
@@ -247,6 +259,7 @@ export function openProcessLedger(maxEnded = MAX_ENDED_RECORDS): ProcessLedger {
         started: input.started,
         descendantCount: 0,
         descendantNames: [],
+        memoryBytes: null,
       });
       return id;
     },
@@ -270,10 +283,17 @@ export function openProcessLedger(maxEnded = MAX_ENDED_RECORDS): ProcessLedger {
       rec.descendantNames = sanitizeDescendantNames(rawNames);
     },
 
+    updateMemory(id, bytes) {
+      const rec = live.get(id);
+      if (rec === undefined) return;
+      rec.memoryBytes = bytes !== null && Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : null;
+    },
+
     end(id, info) {
       const rec = live.get(id);
       if (rec === undefined) return;
       live.delete(id);
+      rec.memoryBytes = null;
       rec.ended = info.ended;
       rec.why = info.why;
       if (info.why === "self") {

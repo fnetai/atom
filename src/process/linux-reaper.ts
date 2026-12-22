@@ -36,6 +36,8 @@ export interface ProcStatInfo {
   state: string;
   ppid: number;
   startTimeTicks: string;
+  /** Field 24 `rss` in pages when present (used as fallback when `/proc/<pid>/smaps_rollup` is unavailable). */
+  rssPages?: number;
 }
 
 export interface ProcStatusInfo {
@@ -154,7 +156,17 @@ export function parseProcStat(content: string): ProcStatInfo | null {
   if (!TICKS_RE.test(startTimeTicks)) return null;
   const ppid = Number(ppidStr);
   if (!Number.isSafeInteger(ppid) || ppid < 0) return null;
-  return { pid, comm, state, ppid, startTimeTicks };
+  let rssPages: number | undefined;
+  if (fields.length >= 22) {
+    const rssStr = fields[21]!;
+    if (/^\d{1,20}$/.test(rssStr)) {
+      const parsedRss = Number(rssStr);
+      if (Number.isSafeInteger(parsedRss) && parsedRss >= 0) rssPages = parsedRss;
+    }
+  }
+  return rssPages !== undefined
+    ? { pid, comm, state, ppid, startTimeTicks, rssPages }
+    : { pid, comm, state, ppid, startTimeTicks };
 }
 
 /**

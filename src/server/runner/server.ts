@@ -37,6 +37,7 @@ import {
   RUNS_AT_ONCE,
   STOP_MS,
   type Call,
+  type PoolEndedProcessSnapshot,
   type PoolHeldSnapshot,
   type PoolLifecycleEvent,
   type PoolProcessSnapshot,
@@ -55,6 +56,7 @@ import { openLinuxReaper, type LinuxReaper } from "../../process/linux-reaper";
 import {
   isArchiveRelativeFile,
   openProcessLedger,
+  PROCESS_UUID_RE,
   type ProcessEndReason,
   type ProcessFirstAsker,
   type ProcessLedger,
@@ -140,6 +142,8 @@ interface RunnerActiveRun {
 }
 
 interface RunnerProcess {
+  /** PT1, PT7: single opaque UUID assigned once at `"loading"` and kept through `"ready"`, `"ending"`, and `"ended"`. */
+  readonly id: string;
   readonly key: string;
   readonly digest: string;
   readonly fileHash: string;
@@ -163,6 +167,9 @@ interface RunnerProcess {
   endReason: ProcessEndReason | null;
   byAtom: boolean;
   ended: boolean;
+  afterExitDone: boolean;
+  wakeLoad: (() => void) | null;
+  notifiedEnding: boolean;
   notifiedExit: boolean;
   ids: number;
   byChange: number;
@@ -369,6 +376,8 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
   const channels = new Set<ChannelData>();
   const seenNonces = new Map<string, number>();
   const kept = new Map<string, RunnerProcess>();
+  /** PT7: started runner processes currently running `F6` + `PT3` cleanup, visible as `state: "ending"` until `afterRootExit`. */
+  const endingById = new Map<string, RunnerProcess>();
   /** F6: the processes told to end, whose places are given up already. */
   const leaving = endings(settings.flows);
   /** PT3: all started runner processes whose `ended` (including post-exit PT3 cleanup) has not settled yet. */
@@ -418,26 +427,39 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
     return pruned;
   }
 
+  function toLiveSnapshot(one: RunnerProcess, state: "loading" | "ready" | "ending"): PoolProcessSnapshot {
+    const rec = processLedger.get(one.id);
+    const running = state === "ending" ? 0 : one.runs.size;
+    const waiting = state === "ending" ? 0 : one.waiting;
+    const byChange = state === "ending" ? 0 : one.byChange;
+    return {
+      id: one.id,
+      kind: "flow",
+      state,
+      sources: [...one.sources.values()],
+      file: one.file,
+      first: rec !== undefined ? { kind: rec.first.kind, id: rec.first.id } : { kind: one.first.kind, id: one.first.id },
+      running,
+      waiting,
+      byChange,
+      started: one.started,
+      asked: one.asked,
+      ...(state === "ready" && running === 0 && waiting === 0 ? { idleEnds: one.asked + idleMs } : {}),
+      descendants: rec !== undefined ? { count: rec.descendants.count, names: [...rec.descendants.names] } : { count: 0, names: [] },
+      memoryBytes: rec !== undefined ? rec.memoryBytes : null,
+    };
+  }
+
   function snapshot(): PoolSnapshot {
     const t = now();
     pruneHeld(t);
     const processes: PoolProcessSnapshot[] = [];
     for (const one of kept.values()) {
       if (one.ended) continue;
-      const state = one.said ? "ready" : "loading";
-      const running = one.runs.size;
-      const waiting = one.waiting;
-      processes.push({
-        state,
-        sources: [...one.sources.values()],
-        file: one.file,
-        running,
-        waiting,
-        byChange: one.byChange,
-        started: one.started,
-        asked: one.asked,
-        ...(state === "ready" && running === 0 && waiting === 0 ? { idleEnds: one.asked + idleMs } : {}),
-      });
+      processes.push(toLiveSnapshot(one, one.said ? "ready" : "loading"));
+    }
+    for (const one of endingById.values()) {
+      processes.push(toLiveSnapshot(one, "ending"));
     }
     const held: PoolHeldSnapshot[] = [];
     for (const rec of heldUntil.values()) {
@@ -445,6 +467,30 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
       held.push({ sources: [...rec.sources.values()], file: rec.file, until: rec.until });
     }
     return { limits: limitsObj(), processes, held };
+  }
+
+  function endedSummaries(): PoolEndedProcessSnapshot[] {
+    const records = processLedger.ended();
+    const out: PoolEndedProcessSnapshot[] = [];
+    for (let i = records.length - 1; i >= 0; i--) {
+      const rec = records[i]!;
+      if (rec.ended === undefined || rec.why === undefined) continue;
+      out.push({
+        id: rec.id,
+        kind: rec.kind,
+        sources: rec.sources.map(s => ({ entry: s.entry, version: s.version })),
+        file: rec.file,
+        first: { kind: rec.first.kind, id: rec.first.id },
+        started: rec.started,
+        ended: rec.ended,
+        why: rec.why,
+        ...(rec.exitCode !== undefined ? { exitCode: rec.exitCode } : {}),
+        ...(rec.signal !== undefined ? { signal: rec.signal } : {}),
+        descendants: { count: rec.descendants.count, names: [...rec.descendants.names] },
+        stray: rec.stray ?? 0,
+      });
+    }
+    return out;
   }
 
   function syncLookTimer(): void {
@@ -504,8 +550,9 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
     if (channels.size === 0) return;
     const snap = snapshot();
     const meta = processMeta();
+    const ended = endedSummaries();
     for (const ch of channels) {
-      if (!ch.closed) sendJson(ch.ws, { kind: "snapshot", event, snapshot: snap, processMeta: meta });
+      if (!ch.closed) sendJson(ch.ws, { kind: "snapshot", event, snapshot: snap, processMeta: meta, ended });
     }
   }
 
@@ -513,10 +560,27 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
     if (kept.get(one.key) === one) kept.delete(one.key);
   }
 
+  function notifyEnding(one: RunnerProcess): void {
+    if (one.notifiedEnding || one.notifiedExit) return;
+    one.notifiedEnding = true;
+    broadcastSnapshot("ending");
+  }
+
   function notifyExit(one: RunnerProcess): void {
     if (one.notifiedExit) return;
     one.notifiedExit = true;
     broadcastSnapshot("exited");
+  }
+
+  function failRunnerInFlightRuns(one: RunnerProcess): void {
+    for (const [ipcId, active] of [...one.runs]) {
+      if (active.settled) {
+        active.clearLate();
+      } else {
+        settleRun(one, ipcId, active, { kind: "failed" });
+      }
+    }
+    one.runs.clear();
   }
 
   function end(one: RunnerProcess, reason: ProcessEndReason): void {
@@ -530,8 +594,30 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
       }
     }
     forget(one);
-    leaving.end(one.process);
-    notifyExit(one);
+    one.wakeLoad?.();
+    failRunnerInFlightRuns(one);
+    if (one.process !== null) {
+      if (!one.afterExitDone) endingById.set(one.id, one);
+      leaving.end(one.process);
+      notifyEnding(one);
+    } else {
+      if (one.recordId === null && isArchiveRelativeFile(one.file)) {
+        try {
+          one.recordId = processLedger.start({
+            id: one.id,
+            kind: "flow",
+            sources: [...one.sources.values()].map(s => ({ entry: s.entry, version: s.version })),
+            file: one.file,
+            first: one.first,
+            started: one.started,
+          });
+          processLedger.end(one.recordId, { ended: now(), why: one.endReason ?? "unloadable", stray: 0 });
+        } catch {
+          // Best-effort pre-spawn ledger record.
+        }
+      }
+      notifyExit(one);
+    }
   }
 
   function finishRunEntry(one: RunnerProcess, ipcId: number, active: RunnerActiveRun): void {
@@ -591,15 +677,13 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
   function exited(one: RunnerProcess): void {
     one.ended = true;
     forget(one);
-    for (const [ipcId, active] of [...one.runs]) {
-      if (active.settled) {
-        active.clearLate();
-      } else {
-        settleRun(one, ipcId, active, { kind: "failed" });
-      }
+    failRunnerInFlightRuns(one);
+    if (one.process !== null && !one.afterExitDone) {
+      endingById.set(one.id, one);
+      notifyEnding(one);
+    } else {
+      notifyExit(one);
     }
-    one.runs.clear();
-    notifyExit(one);
     if (one.byAtom || !one.said) return;
     const t = now();
     const recent = [...(ends.get(one.key) ?? []), t].filter(when => t - when < ENDS_MS);
@@ -620,6 +704,8 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
         stray = res.stray;
       }
     } finally {
+      one.afterExitDone = true;
+      endingById.delete(one.id);
       if (recordId !== null) {
         treeFollower?.untrack(recordId);
         // PT1: a child that exits before `{ ready: true }` without F12 malformed IPC is `"unloadable"`.
@@ -634,6 +720,7 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
       // PT12: remove `<uuid>.process.json` strictly AFTER `PT3` completes (before `removeFlowDir` / `ended`).
       one.crashRemoved = true;
       if (one.folderUuid !== null) crashStore?.remove(one.folderUuid);
+      notifyExit(one);
       linuxReaper?.trigger();
     }
   }
@@ -677,7 +764,9 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
           }
         }
         forget(one);
+        if (one.process !== null && !one.afterExitDone) endingById.set(one.id, one);
         leaving.end(one.process);
+        notifyEnding(one);
         return;
       }
       const ipcId = id as number;
@@ -739,6 +828,7 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
     const loaded = new Promise<boolean>(resolve => {
       say = resolve;
     });
+    one.wakeLoad = () => say(false);
     const folderUuid = crypto.randomUUID();
     try {
       one.process = startProcess(join(runningDir, folderUuid), code, {
@@ -787,6 +877,7 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
     try {
       const initialSources = [...one.sources.values()].map(s => ({ entry: s.entry, version: s.version }));
       one.recordId = processLedger.start({
+        id: one.id,
         kind: "flow",
         sources: initialSources,
         file: one.file,
@@ -816,6 +907,7 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
     late.unref();
     const ready = await loaded;
     clearTimeout(late);
+    one.wakeLoad = null;
     if (ready) return "ready";
     if (one.byAtom || stopping) return "failed";
     heldUntil.set(one.key, { until: now() + ENDS_MS, file: one.file, sources: new Map(one.sources) });
@@ -850,10 +942,17 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
         end(idle, "evicted");
       }
       const firstAsker: ProcessFirstAsker =
-        msg.call.trigger !== undefined
-          ? { kind: "trigger", id: msg.call.trigger.id }
-          : { kind: "run", id: msg.call.run.id };
+        isObj(msg.first) &&
+        (msg.first.kind === "address" || msg.first.kind === "trigger" || msg.first.kind === "run") &&
+        typeof msg.first.id === "string" &&
+        msg.first.id.length > 0 &&
+        msg.first.id.length <= 128
+          ? { kind: msg.first.kind, id: msg.first.id }
+          : msg.call.trigger !== undefined
+            ? { kind: "trigger", id: msg.call.trigger.id }
+            : { kind: "run", id: msg.call.run.id };
       one = {
+        id: crypto.randomUUID(),
         key: msg.key,
         digest: msg.digest,
         fileHash: msg.fileHash,
@@ -877,6 +976,9 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
         endReason: null,
         byAtom: false,
         ended: false,
+        afterExitDone: false,
+        wakeLoad: null,
+        notifiedEnding: false,
         notifiedExit: false,
         ids: 0,
         byChange: 0,
@@ -1023,6 +1125,16 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
     }
   }
 
+  function handleEndProcessRequest(id: string): void {
+    if (!PROCESS_UUID_RE.test(id)) return;
+    for (const one of kept.values()) {
+      if (one.id === id && !one.ended) {
+        end(one, "person");
+        return;
+      }
+    }
+  }
+
   function handleSecretReply(ch: ChannelData, msg: Extract<AtomToRunnerMessage, { kind: "secret_reply" }>): void {
     const pending = pendingSecrets.get(msg.callbackId);
     if (pending === undefined || pending.channel !== ch) return;
@@ -1139,9 +1251,15 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
       const msg = parsed as AtomToRunnerMessage;
       switch (msg.kind) {
         case "ack":
-          // Send initial snapshot if anything is active so a reconnecting Atom sees current state.
-          if (kept.size > 0 || heldUntil.size > 0) {
-            sendJson(ws, { kind: "snapshot", event: "ready", snapshot: snapshot(), processMeta: processMeta() });
+          // Send initial snapshot if anything is active or recently ended so a reconnecting Atom sees current state.
+          if (kept.size > 0 || endingById.size > 0 || heldUntil.size > 0 || processLedger.ended().length > 0) {
+            sendJson(ws, {
+              kind: "snapshot",
+              event: "ready",
+              snapshot: snapshot(),
+              processMeta: processMeta(),
+              ended: endedSummaries(),
+            });
           }
           return;
         case "run":
@@ -1179,6 +1297,9 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
           if (Array.isArray(msg.keys) && msg.keys.every(k => typeof k === "string")) {
             handleEvictRequest(msg.keys);
           }
+          return;
+        case "end_process":
+          if (typeof msg.id === "string") handleEndProcessRequest(msg.id);
           return;
         case "secret_reply":
           if (typeof msg.callbackId === "string") handleSecretReply(ch, msg);

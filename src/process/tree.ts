@@ -7,8 +7,15 @@
 import { realpathSync } from "node:fs";
 import { isAbsolute, resolve, sep } from "node:path";
 import type { Log } from "../server/serve";
-import { attributeLinuxAdoptedChild, readLinuxProcess, snapshotLinuxProcesses } from "./linux-proc";
-import { bindMacLibSystem, probeMacFlavor17, readMacProcess, snapshotMacProcesses, type MacLibSystem } from "./macos-proc";
+import { attributeLinuxAdoptedChild, readLinuxMemoryBytes, readLinuxProcess, snapshotLinuxProcesses } from "./linux-proc";
+import {
+  bindMacLibSystem,
+  probeMacFlavor17,
+  readMacMemoryBytes,
+  readMacProcess,
+  snapshotMacProcesses,
+  type MacLibSystem,
+} from "./macos-proc";
 import type { ProcessLedger } from "./records";
 import { isDirectChild, isValidPid } from "./spawn";
 
@@ -33,6 +40,8 @@ export interface ProcessSnapshotRow {
   name: string;
   /** True when the OS reports the process as an unreaped zombie (never tracked as live). */
   zombie?: boolean;
+  /** Linux fallback `rss * pageSize` bytes parsed from `/proc/<pid>/stat` (avoids a second stat open). */
+  rssBytes?: number;
 }
 
 export interface TrackedDescendant {
@@ -47,6 +56,8 @@ export interface TreeOsAdapter {
   readonly useFlavor17: boolean;
   readProcess(pid: number): ProcessSnapshotRow | null;
   snapshot(): ProcessSnapshotRow[];
+  /** PT7: reads live physical/proportional resident memory in bytes for one tracked PID. */
+  readMemoryBytes?(pid: number, fallbackRssBytes?: number): number | null;
   /** Linux positive attribution hook for adopted children (`PPid === selfPid`). */
   attributeAdopted?(pid: number, folderToTreeId: ReadonlyMap<string, string>): string | null;
 }
@@ -170,6 +181,7 @@ function buildDefaultOsAdapter(
         useFlavor17: flavor17,
         readProcess: pid => readMacProcess(pid, flavor17, lib),
         snapshot: () => snapshotMacProcesses(flavor17, lib),
+        readMemoryBytes: pid => readMacMemoryBytes(pid, lib),
       },
     };
   }
@@ -181,6 +193,7 @@ function buildDefaultOsAdapter(
         useFlavor17: false,
         readProcess: pid => readLinuxProcess(pid),
         snapshot: () => snapshotLinuxProcesses(),
+        readMemoryBytes: (pid, fallbackRssBytes) => readLinuxMemoryBytes(pid, fallbackRssBytes),
         attributeAdopted: (pid, folders) => attributeLinuxAdoptedChild(pid, folders),
       },
     };
@@ -527,12 +540,31 @@ export function openTreeFollower(options: TreeFollowerOptions): TreeFollower {
       }
     }
 
-    // Step 4: publish descendant counts & deduplicated sanitized basenames to PT1 ledger (and notify PT12 on change).
+    // Step 4: publish descendant counts, basenames, and live tree memory to PT1 ledger (and notify PT12 on change).
     let scheduledRetry = false;
     for (const tree of trees.values()) {
       const names: string[] = [];
       for (const d of tree.descendants.values()) names.push(d.name);
       options.ledger.updateDescendants(tree.recordId, tree.descendants.size, names);
+      if (adapter.readMemoryBytes !== undefined) {
+        let totalBytes = 0;
+        let sampledAny = false;
+        if (rootAliveByTree.get(tree.recordId)) {
+          const rootMem = adapter.readMemoryBytes(tree.rootPid, byPid.get(tree.rootPid)?.rssBytes);
+          if (rootMem !== null && Number.isSafeInteger(rootMem) && rootMem >= 0) {
+            totalBytes += rootMem;
+            sampledAny = true;
+          }
+        }
+        for (const pid of tree.descendants.keys()) {
+          const descMem = adapter.readMemoryBytes(pid, byPid.get(pid)?.rssBytes);
+          if (descMem !== null && Number.isSafeInteger(descMem) && descMem >= 0) {
+            totalBytes += descMem;
+            sampledAny = true;
+          }
+        }
+        options.ledger.updateMemory(tree.recordId, sampledAny ? totalBytes : null);
+      }
       if (tree.onDescendantsChanged !== undefined) {
         const list = [...tree.descendants.values()];
         const sig = list
@@ -596,6 +628,12 @@ export function openTreeFollower(options: TreeFollowerOptions): TreeFollower {
       };
       trees.set(input.recordId, state);
       if (folder !== null) folderToTreeId.set(folder, input.recordId);
+      if (!initialZombie && adapter.readMemoryBytes !== undefined) {
+        const initialMem = adapter.readMemoryBytes(input.rootPid, initial?.rssBytes);
+        if (initialMem !== null && Number.isSafeInteger(initialMem) && initialMem >= 0) {
+          options.ledger.updateMemory(input.recordId, initialMem);
+        }
+      }
       syncSharedTimer();
     },
 
