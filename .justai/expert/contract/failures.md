@@ -327,6 +327,6 @@ The `avioos` command (`src/cli/`, DI1) has failures of its own that are not in t
 | `release.not_newer` | a `release.json` whose version is not newer than the running program | DI7 |
 | `release.channel` | a `release.json` for another channel, or switching to or from `dev` with `avioos channel` | DI7, DI9 |
 | `release.digest` | a downloaded archive whose SHA-256 does not match the verified `release.json`, or a macOS `.zip` failing structural safety or exact `unpacked_size` checks | DI7, DI15 |
-| `confirm.missing` | a destructive command (`profile remove --remove-data`, `rollback --store`, `uninstall --remove-data`) without the typed confirmation (or `--yes` with `--json`) | DI3, DI10, DI13 |
+| `confirm.missing` | a destructive command (`profile remove --remove-data`, `rollback --store`, `uninstall --remove-data`) without the typed confirmation (or `--yes` with `--json`), or a `rollback --store` whose data or copy is no longer what the question showed | DI3, DI10, DI13 |
 | `token.missing` | a command that speaks to an Atom (including `avioos mcp`, MC3) when the profile has no stored token yet (`avioos login`) | DI8, MC3 |
 | `response.invalid` | a malformed or hostile welcome token, approval id, approval code, or returned key answered by a server (`avioos start`, `open`, `recover`, `login`, `key create`) | OW5, OW6, OW13 |

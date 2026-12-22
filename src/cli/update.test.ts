@@ -415,6 +415,8 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       },
     });
     const on = new Set<string>();
+    /** What the newer version still does as it is told to stop. */
+    let atStop = (_unit: string) => {};
     const ctx: DispatchContext = {
       env,
       platform: "linux",
@@ -424,7 +426,10 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       runner: mockRunner((cmd, args) => {
         const unit = args.at(-1)!;
         if (cmd === "systemctl" && args[1] === "start") on.add(unit);
-        if (cmd === "systemctl" && args[1] === "stop") on.delete(unit);
+        if (cmd === "systemctl" && args[1] === "stop") {
+          on.delete(unit);
+          atStop(unit);
+        }
         return { exitCode: 0, stdout: args[1] === "show" ? (on.has(unit) ? "ActiveState=active\nMainPID=9\n" : "ActiveState=inactive\nMainPID=0\n") : "" };
       }).runner,
       isHomebrew: false,
@@ -615,9 +620,69 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
         expect(back.stdout).toContain("Stopped now: same.");
         expect(back.stdout).toContain("Started by hand, and still running as the newer version: ahead.");
       }
+      newer();
+      expect(JSON.parse((await dispatch(["rollback", "--json"], ctx)).stdout)).toEqual({ from: "2.0.0", to: "1.0.0", store: "kept", stopped: ["same"], by_hand: ["ahead"] });
     } finally {
       await byHand.stop(true);
     }
+
+    // The upgrade that is under way ends as its profile stops: only then is it decided. A person was told that this data stays, and
+    // is asked again; with `--json` the copy is put back.
+    const endsUpgrade = (unit: string) => {
+      if (unit === "avioos@ahead.service") write(storeOf("ahead"), FORMAT + 1, "upgraded as it stopped");
+    };
+    readable();
+    atStop = endsUpgrade;
+    const late = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
+    expect(asked).toContain("  - ahead: the data stays as it is");
+    expect([late.exitCode, late.stderr.includes("has changed since you were asked"), program(), noteOf("ahead")]).toEqual([EXIT_FAIL, true, "newer", "upgraded as it stopped"]);
+    readable();
+    const lateJson = await dispatch(["rollback", "--store", "--yes", "--json"], ctx);
+    expect([JSON.parse(lateJson.stdout).store, noteOf("ahead"), noteOf("same")]).toEqual(["put back", "before the update", "today"]);
+    atStop = () => {};
+
+    // Another copy than the one that was shown is not put back, nor is a store that was said to stay left to an older version that cannot read it.
+    asBefore();
+    const shown = `${storeOf("ahead")}.format-${FORMAT}.copy`;
+    const swapped = await dispatch(["rollback", "--store"], {
+      ...ctx,
+      io: answers("rollback", () => {
+        write(shown, FORMAT, "another copy");
+        utimesSync(shown, new Date("2026-02-02T02:02:02Z"), new Date("2026-02-02T02:02:02Z"));
+      }),
+    });
+    expect([swapped.exitCode, program(), noteOf("ahead")]).toEqual([EXIT_FAIL, "newer", "today"]);
+    readable();
+    const uncopied = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback", () => write(storeOf("same"), FORMAT + 1, "upgraded, no copy")) });
+    expect([uncopied.exitCode, program(), noteOf("same")]).toEqual([EXIT_FAIL, "newer", "upgraded, no copy"]);
+
+    // A store that this user may not read has data in it, and so has one whose first page is still in its log.
+    asBefore();
+    if (process.getuid?.() !== 0) {
+      chmodSync(storeOf("ahead"), 0);
+      const closed = await dispatch(["rollback", "--store", "--yes", "--json"], ctx);
+      chmodSync(storeOf("ahead"), 0o600);
+      expect([closed.exitCode, closed.stderr.includes("(you may not read it)"), program(), noteOf("ahead")]).toEqual([EXIT_FAIL, true, "newer", "today"]);
+    }
+    renameSync(storeOf("ahead"), `${storeOf("ahead")}.aside`);
+    writeFileSync(storeOf("ahead"), "");
+    writeFileSync(`${storeOf("ahead")}-wal`, "a log");
+    expect((await dispatch(["rollback", "--store", "--yes", "--json"], ctx)).exitCode).toBe(EXIT_FAIL);
+    expect(statSync(storeOf("ahead")).size).toBe(0);
+    rmSync(`${storeOf("ahead")}-wal`);
+    renameSync(`${storeOf("ahead")}.aside`, storeOf("ahead"));
+
+    // One in PostgreSQL is not changed here, and is named where it is off.
+    readable();
+    const settingsFile = join(profileDir("same", env, "linux"), "settings.json");
+    const settings = readFileSync(settingsFile, "utf8");
+    writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(settings), store: "postgres://db.example/avioos" }));
+    const elsewhere = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
+    expect(asked).toContain("  - same: the data is in PostgreSQL and is not changed here\n");
+    expect([elsewhere.exitCode, elsewhere.stdout.includes("Stopped now: ahead, same.")]).toEqual([EXIT_OK, true]);
+    newer();
+    expect(JSON.parse((await dispatch(["rollback", "--json"], ctx)).stdout).stopped).toEqual(["ahead", "same"]);
+    writeFileSync(settingsFile, settings);
 
     // A copy that cannot be used is told before anything is asked, with what to do.
     asBefore();
@@ -627,7 +692,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     const unusable = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
     expect([unusable.exitCode, asked, program(), noteOf("ahead")]).toEqual([EXIT_FAIL, "", "newer", "today"]);
     expect(unusable.stderr).toContain(`cannot be used, so nothing was changed: ${copy}. Move it away and run this again.`);
-  });
+  }, 30_000);
 
   test("DI10 on macOS a profile that launchctl does not load again is named, and keeps none of the others from its restart", () => {
     const home = join(tmpRoot, "says-mac");

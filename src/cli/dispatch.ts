@@ -1346,9 +1346,9 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         isManaged: ctx.isManaged,
         appleTeamId: ctx.appleTeamId,
       });
-      const { start, newerStore, noCopy } = outcome.off;
+      const { start, newerStore, noCopy, byHand: runsOn } = outcome.off;
       const stopped = [...start, ...newerStore, ...noCopy];
-      const out = { from: outcome.from, to: outcome.to, store: outcome.store, ...(stopped.length > 0 ? { stopped } : {}) };
+      const out = { from: outcome.from, to: outcome.to, store: outcome.store, ...(stopped.length > 0 ? { stopped } : {}), ...(runsOn.length > 0 ? { by_hand: runsOn } : {}) };
       if (json) return jsonOut(out);
       const said = offSaid(outcome.off);
       return ok(`Rolled back avioos from ${outcome.from} to ${outcome.to} (store: ${outcome.store}).${said === "" ? "" : `\n${said}`}\n`);
