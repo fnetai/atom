@@ -127,6 +127,8 @@ export function Find() {
   const [error, setError] = useState<{ text: string; retryable: boolean } | null>(null);
   // SC7: the key of the chosen item, never its place: an item that comes later moves places. `null`: none yet for these words, so the first.
   const [chosen, setChosen] = useState<string | null>(null);
+  // How it was chosen: with the arrow keys; as the first; or as the first of the atoms still shown of the words before, until the answer to these comes.
+  const how = useRef<"keys" | "first" | "older">("first");
 
   const inputRef = useRef<HTMLInputElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -353,23 +355,34 @@ export function Find() {
   }
 
   // SC7: what is shown as chosen stays chosen while the list changes around it, also the first that nobody chose with a key: an
-  // answer that comes late never takes Enter from it. Only a first atom of the words typed before is not kept: the answer to
-  // these words may put another before it. Where the chosen item itself goes, the first is chosen.
+  // answer that comes late never takes Enter from it. Only a first atom of the words typed before gives way: to the first atom
+  // of the answer to these, and to nothing else. Where the chosen item itself goes, the first is chosen.
   const placeOf = (key: string | null) => Math.max(0, items.findIndex(item => item.key === key));
   const safeActive = items.length > 0 ? placeOf(chosen) : -1;
   useLayoutEffect(() => {
-    if (chosen !== null && items.some(item => item.key === chosen)) return;
-    const first = items[0];
-    const next = first !== undefined && (first.group !== "atoms" || foundFor === trimmed) ? first.key : null;
-    if (next !== chosen) setChosen(next);
+    const answered = how.current === "older" && foundFor === trimmed;
+    if (chosen !== null && !answered && items.some(item => item.key === chosen)) return;
+    const first = (answered ? items.find(item => item.group === "atoms") : undefined) ?? items[0];
+    how.current = first?.group === "atoms" && foundFor !== trimmed ? "older" : "first";
+    if ((first?.key ?? null) !== chosen) setChosen(first?.key ?? null);
   });
   const activeId = safeActive >= 0 ? optionId(items[safeActive]!) : undefined;
 
-  // Keep the chosen option in view: when another is chosen, and when others come or go before it.
+  // Keep the chosen option in view: when another is chosen, and, where the arrow keys chose it, when others come or go before
+  // it. A list that a finger scrolled is left where it is.
+  const shown = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (activeId === undefined) return;
+    const another = shown.current !== activeId;
+    shown.current = activeId;
+    if (activeId === undefined || (!another && how.current !== "keys")) return;
     document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
   }, [activeId, safeActive]);
+
+  /** SC7: other words choose the first again. */
+  const chooseFirst = () => {
+    how.current = "first";
+    setChosen(null);
+  };
 
   const choose = (item: FindItem) => {
     navigatedRef.current = true;
@@ -381,10 +394,12 @@ export function Find() {
     if (event.key === "ArrowDown") {
       if (items.length === 0) return;
       event.preventDefault();
+      how.current = "keys";
       setChosen(key => items[(placeOf(key) + 1) % items.length]!.key);
     } else if (event.key === "ArrowUp") {
       if (items.length === 0) return;
       event.preventDefault();
+      how.current = "keys";
       setChosen(key => items[(placeOf(key) - 1 + items.length) % items.length]!.key);
     } else if (event.key === "Enter") {
       if (safeActive >= 0 && items[safeActive]) {
@@ -432,7 +447,7 @@ export function Find() {
               onInput={event => {
                 const typed = (event.target as HTMLInputElement).value;
                 setAttempt(0);
-                if (typed.trim() !== trimmed) setChosen(null);
+                if (typed.trim() !== trimmed) chooseFirst();
                 setQuery(typed);
               }}
               onKeyDown={onInputKeyDown}
@@ -442,7 +457,7 @@ export function Find() {
                 label="Clear search"
                 onClick={() => {
                   setAttempt(0);
-                  setChosen(null);
+                  chooseFirst();
                   setQuery("");
                   inputRef.current?.focus();
                 }}

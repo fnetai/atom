@@ -79,6 +79,7 @@ beforeAll(async () => {
     ids.work = (await tx.create({ parent_id: mine, doc: { name: "Work", type: "atom.folder" } })).id;
     ids.report = (await tx.create({ parent_id: ids.work, doc: { name: "Quarterly Report", type: "atom" } })).id;
     await tx.create({ parent_id: ids.work, doc: { name: "All hands", type: "atom" } });
+    for (let i = 1; i <= 12; i++) await tx.create({ parent_id: ids.work, doc: { name: `Allotment ${i}`, type: "atom" } });
     ids.turkish = (await tx.create({ parent_id: ids.work, doc: { name: "Işık Ölçümleri", type: "atom" } })).id;
     // SR9: searchable note type and atoms for text passage, MK13 RTL override + markup, and near match
     const types = (await tx.byUrn("types"))!;
@@ -473,7 +474,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     await page!.go(origin);
     expect(await page!.until(`document.querySelector(".side-search") && document.querySelector(".app")`)).toBe(true);
     // The agents' answer is held back until it is let go, so that `Stop all agents` comes late, between the places and the apps; and, when told to, a search's.
-    await page!.evaluate(`(() => {
+    const HOLD = `(() => {
       const real = window.fetch.bind(window);
       const held = (window.heldBack = { real, agents: null, search: null, holdSearch: false });
       window.fetch = (url, init) => {
@@ -485,7 +486,8 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
         if (url === "/api/v1/search" && held.holdSearch) return new Promise((resolve, reject) => (held.search = () => real(url, init).then(resolve, reject)));
         return real(url, init);
       };
-    })()`);
+    })()`;
+    await page!.evaluate(HOLD);
     const titles = `[...document.querySelectorAll('[role="option"] .row-title')].map(e => e.textContent.trim())`;
     const chosenIs = (title: string) => `document.getElementById(document.querySelector(".find-input").getAttribute("aria-activedescendant"))?.querySelector(".row-title")?.textContent?.trim() === ${JSON.stringify(title)}`;
     const chosen = () => page!.evaluate<string>(`document.getElementById(document.querySelector(".find-input").getAttribute("aria-activedescendant")).querySelector(".row-title").textContent.trim()`);
@@ -538,6 +540,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       expect(await page!.until(`!(${chosenIs("Home")})`)).toBe(true);
       const second = await chosen();
       await typeInFind("e ");
+      // timer-wait: let a choice wrongly reset by the space be drawn
       await Bun.sleep(50);
       expect(await chosen()).toBe(second);
       expect(await page!.press("Clear search")).toBe(true);
@@ -564,13 +567,63 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       await letGo();
       expect(await page!.until(`${titles}.length > 0 && ${titles}.every(t => t.startsWith("bulk-match-0"))`)).toBe(true);
       expect(await chosen()).toBe(has.at(-1)!);
-      // ... and where it goes, the first is chosen, and the one that went does not come back as chosen.
+      // ... and where it goes, the first is chosen.
       await typeInFind("bulk-match-1");
       await choose(has.at(-1)!);
       await letGo();
       expect(await page!.until(`${titles}.length > 0 && ${titles}.every(t => t.startsWith("bulk-match-1"))`)).toBe(true);
       expect(await chosen()).toBe((await page!.evaluate<string[]>(titles))[0]!);
+      await page!.evaluate(`window.heldBack.holdSearch = false`);
       await closed();
+
+      // A first atom of the words before gives way to the first atom of the answer to these, also where the answer has it too ...
+      await opened();
+      await typeInFind("harbor");
+      expect(await page!.until(chosenIs("harbor log"))).toBe(true);
+      await page!.evaluate(`window.heldBack.holdSearch = true`);
+      await typeInFind("beacon");
+      expect(await page!.until(`window.heldBack.search !== null`)).toBe(true);
+      expect(await chosen()).toBe("harbor log");
+      await letGo();
+      expect(await page!.until(chosenIs("beacon tower"))).toBe(true);
+      expect(await page!.evaluate<string[]>(titles)).toContain("harbor log");
+      // ... and to nothing else that comes before that answer.
+      await page!.evaluate(`window.heldBack.holdSearch = false`);
+      await typeInFind("al");
+      expect(await page!.until(`${titles}.includes("All hands")`)).toBe(true);
+      const older = await chosen();
+      await page!.evaluate(`window.heldBack.holdSearch = true`);
+      await typeInFind("all");
+      expect(await page!.until(`window.heldBack.search !== null`)).toBe(true);
+      await late();
+      expect((await page!.evaluate<string[]>(titles))[0]).toBe("Stop all agents");
+      expect(await chosen()).toBe(older);
+      await letGo();
+      expect(await page!.until(`!document.querySelector(".find-box .waiting")`)).toBe(true);
+      expect(await chosen()).toBe((await page!.evaluate<string[]>(titles))[1]!);
+      await page!.evaluate(`window.heldBack.holdSearch = false`);
+      await closed();
+
+      // A list that a finger scrolled is left where it is by what comes late: the row under the finger stays under it.
+      await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 480, deviceScaleFactor: 2, mobile: true });
+      try {
+        await page!.go(origin);
+        expect(await page!.until(`document.querySelector('.top-bar button[aria-label="Search"]')`)).toBe(true);
+        await page!.evaluate(HOLD);
+        await page!.evaluate(`document.querySelector('.top-bar button[aria-label="Search"]').click()`);
+        expect(await page!.until(`document.querySelector(".find-box") && window.heldBack.agents !== null`)).toBe(true);
+        await typeInFind("all");
+        expect(await page!.until(`${titles}.includes("Allotment 12")`)).toBe(true);
+        const row = `[...document.querySelectorAll('[role="option"]')].find(e => e.querySelector(".row-title").textContent.trim() === "Allotment 12")`;
+        await page!.evaluate(`${row}.scrollIntoView({ block: "center" })`);
+        const at = await page!.evaluate<number>(`${row}.getBoundingClientRect().top`);
+        await late();
+        await page!.evaluate(`new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`);
+        expect(Math.abs((await page!.evaluate<number>(`${row}.getBoundingClientRect().top`)) - at)).toBeLessThan(2);
+        await closed();
+      } finally {
+        await page!.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      }
     } finally {
       await page!.evaluate(`window.fetch = window.heldBack.real; delete window.heldBack`);
     }
