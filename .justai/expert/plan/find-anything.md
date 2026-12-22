@@ -421,8 +421,8 @@ Verified from `https://api.github.com/repos/qdrant/qdrant/releases/latest` (publ
     flag is set on the source).
   - **Clean environment & process group:** `Bun.spawn` with stripped `env` (no `AVIOOS_KEY`, no
     `AVIOOS_STORE`, no DB credentials; only explicit `QDRANT__*` vars), `detached: true`,
-    `stdin: "ignore"`, stdout/stderr routed to bounded/rotated profile logs (**never exposed on
-    `AC5`/`/api/v1` and never containing API keys or atom text**), `exited`-guarded
+    `stdin: "ignore"`, stdout/stderr kept in memory only, the last 64 KiB, for an administrator who
+    proves it again (`PT6` in `processes.md`; **never on disk, never on `AC5`**), `exited`-guarded
     process-group kill (avoiding PID reuse as `kill` in `src/server/flows/process.ts` does) with **graceful `SIGTERM` →
     timeout → `SIGKILL` fallback** (as `process.ts` does for flows, `F6`), plus bounded crash-loop backoff.
   - **Data directory:** host-allocated `<profile>/services/<source_id>/<pkg_id>/qdrant/` (`0700`),
@@ -831,6 +831,7 @@ the package-store contract and Package Store Part 6 (`search.provider`, `embedde
 ## Related
 
 - `store-and-repositories.md`: package store ("Store"), repositories, keys, manifest, contribution points, `PK14` full trust, and activation on demand (`PK1`–`PK22`, PR `#252`)
+- `processes.md`: how a service is started, checked, limited and ended (`PT4`–`PT12`)
 - `../contract/the-search.md`: today's word index, accent stripping, typo tier, passages, rate limit (`SR1`–`SR12`)
 - `../contract/the-shell-screens.md`: `⌘K` box, `POST /api/v1/search`, `findAs`, formats 4–8 (`SC6`–`SC13`)
 - `../contract/the-files.md`: One tree and Files (`FL1`–`FL4`, `FL9`, `FL11`–`FL12`, `FL17`, Formats 12–13)
