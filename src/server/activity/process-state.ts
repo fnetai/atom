@@ -129,10 +129,13 @@ function sanitizeSources(raw: unknown): Array<{ entry: Id; version: string }> | 
   return out;
 }
 
+// Reject C0/C1 control chars, DEL, BiDi overrides/isolates, and Unicode line separators in opaque IDs.
+const FIRST_ID_UNSAFE_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+
 function sanitizeFirst(raw: unknown): ProcessFirstAsker | null {
   if (!isPlainObject(raw)) return null;
   if (typeof raw.kind !== "string" || !FIRST_KINDS.has(raw.kind as ProcessFirstAsker["kind"])) return null;
-  if (!isSafeText(raw.id, MAX_FIRST_ID_LEN)) return null;
+  if (!isSafeText(raw.id, MAX_FIRST_ID_LEN) || FIRST_ID_UNSAFE_RE.test(raw.id)) return null;
   return { kind: raw.kind as ProcessFirstAsker["kind"], id: raw.id };
 }
 

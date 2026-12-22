@@ -825,7 +825,9 @@ export function openFlows(at: Keeping): Flows {
         }
       }
       forget(one);
+      if (one.process !== null && !one.afterExitDone) endingById.set(one.id, one);
       leaving.end(one.process);
+      notifyEnding(one);
       return;
     }
     // An answer to no run that is on its way is thrown away; one to a run whose time passed has nobody to tell.

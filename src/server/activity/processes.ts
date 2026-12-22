@@ -153,11 +153,18 @@ export function listActivityProcesses(at: ProcessesActivityDeps): Handler {
               const found = await runOf(tx, first.id);
               if (found !== null) {
                 const run = runIn(found.run);
-                const srcPlace = await access.getPlace(run.source);
-                if (srcPlace !== null && !(await access.isSecretPlace(srcPlace))) {
-                  const readable = (await access.canPlace(srcPlace, "atom.get", true)) === true;
-                  if (readable) {
-                    out = { kind: "run", id: first.id, name: srcPlace.name, openable: true };
+                const triggerRootOk =
+                  run.how !== "trigger" ||
+                  (triggersRoot !== null &&
+                    (await access.canPlace(triggersRoot, "atom.get", true)) === true &&
+                    (await access.canPlace(triggersRoot, "atom.list", true)) === true);
+                if (triggerRootOk) {
+                  const srcPlace = await access.getPlace(run.source);
+                  if (srcPlace !== null && !(await access.isSecretPlace(srcPlace))) {
+                    const readable = (await access.canPlace(srcPlace, "atom.get", true)) === true;
+                    if (readable) {
+                      out = { kind: "run", id: first.id, name: srcPlace.name, openable: true };
+                    }
                   }
                 }
               }
@@ -220,26 +227,31 @@ export function listActivityProcesses(at: ProcessesActivityDeps): Handler {
           });
           for (const p of parsed.processes) {
             const localMatch = isLocalOwned ? localById.get(p.id) : undefined;
-            const sources = localMatch !== undefined ? localMatch.sources : p.sources;
-            const output = isLocalOwned ? (localMatch?.output ?? "empty") : "remote";
-            const canEnd = isAdminSession && p.state !== "ending" && isLocalOwned;
+            const live = localMatch ?? p;
+            const output =
+              localMatch !== undefined
+                ? (localMatch.output ?? "empty")
+                : isLocalOwned && at.flows.runnerReplicaId === undefined
+                  ? "empty"
+                  : "remote";
+            const canEnd = isAdminSession && localMatch !== undefined && localMatch.state !== "ending";
             const canReadOutput = isAdminSession && output === "available";
             processes.push({
-              id: p.id,
+              id: live.id,
               replica: row.replicaId,
-              kind: p.kind,
-              state: p.state,
-              sources: await mapSources(sources),
-              file: p.file,
-              first: await resolveFirst(p.first),
-              running: p.running,
-              waiting: p.waiting,
-              by_change: p.byChange,
-              started: iso(p.started),
-              asked: iso(p.asked),
-              ...(p.idleEnds !== undefined ? { idle_ends: iso(p.idleEnds) } : {}),
-              descendants: { count: p.descendants.count, names: [...p.descendants.names] },
-              memory_bytes: p.memoryBytes,
+              kind: live.kind,
+              state: live.state,
+              sources: await mapSources(live.sources),
+              file: live.file,
+              first: await resolveFirst(live.first),
+              running: live.running,
+              waiting: live.waiting,
+              by_change: live.byChange,
+              started: iso(live.started),
+              asked: iso(live.asked),
+              ...(live.idleEnds !== undefined ? { idle_ends: iso(live.idleEnds) } : {}),
+              descendants: { count: live.descendants.count, names: [...live.descendants.names] },
+              memory_bytes: live.memoryBytes,
               output,
               can_end: canEnd,
               can_read_output: canReadOutput,
@@ -352,12 +364,12 @@ export function endActivityProcess(at: ProcessesActivityDeps): Handler {
     if (!(await at.kernel.reading(tx => isActiveAdministrator(tx, asker)))) {
       throw new AtomError("permission.denied", "system.get");
     }
-    // 6. Body size (<= 1 KiB) & shape (empty or `{}`), plus strict UUID `:id` validation.
-    await readEndBody(req);
+    // 6. Strict UUID `:id` validation before reading the body, then body size (<= 1 KiB) & shape (empty or `{}`).
     const id = params.id ?? "";
     if (!PROCESS_UUID_RE.test(id)) {
       throw new AtomError("input.invalid", "invalid process id");
     }
+    await readEndBody(req);
     // 7. Direct post-body re-verification of wall-clock session standing & active administrator.
     const endedBy = await at.kernel.reading(async tx => {
       if (asker.session === undefined || !(await sessionStandsByDigest(tx, asker.session))) {

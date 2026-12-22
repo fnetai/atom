@@ -488,7 +488,8 @@ export function openRemoteFlows(at: RemoteFlowsOptions): Flows {
         return;
       }
       case "snapshot": {
-        if (typeof msg.event !== "string" || !LIFECYCLE_EVENTS.has(msg.event)) return;
+        const hasEvent = msg.event !== undefined;
+        if (hasEvent && (typeof msg.event !== "string" || !LIFECYCLE_EVENTS.has(msg.event))) return;
         const clean = sanitizeProcessSnapshot(msg.snapshot);
         if (clean === null) {
           at.log?.error("flow runner sent an invalid or oversized process snapshot; ignored");
@@ -507,7 +508,7 @@ export function openRemoteFlows(at: RemoteFlowsOptions): Flows {
         if (msg.ended !== undefined) {
           remoteEnded = sanitizeRunnerEnded(msg.ended);
         }
-        emitLifecycle(msg.event);
+        if (hasEvent) emitLifecycle(msg.event as PoolLifecycleEvent);
         return;
       }
       default:

@@ -545,6 +545,8 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
     return out;
   }
 
+  let metadataQueued = false;
+
   function broadcastSnapshot(event: PoolLifecycleEvent): void {
     syncLookTimer();
     if (channels.size === 0) return;
@@ -554,6 +556,26 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
     for (const ch of channels) {
       if (!ch.closed) sendJson(ch.ws, { kind: "snapshot", event, snapshot: snap, processMeta: meta, ended });
     }
+  }
+
+  /**
+   * Coalesced metadata-only snapshot push (zero extra timers per DI14, omitted `event` so Atom's
+   * AC6 `watch: { activity: true }` nudges never fire per request). Keeps Atom's live `running`,
+   * `waiting`, `idle_ends`, `descendants`, and `memory_bytes` accurate for `AC5` and `PT7` End.
+   */
+  function broadcastMetadata(): void {
+    if (stopping || channels.size === 0 || metadataQueued) return;
+    metadataQueued = true;
+    queueMicrotask(() => {
+      metadataQueued = false;
+      if (stopping || channels.size === 0) return;
+      const snap = snapshot();
+      const meta = processMeta();
+      const ended = endedSummaries();
+      for (const ch of channels) {
+        if (!ch.closed) sendJson(ch.ws, { kind: "snapshot", snapshot: snap, processMeta: meta, ended });
+      }
+    });
   }
 
   function forget(one: RunnerProcess): void {
@@ -631,6 +653,7 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
     for (const [cbId, pending] of pendingSecrets) {
       if (pending.active === active) pendingSecrets.delete(cbId);
     }
+    if (!one.ended) broadcastMetadata();
     checkDrained();
   }
 
@@ -742,6 +765,7 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
       }
     }
     linuxReaper?.trigger();
+    if (kept.size > 0) broadcastMetadata();
     syncLookTimer();
   }
 
@@ -804,7 +828,9 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
         }
       }
       forget(one);
+      if (one.process !== null && !one.afterExitDone) endingById.set(one.id, one);
       leaving.end(one.process);
+      notifyEnding(one);
       return;
     }
     const active = one.runs.get(answer.id);
@@ -1006,6 +1032,7 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
       processLedger.addSource(proc.recordId, { entry: msg.entry, version: msg.version });
     }
     proc.waiting++;
+    if (!proc.said) broadcastMetadata();
 
     void (async () => {
       let abortedWhileWaiting = false;
@@ -1029,6 +1056,7 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
       }
       if (state !== "ready" || abortedWhileWaiting || proc.ended || proc.process === null || ch.closed) {
         if (msg.byChange) proc.byChange = Math.max(0, proc.byChange - 1);
+        if (!proc.ended) broadcastMetadata();
         if (!ch.closed) {
           sendJson(ch.ws, {
             kind: "result",
@@ -1069,6 +1097,7 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
       proc.runs.set(ipcId, active);
       runsByReqId.set(msg.reqId, { one: proc, ipcId, active });
       if (proc.recordId !== null) treeFollower?.onRunStarted(proc.recordId);
+      broadcastMetadata();
       const call = msg.call;
       proc.process.send({
         id: ipcId,
@@ -1093,6 +1122,7 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
     for (const [cbId, pending] of pendingSecrets) {
       if (pending.active === active) pendingSecrets.delete(cbId);
     }
+    if (!one.ended) broadcastMetadata();
     checkDrained();
   }
 
@@ -1418,7 +1448,13 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
     throw error;
   }
 
-  const activeTreeFollower = openTreeFollower({ ledger: processLedger, log });
+  const activeTreeFollower = openTreeFollower({
+    ledger: processLedger,
+    log,
+    onScan: () => {
+      if (kept.size > 0) broadcastMetadata();
+    },
+  });
   treeFollower = activeTreeFollower;
   // PT12: write crash records ONLY when `AVIOOS_CACHE` is persistent (never ephemeral temp cache).
   if (settings.cache !== null) {

@@ -1636,28 +1636,48 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
       runner.treeFollower.lookNow(activeRec.id);
       const procId = activeRec.id;
 
+      // Idle runner process propagates running=0, waiting=0, idleEnds, and live descendants to Atom (no stale ready snapshot!).
+      const waitIdle = performance.now() + 2_000;
+      while (
+        performance.now() < waitIdle &&
+        ((atom.flows.snapshot().processes[0]?.descendants.count ?? 0) < 1 ||
+          atom.flows.snapshot().processes[0]?.idleEnds === undefined)
+      ) {
+        await Bun.sleep(10);
+      }
+      const idleSnap = atom.flows.snapshot().processes[0]!;
+      expect(idleSnap.id).toBe(procId);
+      expect(idleSnap.running).toBe(0);
+      expect(idleSnap.waiting).toBe(0);
+      expect(idleSnap.idleEnds).toBeDefined();
+      expect(idleSnap.descendants.count).toBeGreaterThanOrEqual(1);
+
       // Launch 4 concurrent long-running requests in that runner process.
       const inFlight = Array.from({ length: 4 }, () =>
         api(atom!, "POST", "/slow", { host: hostName, as: adminId, body: { ms: 20_000 } }),
       );
-      const wait4 = performance.now() + 5_000;
+      const wait4 = performance.now() + 2_000;
       while (performance.now() < wait4 && (atom.flows.snapshot().processes[0]?.running ?? 0) < 4) {
-        await Bun.sleep(15);
+        await Bun.sleep(10);
       }
 
-      // Live snapshot on Atom overlays server-side allowedBy, output="remote", and runner memoryBytes.
+      // Live snapshot on Atom overlays server-side allowedBy, output="remote", live running=4, descendants, and memoryBytes.
       const beforeEnd = atom.flows.snapshot();
       expect(beforeEnd.processes[0]!.id).toBe(procId);
+      expect(beforeEnd.processes[0]!.running).toBe(4);
+      expect(beforeEnd.processes[0]!.waiting).toBe(0);
+      expect(beforeEnd.processes[0]!.idleEnds).toBeUndefined();
+      expect(beforeEnd.processes[0]!.descendants.count).toBeGreaterThanOrEqual(1);
       expect(beforeEnd.processes[0]!.output).toBe("remote");
       expect(beforeEnd.processes[0]!.sources[0]!.allowedBy).toBe(adminId);
       expect(beforeEnd.processes[0]!.memoryBytes).toBeGreaterThan(0);
 
-      // End via Flows.endProcess (sends `{ kind: "end_process", id }` over CL12).
+      // End via Flows.endProcess (sends `{ kind: "end_process", id }` over CL12) with exact affectedRuns === 4.
       const endRes = atom.flows.endProcess!(procId, adminId);
       expect(endRes.kind).toBe("ending");
       if (endRes.kind === "ending") {
         expect(endRes.id).toBe(procId);
-        expect(endRes.affectedRuns).toBeGreaterThanOrEqual(1);
+        expect(endRes.affectedRuns).toBe(4);
       }
       // Immediate second end returns already_over via local RemoteFlows.endingIds!
       expect(atom.flows.endProcess!(procId, adminId)).toEqual({ kind: "already_over" });

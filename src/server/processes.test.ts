@@ -3578,6 +3578,25 @@ describe("PT7 (Part 3 Step 3): live tree memory, single UUID from loading, endin
     expect(parseSmapsRollupPss(sample)).toBe(1192 * 1024);
     expect(parseSmapsRollupPss("Rss: 500 kB\n")).toBeNull();
     expect(parseSmapsRollupPss("Pss: -5 kB\n")).toBeNull();
+    expect(parseSmapsRollupPss("Pss:\n1192 kB\n")).toBeNull();
+
+    // Non-zero field 24 `rssPages` parsed accurately even with spaces/parens in `comm`.
+    const withRss = "1234 (my (bun) worker) S 500 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 998877 1048576 4096\n";
+    expect(parseProcStat(withRss)?.rssPages).toBe(4096);
+
+    // readMacMemoryBytes degrades safely to null on invalid PID, missing lib, or failing FFI read.
+    expect(readMacMemoryBytes(0)).toBeNull();
+    expect(readMacMemoryBytes(-1)).toBeNull();
+    expect(readMacMemoryBytes(process.pid, null)).toBeNull();
+    expect(
+      readMacMemoryBytes(process.pid, {
+        listAllPids: () => [],
+        readBsdInfo: () => null,
+        readUniqInfo: () => null,
+        readKinfoProc: () => null,
+        readMemoryBytes: () => null,
+      }),
+    ).toBeNull();
 
     // 64-bit auxv with AT_PAGESZ (6) = 16384 followed by AT_NULL (0).
     const aux64 = new Uint8Array(32);

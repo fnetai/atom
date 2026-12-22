@@ -7,6 +7,7 @@ import { agentsOf } from "../agents/kept";
 import type { Asker, Scope } from "../asker";
 import { SECRET_FOLDERS } from "../atoms";
 import { directoryOf } from "../directory";
+import { REGISTRY, SCOPE } from "../registry/places";
 import { type AskedOf, isAdministrator } from "../store/users";
 
 const GRANT_LIST = "atom.rbac";
@@ -107,6 +108,7 @@ export async function createBudgetedAccess(kernel: KernelReader, asker: Asker, l
     if (p !== null) secrets.add(p.id);
   }
   const rbacId = (await kernel.placeByUrn("rbac"))?.id ?? null;
+  const registryId = (await kernel.placeByUrn(REGISTRY))?.id ?? null;
   const ownDir = (await directoryOf(kernel, asker.user))?.id ?? null;
 
   async function getPlace(id: Id): Promise<Place | null> {
@@ -210,9 +212,20 @@ export async function createBudgetedAccess(kernel: KernelReader, asker: Asker, l
 
   async function entryRef(entryId: Id): Promise<string | null> {
     if (entryRefCache.has(entryId)) return entryRefCache.get(entryId)!;
+    if (registryId === null) {
+      entryRefCache.set(entryId, null);
+      return null;
+    }
     const entryPlace = await getPlace(entryId);
     const scopePlace = entryPlace?.parent_id ? await getPlace(entryPlace.parent_id) : null;
-    const ref = entryPlace !== null && scopePlace !== null ? `${scopePlace.name}/${entryPlace.name}` : null;
+    const ref =
+      entryPlace !== null &&
+      scopePlace !== null &&
+      scopePlace.type === SCOPE &&
+      scopePlace.parent_id === registryId &&
+      !(await isSecretPlace(entryPlace))
+        ? `${scopePlace.name}/${entryPlace.name}`
+        : null;
     entryRefCache.set(entryId, ref);
     return ref;
   }

@@ -85,6 +85,8 @@ export interface TreeFollowerOptions {
   schedule?: TreeTimerScheduler;
   /** Set `false` to disable scheduling timers (for synchronous unit tests). */
   scheduleTimers?: boolean;
+  /** Optional hook invoked after a tree scan updates descendants/memory (zero extra timers). */
+  onScan?: () => void;
 }
 
 export interface RegisterTreeInput {
@@ -591,6 +593,13 @@ export function openTreeFollower(options: TreeFollowerOptions): TreeFollower {
       }
     }
     if (scheduledRetry && syncIfRetryScheduled) syncSharedTimer();
+    if (options.onScan !== undefined) {
+      try {
+        options.onScan();
+      } catch {
+        // Never allow observer errors to disrupt tree tracking.
+      }
+    }
   }
 
   return {
@@ -628,8 +637,8 @@ export function openTreeFollower(options: TreeFollowerOptions): TreeFollower {
       };
       trees.set(input.recordId, state);
       if (folder !== null) folderToTreeId.set(folder, input.recordId);
-      if (!initialZombie && adapter.readMemoryBytes !== undefined) {
-        const initialMem = adapter.readMemoryBytes(input.rootPid, initial?.rssBytes);
+      if (initial !== null && !initialZombie && adapter.readMemoryBytes !== undefined) {
+        const initialMem = adapter.readMemoryBytes(input.rootPid, initial.rssBytes);
         if (initialMem !== null && Number.isSafeInteger(initialMem) && initialMem >= 0) {
           options.ledger.updateMemory(input.recordId, initialMem);
         }

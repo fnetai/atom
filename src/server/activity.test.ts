@@ -20,6 +20,7 @@ import { start, type Started } from "./start";
 import { endSession, makeSession } from "./store/sessions";
 import { AGENT, ownerFolderOf } from "./agents/kept";
 import { PAYLOAD_MAX_BYTES, sanitizePayloadValue } from "./activity/payload";
+import { createBudgetedAccess } from "./activity/access";
 import { makeAgentKey, makeToken } from "./store/tokens";
 
 const logLines: string[] = [];
@@ -1906,7 +1907,7 @@ export default class Engine {
   }
 }
 `;
-    await publishFlowPackage(atom, adminFullTok, PKG, "1.0.0", pt7Code, ["slow16", "detached"]);
+    const publishedEntryId = await publishFlowPackage(atom, adminFullTok, PKG, "1.0.0", pt7Code, ["slow16", "detached"]);
 
     const admin2 = await createUser(atom.kernel, "TempAdmin", { admin: true });
     const bob = await createUser(atom.kernel, "BobNonAdmin");
@@ -2029,10 +2030,18 @@ export default class Engine {
       expect(bobBadId.status).toBe(403);
       expect(bobBadId.body).toEqual({ error: "permission.denied", permission: "system.get" });
 
-      // (f) Body validation (<= 1 KiB, empty or `{}`) + UUID `:id` validation.
+      // (f) UUID `:id` validation strictly BEFORE body I/O, then body size (<= 1 KiB) & shape (empty or `{}`).
       const badId = await http(atom, "POST", "/api/v1/activity/processes/not-a-uuid/end", { session: adminSession });
       expect(badId.status).toBe(400);
       expect(badId.body.error).toBe("input.invalid");
+      // Malformed `:id` + > 1 KiB body must answer 400 input.invalid (not 413 request.too_large).
+      const badIdTooBig = await http(atom, "POST", "/api/v1/activity/processes/not-a-uuid/end", {
+        session: adminSession,
+        rawBody: "x".repeat(2048),
+        contentType: "application/json",
+      });
+      expect(badIdTooBig.status).toBe(400);
+      expect(badIdTooBig.body.error).toBe("input.invalid");
       const tooBig = await http(atom, "POST", `/api/v1/activity/processes/${procId}/end`, {
         session: adminSession,
         rawBody: "x".repeat(2048),
@@ -2046,6 +2055,27 @@ export default class Engine {
       });
       expect(extraKey.status).toBe(400);
       expect(extraKey.body.error).toBe("input.invalid");
+
+      // W14 / CL12 hardening: entryRef rejects non-registry & secret-folder atom IDs (prevents runner-injected name oracle).
+      const vaultRoot = await atom.kernel.reading(tx => tx.byUrn("vault"));
+      expect(vaultRoot).not.toBeNull();
+      const fakeSecretId = await atom.kernel.transaction(async tx => {
+        const a = await tx.create({ parent_id: vaultRoot!.id, doc: { name: "top-secret-key", type: "atom" } });
+        return a.id;
+      });
+      const entryChecks = await atom.kernel.reading(async tx => {
+        const access = await createBudgetedAccess(tx, { user: root, how: "session" }, 100);
+        return {
+          realEntry: await access.entryRef(publishedEntryId.entryId),
+          secretEntry: await access.entryRef(fakeSecretId),
+          userAtom: await access.entryRef(admin2),
+          addrAtom: await access.entryRef(slowAddrId),
+        };
+      });
+      expect(entryChecks.realEntry).toBe(PKG);
+      expect(entryChecks.secretEntry).toBeNull();
+      expect(entryChecks.userAtom).toBeNull();
+      expect(entryChecks.addrAtom).toBeNull();
 
       // (g) Unknown UUID -> 404 atom.not_found.
       const unknownRes = await http(atom, "POST", `/api/v1/activity/processes/${crypto.randomUUID()}/end`, {

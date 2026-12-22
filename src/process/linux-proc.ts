@@ -68,7 +68,7 @@ export function readLinuxPageSize(): number {
  * Returns `null` if the line is missing or malformed.
  */
 export function parseSmapsRollupPss(text: string): number | null {
-  const match = /^Pss:\s+(\d{1,16})\s+kB\s*$/m.exec(text);
+  const match = /^Pss:[ \t]+(\d{1,16})[ \t]+kB[ \t]*$/m.exec(text);
   if (match === null) return null;
   const kb = Number(match[1]);
   if (!Number.isSafeInteger(kb) || kb < 0) return null;

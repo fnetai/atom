@@ -242,7 +242,8 @@ export type RunnerToAtomMessage =
   | { kind: "result"; reqId: string; outcome: Record<string, unknown> }
   | {
       kind: "snapshot";
-      event: PoolLifecycleEvent;
+      /** Omitted on metadata-only refreshes (active counts, descendants, memory) so AC6 watch nudges stay lifecycle-only. */
+      event?: PoolLifecycleEvent;
       snapshot: PoolSnapshot;
       processMeta?: RunnerProcessMeta[];
       /** PT7, CL12: separate bounded ended summaries (`<= 100`/frame), validated independently of CL10's 64 KiB live snapshot cap. */
