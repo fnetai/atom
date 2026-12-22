@@ -58,12 +58,15 @@ import {
   queryServiceStatus,
   serviceInstalled,
   startService,
+  secondsToStop,
   stopService,
   unsure,
+  type CommandResult,
   type CommandRunner,
   writeLaunchdPlist,
   type ServiceContext,
 } from "./service";
+import type { UpdateStep } from "./update-says";
 import { checkForUpdate, type UpdateNotice } from "./updates";
 import type { ReleaseChannel } from "./version";
 import { CLI_WORDS } from "./words";
@@ -212,15 +215,26 @@ export function detectReleaseTarget(platform: NodeJS.Platform = process.platform
   throw new CliError("system.unsupported", `unsupported platform for updates: ${platform}`, { exitCode: EXIT_FAIL });
 }
 
+/** What the one who restarts a service is told: how long it may take, before it begins; and why it was refused. */
+export interface RestartHears {
+  before?: (seconds: number) => void;
+  refused?: (reason: string) => void;
+}
+
 /**
  * DI10, DI15: restarts a running local profile asynchronously (refreshing older macOS plists first). `self`: asked by that
  * profile's own Atom, which launchd ends when its agent is unloaded, before it could load it again: its agent is written for
  * the next time it is loaded, and Atom is restarted with the one that is. launchctl returns when the old one is gone, and Atom
  * hears that it is to stop only while it waits for nothing: so nothing waits for that launchctl.
  */
-export function restartRunningService(ctx: ServiceContext, profile: LocalProfile, self = false): boolean {
+export function restartRunningService(ctx: ServiceContext, profile: LocalProfile, self = false, hears: RestartHears = {}): boolean {
   const status = queryServiceStatus(ctx, profile);
   if (!status.running) return false;
+  hears.before?.(secondsToStop(ctx, profile, status));
+  const done = (res: CommandResult): boolean => {
+    if (res.exitCode !== 0) hears.refused?.(res.stderr.trim() || `exit ${res.exitCode}`);
+    return res.exitCode === 0;
+  };
   if (ctx.platform === "darwin") {
     if (needsLegacyPlistRefresh(ctx, profile, status.exitTimeout)) {
       if (!self) {
@@ -237,14 +251,49 @@ export function restartRunningService(ctx: ServiceContext, profile: LocalProfile
       start(MACOS_LAUNCHCTL, again);
       return true;
     }
-    return ctx.runner(MACOS_LAUNCHCTL, again).exitCode === 0;
+    return done(ctx.runner(MACOS_LAUNCHCTL, again));
   }
   if (ctx.platform === "linux") {
     const unit = systemdUnitName(profile.name);
-    const res = ctx.runner("systemctl", ["--user", "restart", "--no-block", unit]);
-    return res.exitCode === 0;
+    return done(ctx.runner("systemctl", ["--user", "restart", "--no-block", unit]));
   }
   return false;
+}
+
+/**
+ * DI10: restarts each profile that runs, and says so as it begins. The program is the new one already, so one that is not
+ * restarted keeps none of the others from it; it is named, as is one of which the service manager does not say whether it runs.
+ */
+export function restartEach(
+  ctx: ServiceContext,
+  locals: readonly LocalProfile[],
+  say: (step: UpdateStep) => void,
+  log: (profile: LocalProfile, line: string) => void = () => {},
+): { restarted: string[]; notRestarted: string[] } {
+  const restarted: string[] = [];
+  const notRestarted: string[] = [];
+  for (const p of locals) {
+    let ran = false;
+    let again = false;
+    try {
+      again = restartRunningService(ctx, p, false, {
+        before: seconds => {
+          ran = true;
+          say({ at: "restarting", profile: p.name, seconds, waits: ctx.platform === "darwin" });
+        },
+        refused: reason => log(p, `system update: not restarted: ${reason}`),
+      });
+    } catch (error) {
+      if (!(error instanceof CliError)) throw error;
+      log(p, `system update: not restarted: ${error.message}`);
+    }
+    if (again) restarted.push(p.name);
+    else if (ran || unsure(ctx, p, queryServiceStatus(ctx, p))) {
+      notRestarted.push(p.name);
+      say({ at: "not_restarted", profile: p.name, ran });
+    }
+  }
+  return { restarted, notRestarted };
 }
 
 /** Atomically saves `execPath` as `avioos.previous` via hard link + rename. */
@@ -282,6 +331,8 @@ export interface PerformUpdateContext {
   /** Override Homebrew/managed detection in tests. */
   isHomebrew?: boolean;
   isManaged?: boolean;
+  /** Told each step as it begins, for a person who waits (`avioos update` at the command line). */
+  onStep?: (step: UpdateStep) => void;
   /** Skip restarting profiles (used when caller triggers restart asynchronously). */
   deferRestart?: boolean;
   /** Override pinned Apple Developer ID Team ID in tests (DI15). */
@@ -293,6 +344,8 @@ export interface UpdateOutcome {
   from: string;
   to: string;
   restarted: string[];
+  /** The profiles that ran and were not restarted, and those of which the service manager did not say whether they run. */
+  notRestarted?: string[];
   notice?: UpdateNotice;
   message?: string;
 }
@@ -338,6 +391,8 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
   }
 
   return await withUpdateLock(ctx.env, ctx.platform, async () => {
+    const say = ctx.onStep ?? (() => {});
+    say({ at: "looking" });
     const check = await checkForUpdate({
       env: ctx.env,
       platform: ctx.platform,
@@ -373,11 +428,16 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
       });
     }
 
+    const came = (done: number) => say({ at: "downloading", done, total: entry.size });
     const fetcher =
       ctx.fetchBytes ??
-      ((url: string, maxBytes: number) => fetchBoundedHttps(url, { maxBytes, userAgent: "avioos", ca: ctx.ca }));
+      ((url: string, maxBytes: number) => fetchBoundedHttps(url, { maxBytes, userAgent: "avioos", ca: ctx.ca, onBytes: came }));
 
+    say({ at: "found", version: check.available.version, current: ctx.currentVersion });
+    came(0);
     const archiveBytes = await fetcher(entry.url, entry.size);
+    came(archiveBytes.byteLength);
+    say({ at: "checking" });
 
     if (ctx.platform === "darwin" || isBundleTarget(target)) {
       const layout = resolveMacBundle(ctx.execPath);
@@ -397,6 +457,7 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
         const stagedApp = verifyAndExtractBundleZip(archiveBytes, entry, stageDir);
         verifyMacBundleSignature(stagedApp, ctx.binaryChannel, ctx.serviceCtx.runner, ctx.appleTeamId);
 
+        say({ at: "placing" });
         // DI15: atomically exchange staged bundle <-> live avioos.app via JXA renamex_np (RENAME_SWAP).
         swapDirectoriesAtomic(stagedApp, layout.bundlePath, ctx.serviceCtx.runner);
 
@@ -433,6 +494,7 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
       assertSafeBinaryTarget(ctx.execPath, prevPath);
       const stagingPath = join(dir, `.avioos.new.${process.pid}.${randomBytes(6).toString("hex")}`);
 
+      say({ at: "placing" });
       try {
         // DI10: write exclusively with mode 0755, fsync, and re-verify SHA-256 on disk via fd before rename.
         stageFileExclusive(stagingPath, unpacked, 0o755, expectedUnpackedSha);
@@ -445,20 +507,22 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
       }
     }
 
-    const restarted: string[] = [];
+    const locals: LocalProfile[] = [];
     if (!ctx.deferRestart) {
       for (const p of listProfiles(ctx.profileEnv)) {
         if (p.kind !== "local") continue;
         logProfileEvent(p, `system update: ${ctx.currentVersion} -> ${check.available.version}`, ctx.now);
-        if (restartRunningService(ctx.serviceCtx, p)) restarted.push(p.name);
+        locals.push(p);
       }
     }
+    const { restarted, notRestarted } = restartEach(ctx.serviceCtx, locals, say, (p, line) => logProfileEvent(p, line, ctx.now));
 
     return {
       updated: true,
       from: ctx.currentVersion,
       to: check.available.version,
       restarted,
+      ...(notRestarted.length > 0 ? { notRestarted } : {}),
       ...(check.notice !== undefined ? { notice: check.notice, message: check.message } : {}),
     };
   });

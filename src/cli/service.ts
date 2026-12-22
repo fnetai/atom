@@ -238,6 +238,11 @@ export interface ServiceStatus {
   exitTimeout?: number;
 }
 
+/** How long the profile's Atom may take to end once it is told to: what the settings say, or the loaded agent, or systemd at least. */
+export function secondsToStop(ctx: ServiceContext, profile: LocalProfile, status: ServiceStatus): number {
+  return Math.max(stopSeconds(profile), status.exitTimeout ?? (ctx.platform === "linux" ? SYSTEMD_STOP_SECONDS : 0));
+}
+
 /** How long a person waits before they are told what for. */
 const SILENT_MS = 2000;
 
@@ -252,7 +257,7 @@ function unload(ctx: ServiceContext, profile: LocalProfile): void {
   if (ctx.platform === "darwin") ctx.runner(MACOS_LAUNCHCTL, ["bootout", `gui/${ctx.uid}/${launchdLabel(profile.name)}`]);
   else ctx.runner("systemctl", ["--user", "stop", "--no-block", systemdUnitName(profile.name)]);
   if (unsure(ctx, profile, before)) throw new CliError("server.failed", CLI_WORDS.serviceUnknown(profile.name), { exitCode: EXIT_FAIL });
-  const seconds = Math.max(stopSeconds(profile), before.exitTimeout ?? (ctx.platform === "linux" ? SYSTEMD_STOP_SECONDS : 0));
+  const seconds = secondsToStop(ctx, profile, before);
   const now = ctx.now ?? Date.now;
   const began = now();
   const sleep = new Int32Array(new SharedArrayBuffer(4));

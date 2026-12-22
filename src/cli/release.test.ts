@@ -628,7 +628,9 @@ describe("DI6 & DI7: release.json + fresh.json signing, verification, rotation, 
       },
     });
     try {
-      const bytes = await fetchBoundedHttps(`https://127.0.0.1:${srv.port}/ok`, { maxBytes: 1024, ca: caPem });
+      const came: number[] = [];
+      const bytes = await fetchBoundedHttps(`https://127.0.0.1:${srv.port}/ok`, { maxBytes: 1024, ca: caPem, onBytes: received => came.push(received) });
+      expect(came.at(-1)).toBe(bytes.byteLength);
       expect(new TextDecoder().decode(bytes)).toBe('{"ok":true}');
       expect(seenUa).toBe("avioos");
 

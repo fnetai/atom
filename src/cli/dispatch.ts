@@ -56,6 +56,7 @@ import { performUninstall } from "./uninstall";
 import { exportStore, importStore } from "./export";
 import { FORMAT } from "../kernel/store";
 import { findLatestStoreCopy, offSaid, performRollback, performUpdate, precheckRollback, probePreviousFormat } from "./update";
+import { updateSayer } from "./update-says";
 import { readFeedUrl, readUpdatesEnabled, writeFeedUrl, writeUpdatesEnabled } from "./updates";
 import { versionInfo, type ReleaseChannel, type VersionInfo } from "./version";
 import { CLI_WORDS } from "./words";
@@ -1204,6 +1205,13 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
     // `avioos update` — DI1, DI10: verified atomic update + restart of running local profiles.
     if (cmd === "update") {
       if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos update", { exitCode: EXIT_USAGE });
+      // DI10: a person who waits is told each step on stderr; a program that asked with `--json` is told the result alone.
+      const says = json
+        ? null
+        : updateSayer(
+            ctx.writeStderr ?? (text => void process.stderr.write(text)),
+            (ctx.stderrIsTTY ?? Boolean(process.stderr.isTTY)) && env.TERM !== "dumb",
+          );
       const outcome = await performUpdate({
         env,
         platform,
@@ -1215,7 +1223,8 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         execPath,
         currentVersion: ver.version,
         binaryChannel: ver.channel,
-        serviceCtx,
+        // What it waits for is said before it waits (or, with `--json`, not at all): nobody is told a second time.
+        serviceCtx: { ...serviceCtx, notice: () => {} },
         profileEnv,
         roots: ctx.roots,
         ca: ctx.ca,
@@ -1224,11 +1233,13 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         isHomebrew: ctx.isHomebrew,
         isManaged: ctx.isManaged,
         appleTeamId: ctx.appleTeamId,
-      });
+        ...(says !== null ? { onStep: says.say } : {}),
+      }).finally(() => says?.end());
       const out = {
         updated: outcome.updated,
         from: outcome.from,
         to: outcome.to,
+        ...(outcome.notRestarted !== undefined ? { not_restarted: outcome.notRestarted } : {}),
         ...(outcome.notice !== undefined ? { notice: outcome.notice, message: outcome.message } : {}),
       };
       if (json) return jsonOut(out);
