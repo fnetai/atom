@@ -6,6 +6,7 @@
 
 import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { spawn } from "../../process/spawn";
 import caller from "./caller.mjs" with { type: "text" };
 import { GRACE_MS } from "./grace";
 
@@ -119,7 +120,7 @@ export function startProcess(folder: string, code: Uint8Array, on: { message(mes
     on.exit();
   };
   const ended = new Promise<void>(resolve => (gone = resolve));
-  const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", `--config=${join(folder, SETTINGS)}`, join(folder, CALLER), join(folder, FILE)], {
+  const child = spawn([process.execPath, "--no-install", "--no-env-file", `--config=${join(folder, SETTINGS)}`, join(folder, CALLER), join(folder, FILE)], {
     cwd: folder,
     // None of Atom's environment: that folder as its home, what makes a compiled Atom start as `bun` itself, and no cache of
     // what Bun makes of a file it runs: Bun writes one into the home for every file of more than a few kilobytes, and a folder

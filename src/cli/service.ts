@@ -5,6 +5,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { GRACE_MS } from "../server/flows/grace";
+import { spawn, spawnSync } from "../process/spawn";
 import { READY_MS, STOP_MS } from "../server/flows/pool";
 import { programTokenShape } from "../server/secrets";
 import { FLOW_SECONDS, FLOW_SECONDS_AT_MOST, SHUTDOWN_SECONDS, SHUTDOWN_SECONDS_AT_MOST } from "../server/settings";
@@ -67,7 +68,7 @@ export interface ServiceContext {
 
 /** Starts a command that nothing here waits for and that goes on when this program ends. */
 export function detachedCommand(cmd: string, args: string[]): void {
-  Bun.spawn([cmd, ...args], { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true }).unref();
+  spawn([cmd, ...args], { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true }).unref();
 }
 
 export function defaultCommandRunner(
@@ -77,7 +78,7 @@ export function defaultCommandRunner(
   extraEnv?: Record<string, string>,
 ): CommandResult {
   try {
-    const ran = Bun.spawnSync([cmd, ...args], {
+    const ran = spawnSync([cmd, ...args], {
       stdout: "pipe",
       stderr: "pipe",
       stdin: stdin === undefined ? "ignore" : Buffer.from(stdin, "utf8"),
@@ -447,7 +448,7 @@ export function openInBrowser(ctx: Pick<ServiceContext, "platform" | "runner">, 
   if (ctx.platform === "linux" && ctx.runner === defaultCommandRunner) {
     // On Linux, xdg-open often spawns a browser inheriting stdio pipes; detach so `avioos open` returns immediately.
     try {
-      const child = Bun.spawn([cmd, safeOrigin], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      const child = spawn([cmd, safeOrigin], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
       child.unref();
       return;
     } catch (error) {

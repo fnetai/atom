@@ -13,6 +13,7 @@
 
 import type { Id } from "../../../contract/model";
 import { resolveSafeNotifyExec } from "../../cli/bundle";
+import { spawn, type SpawnedProcess } from "../../process/spawn";
 import type { Kernel, KernelReader } from "../../kernel/kernel";
 import { isPostgresUrl } from "../../kernel/pg-url";
 import { PROFILE_NAME_RE } from "../keychain";
@@ -191,7 +192,7 @@ export function openMacNotifications(input: {
   let reconcileQueued = false;
   let stopped = false;
 
-  let activeChild: ReturnType<typeof Bun.spawn> | null = null;
+  let activeChild: SpawnedProcess | null = null;
   let queue: Promise<void> = Promise.resolve();
 
   // Cache relevant system folder paths lazily (zero startup DB overhead).
@@ -236,9 +237,9 @@ export function openMacNotifications(input: {
     if (process.env.HOME !== undefined) childEnv.HOME = process.env.HOME;
     if (process.env.TMPDIR !== undefined) childEnv.TMPDIR = process.env.TMPDIR;
 
-    let proc: ReturnType<typeof Bun.spawn>;
+    let proc: SpawnedProcess;
     try {
-      proc = Bun.spawn([verifiedExec, "--stdin"], {
+      proc = spawn([verifiedExec, "--stdin"], {
         stdin: new Response(JSON.stringify(req)),
         stdout: "pipe",
         stderr: "ignore",
