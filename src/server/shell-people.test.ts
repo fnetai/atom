@@ -14,6 +14,10 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
+import { keepPasskey } from "./store/passkeys";
+import { hashOf, keepPassword } from "./store/passwords";
+import { makeSession } from "./store/sessions";
+import { makeToken } from "./store/tokens";
 import { chromeOf, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
@@ -27,6 +31,7 @@ let page: Page;
 let origin: string;
 let rootId: Id;
 let guestId: Id;
+let rootSessionToken = "";
 
 /** Who asks: a request of the test with `x-test-as`, else the guest where the page set `as=guest`, else the root in a session. */
 const tested = (req: Request): Asker => {
@@ -49,6 +54,7 @@ interface Measured {
   targets: string[];
   overlaps: string[];
   unnamed: string[];
+  buttonOverflow: string[];
   sideways: boolean;
   controls: number;
 }
@@ -56,7 +62,7 @@ interface Measured {
 const MEASURE = (phone: boolean) => `(() => {
   const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden], [inert]"); };
   const name = el => (el.getAttribute("aria-label") || el.labels?.[0]?.textContent || el.textContent || el.getAttribute("title") || "").trim();
-  const out = { small: [], bodySmall: [], targets: [], overlaps: [], unnamed: [], sideways: false, controls: 0 };
+  const out = { small: [], bodySmall: [], targets: [], overlaps: [], unnamed: [], buttonOverflow: [], sideways: false, controls: 0 };
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let node; (node = walker.nextNode()); ) {
     const text = node.textContent.trim();
@@ -75,6 +81,25 @@ const MEASURE = (phone: boolean) => `(() => {
   for (const { el, r } of boxes) {
     if (r.width < 43.5 || r.height < 43.5) out.targets.push(name(el).slice(0, 30) + " " + Math.round(r.width) + "x" + Math.round(r.height));
     if (!name(el)) out.unnamed.push(el.outerHTML.slice(0, 60));
+    if (el.classList.contains("button")) {
+      if (el.scrollWidth > el.clientWidth + 1) {
+        out.buttonOverflow.push(name(el).slice(0, 30) + " scroll " + Math.round(el.scrollWidth) + ">" + Math.round(el.clientWidth));
+      } else {
+        const bw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        for (let tn; (tn = bw.nextNode()); ) {
+          if (!tn.textContent.trim() || tn.parentElement?.closest(".visually-hidden")) continue;
+          range.selectNodeContents(tn);
+          for (const tr of range.getClientRects()) {
+            if (tr.width === 0 || tr.height === 0) continue;
+            if (tr.left < r.left - 1 || tr.right > r.right + 1 || tr.top < r.top - 1 || tr.bottom > r.bottom + 1) {
+              out.buttonOverflow.push(name(el).slice(0, 30) + " text outside box");
+              break;
+            }
+          }
+        }
+      }
+    }
   }
   // Two controls on one spot: of those a finger reaches, at the top where they lie and on the screen
   // (a row scrolled under the bar at the bottom is under it, as on any phone, and is not touched there).
@@ -174,6 +199,22 @@ beforeAll(async () => {
   guestId = (await atom.kernel.byUrn("user/guest"))!.id;
   // FL2: show system roots so Atoms exposes system (and its Inspector) across all viewports/themes.
   await keepPrefs(atom.kernel, rootId, { show_system_atoms: true });
+  // #162: seed multiple sign-in ways and a long-named program key so You renders Remove danger buttons at 390 px.
+  await keepPassword(atom.kernel, rootId, await hashOf(atom.gate.key, "test-password-1234"));
+  await keepPasskey(atom.kernel, rootId, {
+    id: new Uint8Array([1, 2, 3, 4]),
+    key: { jwk: { kty: "EC", crv: "P-256", x: "AA", y: "BB" }, alg: -7 },
+    counter: 0,
+    label: "Touch ID on MacBook Pro (Primary Passkey)",
+  });
+  await makeToken(atom.kernel, rootId, {
+    label: "Continuous Integration Deployment Helper Key",
+    permissions: ["atom.get", "atom.list", "atom.edit", "atom.create"],
+    atoms: null,
+    days: 90,
+  });
+  const rootSession = await makeSession(atom.kernel, rootId, "password");
+  rootSessionToken = rootSession.token;
   const gatewayId = (await atom.kernel.byUrn("gateway"))!.id;
   const sent = archive([{ path: "package/dist/app/esm/index.html", content: "<!doctype html><title>Hello</title>" }]);
   const headers = { host: `localhost:${atom.port}`, "x-test-as": rootId };
@@ -239,7 +280,7 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         await check("sign-in");
 
         // Signed in: Home, then Atoms.
-        await page.evaluate(`document.cookie = "as=; max-age=0; path=/"`);
+        await page.evaluate(`document.cookie = "as=; max-age=0; path=/"; document.cookie = ${JSON.stringify(`avioos-session-${atom.port}=${rootSessionToken}; path=/`)};`);
         await page.go(origin);
         expect(await until(`document.querySelector(".home")`)).toBe(true);
         // UX1: the places at the side from 700 CSS pixels, at the bottom of a phone's.
@@ -298,6 +339,7 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
               `["/api/v1/me/ways", "/api/v1/me/tokens", "/api/v1/system/notifications"].every(p => performance.getEntriesByType("resource").some(e => e.name.endsWith(p)))`,
             ),
           ).toBe(true);
+          expect(await until(`document.querySelectorAll(".you-list-item .button.danger").length >= 3`)).toBe(true);
           expect(await until(`document.title === "You \u2013 avioos"`)).toBe(true);
           expect(await titleFocused()).toBe(true);
           await check("you");

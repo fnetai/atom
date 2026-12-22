@@ -104,6 +104,34 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
     expect(await names("quarterly", root)).toEqual(["Quarterly Report", "Quarterly Secrets"]);
   });
 
+  test("SC10 UX9 (#261) admin search never returns ID-named internal atoms (grants, role permissions, group members, user directories)", async () => {
+    clockMs += 5000;
+    const forbiddenTypes = new Set([
+      "atom.rbac",
+      "atom.rbac.user",
+      "atom.rbac.group",
+      "atom.role.permission",
+      "atom.group.member",
+      "atom.user.directory",
+    ]);
+    const permId = (await kernel.byUrn("permission/atom.get"))!.id;
+    const adminGroupId = (await kernel.byUrn("group/administrators"))!.id;
+    const role = await kernel.create({ parent_id: (await kernel.byUrn("roles"))!.id, doc: { name: "search-id-role", type: "atom.role" } });
+    await kernel.create({ parent_id: role.id, doc: { name: "OMbjBvXRRtys", type: "atom.role.permission" } });
+    try {
+      for (const q of ["o", "OMbjBvXRRtys", "OMbjBvXRRtyz", work, alice, root, permId, adminGroupId, "52"]) {
+        clockMs += 200;
+        const res = await ask({ q, limit: 50 }, as(root));
+        expect(res.status).toBe(200);
+        const leaked = res.body.atoms.filter((a: { type: string }) => forbiddenTypes.has(a.type));
+        expect([q, leaked]).toEqual([q, []]);
+      }
+      clockMs += 2000;
+    } finally {
+      await kernel.remove(role.id);
+    }
+  });
+
   test("SC8 SC10 UX9 in one's own directory: found though user.directories may not be got, its way from the directory, by a session and by a token of one's own; root's directory, a system atom, still asks system.get of a token", async () => {
     // alice's directory, made with alice as a request makes one (A48): an atom.user.directory under user.directories.
     const directories = (await kernel.byUrn("userdirs"))!.id;

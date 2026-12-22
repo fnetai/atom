@@ -85,6 +85,7 @@ docker run --rm ghcr.io/fnetai/avioos:${dch} --version
 
 \`\`\`sh
 docker pull ghcr.io/fnetai/avioos:${dch}
+docker stop avioos
 \`\`\`
 
 ## Working on it

@@ -492,4 +492,65 @@ describe("the index of names in the store (SC12, SC13)", () => {
       after.close();
     }
   });
+
+  test("SC10 UX9 (#261) built-in ID-named atom types are never returned by search while atoms inside a user directory remain searchable", async () => {
+    const roles = (await kernel.byUrn("roles"))!;
+    const rbac = (await kernel.byUrn("rbac"))!;
+    const userdirs = (await kernel.byUrn("userdirs"))!;
+    const perm = (await kernel.byUrn("permission/atom.get"))!;
+    const adminGroup = (await kernel.byUrn("group/administrators"))!;
+    const adminMembers = (await kernel.child(adminGroup.id, "members"))!;
+
+    const role = await kernel.create({ parent_id: roles.id, doc: { name: "id-test-role", type: "atom.role" } });
+    const rolePerm = await kernel.create({ parent_id: role.id, doc: { name: "OMbjBvXRRtys", type: "atom.role.permission" } });
+    const targetFolder = await kernel.create({ parent_id: work.id, doc: { name: "target-for-id-test", type: "atom.folder" } });
+    const grantList = await kernel.create({ parent_id: rbac.id, doc: { name: targetFolder.id, type: "atom.rbac" } });
+    const userGrant = await kernel.create({ parent_id: grantList.id, doc: { name: someone.id, type: "atom.rbac.user", role_id: role.id } });
+    const groupGrant = await kernel.create({ parent_id: grantList.id, doc: { name: adminGroup.id, type: "atom.rbac.group", role_id: role.id } });
+    const member = await kernel.create({ parent_id: adminMembers.id, doc: { name: someone.id, type: "atom.group.member" } });
+    const udir =
+      (await kernel.child(userdirs.id, someone.id)) ??
+      (await kernel.create({ parent_id: userdirs.id, doc: { name: someone.id, type: "atom.user.directory" } }));
+    const udirList = await kernel.child(rbac.id, udir.id);
+    if (udirList === null) await viewer(udir, someone);
+    const rootsOwn = (await kernel.byUrn("userdir/root"))!;
+    const insideRootDir = await kernel.create({ parent_id: rootsOwn.id, doc: { name: "Inside Root Directory Doc", type: "atom" } });
+    const insideDir = await kernel.create({ parent_id: udir.id, doc: { name: "Inside Directory Doc", type: "atom" } });
+    // Child whose name starts with `udir.name` proves same-query `may` cache non-poisoning when `udir` is skipped.
+    const samePrefixChild = await kernel.create({ parent_id: udir.id, doc: { name: `${udir.name} note`, type: "atom" } });
+    try {
+      const excluded = new Set([rolePerm.id, grantList.id, userGrant.id, groupGrant.id, member.id, udir.id, rootsOwn.id]);
+      const probes = [
+        "OMbjBvXRRtys",
+        "OMbj",
+        "o",
+        "OMbjBvXRRtyz", // 1-edit near typo of rolePerm.name
+        targetFolder.id,
+        targetFolder.id.slice(0, 1),
+        someone.id,
+        someone.id.slice(0, 1),
+        root.id,
+        adminGroup.id,
+        perm.id,
+      ];
+      for (const q of probes) {
+        const res = await kernel.findAs(root.id, "atom.get", q, 50);
+        const leaked = res.atoms.filter(a => excluded.has(a.id) || a.type === "atom.rbac" || a.type === "atom.rbac.user" || a.type === "atom.rbac.group" || a.type === "atom.role.permission" || a.type === "atom.group.member" || a.type === "atom.user.directory");
+        expect([q, leaked.map(a => `${a.type}:${a.name}`)]).toEqual([q, []]);
+      }
+      // Atoms inside `atom.user.directory` remain searchable for both root and owner (including same-query prefix overlap with `udir.name`).
+      expect((await kernel.findAs(root.id, "atom.get", "Inside Root Directory Doc")).atoms.map(a => a.id)).toContain(insideRootDir.id);
+      expect((await kernel.findAs(someone.id, "atom.get", "Inside Directory Doc", 20, undefined, udir.id)).atoms.map(a => a.id)).toContain(insideDir.id);
+      const sameQuery = (await kernel.findAs(someone.id, "atom.get", udir.name, 20, undefined, udir.id)).atoms;
+      expect(sameQuery.map(a => a.id)).toEqual([samePrefixChild.id]);
+    } finally {
+      await kernel.remove(insideRootDir.id);
+      await kernel.remove(samePrefixChild.id);
+      await kernel.remove(insideDir.id);
+      await kernel.remove(member.id);
+      await kernel.remove(grantList.id);
+      await kernel.remove(targetFolder.id);
+      await kernel.remove(role.id);
+    }
+  });
 });

@@ -3,7 +3,7 @@
 // process is ended whole, and when it is not needed; it has so many runs on their way, and
 // is not started without end; and of a process Atom takes only what its caller writes.
 
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError, type Change, type Id, type JsonObject } from "../../../contract/model";
@@ -14,7 +14,7 @@ import type { Log } from "../serve";
 import type { LegSecretResult, ReadRecordTask } from "../vault/bindings";
 import { findLeakedSecret, leakForms, type GivenSecret } from "../vault/leak";
 import { DECLARED_NAME, READS_AT_MOST } from "../vault/places";
-import { endings, startProcess, type Process } from "./process";
+import { endings, removeFlowDir, startProcess, type Process } from "./process";
 
 /** F11: the runs a process has on their way at once. */
 export const RUNS_AT_ONCE = 16;
@@ -362,8 +362,9 @@ function swept(running: string, now: number): void {
   if (!folderAt(running)) return;
   for (const name of readdirSync(running)) {
     try {
-      // As it stands there itself: a link is not followed to see how old what it names is.
-      if (now - lstatSync(join(running, name)).mtimeMs > LEFT_MS) rmSync(join(running, name), { recursive: true, force: true });
+      // As it stands there itself: a link is not followed to see how old what it names is, nor to remove it (#262).
+      const entry = join(running, name);
+      if (now - lstatSync(entry).mtimeMs > LEFT_MS) removeFlowDir(entry);
     } catch {
       // Another Atom on the same store took it away meanwhile.
     }
@@ -942,9 +943,9 @@ export function openFlows(at: Keeping): Flows {
       // F6: those told to end just before are waited for too.
       await leaving.gone();
       try {
-        if (made !== null) rmSync(made, { recursive: true, force: true });
+        if (made !== null) removeFlowDir(made);
       } catch {
-        // A folder a flow made read-only in it stays, in the system's own place for such things: Atom stops all the same.
+        // What refused to go in the system's temp folder stays: Atom stops all the same.
       }
       root = made = null;
     },

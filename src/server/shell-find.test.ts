@@ -758,6 +758,39 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     })()`);
     expect(nearCheck).toEqual({ markText: "compass", srText: "near", headings: ["Atoms"] });
 
+    // 5. SC10 UX9 (#261): admin searching a raw ID or single-letter prefix never sees ID-named internal atoms (role permissions, grants, group members, user directories), while notes inside another user's directory remain searchable.
+    const rolesId = (await atom!.kernel.byUrn("roles"))!.id;
+    const tempRole = await atom!.kernel.create({ parent_id: rolesId, doc: { name: "sc7-id-role", type: "atom.role" } });
+    await atom!.kernel.create({ parent_id: tempRole.id, doc: { name: "OMbjBvXRRtys", type: "atom.role.permission" } });
+    try {
+      await typeInFind("OMbjBvXRRtys");
+      await nextFrames(page!);
+      expect(await page!.until(`!document.querySelector(".find-box .waiting") && !!document.querySelector(".find-body .empty")`)).toBe(true);
+      const idResults = await page!.evaluate<string[]>(
+        `[...document.querySelectorAll('[aria-labelledby="find-group-atoms"] .row-title')].map(e => e.textContent.trim())`,
+      );
+      expect(idResults).toEqual([]);
+
+      await typeInFind(ids.otherUser!);
+      await nextFrames(page!);
+      expect(await page!.until(`!document.querySelector(".find-box .waiting") && !!document.querySelector(".find-body .empty")`)).toBe(true);
+      const userIdResults = await page!.evaluate<string[]>(
+        `[...document.querySelectorAll('[aria-labelledby="find-group-atoms"] .row-title')].map(e => e.textContent.trim())`,
+      );
+      expect(userIdResults).toEqual([]);
+
+      await typeInFind("o");
+      expect(await page!.until(`document.querySelectorAll('#find-listbox [role="option"]').length > 0 && !document.querySelector(".find-box .waiting")`)).toBe(true);
+      await new Promise(r => setTimeout(r, 250));
+      const oTitles = await page!.evaluate<string[]>(
+        `[...document.querySelectorAll('[aria-labelledby="find-group-atoms"] .row-title')].map(e => e.textContent.trim())`,
+      );
+      expect(oTitles).not.toContain("OMbjBvXRRtys");
+      expect(oTitles).not.toContain(ids.otherUser!);
+    } finally {
+      await atom!.kernel.remove(tempRole.id);
+    }
+
     // Nothing of passages or ranges kept in storage or URL
     await key("Escape");
     expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);

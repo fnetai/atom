@@ -604,6 +604,38 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
         // SC12: unindexed folder excluded from both name and content search.
         expect((await k.findAs(user.id, "atom.get", "hidden-trigram-needle")).atoms).toEqual([]);
         expect((await k.findAs(user.id, "atom.get", "supersecretword")).atoms).toEqual([]);
+        // SC10, UX9 (#261): all six built-in ID-named atom types are never matched by search while atoms inside `atom.user.directory` remain searchable.
+        const pgGroups = await k.create({ parent_id: null, doc: { name: "groups", type: "atom.group.folder" }, urn: "groups" });
+        const pgGroup = await k.create({ parent_id: pgGroups.id, doc: { name: "editors", type: "atom.group" } });
+        const pgMembers = await k.create({ parent_id: pgGroup.id, doc: { name: "members", type: "atom.group.member.folder" } });
+        await k.create({ parent_id: pgMembers.id, doc: { name: user.id, type: "atom.group.member" } });
+        const pgUserdirs = await k.create({ parent_id: null, doc: { name: "user.directories", type: "atom.user.directory.folder" }, urn: "userdirs" });
+        const pgUdir = await k.create({ parent_id: pgUserdirs.id, doc: { name: user.id, type: "atom.user.directory" } });
+        const pgInsideDir = await k.create({ parent_id: pgUdir.id, doc: { name: `${user.id} inside note`, type: "note.doc", body: "pg dir child" } });
+        const gRoles = await k.create({ parent_id: rbac.id, doc: { name: roles.id, type: "atom.rbac" } });
+        await k.create({ parent_id: gRoles.id, doc: { name: user.id, type: "atom.rbac.user", role_id: readerRole.id } });
+        await k.create({ parent_id: gRoles.id, doc: { name: pgGroup.id, type: "atom.rbac.group", role_id: readerRole.id } });
+        const gRbac = await k.create({ parent_id: rbac.id, doc: { name: rbac.id, type: "atom.rbac" } });
+        await k.create({ parent_id: gRbac.id, doc: { name: user.id, type: "atom.rbac.user", role_id: readerRole.id } });
+        const gGroups = await k.create({ parent_id: rbac.id, doc: { name: pgGroups.id, type: "atom.rbac" } });
+        await k.create({ parent_id: gGroups.id, doc: { name: user.id, type: "atom.rbac.user", role_id: readerRole.id } });
+        const gUdirs = await k.create({ parent_id: rbac.id, doc: { name: pgUserdirs.id, type: "atom.rbac" } });
+        await k.create({ parent_id: gUdirs.id, doc: { name: user.id, type: "atom.rbac.user", role_id: readerRole.id } });
+        const idRolePerm = await k.create({ parent_id: readerRole.id, doc: { name: "OMbjBvXRRtys", type: "atom.role.permission" } });
+        const idTypes = new Set(["atom.rbac", "atom.rbac.user", "atom.rbac.group", "atom.role.permission", "atom.group.member", "atom.user.directory"]);
+        expect((await k.findAs(user.id, "atom.get", "reader")).atoms.some(a => a.id === readerRole.id)).toBe(true);
+        for (const q of ["OMbjBvXRRtys", "OMbjBvXRRtyz", workspace.id, pgGroup.id, user.id]) {
+          expect((await k.findAs(user.id, "atom.get", q, 50)).atoms.filter(a => idTypes.has(a.type))).toEqual([]);
+        }
+        // Child inside `atom.user.directory` remains searchable (even when its name shares `pgUdir.name`).
+        expect((await k.findAs(user.id, "atom.get", user.id, 50, undefined, pgUdir.id)).atoms.map(a => a.id)).toEqual([pgInsideDir.id]);
+        await k.remove(idRolePerm.id);
+        await k.remove(gUdirs.id);
+        await k.remove(gGroups.id);
+        await k.remove(gRbac.id);
+        await k.remove(gRoles.id);
+        await k.remove(pgUserdirs.id);
+        await k.remove(pgGroups.id);
 
         // FL9: PostgreSQL parity for the closed 5-URN `type/atom.file*` allowlist, create fast-path,
         // bounded `doc.fields` projection, non-file `type/*` non-leakage, and W14 exclusion.

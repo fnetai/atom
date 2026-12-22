@@ -12,8 +12,9 @@ import { dirname, join } from "node:path";
 import { unregisterTestBundlesUnder } from "../../scripts/release/build-macos-bundle";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
 import { generateTestKeyPair, type TrustRoots } from "../cli/keys";
-import { updateCachePath } from "../cli/paths";
+import { profileDir, systemdUnitName, updateCachePath } from "../cli/paths";
 import { expectedAssetForTarget, isBundleTarget, RELEASE_EXPIRED_MESSAGE, RELEASE_TARGETS } from "../cli/release";
+import type { CommandRunner } from "../cli/service";
 import { buildTestMacBundleZip } from "../cli/testing-zip";
 import { checkForUpdate, writeFeedUrl, writeUpdatesEnabled } from "../cli/updates";
 import { readSettings } from "./settings";
@@ -552,6 +553,113 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
       });
       expect(restarted).toBe(false);
       expect(fetched.some(u => u.endsWith(".zip"))).toBe(false);
+    } finally {
+      await atom.stop();
+    }
+  });
+
+  test("DI10 (#262): POST /api/v1/system/update invokes restartProfiles without onRestart, restarting sibling profiles before self", async () => {
+    const home = join(tmpRoot, "restart-real-home");
+    const binDir = join(home, "bin");
+    const dataDir = join(home, "d");
+    const configDir = join(home, "c");
+    const runDir = join(home, "r");
+    for (const d of [binDir, dataDir, configDir, runDir]) mkdirSync(d, { recursive: true, mode: 0o700 });
+    const execPath = join(binDir, "avioos");
+    writeFileSync(execPath, "#!/bin/sh\necho v1\n", { mode: 0o755 });
+    const env = { HOME: home, XDG_DATA_HOME: dataDir, XDG_CONFIG_HOME: configDir, XDG_RUNTIME_DIR: runDir, USER: "tester" };
+
+    // Create two local profiles: `default` (this running Atom) and `work` (a running sibling profile).
+    const selfDir = profileDir("default", env, "linux");
+    const siblingDir = profileDir("work", env, "linux");
+    mkdirSync(selfDir, { recursive: true, mode: 0o700 });
+    mkdirSync(siblingDir, { recursive: true, mode: 0o700 });
+    const selfStore = join(selfDir, "atom.db");
+    const siblingStore = join(siblingDir, "atom.db");
+    writeFileSync(
+      join(selfDir, "settings.json"),
+      JSON.stringify({ port: 4280, store: selfStore, socket: join(runDir, "default.sock") }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      join(siblingDir, "settings.json"),
+      JSON.stringify({ port: 4281, store: siblingStore, socket: join(runDir, "work.sock") }),
+      { mode: 0o600 },
+    );
+
+    const rk = generateTestKeyPair();
+    const fk = generateTestKeyPair();
+    const ok = generateTestKeyPair();
+    const roots: TrustRoots = { release: rk.publicHex, freshness: fk.publicHex, offline: ok.publicHex };
+    const feedBase = "https://updates.avioos.test";
+    const { dir: relDir } = makeFeed("srv-restart-2-0-0", "2.0.0", rk, fk, feedBase);
+    writeFeedUrl(env, "linux", feedBase);
+
+    const fetchBytes = async (url: string): Promise<Uint8Array> => {
+      if (url.endsWith("/release.json")) return new Uint8Array(readFileSync(join(relDir, "release.json")));
+      if (url.endsWith("/release.json.sig")) return new Uint8Array(readFileSync(join(relDir, "release.json.sig")));
+      if (url.endsWith("/fresh.json")) return new Uint8Array(readFileSync(join(relDir, "fresh.json")));
+      if (url.endsWith("/fresh.json.sig")) return new Uint8Array(readFileSync(join(relDir, "fresh.json.sig")));
+      return new Uint8Array(readFileSync(join(relDir, url.split("/").pop()!)));
+    };
+
+    const restartedUnits: string[] = [];
+    const runner: CommandRunner = (cmd, args) => {
+      if (cmd === "systemctl" && args[1] === "show") {
+        return { exitCode: 0, stdout: "ActiveState=active\nMainPID=4242\n", stderr: "" };
+      }
+      if (cmd === "systemctl" && args[1] === "restart") {
+        restartedUnits.push(args[args.length - 1]!);
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const logs: string[] = [];
+    const atom = await start(
+      readSettings({ AVIOOS_STORE: selfStore, AVIOOS_KEY_FILE: join(home, "atom.key"), AVIOOS_PORT: "0", AVIOOS_UPDATES: "yes" }),
+      { info: m => logs.push(m), error: m => logs.push(m) },
+      {
+        terminal: true,
+        updates: {
+          env,
+          platform: "linux",
+          target: "linux-x64",
+          execPath,
+          version: { version: "1.0.0", channel: "stable", commit: "abc1234" },
+          roots,
+          fetchBytes,
+          runner,
+          isHomebrew: false,
+          isManaged: false,
+          scheduleMs: 3_600_000,
+        },
+      },
+    );
+    try {
+      const code = logs.find(l => l.startsWith("the setup code: "))!.slice("the setup code: ".length).trim();
+      const su = await fetch(`${atom.origin}/api/v1/setup`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: atom.origin },
+        body: JSON.stringify({ code, name: "admin@test.local", password: "admin-password-1234" }),
+      });
+      const cookie = su.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+      const { guard } = (await su.json()) as { guard: string };
+
+      const res = await fetch(`${atom.origin}/api/v1/system/update`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie, origin: atom.origin, "x-atom-guard": guard },
+        body: JSON.stringify({ current: "admin-password-1234" }),
+      });
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ updated: true, from: "1.0.0", to: "2.0.0" });
+
+      const deadline = Date.now() + 2000;
+      while (restartedUnits.length < 2 && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 20));
+      }
+      // Sibling profile (`work`) restarts first, asking Atom's own profile (`default`) last.
+      expect(restartedUnits).toEqual([systemdUnitName("work"), systemdUnitName("default")]);
     } finally {
       await atom.stop();
     }

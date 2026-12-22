@@ -2,7 +2,7 @@
 // (`SIGKILL`); and how many are on their way out at once. On processes themselves; through Atom in `flows-run.test.ts`.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GRACE_MS } from "./flows/grace";
@@ -63,12 +63,12 @@ interface Tried {
   heard: unknown[];
   exits: () => number;
 }
-async function tried(told: string, graceMs?: number): Promise<Tried> {
+async function tried(told: string, graceMs?: number, parentDir = root): Promise<Tried> {
   const name = `one-${++made}`;
   const said = join(root, `${name}.json`);
   const heard: unknown[] = [];
   let exits = 0;
-  const one = startProcess(join(root, name), new TextEncoder().encode(file(told, said)), { message: message => heard.push(message), exit: () => exits++ }, graceMs);
+  const one = startProcess(join(parentDir, name), new TextEncoder().encode(file(told, said)), { message: message => heard.push(message), exit: () => exits++ }, graceMs);
   started.push(one);
   expect(await until(() => heard.length === 1 && existsSync(said))).toBe(true);
   const [inside, apart] = JSON.parse(readFileSync(said, "utf8")) as [number, number];
@@ -121,14 +121,42 @@ await new Promise(resolve => setTimeout(resolve, 200));`);
     process.kill(one.apart, "SIGKILL");
   });
 
-  test("F6 one that leaves a folder that cannot be removed is gone all the same: who waits for it is told", async () => {
-    const one = await tried(`import { chmodSync, mkdirSync } from "node:fs"; mkdirSync("kept"); writeFileSync("kept/file", "1"); chmodSync("kept", 0o500);`);
-    const kept = join(one.process.folder, "kept");
-    const leaving = endings(1);
-    leaving.end(one.process);
-    await leaving.gone();
-    expect([one.exits(), alive(one.process.pid), existsSync(kept)]).toEqual([1, false, process.getuid?.() !== 0]);
-    if (existsSync(kept)) chmodSync(kept, 0o700);
+  test("F5 F6 (#262) read-only subdirs inside a process folder are removed on exit without following symlinks; a folder whose parent refuses removal still ends cleanly", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "atom-ending-outside-"));
+    const outsideFile = join(outside, "kept");
+    const lockedParent = join(root, "locked-parent");
+    try {
+      writeFileSync(outsideFile, "untouched", { mode: 0o400 });
+      chmodSync(outside, 0o500);
+
+      // 1. A flow that creates a 0o500 subdir + a symlink to a 0o500 outside dir has its folder removed on exit without touching the symlink target.
+      const one = await tried(
+        `import { chmodSync, mkdirSync, symlinkSync } from "node:fs"; mkdirSync("kept"); writeFileSync("kept/file", "1"); symlinkSync(${JSON.stringify(outside)}, "kept/link"); chmodSync("kept", 0o500);`,
+      );
+      const leaving = endings(1);
+      leaving.end(one.process);
+      await leaving.gone();
+      expect([one.exits(), alive(one.process.pid), existsSync(one.process.folder)]).toEqual([1, false, false]);
+      expect(statSync(outside).mode & 0o777).toBe(0o500);
+      expect(readFileSync(outsideFile, "utf8")).toBe("untouched");
+
+      // 2. When the parent directory itself is 0o500 (outside target), the folder cannot be unlinked, yet the process still ends and notifies waiters.
+      mkdirSync(lockedParent, { recursive: true, mode: 0o700 });
+      const stuck = await tried("", undefined, lockedParent);
+      chmodSync(lockedParent, 0o500);
+      const leavingStuck = endings(1);
+      leavingStuck.end(stuck.process);
+      await leavingStuck.gone();
+      expect([stuck.exits(), alive(stuck.process.pid), existsSync(stuck.process.folder)]).toEqual([1, false, process.getuid?.() !== 0]);
+    } finally {
+      try {
+        chmodSync(lockedParent, 0o700);
+      } catch {}
+      try {
+        chmodSync(outside, 0o700);
+      } catch {}
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   test("F6 so many are on their way out at once: one more ends the oldest of them now; who waits for them waits for all", async () => {
