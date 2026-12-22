@@ -406,11 +406,11 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     let said = "";
     let asked = "";
     /** Answers as a person does, who takes a while: `meanwhile` happens after they were shown the question. */
-    const answers = (word: string, meanwhile = () => {}) => ({
+    const answers = (word: string, meanwhile: () => unknown = () => {}) => ({
       ...scriptedIO([word]),
       readLine: async (prompt: string) => {
         asked = prompt;
-        meanwhile();
+        await meanwhile();
         return word;
       },
     });
@@ -605,7 +605,20 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
 
     // One started by hand is stopped by nobody here, and would go on writing where the copy was put.
     asBefore();
-    const byHand = Bun.serve({ unix: (loadProfile({ env, platform: "linux", channel: "stable" }, "ahead") as LocalProfile).settings.socket, fetch: () => Response.json({ up: true }) });
+    const serveByHand = () => Bun.serve({ unix: (loadProfile({ env, platform: "linux", channel: "stable" }, "ahead") as LocalProfile).settings.socket, fetch: () => Response.json({ up: true }) });
+    // Started while the person reads the question: it was not there to be named, and is found before anything is put back.
+    let meanwhile: ReturnType<typeof serveByHand> | undefined;
+    const justStarted = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback", () => void (meanwhile = serveByHand())) });
+    await meanwhile!.stop(true);
+    expect([justStarted.exitCode, justStarted.stderr.includes("was started by hand"), program(), noteOf("ahead")]).toEqual([EXIT_FAIL, true, "newer", "today"]);
+    // Stopped while the person reads: it is off, and that is what is said.
+    readable();
+    meanwhile = serveByHand();
+    const justStopped = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback", () => meanwhile!.stop(true)) });
+    expect(asked).toContain("  - ahead: it was started by hand");
+    expect([justStopped.exitCode, justStopped.stdout.includes("Stopped now: ahead, same."), justStopped.stdout.includes("by hand")]).toEqual([EXIT_OK, true, false]);
+    asBefore();
+    const byHand = serveByHand();
     try {
       const running = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
       expect([running.exitCode, running.stderr.includes("avioos (ahead) was started by hand and is still running, so nothing was changed.")]).toEqual([EXIT_FAIL, true]);

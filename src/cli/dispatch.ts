@@ -1282,13 +1282,16 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       const prevMaxFmt = ctx.previousMaxFormat ?? probePreviousFormat(prevPath, serviceCtx.runner);
       // One started by hand (`avioos serve`) is not stopped by a rollback: it goes on as the newer version, and would go on writing
       // where a copy was put. One that takes the call and says nothing is there as well.
-      const byHand = new Set<string>();
-      for (const p of listProfiles(profileEnv)) {
-        if (p.kind !== "local") continue;
-        const status = queryServiceStatus(serviceCtx, p);
-        if (status.running || unsure(serviceCtx, p, status)) continue;
-        if (await Promise.race([probeProfileHealth(p), Bun.sleep(3_000).then(() => true)])) byHand.add(p.name);
-      }
+      const startedByHand = async (): Promise<Set<string>> => {
+        const names = new Set<string>();
+        for (const p of listProfiles(profileEnv)) {
+          if (p.kind !== "local") continue;
+          const status = queryServiceStatus(serviceCtx, p);
+          if (status.running || unsure(serviceCtx, p, status)) continue;
+          if (await Promise.race([probeProfileHealth(p), Bun.sleep(3_000).then(() => true)])) names.add(p.name);
+        }
+        return names;
+      };
       let agreed: RollbackStore[] | undefined;
       if (restoreStore) {
         if (json) {
@@ -1297,6 +1300,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
           }
         } else {
           agreed = rollbackStores(profileEnv, prevMaxFmt);
+          const byHand = await startedByHand();
           const held = agreed.find(one => one.does === "copy" && byHand.has(one.name));
           if (held !== undefined) throw new CliError("server.failed", CLI_WORDS.rollbackByHand(held.name), { exitCode: EXIT_FAIL });
           const lines = agreed.flatMap(one => {
@@ -1342,7 +1346,8 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         profileEnv,
         restoreStore,
         ...(agreed !== undefined ? { agreed } : {}),
-        byHand,
+        // Asked again after the question: one may have been started, or stopped, while the person read it.
+        byHand: await startedByHand(),
         probeVersion: ctx.probeVersion,
         previousMaxFormat: prevMaxFmt,
         isHomebrew: ctx.isHomebrew,
