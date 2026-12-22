@@ -1,0 +1,1 @@
+- The ⌘K search box keeps the item you chose with the arrow keys when a slower item appears in the list; before, the choice jumped back to the first one and Enter could open the wrong place

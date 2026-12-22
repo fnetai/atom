@@ -467,6 +467,47 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
   }, 30_000);
 
+  test("SC7 the chosen item stays chosen when an item that comes later makes the list longer; typing chooses the first match again", async () => {
+    await as("root");
+    await page!.go(origin);
+    expect(await page!.until(`document.querySelector(".side-search") && document.querySelector(".app")`)).toBe(true);
+    // The agents' answer is held back, so that `Stop all agents` comes between the places and the apps after the arrow keys.
+    await page!.evaluate(`(() => {
+      const real = window.fetch.bind(window);
+      window.heldBack = { real, release: () => {}, asked: 0 };
+      window.fetch = (input, init) => {
+        const url = typeof input === "string" ? input : input.url ?? String(input);
+        if (!url.includes("/api/v1/me/agents")) return real(input, init);
+        window.heldBack.asked++;
+        return new Promise(resolve => {
+          window.heldBack.release = () => resolve(new Response(JSON.stringify({ agents: [{ stopped: null }] }), { status: 200, headers: { "content-type": "application/json" } }));
+        });
+      };
+    })()`);
+    const chosen = () => page!.evaluate<string | null>(`document.querySelector("#" + document.querySelector(".find-input").getAttribute("aria-activedescendant") + " .row-title")?.textContent?.trim() ?? null`);
+    const stopShown = `[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Stop all agents")`;
+    try {
+      for (const [keyName, title] of [["ArrowDown", "Waiting"], ["ArrowUp", "Viewer"]] as const) {
+        await page!.evaluate(`document.querySelector(".side-search").click()`);
+        expect(await page!.until(`document.querySelector(".find-box") && window.heldBack.asked > 0 && [...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Viewer")`)).toBe(true);
+        expect(await page!.evaluate<boolean>(stopShown)).toBe(false);
+        await key(keyName); // The second item; or, going up from the first, the last one: the app, which the late item moves down.
+        expect(await chosen()).toBe(title);
+        await page!.evaluate(`window.heldBack.release()`);
+        expect(await page!.until(stopShown)).toBe(true);
+        expect(await chosen()).toBe(title);
+        // What is typed next chooses its first match again.
+        await typeInFind("s");
+        expect(await page!.until(`document.querySelector(".find-input").getAttribute("aria-activedescendant") === "find-opt-0"`)).toBe(true);
+        await key("Escape");
+        expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
+        await page!.evaluate(`window.heldBack.asked = 0`);
+      }
+    } finally {
+      await page!.evaluate(`window.fetch = window.heldBack.real; delete window.heldBack`);
+    }
+  }, 30_000);
+
   test("SR9 marks matched ranges on name, passage under way (MK13 RTL override as sign with marks on right chars, never markup), and near; reads reason aloud; no extra headings; contrast in light and dark; nothing kept", async () => {
     await as("root");
     await page!.go(origin);

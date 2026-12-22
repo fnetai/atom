@@ -120,7 +120,8 @@ export function Find() {
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; retryable: boolean } | null>(null);
-  const [active, setActive] = useState(0);
+  // SC7: the key of the item chosen with the arrow keys, never its place: an item that comes later moves places. `null`: the first.
+  const [chosen, setChosen] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -345,18 +346,9 @@ export function Find() {
     }
   }
 
-  // Reset selection to top match when the query or matched list changes (never clobbering an immediate ArrowDown on mount).
-  const firstKey = items[0]?.key ?? "";
-  const listSig = `${trimmed}\0${firstKey}\0${items.length}`;
-  const prevSig = useRef(listSig);
-  useLayoutEffect(() => {
-    if (prevSig.current !== listSig) {
-      prevSig.current = listSig;
-      setActive(0);
-    }
-  }, [listSig]);
-
-  const safeActive = items.length > 0 ? Math.min(active, items.length - 1) : -1;
+  // SC7: the item the arrow keys chose stays chosen while the list grows or shrinks around it; what is typed chooses the first again.
+  const placeOf = (key: string | null) => Math.max(0, items.findIndex(item => item.key === key));
+  const safeActive = items.length > 0 ? placeOf(chosen) : -1;
   const activeId = safeActive >= 0 ? `find-opt-${safeActive}` : undefined;
 
   // Keep active option scrolled into view on arrow-key navigation.
@@ -376,11 +368,11 @@ export function Find() {
     if (event.key === "ArrowDown") {
       if (items.length === 0) return;
       event.preventDefault();
-      setActive(current => (current + 1) % items.length);
+      setChosen(key => items[(placeOf(key) + 1) % items.length]!.key);
     } else if (event.key === "ArrowUp") {
       if (items.length === 0) return;
       event.preventDefault();
-      setActive(current => (current - 1 + items.length) % items.length);
+      setChosen(key => items[(placeOf(key) - 1 + items.length) % items.length]!.key);
     } else if (event.key === "Enter") {
       if (safeActive >= 0 && items[safeActive]) {
         event.preventDefault();
@@ -426,6 +418,7 @@ export function Find() {
               value={query}
               onInput={event => {
                 setAttempt(0);
+                setChosen(null);
                 setQuery((event.target as HTMLInputElement).value);
               }}
               onKeyDown={onInputKeyDown}
@@ -435,6 +428,7 @@ export function Find() {
                 label="Clear search"
                 onClick={() => {
                   setAttempt(0);
+                  setChosen(null);
                   setQuery("");
                   inputRef.current?.focus();
                 }}
