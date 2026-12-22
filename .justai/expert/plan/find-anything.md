@@ -7,23 +7,42 @@ tags:
   - graph
   - find
   - qdrant
+  - package-store
+  - contribution-points
 
 summary: |
   Analysis and staged implementation plan for Epic #233 ("Find anything — the tree, search,
   meaning and relations"), prioritized **English first** with pluggable adapter and per-language
-  analyzer seams so multilingual support (Turkish and others) adds cleanly later without rework.
-  Audits today's SQLite and PostgreSQL search stack (SR1 to SR12, SC6 to SC13, and
-  FL1–FL4/FL9/FL17 from the-files.md), documents gaps against excellent retrieval, compares local
+  analyzer seams, and aligned with the VS Code package-store model in
+  `plan/store-and-repositories.md` (`PK1`–`PK22`): a small core (lexical search, scoped tree,
+  place-scoped agent search, host contribution-point interfaces, live `W3`/`W14`/`SC10`/`SR12`/
+  `MC8`/`MC9` enforcement, and generic shell discovery chrome) plus on-demand, full-trust packages
+  (until a sandbox exists per `PK14`; only `app` frames are isolated today) behind declarative
+  contribution points (`search.provider`, `embedder`, `service`, `mcp.tools`) for graph (`#237`),
+  semantic search (`#238`), embedders (`#238`), and optional Qdrant (`v1.20.4`, `Apache-2.0`,
+  `#239`, superseding `avioos vector install`).
+  Audits today's SQLite and PostgreSQL search stack (`SR1`–`SR12`, `SC6`–`SC13`, and
+  `FL1`–`FL4`/`FL9`/`FL11`–`FL12`/`FL17` from `the-files.md`), documents gaps, compares local
   embedding models (English-first benchmark plus a small non-blocking EN+TR smoke check, with
-  verified licenses), exact KNN in SQLite/PostgreSQL vs optional Qdrant (v1.20.4, Apache-2.0) as
-  a supervised sister binary, snapshot graph algorithms (WCC, SCC, k-core, PageRank, PPR), the
-  full W3/W14/SC10/SR12/MC8/MC9 threat model, a fixed evaluation harness, and a six-part PR
-  roadmap coordinated with the-files.md.
+  verified licenses), exact KNN in SQLite/PostgreSQL vs optional Qdrant, snapshot graph
+  algorithms (WCC, SCC, k-core, PageRank, PPR), the full threat model, the built Part 1
+  evaluation harness (`bench/find-eval/`), and the six-part PR roadmap.
 
 queries:
   # Questions
   - "How will avioos find anything by tree, words, meaning and relations?"
   - "What is the plan for Epic #233?"
+  - "Which parts of find-anything are in the core and which are packages?"
+  - "What contribution points do find packages use in avioos?"
+  - "What does each find package manifest declare?"
+  - "How does find-anything align with store-and-repositories.md and PK1-PK22?"
+  - "Why is avioos vector install superseded by a Qdrant service package?"
+  - "Why are embedder, Qdrant, and graph packages full trust under PK14?"
+  - "Why are find and service packages never auto-updated under PK15?"
+  - "Do search.provider and mcp.tools packages run in Atom's process?"
+  - "Why does Qdrant exceed G19's 10 MiB default archive limit?"
+  - "Should atom_edge and atom_vec live in the core store or package-owned SQLite files?"
+  - "When do semantic search, embedder, Qdrant, and graph packages activate (PK21)?"
   - "Which local embedding models are fastest and strongest for English in avioos?"
   - "How can multilingual support be added later without reworking English-first search?"
   - "What is the license of each embedding model considered for avioos?"
@@ -35,20 +54,28 @@ queries:
   - "Why does mixed-accent search miss café öğrenci?"
   - "Why does Turkish search miss suffixed words?"
   - "How are Markdown files chunked for semantic search?"
-  - "How does Qdrant run as an optional sister binary in avioos?"
+  - "How does Qdrant run as an optional service package in avioos?"
   - "How does semantic search avoid violating W3 and W14 permissions?"
   - "Why is global BM25 or global PageRank unsafe in avioos?"
   - "How does find-anything coordinate with FL1-FL4, FL9, and FL17 in the-files.md?"
-  - "How will the search evaluation benchmark work?"
+  - "How does the search evaluation benchmark (bench/find-eval/) work?"
   - "How will optional Qdrant be configured in a PostgreSQL cluster?"
 
   # Noun/keyword phrases
   - "find-anything"
   - "Epic #233"
+  - "search.provider"
+  - "embedder contribution point"
+  - "mcp.tools contribution point"
+  - "Qdrant service package"
+  - "PK14 full trust"
+  - "PK20 contribution points"
+  - "PK21 activation on demand"
+  - "AVIOOS_FILES_LIMIT"
+  - "413 files.too_large"
   - "exact KNN"
   - "Int8 scalar quantization"
   - "WITHOUT ROWID overflow"
-  - "Qdrant sister binary"
   - "Qwen3-Embedding-0.6B"
   - "nomic-embed-text-v1.5"
   - "nomic-embed-text-v2-moe"
@@ -76,12 +103,16 @@ queries:
 
 # Find anything: analysis and plan (Epic #233)
 
-> Status: **design-only plan** (no product code, no store format bump yet).
+> Status: **Part 1 (`#235`) and its `FL9` `files` slice (`#249`) are built** in `bench/find-eval/`.
+> **Parts 2–6 (`#236`–`#240`) are design-only and on hold** pending the package-store contract
+> and Package Store Part 6 contribution points (`store-and-repositories.md`, `PK1`–`PK22`, designed
+> and kept by the owner on 2026-12-21; no `PK*` rule is built yet).
 > Priority: **English first** — optimize and measure for English; keep the `Embedder` adapter and
 > per-language analyzer seams pluggable so multilingual support (Turkish and others) adds cleanly
 > later without rework. Existing `SC9` Turkish `I/ı/İ/i` folding remains intact.
-> Coordinates with `../contract/the-files.md` (`FL1`–`FL18`, merged in PR #232) and builds on
-> `../contract/the-search.md` (`SR1`–`SR12`) and `../contract/the-shell-screens.md` (`SC6`–`SC13`).
+> Coordinates with `store-and-repositories.md` (`PK1`–`PK22`), `../contract/the-files.md`
+> (`FL1`–`FL18`), `../contract/the-search.md` (`SR1`–`SR12`), and
+> `../contract/the-shell-screens.md` (`SC6`–`SC13`).
 
 ## Goal and non-negotiable principles
 
@@ -97,11 +128,13 @@ Every stage obeys the six principles fixed in Epic #233:
 2. **Permissions hold at every layer.** `W3`/`W14`/`SC10`/`SR12` apply to every result, snippet,
    vector neighbour, graph edge, centrality score, and count; protected folders are never indexed
    for words, meaning, or relations; no layer becomes an existence oracle.
-3. **Local first, optional power.** Words and relations work everywhere on the existing store
-   (SQLite on one node, PostgreSQL 16+ in a cluster with zero required extensions). Meaning is
-   optional: a local embedding model, with exact KNN inside the store as the baseline and Qdrant
-   (`Apache-2.0`) as an optional sister binary supervised by Atom (modeled on
-   `src/server/flows/process.ts`).
+3. **Small core, packages through one door.** Word search, the scoped tree, and the host
+   contribution-point interfaces stay in the small core on the existing store (SQLite on one node,
+   PostgreSQL 16+ in a cluster with zero required extensions). Meaning, embedders, optional Qdrant
+   (`Apache-2.0`), and graph algorithms are optional, on-demand **packages** installed and updated
+   through the package store (`PK11`, `PK13`–`PK15`, `PK20`–`PK22`, `DI14`) behind contribution
+   points (`search.provider`, `embedder`, `service`, `mcp.tools`). The core knows no package by
+   name.
 4. **One store, graph algorithms on it.** No embedded graph database. Relations live in the store;
    WCC, SCC, k-core, PageRank, and Personalized PageRank run on an in-memory snapshot.
 5. **Measured (English first).** A fixed English-first evaluation set (plus a small non-blocking
@@ -113,9 +146,9 @@ Every stage obeys the six principles fixed in Epic #233:
 
 ---
 
-## 1. Today (verified against `main` at `2a36954`)
+## 1. Today (verified against `main` at `b9d9265`)
 
-### 1.1 Store schema and write path (SQLite Format 11 & PostgreSQL)
+### 1.1 Store schema and write path (SQLite Format 12 & PostgreSQL)
 
 | Component | SQLite (`src/kernel/store.ts`, `src/kernel/kernel.ts`) | PostgreSQL (`src/kernel/postgres.ts`) |
 | --- | --- | --- |
@@ -125,7 +158,7 @@ Every stage obeys the six principles fixed in Epic #233:
 | Body text word index (`SR4`, `SR5`) | `atom_text` FTS5 virtual table (`body, content='', contentless_delete=1, prefix='3', tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'"`) + `atom_text_row (id, row)` + `atom_ix_text_row` | `atom_text (id, seq bigint, tsv tsvector)` with GIN index `atom_text_ix_tsv` (bounded tokens `<= 2,000` UTF-8 bytes via `pgTokensOf` + `array_to_tsvector`) |
 | Type search sweep state (`SR5`) | `type_search (type, fingerprint)` `STRICT, WITHOUT ROWID`; async sweeper `src/server/search/sweep.ts` using bounds in `src/kernel/text.ts` (`SWEEP_ATOMS_LIMIT = 1000`, `SWEEP_TEXT_BYTES = 4 MiB`, `SWEEP_DOC_BYTES = 64 MiB`) | `type_search (type text COLLATE "C", fingerprint text COLLATE "C")` PK `(type)` |
 | Secret exclusion (`SC12`, `W14`) | `SECRET_FOLDERS` (`src/server/atoms.ts`: `sign-in`, `sessions`, `tokens`, `idps`, `uploads`, `archives`, `firings`, `runs`, `vault`, `agents`, `held`) excluded on write and filtered on read | Identical exclusion and read-time check |
-| Pending Formats from PR #232 (`the-files.md`) | **Format 12** (`FL9`): closed 5-URN allowlist (`type/atom.file`, `.markdown`, `.text`, `.json`, `.yaml`) + bounded `doc.fields` frontmatter projection. **Format 13** (`FL10`/`FL14`): reserved `@avioos` scope. | Same Format 12 and Format 13 steps (`FL9`, `FL10`). |
+| Recent Format & Files progress (`the-files.md`) | **Format 12** (`FL5`–`FL9` and `FL10` Part 3, built in `#248`): closed 5-URN allowlist (`type/atom.file`, `.markdown`, `.text`, `.json`, `.yaml`) + bounded `doc.fields` frontmatter projection. MCP file tools (`FL11`–`FL12`, built in `#250`). Part 1 evaluation harness (`#235`) + `FL9` `files` slice built in `bench/find-eval/` (`#246`, `#249`). **Pending:** Format 13 (`FL10` Part 5 / `FL14`, reserved `@avioos` scope). | Same Format 12 and pending Format 13 steps (`FL9`, `FL10`). |
 
 ### 1.2 Query pipeline, ranking, limits, and doors
 
@@ -245,28 +278,39 @@ candidates follow their HF model cards (`prefix_id` captured in `model_fp`). Ato
 must record `(model_id, dim, quant, prefix_id)`
 in the `store` table so changing any of them triggers a clean rebuild (mirroring `FOLDING` in `SC12`).
 
-### 3.3 How Atom executes embeddings (zero core dependencies, `DI14`)
+### 3.3 How Atom executes embeddings (`embedder` package, `PK20`, `PK21`, `PK14`, `DI14`)
 
 Per `../how-is-atom-built.md`, Atom's core stays **zero runtime dependencies** and meets `DI14`
-(zero idle CPU/timers/child processes when semantic search is off). Two clean, opt-in backends behind
-one `Embedder` interface:
+(zero idle CPU/timers/child processes when no `embedder` package is enabled). Embedders ship as
+**packages** contributing `contributes.embedder` (and optionally `contributes.service` for a
+managed local runtime) behind the core's `embedder` host interface (`PK20`, `PK21`). Because they
+run on the server in a process of their own (never inside Atom's) under Atom's own account (`F5`,
+`A37`), they are **`PK14` full trust** until a sandbox exists: admin-only install with session guard
+and `A27` proof (`PK13`), refused to members/tokens/agents (`AG3`), never auto-updated (`PK14`,
+`PK15`). Two opt-in shapes fit behind that `embedder` contract (the network rules below bind only
+where Atom makes the call itself, §7.2):
 
-1. **Local HTTP adapter (default when configured):** OpenAI-compatible `POST /v1/embeddings` or
-   Ollama `POST /api/embed` endpoint bound strictly to loopback (`127.0.0.1` / `[::1]`) or Unix
-   socket (`fetch(..., { unix })`, Bun built-in), optional API key from `*_FILE` (`CL16`), strict
-   `redirect: "error"` (no SSRF redirects), no embedded URL credentials/query/fragment (`CL8`),
-   bounded response bytes, strict JSON shape + exact `dim` + finite non-zero vector checks,
-   concurrency cap, and zero outbound requests unless explicitly enabled.
+1. **Local HTTP `embedder` package (default when enabled):** OpenAI-compatible `POST /v1/embeddings`
+   or Ollama `POST /api/embed` endpoint bound strictly to loopback (`127.0.0.1` / `[::1]`) or Unix
+   socket (`fetch(..., { unix })`, Bun built-in — **refusing Atom's own `avioos.sock` (`DI8`)** and
+   verifying `O_NOFOLLOW`/socket ownership), optional API key from `*_FILE` (`CL16`), strict
+   `redirect: "error"`, **`PK9` single-resolve DNS pinning** (blocking private/link-local addresses
+   unless admin-typed), no embedded URL credentials/query/fragment (`CL8`), bounded response/batch
+   bytes, strict JSON shape + host-capped `dim` + finite non-zero vector checks, mandatory 4-field
+   `model_fp` (`model_id`, `dim`, `quant`, `prefix_id`), concurrency cap, and zero outbound requests
+   unless activated (`PK21`).
    - **Remote URLs (explicit opt-in only):** start-settings-only (`A47`) or admin-only with fresh
      `A27` proof (never writable via `/mcp`, `MC8`, or agents, `AG3`), **HTTPS required** (`CL8`),
-     with a clear disclosure that enabling a remote embedder sends **all users' non-secret
+     `PK9` DNS pinning + private/link-local rejection, `PK19` audit entry on endpoint change (no
+     keys), and a clear disclosure that enabling a remote embedder sends **all users' non-secret
      `search: true` atom text and search queries** to that external endpoint.
-2. **Optional managed local runtime (later):** like `avioos` managing a flow process
-   (`src/server/flows/process.ts`), an opt-in helper binary installed outside the core `avioos`
-   binary, started on demand and stopped after idle timeout (no impact on `DI14`).
+2. **Optional managed local runtime (`service` + `embedder` package, later):** like `avioos`
+   managing a flow process (`src/server/flows/process.ts`), an opt-in helper binary installed and
+   updated through the package store (`PK11`, `PK13`–`PK15`: admin-only with `A27` proof, never
+   auto-updated), started on demand (`PK21`) and stopped after idle timeout (`DI14`).
 
-**Default policy:** semantic search is **off** until enabled by the owner/admin. Unconfigured Atoms
-spend 0 bytes of vectors, 0 MB of model RAM, and 0 timers.
+**Default policy:** no `embedder` package is enabled by default. Unconfigured Atoms spend 0 bytes
+of vectors, 0 MB of model RAM, and 0 timers.
 
 ### 3.4 Exact KNN baseline in SQLite (measured, Bun 1.5.0, SQLite 3.54.0)
 
@@ -320,7 +364,12 @@ works on stock PostgreSQL 16+ without extensions (exact KNN over bounded candida
 cache); an optional `pgvector` HNSW index can be added later when installed on a cluster without
 requiring it as a hard dependency.
 
-### 3.5 Optional Qdrant sister binary (verified: `v1.20.4`, `Apache-2.0`)
+### 3.5 Optional Qdrant `service` package (verified: `v1.20.4`, `Apache-2.0`)
+
+> **Superseded delivery (`store-and-repositories.md`):** the earlier `avioos vector install`
+> command is **superseded**. Qdrant ships instead as an optional **`service` package** installed,
+> verified, updated, and removed through the package store (`PK11`, `PK13`–`PK15`, `PK17`, `PK20`,
+> `PK21`). The core knows the `service` contribution point, never Qdrant by name.
 
 Verified from `https://api.github.com/repos/qdrant/qdrant/releases/latest` (published `2026-12-15`):
 - **License:** `Apache-2.0` (`https://qdrant.tech`, `https://github.com/qdrant/qdrant`).
@@ -331,6 +380,17 @@ Verified from `https://api.github.com/repos/qdrant/qdrant/releases/latest` (publ
   - `qdrant-x86_64-unknown-linux-musl.tar.gz`: `33.9 MiB`
   - `qdrant-x86_64-unknown-linux-gnu.tar.gz`: `33.8 MiB`
   - `qdrant-x86_64-pc-windows-msvc.zip`: `31.0 MiB` (POSIX supervision in Atom covers macOS and Linux)
+- **Package-store size & archive-format note (`PK11`, `G18`, `G19`, `G21`):** `G19`'s default
+  compressed archive cap is `10 MiB` (`AVIOOS_FILES_LIMIT`, configurable `1` to `1,024 MiB`),
+  `G18`'s default unpacked cap is `128 MiB` (`AVIOOS_FILES_UNPACKED_LIMIT`), and `G21` enforces the
+  `AVIOOS_FILES_FREE` disk-space floor (default `1 GiB`, `507 files.no_space`). Qdrant `v1.20.4` is
+  `28.5–33.9 MiB` compressed (its unpacked size must also be verified against `G18`'s `128 MiB`
+  default). **Do not raise `G19`/`G18` globally for ordinary `role/publisher` uploads (`G8`)** —
+  higher bounds belong only on admin-initiated `PK11` installs or explicit operator settings.
+  Because `G18` accepts **POSIX `ustar` only** (refusing GNU tar headers, symlinks, hardlinks,
+  extra pax keys, and `.zip`) and **discards file modes**, upstream archives must be
+  verified/repackaged as `G18`-compliant `ustar`, and the installer must explicitly `chmod 0700`
+  the single verified binary after extraction.
 - **Strict payload contract (no plaintext, no ACLs):** Qdrant stores **opaque IDs and metadata
   only**: `{ atom_id, chunk_idx, model_fp }`. **Never** store atom names, paths, body text,
   headings, or cached ACLs (`user_ids`/`group_ids`) in Qdrant — that prevents plaintext mirroring
@@ -346,22 +406,34 @@ Verified from `https://api.github.com/repos/qdrant/qdrant/releases/latest` (publ
   UID `0` + `0440` group, `O_NOFOLLOW`, never passed on CLI argv), send `api-key` header with
   `redirect: "error"`, and verify authenticated health before sending vectors.
 - **Privacy:** always set `QDRANT__TELEMETRY_DISABLED=true` (or `--disable-telemetry`).
-- **Supervision (modeled on `src/server/flows/process.ts`):**
-  - **Opt-in install** (planned `avioos vector install`): HTTPS-only download of pinned `v1.20.4`
-    asset with bounded size, pinned SHA-256 verification before extract, strict tar-slip / symlink /
-    hardlink / multi-file rejection (`G18` discipline) into a `0700` temp dir, then atomic rename
-    into `<profile>/bin/qdrant` (`0700`).
+- **Package-store install & supervision (modeled on `src/server/flows/process.ts`):**
+  - **Install & trust (`PK1`–`PK6`, `PK8`, `PK11`, `PK13`–`PK15`, `PK17`):** fetched only from a
+    trusted repository pinned by its full 256-bit root key fingerprint (`PK8`) with a signed version
+    statement (`PK3`) and fresh audience-bound listing (`PK4`, `PK5`). The package store checks exact
+    `size` and digest before reading, enforces `G18` safe tar extraction (tar-slip, symlink,
+    hardlink refusal) and `unpacked_size`, and stores the copy **outside the registry** per source
+    so it is never re-served under this avioos's key (`PK11`). Installing is **admin-only** in a
+    session with guard + `A27` proof (`PK13`), shows the `PK14` **full-trust** warning (*"can read
+    and change everything in this avioos"*), is refused to members/tokens/agents (`AG3`), and is
+    **never auto-updated** (`PK14`, `PK15`). Updates keep the previous copy until the new one has
+    started (rollback, `PK15`). Under `PK17`, a withdrawal without *"may stop my copies"* blocks
+    new activations/queries and surfaces a loud admin notice (stopping immediately only when that
+    flag is set on the source).
   - **Clean environment & process group:** `Bun.spawn` with stripped `env` (no `AVIOOS_KEY`, no
     `AVIOOS_STORE`, no DB credentials; only explicit `QDRANT__*` vars), `detached: true`,
-    `stdin: "ignore"`, stdout/stderr routed to bounded/rotated profile logs, `exited`-guarded
+    `stdin: "ignore"`, stdout/stderr routed to bounded/rotated profile logs (**never exposed on
+    `AC5`/`/api/v1` and never containing API keys or atom text**), `exited`-guarded
     process-group kill (avoiding PID reuse as `process.ts:85` does) with **graceful `SIGTERM` →
     timeout → `SIGKILL` fallback** (note: `process.ts` sends `SIGKILL` immediately for stateless
     flows, whereas stateful Qdrant shuts down cleanly on `SIGTERM`), plus bounded crash-loop backoff.
-  - **Data directory:** `<profile>/qdrant/` (`0700`), strictly disposable/derived (`ST8`-excluded).
-  - **Lifecycle, observability & upgrades:** off by default (`DI14`: zero process/RAM/timers).
-    When enabled, report status, RAM, and index lag on `GET /api/v1/activity/processes` (`AC5` —
-    **never exposing OS `pid`, process group ID, or local paths**, honoring `AC5`/`W5`!). Upgrades
-    build into a new collection and swap alias cleanly, or drop and rebuild from `atom_vec`.
+  - **Data directory:** host-allocated `<profile>/services/<source_id>/<pkg_id>/qdrant/` (`0700`),
+    strictly disposable/derived (`ST8`-excluded); never a free-form manifest path colliding with
+    `store`, `keys`, `archives`, `running`, or `unpacked`.
+  - **Lifecycle, observability & upgrades:** off by default (`PK21`, `DI14`: zero process/RAM/timers
+    unless activated). When enabled, report status, RAM, and index lag on
+    `GET /api/v1/activity/processes` (`AC5` — **never exposing OS `pid`, process group ID, or local
+    paths**, honoring `AC5`/`W5`!). Upgrades build into a new collection and swap alias cleanly, or
+    drop and rebuild from `atom_vec`.
 - **PostgreSQL cluster story (`CL8`, `CL16`):**
   - Atom server pods **never** spawn local Qdrant in cluster mode. Operators pass
     `AVIOOS_QDRANT_URL` (**`https://` required** for non-loopback endpoints, rejecting embedded
@@ -399,7 +471,12 @@ Verified from `https://api.github.com/repos/qdrant/qdrant/releases/latest` (publ
 
 ## 4. Relations (graph)
 
-### 4.1 Edge taxonomy and derived `atom_edge` schema
+### 4.1 Edge taxonomy and derived `atom_edge` schema (graph package, `PK20`, `PK21`)
+
+Graph traversal, backlinks, sparse PPR, and snapshot algorithms ship as an optional **package**
+behind `search.provider` + `mcp.tools` (`PK20`, `PK21`, `DI14`); the derived `atom_edge` table is
+populated **only when that package is enabled** (zero idle indexing cost when off; see §7.1 and Open
+decisions for schema ownership vs. package-local storage).
 
 Do **not** duplicate `FL17`'s `atom_links`. Generalize cleanly with one derived edge table once
 `FL17` is built (after `the-files.md` Part 6):
@@ -480,7 +557,8 @@ score, turning centrality into an existence oracle). Therefore:
 | **Qdrant plaintext / stale ACL mirror** | Qdrant | Payload holds `{ atom_id, chunk_idx, model_fp }` only (no names, text, headings, or ACLs). Live `SC10`/`W3`/`W14` check on every returned ID; delete/update point removal + orphan reconciliation sweep. | Inspect stored Qdrant payload schema; test revoke/edit/delete removes hits immediately and cleans stale points. |
 | **Existence oracle via scores, ranks, counts, or `under`** | BM25/IDF, RRF, PageRank, PPR, backlinks, `under`, `more` | No global BM25/IDF, no global PageRank, no raw `COUNT(*)`. RRF `rank_m(d)` re-numbered **after** filtering. PPR normalizes over caller-visible outgoing edges only. Unreadable/missing/out-of-scope `under: <id>` collapses to `404 atom.not_found`. Note `SR12`'s existing caveat: within a shared bounded scan (`FIND_READS = 1000`), hidden rows can displace older visible rows. | Two-user oracle probe (within the scan bound, adding/removing hidden atoms leaves visible ordering, RRF scores, and snippets identical); `under` non-oracle test. |
 | **Timing side channel** | All layers | Acknowledge residual timing proportional to scanned hidden rows up to the fixed bound (`SR12`, `permissions.md`). Mitigate with `SR11` (`10/s`), `MC10` (`60/min`), and `AG17` (`120/240 min`) across REST + MCP + semantic + graph. | Combined rate-limit test covering all find endpoints and MCP tools. |
-| **Cross-user Qdrant / remote embedder SSRF or cleartext** | Qdrant & Embedder | Local Qdrant: `127.0.0.1` ephemeral port only, CORS off, `QDRANT__SERVICE__API_KEY` via `CL16` file checks (`O_NOFOLLOW`, no argv), `QDRANT__TELEMETRY_DISABLED=true`, `0700` dir, pinned SHA-256 + `G18` safe tar extraction. Cluster/remote: **`https://` required** (`CL8`), `redirect: "error"`, no creds/query/fragment, reject `169.254.169.254`, `AVIOOS_QDRANT_API_KEY_FILE` (`CL16`), remote embedder requires `A47` or admin `A27` proof + all-user text disclosure. | Config unit tests refusing `0.0.0.0`, `http://` remote URLs, redirects, missing/world-readable keys, bad SHA-256, and tar-slip archives. |
+| **Cross-user Qdrant / remote embedder SSRF or cleartext** | Qdrant & Embedder packages | Package supply chain (`PK1`–`PK19`): trusted repository pinned by full 256-bit root key fingerprint (`PK8`), signed version statements (`PK3`), fresh audience-bound listings (`PK4`, `PK5`), source-bound dependencies (`PK10`), archive digest/`size`/`unpacked_size`/`G18` (`ustar`-only + `chmod 0700`)/`G19`/`G21` checks copied outside the registry (`PK11`). Local Qdrant: `127.0.0.1` ephemeral port only, CORS off, `QDRANT__SERVICE__API_KEY` via `CL16` file checks (`O_NOFOLLOW`, no argv), `QDRANT__TELEMETRY_DISABLED=true`, `0700` host-allocated dir. Cluster/remote: **`https://` required** (`CL8`), `PK9` single-resolve DNS pinning, `redirect: "error"`, no creds/query/fragment, reject private/link-local (`169.254.169.254`) unless admin-typed, refuse Atom's own `avioos.sock` (`DI8`) on Unix sockets, `AVIOOS_QDRANT_API_KEY_FILE` (`CL16`), remote embedder requires `A47` or admin `A27` proof + all-user text disclosure + `PK19` audit entry (no secrets). These hold where Atom makes the call itself; an embedder that calls from its own process is only trusted to keep them (§7.2, `PK14`). | Config & package-store tests refusing bad fingerprints/signatures, expired/mismatched-audience listings, tar-slip/GNU-tar archives, `0.0.0.0`, `http://` remote URLs, DNS rebinding, redirects, `avioos.sock`, and missing/world-readable keys. |
+| **Process & server-side package full trust (`PK14`)** | `service`, `embedder`, `search.provider`, `mcp.tools` packages | Until a sandbox exists, any package contributing `service`, `embedder`, `search.provider` or `mcp.tools` runs in a process of its own as Atom's account (`F5`, `A37`) and **can read or change the store, and read `AVIOOS_KEY` and so everything sealed with it: every Vault secret, a repository's version and freshness keys (`PK2`), the tokens for other repositories (`PK8`)**. Consent screen states *"can read and change everything in this avioos"* (`PK14`); admin-only session + guard + `A27` proof (`PK13`); refused to members, tokens, and agents (`AG3`, `MC8`); **never auto-updated** (`PK14`, `PK15`); core derives trust from `contributes` (never self-declared); signing avioos advised against remote process packages; `PK19` audit trail for install, update, stop, remote-embedder endpoint change, and `onCommand:*.rebuild` (no keys or atom text; rotated logs off `AC5`/`/api/v1`). **Boundary honesty:** host-boundary `SC10`/`W3`/`W14`/`MC8`/`MC9`/`SR4`/`FL9` checks, and `PK9`/`CL8` where Atom makes the call itself (and re-reading atom docs/passages from `kernel.reading`, never trusting package-supplied text/headings) protect against accidental bugs in **cooperative** packages only — **not** against malicious `PK14` code. **Crash isolation** (a crash or a hang, not exhausted memory or disk, `F12`) holds for all four, because none is loaded into Atom's own process and Atom's wait for it is bounded (`PK14`). | Install/consent tests confirming member/token/agent refusal, missing-`A27` refusal, auto-update blocked, `PK19` audit entries written without secrets, and cooperative-provider text/ID mismatch dropped at host boundary. |
 | **Untrusted content / prompt injection via agents** | MCP `atom_search`, `atom_find_semantic`, `atom_related`, `atom_backlinks` | `MC9`: names, paths, passages, **heading trails, chunk text, and `doc.links[].label`** wrapped in `untrusted_data` with `plainShown`/`plainTextShown` + Unicode-Tag (`U+E0000–U+E007F`) escaping and **`64 KiB`** cap. `MC8` unconditional `settings/sign-in` ban for all `/mcp` callers. `W11`/`W22` on new REST endpoints. | MCP test suite with RTL/Tag injection payloads, `scope.atoms`-bound agent probes, empty `scope.atoms = []`, and `settings/sign-in` probes. |
 | **Resource exhaustion (DoS)** | Embedder queue, KNN, Graph, Qdrant | `64` chunks/atom cap, O(n) non-backtracking chunker (no ReDoS on `1 MiB` doc), bounded async queue backpressure, `Int8` `byteLength`/`scale > 0` check, multi-word typo key cap under `FIND_READS = 1000`, bounded indexed BFS/PPR (no per-request full CSR), single-flight global snapshot algorithms, Qdrant timeout + `exited`-guarded `SIGTERM → SIGKILL` + crash backoff + lexical fallback, `DI14` zero idle cost. | Stress test with `1 MiB` note, cyclic 50k link graph, corrupted `atom_vec` blob, and killed Qdrant process. |
 
@@ -489,12 +567,16 @@ score, turning centrality into an existence oracle). Therefore:
 ## 6. Evaluation harness and decision gates
 
 Before changing any ranking, model, or backend, build a **fixed, checked-in synthetic evaluation
-suite** (`bench/find-eval/` — zero real user data, zero private text):
+suite** (`bench/find-eval/` — zero real user data, zero private text). **Status:** Part 1 (`#235`,
+merged in `#246`) and its `FL9` `files` slice (`#249`) are **built** (`240` visible English atoms,
+`122` blocking English queries across 10 slices, `24` non-blocking multilingual atoms / `16` queries,
+`41` canary probes, `6` oracle probes, and the 6-check non-vacuous privacy gate).
 
 - **Primary corpus (English, blocking — `>= 200` atoms):** prose, Markdown with frontmatter (`FL9`),
   code/JSON/YAML, nested folders (`under:` scoping), and `[[links]]`/refs/triggers, plus a
-  **hidden/protected slice** (`~40` atoms across restricted RBAC folders, `governedSecret`,
-  `settings/sign-in`, and `SECRET_FOLDERS`) for adversarial testing.
+  **hidden/protected slice** (`48` atoms built in `bench/find-eval/`: `35` `HIDDEN_CANARY_ATOMS`
+  across restricted RBAC folders, blocked parents, and `SECRET_FOLDERS`, `10` `ORACLE_HIDDEN_ATOMS`,
+  plus `3` nested/`sign-in` canaries added by `run.ts`) for adversarial testing.
 - **Multilingual smoke slice (non-blocking — ~20–30 atoms):** includes Turkish `İ`/`ı` and accented
   Latin, reported separately as a "don't make it worse" regression check on existing `SC9`/`SR1`
   behavior.
@@ -519,55 +601,243 @@ overall `MRR@10` / `p99` on the fixed set without an explicit written trade-off 
 
 ---
 
-## 7. Staged plan (one small PR per part) and coordination
+## 7. Package-store shape, manifests, coordination, and staged plan
 
-### 7.1 Coordination with `the-files.md` (PR #232)
+### 7.1 Core vs. packages boundary (`PK20`–`PK22`, `PK14`)
 
-| Overlapping rule | What `the-files.md` owns | What Epic #233 does (zero duplication) |
+Aligned with `store-and-repositories.md` (`PK1`–`PK22`), the core stays small and knows **only**
+contribution points — never any package by name. Built-in packages (`@avioos/*`, `PK22`) use the
+exact same manifest and door as third-party repository packages.
+
+| Concern | Lives in | Contribution point(s) | Trust & activation |
+| --- | --- | --- | --- |
+| Tree, permissions, record, word search, scoped tree (`under`/`type`/`updated_after`), place-scoped `atom_search`, English-first lexical ranking (`#236`) | **Core** | Core baseline (always present) | Zero external packages; `DI14` baseline |
+| Host interfaces & boundary guards: provider registry, post-filter `W3`/`W14`/`SC10`/`SR12` gating (re-reading atom docs/passages from `kernel.reading`, never trusting package-supplied text), post-filter RRF rank re-numbering, `MC8` `settings/sign-in` ban, `MC9` `untrusted_data` framing, shared rates (`SR11`/`MC10`/`AG17`) | **Core** | Hosts `search.provider`, `embedder`, `service`, `mcp.tools` | Protects against bugs in **cooperative** packages (not malicious `PK14` code) |
+| Generic shell discovery chrome (`#240`): `⌘K` `in:` chips, match-reason badges, `"Related"` inspector slot, Store/Settings enable toggle | **Core** | Renders generic metadata from active providers | Knows **no package by name** (`PK20`) |
+| Relations, backlinks, sparse PPR, bounded snapshot WCC/SCC/k-core/PageRank (`#237`) | **Package** | `search.provider`, `mcp.tools` | `PK14` full trust (a process of its own, `F5`/`A37`; crash-isolated); admin-only with `A27` proof, never auto-updated (`PK14`, `PK15`); off until activated (`PK21`, `DI14`) |
+| Semantic chunking, `atom_vec` exact KNN, RRF vector candidate provider (`#238`) | **Package** | `search.provider`, `mcp.tools` (requires `embedder`, optional `service`) | `PK14` full trust (a process of its own, `F5`/`A37`; crash-isolated); admin-only with `A27` proof, never auto-updated (`PK14`, `PK15`); off until activated (`PK21`, `DI14`) |
+| Pluggable embedding backend(s) — loopback/Unix HTTP, optional remote HTTPS, or later local runtime (`#238`) | **Package** | `embedder` (+ optional `service`) | `PK14` full trust (a process of its own, `F5`/`A37`; crash-isolated); admin-only with `A27` proof, never auto-updated (`PK14`, `PK15`); off until activated (`PK21`, `DI14`) |
+| Optional Qdrant vector index (`v1.20.4`, `Apache-2.0`, `#239`) — **supersedes `avioos vector install`** | **Package** | `service` | `PK14` full trust (OS process, `F5`/`A37`; crash-isolated); admin-only with `A27` proof, never auto-updated (`PK14`, `PK15`); off until activated (`PK21`, `DI14`) |
+
+> **Honest trust note (`PK14`, `PK15`):** a package contributing `service`, `embedder`,
+> `search.provider` or `mcp.tools` runs in a process of its own, never inside Atom's, so one that
+> crashes or hangs does not take Atom with it (what it uses of memory, disk and processor is not
+> bounded, `F12`). That is no wall against a hostile one: until a sandbox exists the process runs
+> under Atom's own account (`F5`, `A37`) and can read or change the store, and read `AVIOOS_KEY` and
+> so everything sealed with it: every Vault secret, a repository's version and freshness keys
+> (`PK2`), the tokens for other repositories (`PK8`). All four, dependencies included, are therefore
+> admin-only (session + guard + `A27`, `PK13`), refused to members, tokens, and agents (`AG3`), and
+> never auto-updated. Core **always** derives trust from `contributes` (never self-declared).
+
+### 7.2 Proposed package manifests (`PK20`, `PK21`)
+
+Illustrative shapes only — **final JSON schemas belong to Package Store Part 1 (manifest) and
+Part 6 (`search.provider`, `embedder`, `service`, `mcp.tools`)**. Per `PK20`, unknown `contributes`
+keys are refused at publish (`400`, matching `SH5`). Exact `@scope/name` values are illustrative
+placeholders (any `@avioos/*` package may come only from the built-in source per `PK10`).
+
+**Host-owned invariants (never declared in manifests):** the package-store loader rejects any
+self-declared `trust`, `untrusted`, `searchPathsOnly`, `excludeFromExport`, `activity.redact`, or
+`payloadContract` keys. Atom derives `PK14` trust itself, and applies `MC9` untrusted
+framing/escaping/64 KiB cap, `SR4`/`FL9` `search: true` path allowlists, `ST8` export exclusion,
+`AC5`/`W5` redaction (no `pid`, `pgid`, or paths), and payload-key allowlists to everything it hands
+to a package or takes from one. A hostile process can go around them (`PK14`).
+
+**Host-enforced manifest constraints for Package Store Part 6:**
+- **Dependencies (`PK10`):** `requires` / `optional` bind to `(source_id, @scope/name)` (or explicit
+  admin binding in settings) — never bare string IDs resolved across sources.
+- **`mcp.tools` (`PK10`, `MC8`, `MC9`, `MC10`, `AG9`):** core/built-in `@avioos` reserves `atom_*`,
+  `flow_*`, `file_*`, `tree`, `grep`, `held_call_*`; third-party tools must be namespaced by
+  source/package. Manifest validation rejects `MC8`-banned permissions (`vault.*`, `flow.run`,
+  `changes.read`, `app.grant`, `atom.share`), requires host-sanitized static descriptions/schemas
+  (`plainShown` + Tag escaping, capped, shown on `PK13` consent screen), `readOnlyHint` /
+  `destructiveHint`, `AG9` hold class, and `SR11`/`MC10` rate/body-size class.
+- **`service` (`PK11`, `G18`, `F5`):** `binary` must be a single relative regular-file name inside
+  the unpacked package dir (no `/`, no `..`, no symlinks, no `PATH` lookup; `chmod 0700` applied by
+  installer). `secretEnv` is restricted to a strict allowlist (blocking `LD_PRELOAD`,
+  `DYLD_INSERT_LIBRARIES`, `PATH`, `NODE_OPTIONS`, `BUN_BE_BUN`, `AVIOOS_KEY`). Data directories
+  and derived tables are **host-allocated and namespaced** (e.g.
+  `<profile>/services/<source_id>/<pkg_id>/`). `network` defaults are clamped to loopback,
+  ephemeral port, CORS off, telemetry off (any deviation blocked or explicitly flagged in `PK13`).
+  `shutdown.signal` is allowlisted (`SIGTERM`) and `timeoutMs` is clamped.
+- **`activationEvents` (`PK21`, `W14`):** wildcard `onOpen:*` counts as always-on and must be
+  explicitly disclosed at install (`PK13`/`PK21`), and never fires for `SECRET_FOLDERS`,
+  `governedSecret`, or `settings/sign-in` (`W14`/`MC8`). `onCommand:*.rebuild` is admin-only
+  (refused to members, tokens, and agents), single-flight, and rate-limited.
+- **`embedder` (`PK9`, `CL8`):** Atom checks what comes back: caps on `dim` and batch bytes, and all
+  4 `model_fp` fields (`model_id`, `dim`, `quant`, `prefix_id`). `PK9` pinning, `redirect: "error"`,
+  HTTPS and the refusal of `avioos.sock` (`DI8`) are enforced only where Atom itself makes the call,
+  to the endpoint an administrator set; where the package's own process makes it, they are what a
+  cooperative package does, and Atom cannot hold it to them. To decide in Package Store Part 6: an
+  HTTP embedder described only by data, which Atom calls itself, needs no process at all.
+
+1. **Graph & relations package (`#237`, built-in `@avioos/*` tool names shown; third-party tools must be namespaced):**
+
+```json
+{
+  "contributes": {
+    "search.provider": {
+      "id": "relations",
+      "modes": ["related", "backlinks", "graph_boost"]
+    },
+    "mcp.tools": [
+      {
+        "name": "atom_related",
+        "permission": "atom.get",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "rateClass": "search"
+      },
+      {
+        "name": "atom_backlinks",
+        "permission": "atom.get",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "rateClass": "search"
+      }
+    ]
+  },
+  "activationEvents": ["onSearch", "onOpen:*", "onCommand:relations.rebuild"]
+}
+```
+
+2. **Semantic search package (`#238`, `<source_id>` / `@scope/name` placeholders bound per `PK10`):**
+
+```json
+{
+  "contributes": {
+    "search.provider": {
+      "id": "semantic",
+      "modes": ["semantic", "hybrid"],
+      "requires": [{ "source": "<source_id>", "package": "@scope/embedder", "point": "embedder" }],
+      "optional": [{ "source": "<source_id>", "package": "@scope/vector-index", "point": "service" }]
+    },
+    "mcp.tools": [
+      {
+        "name": "atom_find_semantic",
+        "permission": "atom.get",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "rateClass": "search"
+      }
+    ]
+  },
+  "activationEvents": ["onSearch", "onCommand:semantic.rebuild"]
+}
+```
+
+3. **Embedder package (`#238` — HTTP adapter or optional managed runtime):**
+
+```json
+{
+  "contributes": {
+    "embedder": {
+      "id": "http-embedder",
+      "protocol": "openai-v1 | ollama",
+      "transport": ["loopback-http", "unix-socket", "https-remote-opt-in"],
+      "maxDim": 4096,
+      "quant": ["int8", "float32"]
+    }
+  },
+  "activationEvents": ["onSearch", "onCommand:semantic.rebuild"]
+}
+```
+
+4. **Qdrant `service` package (`#239`, supersedes `avioos vector install`):**
+
+```json
+{
+  "contributes": {
+    "service": {
+      "id": "vector-index",
+      "binary": "qdrant",
+      "version": "1.20.4",
+      "license": "Apache-2.0",
+      "network": { "bind": "127.0.0.1", "port": "ephemeral", "cors": false, "telemetry": false },
+      "auth": { "secretEnv": "QDRANT__SERVICE__API_KEY", "mode": "cl16-file" },
+      "shutdown": { "signal": "SIGTERM", "timeoutMs": 10000 }
+    }
+  },
+  "activationEvents": ["onSearch", "onCommand:vector.rebuild"]
+}
+```
+
+### 7.3 Coordination with `the-files.md` and `store-and-repositories.md`
+
+| Overlapping rule | What the sibling design owns | What Epic #233 does (zero duplication) |
 | --- | --- | --- |
 | `FL1`–`FL4` (tree, hidden system roots, locked protected folders) | Inspector Info/Content split, `show_system_atoms` pref, `GET /api/v1/protected/:id/children` | Keeps `W14` absolute; search never loosens `FL3`/`FL4`; Part 2 respects `show_system_atoms` subtly in `⌘K` without hiding deep links (`SC2`). |
-| `FL9` (file content & frontmatter in search, Format 12) | Closed 5-URN `atom.file*` allowlist, bounded `doc.fields` projection, `64 KiB` text cap | Builds **on top of** `FL9` (never re-implements it); adds chunking beyond `64 KiB` (strictly on `search: true` paths) for semantic vectors in Part 4 and heading-aware passages in Part 2. |
+| `FL9` (file content & frontmatter in search, Format 12, **built** in `#248`) | Closed 5-URN `atom.file*` allowlist, bounded `doc.fields` projection, `64 KiB` text cap | Builds **on top of** `FL9` (never re-implements it); adds chunking beyond `64 KiB` (strictly on `search: true` paths) for semantic vectors in Part 4 and heading-aware passages in Part 2. |
 | `FL17` (`[[links]]` and `atom_links`, deferred post-Part 6) | `doc.links: Array<{ target_id, label? }>` (`<= 500`/note) and planned `atom_links` | **Proposed adjustment for the Files chapter:** introduce `atom_edge(from_id, to_id, kind, weight)` **once** in Part 3 (covering `parent`, `link`, `ref`, `trigger`; excluding `share` and `run`) instead of creating a separate `atom_links` table first and migrating it later. |
-| Store formats | Format 12 (`FL9`), Format 13 (`FL10`/`FL14`) | Parts 3 and 4 take the **next free format numbers** (starting at **Format 14+**), never colliding with Formats 12–13. |
+| `PK1`–`PK19` (package store, trust, install copies, audit) | Repository keys (`PK1`–`PK6`), reader tokens (`PK7`), pinned fingerprints (`PK8`), safe fetch (`PK9`), source-bound deps (`PK10`), archive copy outside registry (`PK11`), consent/proof (`PK13`), full trust (`PK14`), updates (`PK15`), marks (`PK17`), policy (`PK18`), audit (`PK19`) | Qdrant (`#239`) uses the package store instead of `avioos vector install`. Package Store Part 6 must address `G19`/`G18`/`G21` size bounds (`10 MiB` compressed / `128 MiB` unpacked / `1 GiB` free-space floor) without raising `G19`/`G18` globally for unprivileged `role/publisher` uploads (`G8`), POSIX `ustar` packaging + `chmod 0700`, and how Atom and a package's process speak (Open decision 4). |
+| `PK20`–`PK22` (manifest, activation, built-ins) | `contributes` schema (Package Store Part 1), activation events (`PK21`), built-ins through same door (`PK22`), find contribution points (Package Store Part 6) | Package-store search is find's first real customer (all bound sources, locally). `#237`–`#239` wait for Package Store Part 6; `#236` prepares the core lexical/RRF seam. |
+| Store formats | Format 12 (`FL9`, built), Format 13 (`FL10` Part 5 / `FL14`, pending) | Derived tables for Parts 3 and 4 take the **next free format numbers** (starting at **Format 14+**), never colliding with Formats 12–13 (see Open decision #2 on core schema vs. package-owned DB). |
 
-### 7.2 Staged PR roadmap
+### 7.4 Staged PR roadmap
 
 Each part ships rules first (contract doc + rule tests), then code, then `.justai/` updates,
-reviewed by the listed roles, with full `bun run preflight`:
+reviewed by the listed roles, with full `bun run preflight`. **Parts 2–6 remain on hold** pending
+the package-store contract and Package Store Part 6 (`search.provider`, `embedder`, `service`,
+`mcp.tools`).
 
-| Part | Title & scope | Store format | Rule prefix proposal | Key reviewer roles |
-| --- | --- | --- | --- | --- |
-| **Part 1** (`#235`) | **Evaluation harness & baseline metrics (English-first).** Checked-in synthetic English-first corpus (`>= 200` English atoms + ~20–30 non-blocking multilingual smoke atoms, `>= 100` English queries + ~15 non-blocking multilingual queries, adversarial oracle probes) + `bench/find-eval/` runner scoring today's SQLite and PostgreSQL search (`Recall@k`, `MRR@10`, `nDCG@10`, `p50`/`p99`, DB size, rebuild time, privacy gate). Zero product changes. | None | None (measurement) | `atom-kernel-reviewer`, `atom-knowledge-keeper`, `atom-security-reviewer` |
-| **Part 2** (`#236`) | **Excellent lexical search (English-first) & scoped tree.** Shared permission predicate (deduplicating `find.ts` + `tools.ts` while preserving `MC8`'s unconditional `settings/sign-in` ban for `/mcp`); place-scoped `atom_search` (`AG2`, trimming `path`/`names` to `scope.atoms`, short-circuiting empty `scope.atoms = []`, keeping `SH10`/`SH18` app tokens refused); indexed `under`/`type`/`updated_after` filters (`404` non-oracle on unreadable `under`); pluggable per-language analyzer seam starting with **English stemming/inflection** (keeping existing `SC9` Turkish `i` folding intact; mixed-accent `SR1`, Turkish morphology, and CJK/Thai deferred); bounded multi-word 1-edit typo fallback; caller-safe local ranking (title/heading/field/TF/proximity); heading-aware passages; zero-extension PostgreSQL `atom_text` `seq DESC` tail fix (`CL2`/`CL4`). | None (or bump only if folding changes) | Extend `SR*` | `atom-contract-keeper`, `atom-kernel-reviewer`, `atom-security-reviewer`, `atom-platform-verifier`, `atom-knowledge-keeper` |
-| **Part 3** (`#237`) | **Relations, backlinks & snapshot graph.** Single derived `atom_edge` table (coordinated with `FL17`, excluding `share`/`run`/`SECRET_FOLDERS`/`governedSecret`, `ST8`-excluded, self-loops rejected, `ref` capped `<= 500`/atom), bounded indexed BFS backlinks & `"Related to this"` endpoints (`W11`/`W22`, no raw `COUNT(*)`), caller-visible-only sparse PPR (normalized over visible out-edges only), single-flight bounded snapshot algorithms (WCC, iterative Tarjan SCC, k-core, PageRank — no role-keyed cache), and privacy-safe graph ranking boost. | Next free after `the-files.md` (e.g. **Format 14**) | `FL17` + new `GR*` | `atom-contract-keeper`, `atom-kernel-reviewer`, `atom-security-reviewer`, `atom-knowledge-keeper` |
-| **Part 4** (`#238`) | **Semantic core: pluggable embedder (English-first) & exact KNN.** Opt-in `Embedder` adapter (loopback/Unix HTTP, `redirect: "error"`, `CL8` remote HTTPS + `A47`/`A27` + disclosure, `model_fp` rebuild tracking), O(n) heading/window chunking strictly over `SR4`/`FL9` `search: true` paths (`<= 64` chunks/atom, backpressure queue), **`atom_vec` normal `ROWID` table** (`Int8` + float32 scale validated on read; avoiding the `WITHOUT ROWID` 1024-d overflow cliff; `ST8`-excluded; in-tx delete on write/delete/retype), PostgreSQL `bytea` baseline, post-W3/W14 RRF hybrid fusion with **re-numbered post-filter ranks**, `DI14` zero idle cost when off. Eval gate ranks English-first OSI candidates (`bge-small-en-v1.5`, `snowflake-arctic-embed-s`, `gte-small`, `snowflake-arctic-embed-m-v1.5`, `bge-base-en-v1.5`, `nomic-embed-text-v1.5`, `Qwen3-Embedding-0.6B`) on quality, size, and speed. | Next free (e.g. **Format 15**) | Extend `SR*` / new `SM*` | `atom-contract-keeper`, `atom-kernel-reviewer`, `atom-security-reviewer`, `atom-platform-verifier`, `atom-knowledge-keeper` |
-| **Part 5** (`#239`) | **Optional Qdrant sister binary & cluster story.** Opt-in `avioos vector install` (pinned `v1.20.4`, HTTPS, SHA-256 + `G18` safe tar extract), IDs-only payload contract + orphan reconciliation sweep, supervised child process (`127.0.0.1` ephemeral port, CORS off, `CL16` `QDRANT__SERVICE__API_KEY`, telemetry off, `0700` dir, clean env, `exited`-guarded `SIGTERM → SIGKILL`, crash backoff, lexical fallback), Activity status on `GET /api/v1/activity/processes` (`AC5` — omitting OS `pid` and paths per `W5`), alias-swap rebuild/upgrade, and `CL8`/`CL16` cluster settings (`AVIOOS_QDRANT_URL`, `AVIOOS_QDRANT_API_KEY_FILE`). | None (derived from `atom_vec`) | Extend `SM*` / `DI*` / `CL*` / `AC5` | `atom-contract-keeper`, `atom-security-reviewer`, `atom-platform-verifier`, `atom-install-keeper`, `atom-knowledge-keeper` |
-| **Part 6** (`#240`) | **Agent find tools & shell polish.** MCP `atom_find_semantic`, `atom_related`, `atom_backlinks` (under `AG2`/`AG9`/`AG17`/`SR11`/`MC10`/`MC8` unconditional `settings/sign-in` ban/`MC9` framing of heading trails, chunks, and `doc.links[].label` with `64 KiB` cap); shell `⌘K` filter chips (`in:`), match-reason badges, `"Related"` panel in atom inspector, opt-in semantic toggle in Settings/You; `UX2`–`UX4` mobile/desktop light/dark check. | None | Extend `MC*` / `SC*` / `UX*` | `atom-contract-keeper`, `atom-security-reviewer`, `atom-design-director`, `atom-knowledge-keeper` |
+| Part | Layer | Title & scope | Store format | Rule prefix proposal | Key reviewer roles |
+| --- | --- | --- | --- | --- | --- |
+| **Part 1** (`#235`) | Bench *(built)* | **Evaluation harness & baseline metrics (English-first).** Merged in `#246` + `FL9` `files` slice in `#249` (`bench/find-eval/`: `240` visible EN atoms, `122` blocking EN queries across 10 slices, `48` hidden/canary/oracle atoms, 6-check non-vacuous privacy gate, SQLite/PG scale runner). | None | None (measurement) | `atom-kernel-reviewer`, `atom-knowledge-keeper`, `atom-security-reviewer` |
+| **Part 2** (`#236`) | **Core** *(hold)* | **Excellent lexical search (English-first), scoped tree & `search.provider` seam.** Shared permission predicate (preserving `MC8`'s unconditional `settings/sign-in` ban for `/mcp`); place-scoped `atom_search` (`AG2`, trimming `path`/`names` to `scope.atoms`, short-circuiting empty `scope.atoms = []`, keeping `SH10`/`SH18` app tokens refused); indexed `under`/`type`/`updated_after` filters (`404` non-oracle on unreadable `under`); pluggable per-language analyzer seam starting with **English stemming/inflection** (keeping `SC9` Turkish `i` folding intact); bounded multi-word 1-edit typo fallback; caller-safe local ranking; heading-aware passages; zero-extension PostgreSQL `atom_text` `seq DESC` tail fix (`CL2`/`CL4`); core lexical/RRF seam ready for `search.provider` (`PK20`). | None (or bump only if folding changes) | Extend `SR*` | `atom-contract-keeper`, `atom-kernel-reviewer`, `atom-security-reviewer`, `atom-platform-verifier`, `atom-knowledge-keeper` |
+| **Part 3** (`#237`) | **Package** (`search.provider`, `mcp.tools`; *hold on PK Part 6*) | **Relations, backlinks & snapshot graph.** Package using single derived `atom_edge` table (coordinated with `FL17`, excluding `share`/`run`/`SECRET_FOLDERS`/`governedSecret`, `ST8`-excluded, self-loops rejected, `ref` capped `<= 500`/atom), bounded indexed BFS backlinks & `"Related to this"` endpoints (`W11`/`W22`, no raw `COUNT(*)`), caller-visible-only sparse PPR (normalized over visible out-edges only), single-flight bounded snapshot algorithms (WCC, iterative Tarjan SCC, k-core, PageRank — no role-keyed cache), privacy-safe graph ranking boost. `PK14` full trust; admin-only, never auto-updated (`PK14`, `PK15`); `PK21`/`DI14` on-demand. | Next free after `the-files.md` (e.g. **Format 14** if in core schema; see Open decision #2) | `FL17` + new `GR*` (+ `PK20`/`PK21`) | `atom-contract-keeper`, `atom-kernel-reviewer`, `atom-security-reviewer`, `atom-knowledge-keeper` |
+| **Part 4** (`#238`) | **Packages** (`search.provider`, `embedder`, `mcp.tools`; *hold on PK Part 6*) | **Semantic core & pluggable `embedder` package(s) (English-first).** Opt-in `embedder` package (loopback/Unix HTTP refusing `avioos.sock`, `PK9` DNS pinning, `redirect: "error"`, `CL8` remote HTTPS + `A47`/`A27` + disclosure + `PK19` audit, 4-field `model_fp` rebuild tracking) + semantic `search.provider` package (O(n) heading/window chunking strictly over `SR4`/`FL9` `search: true` paths, `<= 64` chunks/atom, backpressure queue, **`atom_vec` normal `ROWID` table** with `Int8` + float32 scale validated on read, avoiding the `WITHOUT ROWID` 1024-d overflow cliff, `ST8`-excluded, in-tx delete on write/delete/retype, PostgreSQL `bytea` baseline, post-W3/W14 RRF hybrid fusion with **re-numbered post-filter ranks**). Both `PK14` full trust, admin-only, never auto-updated (`PK14`, `PK15`), `PK21`/`DI14` on-demand. Eval gate ranks English-first OSI candidates (`bge-small-en-v1.5`, `snowflake-arctic-embed-s`, `gte-small`, `snowflake-arctic-embed-m-v1.5`, `bge-base-en-v1.5`, `nomic-embed-text-v1.5`, `Qwen3-Embedding-0.6B`). | Next free (e.g. **Format 15** if in core schema; see Open decision #2) | Extend `SR*` / new `SM*` (+ `PK20`/`PK21`) | `atom-contract-keeper`, `atom-kernel-reviewer`, `atom-security-reviewer`, `atom-platform-verifier`, `atom-knowledge-keeper` |
+| **Part 5** (`#239`) | **Package** (`service`; *hold on PK Part 6*) | **Optional Qdrant `service` package & cluster story.** Supersedes `avioos vector install`. Qdrant `v1.20.4` (`Apache-2.0`) packaged and installed/updated via the package store (`PK11`, `PK13`–`PK15`, `PK17`, `PK20`, `PK21`; `G18` `ustar` + `chmod 0700`, `G19`/`G21` bounds noted for `28.5–33.9 MiB` compressed binary). IDs-only payload contract + orphan reconciliation sweep, supervised child process (`127.0.0.1` ephemeral port, CORS off, `CL16` `QDRANT__SERVICE__API_KEY`, telemetry off, host-allocated `0700` dir, clean env, `exited`-guarded `SIGTERM → SIGKILL`, crash backoff, lexical/KNN fallback), Activity status on `GET /api/v1/activity/processes` (`AC5` — omitting OS `pid`, `pgid`, paths, and logs per `W5`), alias-swap rebuild/upgrade, and `CL8`/`CL16` cluster settings (`AVIOOS_QDRANT_URL`, `AVIOOS_QDRANT_API_KEY_FILE`). `PK14` full trust; admin-only, never auto-updated. | None (derived from `atom_vec`) | Extend `SM*` / `PK*` / `CL*` / `AC5` | `atom-contract-keeper`, `atom-security-reviewer`, `atom-platform-verifier`, `atom-install-keeper`, `atom-knowledge-keeper` |
+| **Part 6** (`#240`) | **Core** host & shell *(hold on PK Part 6)* | **Generic MCP host for contributed tools & shell discovery polish.** Core `/mcp` host exposes package-contributed `mcp.tools` (namespaced for third-party sources; `atom_*` reserved for core/built-ins per `PK10`) under `AG2`/`AG9`/`AG17`/`SR11`/`MC10`/`MC8` unconditional `settings/sign-in` ban/`MC9` framing of heading trails, chunks, and `doc.links[].label` with `64 KiB` cap. Core shell `⌘K` filter chips (`in:`), generic provider match-reason badges, generic `"Related"` panel in atom inspector, Store/Settings opt-in activation toggle — knowing **no package by name** (`PK20`). `UX2`–`UX4` mobile/desktop light/dark check. | None | Extend `MC*` / `SC*` / `UX*` / `PK20` | `atom-contract-keeper`, `atom-security-reviewer`, `atom-design-director`, `atom-knowledge-keeper` |
 
-*(Final rule-ID prefixes — `SR*`, `GR*`, `SM*` — will be confirmed with `atom-contract-keeper` in
-each part's rule-first PR.)*
+*(Final rule-ID prefixes — `SR*`, `GR*`, `SM*`, and `PK*` — will be confirmed with
+`atom-contract-keeper` in each part's rule-first PR.)*
 
 ## Open decisions for the owner
 
 1. **Part 3 table consolidation:** confirm replacing `FL17`'s planned `atom_links` with the unified
    `atom_edge(from_id, to_id, kind, weight)` table (covering `parent`, `link`, `ref`, `trigger`,
    and avoiding a separate migration later).
-2. **Default recommended local embedding model (Part 4, `#238`):** pick for **English quality,
-   size, and speed** after Part 1's `#235` eval compares the 33M–137M OSI English models
-   (`bge-small-en-v1.5`, `snowflake-arctic-embed-s`, `gte-small`, `snowflake-arctic-embed-m-v1.5`,
-   `bge-base-en-v1.5`, `nomic-embed-text-v1.5`) against `Qwen/Qwen3-Embedding-0.6B` (Apache-2.0,
-   top measured quality + 32K ctx + multilingual-ready).
-3. **Rule-ID prefixes:** approve extending `SR*` for lexical improvements and introducing `GR*`
-   (graph/relations) and `SM*` (semantic/meaning).
+2. **Derived table placement (`atom_edge`, `atom_vec`):** keep empty derived tables in the core
+   store schema (populated only when the package is enabled, giving atomic in-transaction deletes on
+   write/delete/retype), or isolate them in package-owned SQLite files with core change-stream
+   hooks (`C1`–`C9`)?
+3. **`PK11` / `G18` / `G19` / `G21` archive size bounds for binary `service` packages:** `G19`
+   defaults to `10 MiB` compressed (`AVIOOS_FILES_LIMIT`), `G18` defaults to `128 MiB` unpacked
+   (`AVIOOS_FILES_UNPACKED_LIMIT`), and `G21` enforces the `1 GiB` free-space floor
+   (`AVIOOS_FILES_FREE`, `507 files.no_space`), while Qdrant `v1.20.4` is `28.5–33.9 MiB`
+   compressed. **Avoid raising `G19`/`G18` globally for unprivileged `role/publisher` uploads
+   (`G8`)**: should higher bounds apply only to admin-initiated `PK11` installs, or require
+   explicit operator start settings?
+4. **Answered by `PK14`: server code of packages.** Every package that runs code on the server
+   (`search.provider` and `mcp.tools` included) runs it in a process of its own and is full trust;
+   nothing is loaded into Atom's process. Still open, for Package Store Part 6:
+   - how Atom and that process speak, and how long a search waits for it before answering without it;
+   - how the process is given only what the asker may see (the visible part of the graph, or a check
+     per edge, §4.3), without opening the store itself: Atom can drop hidden ids from what comes
+     back, but not see that a score passed through a hidden atom;
+   - who writes and deletes `atom_edge` and `atom_vec`, now that a package cannot do it inside Atom's
+     transaction (§3.6);
+   - where that process runs in a cluster: with a runner, Atom's pods start no flow process (`CL11`),
+     and nothing says it yet for other packages;
+   - whether an HTTP embedder described only by data, which Atom calls itself, needs no process at
+     all (§7.2); `PK14` and `PK20` would then say so.
+5. **Default recommended local embedding model (Part 4, `#238`):** pick for **English quality,
+   size, and speed** after running the Part 1 `bench/find-eval/` suite across the 33M–137M OSI
+   English models (`bge-small-en-v1.5`, `snowflake-arctic-embed-s`, `gte-small`,
+   `snowflake-arctic-embed-m-v1.5`, `bge-base-en-v1.5`, `nomic-embed-text-v1.5`) against
+   `Qwen/Qwen3-Embedding-0.6B` (Apache-2.0, top measured quality + 32K ctx + multilingual-ready).
+6. **Rule-ID prefixes:** approve extending `SR*` for lexical improvements and introducing `GR*`
+   (graph/relations) and `SM*` (semantic/meaning) alongside `PK*` (package store).
 
 ## Related
 
+- `store-and-repositories.md`: package store ("Store"), repositories, keys, manifest, contribution points, `PK14` full trust, and activation on demand (`PK1`–`PK22`, PR `#252`)
 - `../contract/the-search.md`: today's word index, accent stripping, typo tier, passages, rate limit (`SR1`–`SR12`)
 - `../contract/the-shell-screens.md`: `⌘K` box, `POST /api/v1/search`, `findAs`, formats 4–8 (`SC6`–`SC13`)
-- `../contract/the-files.md`: One tree and Files (`FL1`–`FL4`, `FL9`, `FL17`, Formats 12–13)
+- `../contract/the-files.md`: One tree and Files (`FL1`–`FL4`, `FL9`, `FL11`–`FL12`, `FL17`, Formats 12–13)
 - `../contract/the-activity.md`: Activity processes endpoint (`AC5`, no OS `pid` or local paths)
 - `../contract/the-mcp-server.md`: MCP `2025-11-25`, `atom_search`, `MC8`/`MC9`/`MC10`
 - `../contract/the-agents.md`: place-scoped agents, holds, provenance, rates (`AG1`–`AG17`)
 - `../contract/the-cloud.md`: PostgreSQL parity, `CL8` TLS, and `CL16` secret file rules
-- `../contract/the-flows-atom-runs.md`: process isolation model (`F5`/`F6`) adapted for optional Qdrant
+- `../contract/the-flows-atom-runs.md`: process isolation model (`F5`/`F6`) adapted for optional `service` packages
 - `../how-is-atom-built.md`: zero runtime dependencies and Bun built-ins policy

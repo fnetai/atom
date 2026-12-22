@@ -17,8 +17,9 @@ summary: |
   popular cloud avioos), so each composes its own package store from distributed repositories. Trust is
   explicit, per repository, pinned to the repository's key rather than its address, with
   TUF-style signed versions, freshness and key rotation reusing the release-signing pattern of
-  DI7. Looking never runs code; installing shows what a package contributes and asks; running
-  stays isolated. Includes the threat model, audit and revocation, and a staged plan.
+  DI7. Looking never runs code; installing shows what a package contributes and asks. An app runs
+  isolated in its frame; code a package runs on the server has a process of its own, never Atom's,
+  and is full trust until a sandbox exists. Includes the threat model, audit and revocation, and a staged plan.
 
 queries:
   # Questions
@@ -69,14 +70,23 @@ queries:
   - "How is a repository's root key kept safe?"
   - "Can a package from another source stop my installed copy?"
   - "Who may install a package in avioos?"
+  - "Does a package run inside Atom's own process?"
+  - "What happens to avioos when a package crashes or hangs?"
+  - "What can a package that runs on the server read and change?"
+  - "Which packages are full trust in avioos?"
+  - "Can a dependency bring a full-trust package?"
+  - "Are packages updated automatically?"
+  - "PK14"
   # Paths
   - "plan/store-and-repositories.md"
 ---
 
 # The package store and its repositories
 
-**Status: designed; the owner kept it and its four open decisions on 2026-12-21 (no rule is built yet).** Rule ids here are `PK*` and are
-proposals until a contract chapter takes them.
+**Status: designed; the owner kept it and its four open decisions on 2026-12-21 (no rule is built yet).** PK14 was made
+stricter on 2026-12-22: package code on the server never runs inside Atom's process, and
+dependencies are asked about too. Rule ids here are `PK*` and are proposals until a contract
+chapter takes them.
 
 **A word first.** In Atom's documents "the store" already names where atoms are kept (SQLite or
 PostgreSQL, `the-store-and-its-upgrades.md`, ST1 to ST18). So this chapter says **package store**
@@ -153,8 +163,8 @@ my avioos
 | PK10 | **A package remembers where it came from.** An installed package is `(source id, @scope/name, version, digest)`. It is updated only from that source, and what it depends on is resolved only in its own source or in a source it names by id, never in "the first source that has it" (the dependency-confusion attack). The same name in two sources is two packages; one never shadows or replaces the other. `@avioos` and every look-alike of it (FL14's folding) come only from the built-in source and are refused from any other. At install, a name is checked for look-alikes against what is installed and against the built-in names (by a check of its own, wider than G1's folding of `-`, `.` and `_`: digits for letters such as `0`/`o`, letter pairs such as `rn`/`m`, and names that add a word to a built-in one such as `@avioos-apps`), and the administrator warned. Wherever a package is named (the consent screen, SH13; the band around an app, SH17; the list of apps, SH7) its source is shown by the administrator's label and a short fingerprint, never by a name the repository chose for itself. |
 | PK11 | **Installing copies, outside the registry.** Installing fetches the version's archive, reads it to exactly the `size` its statement names, checks its digest before reading a byte of it, and holds it to G18 (the shape of a tar, its paths, no links) and to this avioos's own G19 and G21 limits, unpacking to exactly `unpacked_size`. The copy is kept under the package store, per source, outside the registry and every listing: it is never served again under this avioos's key, which would be exactly the trust that "never binds another package store" forbids. An installed package keeps working when its source is offline, moved or removed. |
 | PK12 | **Looking never runs code, and never tells the repository.** Browsing, a package's page, searching, comparing versions: all read data only, from listings already synced (one sync per source at a time, bounded in bytes, entries, versions and JSON depth, with DI7's 30-second stall). The manifest is JSON checked against its schema. Icon and readme are files of their own, named by digest in the statement and capped (icon 256 KiB, readme 256 KiB, and a total per source that the start settings bound), fetched with the listing only for entries shown and served as SH7 serves icons. A readme is plain text or Markdown without raw HTML and without images (a remote image would tell the repository who looked), its links shown as their full address. Every remote string passes through MK13 (control and direction characters shown as signs) and is capped in length. Nothing of a package is evaluated before it is installed and allowed to run. (Homebrew 6.0.0's tap trust had to fix exactly this: `brew info` on an untrusted tap evaluated its Ruby, GHSA-8rrh-86hp-m68g.) |
-| PK13 | **Installing asks as SH6 and F2 ask.** Installing, and an update that asks more, is a request of an administrator's session with its guard and A27's proof in the same request; it is refused to tokens and joins AG3's list, so agents are refused too. Before it, the package store shows the package's contribution points and what each needs (types it opens, places it reads or writes, permissions, services it runs, MCP tools it adds, network it reaches), the source label and fingerprint, the signing key and the version; consent is to that list. A member may install, where policy allows (PK18), only for themselves, by the same request in their own session with its guard and A27's proof (still refused to tokens and agents): listed and opened only for that member, never anyone's default (SH12), and never a process (PK14). |
-| PK14 | **What runs a process is full trust, and says so.** An app runs isolated as today: a frame of no origin with a token for its place (SH8 to SH14). What runs a process (`flows`, and the planned `service` and `embedder`, `find-anything.md` §3.5) runs as Atom's own account (F5) and can read what Atom can (A37): until a sandbox exists it is **full trust**. Its install screen says "can read and change everything in this avioos"; it is never updated automatically, whatever its source, and never installed by a member. An avioos that signs as a repository is advised not to run process packages from other sources. A package failing ends that package, never the core. |
+| PK13 | **Installing asks as SH6 and F2 ask.** Installing, and an update that asks more, is a request of an administrator's session with its guard and A27's proof in the same request; it is refused to tokens and joins AG3's list, so agents are refused too. Before it, the package store shows the contribution points of the package and of every dependency it brings, and what each needs (types it opens, places it reads or writes, permissions, services it runs, MCP tools it adds, network it reaches), the source label and fingerprint, the signing key and the version; consent is to that list. A member may install, where policy allows (PK18), only for themselves, by the same request in their own session with its guard and A27's proof (still refused to tokens and agents): listed and opened only for that member, never anyone's default (SH12), and never a process (PK14). |
+| PK14 | **What runs on the server runs in a process of its own, is full trust, and says so.** An app runs isolated as today: a frame of no origin with a token for its place (SH8 to SH14). Any other code a package brings (the planned `flows`, `service`, `embedder`, `search.provider` and `mcp.tools`, `find-anything.md` §7.1) runs in a process apart from Atom's, as a flow does today (F5), and is never loaded into Atom's own. So a package that crashes or hangs ends that package, not the core: Atom waits for its process a bounded time and takes only bounded messages from it (as F10 and F12). What the process takes of the machine's memory, disk and processor is not bounded (F12), so it can still starve Atom. It is no wall against a hostile one either: the process runs as Atom's own account (F5) and can read and write what Atom can, `AVIOOS_KEY` and so everything the Vault holds among it (A37, VT2). Until a sandbox exists it is **full trust**. Atom decides this from the contribution points (PK20), never from what the package says of itself, and asks it of **every package an install or an update would bring, its dependencies included**, at the exact versions: where any of them runs a process, the whole is an administrator's request. Its install screen says "can read and change everything in this avioos"; it is never updated automatically, whatever its source, and never installed by a member. An avioos that signs as a repository is advised not to run process packages from other sources. In a cluster with a runner, flows run behind CL11's wall; other server code of a package does not run in such a cluster at all, neither on Atom's pods nor in the runner, until Part 6 says where. |
 | PK15 | **Updates are offered, and taken in one step with the way back.** The package store syncs its sources once a day (DI9; never while idle beyond that, DI14), offers newer versions that satisfy a package's track, and installs one in a step that keeps the previous copy until the new one has started (as DI10). Automatic updates are a choice per source, off by default for every source but the built-in one, and never for a process (PK14). |
 
 ### Revocation, policy, audit
@@ -170,7 +180,7 @@ my avioos
 
 | Rule | |
 | --- | --- |
-| PK20 | **A manifest says what a package contributes, as data.** A version's doc may hold `contributes`: an object whose keys are contribution points the core knows, today `app` (SH5's shape, moved under `contributes` and still read at its old place), and planned `types`, `search.provider`, `embedder`, `service`, `mcp.tools`, `flows`. An unknown key is refused at publish by a check of its own, as SH5 refuses a bad `app` (`400 app.refused`); types alone would not (T3: a field a type does not name is free). So a package cannot ask for something the core has no door for. |
+| PK20 | **A manifest says what a package contributes, as data.** A version's doc may hold `contributes`: an object whose keys are contribution points the core knows, today `app` (SH5's shape, moved under `contributes` and still read at its old place), and planned `types`, `search.provider`, `embedder`, `service`, `mcp.tools`, `flows`. For each point the core knows whether it runs code on the server (PK14); of today's and the planned ones only `app` and `types` do not, and a new one counts as running code unless its rule says otherwise. An unknown key is refused at publish by a check of its own, as SH5 refuses a bad `app` (`400 app.refused`); types alone would not (T3: a field a type does not name is free). So a package cannot ask for something the core has no door for. |
 | PK21 | **A package wakes on its events.** A contribution names when it is needed (`onOpen:<type>`, `onSearch`, `onCommand:<name>`, `onSchedule`); the core starts it then and stops it when idle. Nothing contributes "always on" without the administrator seeing that at install (PK13). |
 | PK22 | **Built-in packages use the same door.** What ships inside `avioos` (`@avioos/*`, FL13/FL14; Text, JSON and YAML built) has the same manifest and the same isolation, and no back door into the core. FL14 marks built-ins by Atom itself, matched against the compiled manifest, without an administrator's consent; this design keeps that for built-ins (they come with the program the administrator installed) and shows them in the package store like any other package, which can be turned off. |
 
@@ -185,8 +195,8 @@ my avioos
 | An entry silently dropped from my listing | Absence never undoes a mark or lowers what was seen (PK5) |
 | A stolen version or freshness key | The root names a new one (PK6); these keys are never revealed or bound (PK2) |
 | A stolen root key | Not on the avioos by default (PK2); a root rotation is confirmed by hand, equivocation freezes the source (PK6) |
-| A flow or service reading Atom's keys | Root key offline (PK2). The version and freshness keys are exactly as safe as the installation key file, which any process of this avioos can read (A37, F5); recovery is a rotation by the root (PK6). Process packages are full trust, said at install, never auto-updated (PK14) |
-| A malicious package that spreads through a repository it reaches | Process packages never auto-update and never come from members (PK14); signing avioos advised not to run others' process packages |
+| A flow, or any package process, reading Atom's keys | Root key offline (PK2). The version and freshness keys are exactly as safe as the installation key file, which any process of this avioos can read (A37, F5); recovery is a rotation by the root (PK6). Process packages are full trust, said at install, never auto-updated (PK14) |
+| A malicious package that spreads through a repository it reaches | Process packages, one that comes as a dependency included, never auto-update and never come from members (PK14); signing avioos advised not to run others' process packages |
 | The same name in another repository (dependency confusion) | A package and its dependencies are bound to their source (PK10) |
 | Look-alike names (typosquatting) | `@avioos` look-alikes refused from remote sources; look-alikes checked at install; source shown by the administrator's label and fingerprint (PK10) |
 | A forged fingerprint at first contact | Full 256 bits, out of band, compared by the machine, never filled in from the answer (PK8) |
@@ -212,7 +222,7 @@ Compared with TUF 1.0.37: one root key (no threshold) is acceptable for a person
 - **Vault**: holds each repository's version and freshness keys as a class of their own; the root key stays offline (PK2).
 - **Find (#233)**: the package store's search is find's first real customer (all bound sources, locally);
   semantic search, the embedder, Qdrant and graph become packages with contribution points
-  `search.provider`, `embedder` and `service`. This supersedes, once the owner keeps it, the delivery planned in
+  `search.provider`, `embedder`, `service` and `mcp.tools`. This supersedes, once the owner keeps it, the delivery planned in
   `find-anything.md` (`avioos vector install`, #239): Qdrant comes as a `service` package instead.
 - **Peer protocol (step 8)**: when it exists, it is one more way to reach a repository; the trust
   (PK6, PK8) does not change.
@@ -230,7 +240,22 @@ Each part is one PR, with the roles that read it.
 | 3 | Repository identity and signatures: keys in the Vault, signed version statements and marks, signed fresh listings, rotation | security, platform, contract |
 | 4 | Remote sources: add by address and fingerprint, listing sync, install-copies, untrust, upstream marks | security, contract, kernel |
 | 5 | Policy for teams and clusters: allow and forbid lists, scopes per source, who may install | security, contract |
-| 6 | Contribution points for find: `search.provider`, `embedder`, `service`; then #236 to #240 are built as packages | contract, security, platform |
+| 6 | Contribution points for find: `search.provider`, `embedder`, `service`, `mcp.tools`; then #236 to #240 are built as packages | contract, security, platform |
+
+## Left for the contract chapter
+
+What the readings of PK14 found, to settle in Part 0 or in the part that builds it:
+
+- which parts of F5 a `service` keeps, being a native program and not a file `bun` runs: none of
+  Atom's environment, a folder and a process group of its own, ended whole (F6);
+- a limit of their own for package processes, so that they do not take the eight of the flows (F6);
+- whether a token may let an installed `flows` package run, as F2 allows today, where PK13 refuses it;
+- a built-in with server code (PK22): off until an administrator turns it on, on PK14's screen, and
+  changed only with the program;
+- that stopping or removing a process package does not undo what it did (PK16, PK17);
+- signing a rotation with the process packages stopped, or elsewhere, while the root key is back (PK2);
+- a member's own install (PK13) limited to `app`: `types` holds for the whole avioos;
+- where server code other than flows runs in a cluster (CL11).
 
 ## Decided by the owner (2026-12-21)
 
