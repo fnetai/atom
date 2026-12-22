@@ -516,7 +516,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     };
     try {
       const held = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback", hold) });
-      expect([held.exitCode, held.stderr.includes(`The data of avioos (same) could not be read, so nothing was changed: ${storeOf("same")} (SQLITE_BUSY).`)]).toEqual([EXIT_FAIL, true]);
+      expect([held.exitCode, held.stderr.includes(`The data of avioos (same) could not be read, so nothing was changed: ${storeOf("same")} (another program is using it).`)]).toEqual([EXIT_FAIL, true]);
       const quiet = await dispatch(["rollback", "--store", "--yes", "--json"], ctx);
       expect([quiet.exitCode, JSON.parse(quiet.stderr).error, program()]).toEqual([EXIT_FAIL, "server.failed", "newer"]);
     } finally {
@@ -600,6 +600,21 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       const running = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
       expect([running.exitCode, running.stderr.includes("avioos (ahead) was started by hand and is still running, so nothing was changed.")]).toEqual([EXIT_FAIL, true]);
       expect([program(), noteOf("ahead")]).toEqual(["newer", "today"]);
+      // Where systemd cannot say whether it runs, that is what is said, not that a person started it.
+      writeFileSync(systemdUnitPath("ahead", env), "[Unit]\n");
+      const nobodySays = mockRunner(cmd => (cmd === "systemctl" ? { exitCode: 1, stderr: "Failed to connect to bus" } : { exitCode: 0 })).runner;
+      const unasked = await dispatch(["rollback", "--store"], { ...ctx, runner: nobodySays, io: answers("rollback") });
+      expect([unasked.exitCode, unasked.stderr.includes("does not say whether avioos (ahead) is running"), unasked.stderr.includes("by hand")]).toEqual([EXIT_FAIL, true, false]);
+      rmSync(systemdUnitPath("ahead", env));
+      // Where its data stays, avioos goes back, and nobody is told that this one was stopped: it runs on.
+      readable();
+      for (const args of [["rollback"], ["rollback", "--store"]]) {
+        newer();
+        const back = await dispatch(args, { ...ctx, io: answers("rollback") });
+        expect([back.exitCode, program()]).toEqual([EXIT_OK, "older"]);
+        expect(back.stdout).toContain("Stopped now: same.");
+        expect(back.stdout).toContain("Started by hand, and still running as the newer version: ahead.");
+      }
     } finally {
       await byHand.stop(true);
     }

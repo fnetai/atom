@@ -41,6 +41,7 @@ import {
   queryServiceStatus,
   startService,
   stopService,
+  unsure,
   type CommandRunner,
   type ServiceContext,
 } from "./service";
@@ -1318,13 +1319,14 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
           }
         }
       }
-      if (restoreStore) {
-        // One started by hand (`avioos serve`) is not stopped by a rollback, and would go on writing where the copy was put.
-        const replaced = new Set(rollbackStores(profileEnv, prevMaxFmt).flatMap(one => (one.does === "copy" ? [one.name] : [])));
-        for (const p of listProfiles(profileEnv)) {
-          if (p.kind !== "local" || !replaced.has(p.name) || queryServiceStatus(serviceCtx, p).running || !(await probeProfileHealth(p))) continue;
-          throw new CliError("server.failed", CLI_WORDS.rollbackByHand(p.name), { exitCode: EXIT_FAIL });
-        }
+      // One started by hand (`avioos serve`) is not stopped by a rollback: it goes on as the newer version, and would go on writing
+      // where a copy was put. One that takes the call and says nothing is there as well.
+      const byHand = new Set<string>();
+      for (const p of listProfiles(profileEnv)) {
+        if (p.kind !== "local") continue;
+        const status = queryServiceStatus(serviceCtx, p);
+        if (status.running || unsure(serviceCtx, p, status)) continue;
+        if (await Promise.race([probeProfileHealth(p), Bun.sleep(3_000).then(() => true)])) byHand.add(p.name);
       }
       const outcome = performRollback({
         env,
@@ -1337,6 +1339,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         profileEnv,
         restoreStore,
         ...(agreed !== undefined ? { agreed } : {}),
+        byHand,
         probeVersion: ctx.probeVersion,
         previousMaxFormat: prevMaxFmt,
         isHomebrew: ctx.isHomebrew,

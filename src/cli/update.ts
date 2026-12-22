@@ -568,6 +568,11 @@ type Lies = { at: "format"; format: number } | { at: "gone" } | { at: "broken" }
 /** How long a look at a store waits for one who holds it for a moment, as an Atom does that opens or closes it. */
 const STORE_WAIT_MS = 2_000;
 
+function whyUnread(code: string): string {
+  if (code.startsWith("SQLITE_BUSY") || code.startsWith("SQLITE_LOCKED")) return "another program is using it";
+  return code === "EACCES" || code === "EPERM" || code === "SQLITE_PERM" ? "you may not read it" : code;
+}
+
 function howStoreLies(storePath: string): Lies {
   try {
     const st = lstatSync(storePath);
@@ -580,7 +585,7 @@ function howStoreLies(storePath: string): Lies {
     const code = String((error as { code?: unknown }).code);
     if (code === "ENOENT") return { at: "gone" };
     // Only what SQLite is certain of: a store that is busy, or that this user may not read, is a store with data in it.
-    return code === "SQLITE_NOTADB" || code.startsWith("SQLITE_CORRUPT") ? { at: "broken" } : { at: "unsure", why: code };
+    return code === "SQLITE_NOTADB" || code.startsWith("SQLITE_CORRUPT") ? { at: "broken" } : { at: "unsure", why: whyUnread(code) };
   }
 }
 
@@ -602,6 +607,8 @@ export interface RollbackContext {
   restoreStore: boolean;
   /** DI10: what the person was shown and agreed to put back (`rollbackStores`); absent where nobody was asked (`--json --yes`). */
   agreed?: readonly RollbackStore[];
+  /** The profiles that run and that no service manager started (`avioos serve`): nothing here stops them or starts them. */
+  byHand?: ReadonlySet<string>;
   /** Told each step as it begins, for a person who waits. */
   onStep?: (step: UpdateStep) => void;
   /** Optional version probe for previous binary (defaults to executing `<prev> --version --json`). */
@@ -716,6 +723,8 @@ export interface Off {
   newerStore: string[];
   /** Has the newer program's store, and no copy. */
   noCopy: string[];
+  /** Not off: started by hand, and still the newer program (`RollbackContext.byHand`). */
+  byHand: string[];
 }
 
 /** What is said of them, a line for each kind there is. */
@@ -724,6 +733,7 @@ export function offSaid(off: Off): string {
     off.start.length > 0 ? CLI_WORDS.profilesStopped(off.start) : "",
     off.newerStore.length > 0 ? CLI_WORDS.profilesNewerStore(off.newerStore) : "",
     off.noCopy.length > 0 ? CLI_WORDS.profilesNoCopy(off.noCopy) : "",
+    off.byHand.length > 0 ? CLI_WORDS.profilesByHand(off.byHand) : "",
   ]
     .filter(line => line !== "")
     .join("\n");
@@ -853,6 +863,7 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
         // One that may run, and would go on as the newer version, is not passed over.
         if (unsure(ctx.serviceCtx, p, status)) throw new CliError("server.failed", CLI_WORDS.serviceUnknown(p.name), { exitCode: EXIT_FAIL });
         const running = status.running;
+        if (store?.does === "copy" && ctx.byHand?.has(p.name)) throw new CliError("server.failed", CLI_WORDS.rollbackByHand(p.name), { exitCode: EXIT_FAIL });
         return { p, store, running, seconds: secondsToStop(ctx.serviceCtx, p, status), on: running || serviceInstalled(ctx.serviceCtx, p), tooNew: format !== null && format > maxFormat };
       });
     const stopped: typeof plans = [];
@@ -917,7 +928,7 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
       }
     } catch (error) {
       // Nothing was changed: what was stopped for it runs again as it did, or is named.
-      const off: Off = { start: [], newerStore: [], noCopy: [] };
+      const off: Off = { start: [], newerStore: [], noCopy: [], byHand: [] };
       for (const plan of stopped) {
         if (!plan.on) continue;
         say({ at: "starting", profile: plan.p.name });
@@ -934,10 +945,14 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
     const restoredStores: string[] = [];
     // What fails for one profile keeps none of the others from it: the first failure is told at the end, with who is off for it.
     let failed: unknown = null;
-    const off: Off = { start: [], newerStore: [], noCopy: [] };
+    const off: Off = { start: [], newerStore: [], noCopy: [], byHand: [] };
 
     for (const { p, store, on, running, tooNew } of plans) {
       const copy = store?.copy ?? null;
+      if (ctx.byHand?.has(p.name)) {
+        off.byHand.push(p.name);
+        continue;
+      }
       if (tooNew) {
         (ctx.restoreStore ? off.noCopy : off.newerStore).push(p.name);
         continue;

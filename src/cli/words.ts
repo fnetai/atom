@@ -30,6 +30,7 @@ export const CLI_WORDS = {
   noSystemd: (name: string) => `avioos start needs systemd, which this computer does not use. Run this instead: avioos serve --profile ${name}`,
   profilesNewerStore: (names: string[]) => `Stopped now, because their data is from the newer version: ${names.join(", ")}. To put back the copy from before it: avioos rollback --store`,
   profilesNoCopy: (names: string[]) => `Stopped now, because their data is from the newer version and there is no copy from before it: ${names.join(", ")}. Update avioos to use them again.`,
+  profilesByHand: (names: string[]) => `Started by hand, and still running as the newer version: ${names.join(", ")}. Stop it where you started it, and start it again there.`,
   profilesStopped: (names: string[]) => `Stopped now: ${names.join(", ")}. To start one: avioos start --profile ${names[0]!}`,
   // DI10: `avioos update`, while it works
   updateLooking: "Looking for a newer avioos.",
@@ -59,7 +60,7 @@ export const CLI_WORDS = {
   rollbackStoreElsewhere: (name: string) => `  - ${name}: the data is in PostgreSQL and is not changed here`,
   rollbackOver: { newer: "", broken: " (the data there now cannot be opened by any avioos)", gone: " (there is no data now)" },
   rollbackStoreUnsure: (name: string, file: string, why: string) =>
-    `The data of avioos (${name}) could not be read, so nothing was changed: ${file} (${why}). If another program is using it, try again in a moment. If not, check that you may read this file. To go back without touching any data: avioos rollback`,
+    `The data of avioos (${name}) could not be read, so nothing was changed: ${file} (${why}). Try again in a moment, and check that you may read this file. To go back without touching any data: avioos rollback`,
   rollbackCopyUnusable: (name: string, copy: string) =>
     `The copy of the data of avioos (${name}) cannot be used, so nothing was changed: ${copy}. Move it away and run this again.`,
   rollbackByHand: (name: string) =>

@@ -100,6 +100,7 @@ describe("CLI words (OW15)", () => {
       { key: "noSystemd", text: CLI_WORDS.noSystemd("default") },
       { key: "profilesNewerStore", text: CLI_WORDS.profilesNewerStore(["default", "work"]) },
       { key: "profilesNoCopy", text: CLI_WORDS.profilesNoCopy(["default"]) },
+      { key: "profilesByHand", text: CLI_WORDS.profilesByHand(["default"]) },
       { key: "profilesStopped", text: CLI_WORDS.profilesStopped(["default", "work"]) },
       { key: "agentStopped", text: CLI_WORDS.agentStopped("Code Agent") },
       // DI15 macOS-only Finder/Spotlight dialog copy ("Terminal" is macOS's own app name, OW8/OW15).
