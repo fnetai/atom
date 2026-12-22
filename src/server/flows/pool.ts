@@ -7,6 +7,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError, type Change, type Id, type JsonObject } from "../../../contract/model";
+import { endProcessTree } from "../../process/end";
 import {
   assertArchiveRelativeFile,
   type ProcessEndReason,
@@ -405,6 +406,8 @@ export function openFlows(at: Keeping): Flows {
   const kept = new Map<string, Kept>();
   /** F6: the processes told to end, whose places are given up already. */
   const leaving = endings(at.most);
+  /** PT3: all started processes whose `ended` (including post-exit PT3 cleanup) has not settled yet. */
+  const cleaning = new Set<Promise<void>>();
   /** F11, AC5: until when a file's process is not started again (with its file/sources for Activity), and when its processes ended by themselves. */
   const heldUntil = new Map<string, HeldRecord>();
   const ends = new Map<string, number[]>();
@@ -515,25 +518,10 @@ export function openFlows(at: Keeping): Flows {
     }
   }
 
-  /** F11: it ended: the runs on their way in it failed, and an end of its own is counted. */
-  function exited(one: Kept, exitInfo?: ProcessExitInfo): void {
+  /** F11: it ended (or was told to end): the runs on their way in it failed, and an end of its own is counted. */
+  function exited(one: Kept): void {
     one.ended = true;
     forget(one);
-    if (one.recordId !== null) {
-      const recordId = one.recordId;
-      one.recordId = null;
-      if (one.endReason === null) at.tree?.lookNow(recordId);
-      at.tree?.untrack(recordId);
-      // PT1: a child that exits before `{ ready: true }` without F12 malformed IPC is `"unloadable"`.
-      const why = one.endReason ?? (!one.said ? "unloadable" : "self");
-      at.ledger?.end(recordId, {
-        ended: at.now(),
-        why,
-        ...(why === "self" && exitInfo !== undefined
-          ? { exitCode: exitInfo.exitCode, signal: exitInfo.signal }
-          : {}),
-      });
-    }
     for (const active of one.runs.values()) {
       active.clearLate();
       active.given.length = 0;
@@ -541,7 +529,6 @@ export function openFlows(at: Keeping): Flows {
     }
     one.runs.clear();
     notifyExit(one);
-    at.onProcessExited?.();
     // A process Atom ended itself is not counted; one that never loaded is held by what found that (F6).
     if (one.byAtom || !one.said) return;
     const now = at.now();
@@ -550,6 +537,32 @@ export function openFlows(at: Keeping): Flows {
     if (recent.length >= ENDS) {
       heldUntil.set(one.key, { until: now + ENDS_MS, file: one.file, sources: new Map(one.sources) });
       emitLifecycle("held");
+    }
+  }
+
+  /** PT3, PT14: runs strictly after the root OS process has exited (after F6 grace/SIGKILL or self-exit). */
+  async function afterRootExit(one: Kept, exitInfo: ProcessExitInfo): Promise<void> {
+    let stray: number | undefined;
+    const recordId = one.recordId;
+    one.recordId = null;
+    try {
+      if (recordId !== null && at.tree !== undefined) {
+        const res = await endProcessTree({ recordId, tree: at.tree, log: at.log });
+        stray = res.stray;
+      }
+    } finally {
+      if (recordId !== null) {
+        at.tree?.untrack(recordId);
+        // PT1: a child that exits before `{ ready: true }` without F12 malformed IPC is `"unloadable"`.
+        const why = one.endReason ?? (!one.said ? "unloadable" : "self");
+        at.ledger?.end(recordId, {
+          ended: at.now(),
+          why,
+          ...(why === "self" ? { exitCode: exitInfo.exitCode, signal: exitInfo.signal } : {}),
+          ...(stray !== undefined ? { stray } : {}),
+        });
+      }
+      at.onProcessExited?.();
     }
   }
 
@@ -729,11 +742,17 @@ export function openFlows(at: Keeping): Flows {
             emitLifecycle("ready");
           } else heard(one, null);
         },
-        exit(info) {
+        exit() {
           say(false);
-          exited(one, info);
+          exited(one);
+        },
+        afterRootExit(info) {
+          return afterRootExit(one, info);
         },
       }, at.graceMs);
+      const pending = one.process.ended;
+      cleaning.add(pending);
+      void pending.finally(() => cleaning.delete(pending));
     } catch (error) {
       // F14: a process that cannot be started at all is a failure of Atom's own.
       forget(one);
@@ -1097,8 +1116,9 @@ export function openFlows(at: Keeping): Flows {
     async stop() {
       const all = [...kept.values()];
       for (const one of all) end(one, "shutdown");
-      // F6: those told to end just before are waited for too.
+      // F6, PT3: wait for every ending process (and any self-exited process still running PT3).
       await leaving.gone();
+      while (cleaning.size > 0) await Promise.all([...cleaning]);
       try {
         if (made !== null) removeFlowDir(made);
       } catch {

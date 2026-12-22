@@ -5,6 +5,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { GRACE_MS } from "../server/flows/grace";
+import { TREE_END_MS } from "../process/end";
 import { spawn, spawnSync } from "../process/spawn";
 import { READY_MS, STOP_MS } from "../server/flows/pool";
 import { programTokenShape } from "../server/secrets";
@@ -119,15 +120,16 @@ const CLOSING_SECONDS = 5;
 const SYSTEMD_STOP_SECONDS = 90;
 
 /**
- * DI5: how long the service manager waits for the profile's Atom to end when it told it to, before it kills it: the requests on
+ * DI5, PT3: how long the service manager waits for the profile's Atom to end when it told it to, before it kills it: the requests on
  * their way (CL14), or a run a trigger or a wait began just before, which is waited for as long as it may take (F6, F10); then
- * the flows' processes (F6); then the store. launchd gives five seconds where nothing is said.
+ * the flows' processes (F6); then whole-tree cleanup (`PT3`, `TREE_END_MS` once since trees end in parallel); then the store.
+ * launchd gives five seconds where nothing is said.
  */
 export function stopSeconds(profile: LocalProfile): number {
   const said = (value: unknown, most: number, otherwise: number) => (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= most ? value : otherwise);
   const drain = said(profile.settings.shutdown_seconds, SHUTDOWN_SECONDS_AT_MOST, SHUTDOWN_SECONDS);
   const run = (READY_MS + STOP_MS) / 1000 + said(profile.settings.flow_seconds, FLOW_SECONDS_AT_MOST, FLOW_SECONDS);
-  return Math.max(drain, run) + GRACE_MS / 1000 + CLOSING_SECONDS;
+  return Math.max(drain, run) + GRACE_MS / 1000 + TREE_END_MS / 1000 + CLOSING_SECONDS;
 }
 
 /**

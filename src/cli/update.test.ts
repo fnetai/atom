@@ -735,7 +735,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     const mock = mockRunner((_, args) => {
       const old = args.some(arg => arg.includes("com.avioos.old"));
       if (args[0] === "bootout") gone = true;
-      if (args[0] === "print") return old && gone ? { exitCode: 113 } : { exitCode: 0, stdout: `state = running\npid = 77\nexit timeout = ${old ? 5 : 56}\n` };
+      if (args[0] === "print") return old && gone ? { exitCode: 113 } : { exitCode: 0, stdout: `state = running\npid = 77\nexit timeout = ${old ? 5 : 59}\n` };
       if (args[0] === "kickstart" && args.at(-1)!.endsWith(".busy")) return { exitCode: 5, stderr: "Could not kickstart service: 5\n" };
       return { exitCode: args[0] === "bootstrap" ? 5 : 0 };
     });
@@ -744,11 +744,11 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     const serviceCtx = { env, platform: "darwin" as const, execPath: join(home, "avioos"), uid: 501, user: "alice", runner: mock.runner };
     expect(restartEach(serviceCtx, [profile("old"), profile("busy"), profile("work")], step => steps.push(step), (p, line) => logged.push(`${p.name}: ${line}`))).toEqual({ restarted: ["work"], notRestarted: ["old", "busy"] });
     expect(steps).toEqual([
-      { at: "restarting", profile: "old", seconds: 56, waits: true },
+      { at: "restarting", profile: "old", seconds: 59, waits: true },
       { at: "not_restarted", profile: "old", ran: true },
-      { at: "restarting", profile: "busy", seconds: 56, waits: true },
+      { at: "restarting", profile: "busy", seconds: 59, waits: true },
       { at: "not_restarted", profile: "busy", ran: true },
-      { at: "restarting", profile: "work", seconds: 56, waits: true },
+      { at: "restarting", profile: "work", seconds: 59, waits: true },
     ]);
     expect(logged).toEqual([expect.stringMatching(/^old: system update: not restarted: .*bootstrap/), "busy: system update: not restarted: Could not kickstart service: 5"]);
     expect(mock.calls.filter(c => c.args[0] === "kickstart").map(c => c.args.at(-1))).toEqual(["gui/501/com.avioos.busy", "gui/501/com.avioos.work"]);

@@ -4,6 +4,15 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import {
+  bindLinuxPidfd,
+  endProcessTree,
+  MAX_STRAY_LOGS_PER_TREE,
+  safeSignalTarget,
+  TREE_END_MS,
+  type LinuxPidfd,
+  type SignalName,
+} from "../process/end";
 import { attributeLinuxAdoptedChild, readLinuxAncestors } from "../process/linux-proc";
 import {
   bindLinuxLibc,
@@ -1097,6 +1106,7 @@ describe("PT1: in-memory process records (live + 100 ended ring buffer, zero OS 
         lookNows++;
         return [];
       },
+      readProcess: () => null,
       descendantsOf: () => [],
       isTrackedDescendant: () => false,
       untrack() {},
@@ -1133,6 +1143,12 @@ describe("PT1: in-memory process records (live + 100 ended ring buffer, zero OS 
       ends: Date.now() + 60_000,
     });
 
+    const waitFor = async (holds: () => boolean, ms = 3_000) => {
+      const end = performance.now() + ms;
+      while (!holds() && performance.now() < end) await Bun.sleep(15);
+      expect(holds()).toBe(true);
+    };
+
     try {
       // 1. Fast-failing unloadable flow -> recorded strictly as why="unloadable" (NOT "self", no exitCode).
       const badRes = await flows.run(
@@ -1140,6 +1156,7 @@ describe("PT1: in-memory process records (live + 100 ended ring buffer, zero OS 
         call("any", "r-bad"),
       );
       expect(badRes).toEqual({ kind: "unloadable" });
+      await waitFor(() => ledger.ended().length >= 1);
       const badRec = ledger.ended().at(-1)!;
       expect(badRec.why).toBe("unloadable");
       expect(badRec.first).toEqual({ kind: "trigger", id: "trig-bad" });
@@ -1190,34 +1207,36 @@ describe("PT1: in-memory process records (live + 100 ended ring buffer, zero OS 
         call("ping", "r-3"),
       );
       expect(okEvict.kind).toBe("value");
-      await Bun.sleep(20);
-      expect(ledger.get(sharedRec.id)?.why).toBe("evicted");
+      await waitFor(() => ledger.get(sharedRec.id)?.why === "evicted");
       expect(lookNows).toBeGreaterThan(lookBeforeEvict);
 
       // 4. Revocation (`still = false` on look()) -> why="revoked".
       const revRecId = ledger.active()[0]!.id;
       stillOk = false;
       await flows.look();
-      await Bun.sleep(20);
-      expect(ledger.get(revRecId)?.why).toBe("revoked");
+      await waitFor(() => ledger.get(revRecId)?.why === "revoked");
       stillOk = true;
 
       // 5. Self-exit with real exitCode=7 -> why="self", exitCode=7.
+      const endedBeforeCrash = ledger.ended().length;
       const crashRes = await flows.run(
         { digest: "ok", file: "flow.js", scope: "@a", entry: "e1", version: "1.0.0", allowedBy: "admin-1", still: () => true },
         call("crash", "r-crash"),
       );
       expect(crashRes).toEqual({ kind: "failed" });
+      await waitFor(() => ledger.ended().length > endedBeforeCrash);
       const crashRec = ledger.ended().at(-1)!;
       expect(crashRec.why).toBe("self");
       expect(crashRec.exitCode).toBe(7);
 
       // 6. F12 malformed caller IPC -> why="self".
+      const endedBeforeBadIpc = ledger.ended().length;
       const badIpcRes = await flows.run(
         { digest: "ok", file: "flow.js", scope: "@a", entry: "e1", version: "1.0.0", allowedBy: "admin-1", still: () => true },
         call("badipc", "r-badipc"),
       );
       expect(badIpcRes).toEqual({ kind: "failed" });
+      await waitFor(() => ledger.ended().length > endedBeforeBadIpc);
       expect(ledger.ended().at(-1)!.why).toBe("self");
 
       // 7. F10 non-stop timeout -> why="timeout" (after STOP_MS = 1000 ms).
@@ -1226,8 +1245,7 @@ describe("PT1: in-memory process records (live + 100 ended ring buffer, zero OS 
         call("hang", "r-hang"),
       );
       expect(hangRes).toEqual({ kind: "timeout" });
-      const waitTimeout = performance.now() + 3_000;
-      while (ledger.active().length > 0 && performance.now() < waitTimeout) await Bun.sleep(25);
+      await waitFor(() => ledger.active().length === 0, 4_000);
       expect(ledger.ended().at(-1)!.why).toBe("timeout");
 
       // 8. Shutdown -> why="stopping".
@@ -1860,4 +1878,479 @@ describe("PT2: whole-tree follower across macOS and Linux (flavor 17, fallback, 
     },
     25_000,
   );
+});
+
+describe("PT3: ordered whole-tree termination after F6 grace or self-exit", () => {
+  test("PT3: parent-before-child SIGTERM, early exit, stubborn SIGKILL via pidfd (with fallback), pass-2 late child, reused-PID/ancestor/self protection, and stray logging", async () => {
+    const ml = memoryLog();
+    const ledger = openProcessLedger();
+    let clockMs = 1_000;
+    const signals: Array<{ via: "pidfd" | "kill"; pid: number; sig: SignalName }> = [];
+    const closedFds: number[] = [];
+
+    // Mock OS table:
+    // - root 5000 (exited)
+    // - parent 5010 (startTime 1010, spawns late child 5025 when SIGTERM hits, ignores SIGTERM -> needs SIGKILL)
+    // - child 5020 (startTime 1020, exits promptly on SIGTERM)
+    // - reused 5030 (initially startTime 1030, replaced by unrelated startTime 9999 before SIGTERM -> NEVER signalled, NEVER stray!)
+    // - eperm 5040 (startTime 1040, returns EPERM -> counted in stray and logged once, never signalled again!)
+    const rows = new Map<number, ProcessSnapshotRow>([
+      [5000, { pid: 5000, ppid: process.pid, startTime: "1000", uniqueId: "700", parentUniqueId: "1", name: "bun" }],
+      [5010, { pid: 5010, ppid: 5000, startTime: "1010", uniqueId: "710", parentUniqueId: "700", name: "supervisor" }],
+      [5020, { pid: 5020, ppid: 5010, startTime: "1020", uniqueId: "720", parentUniqueId: "710", name: "worker" }],
+      [5030, { pid: 5030, ppid: 5000, startTime: "1030", uniqueId: "730", parentUniqueId: "700", name: "about-to-reuse" }],
+      [5040, { pid: 5040, ppid: 5000, startTime: "1040", uniqueId: "740", parentUniqueId: "700", name: "/opt/bin/stubborn\npriv" }],
+    ]);
+    const os: TreeOsAdapter = {
+      platform: "darwin",
+      useFlavor17: true,
+      readProcess: pid => rows.get(pid) ?? null,
+      snapshot: () => [...rows.values()],
+    };
+    const follower = openTreeFollower({ ledger, os, scheduleTimers: false });
+    const recId = ledger.start({
+      kind: "flow",
+      sources: [{ entry: "e1", version: "1.0.0" }],
+      file: "flow.js",
+      first: { kind: "address", id: "pt3-unit" },
+      started: 1_000,
+    });
+    follower.track({ recordId: recId, rootPid: 5000, folder: "/tmp/atom-pt3" });
+    follower.lookNow(recId);
+    // Root exits; 5030 is recycled by unrelated process with new startTime & uniqueId!
+    rows.delete(5000);
+    rows.set(5030, { pid: 5030, ppid: 1, startTime: "9999", uniqueId: "9999", parentUniqueId: "1", name: "postgres" });
+
+    // Mock pidfd: succeeds for 5010/5020/5025, returns -1 (ENOSYS fallback) for 5040.
+    let nextFd = 100;
+    const fdToPid = new Map<number, number>();
+    const fakePidfd: LinuxPidfd = {
+      pidfdOpen(pid) {
+        if (pid === 5040) return -1;
+        const fd = nextFd++;
+        fdToPid.set(fd, pid);
+        return fd;
+      },
+      pidfdSendSignal(fd, sigNum) {
+        const pid = fdToPid.get(fd);
+        if (pid === undefined) return -1;
+        const sig: SignalName = sigNum === 9 ? "SIGKILL" : "SIGTERM";
+        signals.push({ via: "pidfd", pid, sig });
+        if (pid === 5010 && sig === "SIGTERM") {
+          // Spawn a late child during pass 1's 1 s window (caught on pass 2!).
+          rows.set(5025, { pid: 5025, ppid: 5010, startTime: "1050", uniqueId: "725", parentUniqueId: "710", name: "late-child" });
+        } else if (pid === 5010 && sig === "SIGKILL") {
+          rows.delete(5010);
+        } else if (pid === 5020 && sig === "SIGTERM") {
+          rows.delete(5020);
+        } else if (pid === 5025 && sig === "SIGTERM") {
+          rows.delete(5025);
+        }
+        return 0;
+      },
+      closeFd(fd) {
+        closedFds.push(fd);
+        fdToPid.delete(fd);
+      },
+    };
+
+    const res = await endProcessTree({
+      recordId: recId,
+      tree: follower,
+      log: ml.log,
+      selfPid: 42,
+      ancestors: new Set([1, 41]),
+      pidfd: fakePidfd,
+      killProcess: (pid, sig) => {
+        signals.push({ via: "kill", pid, sig });
+        if (pid === 5040) return "eperm";
+        return "gone";
+      },
+      passMs: 100,
+      pollMs: 10,
+      now: () => clockMs,
+      sleep: async ms => {
+        clockMs += ms;
+      },
+    });
+
+    // Verify parent (5010) received SIGTERM strictly BEFORE child (5020), then 5010 got SIGKILL via pidfd,
+    // then late child 5025 was caught and ended on pass 2 (returning early without waiting another full passMs!).
+    const termPids = signals.filter(s => s.sig === "SIGTERM").map(s => s.pid);
+    expect(termPids.indexOf(5010)).toBeLessThan(termPids.indexOf(5020));
+    expect(signals.some(s => s.via === "pidfd" && s.pid === 5010 && s.sig === "SIGKILL")).toBe(true);
+    expect(signals.some(s => s.via === "pidfd" && s.pid === 5025 && s.sig === "SIGTERM")).toBe(true);
+    expect(signals.some(s => s.pid === 5025 && s.sig === "SIGKILL")).toBe(false);
+    // Early-exit check: pass 1 waited passMs (100 ms) for stubborn 5010; pass 2 saw 5025 exit immediately
+    // on SIGTERM and returned with 0 extra sleep (total elapsed strictly < 2 * passMs = 200 ms!).
+    expect(clockMs - 1_000).toBeLessThan(200);
+    // Reused PID 5030 was NEVER signalled!
+    expect(signals.some(s => s.pid === 5030)).toBe(false);
+    // EPERM 5040 was signalled once via fallback kill, NOT signalled again on pass 2, counted in stray, and logged once with sanitized basename + recordId (no OS PID!).
+    expect(signals.filter(s => s.pid === 5040).length).toBe(1);
+    expect(res.passes).toBe(2);
+    expect(res.stray).toBe(1);
+    expect(res.survivors.map(s => s.pid)).toEqual([5040]);
+    expect(ml.errors).toEqual([`stray process survived tree end: record=${recId} name=stubbornpriv`]);
+    expect(ml.errors[0]).not.toContain("5040");
+    // Every opened pidfd was closed!
+    expect(closedFds.length).toBe(nextFd - 100);
+
+    // Direct safety check: invalid PID, selfPid, and ancestor PIDs are ALWAYS refused without calling killProcess or pidfd.
+    const refusedCalls: number[] = [];
+    for (const badPid of [-5010, 0, 1, 41, 42, MAX_PID + 1]) {
+      const outcome = safeSignalTarget(
+        { pid: badPid, startTime: "1000", name: "bad" },
+        "SIGKILL",
+        {
+          selfPid: 42,
+          ancestors: new Set([1, 41]),
+          useFlavor17: false,
+          readProcess: () => ({ pid: badPid, ppid: 1, startTime: "1000", name: "bad" }),
+          pidfd: null,
+          killProcess: p => {
+            refusedCalls.push(p);
+            return "signalled";
+          },
+        },
+      );
+      expect(outcome, String(badPid)).toBe("refused");
+    }
+    expect(refusedCalls).toEqual([]);
+    expect(TREE_END_MS).toBe(3_000);
+    follower.stop();
+  });
+
+  test("PT3: mid-wait PID reuse blocks SIGKILL, pidfd_send_signal -1 falls back cleanly, <=3 pass bound holds on 4-hop late spawners, and D-state bursts obey TREE_END_MS + MAX_STRAY_LOGS_PER_TREE", async () => {
+    // 1. Mid-wait PID reuse before SIGKILL + pidfd_send_signal returning -1 fallback + closeFd cleanup.
+    const ledger1 = openProcessLedger();
+    let clock1 = 0;
+    const rows1 = new Map<number, ProcessSnapshotRow>([
+      [6000, { pid: 6000, ppid: process.pid, startTime: "1000", uniqueId: "600", parentUniqueId: "1", name: "bun" }],
+      // 6010 ignores SIGTERM initially, then during the wait exits and PID 6010 is IMMEDIATELY recycled!
+      [6010, { pid: 6010, ppid: 6000, startTime: "1010", uniqueId: "610", parentUniqueId: "600", name: "recycled-target" }],
+      // 6020 has pidfdSendSignal return -1 -> must re-verify identity, fall back to killProcess, and close fd!
+      [6020, { pid: 6020, ppid: 6000, startTime: "1020", uniqueId: "620", parentUniqueId: "600", name: "pidfd-fallback" }],
+    ]);
+    const follower1 = openTreeFollower({
+      ledger: ledger1,
+      os: { platform: "darwin", useFlavor17: true, readProcess: p => rows1.get(p) ?? null, snapshot: () => [...rows1.values()] },
+      scheduleTimers: false,
+    });
+    const rec1 = ledger1.start({ kind: "flow", sources: [{ entry: "e", version: "1" }], file: "f.js", first: { kind: "run", id: "r1" }, started: 1 });
+    follower1.track({ recordId: rec1, rootPid: 6000, folder: "/tmp/pt3-reuse" });
+    follower1.lookNow(rec1);
+    rows1.delete(6000);
+
+    const sig1: Array<{ via: "pidfd" | "kill"; pid: number; sig: SignalName }> = [];
+    let openedFds = 0;
+    let closedFds = 0;
+    const fdMap = new Map<number, number>();
+    const res1 = await endProcessTree({
+      recordId: rec1,
+      tree: follower1,
+      selfPid: 42,
+      ancestors: new Set([1]),
+      pidfd: {
+        pidfdOpen(pid) {
+          const fd = 200 + openedFds++;
+          fdMap.set(fd, pid);
+          return fd;
+        },
+        pidfdSendSignal(fd, sigNum) {
+          const pid = fdMap.get(fd)!;
+          const sig: SignalName = sigNum === 9 ? "SIGKILL" : "SIGTERM";
+          if (pid === 6020) return -1; // Force fallback!
+          sig1.push({ via: "pidfd", pid, sig });
+          return 0;
+        },
+        closeFd(fd) {
+          closedFds++;
+          fdMap.delete(fd);
+        },
+      },
+      killProcess: (pid, sig) => {
+        sig1.push({ via: "kill", pid, sig });
+        if (pid === 6020 && sig === "SIGKILL") rows1.delete(6020);
+        return "signalled";
+      },
+      passMs: 60,
+      pollMs: 15,
+      now: () => clock1,
+      sleep: async ms => {
+        clock1 += ms;
+        // Mid-wait: recycle PID 6010 with brand-new startTime/uniqueId BEFORE SIGKILL runs!
+        if (clock1 >= 30 && rows1.get(6010)?.startTime === "1010") {
+          rows1.set(6010, { pid: 6010, ppid: 1, startTime: "9999", uniqueId: "9999", parentUniqueId: "1", name: "unrelated" });
+        }
+      },
+    });
+    expect(sig1.some(s => s.pid === 6010 && s.sig === "SIGKILL")).toBe(false);
+    expect(sig1.some(s => s.via === "kill" && s.pid === 6020 && s.sig === "SIGTERM")).toBe(true);
+    expect(sig1.some(s => s.via === "kill" && s.pid === 6020 && s.sig === "SIGKILL")).toBe(true);
+    expect(closedFds).toBe(openedFds);
+    expect(res1.stray).toBe(0);
+    follower1.stop();
+
+    // 2. <= 3 pass bound on a 4-hop late-spawning chain (every pass kills hop N after it spawns hop N+1):
+    //    pass 1 kills 7001 (spawns 7002), pass 2 kills 7002 (spawns 7003), pass 3 kills 7003 (spawns 7004).
+    //    MUST stop strictly at 3 passes, never run pass 4, count confirmed-alive 7004 in stray, and log once without PID!
+    const ml2 = memoryLog();
+    const ledger2 = openProcessLedger();
+    let clock2 = 0;
+    const rows2 = new Map<number, ProcessSnapshotRow>([
+      [7000, { pid: 7000, ppid: 42, startTime: "1000", name: "bun" }],
+      [7001, { pid: 7001, ppid: 7000, startTime: "1001", name: "hop-1" }],
+    ]);
+    const follower2 = openTreeFollower({
+      ledger: ledger2,
+      selfPid: 42,
+      isDirect: () => false,
+      os: {
+        platform: "linux",
+        useFlavor17: false,
+        readProcess: p => rows2.get(p) ?? null,
+        snapshot: () => [...rows2.values()],
+        attributeAdopted: (p, folders) => (p >= 7001 && p <= 7004 ? (folders.get("/tmp/pt3-hops") ?? null) : null),
+      },
+      scheduleTimers: false,
+    });
+    const rec2 = ledger2.start({ kind: "flow", sources: [{ entry: "e", version: "1" }], file: "f.js", first: { kind: "run", id: "r2" }, started: 1 });
+    follower2.track({ recordId: rec2, rootPid: 7000, folder: "/tmp/pt3-hops" });
+    follower2.lookNow(rec2);
+    rows2.delete(7000);
+
+    const signalledHops: number[] = [];
+    const res2 = await endProcessTree({
+      recordId: rec2,
+      tree: follower2,
+      log: ml2.log,
+      selfPid: 42,
+      ancestors: new Set([1]),
+      pidfd: null,
+      killProcess: (pid, sig) => {
+        signalledHops.push(pid);
+        if (sig === "SIGTERM" && pid < 7004) {
+          // Models real Linux subreaper adoption: dying child spawns next hop inside the flow folder, then exits.
+          rows2.set(pid + 1, {
+            pid: pid + 1,
+            ppid: 42,
+            startTime: String(1000 + (pid - 7000) + 1),
+            name: `hop-${pid - 7000 + 1}`,
+          });
+          rows2.delete(pid);
+        }
+        return "signalled";
+      },
+      passMs: 100,
+      pollMs: 10,
+      now: () => clock2,
+      sleep: async ms => {
+        clock2 += ms;
+      },
+    });
+    expect(res2.passes).toBe(3);
+    expect(signalledHops).toEqual([7001, 7002, 7003]);
+    expect(signalledHops).not.toContain(7004);
+    expect(res2.stray).toBe(1);
+    expect(res2.survivors.map(s => s.pid)).toEqual([7004]);
+    expect(ml2.errors).toEqual([`stray process survived tree end: record=${rec2} name=hop-4`]);
+    expect(ml2.errors[0]).not.toContain("7004");
+    follower2.stop();
+
+    // 3. Burst of 40 unkillable D-state survivors: obeys TREE_END_MS budget, does NOT re-wait D-state
+    //    survivors on passes 2 & 3 (only 1 pass!), and caps stray error logs at MAX_STRAY_LOGS_PER_TREE + 1 summary!
+    const ml3 = memoryLog();
+    const ledger3 = openProcessLedger();
+    let clock3 = 0;
+    const rows3 = new Map<number, ProcessSnapshotRow>([
+      [8000, { pid: 8000, ppid: process.pid, startTime: "1000", name: "bun" }],
+    ]);
+    for (let i = 0; i < 40; i++) {
+      rows3.set(8100 + i, { pid: 8100 + i, ppid: 8000, startTime: String(1001 + i), name: `dstate-${i}` });
+    }
+    const follower3 = openTreeFollower({
+      ledger: ledger3,
+      os: { platform: "linux", useFlavor17: false, readProcess: p => rows3.get(p) ?? null, snapshot: () => [...rows3.values()] },
+      scheduleTimers: false,
+    });
+    const rec3 = ledger3.start({ kind: "flow", sources: [{ entry: "e", version: "1" }], file: "f.js", first: { kind: "run", id: "r3" }, started: 1 });
+    follower3.track({ recordId: rec3, rootPid: 8000, folder: "/tmp/pt3-dstate" });
+    follower3.lookNow(rec3);
+    rows3.delete(8000);
+
+    const res3 = await endProcessTree({
+      recordId: rec3,
+      tree: follower3,
+      log: ml3.log,
+      selfPid: 42,
+      ancestors: new Set([1]),
+      pidfd: null,
+      killProcess: () => "signalled", // D-state: stays alive after SIGTERM & SIGKILL!
+      passMs: 1_000,
+      pollMs: 15,
+      now: () => clock3,
+      sleep: async ms => {
+        clock3 += ms;
+      },
+    });
+    // D-state survivors received SIGKILL in pass 1 -> NOT re-waited in passes 2 & 3!
+    expect(res3.passes).toBe(1);
+    expect(clock3).toBeLessThanOrEqual(TREE_END_MS);
+    expect(res3.stray).toBe(40);
+    expect(ml3.errors.length).toBe(MAX_STRAY_LOGS_PER_TREE + 1);
+    expect(ml3.errors.at(-1)).toBe(`stray process log suppressed: record=${rec3} count=${40 - MAX_STRAY_LOGS_PER_TREE}`);
+    follower3.stop();
+  });
+
+  test("PT3: live end-to-end openFlows ends stubborn detached (setsid) descendants on both F6 end and root self-exit (macOS and Linux)", async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "pt3-live-")));
+    const pidEndFile = join(tmp, "detached-end.pid");
+    const pidSelfFile = join(tmp, "detached-self.pid");
+    let pidEnd = -1;
+    let pidSelf = -1;
+
+    // A flow that spawns a detached child ignoring SIGTERM (so F6's root group kill CANNOT touch it,
+    // and PT3 must escalate SIGTERM -> 1 s -> SIGKILL!).
+    const makeFlow = (pidFile: string, selfExit: boolean) =>
+      new TextEncoder().encode(`
+import { spawn } from "node:child_process";
+import { renameSync, writeFileSync } from "node:fs";
+const stubborn = spawn("/bin/sh", ["-c", "trap '' TERM; while :; do sleep 1; done"], { stdio: "ignore", detached: true });
+stubborn.unref();
+writeFileSync(${JSON.stringify(pidFile + ".tmp")}, String(stubborn.pid));
+renameSync(${JSON.stringify(pidFile + ".tmp")}, ${JSON.stringify(pidFile)});
+export default class Engine {
+  flow(name) {
+    return {
+      run: async () => {
+        if (${selfExit ? "true" : "false"} && name === "bye") {
+          setTimeout(() => process.exit(0), 30);
+          await new Promise(() => {});
+        }
+        return { pid: stubborn.pid };
+      },
+    };
+  }
+}
+`);
+
+    const bundles = new Map<string, Uint8Array>([
+      ["d-end", makeFlow(pidEndFile, false)],
+      ["d-self", makeFlow(pidSelfFile, true)],
+    ]);
+    const unpacked = {
+      async of(digest: string) {
+        const bytes = bundles.get(digest)!;
+        return {
+          files: new Map([["flow.js", { path: "flow.js", size: bytes.byteLength }]]),
+          part: () => bytes,
+        };
+      },
+      drop() {},
+    } as unknown as Unpacked;
+
+    const ledger = openProcessLedger();
+    const follower = openTreeFollower({ ledger, scheduleTimers: true });
+    const reaper = openLinuxReaper({
+      throttleMs: 10,
+      isTrackedDescendant: pid => follower.isTrackedDescendant(pid),
+    });
+    const flows = openFlows({
+      most: 2,
+      readyMs: 5_000,
+      graceMs: 300,
+      seconds: 5,
+      folder: tmp,
+      unpacked,
+      still: () => true,
+      now: () => Date.now(),
+      ledger,
+      tree: follower,
+      onProcessExited: () => reaper.trigger(),
+    });
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const readPid = (file: string): number => {
+      if (!existsSync(file)) return -1;
+      const p = Number(readFileSync(file, "utf8").trim());
+      return isValidPid(p) ? p : -1;
+    };
+    const call = (flow: string, id: string) => ({
+      flow,
+      params: {},
+      request: { method: "POST", path: [], query: {} },
+      run: { id, key: "k", leg: 1, again: 0 },
+      ends: Date.now() + 60_000,
+    });
+
+    try {
+      if (process.platform === "linux") {
+        // Verify Linux pidfd binding works cleanly in this container!
+        expect(bindLinuxPidfd("linux")).not.toBeNull();
+      }
+
+      // Case 1: Normal Atom stop (`why === "stopping"`) kills stubborn detached descendant via PT3!
+      const r1 = await flows.run(
+        { digest: "d-end", file: "flow.js", scope: "@a", entry: "e1", version: "1.0.0", still: () => true },
+        call("ping", "r1"),
+      );
+      expect(r1.kind).toBe("value");
+      pidEnd = readPid(pidEndFile);
+      expect(isValidPid(pidEnd)).toBe(true);
+      expect(alive(pidEnd)).toBe(true);
+      // Let follower discover the detached child before stopping.
+      const rec1 = ledger.active()[0]!;
+      follower.lookNow(rec1.id);
+      expect(follower.descendantsOf(rec1.id).some(d => d.pid === pidEnd)).toBe(true);
+
+      // Case 2: Root self-exit (`why === "self"`) ALSO sweeps and kills its stubborn detached descendant!
+      const r2 = await flows.run(
+        { digest: "d-self", file: "flow.js", scope: "@a", entry: "e2", version: "1.0.0", still: () => true },
+        call("bye", "r2"),
+      );
+      expect(r2).toEqual({ kind: "failed" });
+      pidSelf = readPid(pidSelfFile);
+      expect(isValidPid(pidSelf)).toBe(true);
+
+      // Stop flows (waits for BOTH the stopping flow AND the self-exited flow's PT3 cleanup!).
+      await flows.stop();
+      // Poll briefly for async OS reaping (`launchd` on macOS / loaded Linux CI) while sweeping.
+      const reapDeadline = performance.now() + 3_000;
+      while (performance.now() < reapDeadline && (alive(pidEnd) || alive(pidSelf))) {
+        reaper.sweep({ force: true });
+        await Bun.sleep(15);
+      }
+
+      expect(alive(pidEnd)).toBe(false);
+      expect(alive(pidSelf)).toBe(false);
+      expect(ledger.active()).toEqual([]);
+      expect(follower.activeTimerCount()).toBe(0);
+      const ended1 = ledger.get(rec1.id);
+      expect(ended1?.why).toBe("stopping");
+      expect(ended1?.stray).toBe(0);
+      const endedSelf = ledger.ended().find(r => r.why === "self");
+      expect(endedSelf).toBeDefined();
+      expect(endedSelf?.stray).toBe(0);
+    } finally {
+      await flows.stop();
+      follower.stop();
+      for (const f of [pidEndFile, pidSelfFile]) {
+        const p = readPid(f);
+        if (isValidPid(p)) {
+          try {
+            process.kill(p, "SIGKILL");
+          } catch {}
+        }
+      }
+      reaper.stop();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 25_000);
 });

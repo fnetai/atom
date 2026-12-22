@@ -1797,15 +1797,17 @@ describe("Activity AC5: GET /api/v1/activity/processes", () => {
     ]);
     expect(JSON.stringify(ac5.body)).not.toMatch(/\bpid\b|uniqueId|allowedBy|allowed_by/i);
 
-    // 3. Idle expiration moves record to ended ring buffer with why="idle" and leaves 0 tree look timers (DI14).
+    // 3. Idle expiration moves record to ended ring buffer with why="idle" after PT3 completes and leaves 0 tree look timers (DI14).
     ahead += IDLE_MS;
     await env.atom.flows.look();
+    await waitUntil(() => env.atom.processLedger.active().length === 0);
     expect(env.atom.processLedger.active()).toEqual([]);
     expect(env.atom.treeFollower.activeTimerCount()).toBe(0);
     const endedIdle = env.atom.processLedger.get(rec.id);
     expect(endedIdle?.why).toBe("idle");
     expect(endedIdle?.ended).toBeGreaterThanOrEqual(rec.started);
     expect(endedIdle?.exitCode).toBeUndefined();
+    expect(endedIdle?.stray).toBe(0);
   });
 });
 

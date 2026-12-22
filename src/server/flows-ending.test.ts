@@ -7,6 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GRACE_MS } from "./flows/grace";
 import { endings, startProcess, type Process } from "./flows/process";
+import { endProcessTree } from "../process/end";
+import { openLinuxReaper } from "../process/linux-reaper";
+import { openProcessLedger } from "../process/records";
+import { openTreeFollower } from "../process/tree";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "atom-ending-test-")));
 const started: Process[] = [];
@@ -173,5 +177,67 @@ await new Promise(resolve => setTimeout(resolve, 200));`);
     expect(pids()).toEqual([false, true, true]);
     await leaving.gone();
     expect(pids()).toEqual([false, false, false]);
+  });
+
+  test("PT3 F6: descendants stay untouched during F6 grace; PT3 ends detached setsid child after grace and removes folder only after PT3 finishes", async () => {
+    const ledger = openProcessLedger();
+    const follower = openTreeFollower({ ledger, scheduleTimers: false });
+    const reaper = openLinuxReaper({
+      throttleMs: 10,
+      isTrackedDescendant: pid => follower.isTrackedDescendant(pid),
+    });
+    const name = `pt3-grace-${++made}`;
+    const said = join(root, `${name}.json`);
+    const folder = join(root, name);
+    const heard: unknown[] = [];
+    let folderExistedDuringPt3 = false;
+    let recId = "";
+    const one = startProcess(
+      folder,
+      new TextEncoder().encode(file(STUBBORN, said)),
+      {
+        message: m => heard.push(m),
+        exit: () => {},
+        async afterRootExit() {
+          folderExistedDuringPt3 = existsSync(folder);
+          await endProcessTree({ recordId: recId, tree: follower });
+          follower.untrack(recId);
+          reaper.trigger();
+        },
+      },
+      350,
+    );
+    started.push(one);
+    try {
+      expect(await until(() => heard.length === 1 && existsSync(said))).toBe(true);
+      const [inside, apart] = JSON.parse(readFileSync(said, "utf8")) as [number, number];
+      children.push(inside, apart);
+
+      recId = ledger.start({
+        kind: "flow",
+        sources: [{ entry: "e1", version: "1.0.0" }],
+        file: "flow.js",
+        first: { kind: "run", id: "pt3-f6" },
+        started: Date.now(),
+      });
+      follower.track({ recordId: recId, rootPid: one.pid, folder });
+      expect(follower.lookNow(recId).some(d => d.pid === apart)).toBe(true);
+
+      // Begin F6 grace (350 ms): during grace, the detached `apart` child MUST remain untouched!
+      one.end();
+      await Bun.sleep(150);
+      expect(alive(one.pid)).toBe(true);
+      expect(alive(apart)).toBe(true);
+
+      // After F6 grace expires + PT3 completes: `apart` is gone, folder existed during PT3 and is gone now!
+      await one.ended;
+      reaper.sweep({ force: true });
+      expect(folderExistedDuringPt3).toBe(true);
+      expect(existsSync(folder)).toBe(false);
+      expect(await until(() => !alive(one.pid) && !alive(inside) && !alive(apart))).toBe(true);
+    } finally {
+      follower.stop();
+      reaper.stop();
+    }
   });
 });
