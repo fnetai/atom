@@ -1223,7 +1223,8 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         execPath,
         currentVersion: ver.version,
         binaryChannel: ver.channel,
-        serviceCtx,
+        // What it waits for is said before it waits (or, with `--json`, not at all): nobody is told a second time.
+        serviceCtx: { ...serviceCtx, notice: () => {} },
         profileEnv,
         roots: ctx.roots,
         ca: ctx.ca,

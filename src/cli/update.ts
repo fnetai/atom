@@ -254,7 +254,12 @@ export function restartRunningService(ctx: ServiceContext, profile: LocalProfile
  * DI10: restarts each profile that runs, and says so as it begins. The program is the new one already, so one that is not
  * restarted keeps none of the others from it; it is named, as is one of which the service manager does not say whether it runs.
  */
-export function restartEach(ctx: ServiceContext, locals: readonly LocalProfile[], say: (step: UpdateStep) => void): { restarted: string[]; notRestarted: string[] } {
+export function restartEach(
+  ctx: ServiceContext,
+  locals: readonly LocalProfile[],
+  say: (step: UpdateStep) => void,
+  log: (profile: LocalProfile, line: string) => void = () => {},
+): { restarted: string[]; notRestarted: string[] } {
   const restarted: string[] = [];
   const notRestarted: string[] = [];
   for (const p of locals) {
@@ -267,6 +272,7 @@ export function restartEach(ctx: ServiceContext, locals: readonly LocalProfile[]
       });
     } catch (error) {
       if (!(error instanceof CliError)) throw error;
+      log(p, `system update: not restarted: ${error.message}`);
     }
     if (again) restarted.push(p.name);
     else if (ran || unsure(ctx, p, queryServiceStatus(ctx, p))) {
@@ -496,7 +502,7 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
         locals.push(p);
       }
     }
-    const { restarted, notRestarted } = restartEach(ctx.serviceCtx, locals, say);
+    const { restarted, notRestarted } = restartEach(ctx.serviceCtx, locals, say, (p, line) => logProfileEvent(p, line, ctx.now));
 
     return {
       updated: true,

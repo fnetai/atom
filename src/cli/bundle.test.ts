@@ -504,11 +504,21 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
 
     // 3. Repeat update v2 -> v3 replaces existing non-empty `.avioos.previous` cleanly (no ENOTEMPTY!).
     unregisterTestBundlesUnder(prevApp);
-    const upd2 = await dispatch(["update", "--json"], {
+    // Without `--json` each step is said before it is done: the app is the old one still when it is about to be put in place.
+    const said: string[] = [];
+    let appWhenPlacing = "";
+    const upd2 = await dispatch(["update"], {
       ...baseCtx,
       version: { version: "1.0.0-dev.2", channel: "dev", commit: "bbb2222" },
+      stderrIsTTY: false,
+      writeStderr: text => {
+        said.push(text.split(/[ .]/)[0]!);
+        if (text.startsWith("Putting")) appWhenPlacing = readFileSync(join(liveApp, "Contents/MacOS/avioos"), "utf8");
+      },
     });
     expect(upd2.exitCode).toBe(EXIT_OK);
+    expect(appWhenPlacing).toContain("v2-bundle");
+    expect(said).toEqual(["Looking", "avioos", "Downloading", "Checking", "Putting", "Restarting"]);
     expect(readFileSync(join(liveApp, "Contents/MacOS/avioos"), "utf8")).toContain("v3-bundle");
     expect(readFileSync(join(prevApp, "Contents/MacOS/avioos"), "utf8")).toContain("v2-bundle");
 

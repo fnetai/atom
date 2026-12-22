@@ -201,6 +201,76 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect(said.split("\n").slice(5)).toEqual(["This computer does not say whether avioos (work) is running. If it is, restart it with: avioos start --profile work", ""]);
   });
 
+  test("DI10 the download is said as it comes, from a real server; each step is said before it is done; a dumb terminal gets plain lines", async () => {
+    const home = join(tmpRoot, "says-real");
+    const execPath = join(home, "bin", "avioos");
+    const relDir = join(home, "rel");
+    mkdirSync(dirname(execPath), { recursive: true, mode: 0o755 });
+    writeFileSync(execPath, "v1", { mode: 0o755 });
+    const rk = generateTestKeyPair();
+    const fk = generateTestKeyPair();
+    const fixtures = join(import.meta.dir, "..", "server", "fixtures");
+    let said = "";
+    let saidAtFirstRequest: string | null = null;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      tls: { cert: Bun.file(join(fixtures, "localhost.cert.pem")), key: Bun.file(join(fixtures, "localhost.key.pem")) },
+      fetch(req) {
+        saidAtFirstRequest ??= said;
+        const bytes = readFileSync(join(relDir, new URL(req.url).pathname.split("/").pop()!));
+        const quarter = Math.ceil(bytes.length / 4);
+        return new Response(
+          new ReadableStream({
+            async start(out) {
+              for (let at = 0; at < bytes.length; at += quarter) {
+                out.enqueue(bytes.subarray(at, at + quarter));
+                await Bun.sleep(20);
+              }
+              out.close();
+            },
+          }),
+        );
+      },
+    });
+    try {
+      const feed = `https://127.0.0.1:${server.port}`;
+      buildTestRelease(relDir, "2.0.0", "v2-binary", rk, fk, feed);
+      let programWhenPlacing = "";
+      const ctx: DispatchContext = {
+        env: { HOME: home, XDG_DATA_HOME: join(home, "data"), XDG_CONFIG_HOME: join(home, "config"), USER: "alice" },
+        platform: "linux",
+        target: "linux-x64",
+        execPath,
+        uid: 1000,
+        version: { version: "1.0.0", channel: "stable", commit: "abc1234" },
+        runner: mockRunner().runner,
+        roots: { release: rk.publicHex, freshness: fk.publicHex, offline: generateTestKeyPair().publicHex },
+        ca: readFileSync(join(fixtures, "localhost.cert.pem"), "utf8"),
+        isHomebrew: false,
+        isManaged: false,
+        stderrIsTTY: true,
+        writeStderr: text => {
+          said += text;
+          if (text.startsWith("Putting")) programWhenPlacing = readFileSync(execPath, "utf8");
+        },
+      };
+      expect((await dispatch(["feed", feed, "--json"], ctx)).exitCode).toBe(EXIT_OK);
+      expect((await dispatch(["update"], ctx)).exitCode).toBe(EXIT_OK);
+      expect(saidAtFirstRequest as string | null).toBe("Looking for a newer avioos.\n");
+      const percents = [...said.matchAll(/\rDownloading: (\d+)%/g)].map(found => Number(found[1]));
+      expect([percents[0], percents.at(-1)]).toEqual([0, 100]);
+      expect(percents.filter(percent => percent > 0 && percent < 100).length).toBeGreaterThanOrEqual(2);
+      expect([programWhenPlacing, readFileSync(execPath, "utf8").includes("v2-binary")]).toEqual(["v1", true]);
+
+      said = "";
+      expect((await dispatch(["update"], { ...ctx, env: { ...ctx.env, TERM: "dumb" } })).exitCode).toBe(EXIT_OK);
+      expect([said.includes("\r"), said.includes("\nDownloading 1 MB.\n")]).toEqual([false, true]);
+    } finally {
+      await server.stop(true);
+    }
+  });
+
   test("DI10 on macOS a profile that launchctl does not load again is named, and keeps none of the others from its restart", () => {
     const home = join(tmpRoot, "says-mac");
     const env = { HOME: home, USER: "alice" };
@@ -217,13 +287,15 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       return { exitCode: args[0] === "bootstrap" ? 5 : 0 };
     });
     const steps: UpdateStep[] = [];
+    const logged: string[] = [];
     const serviceCtx = { env, platform: "darwin" as const, execPath: join(home, "avioos"), uid: 501, user: "alice", runner: mock.runner };
-    expect(restartEach(serviceCtx, [profile("old"), profile("work")], step => steps.push(step))).toEqual({ restarted: ["work"], notRestarted: ["old"] });
+    expect(restartEach(serviceCtx, [profile("old"), profile("work")], step => steps.push(step), (p, line) => logged.push(`${p.name}: ${line}`))).toEqual({ restarted: ["work"], notRestarted: ["old"] });
     expect(steps).toEqual([
       { at: "restarting", profile: "old", seconds: 56, waits: true },
       { at: "not_restarted", profile: "old", ran: true },
       { at: "restarting", profile: "work", seconds: 56, waits: true },
     ]);
+    expect(logged).toEqual([expect.stringMatching(/^old: system update: not restarted: .*bootstrap/)]);
     expect(mock.calls.filter(c => c.args[0] === "kickstart").map(c => c.args.at(-1))).toEqual(["gui/501/com.avioos.work"]);
   });
 
