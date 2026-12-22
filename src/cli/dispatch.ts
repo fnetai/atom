@@ -1202,16 +1202,19 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       return json ? jsonOut(out) : ok(`Update feed set to ${nextFeed}.\n`);
     }
 
+    // DI10: a person who waits is told each step on stderr; a program that asked with `--json` is told the result alone.
+    const sayer = () =>
+      updateSayer(
+        ctx.writeStderr ?? (text => void process.stderr.write(text)),
+        (ctx.stderrIsTTY ?? Boolean(process.stderr.isTTY)) && env.TERM !== "dumb",
+      );
+    // An update says what it waits for before the wait, and with `--json` nothing is said: the service manager's own notice is not needed.
+    const toldAlready: ServiceContext = { ...serviceCtx, notice: () => {} };
+
     // `avioos update` — DI1, DI10: verified atomic update + restart of running local profiles.
     if (cmd === "update") {
       if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos update", { exitCode: EXIT_USAGE });
-      // DI10: a person who waits is told each step on stderr; a program that asked with `--json` is told the result alone.
-      const says = json
-        ? null
-        : updateSayer(
-            ctx.writeStderr ?? (text => void process.stderr.write(text)),
-            (ctx.stderrIsTTY ?? Boolean(process.stderr.isTTY)) && env.TERM !== "dumb",
-          );
+      const says = json ? null : sayer();
       const outcome = await performUpdate({
         env,
         platform,
@@ -1223,8 +1226,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         execPath,
         currentVersion: ver.version,
         binaryChannel: ver.channel,
-        // What it waits for is said before it waits (or, with `--json`, not at all): nobody is told a second time.
-        serviceCtx: { ...serviceCtx, notice: () => {} },
+        serviceCtx: toldAlready,
         profileEnv,
         roots: ctx.roots,
         ca: ctx.ca,
@@ -1254,12 +1256,14 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos rollback [--store]", { exitCode: EXIT_USAGE });
       const restoreStore = flags.get("store") === true;
       // Validate Homebrew, managed, unbundled macOS, and previous version/signature BEFORE prompting for confirmation.
+      const says = json ? null : sayer();
       const prevPath = precheckRollback({
         env,
         platform,
         execPath,
         binaryChannel: ver.channel,
         serviceCtx,
+        ...(says !== null ? { onStep: says.say } : {}),
         isHomebrew: ctx.isHomebrew,
         isManaged: ctx.isManaged,
         appleTeamId: ctx.appleTeamId,
@@ -1296,7 +1300,8 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         execPath,
         currentVersion: ver.version,
         binaryChannel: ver.channel,
-        serviceCtx,
+        serviceCtx: json ? toldAlready : serviceCtx,
+        ...(says !== null ? { onStep: says.say } : {}),
         profileEnv,
         restoreStore,
         probeVersion: ctx.probeVersion,

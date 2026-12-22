@@ -707,6 +707,7 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
     expect(scriptText).toContain("--proto '=https'");
     expect(scriptText).toContain("--tlsv1.2");
     expect(scriptText).toContain("sysctl.proc_translated");
+    expect(scriptText).toMatch(/--speed-limit 1 --speed-time 30 -fL "\$PROGRESS" "\$\{BASE_URL\}\/\$\{ASSET\}"/);
     expect(scriptText).toContain("-musl");
 
     // 1. Cut-short download runs NOTHING (syntax error before closing `}` of `main()`).
@@ -1003,6 +1004,9 @@ describe("DI6, DI11, DI12: install.sh, Homebrew formula, Dockerfile, and workflo
       expect(okRun.exitCode).toBe(0);
       expect(existsSync(join(installBin, "avioos"))).toBe(true);
       expect(okRun.stdout).toContain("avioos start");
+      // DI11 (#277): it says each step; into a pipe nothing is drawn, and a download with no byte for 30 seconds is given up.
+      expect(okRun.stdout.split("\n").slice(0, 3).map(line => line.split(" ")[0])).toEqual(["Downloading", "Checking", "Putting"]);
+      expect(okRun.stderr).not.toContain("#");
       expect(okRun.stdout).toContain("export PATH=");
       if (process.platform === "darwin") {
         expect(existsSync(join(installAppDir, "avioos.app/Contents/MacOS/avioos"))).toBe(true);

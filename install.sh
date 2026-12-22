@@ -260,6 +260,7 @@ main() {
         exit 1
       fi
     else
+      printf 'Looking for the newest avioos.\n'
       if [ -z "$CHANNEL" ] || [ "$CHANNEL" = "stable" ]; then
         LATEST_URL="$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --connect-timeout 30 --max-time 60 -fsSLI -o /dev/null -w '%{url_effective}' "${RELEASE_HOST}/${REPO}/releases/latest" 2>/dev/null || true)"
         case "$LATEST_URL" in
@@ -319,11 +320,17 @@ main() {
     printf 'avioos install: could not download SHA256SUMS from %s. Check your connection or pass AVIOOS_VERSION=v0.1.0-beta.1.\n' "$BASE_URL" >&2
     exit 1
   fi
-  if ! curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --connect-timeout 30 -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"; then
+  # At a terminal curl shows how far it is; a download that gets no byte for 30 seconds is given up, as `avioos update` does.
+  PROGRESS="-sS"
+  if [ -t 2 ] && [ "${TERM:-dumb}" != "dumb" ]; then
+    PROGRESS="--progress-bar"
+  fi
+  if ! curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 --connect-timeout 30 --speed-limit 1 --speed-time 30 -fL "$PROGRESS" "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"; then
     printf 'avioos install: could not download %s from %s. Check your connection and try again.\n' "$ASSET" "$BASE_URL" >&2
     exit 1
   fi
 
+  printf 'Checking the download.\n'
   EXPECTED_SHA="$(awk -v asset="$ASSET" '$2 == asset { print $1; exit }' "${TMP_DIR}/SHA256SUMS")"
   if ! match_re "$EXPECTED_SHA" '^[0-9a-f]{64}$'; then
     printf 'avioos install: %s is missing a valid SHA-256 checksum in SHA256SUMS.\n' "$ASSET" >&2
@@ -442,6 +449,7 @@ main() {
       exit 1
     fi
 
+    printf 'Putting it in place.\n'
     # Safely replace any existing avioos.app without POSIX `mv` nesting inside the old folder.
     if [ -d "$APP_PATH" ]; then
       SAFE_OLD="$(find "$APP_PATH" -prune -type d -user "$(id -u)" 2>/dev/null || true)"
@@ -509,6 +517,7 @@ main() {
       printf '\nStart avioos when ready with:\n  avioos start\n'
     fi
   else
+    printf 'Putting it in place.\n'
     # Linux: unpack into a sibling temp file inside INSTALL_DIR and atomically rename into place.
     TMP_BIN="$(mktemp "${INSTALL_DIR}/.avioos.new.XXXXXX")"
     if ! gzip -dc "${TMP_DIR}/${ASSET}" > "$TMP_BIN"; then
