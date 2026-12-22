@@ -871,7 +871,8 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
       for (const plan of plans) {
         // With --store each one is stopped, also where its data stays: the newer version may be upgrading it at this moment, and only
         // a store that nobody writes says what it is.
-        if (plan.store === null && !plan.tooNew) continue;
+        // One started by hand is no service's process: stopping its service would only turn that off.
+        if ((plan.store === null && !plan.tooNew) || ctx.byHand?.has(plan.p.name)) continue;
         // Also one with no process right now: the new version may be failing, and be started again at any moment.
         stopped.push(plan);
         if (plan.on) say({ at: "stopping", profile: plan.p.name, seconds: plan.seconds });

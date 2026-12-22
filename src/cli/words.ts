@@ -57,6 +57,7 @@ export const CLI_WORDS = {
     `  - ${name}: the data is from the newer version and there is no copy from before it, so this avioos stays off until you update again`,
   rollbackStoreBroken: (name: string) => `  - ${name}: the data there cannot be opened by any avioos, and there is no copy of it`,
   rollbackStoreUnread: (name: string) => `  - ${name}: the data could not be read, so it is left as it is`,
+  rollbackStoreByHand: (name: string) => `  - ${name}: it was started by hand and is still running, so it is left as it is, with its data`,
   rollbackStoreElsewhere: (name: string) => `  - ${name}: the data is in PostgreSQL and is not changed here`,
   rollbackOver: { newer: "", broken: " (the data there now cannot be opened by any avioos)", gone: " (there is no data now)" },
   rollbackStoreUnsure: (name: string, file: string, why: string) =>

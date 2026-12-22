@@ -1280,6 +1280,15 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         appleTeamId: ctx.appleTeamId,
       });
       const prevMaxFmt = ctx.previousMaxFormat ?? probePreviousFormat(prevPath, serviceCtx.runner);
+      // One started by hand (`avioos serve`) is not stopped by a rollback: it goes on as the newer version, and would go on writing
+      // where a copy was put. One that takes the call and says nothing is there as well.
+      const byHand = new Set<string>();
+      for (const p of listProfiles(profileEnv)) {
+        if (p.kind !== "local") continue;
+        const status = queryServiceStatus(serviceCtx, p);
+        if (status.running || unsure(serviceCtx, p, status)) continue;
+        if (await Promise.race([probeProfileHealth(p), Bun.sleep(3_000).then(() => true)])) byHand.add(p.name);
+      }
       let agreed: RollbackStore[] | undefined;
       if (restoreStore) {
         if (json) {
@@ -1288,7 +1297,10 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
           }
         } else {
           agreed = rollbackStores(profileEnv, prevMaxFmt);
+          const held = agreed.find(one => one.does === "copy" && byHand.has(one.name));
+          if (held !== undefined) throw new CliError("server.failed", CLI_WORDS.rollbackByHand(held.name), { exitCode: EXIT_FAIL });
           const lines = agreed.flatMap(one => {
+            if (byHand.has(one.name)) return [CLI_WORDS.rollbackStoreByHand(one.name)];
             switch (one.does) {
               case "copy":
                 return [`  - ${one.name}: format ${one.copy.format} backup from ${one.copy.mtime.toISOString()}${CLI_WORDS.rollbackOver[one.over]}`];
@@ -1318,15 +1330,6 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
             throw new CliError("confirm.missing", "confirmation did not match; nothing was rolled back", { exitCode: EXIT_FAIL });
           }
         }
-      }
-      // One started by hand (`avioos serve`) is not stopped by a rollback: it goes on as the newer version, and would go on writing
-      // where a copy was put. One that takes the call and says nothing is there as well.
-      const byHand = new Set<string>();
-      for (const p of listProfiles(profileEnv)) {
-        if (p.kind !== "local") continue;
-        const status = queryServiceStatus(serviceCtx, p);
-        if (status.running || unsure(serviceCtx, p, status)) continue;
-        if (await Promise.race([probeProfileHealth(p), Bun.sleep(3_000).then(() => true)])) byHand.add(p.name);
       }
       const outcome = performRollback({
         env,

@@ -627,6 +627,17 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       }
       newer();
       expect(JSON.parse((await dispatch(["rollback", "--json"], ctx)).stdout)).toEqual({ from: "2.0.0", to: "1.0.0", store: "kept", stopped: ["same"], by_hand: ["ahead"] });
+      expect(asked).toContain("  - ahead: it was started by hand and is still running, so it is left as it is, with its data\n");
+      // Its service, which failed and is why a person started it by hand, is left as it was, also where its data is from the newer version.
+      newer();
+      write(storeOf("ahead"), FORMAT + 1, "today");
+      rmSync(`${storeOf("ahead")}.format-${FORMAT}.copy`);
+      writeFileSync(systemdUnitPath("ahead", env), "[Unit]\n");
+      const kept = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
+      expect(asked).toContain("  - ahead: it was started by hand");
+      expect([kept.exitCode, existsSync(systemdUnitPath("ahead", env)), kept.stdout.includes("newer version: ahead.")]).toEqual([EXIT_OK, true, true]);
+      rmSync(systemdUnitPath("ahead", env));
+      write(`${storeOf("ahead")}.format-${FORMAT}.copy`, FORMAT, "before the update");
     } finally {
       await byHand.stop(true);
     }
