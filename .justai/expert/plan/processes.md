@@ -11,8 +11,10 @@ summary: |
   missing. Atom keeps a record of what it started and from what, follows the whole tree and not only its
   group, ends it in order and leaves nothing it can show to be its own, bounds what a tree may hold, shows
   it with the end of its output, and keeps a service running that an administrator turned on. Says where
-  Flownet stops and Atom starts, what Linux and macOS do not allow, what it would change in rules already
-  written, the threats, the parts in order, and what the owner decided.
+  Flownet stops and Atom starts, what Linux and macOS do not allow, the Part 2 OS trials and what follows
+  for PT2 (macOS unique IDs and best-effort NOTE_FORK worker; Linux PR_SET_CHILD_SUBREAPER and container
+  PID 1 targeted zombie reaping without waitpid(-1)), what it would change in rules already written, the
+  threats, the parts in order, and what the owner decided.
 
 queries:
   # Questions
@@ -38,6 +40,10 @@ queries:
   - "Can I limit the CPU of a flow?"
   - "Is a service always on or started when needed?"
   - "Can two Atoms run the same service?"
+  - "Does avioos reap zombie processes as PID 1 in a container?"
+  - "Why can't Atom use waitpid(-1) with Bun.spawn?"
+  - "How does PT2 track process trees on macOS and Linux?"
+  - "Does kqueue NOTE_FORK catch background forks under CPU load on macOS?"
   # Noun/keyword phrases
   - "process tree"
   - "service supervision restart backoff"
@@ -45,6 +51,12 @@ queries:
   - "orphan process"
   - "fork bomb"
   - "keep Qdrant running with avioos"
+  - "NOTE_FORK NOTE_TRACK macOS"
+  - "PROC_PIDUNIQIDENTIFIERINFO"
+  - "p_uniqueid p_puniqueid flavor 17"
+  - "PR_SET_CHILD_SUBREAPER Bun.spawn"
+  - "PID 1 zombie waitpid ECHILD"
+  - "@fnet/end-tree @fnet/shell-flow FNET_RUNS"
   - "PT1 PT2 PT3 PT4 PT5 PT6 PT7 PT8 PT9 PT10 PT11 PT12"
   # Paths
   - "plan/processes.md"
@@ -66,6 +78,7 @@ from its start to its end. This plan says what that means, part by part.
 | What happens to child processes when a flow ends, times out or is interrupted? | `call: bin:` ends its children itself: `SIGTERM`, up to five seconds, `SIGKILL`; each is in a group of its own on purpose (`call-a-node-binary-from-a-flow.md`) | How `shell:` and `fork:` clean up on Bun; that is being written with fnetai/cli#515, which records what they leave behind today |
 | How is a long-running program kept running? | `@fnet/service` hands it to launchd, systemd or Windows' service manager: register, start, stop, status, health, logs | Anything about a service that a host such as Atom keeps |
 | What does a host that runs flows do, and what does Flownet do? | "Flownet is the language and the tools; Atom is the place" (`what-is-atom.md`); isolation is the container's job (`how-is-atom-built.md`) | Who answers for a tree when the flow does not end it |
+| What do `@fnet/end-tree` and `@fnet/shell-flow` do for a step's tree, and what do they leave to the host? *(2026-12-22, Part 2)* | `@fnet/end-tree` (used by `@fnet/shell-flow`, `call: bin:`, and `pipeline:`) finds a step's tree by parent chain, macOS creator unique id, or `FNET_RUNS`, sends `SIGTERM`, waits 5 s, then `SIGKILL` (`end-a-process-and-everything-below-it.md`, `how-does-flownet-know-which-processes-are-its-own.md`). Today's published packages leave detached services, background children on a normal exit (changing under fnetai/cli#515 so `frun` ends everything it started however it ends — a flow in Atom does not run under `frun`, so Atom still ends what is left itself), and on macOS a system binary behind two shells (`what-happens-to-the-programs-of-a-flow-when-it-is-told-to-end.md`) | Host-side cleanup after a crash or `SIGKILL`, macOS `NOTE_FORK` and flavor 17 limits, and Linux subreaper coexistence with `Bun.spawn` |
 
 ## What is expected, and what is there
 
@@ -116,20 +129,28 @@ takes 10 to 36.
 
 | | Linux, a cgroup below Atom's unit | Linux without | macOS |
 | --- | --- | --- | --- |
-| A child whose parent ended before Atom saw it, and that left the group | held | found if Atom takes orphans to itself (`PR_SET_CHILD_SUBREAPER`) | **cannot be shown to be ours where its parent was never seen; it may stay** (see what is to be tried, part 2) |
+| A child whose parent ended before Atom saw it, and that left the group | held | found if Atom takes orphans to itself (`PR_SET_CHILD_SUBREAPER`, tried in part 2 below) | **direct orphan found via `PROC_PIDUNIQIDENTIFIERINFO`; unseen multi-hop chain cannot be proven reliably (a fast `NOTE_FORK` worker catches it mostly, less under load)** (tried in part 2 below) |
 | Atom itself is killed | systemd ends all of it | PT12 | PT12, as far as it was seen |
 | A limit of memory | the kernel's | at a look: it can be over by all a program takes in between, which can be all there is (1 GiB was written in 75 ms here) | the same |
 | Disk, network, processor | not bounded; the processor can be (`cpu.max`) | not bounded | not bounded |
 
-| Tried on 2026-12-22, macOS 27.3, Bun 1.5.0 | |
+| Tried on 2026-12-22 (macOS 27.3 & Linux 6.8, Bun 1.5.0) | |
 | --- | --- |
 | Start time of a process to the microsecond, from Bun | works. `sysctl KERN_PROC_PID` also for a child that runs as root, `proc_pidinfo` not for that one |
 | A mark in the environment, which children inherit | read back for other programs, not for the system's own (`/bin/sleep`, `/bin/sh`), whose environment macOS hides. A help to find a stray one, never a sign that there is none |
 | A flow's own clean end, a real host build, by the Flownet side (then with the signal to the whole group) | `isolate: true` 55 ms; 5.0 s where the child ignores the signal; nothing left |
 | A program that goes to the background (its parents end within milliseconds), looked for every 1, 10 and 100 ms | seen 0 times in 10, each; it lived on |
 | Who listens at a port, asked of the system from Bun | works for a process of one's own account |
-| **To be tried first, part 2** | `kqueue`'s `NOTE_FORK`, so that a look follows a new process and not a clock: on a Mac, what goes to the background is found only if this works; taking orphans on Linux, whose end Atom then has to take too, beside Bun's own waiting; macOS' unique number of a process and of the one that started it (`proc_pidinfo`, `PROC_PIDUNIQIDENTIFIERINFO`), which stays after the parent ended, so that an orphan of a process Atom saw can be shown to be ours (read for one such orphan on 2026-12-22; a chain whose middle was never seen was not tried) |
+| **Part 2: `kqueue` `NOTE_FORK` (macOS 27.3, Bun 1.5.0 `Worker`)** | `NOTE_TRACK` is unsupported (`ENOTSUP`). An immediate `NOTE_FORK \| NOTE_EXIT` worker caught `double-fork` 30/30 idle and bare `sh -c '(/bin/sleep &)'` 27/30 idle, dropping to 18/30 with all 16 cores busy, 12/30 at 2x load, and 0/20 with a 5 ms delay (#271). Works under ad hoc `--options runtime` with `allow-jit`; unknown: Developer ID signature |
+| **Part 2: `PROC_PIDUNIQIDENTIFIERINFO` flavor 17 (macOS 27.3, Bun 1.5.0 FFI + compiled)** | Private XNU ABI (`proc_info_private.h`, 56 bytes); scans 947/948 processes in 0.51 ms median (0.48 ms compiled) and proves direct orphans (including SIP binaries and across `execve`), but cannot bridge an unseen dead middle parent (#271). Works under ad hoc `--options runtime` with `allow-jit`; unknown: future macOS ABI stability and Developer ID signature |
+| **Part 2: `PR_SET_CHILD_SUBREAPER` and PID 1 (Linux 6.8, Bun 1.5.0 & `ghcr.io/fnetai/avioos:beta`)** | `prctl(36, 1)` works unprivileged (`uid=65532`) and compiled; Bun does not auto-reap adopted orphans (5/5 stayed zombie under PID 1 in our container image today). Naive `waitpid(-1, WNOHANG)` steals `Bun.spawn` children (`ECHILD`); targeted `waitpid(orphanPid, WNOHANG)` skipping tracked direct PIDs reaped 30/30 orphans alongside 50/50 `Bun.spawn` children (#271). Unknown: musl/Alpine (no musl Bun image here) and kernels without `CONFIG_PROC_CHILDREN` |
 | **To be tried first, parts 4 and 5** | A cgroup below the unit (`Delegate=`); a lock that is inherited; who listens at a port, on Linux |
+
+### What follows for PT2
+
+1. **macOS: identity by the unique number.** A record keeps `p_uniqueid` (for the root and each seen descendant), and a process is a descendant where its `p_puniqueid` is one we recorded. That is stronger than number and start time, survives `execve`, and holds after the parent ended (still re-checked right before signalling in PT3). Where flavor 17 does not answer on a later macOS, PT2 falls back to number and start time and says so in `avioos status`.
+2. **macOS: `NOTE_FORK` wakes the look; it is no promise.** 27/30 idle and 12/30 to 18/30 under 16-core/2x CPU load on bare `sh -c '(/bin/sleep &)'` (and 0/20 at 5 ms delay) means it finds multi-hop background forks *mostly*, not always. It lives in one `Worker` that exists only while a process runs (DI14), with a rate/coalescing bound so a fork storm cannot make Atom scan without end.
+3. **Linux without a cgroup (and PID 1 in our container): subreaper with a targeted main-thread reaper, never `waitpid(-1)`.** Atom adopts orphans via `PR_SET_CHILD_SUBREAPER` (and already gets them as PID 1 in our container image) and reaps only zombie children that Atom did not start itself. Every async process start in Atom (`Bun.spawn`, `Bun.$`, `node:child_process`) goes through one door that records the PID synchronously (enforced by tests), and running the reaper on the main thread keeps `Bun.spawnSync` free of races as well.
 
 ## Threats
 
