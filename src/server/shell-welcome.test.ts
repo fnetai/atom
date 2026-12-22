@@ -67,7 +67,7 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
         automaticPresenceSimulation: true,
       },
     });
-  }, 30_000);
+  }, 60_000);
 
   afterAll(async () => {
     await page?.close();

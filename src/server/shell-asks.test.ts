@@ -334,7 +334,7 @@ beforeAll(async () => {
   }
 
   page = await openChrome(chrome);
-}, 30_000);
+}, 60_000);
 
 afterAll(async () => {
   await page?.close();

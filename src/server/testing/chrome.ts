@@ -55,6 +55,9 @@ export interface Page {
 /** How long one command, or one page's loading, may take before the test is told. */
 const PATIENCE = 15_000;
 
+/** How long a Chrome may take to start, less than the 60 seconds its tests give the whole beginning. */
+export const START_PATIENCE = 45_000;
+
 /** Waits for `promise`, or fails with `what` after PATIENCE. */
 function within<T>(promise: Promise<T>, what: string): Promise<T> {
   let timer: Timer | undefined;
@@ -74,7 +77,12 @@ export async function openChrome(chrome: string): Promise<Page> {
   // Chrome's sandbox refuses to run as root (as in a container); as any other user it is kept.
   if (process.getuid?.() === 0) flags.push("--no-sandbox");
   const process_ = Bun.spawn([chrome, ...flags, "about:blank"], { stdout: "ignore", stderr: "pipe" });
-  const said = new Response(process_.stderr).text();
+  // What Chrome writes, as it comes: the port is in it as soon as Chrome listens.
+  let said = "";
+  const hearing = (async () => {
+    const decoder = new TextDecoder();
+    for await (const piece of process_.stderr) said += decoder.decode(piece, { stream: true });
+  })();
   const end = async () => {
     process_.kill();
     await process_.exited;
@@ -83,22 +91,23 @@ export async function openChrome(chrome: string): Promise<Page> {
   let socket: WebSocket | undefined;
   try {
     const file = join(profile, "DevToolsActivePort");
+    // Chrome says its port on stderr and writes it into a file; whichever comes first is taken.
+    const portOf = (): string => {
+      const heard = /DevTools listening on ws:\/\/[^/\s]*:(\d+)\//.exec(said)?.[1];
+      if (heard !== undefined) return heard;
+      // The port, then the page's path: the port is there once a line ends.
+      const lines = existsSync(file) ? readFileSync(file, "utf8").split("\n") : [];
+      return lines.length > 1 && /^\d+$/.test(lines[0]!) ? lines[0]! : "";
+    };
+    // A runner that starts many at once can take its time.
+    const began = Date.now();
     let port = "";
-    // A runner that starts many at once can take its time: a Chrome is given 25 seconds.
-    for (let i = 0; i < 500 && process_.exitCode === null; i++) {
-      // Chrome writes the port, then the page's path: the port is there once a line ends.
-      if (existsSync(file)) {
-        const lines = readFileSync(file, "utf8").split("\n");
-        if (lines.length > 1 && /^\d+$/.test(lines[0]!)) {
-          port = lines[0]!;
-          break;
-        }
-      }
-      await Bun.sleep(50);
-    }
+    while ((port = portOf()) === "" && process_.exitCode === null && Date.now() - began < START_PATIENCE) await Bun.sleep(50);
     if (port === "") {
+      const why = process_.exitCode === null ? `no port in ${START_PATIENCE / 1000} s` : `it ended with ${process_.exitCode}`;
       process_.kill();
-      throw new Error(`Chrome did not start (${process_.exitCode === null ? "no port in 25 s" : `it ended with ${process_.exitCode}`}): ${(await said).trim().slice(-2000)}`);
+      await hearing;
+      throw new Error(`Chrome did not start (${why}): ${said.trim().slice(-2000)}`);
     }
     const targets = (await (await within(fetch(`http://127.0.0.1:${port}/json/list`), "asking Chrome for its pages")).json()) as { type: string; webSocketDebuggerUrl: string }[];
     const target = targets.find(target => target.type === "page");

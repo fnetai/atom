@@ -909,5 +909,5 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     } finally {
       await p2.close();
     }
-  }, 35_000);
+  }, 60_000);
 });

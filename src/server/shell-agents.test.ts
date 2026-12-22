@@ -145,7 +145,7 @@ beforeAll(async () => {
 
   page = await openChrome(chrome);
   await resize(page, 1280, 800, false, "light");
-}, 45_000);
+}, 60_000);
 
 afterAll(async () => {
   await page?.close();
