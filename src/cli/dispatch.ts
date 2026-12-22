@@ -56,7 +56,7 @@ import {
 import { performUninstall } from "./uninstall";
 import { exportStore, importStore } from "./export";
 import { FORMAT } from "../kernel/store";
-import { copyToPutBack, offSaid, performRollback, performUpdate, precheckRollback, probePreviousFormat, readStoreFormat } from "./update";
+import { offSaid, performRollback, performUpdate, precheckRollback, probePreviousFormat, rollbackStores, type RollbackStore } from "./update";
 import { updateSayer } from "./update-says";
 import { readFeedUrl, readUpdatesEnabled, writeFeedUrl, writeUpdatesEnabled } from "./updates";
 import { versionInfo, type ReleaseChannel, type VersionInfo } from "./version";
@@ -277,7 +277,7 @@ Commands:
   updates [on|off]             Show or toggle daily update checks for this installation
   feed [<url>|default]         Show or set the HTTPS release feed URL
   update                       Download, verify, and apply the latest release
-  rollback [--store]           Roll back to the previous version (with --store to restore pre-upgrade copies)
+  rollback [--store]           Roll back to the previous version (--store also puts back the copy of data that version cannot open)
   uninstall [--remove-data]    Remove services and program (--remove-data removes folders and keys)
   --version                    Show version, channel, and commit
 `;
@@ -1279,27 +1279,28 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         appleTeamId: ctx.appleTeamId,
       });
       const prevMaxFmt = ctx.previousMaxFormat ?? probePreviousFormat(prevPath, serviceCtx.runner);
+      let agreed: RollbackStore[] | undefined;
       if (restoreStore) {
         if (json) {
           if (flags.get("yes") !== true) {
             throw new CliError("confirm.missing", "pass --yes with --json to confirm putting pre-upgrade stores back", { exitCode: EXIT_FAIL });
           }
         } else {
-          const stores = listProfiles(profileEnv)
-            .filter((p): p is LocalProfile => p.kind === "local")
-            .map(p => ({ name: p.name, copy: copyToPutBack(p.settings.store, prevMaxFmt), format: readStoreFormat(p.settings.store) }));
-          const copies = stores.filter(item => item.copy !== null);
-          const readable = stores.filter(item => item.format !== null && item.format <= prevMaxFmt);
-          const lines = [
-            ...copies.map(c => `  - ${c.name}: format ${c.copy!.format} backup from ${c.copy!.mtime.toISOString()}`),
-            ...readable.map(r => CLI_WORDS.rollbackStoreStays(r.name)),
-          ];
+          agreed = rollbackStores(profileEnv, prevMaxFmt);
+          const lines = agreed.flatMap(one => {
+            if (one.does === "copy") {
+              return [`  - ${one.name}: format ${one.copy.format} backup from ${one.copy.mtime.toISOString()}${one.broken ? ` (${CLI_WORDS.rollbackStoreBroken})` : ""}`];
+            }
+            if (one.does === "stays") return [CLI_WORDS.rollbackStoreStays(one.name)];
+            if (one.does === "newer") return [CLI_WORDS.rollbackStoreNewer(one.name)];
+            return one.does === "elsewhere" ? [CLI_WORDS.rollbackStoreElsewhere(one.name)] : [];
+          });
           const prompt =
-            (copies.length > 0
+            (agreed.some(one => one.does === "copy")
               ? `Warning: putting the store back will permanently lose everything written since the copy was made, ` +
                 `and tokens and sessions ended, passwords changed, and users and secrets removed since will come back as they were then.\n`
-              : "No data is put back.\n") +
-            `${lines.length > 0 ? lines.join("\n") : "  (no pre-upgrade store backup copies found)"}\n` +
+              : `${CLI_WORDS.rollbackNoStore}\n`) +
+            lines.map(line => `${line}\n`).join("") +
             `Type "rollback" to continue: `;
           const typed = (await io.readLine(prompt, { echo: true })).trim();
           if (typed !== "rollback") {
@@ -1317,6 +1318,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         ...(says !== null ? { onStep: says.say } : {}),
         profileEnv,
         restoreStore,
+        ...(agreed !== undefined ? { agreed } : {}),
         probeVersion: ctx.probeVersion,
         previousMaxFormat: prevMaxFmt,
         isHomebrew: ctx.isHomebrew,

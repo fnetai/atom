@@ -405,20 +405,28 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     writeFileSync(join(binDir, "avioos.previous"), "older", { mode: 0o755 });
     let said = "";
     let asked = "";
-    const answers = (word: string) => ({
+    /** Answers as a person does, who takes a while: `meanwhile` happens after they were shown the question. */
+    const answers = (word: string, meanwhile = () => {}) => ({
       ...scriptedIO([word]),
       readLine: async (prompt: string) => {
         asked = prompt;
+        meanwhile();
         return word;
       },
     });
+    const on = new Set<string>();
     const ctx: DispatchContext = {
       env,
       platform: "linux",
       execPath,
       uid: 1000,
       version: { version: "2.0.0", channel: "stable", commit: "def5678" },
-      runner: mockRunner((cmd, args) => ({ exitCode: 0, stdout: cmd === "systemctl" && args[1] === "show" ? "ActiveState=inactive\nMainPID=0\n" : "" })).runner,
+      runner: mockRunner((cmd, args) => {
+        const unit = args.at(-1)!;
+        if (cmd === "systemctl" && args[1] === "start") on.add(unit);
+        if (cmd === "systemctl" && args[1] === "stop") on.delete(unit);
+        return { exitCode: 0, stdout: args[1] === "show" ? (on.has(unit) ? "ActiveState=active\nMainPID=9\n" : "ActiveState=inactive\nMainPID=0\n") : "" };
+      }).runner,
       isHomebrew: false,
       isManaged: false,
       isPortFree: async () => true,
@@ -432,23 +440,30 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     // `same`: not upgraded since, with the copy of an update long ago beside it. `ahead`: upgraded by the newer version.
     const storeOf = (name: string) => join(profileDir(name, env, "linux"), "atom.db");
     const write = (path: string, format: number, note: string) => {
-      rmSync(path, { force: true });
+      for (const file of [path, `${path}-wal`, `${path}-shm`]) rmSync(file, { force: true });
       const db = new Database(path);
+      // As Atom makes its stores.
+      db.run("PRAGMA journal_mode = WAL");
       db.run("CREATE TABLE note (text TEXT)");
       db.run("INSERT INTO note VALUES (?)", [note]);
       db.run(`PRAGMA user_version = ${format}`);
       db.close();
     };
     const noteOf = (name: string) => {
-      const db = new Database(storeOf(name), { readonly: true });
+      const db = new Database(storeOf(name));
       try {
         return db.query<{ text: string }, []>("SELECT text FROM note").get()!.text;
       } finally {
         db.close();
       }
     };
-    const asBefore = () => {
+    // After a rollback the program and the one before it are one file: the newer one is a file of its own.
+    const newer = () => {
+      rmSync(execPath, { force: true });
       writeFileSync(execPath, "newer", { mode: 0o755 });
+    };
+    const asBefore = () => {
+      newer();
       write(storeOf("same"), FORMAT, "today");
       write(storeOf("ahead"), FORMAT + 1, "today");
     };
@@ -461,7 +476,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect([both.exitCode, both.stdout.includes("(store: put back)"), noteOf("same"), noteOf("ahead")]).toEqual([EXIT_OK, true, "today", "before the update"]);
     expect(asked).toContain("Warning: putting the store back will permanently lose everything");
     expect(asked).toContain(`  - ahead: format ${FORMAT} backup from `);
-    expect(asked).toContain("  - same: the data stays as it is, because the older avioos can use it\n");
+    expect(asked).toContain("  - same: the data stays as it is, because the older avioos keeps it in the same way\n");
     expect(asked).not.toContain("- same: format");
     expect(said).toContain("Putting back the copy of the data of avioos (ahead)");
     expect(said).not.toContain("Putting back the copy of the data of avioos (same)");
@@ -472,18 +487,77 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect([json.exitCode, JSON.parse(json.stdout).store, noteOf("same"), noteOf("ahead")]).toEqual([EXIT_OK, "put back", "today", "before the update"]);
 
     // Where no store was upgraded, nobody is warned of a loss, and it is said that nothing was put back.
-    writeFileSync(execPath, "newer", { mode: 0o755 });
-    write(storeOf("same"), FORMAT, "today");
-    write(storeOf("ahead"), FORMAT, "today");
+    const readable = () => {
+      newer();
+      write(storeOf("same"), FORMAT, "today");
+      write(storeOf("ahead"), FORMAT, "today");
+    };
+    const program = () => readFileSync(execPath, "utf8");
+    readable();
     const none = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
     expect([none.exitCode, none.stdout.includes("(store: kept)"), noteOf("same"), noteOf("ahead")]).toEqual([EXIT_OK, true, "today", "today"]);
-    expect(asked).toStartWith("No data is put back.\n");
+    expect(asked).toStartWith("No data is put back. Only avioos itself goes back to the version before.\n");
     expect(asked).not.toContain("Warning");
 
-    // A store that nobody can read any more is what the copy is for.
-    writeFileSync(execPath, "newer", { mode: 0o755 });
+    // A store with nothing beside it, as one that was copied alone: SQLite on macOS does not open that one read-only.
+    readable();
+    for (const side of ["-wal", "-shm"]) rmSync(`${storeOf("same")}${side}`, { force: true });
+    expect((await dispatch(["rollback", "--store", "--yes", "--json"], ctx)).exitCode).toBe(EXIT_OK);
+    expect(noteOf("same")).toBe("today");
+
+    // A store that another program holds is not one that cannot be read: nothing is changed, whether it is held before the
+    // question or after it, and with `--json`.
+    readable();
+    const holder = new Database(storeOf("same"));
+    const hold = () => {
+      holder.run("PRAGMA locking_mode = EXCLUSIVE");
+      holder.run("PRAGMA journal_mode = DELETE");
+      holder.run("BEGIN EXCLUSIVE");
+    };
+    try {
+      const held = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback", hold) });
+      expect([held.exitCode, held.stderr.includes("The data of avioos (same) could not be read just now, so nothing was changed.")]).toEqual([EXIT_FAIL, true]);
+      const quiet = await dispatch(["rollback", "--store", "--yes", "--json"], ctx);
+      expect([quiet.exitCode, JSON.parse(quiet.stderr).error, program()]).toEqual([EXIT_FAIL, "server.failed", "newer"]);
+    } finally {
+      holder.run("ROLLBACK");
+      holder.close();
+    }
+    expect([noteOf("same"), noteOf("ahead")]).toEqual(["today", "today"]);
+
+    // The newer version upgrades a store while the person reads that its data stays: its copy was not agreed to. All runs again.
+    readable();
+    for (const name of ["same", "ahead"]) {
+      mkdirSync(dirname(systemdUnitPath(name, env)), { recursive: true });
+      writeFileSync(systemdUnitPath(name, env), "[Unit]\n");
+      on.add(`avioos@${name}.service`);
+    }
+    const upgraded = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback", () => write(storeOf("ahead"), FORMAT + 1, "today, upgraded")) });
+    expect([upgraded.exitCode, upgraded.stderr.includes("confirm.missing"), upgraded.stderr.includes("The data of avioos (ahead) has changed since you were asked")]).toEqual([EXIT_FAIL, true, true]);
+    expect([program(), noteOf("ahead"), [...on].sort()]).toEqual(["newer", "today, upgraded", ["avioos@ahead.service", "avioos@same.service"]]);
+    // Asked again, the copy is shown, and put back; the one whose data stays runs again as well.
+    expect((await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") })).exitCode).toBe(EXIT_OK);
+    expect([program(), noteOf("same"), noteOf("ahead"), [...on].sort()]).toEqual(["older", "today", "before the update", ["avioos@ahead.service", "avioos@same.service"]]);
+
+    // A run that was cut off left both off, and its copy is back already: the next one names them.
+    on.clear();
+    for (const name of ["same", "ahead"]) rmSync(systemdUnitPath(name, env), { force: true });
+    const second = await dispatch(["rollback", "--store", "--yes", "--json"], ctx);
+    expect(JSON.parse(second.stdout)).toEqual({ from: "2.0.0", to: "1.0.0", store: "kept", stopped: ["ahead", "same"] });
+
+    // One from the newer version without a copy is named in the question: it will be off.
+    readable();
+    write(storeOf("same"), FORMAT + 1, "today");
+    rmSync(`${storeOf("same")}.format-${FORMAT - 2}.copy`);
+    const without = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
+    expect(asked).toContain("  - same: the data is from the newer version and there is no copy from before it, so this avioos stays off until you update again\n");
+    expect([without.exitCode, without.stdout.includes("there is no copy from before it: same."), noteOf("same")]).toEqual([EXIT_OK, true, "today"]);
+
+    // What is no database any more is what the copy is for, and that is said.
+    readable();
     writeFileSync(storeOf("ahead"), "this is no database, and longer than the head of one is, so that nobody takes it for one that is only new.....");
     const broken = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
+    expect(asked).toContain("(the data there now cannot be opened by any avioos)\n");
     expect([broken.exitCode, noteOf("same"), noteOf("ahead")]).toEqual([EXIT_OK, "today", "before the update"]);
   });
 
@@ -846,15 +920,15 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     tooNew(workStore);
     runs.add(unitOf("default"));
     newer();
-    // What stands in the way of a store's log going: a folder of its name.
-    mkdirSync(`${storePath}-wal/kept`, { recursive: true });
+    // What stands in the way of what is beside a store going: a folder of its name.
+    mkdirSync(`${storePath}-shm/kept`, { recursive: true });
     order.length = 0;
     const blocked = await dispatch(["rollback", "--store"], { ...rbCtx, runner: well.runner, io: scriptedIO(["rollback"]) });
     expect([blocked.exitCode, [...runs], formatOf(workStore)]).toEqual([EXIT_FAIL, [unitOf("work")], FORMAT]);
     expect(blocked.stderr).toContain("Stopped now, because their data is from the newer version: default. To put back the copy from before it: avioos rollback --store");
     expect(order).toEqual([`${unitOf("default")} newer`, `${unitOf("work")} newer`, `${unitOf("work")} older`]);
     expect(readDailyLogs(defLogsDir).at(-1)!.message).toBe("system rollback: 2.0.0 -> 1.0.0 (store=kept)");
-    rmSync(`${storePath}-wal`, { recursive: true });
+    rmSync(`${storePath}-shm`, { recursive: true });
     expect(formatOf(storePath)).toBe(FORMAT + 1);
 
     // Without --store: a profile the older program cannot read is stopped before the program is changed; and where another fails,

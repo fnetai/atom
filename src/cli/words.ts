@@ -50,7 +50,16 @@ export const CLI_WORDS = {
     `Stopping avioos (${name}). It finishes what it is doing first, which can take up to ${seconds} seconds.`,
   rollbackStore: (name: string, copied: Date) =>
     `Putting back the copy of the data of avioos (${name}) from ${copied.toISOString().slice(0, 16).replace("T", " ")} UTC.`,
-  rollbackStoreStays: (name: string) => `  - ${name}: the data stays as it is, because the older avioos can use it`,
+rollbackNoStore: "No data is put back. Only avioos itself goes back to the version before.",
+  rollbackStoreStays: (name: string) => `  - ${name}: the data stays as it is, because the older avioos keeps it in the same way`,
+  rollbackStoreNewer: (name: string) =>
+    `  - ${name}: the data is from the newer version and there is no copy from before it, so this avioos stays off until you update again`,
+  rollbackStoreElsewhere: (name: string) => `  - ${name}: the data is in PostgreSQL and is not changed here`,
+  rollbackStoreBroken: "the data there now cannot be opened by any avioos",
+  rollbackStoreUnsure: (name: string) =>
+    `The data of avioos (${name}) could not be read just now, so nothing was changed. Try again in a moment.`,
+  rollbackStoreChanged: (name: string) =>
+    `The data of avioos (${name}) has changed since you were asked, so nothing was put back. Run this again: avioos rollback --store`,
   rollbackStarting: (name: string) => `Starting avioos (${name}).`,
   // OW15: `avioos start`
   startFirstMac: "avioos is running. Finish setting it up in your browser.",
