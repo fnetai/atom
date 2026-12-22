@@ -1350,7 +1350,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
       }
     });
 
-    test("FL10, FL14: format-12 fixture (rev 16) upgrades cleanly to format 13 / rev 17 adding role/reader, registry/avioos, rbac/registry/avioos, and built-in apps", async () => {
+    test("FL10, FL14: format-12 fixture (rev 16) upgrades cleanly to format 13 / rev 17 adding role/builtin-app-reader, registry/avioos, rbac/registry/avioos, and built-in apps", async () => {
       const file = await copyFixtureWithKey("format-12.sqlite");
       const files = newFilesDir("format-12.sqlite");
       const cap = captureLog();
@@ -1363,8 +1363,9 @@ describe("seed upgrades (SU1 to SU9)", () => {
         expect(await atom.kernel.seedRevision()).toBe(17);
         expect(cap.lines.some(l => l.includes("revision 16 to 17"))).toBe(true);
 
-        const readerRole = await atom.kernel.byUrn("role/reader");
+        const readerRole = await atom.kernel.byUrn("role/builtin-app-reader");
         expect(readerRole).not.toBeNull();
+        expect(readerRole!.name).toBe("builtin-app-reader");
         expect(readerRole!.system).toBe(true);
 
         const avioosScope = await atom.kernel.byUrn("registry/avioos");

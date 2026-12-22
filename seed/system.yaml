@@ -2817,11 +2817,11 @@ atoms:
   - id: '204'
     parent_id: '5'
     doc:
-      name: reader
+      name: builtin-app-reader
       type: atom.role
       system: true
     config: null
-    urn: role/reader
+    urn: role/builtin-app-reader
     dependsOn:
       - '5'
       - '39'

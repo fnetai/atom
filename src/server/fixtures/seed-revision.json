@@ -1515,11 +1515,11 @@
     },
     "204": {
       "parent_id": "5",
-      "name": "reader",
+      "name": "builtin-app-reader",
       "type": "atom.role",
-      "urn": "role/reader",
+      "urn": "role/builtin-app-reader",
       "since": 17,
-      "digest": "2b7e78b1a28d1f6e9a5dc968480bded7724a331d00803adaf2637959ab11c289"
+      "digest": "285db894f6ca9897956c7a08ab62770dfae3ddd58d5065a011892df6d748eaa6"
     },
     "205": {
       "parent_id": "204",

@@ -23,7 +23,7 @@ the index; `where-is-atom-today.md` says what exists and what is next.
 bun install          # the shell's Preact and the types; the server has no runtime dependency
 bun run test:fast    # fast tier (same plan as a pull request; run before pushing, RT6)
 bun test             # the full contract and store rules, against the kernel and Chrome
-bun run typecheck    # bun check, and the shell: bun check -p src/shell
+bun run typecheck    # bun check, the shell (bun check -p src/shell), and built-in apps (bun check -p apps)
 bun bench/targets.ts # the speed targets, with a million atoms (add a number for fewer)
 ```
 

@@ -4,7 +4,7 @@
 // `SH12` precedence, zero sandbox shortcuts, and live Chrome editor tests.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Id } from "../../contract/model";
@@ -190,6 +190,35 @@ describe("FL13: byte-deterministic built-in app archives and data-only manifest"
       }
     }
   });
+
+  test("FL13, FL14: committed name@version -> digest guard catches archive changes without a version bump (macOS + Linux parity)", () => {
+    const pinnedPath = join(import.meta.dir, "fixtures/builtin-apps.json");
+    const pinned = JSON.parse(readFileSync(pinnedPath, "utf8")) as Record<string, string>;
+
+    function checkPinnedDigests(specs: readonly Pick<BuiltinAppSpec, "name" | "version" | "digest">[], table: Record<string, string>): void {
+      for (const spec of specs) {
+        const key = `${spec.name}@${spec.version}`;
+        const expected = table[key];
+        if (expected === undefined) {
+          throw new Error(
+            `Built-in app ${key} is missing from src/server/fixtures/builtin-apps.json; record "${key}": "${spec.digest}" there.`,
+          );
+        }
+        if (expected !== spec.digest) {
+          throw new Error(
+            `Built-in app ${key} archive digest changed (${expected} -> ${spec.digest}): raise version in apps/${spec.name}/app.json and add the new version to src/server/fixtures/builtin-apps.json.`,
+          );
+        }
+      }
+    }
+
+    // Current compiled manifest must match committed digests bit-for-bit on both macOS and Linux.
+    checkPinnedDigests(BUILTIN_APPS, pinned);
+
+    // Proof that archive drift without raising version fails with the actionable message.
+    const drifted = [{ name: "text", version: "1.0.0", digest: `sha256-${"0".repeat(64)}` }];
+    expect(() => checkPinnedDigests(drifted, pinned)).toThrow("raise version in apps/text/app.json");
+  });
 });
 
 describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery, sync, rollback, admin disable, and SH12 precedence", () => {
@@ -281,6 +310,89 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       // Metadata-only operator warning logged (never naming user-chosen `@avio-os`).
       expect(cap.errors.some(e => e.includes("registry/avioos"))).toBe(true);
       expect(cap.errors.every(e => !e.includes("@avio-os"))).toBe(true);
+    } finally {
+      await atom.stop();
+    }
+  });
+
+  test("FL10, FL14, SH7: upgrading a format-12 store that already has a user-made role named `reader` still grants ordinary signed-in users all three built-in apps", async () => {
+    const store = tmpStore("format12-user-reader");
+    const files = tmpFiles("format12-user-reader");
+    copyFileSync(join(import.meta.dir, "../kernel/fixtures/format-12.sqlite"), store);
+
+    let userReaderRoleId: Id;
+    const k = await Kernel.open(store, { durability: "normal" });
+    try {
+      await k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
+      const root = (await k.byUrn("user/root"))!;
+      const roles = (await k.byUrn("roles"))!;
+      // Simulate a store where someone already created their own role named `reader` (with extra `atom.delete` permission!).
+      const userReader = await k.create({ parent_id: roles.id, doc: { name: "reader", type: "atom.role" } }, root.id);
+      userReaderRoleId = userReader.id;
+      for (const perm of ["atom.get", "atom.list", "atom.delete"]) {
+        const permAtom = (await k.byUrn(`permission/${perm}`))!;
+        await k.create({ parent_id: userReader.id, doc: { name: permAtom.id, type: "atom.role.permission" } }, root.id);
+      }
+    } finally {
+      await k.close();
+    }
+
+    const cap = captureLog();
+    const atom = await start(
+      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      cap.log,
+      { terminal: true, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
+    );
+    try {
+      expect(await atom.kernel.seedRevision()).toBe(17);
+
+      // User's custom `reader` role is completely untouched and NEVER reused for `registry/avioos`.
+      const customReader = (await atom.kernel.get(userReaderRoleId!))!;
+      expect(customReader.name).toBe("reader");
+      const customPerms = (await atom.kernel.children(customReader.id)).atoms.map(a => a.name);
+      const deletePerm = (await atom.kernel.byUrn("permission/atom.delete"))!;
+      expect(customPerms).toContain(deletePerm.id);
+
+      // Seeded `role/builtin-app-reader` exists with ONLY `atom.get` and `atom.list`, and `rbac/registry/avioos` grants it to `group/authenticated`.
+      const seededRole = (await atom.kernel.byUrn("role/builtin-app-reader"))!;
+      expect(seededRole.name).toBe("builtin-app-reader");
+      expect(seededRole.id).not.toBe(customReader.id);
+      const seededPerms = (await atom.kernel.children(seededRole.id)).atoms.map(a => a.name).sort();
+      const getPerm = (await atom.kernel.byUrn("permission/atom.get"))!;
+      const listPerm = (await atom.kernel.byUrn("permission/atom.list"))!;
+      expect(seededPerms).toEqual([getPerm.id, listPerm.id].sort());
+
+      const rbacAvioos = (await atom.kernel.byUrn("rbac/registry/avioos"))!;
+      const authGroup = (await atom.kernel.byUrn("group/authenticated"))!;
+      const authGrant = (await atom.kernel.child(rbacAvioos.id, authGroup.id))!;
+      expect(authGrant.doc.role_id).toBe(seededRole.id);
+
+      // An ordinary signed-in non-admin user sees AND opens all three built-in apps.
+      const admin = await setupWithLog(atom, cap.lines);
+      const alice = await createUser(atom, admin, "alice@atom.test");
+      const aliceDir = (await atom.kernel.child((await atom.kernel.byUrn("userdirs"))!.id, alice.userId))!;
+
+      const aliceApps = (await apiReq(atom, "GET", "/api/v1/apps", { session: alice })).body.apps as Array<{ id: Id; scope: string; name: string }>;
+      expect(aliceApps.filter(a => a.scope === "@avioos").map(a => a.name).sort()).toEqual(["json", "text", "yaml"]);
+
+      for (const [appName, fileName, fileType, text] of [
+        ["text", "hello.txt", "atom.file.text", "hello"],
+        ["json", "data.json", "atom.file.json", "{}"],
+        ["yaml", "cfg.yaml", "atom.file.yaml", "a: 1\n"],
+      ] as const) {
+        const fileId = (
+          await apiReq(atom, "POST", "/api/v1/atoms", {
+            session: alice,
+            body: { parent_id: aliceDir.id, doc: { name: fileName, type: fileType, text } },
+          })
+        ).body.id as Id;
+        const appId = aliceApps.find(a => a.scope === "@avioos" && a.name === appName)!.id;
+        const opened = await apiReq(atom, "POST", `/api/v1/apps/${appId}/open`, {
+          session: alice,
+          body: { atom: fileId, consent: fileId },
+        });
+        expect(opened.status).toBe(200);
+      }
     } finally {
       await atom.stop();
     }
@@ -699,12 +811,12 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
           ).status,
         ).toBe(201);
       }
-      // Grant `group/authenticated` `role/reader` on `@third` so Alice sees both third-party apps.
+      // Grant `group/authenticated` `role/builtin-app-reader` on `@third` so Alice sees both third-party apps.
       const thirdScope = (await atom.kernel.child((await atom.kernel.byUrn("registry"))!.id, "@third"))!;
       const rbac = (await atom.kernel.byUrn("rbac"))!;
       const thirdList = (await atom.kernel.child(rbac.id, thirdScope.id))!;
       const authGroup = (await atom.kernel.byUrn("group/authenticated"))!;
-      const readerRole = (await atom.kernel.byUrn("role/reader"))!;
+      const readerRole = (await atom.kernel.byUrn("role/builtin-app-reader"))!;
       await atom.kernel.create({ parent_id: thirdList.id, doc: { name: authGroup.id, type: "atom.rbac.group", role_id: readerRole.id } });
 
       // 1. Third-party app without default ranks AFTER built-in default `@avioos/json`.
@@ -889,12 +1001,12 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
       })
     ).body.id;
 
-    // 4. Read-only file inside a shared top-level folder where `reader@atom.test` holds `role/reader` (`atom.get` + `atom.list`, NO `atom.edit`).
+    // 4. Read-only file inside a shared top-level folder where `reader@atom.test` holds `role/builtin-app-reader` (`atom.get` + `atom.list`, NO `atom.edit`).
     const sharedFolder = (
       await atom.kernel.create({ parent_id: null, doc: { name: "SharedDocs", type: "atom.folder" } })
     ).id;
     const rbac = (await atom.kernel.byUrn("rbac"))!;
-    const readerRole = (await atom.kernel.byUrn("role/reader"))!;
+    const readerRole = (await atom.kernel.byUrn("role/builtin-app-reader"))!;
     const ownerRole = (await atom.kernel.byUrn("role/owner"))!;
     const list = await atom.kernel.create({ parent_id: rbac.id, doc: { name: sharedFolder, type: "atom.rbac" } });
     await atom.kernel.create({ parent_id: list.id, doc: { name: admin.userId, type: "atom.rbac.user", role_id: ownerRole.id } });
