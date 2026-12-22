@@ -276,13 +276,22 @@ describe("POST /api/v1/search (SC8 to SC11)", () => {
     expect((await ask({ q: "lantern", in: "names" }, as(alice))).body.atoms).toEqual([]);
     expect((await ask({ q: "Quarterly", in: "text" }, as(alice))).body.atoms).toEqual([]);
 
-    // SR8 stale passage (unconditional!): because openSweeper yields asynchronously before sweeping,
-    // an isolated server with sweeper stopped lets us test the unswept stale-passage fallback deterministically.
+    // SR8 stale passage: the sweep is held until the search has answered, so that this does not depend on which of the two is first.
+    await atom.sweeper.drain();
+    const sweepBatch = kernel.sweepBatch;
+    let letSweep = () => {};
+    const maySweep = new Promise<void>(resolve => (letSweep = resolve));
+    kernel.sweepBatch = async options => {
+      await maySweep;
+      return sweepBatch.call(kernel, options);
+    };
     const staleType = await kernel.create({ parent_id: typesId, doc: { name: "sr6.stale", type: "atom.type", paths: [{ name: "a", type: "string", optional: true, search: true }] } });
     const staleAtom = await kernel.create({ parent_id: work, doc: { name: "stale-atom", type: "sr6.stale", a: "oldtoken", b: "newfield ".repeat(30) } });
-    // Change type paths to `b` and query BEFORE the async sweep timer fires: staleAtom is still in `atom_text` under "oldtoken", while today's text is `b` ("newfield ...")!
+    // Change type paths to `b`: staleAtom is still in `atom_text` under "oldtoken", while today's text is `b` ("newfield ...")!
     await kernel.update(staleType.id, { doc: { name: "sr6.stale", type: "atom.type", paths: [{ name: "b", type: "string", optional: true, search: true }] } });
     const staleRes = await ask({ q: "oldtoken", in: "text" }, as(alice));
+    kernel.sweepBatch = sweepBatch;
+    letSweep();
     const sh = staleRes.body.atoms.find((a: any) => a.id === staleAtom.id);
     expect(sh).toBeDefined();
     expect(sh.matched).toEqual([]);
