@@ -56,6 +56,7 @@ import {
 import {
   defaultCommandRunner,
   detachedCommand,
+  findSelfStoppingProfile,
   needsLegacyPlistRefresh,
   queryServiceStatus,
   serviceInstalled,
@@ -63,6 +64,7 @@ import {
   secondsToStop,
   stopService,
   unsure,
+  type CallerIdentityProbe,
   type CommandResult,
   type CommandRunner,
   writeLaunchdPlist,
@@ -620,6 +622,13 @@ export interface RollbackContext {
   isManaged?: boolean;
   /** Override pinned Apple Developer ID Team ID in tests (DI15). */
   appleTeamId?: string;
+  /** Optional caller ancestry/cgroup probe override for DI10 (#285) tests. */
+  caller?: CallerIdentityProbe;
+}
+
+export interface RestoredStore {
+  profile: string;
+  copied: Date;
 }
 
 export interface RollbackOutcome {
@@ -627,7 +636,7 @@ export interface RollbackOutcome {
   to: string;
   store: "kept" | "put back";
   restarted: string[];
-  restoredStores: string[];
+  restoredStores: RestoredStore[];
   off: Off;
 }
 
@@ -860,12 +869,27 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
         const store = ctx.restoreStore ? rollbackStore(p, maxFormat) : null;
         const format = store === null ? readStoreFormat(p.settings.store) : null;
         const status = queryServiceStatus(ctx.serviceCtx, p);
-        // One that may run, and would go on as the newer version, is not passed over.
-        if (unsure(ctx.serviceCtx, p, status)) throw new CliError("server.failed", CLI_WORDS.serviceUnknown(p.name), { exitCode: EXIT_FAIL });
+        const isUnsure = unsure(ctx.serviceCtx, p, status);
         const running = status.running;
-        if (store?.does === "copy" && ctx.byHand?.has(p.name)) throw new CliError("server.failed", CLI_WORDS.rollbackByHand(p.name), { exitCode: EXIT_FAIL });
-        return { p, store, running, seconds: secondsToStop(ctx.serviceCtx, p, status), on: running || serviceInstalled(ctx.serviceCtx, p), tooNew: format !== null && format > maxFormat };
+        if (!isUnsure && store?.does === "copy" && ctx.byHand?.has(p.name)) throw new CliError("server.failed", CLI_WORDS.rollbackByHand(p.name), { exitCode: EXIT_FAIL });
+        return { p, status, isUnsure, store, running, seconds: secondsToStop(ctx.serviceCtx, p, status), on: running || serviceInstalled(ctx.serviceCtx, p), tooNew: format !== null && format > maxFormat };
       });
+    // DI10 (#285): refuse before `unsure` or stopping any profile if this rollback runs inside an avioos service it would stop
+    // (a flow on Linux runs with a scrubbed env without systemd user bus, so `systemctl show` returns `unknown` while `/proc/self/cgroup` still identifies the unit).
+    const willStop = plans.filter(plan => !(plan.store === null && !plan.tooNew) && !ctx.byHand?.has(plan.p.name));
+    const inside = findSelfStoppingProfile(
+      ctx.platform,
+      willStop.map(plan => ({ profile: plan.p, status: plan.status })),
+      ctx.caller,
+    );
+    if (inside !== null) {
+      throw new CliError("server.failed", CLI_WORDS.rollbackFromInside(inside, ctx.restoreStore), { exitCode: EXIT_FAIL });
+    }
+    // One that may run, and would go on as the newer version, is not passed over.
+    const unknownPlan = plans.find(plan => plan.isUnsure);
+    if (unknownPlan !== undefined) {
+      throw new CliError("server.failed", CLI_WORDS.serviceUnknown(unknownPlan.p.name), { exitCode: EXIT_FAIL });
+    }
     const stopped: typeof plans = [];
     try {
       for (const plan of plans) {
@@ -943,7 +967,7 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
     }
 
     const restarted: string[] = [];
-    const restoredStores: string[] = [];
+    const restoredStores: RestoredStore[] = [];
     // What fails for one profile keeps none of the others from it: the first failure is told at the end, with who is off for it.
     let failed: unknown = null;
     const off: Off = { start: [], newerStore: [], noCopy: [], byHand: [] };
@@ -976,7 +1000,7 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
         if (copy !== null) {
           say({ at: "putting_store_back", profile: p.name, copied: copy.mtime });
           putStoreBack(p.settings.store, copy.path);
-          restoredStores.push(p.name);
+          restoredStores.push({ profile: p.name, copied: copy.mtime });
         }
         if (on) {
           say({ at: "starting", profile: p.name });
@@ -990,13 +1014,13 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
         logProfileEvent(p, `system rollback: not started again: ${error instanceof Error ? error.message : String(error)}`, ctx.now);
         // One that had no process before is no worse off for this rollback: it is named, and the rollback is done.
         if (store !== null || running) failed ??= error;
-        (copy !== null && !restoredStores.includes(p.name) ? off.newerStore : off.start).push(p.name);
+        (copy !== null && !restoredStores.some(r => r.profile === p.name) ? off.newerStore : off.start).push(p.name);
       }
     }
 
     for (const p of listProfiles(ctx.profileEnv)) {
       if (p.kind !== "local") continue;
-      logProfileEvent(p, `system rollback: ${ctx.currentVersion} -> ${targetVersion} (store=${restoredStores.includes(p.name) ? "put back" : "kept"})`, ctx.now);
+      logProfileEvent(p, `system rollback: ${ctx.currentVersion} -> ${targetVersion} (store=${restoredStores.some(r => r.profile === p.name) ? "put back" : "kept"})`, ctx.now);
     }
     if (failed !== null) throw withOff(failed, off);
 

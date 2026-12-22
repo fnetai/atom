@@ -37,12 +37,14 @@ import { readVaultSecretValue, systemPromptIO, type PromptIO } from "./prompt";
 import { validateChannelSwitch, type ReleaseTarget } from "./release";
 import {
   defaultCommandRunner,
+  findSelfStoppingProfile,
   isDesktopEnvironment,
   queryServiceStatus,
   startService,
   stopService,
   sweepStoppedProfileCrashLeftovers,
   unsure,
+  type CallerIdentityProbe,
   type CommandRunner,
   type ServiceContext,
 } from "./service";
@@ -111,6 +113,8 @@ export interface DispatchContext {
   writeStdout?: (chunk: string) => void | Promise<void>;
   /** Optional raw stdin bytes for `avioos import` tests. */
   stdinBytes?: Uint8Array;
+  /** Optional caller ancestry/cgroup probe override for DI10 (#285) tests. */
+  caller?: CallerIdentityProbe;
 }
 
 export interface DispatchResult {
@@ -1286,15 +1290,17 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       const prevMaxFmt = ctx.previousMaxFormat ?? probePreviousFormat(prevPath, serviceCtx.runner);
       // One started by hand (`avioos serve`) is not stopped by a rollback: it goes on as the newer version, and would go on writing
       // where a copy was put. One that takes the call and says nothing is there as well.
-      const startedByHand = async (): Promise<Set<string>> => {
-        const names = new Set<string>();
+      const probeLocalServices = async (): Promise<{ byHand: Set<string>; statuses: Array<{ profile: LocalProfile; status: ReturnType<typeof queryServiceStatus> }> }> => {
+        const byHand = new Set<string>();
+        const statuses: Array<{ profile: LocalProfile; status: ReturnType<typeof queryServiceStatus> }> = [];
         for (const p of listProfiles(profileEnv)) {
           if (p.kind !== "local") continue;
           const status = queryServiceStatus(serviceCtx, p);
+          statuses.push({ profile: p, status });
           if (status.running || unsure(serviceCtx, p, status)) continue;
-          if (await probeProfileRunning(p)) names.add(p.name);
+          if (await probeProfileRunning(p)) byHand.add(p.name);
         }
-        return names;
+        return { byHand, statuses };
       };
       let agreed: RollbackStore[] | undefined;
       if (restoreStore) {
@@ -1304,9 +1310,18 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
           }
         } else {
           agreed = rollbackStores(profileEnv, prevMaxFmt);
-          const byHand = await startedByHand();
+          const { byHand, statuses } = await probeLocalServices();
           const held = agreed.find(one => one.does === "copy" && byHand.has(one.name));
           if (held !== undefined) throw new CliError("server.failed", CLI_WORDS.rollbackByHand(held.name), { exitCode: EXIT_FAIL });
+          // DI10 (#285): refuse before asking the user to confirm if this command runs inside a service it will stop.
+          const insideBeforePrompt = findSelfStoppingProfile(
+            platform,
+            statuses.filter(entry => !byHand.has(entry.profile.name)),
+            ctx.caller,
+          );
+          if (insideBeforePrompt !== null) {
+            throw new CliError("server.failed", CLI_WORDS.rollbackFromInside(insideBeforePrompt, true), { exitCode: EXIT_FAIL });
+          }
           const lines = agreed.flatMap(one => {
             if (byHand.has(one.name)) return [CLI_WORDS.rollbackStoreByHand(one.name)];
             switch (one.does) {
@@ -1351,16 +1366,25 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         restoreStore,
         ...(agreed !== undefined ? { agreed } : {}),
         // Asked again after the question: one may have been started, or stopped, while the person read it.
-        byHand: await startedByHand(),
+        byHand: (await probeLocalServices()).byHand,
         probeVersion: ctx.probeVersion,
         previousMaxFormat: prevMaxFmt,
         isHomebrew: ctx.isHomebrew,
         isManaged: ctx.isManaged,
         appleTeamId: ctx.appleTeamId,
+        caller: ctx.caller,
       });
       const { start, newerStore, noCopy, byHand: runsOn } = outcome.off;
       const stopped = [...start, ...newerStore, ...noCopy];
-      const out = { from: outcome.from, to: outcome.to, store: outcome.store, ...(stopped.length > 0 ? { stopped } : {}), ...(runsOn.length > 0 ? { by_hand: runsOn } : {}) };
+      const storesPutBack = outcome.restoredStores.map(({ profile, copied }) => ({ profile, copied: copied.toISOString() }));
+      const out = {
+        from: outcome.from,
+        to: outcome.to,
+        store: outcome.store,
+        ...(storesPutBack.length > 0 ? { stores_put_back: storesPutBack } : {}),
+        ...(stopped.length > 0 ? { stopped } : {}),
+        ...(runsOn.length > 0 ? { by_hand: runsOn } : {}),
+      };
       if (json) return jsonOut(out);
       const said = offSaid(outcome.off);
       return ok(`Rolled back avioos from ${outcome.from} to ${outcome.to} (store: ${outcome.store}).${said === "" ? "" : `\n${said}`}\n`);
