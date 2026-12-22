@@ -266,7 +266,7 @@ gh run cancel <run id> -R fnetai/atom
 gh run rerun <run id> -R fnetai/atom
 ```
 
-Approve the `release` deployment again. For a dev build, cancel the run of `test.yml` and start a new one with `gh workflow run test.yml -R fnetai/atom --ref main`. While the variable is not set, the merge queue's Mac tests run on `macos-26` too. When the lane is back: `gh variable set RUNNER_MACOS -R fnetai/atom --body fnetai-macos-arm64`.
+Approve the `release` deployment again. **Is it published already, and only `install-check` waits or failed?** Then do not run the release again: cancel it if it still waits, unset the variable if the lane is off, and start the check alone with `gh workflow run install-check.yml -R fnetai/atom -f tag=<tag>`. Do the same by hand for a tag whose own `release.yml` has no `install-check` job yet (a stable cut from `v0.1.0-beta.9` or older). For a dev build, cancel the run of `test.yml` and start a new one with `gh workflow run test.yml -R fnetai/atom --ref main`. While the variable is not set, the merge queue's Mac tests run on `macos-26` too. When the lane is back: `gh variable set RUNNER_MACOS -R fnetai/atom --body fnetai-macos-arm64`.
 
 ---
 

@@ -616,7 +616,7 @@ describe("RT12: GitHub Actions workflow invariants", () => {
       uses: "./.github/workflows/install-check.yml",
       with: { tag: "${{ needs.meta.outputs.tag }}" },
     });
-    expect(readdirSync(WORKFLOWS_DIR).filter(file => /\.ya?ml$/.test(file) && readWorkflow(file).raw.includes("uses: ./.github/workflows/install-check.yml"))).toEqual(["release.yml"]);
+    expect(readdirSync(WORKFLOWS_DIR).filter(file => /\.ya?ml$/.test(file) && Object.values(readWorkflow(file).parsed.jobs ?? {}).some(job => String((job as { uses?: unknown }).uses ?? "").includes("/install-check.yml")))).toEqual(["release.yml"]);
     const dispatchCfg = (parsed.on as Record<string, { inputs?: Record<string, { required?: boolean }> }>).workflow_dispatch;
     expect(dispatchCfg?.inputs?.tag?.required).toBe(false);
 
