@@ -1,1 +1,0 @@
-- avioos can now be installed with Homebrew on macOS (Apple silicon) and Linux: `brew install fnetai/tap/avioos`; the README shows how to install, check, update (`brew upgrade avioos`) and remove it.
