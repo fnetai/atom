@@ -21,6 +21,8 @@ function megabytes(bytes: number): string {
 }
 
 export const CLI_WORDS = {
+  // PT16: plain human fallback line in `avioos status` when full process tracking is unavailable
+  processTrackingFallback: "On this computer avioos may miss a program that a flow leaves in the background.",
   // DI5: a service that takes its time to stop
   stopping: (name: string, seconds: number) => `avioos (${name}) is finishing what it is doing. This can take up to ${seconds} seconds.`,
   stillStopping: (name: string) => `avioos (${name}) has not stopped yet. Try again in a moment.`,

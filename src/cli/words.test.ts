@@ -97,6 +97,7 @@ describe("CLI words (OW15)", () => {
       { key: "finderButtonCancel", text: CLI_WORDS.finderButtonCancel, macOnly: true },
       { key: "finderButtonStart", text: CLI_WORDS.finderButtonStart, macOnly: true },
       { key: "finderStartFailedBody", text: CLI_WORDS.finderStartFailedBody, macOnly: true },
+      { key: "processTrackingFallback", text: CLI_WORDS.processTrackingFallback },
       { key: "finderOpenFailedBody", text: CLI_WORDS.finderOpenFailedBody, macOnly: true },
     ];
 

@@ -176,6 +176,10 @@ export interface Keeping {
   secret?: (entry: Id, version: string, name: string, runId: string, leg: number) => LegSecretResult | null | Promise<LegSecretResult | null>;
   /** VT7: best-effort last-read record write (dropped on `store.busy` without delaying the read). */
   recordRead?: (task: ReadRecordTask) => void | Promise<void>;
+  /** PT14: optional hook invoked after a flow run finishes (triggers throttled Linux PID 1 zombie reaper). */
+  onRunFinished?: () => void;
+  /** PT14: optional hook invoked when a flow child process actually exits (not merely when SIGTERM is sent). */
+  onProcessExited?: () => void;
 }
 
 export interface Flows {
@@ -488,6 +492,7 @@ export function openFlows(at: Keeping): Flows {
     }
     one.runs.clear();
     notifyExit(one);
+    at.onProcessExited?.();
     // A process Atom ended itself is not counted; one that never loaded is held by what found that (F6).
     if (one.byAtom || !one.said) return;
     const now = at.now();
@@ -816,9 +821,13 @@ export function openFlows(at: Keeping): Flows {
           if (!(await asked.still())) return { kind: "gone" };
           // It ended between its loading and this run (it was ended, or ended by itself).
           if (process.ended || aborted) return { kind: "failed" };
-          return await sent(process, asked, call, id => {
-            ipcId = id;
-          });
+          try {
+            return await sent(process, asked, call, id => {
+              ipcId = id;
+            });
+          } finally {
+            at.onRunFinished?.();
+          }
         } finally {
           if (byChange) process.byChange--;
         }

@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError, type Atom, type Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
+import { spawn } from "../process/spawn";
 import type { Asker } from "./asker";
 import { answerOf, ENDS_MS, IDLE_MS, LEFT_MS, LONGEST, LOOK_MS, RUNS_AT_ONCE } from "./flows/pool";
 import { removeFlowDir } from "./flows/process";
@@ -436,7 +437,7 @@ describe("flows: the process (F5, F6)", () => {
       writeFileSync(join(folder, "flow.js"), "setInterval(() => {}, 1000);\nexport default class Engine { flow() { return { run: async params => { await new Promise(resolve => setTimeout(resolve, params.ms)); return params.ms; } }; } }\n");
       const started = () => {
         const heard: unknown[] = [];
-        const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", join(folder, "caller.mjs"), join(folder, "flow.js")], { cwd: folder, env: {}, stdin: "ignore", stdout: "ignore", stderr: "ignore", serialization: "json", ipc: message => void heard.push(message) });
+        const child = spawn([process.execPath, "--no-install", "--no-env-file", join(folder, "caller.mjs"), join(folder, "flow.js")], { cwd: folder, env: {}, stdin: "ignore", stdout: "ignore", stderr: "ignore", serialization: "json", ipc: message => void heard.push(message) });
         all.push(child);
         return { child, heard };
       };
