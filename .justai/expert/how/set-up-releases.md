@@ -27,6 +27,9 @@ queries:
   - "release.yml is waiting for approval"
   - "When do nightly dev builds run?"
   - "Where is a release signed?"
+  - "What does a failed install-check mean after a release?"
+  - "Only install-check waits or failed. Do I run the release again?"
+  - "How do I run the installation check again for a tag?"
   - "release.yml is queued and no Mac takes it"
   - "What do I do when the macOS lane is off?"
 
@@ -40,6 +43,7 @@ queries:
   - "APPLE_DEVELOPER_ID_CERT_P12"
   - "RELEASE_ENABLED"
   - "RUNNER_MACOS"
+  - "install-check.yml"
   - "Fixes: #"
   - "Patch: security"
   - "Patch: data-loss"
@@ -266,7 +270,17 @@ gh run cancel <run id> -R fnetai/atom
 gh run rerun <run id> -R fnetai/atom
 ```
 
-Approve the `release` deployment again. **Is it published already, and only `install-check` waits or failed?** Then do not run the release again: cancel it if it still waits, unset the variable if the lane is off, and start the check alone with `gh workflow run install-check.yml -R fnetai/atom -f tag=<tag>`. Do the same by hand for a tag whose own `release.yml` has no `install-check` job yet (a stable cut from `v0.1.0-beta.9` or older). For a dev build, cancel the run of `test.yml` and start a new one with `gh workflow run test.yml -R fnetai/atom --ref main`. While the variable is not set, the merge queue's Mac tests run on `macos-26` too. When the lane is back: `gh variable set RUNNER_MACOS -R fnetai/atom --body fnetai-macos-arm64`.
+Approve the `release` deployment again.
+
+**Is it published already, and only `install-check` waits or failed?** Then do not run the release again: cancel it if it still waits, unset the variable if the lane is off, and start the check alone:
+
+```sh
+gh workflow run install-check.yml -R fnetai/atom -f tag=<tag>
+```
+
+Do the same by hand for a tag whose own `release.yml` has no `install-check` job yet (a stable cut from `v0.1.0-beta.9` or older).
+
+For a dev build, cancel the run of `test.yml` and start a new one with `gh workflow run test.yml -R fnetai/atom --ref main`. While the variable is not set, the merge queue's Mac tests run on `macos-26` too. When the lane is back: `gh variable set RUNNER_MACOS -R fnetai/atom --body fnetai-macos-arm64`.
 
 ---
 
@@ -282,7 +296,7 @@ rm -rf "$KEYS_DIR"
 
 ## Cutting a beta or stable release (RT7 to RT10)
 
-A beta or stable release asks for one approval: the `release` environment deployment of `release.yml`'s one job `sign-and-publish`, which signs, notarizes and publishes. It runs on fnetai's own macOS lane (`vars.RUNNER_MACOS`), in a VM made for that one job and destroyed after it, or on GitHub's `macos-26` when the variable is not set (6b). The Developer ID certificate, the notary key and the release keys enter that machine only after the approval. The container image follows without another approval, and then `install-check.yml`, which installs what was published as the README says. A red one takes nothing back. Look at which leg failed: one that ran means that a way the README names does not work for this release (install, start, update or remove), or that the Homebrew tap was not updated; one that never ran means that no machine took it, and says nothing about the release (6b).
+A beta or stable release asks for one approval: the `release` environment deployment of `release.yml`'s one job `sign-and-publish`, which signs, notarizes and publishes. It runs on fnetai's own macOS lane (`vars.RUNNER_MACOS`), in a VM made for that one job and destroyed after it, or on GitHub's `macos-26` when the variable is not set (6b). The Developer ID certificate, the notary key and the release keys enter that machine only after the approval. The container image follows without another approval, and then `install-check.yml`, which installs what was published as the README says. A red one takes nothing back. Look at which job failed first. `resolve`: the README's commands could not be read, or the release's `release.json` or the tap's formula is missing, wrong or could not be fetched; the other legs are then skipped. A leg that ran: read its failed step; most often a way the README names does not work for this release (install, start, update or remove), or the Homebrew tap was not updated. A leg that ended while it was still queued: no machine took it, and it says nothing about the release (6b).
 
 Nightly `dev` builds run automatically from `test.yml` once a night (or via `workflow_dispatch` on `main`) when `main` passed the full suite and moved since the newest `dev-N` tag (`RT7`).
 
