@@ -48,6 +48,9 @@ jobs:
       - name: Check changelog fragments (RT10)
         if: ${{ github.event_name == 'pull_request' }}
         run: bun scripts/ci/changelog.ts --event-path "$GITHUB_EVENT_PATH"
+      - name: Check built-in app pins append-only (FL13, FL14)
+        if: ${{ github.event_name == 'pull_request' }}
+        run: bun scripts/ci/builtin-pins.ts
 
   fast:
     needs: plan

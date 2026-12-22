@@ -61,8 +61,10 @@ class Avioos < Formula
       Start your default profile when ready:
         avioos start
 
-      Updates for Homebrew-installed avioos are managed by Homebrew:
+      Updates for Homebrew-installed avioos are managed by Homebrew.
+      Start the new version in place of the one that runs:
         brew upgrade avioos
+        avioos start
     EOS
   end
 

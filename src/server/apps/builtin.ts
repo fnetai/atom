@@ -10,12 +10,14 @@ import { MARK, markName, marked, registryOf, SCOPE } from "../registry/places";
 import type { Log } from "../serve";
 import { buildBuiltinManifest, type BuiltinAppSpec } from "./builtin-macro" with { type: "macro" };
 import { forgetApp } from "./consent";
-import { appSaid, ASKS } from "./said";
+import { appSaid, ASKS, type Ask } from "./said";
 
 export type { BuiltinAppSpec };
 
 /** FL14: entry-level mark name persisted when an active administrator disables a built-in app (`{ app: false }`). */
 export const BUILTIN_DISABLED_MARK = "builtin:disabled";
+/** FL14, SH6: entry-level mark name persisted when an active administrator narrows a built-in app's grants. */
+export const BUILTIN_GRANTS_MARK = "builtin:grants";
 
 const KIND = "fnet.flow";
 const VERSION_TYPE = "fnet.flow.version";
@@ -110,17 +112,20 @@ export function versionMatchesBuiltinManifest(version: Atom, spec: BuiltinAppSpe
 
 /**
  * FL14, FL18: verifies a built-in `app:*` mark's `opens`, `grants`, and `defaults` stay strictly
- * within the compiled manifest (preventing ST8 snapshot tampering/privilege widening).
+ * within the compiled manifest (and any entry-level administrator grant narrowing), preventing
+ * ST8 snapshot tampering/privilege widening.
  */
 export function markMatchesBuiltinManifest(
   mark: { opens: readonly string[]; grants: readonly string[]; defaults: readonly string[]; builtin?: boolean },
   spec: BuiltinAppSpec,
+  narrowedGrants: readonly Ask[] | null = null,
 ): boolean {
   return (
     mark.builtin === true &&
     isUniqueSubset(mark.opens, spec.opens, 1) &&
     isUniqueSubset(mark.grants, spec.asks, 0) &&
     mark.grants.every(g => (ASKS as readonly string[]).includes(g)) &&
+    (narrowedGrants === null || mark.grants.every(g => narrowedGrants.includes(g as Ask))) &&
     isUniqueSubset(mark.defaults, mark.opens, 0)
   );
 }
@@ -129,6 +134,69 @@ export function markMatchesBuiltinManifest(
 export async function isBuiltinDisabled(kernel: KernelReader, entryId: string): Promise<boolean> {
   const mark = await kernel.child(entryId, BUILTIN_DISABLED_MARK);
   return mark !== null && mark.type === MARK && mark.doc.disabled === true;
+}
+
+/**
+ * FL14, SH6: reads an entry-level administrator grant narrowing (`builtin:grants`), or `null` when
+ * nobody narrowed this built-in app. Fails closed (`[]`) if a malformed `builtin:grants` atom is present.
+ */
+export async function readBuiltinNarrowedGrants(kernel: KernelReader, entryId: string): Promise<Ask[] | null> {
+  const mark = await kernel.child(entryId, BUILTIN_GRANTS_MARK);
+  if (mark === null) return null;
+  if (mark.type !== MARK || !Array.isArray(mark.doc.grants)) return [];
+  const valid: Ask[] = [];
+  for (const item of mark.doc.grants) {
+    if (typeof item !== "string" || !(ASKS as readonly string[]).includes(item)) return [];
+    if (!valid.includes(item as Ask)) valid.push(item as Ask);
+  }
+  return valid;
+}
+
+/**
+ * FL14, SH6: effective grants for a built-in app version: the manifest's `asks` when nobody narrowed
+ * the app, or the manifest's `asks` intersected with what the administrator left (so a new
+ * permission added by a later manifest stays out until an administrator explicitly allows it).
+ */
+export function effectiveBuiltinGrants(spec: BuiltinAppSpec, narrowed: readonly Ask[] | null): Ask[] {
+  if (narrowed === null) return [...spec.asks];
+  return spec.asks.filter(g => narrowed.includes(g));
+}
+
+/**
+ * FL14, SH7: checks whether `group/authenticated` holds both `atom.get` and `atom.list` on `registry/avioos`,
+ * matching kernel P1/P4/P8/P12 resolution (nearest `atom.rbac` grant list, `atom.group` under `groups` with
+ * `members` folder, `atom.permission` under `permissions`, and `atom.role` under `roles`).
+ */
+async function authenticatedCanReadScope(tx: KernelReader, scope: Atom): Promise<boolean> {
+  const rbac = await tx.byUrn("rbac");
+  const roles = await tx.byUrn("roles");
+  const groups = await tx.byUrn("groups");
+  const permissions = await tx.byUrn("permissions");
+  const authGroup = await tx.byUrn("group/authenticated");
+  const authMembers = await tx.byUrn("group/authenticated/members");
+  if (rbac === null || roles === null || groups === null || permissions === null || authGroup === null || authMembers === null) {
+    return false;
+  }
+  if (authGroup.type !== "atom.group" || authGroup.parent_id !== groups.id) return false;
+  if (authMembers.parent_id !== authGroup.id || authMembers.name !== "members" || authMembers.type !== "atom.group.member.folder") {
+    return false;
+  }
+  const permGet = await tx.child(permissions.id, "atom.get");
+  const permList = await tx.child(permissions.id, "atom.list");
+  if (permGet === null || permGet.type !== "atom.permission" || permList === null || permList.type !== "atom.permission") {
+    return false;
+  }
+  const governedId = await tx.governing(scope.id);
+  if (governedId === null) return false;
+  const list = await tx.child(rbac.id, governedId);
+  if (list === null || list.type !== "atom.rbac") return false;
+  const grant = await tx.child(list.id, authGroup.id);
+  if (grant === null || grant.type !== "atom.rbac.group" || typeof grant.doc.role_id !== "string") return false;
+  const role = await tx.get(grant.doc.role_id);
+  if (role === null || role.type !== "atom.role" || role.parent_id !== roles.id) return false;
+  const hasGet = (await tx.child(role.id, permGet.id))?.type === "atom.role.permission";
+  const hasList = (await tx.child(role.id, permList.id))?.type === "atom.role.permission";
+  return hasGet && hasList;
 }
 
 async function* namesUnder(kernel: KernelReader, parent: string, after?: string): AsyncGenerator<string> {
@@ -207,6 +275,7 @@ export async function syncBuiltinApps(
 
   let warnSquatted = false;
   let warnDigestMismatchCount = 0;
+  let warnNoAuthRead = false;
 
   // Step 2 (ST11, CL5, FL14): reconcile store state atomically under `kernel.withUpgradeLock`.
   const result = await kernel.withUpgradeLock(async () => {
@@ -228,6 +297,7 @@ export async function syncBuiltinApps(
           const entry = await tx.child(scope.id, entryName);
           if (entry === null) continue;
           const entryDisabled = genuineScope ? await isBuiltinDisabled(tx, entry.id) : false;
+          const entryNarrowed = genuineScope ? await readBuiltinNarrowedGrants(tx, entry.id) : null;
           const toRetire: { id: string; forged: boolean }[] = [];
           for await (const name of namesUnder(tx, entry.id, "app:")) {
             if (!name.startsWith("app:")) break;
@@ -261,7 +331,7 @@ export async function syncBuiltinApps(
               grants.every(v => typeof v === "string") &&
               Array.isArray(defaults) &&
               defaults.every(v => typeof v === "string") &&
-              markMatchesBuiltinManifest({ opens, grants, defaults, builtin: mark.doc.builtin === true }, spec);
+              markMatchesBuiltinManifest({ opens, grants, defaults, builtin: mark.doc.builtin === true }, spec, entryNarrowed);
             if (!validMark) {
               const forged =
                 !genuineScope ||
@@ -342,19 +412,25 @@ export async function syncBuiltinApps(
         const markAtomName = markName("app", spec.version);
         const existingMark = await tx.child(entry.id, markAtomName);
         if (existingMark === null) {
+          const narrowed = await readBuiltinNarrowedGrants(tx, entry.id);
           await tx.create({
             parent_id: entry.id,
             doc: {
               name: markAtomName,
               type: MARK,
               opens: [...spec.opens],
-              grants: [...spec.asks],
+              grants: effectiveBuiltinGrants(spec, narrowed),
               defaults: [...spec.defaults],
               builtin: true,
             },
           });
           synced++;
         }
+      }
+
+      // FL14, SH7: warn (metadata-only) if signed-in people have no grant to read built-in apps.
+      if (manifest.length > 0 && !(await authenticatedCanReadScope(tx, scope))) {
+        warnNoAuthRead = true;
       }
 
       return { synced, retired, purged, skippedSquatted: false };
@@ -367,6 +443,11 @@ export async function syncBuiltinApps(
   }
   if (warnDigestMismatchCount > 0) {
     log.error(`builtin apps: skipped ${warnDigestMismatchCount} built-in app(s) with mismatched store record`);
+  }
+  if (warnNoAuthRead) {
+    log.error(
+      "builtin apps: warning — group/authenticated lacks atom.get and atom.list on registry/avioos; signed-in users will not see built-in apps until an administrator grants a read role in rbac/registry/avioos",
+    );
   }
   if (result.synced > 0 || result.retired > 0 || result.purged > 0) {
     log.info(`builtin apps: ${result.synced} synced, ${result.retired} retired, ${result.purged} purged`);

@@ -1,0 +1,1 @@
+- Narrowed administrator grants on built-in `@avioos` apps now persist across app upgrades and rollbacks (keeping newly added permissions out until explicitly allowed), startup warns if signed-in users lack read access on `@avioos`, and built-in app builds verify archive and manifest pins at compile time (`#195`)

@@ -13,12 +13,13 @@ import { asModel, Kernel } from "../kernel/kernel";
 import {
   BUILTIN_APPS,
   BUILTIN_DISABLED_MARK,
+  BUILTIN_GRANTS_MARK,
   builtinArchiveBytes,
   syncBuiltinApps,
   type BuiltinAppSpec,
 } from "./apps/builtin";
 import { buildBuiltinManifest } from "./apps/builtin-macro";
-import { packDeterministicTgz } from "./apps/builtin-pack";
+import { builtinPinDigest, checkBuiltinPins, packDeterministicTgz, type BuiltinPinEntry } from "./apps/builtin-pack";
 import { appOf } from "./apps/marks";
 import { fingerprintOf } from "./key";
 import { openFiles, type Files } from "./registry/files/folder";
@@ -166,8 +167,8 @@ describe("FL13: byte-deterministic built-in app archives and data-only manifest"
     expect(reader.end().count).toBe(2);
   });
 
-  test("BUILTIN_APPS is strictly data-only, deterministic across rebuilds, and within 64 KiB DI14 budget", () => {
-    expect(BUILTIN_APPS.map(a => a.name)).toEqual(["text", "json", "yaml"]);
+  test("BUILTIN_APPS is strictly data-only, deterministic across rebuilds, and within DI14 archive budgets", () => {
+    expect(BUILTIN_APPS.map(a => a.name)).toEqual(["text", "json", "yaml", "markdown"]);
     const rebuilt = buildBuiltinManifest();
     expect(rebuilt.length).toBe(BUILTIN_APPS.length);
 
@@ -177,7 +178,7 @@ describe("FL13: byte-deterministic built-in app archives and data-only manifest"
       expect(Object.isFrozen(embedded)).toBe(true);
       expect(embedded.digest).toBe(fresh.digest);
       expect(embedded.size).toBe(fresh.size);
-      expect(embedded.size).toBeLessThanOrEqual(64 * 1024);
+      expect(embedded.size).toBeLessThanOrEqual(embedded.name === "markdown" ? 512 * 1024 : 64 * 1024);
       expect(embedded.asks).toEqual(["atom.get", "atom.edit"]);
       expect(embedded.archiveBase64).toBe(fresh.archiveBase64);
       // Verify gzip header normalization on embedded bytes directly.
@@ -191,33 +192,37 @@ describe("FL13: byte-deterministic built-in app archives and data-only manifest"
     }
   });
 
-  test("FL13, FL14: committed name@version -> digest guard catches archive changes without a version bump (macOS + Linux parity)", () => {
+  test("FL13, FL14: committed name@version -> { archive, manifest } guard covers archive + entry/icon/opens/asks/defaults and runs inside the build macro", () => {
     const pinnedPath = join(import.meta.dir, "fixtures/builtin-apps.json");
-    const pinned = JSON.parse(readFileSync(pinnedPath, "utf8")) as Record<string, string>;
+    const pinned = JSON.parse(readFileSync(pinnedPath, "utf8")) as Record<string, BuiltinPinEntry>;
 
-    function checkPinnedDigests(specs: readonly Pick<BuiltinAppSpec, "name" | "version" | "digest">[], table: Record<string, string>): void {
-      for (const spec of specs) {
-        const key = `${spec.name}@${spec.version}`;
-        const expected = table[key];
-        if (expected === undefined) {
-          throw new Error(
-            `Built-in app ${key} is missing from src/server/fixtures/builtin-apps.json; record "${key}": "${spec.digest}" there.`,
-          );
-        }
-        if (expected !== spec.digest) {
-          throw new Error(
-            `Built-in app ${key} archive digest changed (${expected} -> ${spec.digest}): raise version in apps/${spec.name}/app.json and add the new version to src/server/fixtures/builtin-apps.json.`,
-          );
-        }
-      }
+    // Current compiled manifest must match committed archive + manifest digests bit-for-bit,
+    // and buildBuiltinManifest() itself enforces this check on every build host.
+    checkBuiltinPins(BUILTIN_APPS, pinned);
+    for (const spec of BUILTIN_APPS) {
+      expect(spec.manifestDigest).toBe(builtinPinDigest(spec));
+      expect(pinned[`${spec.name}@${spec.version}`]).toEqual({ archive: spec.digest, manifest: spec.manifestDigest });
     }
 
-    // Current compiled manifest must match committed digests bit-for-bit on both macOS and Linux.
-    checkPinnedDigests(BUILTIN_APPS, pinned);
+    // Proof that changing archive bytes OR any manifest field (`entry`, `icon`, `opens`, `asks`, `defaults`)
+    // without bumping version fails with the actionable message.
+    const textSpec = BUILTIN_APPS.find(a => a.name === "text")!;
+    const variants: Array<[string, BuiltinAppSpec]> = [
+      ["archive", { ...textSpec, digest: `sha256-${"0".repeat(64)}` }],
+      ["entry", { ...textSpec, entry: "dist/app/esm/other.js" }],
+      ["icon", { ...textSpec, icon: "dist/app/esm/other.svg" }],
+      ["opens", { ...textSpec, opens: [...textSpec.opens, "atom.file.json"] }],
+      ["asks", { ...textSpec, asks: ["atom.get"] }],
+      ["defaults", { ...textSpec, defaults: ["atom.file"] }],
+    ];
+    for (const [label, mutated] of variants) {
+      expect(() => checkBuiltinPins([mutated], pinned), `mutation '${label}' must fail pin check`).toThrow(
+        "raise version in apps/text/app.json",
+      );
+    }
 
-    // Proof that archive drift without raising version fails with the actionable message.
-    const drifted = [{ name: "text", version: "1.0.0", digest: `sha256-${"0".repeat(64)}` }];
-    expect(() => checkPinnedDigests(drifted, pinned)).toThrow("raise version in apps/text/app.json");
+    // Missing new version key fails with instructions to run scripts/update-builtin-pins.ts.
+    expect(() => checkBuiltinPins([{ ...textSpec, version: "9.9.9" }], pinned)).toThrow("update-builtin-pins.ts");
   });
 });
 
@@ -256,11 +261,21 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
           body: { runs: true, file: "package/dist/app/esm/index.js", flows: ["main"], current: ADMIN_PASS },
         });
         expect([runs.status, runs.body]).toEqual([409, { error: "atom.kept" }]);
+        // F2 order: `{ runs: false }` and invalid bodies by any signed-in user get `409 atom.kept` before body/404/403; guest gets `403`.
+        expect((await apiReq(atom, "PUT", `/api/v1/registry/${scope}/text/1.0.0/runs`, { session: admin, body: { runs: false } })).status).toBe(409);
+        expect((await apiReq(atom, "PUT", `/api/v1/registry/${scope}/text/1.0.0/runs`, { body: { runs: false } })).status).toBe(403);
 
         const can = await apiReq(atom, "GET", `/api/v1/registry/${scope}/text/can`, { session: admin });
         expect(can.status).toBe(200);
         expect(can.body).toEqual({ publish: false, runs: false });
       }
+      // F2 order: signed-in non-admin with an invalid body still gets `409 atom.kept` before body/403 checks.
+      const alice = await createUser(atom, admin, "alice-f2@atom.test");
+      const nonAdminRuns = await apiReq(atom, "PUT", "/api/v1/registry/@avioos/text/1.0.0/runs", {
+        session: alice,
+        body: { bad: 1 },
+      });
+      expect([nonAdminRuns.status, nonAdminRuns.body]).toEqual([409, { error: "atom.kept" }]);
 
       // W17: plain atom requests cannot remove or move `registry/avioos` or `rbac/registry/avioos`.
       const scopeAtom = (await atom.kernel.byUrn(BUILTIN_SCOPE_URN))!;
@@ -373,7 +388,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       const aliceDir = (await atom.kernel.child((await atom.kernel.byUrn("userdirs"))!.id, alice.userId))!;
 
       const aliceApps = (await apiReq(atom, "GET", "/api/v1/apps", { session: alice })).body.apps as Array<{ id: Id; scope: string; name: string }>;
-      expect(aliceApps.filter(a => a.scope === "@avioos").map(a => a.name).sort()).toEqual(["json", "text", "yaml"]);
+      expect(aliceApps.filter(a => a.scope === "@avioos").map(a => a.name).sort()).toEqual(["json", "markdown", "text", "yaml"]);
 
       for (const [appName, fileName, fileType, text] of [
         ["text", "hello.txt", "atom.file.text", "hello"],
@@ -700,8 +715,14 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
       // Non-admin refused with 403 before proof.
       expect((await apiReq(a1, "PUT", "/api/v1/registry/@avioos/text/1.0.0/app", { session: alice, body: { app: false } })).status).toBe(403);
-      // Admin without A27 proof on session refused.
-      expect((await apiReq(a1, "PUT", "/api/v1/registry/@avioos/text/1.0.0/app", { session: admin, body: { app: false } })).status).toBeGreaterThanOrEqual(400);
+      // Admin without A27 proof on session refused with exact `401 sign_in.again` for BOTH `{ app: false }` and `{ app: true, ... }`.
+      const noProofOff = await apiReq(a1, "PUT", "/api/v1/registry/@avioos/text/1.0.0/app", { session: admin, body: { app: false } });
+      expect([noProofOff.status, noProofOff.body]).toEqual([401, { error: "sign_in.again" }]);
+      const noProofOn = await apiReq(a1, "PUT", "/api/v1/registry/@avioos/text/1.0.0/app", {
+        session: admin,
+        body: { app: true, opens: ["atom.file", "atom.file.text"], grants: ["atom.get"], defaults: ["atom.file"] },
+      });
+      expect([noProofOn.status, noProofOn.body]).toEqual([401, { error: "sign_in.again" }]);
 
       // Open `@avioos/text` first to verify immediate revocation on disable.
       const userDir = (await a1.kernel.child((await a1.kernel.byUrn("userdirs"))!.id, admin.userId))!;
@@ -787,7 +808,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
       // Non-admin sees all 3 built-in apps through SH7 (`group/authenticated` read on `registry/avioos`).
       const aliceApps = (await apiReq(atom, "GET", "/api/v1/apps", { session: alice })).body.apps as Array<{ id: Id; scope: string; name: string }>;
-      expect(aliceApps.filter(a => a.scope === "@avioos").map(a => a.name).sort()).toEqual(["json", "text", "yaml"]);
+      expect(aliceApps.filter(a => a.scope === "@avioos").map(a => a.name).sort()).toEqual(["json", "markdown", "text", "yaml"]);
 
       // Create base `atom.file`, `atom.file.text`, `atom.file.json`, and `atom.file.yaml` in Alice's directory.
       const baseFile = (await apiReq(atom, "POST", "/api/v1/atoms", { session: alice, body: { parent_id: aliceDir.id, doc: { name: "raw.dat", type: "atom.file", text: "raw" } } })).body.id as Id;
@@ -868,7 +889,35 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       expect(adminChoiceMark.doc.defaults).toEqual([]);
       expect(adminChoiceMark.updated_by).toBe(admin.userId);
 
-      // 5. Re-enabling a built-in app with narrowed grants (`["atom.get"]`) revokes prior consents (`forgetApp`) and recreates a fresh mark.
+      // 5. Re-enabling a built-in app with narrowed grants (`["atom.get"]`) revokes prior consents & tokens (`forgetApp`) and recreates a fresh mark.
+      // Create a text file WITH a child atom so `SH13` `needsConsent` remains true even after narrowing grants to `["atom.get"]`.
+      const parentTextFile = (
+        await apiReq(atom, "POST", "/api/v1/atoms", {
+          session: alice,
+          body: { parent_id: aliceDir.id, doc: { name: "folder-text.txt", type: "atom.file.text", text: "hi" } },
+        })
+      ).body.id as Id;
+      expect(
+        (
+          await apiReq(atom, "POST", "/api/v1/atoms", {
+            session: alice,
+            body: { parent_id: parentTextFile, doc: { name: "child.txt", type: "atom.file.text", text: "child" } },
+          })
+        ).status,
+      ).toBe(201);
+      const textEntry = (await atom.kernel.child((await atom.kernel.byUrn(BUILTIN_SCOPE_URN))!.id, "text"))!;
+      const markBefore = (await atom.kernel.child(textEntry.id, "app:1.0.0"))!.id;
+      const openedBefore = await apiReq(atom, "POST", `/api/v1/apps/${markBefore}/open`, {
+        session: alice,
+        body: { atom: parentTextFile, consent: parentTextFile },
+      });
+      expect(openedBefore.status).toBe(200);
+      expect((await apiReq(atom, "GET", `/api/v1/atoms/${parentTextFile}`, { token: openedBefore.body.token })).status).toBe(200);
+      const consentsBefore = ((await apiReq(atom, "GET", "/api/v1/me/apps", { session: alice })).body.consents as Array<{ app: string }>).filter(
+        c => c.app === markBefore,
+      );
+      expect(consentsBefore.length).toBe(1);
+
       expect(
         (
           await apiReq(atom, "PUT", "/api/v1/registry/@avioos/text/1.0.0/app", {
@@ -877,11 +926,320 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
           })
         ).status,
       ).toBe(200);
-      const textEntry = (await atom.kernel.child((await atom.kernel.byUrn(BUILTIN_SCOPE_URN))!.id, "text"))!;
       const narrowedMark = (await atom.kernel.child(textEntry.id, "app:1.0.0"))!;
+      expect(narrowedMark.id).not.toBe(markBefore);
       expect(narrowedMark.doc.grants).toEqual(["atom.get"]);
       expect(narrowedMark.doc.builtin).toBe(true);
       expect(narrowedMark.updated_by).toBeNull();
+      // Old app token is immediately revoked (401), old consent is gone, and reopening without consent returns 403 app.unconsented!
+      expect((await apiReq(atom, "GET", `/api/v1/atoms/${parentTextFile}`, { token: openedBefore.body.token })).status).toBe(401);
+      const consentsAfter = ((await apiReq(atom, "GET", "/api/v1/me/apps", { session: alice })).body.consents as Array<{ app: string }>).filter(
+        c => c.app === markBefore || c.app === narrowedMark.id,
+      );
+      expect(consentsAfter.length).toBe(0);
+      const reopenNoConsent = await apiReq(atom, "POST", `/api/v1/apps/${narrowedMark.id}/open`, {
+        session: alice,
+        body: { atom: parentTextFile },
+      });
+      expect([reopenNoConsent.status, reopenNoConsent.body]).toEqual([403, { error: "app.unconsented" }]);
+    } finally {
+      await atom.stop();
+    }
+  });
+
+  test("FL14, SH6: narrowed admin grants survive upgrades and avioos rollback, keep new manifest permissions out until allowed, and clear on full restore", async () => {
+    const store = tmpStore("narrow-upgrade-rollback");
+    const files = tmpFiles("narrow-upgrade-rollback");
+    const yamlV1 = BUILTIN_APPS.find(a => a.name === "yaml")!;
+    const textV1 = BUILTIN_APPS.find(a => a.name === "text")!;
+    const yamlV2Archive = packDeterministicTgz([
+      { path: `package/${yamlV1.entry}`, content: new TextEncoder().encode("export function createApp(){return{run(){return{dispose(){}};}};}\n// yaml v2\n") },
+      { path: `package/${yamlV1.icon}`, content: new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'/>") },
+    ]);
+    const textV2Archive = packDeterministicTgz([
+      { path: `package/${textV1.entry}`, content: new TextEncoder().encode("export function createApp(){return{run(){return{dispose(){}};}};}\n// text v2\n") },
+      { path: `package/${textV1.icon}`, content: new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'/>") },
+    ]);
+    // Both yaml@1.1.0 and text@1.1.0 declare an additional `atom.create` permission in `asks`.
+    const v2Manifest: readonly BuiltinAppSpec[] = BUILTIN_APPS.map(a => {
+      if (a.name === "yaml") {
+        const next = { ...a, version: "1.1.0", asks: ["atom.get", "atom.edit", "atom.create"] as const, digest: yamlV2Archive.digest };
+        return { ...next, manifestDigest: builtinPinDigest(next), size: yamlV2Archive.size, count: yamlV2Archive.count, archiveBase64: Buffer.from(yamlV2Archive.bytes).toString("base64") };
+      }
+      if (a.name === "text") {
+        const next = { ...a, version: "1.1.0", asks: ["atom.get", "atom.edit", "atom.create"] as const, digest: textV2Archive.digest };
+        return { ...next, manifestDigest: builtinPinDigest(next), size: textV2Archive.size, count: textV2Archive.count, archiveBase64: Buffer.from(textV2Archive.bytes).toString("base64") };
+      }
+      return a;
+    });
+
+    // 1. Start on v1 and narrow ONLY `@avioos/yaml` to `["atom.get"]`; leave `@avioos/text` un-narrowed.
+    const cap1 = captureLog();
+    const a1 = await start(
+      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      cap1.log,
+      { terminal: true, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
+    );
+    try {
+      const admin = await setupWithLog(a1, cap1.lines);
+      const res = await apiReq(a1, "PUT", "/api/v1/registry/@avioos/yaml/1.0.0/app", {
+        session: admin,
+        body: { app: true, opens: ["atom.file.yaml"], grants: ["atom.get"], defaults: ["atom.file.yaml"], current: ADMIN_PASS },
+      });
+      expect(res.status).toBe(200);
+      const scope = (await a1.kernel.byUrn(BUILTIN_SCOPE_URN))!;
+      const yamlEntry = (await a1.kernel.child(scope.id, "yaml"))!;
+      const grantsMark = (await a1.kernel.child(yamlEntry.id, BUILTIN_GRANTS_MARK))!;
+      expect(grantsMark.doc.grants).toEqual(["atom.get"]);
+    } finally {
+      await a1.stop();
+    }
+
+    // 2. Upgrade to v2Manifest: `@avioos/yaml@1.1.0` keeps ONLY `["atom.get"]` (newly added `atom.create` stays out!),
+    // while un-narrowed `@avioos/text@1.1.0` gets the full manifest asks `["atom.get", "atom.edit", "atom.create"]`.
+    const a2 = await start(
+      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      captureLog().log,
+      { builtinApps: v2Manifest, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
+    );
+    try {
+      const admin = await signInAs(a2, "admin@atom.test", ADMIN_PASS);
+      const apps2 = (await apiReq(a2, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ name: string; version: string; grants: string[] }>;
+      expect(apps2.find(a => a.name === "yaml")).toMatchObject({ version: "1.1.0", grants: ["atom.get"] });
+      expect(apps2.find(a => a.name === "text")).toMatchObject({ version: "1.1.0", grants: ["atom.get", "atom.edit", "atom.create"] });
+    } finally {
+      await a2.stop();
+    }
+
+    // 3. Roll back to v1 (`BUILTIN_APPS`): `@avioos/yaml@1.0.0` STILL has ONLY `["atom.get"]`!
+    // Also verify ST8 snapshot tampering widening `app:1.0.0` past `builtin:grants` is rejected by `appOf` and repaired on sync.
+    const a3 = await start(
+      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      captureLog().log,
+      { builtinApps: BUILTIN_APPS, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
+    );
+    try {
+      const admin = await signInAs(a3, "admin@atom.test", ADMIN_PASS);
+      const apps3 = (await apiReq(a3, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ name: string; version: string; grants: string[] }>;
+      expect(apps3.find(a => a.name === "yaml")).toMatchObject({ version: "1.0.0", grants: ["atom.get"] });
+
+      // Simulate ST8 snapshot widening `app:1.0.0` grants past `builtin:grants`: `appOf` immediately refuses it.
+      const scope = (await a3.kernel.byUrn(BUILTIN_SCOPE_URN))!;
+      const yamlEntry = (await a3.kernel.child(scope.id, "yaml"))!;
+      const yamlVer = (await a3.kernel.child(yamlEntry.id, "1.0.0"))!;
+      const yamlMark = (await a3.kernel.child(yamlEntry.id, "app:1.0.0"))!;
+      await a3.kernel.update(yamlMark.id, { doc: { ...yamlMark.doc, grants: ["atom.get", "atom.edit"] } });
+      expect(await appOf(a3.kernel, scope, yamlEntry, yamlVer, BUILTIN_APPS)).toBeNull();
+      // Re-sync purges the tampered mark and restores narrowed `["atom.get"]`.
+      await syncBuiltinApps(a3.kernel, a3.archives.files, captureLog().log, BUILTIN_APPS);
+      const repaired = await appOf(a3.kernel, scope, yamlEntry, yamlVer, BUILTIN_APPS);
+      expect(repaired?.let.grants).toEqual(["atom.get"]);
+
+      // Explicit admin restore of all manifest asks clears `builtin:grants`.
+      const restored = await apiReq(a3, "PUT", "/api/v1/registry/@avioos/yaml/1.0.0/app", {
+        session: admin,
+        body: { app: true, opens: ["atom.file.yaml"], grants: ["atom.get", "atom.edit"], defaults: ["atom.file.yaml"], current: ADMIN_PASS },
+      });
+      expect(restored.status).toBe(200);
+      expect(await a3.kernel.child(yamlEntry.id, BUILTIN_GRANTS_MARK)).toBeNull();
+    } finally {
+      await a3.stop();
+    }
+
+    // 4. Upgrading again to v2Manifest after clearing narrowing now grants the new manifest's full asks!
+    const a4 = await start(
+      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      captureLog().log,
+      { builtinApps: v2Manifest, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
+    );
+    try {
+      const admin = await signInAs(a4, "admin@atom.test", ADMIN_PASS);
+      const apps4 = (await apiReq(a4, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ name: string; version: string; grants: string[] }>;
+      expect(apps4.find(a => a.name === "yaml")).toMatchObject({ version: "1.1.0", grants: ["atom.get", "atom.edit", "atom.create"] });
+    } finally {
+      await a4.stop();
+    }
+  });
+
+  test("FL10, FL14, SH7: format-12 store with pre-existing user role named `builtin-app-reader` fails closed with startup warning and recovers cleanly after admin repair", async () => {
+    const store = tmpStore("format12-builtin-app-reader-clash");
+    const files = tmpFiles("format12-builtin-app-reader-clash");
+    copyFileSync(join(import.meta.dir, "../kernel/fixtures/format-12.sqlite"), store);
+
+    let customRoleId: Id;
+    const k = await Kernel.open(store, { durability: "normal" });
+    try {
+      await k.setKeyFingerprint(fingerprintOf(Buffer.from(TEST_KEY, "hex")));
+      const root = (await k.byUrn("user/root"))!;
+      const roles = (await k.byUrn("roles"))!;
+      const custom = await k.create({ parent_id: roles.id, doc: { name: "builtin-app-reader", type: "atom.role" } }, root.id);
+      customRoleId = custom.id;
+      for (const perm of ["atom.get", "atom.list", "atom.delete", "atom.share"]) {
+        const permAtom = (await k.byUrn(`permission/${perm}`))!;
+        await k.create({ parent_id: custom.id, doc: { name: permAtom.id, type: "atom.role.permission" } }, root.id);
+      }
+    } finally {
+      await k.close();
+    }
+
+    const cap1 = captureLog();
+    const a1 = await start(
+      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      cap1.log,
+      { terminal: true, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
+    );
+    try {
+      expect(await a1.kernel.seedRevision()).toBe(17);
+      // Fail closed: user's role is NOT adopted or granted, startup emits metadata-only warning, ordinary user sees no built-in apps.
+      expect(await a1.kernel.byUrn("role/builtin-app-reader")).toBeNull();
+      expect(cap1.errors.some(line => line.includes("group/authenticated lacks atom.get and atom.list on registry/avioos"))).toBe(true);
+      expect(cap1.errors.every(line => !line.includes(customRoleId!))).toBe(true);
+
+      const admin = await setupWithLog(a1, cap1.lines);
+      const alice = await createUser(a1, admin, "alice-clash@atom.test");
+      expect(((await apiReq(a1, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ scope: string }>).filter(a => a.scope === "@avioos").length).toBe(4);
+      expect(((await apiReq(a1, "GET", "/api/v1/apps", { session: alice })).body.apps as Array<{ scope: string }>).length).toBe(0);
+
+      // Admin repairs via API: creates a read-only role (`atom.get`, `atom.list`) and grants it to `group/authenticated` in `rbac/registry/avioos`.
+      const rolesId = (await a1.kernel.byUrn("roles"))!.id;
+      const permGetId = (await a1.kernel.byUrn("permission/atom.get"))!.id;
+      const permListId = (await a1.kernel.byUrn("permission/atom.list"))!.id;
+      const rbacAvioosId = (await a1.kernel.byUrn("rbac/registry/avioos"))!.id;
+      const authGroupId = (await a1.kernel.byUrn("group/authenticated"))!.id;
+
+      const repairRole = await apiReq(a1, "POST", "/api/v1/atoms", {
+        session: admin,
+        body: { parent_id: rolesId, doc: { name: "repaired-app-reader", type: "atom.role" } },
+      });
+      expect(repairRole.status).toBe(201);
+      for (const permId of [permGetId, permListId]) {
+        expect(
+          (await apiReq(a1, "POST", "/api/v1/atoms", { session: admin, body: { parent_id: repairRole.body.id, doc: { name: permId, type: "atom.role.permission" } } })).status,
+        ).toBe(201);
+      }
+      const repairGrant = await apiReq(a1, "POST", "/api/v1/atoms", {
+        session: admin,
+        body: { parent_id: rbacAvioosId, doc: { name: authGroupId, type: "atom.rbac.group", role_id: repairRole.body.id } },
+      });
+      expect(repairGrant.status).toBe(201);
+
+      // Ordinary user immediately sees all 3 built-in apps!
+      const aliceApps = (await apiReq(a1, "GET", "/api/v1/apps", { session: alice })).body.apps as Array<{ scope: string; name: string }>;
+      expect(aliceApps.filter(a => a.scope === "@avioos").map(a => a.name).sort()).toEqual(["json", "markdown", "text", "yaml"]);
+    } finally {
+      await a1.stop();
+    }
+
+    // Restart after repair: no warning logged!
+    const cap2 = captureLog();
+    const a2 = await start(
+      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      cap2.log,
+      { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
+    );
+    try {
+      expect(cap2.errors.some(line => line.includes("group/authenticated lacks atom.get and atom.list"))).toBe(false);
+
+      // P12 parity: an `atom.role` outside `system/roles` does NOT grant access in `kernel.can`, so startup must STILL warn.
+      const permGetId = (await a2.kernel.byUrn("permission/atom.get"))!.id;
+      const permListId = (await a2.kernel.byUrn("permission/atom.list"))!.id;
+      const rbacAvioosId = (await a2.kernel.byUrn("rbac/registry/avioos"))!.id;
+      const authGroupId = (await a2.kernel.byUrn("group/authenticated"))!.id;
+      const grant = (await a2.kernel.child(rbacAvioosId, authGroupId))!;
+      const strayRole = await a2.kernel.create({ parent_id: null, doc: { name: "stray-outside-roles", type: "atom.role" } });
+      await a2.kernel.create({ parent_id: strayRole.id, doc: { name: permGetId, type: "atom.role.permission" } });
+      await a2.kernel.create({ parent_id: strayRole.id, doc: { name: permListId, type: "atom.role.permission" } });
+      await a2.kernel.update(grant.id, { doc: { ...grant.doc, role_id: strayRole.id } });
+
+      const cap3 = captureLog();
+      await syncBuiltinApps(a2.kernel, a2.archives.files, cap3.log);
+      expect(cap3.errors.some(line => line.includes("group/authenticated lacks atom.get and atom.list on registry/avioos"))).toBe(true);
+
+      // P1/P4 parity: when `rbac/registry/avioos` is absent and a non-`atom.rbac` sibling named `scope.id` sits under `rbac`,
+      // `tx.governing(scope.id)` inherits `rbac/registry`, so granting a valid role there clears the warning.
+      const rbacId = (await a2.kernel.byUrn("rbac"))!.id;
+      const scopeId = (await a2.kernel.byUrn("registry/avioos"))!.id;
+      const regId = (await a2.kernel.byUrn("registry"))!.id;
+      const rolesId = (await a2.kernel.byUrn("roles"))!.id;
+      const validRole = (await a2.kernel.child(rolesId, "repaired-app-reader"))!;
+      await a2.kernel.remove(rbacAvioosId);
+      await a2.kernel.create({ parent_id: rbacId, doc: { name: scopeId, type: "atom.folder" } });
+      const rbacReg = (await a2.kernel.child(rbacId, regId))!;
+      await a2.kernel.create({ parent_id: rbacReg.id, doc: { name: authGroupId, type: "atom.rbac.group", role_id: validRole.id } });
+
+      const cap4 = captureLog();
+      await syncBuiltinApps(a2.kernel, a2.archives.files, cap4.log);
+      expect(cap4.errors.some(line => line.includes("group/authenticated lacks atom.get and atom.list"))).toBe(false);
+    } finally {
+      await a2.stop();
+    }
+  });
+
+  test("FL14, SH6: enableBuiltin self-heals a corrupted non-mark builtin:grants atom when an admin narrows grants", async () => {
+    const cap = captureLog();
+    const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log);
+    try {
+      const admin = await setupWithLog(atom, cap.lines);
+      const scope = (await atom.kernel.byUrn("registry/avioos"))!;
+      const yamlEntry = (await atom.kernel.child(scope.id, "yaml"))!;
+
+      // Plant a corrupted `builtin:grants` atom with wrong `type: "atom.folder"` and matching `updated_by = admin.userId`.
+      await atom.kernel.create(
+        { parent_id: yamlEntry.id, doc: { name: "builtin:grants", type: "atom.folder", grants: ["atom.get"] } },
+        admin.userId,
+      );
+
+      // Admin narrows `@avioos/yaml` to `["atom.get"]`: must replace the corrupted atom with a proper `atom.registry.mark`.
+      const res = await apiReq(atom, "PUT", "/api/v1/registry/@avioos/yaml/1.0.0/app", {
+        session: admin,
+        body: { app: true, opens: ["atom.file.yaml"], grants: ["atom.get"], defaults: ["atom.file.yaml"], current: ADMIN_PASS },
+      });
+      expect(res.status).toBe(200);
+
+      const healed = await atom.kernel.child(yamlEntry.id, "builtin:grants");
+      expect(healed?.type).toBe("registry.mark");
+      expect(healed?.doc.grants).toEqual(["atom.get"]);
+
+      const apps = (await apiReq(atom, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ scope: string; name: string; grants: string[] }>;
+      expect(apps.find(a => a.scope === "@avioos" && a.name === "yaml")?.grants).toEqual(["atom.get"]);
+    } finally {
+      await atom.stop();
+    }
+  });
+
+  test("SH20: when permission/app.grant is absent, minting a token with app.grant returns 400 permission.unknown while an administrator session still lets an app", async () => {
+    const cap = captureLog();
+    const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log);
+    try {
+      const admin = await setupWithLog(atom, cap.lines);
+      // Remove `permission/app.grant` as an administrator (simulating a store lacking it).
+      const appGrantPerm = (await atom.kernel.byUrn("permission/app.grant"))!;
+      expect((await apiReq(atom, "DELETE", `/api/v1/atoms/${appGrantPerm.id}`, { session: admin })).status).toBe(200);
+      expect(await atom.kernel.byUrn("permission/app.grant")).toBeNull();
+
+      // Creating a token naming `app.grant` fails with `400 permission.unknown`.
+      const badToken = await apiReq(atom, "POST", "/api/v1/me/tokens", {
+        session: admin,
+        body: { name: "app-granter", permissions: ["app.grant"], current: ADMIN_PASS },
+      });
+      expect([badToken.status, badToken.body]).toEqual([400, { error: "permission.unknown" }]);
+
+      // An administrator in a session can still let an app open atoms (`SH6`, `SH20`).
+      const mod = archive([{ path: "package/index.js", content: "export function createApp(){return{run(){return{dispose(){}};}};}" }]);
+      expect((await apiReq(atom, "PUT", `/api/v1/registry/@sh20/viewer/files/${mod.digest}`, { session: admin, body: mod.bytes })).status).toBeLessThan(202);
+      expect(
+        (
+          await apiReq(atom, "PUT", "/api/v1/registry/@sh20/viewer/1.0.0", {
+            session: admin,
+            body: { kind: "fnet.flow", doc: { app: { entry: "index.js", opens: ["atom.folder"], asks: ["atom.get"] } }, files: { build: mod.digest } },
+          })
+        ).status,
+      ).toBe(201);
+      const letRes = await apiReq(atom, "PUT", "/api/v1/registry/@sh20/viewer/1.0.0/app", {
+        session: admin,
+        body: { app: true, opens: ["atom.folder"], grants: ["atom.get"], current: ADMIN_PASS },
+      });
+      expect(letRes.status).toBe(200);
     } finally {
       await atom.stop();
     }
@@ -920,9 +1278,9 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     expect(themeSrc).toContain(".editor-textarea:focus-visible");
     expect(themeSrc).toContain(".editor-overlay:focus-visible");
 
-    // All three `apps/<name>/icon.svg` tiles have >= 3.0:1 contrast against light & dark shell surfaces
+    // All four `apps/<name>/icon.svg` tiles have >= 3.0:1 contrast against light & dark shell surfaces
     // AND >= 3.0:1 internal white glyph contrast.
-    for (const appName of ["text", "json", "yaml"]) {
+    for (const appName of ["text", "json", "yaml", "markdown"]) {
       const svg = readFileSync(join(import.meta.dir, `../../apps/${appName}/icon.svg`), "utf8");
       const fillMatch = /<rect[^>]*fill="(#[0-9a-fA-F]{6})"/.exec(svg);
       expect(fillMatch).not.toBeNull();

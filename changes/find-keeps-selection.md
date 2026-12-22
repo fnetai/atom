@@ -1,0 +1,1 @@
+- The ⌘K search box keeps what is highlighted when a slower item appears in the list; before, the highlight could jump to another item just before Enter, which then opened the wrong place

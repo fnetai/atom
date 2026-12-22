@@ -105,3 +105,81 @@ export function packDeterministicTgz(files: readonly PackFile[]): PackedArchive 
   const digest = `sha256-${new Bun.CryptoHasher("sha256").update(gz).digest("hex")}`;
   return { bytes: gz, digest, size: gz.byteLength, count: read.count };
 }
+
+/** FL13, FL14: committed pin entry for one `name@version` in `src/server/fixtures/builtin-apps.json`. */
+export interface BuiltinPinEntry {
+  readonly archive: string;
+  readonly manifest: string;
+}
+
+/**
+ * FL13, FL14: deterministic SHA-256 over the full built-in app manifest surface
+ * (`archive` digest + `entry`, `icon`, `opens`, `asks`, `defaults`), so editing either
+ * bundle/icon bytes OR any `apps/<name>/app.json` declaration without bumping `version`
+ * changes the pin and fails at build time.
+ */
+export function builtinPinDigest(spec: {
+  digest: string;
+  entry: string;
+  icon: string;
+  opens: readonly string[];
+  asks: readonly string[];
+  defaults: readonly string[];
+}): string {
+  const canonical = JSON.stringify({
+    archive: spec.digest,
+    entry: spec.entry,
+    icon: spec.icon,
+    opens: [...spec.opens],
+    asks: [...spec.asks],
+    defaults: [...spec.defaults],
+  });
+  return `sha256-${new Bun.CryptoHasher("sha256").update(canonical).digest("hex")}`;
+}
+
+/**
+ * FL13, FL14: verifies compiled built-in specs against `src/server/fixtures/builtin-apps.json`,
+ * throwing an actionable error telling the author to raise `version` in `apps/<name>/app.json`.
+ */
+export function checkBuiltinPins(
+  specs: readonly {
+    name: string;
+    version: string;
+    digest: string;
+    entry: string;
+    icon: string;
+    opens: readonly string[];
+    asks: readonly string[];
+    defaults: readonly string[];
+  }[],
+  pins: Record<string, BuiltinPinEntry | string>,
+): void {
+  if (typeof pins !== "object" || pins === null || Array.isArray(pins)) {
+    throw new Error(`Built-in app pins in src/server/fixtures/builtin-apps.json must be a JSON object.`);
+  }
+  for (const spec of specs) {
+    const key = `${spec.name}@${spec.version}`;
+    const pinned = Object.hasOwn(pins, key) ? pins[key] : undefined;
+    const actualManifest = builtinPinDigest(spec);
+    if (pinned === undefined) {
+      throw new Error(
+        `Built-in app ${key} is missing from src/server/fixtures/builtin-apps.json; run "bun scripts/update-builtin-pins.ts" to record the new version.`,
+      );
+    }
+    if (typeof pinned === "string") {
+      throw new Error(
+        `Built-in app ${key} pin in src/server/fixtures/builtin-apps.json must be { archive, manifest }; run "bun scripts/update-builtin-pins.ts".`,
+      );
+    }
+    if (pinned.archive !== spec.digest) {
+      throw new Error(
+        `Built-in app ${key} archive digest changed (${pinned.archive} -> ${spec.digest}): raise version in apps/${spec.name}/app.json and run "bun scripts/update-builtin-pins.ts".`,
+      );
+    }
+    if (pinned.manifest !== actualManifest) {
+      throw new Error(
+        `Built-in app ${key} manifest changed (${pinned.manifest} -> ${actualManifest}): raise version in apps/${spec.name}/app.json and run "bun scripts/update-builtin-pins.ts".`,
+      );
+    }
+  }
+}

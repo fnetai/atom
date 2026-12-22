@@ -55,7 +55,7 @@ import {
 import { performUninstall } from "./uninstall";
 import { exportStore, importStore } from "./export";
 import { FORMAT } from "../kernel/store";
-import { findLatestStoreCopy, performRollback, performUpdate, precheckRollback, probePreviousFormat } from "./update";
+import { findLatestStoreCopy, offSaid, performRollback, performUpdate, precheckRollback, probePreviousFormat } from "./update";
 import { readFeedUrl, readUpdatesEnabled, writeFeedUrl, writeUpdatesEnabled } from "./updates";
 import { versionInfo, type ReleaseChannel, type VersionInfo } from "./version";
 import { CLI_WORDS } from "./words";
@@ -574,7 +574,7 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
   const stdoutIsTTY = ctx.stdoutIsTTY ?? Boolean(process.stdout.isTTY);
 
   const profileEnv: ProfileEnv = { env, platform, channel, keychain: ctx.keychain, isPortFree: ctx.isPortFree };
-  const serviceCtx: ServiceContext = { env, platform, execPath, uid, user, runner };
+  const serviceCtx: ServiceContext = { env, platform, execPath, uid, user, runner, notice: text => (ctx.writeStderr ?? (said => process.stderr.write(said)))(`${text}\n`) };
   const ownerCtx: OwnerContext = {
     env,
     platform,
@@ -1294,13 +1294,12 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         isManaged: ctx.isManaged,
         appleTeamId: ctx.appleTeamId,
       });
-      const out = { from: outcome.from, to: outcome.to, store: outcome.store };
+      const { start, newerStore, noCopy } = outcome.off;
+      const stopped = [...start, ...newerStore, ...noCopy];
+      const out = { from: outcome.from, to: outcome.to, store: outcome.store, ...(stopped.length > 0 ? { stopped } : {}) };
       if (json) return jsonOut(out);
-      const stoppedNote =
-        outcome.stoppedIncompatible.length > 0
-          ? ` Stopped profiles with newer store format: ${outcome.stoppedIncompatible.join(", ")} (re-run with --store to restore backup).`
-          : "";
-      return ok(`Rolled back avioos from ${outcome.from} to ${outcome.to} (store: ${outcome.store}).${stoppedNote}\n`);
+      const said = offSaid(outcome.off);
+      return ok(`Rolled back avioos from ${outcome.from} to ${outcome.to} (store: ${outcome.store}).${said === "" ? "" : `\n${said}`}\n`);
     }
 
     // `avioos export [--profile <name> | --store <path> | --store-file <file>] [--out <file>] [--archives <dir>] [--json]` — CL6, CL7 (ST8).

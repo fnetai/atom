@@ -1,0 +1,407 @@
+// FL16, UX2, UX3, UX4, UX19, SH8: responsive layout, Markdown preview typography, and
+// structured frontmatter form styles layered cleanly on top of `apps/shared/theme.ts`.
+
+const MARKDOWN_CSS = `
+.md-workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.md-editor-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.md-editor-host .cm-editor {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.md-editor-host .cm-editor.cm-focused,
+.md-editor-host .cm-editor:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.md-preview {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 1rem 1.25rem 2rem;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 1.0625rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.md-preview > :first-child {
+  margin-top: 0;
+}
+
+.md-preview h1,
+.md-preview h2,
+.md-preview h3,
+.md-preview h4,
+.md-preview h5,
+.md-preview h6 {
+  margin: 1.25em 0 0.5em;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+.md-preview h1 {
+  font-size: 1.65rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.md-preview h2 {
+  font-size: 1.35rem;
+  padding-bottom: 0.2rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.md-preview h3 {
+  font-size: 1.15rem;
+}
+
+.md-preview p,
+.md-preview ul,
+.md-preview ol,
+.md-preview blockquote,
+.md-preview pre,
+.md-preview table {
+  margin: 0 0 0.875rem;
+}
+
+.md-preview ul,
+.md-preview ol {
+  padding-left: 1.5rem;
+}
+
+.md-preview li + li {
+  margin-top: 0.25rem;
+}
+
+.md-preview blockquote {
+  padding: 0.25rem 0 0.25rem 1rem;
+  border-left: 3px solid var(--control-border);
+  color: var(--muted);
+}
+
+.md-preview code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 0.125rem 0.35rem;
+  border-radius: 0.25rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.md-preview pre {
+  padding: 0.875rem 1rem;
+  border-radius: 0.5rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.md-preview pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 0.9em;
+}
+
+.md-preview a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.md-preview img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.375rem;
+}
+
+.md-preview hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 1.25rem 0;
+}
+
+.md-preview table {
+  width: 100%;
+  border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+}
+
+.md-preview th,
+.md-preview td {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  text-align: left;
+}
+
+.md-preview th {
+  background: var(--surface);
+  font-weight: 600;
+}
+
+.md-check {
+  display: inline-block;
+  margin-right: 0.25rem;
+  color: var(--accent);
+}
+
+.md-empty {
+  color: var(--muted);
+  font-size: 1.0625rem;
+  margin: 0;
+}
+
+.md-link-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.625rem 0.875rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.md-link-bar[hidden] {
+  display: none;
+}
+
+.md-link-prompt {
+  font-size: 1.0625rem;
+  color: var(--ink);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.md-link-url {
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+
+.md-preview h1:focus,
+.md-preview h2:focus,
+.md-preview h3:focus,
+.md-preview h4:focus,
+.md-preview h5:focus,
+.md-preview h6:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 0.25rem;
+}
+
+/* Structured frontmatter fields pane */
+.md-fields {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 1rem 1.25rem 2rem;
+  background: var(--bg);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+}
+
+.md-fields-error {
+  padding: 0.875rem 1rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.md-fields-error-title {
+  font-weight: 600;
+  font-size: 1.0625rem;
+  margin: 0;
+}
+
+.md-fields-error-msg {
+  margin: 0;
+  font-size: 1.0625rem;
+}
+
+.md-field-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.md-field-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.md-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.md-field-label {
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--tok-key);
+  overflow-wrap: anywhere;
+}
+
+.md-field-input,
+.md-field-select {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--control-border);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 1.0625rem;
+}
+
+.md-field-input:disabled,
+.md-field-select:disabled {
+  opacity: 0.75;
+  background: var(--surface-2);
+}
+
+.md-field-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+  font-size: 1.0625rem;
+}
+
+.md-field-check {
+  width: 1.25rem;
+  height: 1.25rem;
+  accent-color: var(--accent);
+}
+
+.md-field-complex {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.375rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+
+.md-add-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px dashed var(--control-border);
+  background: var(--surface);
+}
+
+.md-add-form .md-field-input {
+  flex: 1 1 8rem;
+}
+
+.md-add-form .md-field-select {
+  flex: 0 1 7.5rem;
+}
+
+.md-pane-hidden {
+  display: none;
+}
+
+@media (min-width: 43.75em) {
+  .mode-tabs {
+    display: inline-flex;
+  }
+
+  .md-workspace {
+    flex-direction: row;
+  }
+
+  .md-pane-write {
+    flex: 1 1 50%;
+    display: flex;
+    border-right: 1px solid var(--border);
+  }
+
+  .md-pane-right {
+    flex: 1 1 50%;
+    display: flex;
+  }
+
+  .md-pane-right.md-pane-hidden {
+    display: none;
+  }
+
+  .md-editor-host .cm-editor {
+    font-size: 0.9375rem;
+  }
+
+  .md-preview,
+  .md-empty,
+  .md-link-prompt,
+  .md-fields-error-title,
+  .md-fields-error-msg,
+  .md-field-input,
+  .md-field-select,
+  .md-field-check-label {
+    font-size: 0.9375rem;
+  }
+
+  .md-tab-write {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .md-preview,
+  .md-fields,
+  .md-field-input {
+    transition: none;
+    scroll-behavior: auto;
+  }
+}
+`;
+
+export function ensureMarkdownStyles(doc: Document): void {
+  if (doc.getElementById("atom-markdown-styles")) return;
+  const style = doc.createElement("style");
+  style.id = "atom-markdown-styles";
+  style.textContent = MARKDOWN_CSS;
+  doc.head.append(style);
+}

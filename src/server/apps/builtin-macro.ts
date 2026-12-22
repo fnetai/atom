@@ -5,9 +5,14 @@
 // `Bun.build()` cannot run directly inside a Bun macro, so this macro invokes
 // `Bun.spawnSync([process.execPath, "build", ...])` as specified by FL13.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { packDeterministicTgz } from "./builtin-pack";
+import {
+  builtinPinDigest,
+  checkBuiltinPins,
+  packDeterministicTgz,
+  type BuiltinPinEntry,
+} from "./builtin-pack";
 import { appSaid, type Ask } from "./said";
 
 export interface BuiltinAppSpec {
@@ -19,6 +24,7 @@ export interface BuiltinAppSpec {
   readonly asks: readonly Ask[];
   readonly defaults: readonly string[];
   readonly digest: string;
+  readonly manifestDigest: string;
   readonly size: number;
   readonly count: number;
   readonly archiveBase64: string;
@@ -34,12 +40,17 @@ interface RawAppManifest {
   defaults: string[];
 }
 
-/** FL13, DI14: gzipped archive budget per Part 5 built-in app (`<= 64 KiB`). */
-const PART5_ARCHIVE_BUDGET = 64 * 1024;
-const BUILTIN_APP_DIRS = ["text", "json", "yaml"] as const;
+/** FL13, FL16, DI14: gzipped archive budgets per built-in app (`<= 64 KiB` for Text/JSON/YAML, `<= 512 KiB` for Markdown). */
+const BUILTIN_APP_DIRS = ["text", "json", "yaml", "markdown"] as const;
+const ARCHIVE_BUDGET: Record<(typeof BUILTIN_APP_DIRS)[number], number> = {
+  text: 64 * 1024,
+  json: 64 * 1024,
+  yaml: 64 * 1024,
+  markdown: 512 * 1024,
+};
 
-export function buildBuiltinManifest(): readonly BuiltinAppSpec[] {
-  const repoRoot = resolve(import.meta.dir, "..", "..", "..");
+/** Compiles and packs all built-in `@avioos/*` apps without comparing against the committed pin fixture. */
+export function compileBuiltinApps(repoRoot: string = resolve(import.meta.dir, "..", "..", "..")): BuiltinAppSpec[] {
   const specs: BuiltinAppSpec[] = [];
 
   for (const dirName of BUILTIN_APP_DIRS) {
@@ -76,18 +87,24 @@ export function buildBuiltinManifest(): readonly BuiltinAppSpec[] {
 
     const bundleBytes = new Uint8Array(built.stdout);
     const iconBytes = new Uint8Array(readFileSync(iconSrc));
-    const packed = packDeterministicTgz([
+    const files = [
       { path: `package/${meta.entry}`, content: bundleBytes },
       { path: `package/${meta.icon}`, content: iconBytes },
-    ]);
+    ];
+    const licensesSrc = join(appDir, "THIRD_PARTY_LICENSES.txt");
+    if (existsSync(licensesSrc)) {
+      files.push({ path: "package/THIRD_PARTY_LICENSES.txt", content: new Uint8Array(readFileSync(licensesSrc)) });
+    }
+    const packed = packDeterministicTgz(files);
 
-    if (packed.size > PART5_ARCHIVE_BUDGET) {
+    const budget = ARCHIVE_BUDGET[dirName];
+    if (packed.size > budget) {
       throw new Error(
-        `builtin-macro: @avioos/${meta.name} archive (${packed.size} bytes) exceeds ${PART5_ARCHIVE_BUDGET} byte DI14 budget`,
+        `builtin-macro: @avioos/${meta.name} archive (${packed.size} bytes) exceeds ${budget} byte DI14 budget`,
       );
     }
 
-    specs.push({
+    const base = {
       name: meta.name,
       version: meta.version,
       entry: meta.entry,
@@ -96,11 +113,31 @@ export function buildBuiltinManifest(): readonly BuiltinAppSpec[] {
       asks: [...meta.asks],
       defaults: [...meta.defaults],
       digest: packed.digest,
+    };
+
+    specs.push({
+      ...base,
+      manifestDigest: builtinPinDigest(base),
       size: packed.size,
       count: packed.count,
       archiveBase64: Buffer.from(packed.bytes).toString("base64"),
     });
   }
 
+  return specs;
+}
+
+/**
+ * FL13, FL14, SH21: build-time macro entry point invoked during `bun build --compile` (and source runs).
+ * Verifies every compiled built-in app's archive and manifest digest against
+ * `src/server/fixtures/builtin-apps.json` so every build host (release, dev-release, Dockerfile)
+ * catches unbumped changes or cross-OS drift at compile time.
+ */
+export function buildBuiltinManifest(): readonly BuiltinAppSpec[] {
+  const repoRoot = resolve(import.meta.dir, "..", "..", "..");
+  const specs = compileBuiltinApps(repoRoot);
+  const pinsPath = join(repoRoot, "src/server/fixtures/builtin-apps.json");
+  const pins = JSON.parse(readFileSync(pinsPath, "utf8")) as Record<string, BuiltinPinEntry | string>;
+  checkBuiltinPins(specs, pins);
   return specs;
 }

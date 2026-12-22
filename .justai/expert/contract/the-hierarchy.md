@@ -137,5 +137,5 @@ every level, and a chain of a few thousand atoms would cost what millions cost s
 
 ## Related (One tree and Files, `the-files.md`)
 
-- `the-files.md` (`FL1`–`FL4` built for `#193`; `FL11` planned for `#195`): keeps one tree where system roots are hidden by default (`FL2`) and protected `W14` folders (`vault`, `agents`, `held`) are shown locked via one narrow session-only listing rather than empty (`FL3`, `FL4`); MCP path-based file tools (`FL11`) normalize POSIX-style atom paths and enforce H17's 64-level depth limit and `W3`/`W14` on every segment.
+- `the-files.md` (`FL1`–`FL16` built for `#193` and `#195`): keeps one tree where system roots are hidden by default (`FL2`) and protected `W14` folders (`vault`, `agents`, `held`) are shown locked via one narrow session-only listing rather than empty (`FL3`, `FL4`); MCP path-based file tools (`FL11`) normalize POSIX-style atom paths and enforce H17's 64-level depth limit and `W3`/`W14` on every segment.
 

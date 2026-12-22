@@ -133,7 +133,7 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   /** For tests: who asks a request under a host of the gateway, in place of its token or the guest. Nothing else sets it. */
   askedOnHost?: (req: Request) => Asker | Promise<Asker>;
   /** For tests: the time as the flows' processes are held to it (F6, F11), how long one has to load, and how often Atom looks at them (F6). */
-  flows?: { now?: () => number; readyMs?: number; lookMs?: number };
+  flows?: { now?: () => number; readyMs?: number; lookMs?: number; graceMs?: number };
   /** For tests: how often the triggers are read and looked at (TR5); none: by hand. */
   fires?: { readMs?: number; lookMs?: number };
   /** For tests: how many changes the record of changes keeps (C6), in place of a hundred thousand. Nothing else sets it. */
@@ -341,6 +341,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
             unpacked,
             still: (entry, version, digest, file) => kernel.reading(tx => stillRuns(tx, entry, version, digest, file)),
             readyMs: options.flows?.readyMs ?? READY_MS,
+            graceMs: options.flows?.graceMs,
             now: clock,
             log,
             hasSecrets: (entry, version) => kernel.reading(tx => hasVersionSecrets(tx, entry, version)),

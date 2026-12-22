@@ -3,7 +3,7 @@
 // process is ended whole, and when it is not needed; it has so many runs on their way, and
 // is not started without end; and of a process Atom takes only what its caller writes.
 
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError, type Change, type Id, type JsonObject } from "../../../contract/model";
@@ -14,7 +14,7 @@ import type { Log } from "../serve";
 import type { LegSecretResult, ReadRecordTask } from "../vault/bindings";
 import { findLeakedSecret, leakForms, type GivenSecret } from "../vault/leak";
 import { DECLARED_NAME, READS_AT_MOST } from "../vault/places";
-import { startProcess, type Process } from "./process";
+import { endings, removeFlowDir, startProcess, type Process } from "./process";
 
 /** F11: the runs a process has on their way at once. */
 export const RUNS_AT_ONCE = 16;
@@ -158,6 +158,8 @@ export interface Keeping {
   most: number;
   /** F6: how long a process has to say that it loaded the file, in milliseconds. */
   readyMs: number;
+  /** F6: how long a process told to end has to do so in order (for tests; `GRACE_MS`). */
+  graceMs?: number;
   /** F10: how long a run may take, in seconds. */
   seconds: number;
   /** F5: the folder of the archives, in which `running` lies; none for a store in memory. */
@@ -360,8 +362,9 @@ function swept(running: string, now: number): void {
   if (!folderAt(running)) return;
   for (const name of readdirSync(running)) {
     try {
-      // As it stands there itself: a link is not followed to see how old what it names is.
-      if (now - lstatSync(join(running, name)).mtimeMs > LEFT_MS) rmSync(join(running, name), { recursive: true, force: true });
+      // As it stands there itself: a link is not followed to see how old what it names is, nor to remove it (#262).
+      const entry = join(running, name);
+      if (now - lstatSync(entry).mtimeMs > LEFT_MS) removeFlowDir(entry);
     } catch {
       // Another Atom on the same store took it away meanwhile.
     }
@@ -370,6 +373,8 @@ function swept(running: string, now: number): void {
 
 export function openFlows(at: Keeping): Flows {
   const kept = new Map<string, Kept>();
+  /** F6: the processes told to end, whose places are given up already. */
+  const leaving = endings(at.most);
   /** F11, AC5: until when a file's process is not started again (with its file/sources for Activity), and when its processes ended by themselves. */
   const heldUntil = new Map<string, HeldRecord>();
   const ends = new Map<string, number[]>();
@@ -456,13 +461,13 @@ export function openFlows(at: Keeping): Flows {
     emitLifecycle("exited");
   }
 
-  /** F6: ended by Atom itself: its group, and its place given up at once. */
+  /** F6: ended by Atom itself: its group told to end, and its place and its runs given up at once. */
   function end(one: Kept, reason: "evicted" | "idle" | "changed" | "timeout" | "unloadable" | "shutdown"): void {
     const hadProcess = !one.ended && one.process !== null;
     one.byAtom = true;
     one.ended = true;
     forget(one);
-    one.process?.end();
+    leaving.end(one.process);
     notifyExit(one);
     if (hadProcess) {
       logLifecycle(
@@ -531,7 +536,7 @@ export function openFlows(at: Keeping): Flows {
       if (req === null) {
         one.ended = true;
         forget(one);
-        one.process?.end();
+        leaving.end(one.process);
         return;
       }
       const active = one.runs.get(req.id);
@@ -568,7 +573,7 @@ export function openFlows(at: Keeping): Flows {
     if (answer === null) {
       one.ended = true;
       forget(one);
-      one.process?.end();
+      leaving.end(one.process);
       return;
     }
     // An answer to no run that is on its way is thrown away; one to a run whose time passed has nobody to tell.
@@ -635,7 +640,7 @@ export function openFlows(at: Keeping): Flows {
           say(false);
           exited(one);
         },
-      });
+      }, at.graceMs);
     } catch (error) {
       // F14: a process that cannot be started at all is a failure of Atom's own.
       forget(one);
@@ -935,8 +940,13 @@ export function openFlows(at: Keeping): Flows {
     async stop() {
       const all = [...kept.values()];
       for (const one of all) end(one, "shutdown");
-      await Promise.all(all.map(one => one.process?.ended));
-      if (made !== null) rmSync(made, { recursive: true, force: true });
+      // F6: those told to end just before are waited for too.
+      await leaving.gone();
+      try {
+        if (made !== null) removeFlowDir(made);
+      } catch {
+        // What refused to go in the system's temp folder stays: Atom stops all the same.
+      }
       root = made = null;
     },
   };

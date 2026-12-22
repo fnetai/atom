@@ -249,8 +249,10 @@ export function extractReadmeInstallCommands(readmeText: string): ReadmeInstallC
   }
 
   const expectedPull = `docker pull ${dockerImage}`;
-  const dockerPullBlock = dockerBlocks.find(b => b === expectedPull);
-  if (!dockerPullBlock) {
+  const dockerPullLine = dockerBlocks
+    .flatMap(b => b.split("\n").map(l => l.trim()))
+    .find(l => l === expectedPull);
+  if (!dockerPullLine) {
     throw new Error(`README.md \`### Docker\` is missing \`${expectedPull}\``);
   }
 
@@ -266,7 +268,7 @@ export function extractReadmeInstallCommands(readmeText: string): ReadmeInstallC
     homebrewUninstallCmd,
     dockerVersionCmd,
     dockerImage,
-    dockerPullCmd: dockerPullBlock,
+    dockerPullCmd: dockerPullLine,
   };
 }
 

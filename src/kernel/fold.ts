@@ -43,6 +43,20 @@ export const NEAR_WORD_MAX = 25;
 export const NEAR_QUERY_MIN = 4;
 export const NEAR_QUERY_MAX = 24;
 
+/**
+ * SC10, UX9 (#261): built-in atom types whose `doc.name` is an internal ID (atom, user, group, or
+ * permission ID). Excluded from search matches so an administrator never sees raw IDs in search
+ * results while atoms below `atom.user.directory` remain searchable.
+ */
+export const ID_NAMED_TYPES: ReadonlySet<string> = new Set([
+  "atom.rbac",
+  "atom.rbac.user",
+  "atom.rbac.group",
+  "atom.role.permission",
+  "atom.group.member",
+  "atom.user.directory",
+]);
+
 /** One character folded: what the table says, else its lowercase where that is one character, else itself. */
 export function foldChar(c: string): string {
   const kept = TABLE.get(c.codePointAt(0)!);

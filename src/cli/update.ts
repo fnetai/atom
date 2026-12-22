@@ -53,15 +53,20 @@ import {
 } from "./release";
 import {
   defaultCommandRunner,
+  detachedCommand,
   needsLegacyPlistRefresh,
   queryServiceStatus,
+  serviceInstalled,
   startService,
   stopService,
+  unsure,
   type CommandRunner,
+  writeLaunchdPlist,
   type ServiceContext,
 } from "./service";
 import { checkForUpdate, type UpdateNotice } from "./updates";
 import type { ReleaseChannel } from "./version";
+import { CLI_WORDS } from "./words";
 
 /** DI10, DI15: detects whether `execPath` (after resolving symlinks) lies under a Homebrew prefix. */
 export function isHomebrewPath(execPath: string, env: EnvMap = process.env): boolean {
@@ -207,18 +212,32 @@ export function detectReleaseTarget(platform: NodeJS.Platform = process.platform
   throw new CliError("system.unsupported", `unsupported platform for updates: ${platform}`, { exitCode: EXIT_FAIL });
 }
 
-/** DI10, DI15: restarts a running local profile asynchronously (refreshing legacy macOS plists first). */
-export function restartRunningService(ctx: ServiceContext, profile: LocalProfile): boolean {
+/**
+ * DI10, DI15: restarts a running local profile asynchronously (refreshing older macOS plists first). `self`: asked by that
+ * profile's own Atom, which launchd ends when its agent is unloaded, before it could load it again: its agent is written for
+ * the next time it is loaded, and Atom is restarted with the one that is. launchctl returns when the old one is gone, and Atom
+ * hears that it is to stop only while it waits for nothing: so nothing waits for that launchctl.
+ */
+export function restartRunningService(ctx: ServiceContext, profile: LocalProfile, self = false): boolean {
   const status = queryServiceStatus(ctx, profile);
   if (!status.running) return false;
   if (ctx.platform === "darwin") {
-    if (needsLegacyPlistRefresh(ctx, profile)) {
-      startService(ctx, profile);
-      return true;
+    if (needsLegacyPlistRefresh(ctx, profile, status.exitTimeout)) {
+      if (!self) {
+        startService(ctx, profile);
+        return true;
+      }
+      writeLaunchdPlist(ctx, profile);
     }
     const label = launchdLabel(profile.name);
-    const res = ctx.runner(MACOS_LAUNCHCTL, ["kickstart", "-k", `gui/${ctx.uid}/${label}`]);
-    return res.exitCode === 0;
+    const again = ["kickstart", "-k", `gui/${ctx.uid}/${label}`];
+    if (self) {
+      // A runner that is not the real one is a test's, and what it is asked stays with it.
+      const start = ctx.detached ?? (ctx.runner === defaultCommandRunner ? detachedCommand : ctx.runner);
+      start(MACOS_LAUNCHCTL, again);
+      return true;
+    }
+    return ctx.runner(MACOS_LAUNCHCTL, again).exitCode === 0;
   }
   if (ctx.platform === "linux") {
     const unit = systemdUnitName(profile.name);
@@ -301,7 +320,7 @@ function logProfileEvent(profile: LocalProfile, line: string, now?: () => Date):
 
 export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOutcome> {
   if (ctx.isHomebrew ?? isHomebrewPath(ctx.execPath, ctx.env)) {
-    throw new CliError("update.homebrew", "This avioos is managed by Homebrew. Run `brew upgrade avioos` to update it.", {
+    throw new CliError("update.homebrew", "This avioos is managed by Homebrew. Run `brew upgrade avioos` and then `avioos start` to update it.", {
       exitCode: EXIT_FAIL,
     });
   }
@@ -523,8 +542,8 @@ export interface RollbackOutcome {
   to: string;
   store: "kept" | "put back";
   restarted: string[];
-  stoppedIncompatible: string[];
   restoredStores: string[];
+  off: Off;
 }
 
 function defaultProbeVersion(binPath: string, runner: CommandRunner): string {
@@ -610,15 +629,82 @@ export function precheckRollback(
   return prevPath;
 }
 
+/** DI10: the profiles that are off after a rollback, by what a person does about it. */
+export interface Off {
+  /** Can be started. */
+  start: string[];
+  /** Has the newer program's store, with a copy from before it to put back. */
+  newerStore: string[];
+  /** Has the newer program's store, and no copy. */
+  noCopy: string[];
+}
+
+/** What is said of them, a line for each kind there is. */
+export function offSaid(off: Off): string {
+  return [
+    off.start.length > 0 ? CLI_WORDS.profilesStopped(off.start) : "",
+    off.newerStore.length > 0 ? CLI_WORDS.profilesNewerStore(off.newerStore) : "",
+    off.noCopy.length > 0 ? CLI_WORDS.profilesNoCopy(off.noCopy) : "",
+  ]
+    .filter(line => line !== "")
+    .join("\n");
+}
+
+/** A failure, and with it the profiles that are off. */
+function withOff(error: unknown, off: Off): unknown {
+  const said = offSaid(off);
+  if (said === "") return error;
+  const first = error instanceof CliError ? (error.detail ?? error.message) : error instanceof Error ? error.message : String(error);
+  return new CliError(error instanceof CliError ? error.code : "server.failed", `${first}\n${said}`, { exitCode: EXIT_FAIL, cause: error });
+}
+
+/** DI10: refuses a store, or a copy of one, that is not what a rollback may put in place or replace. */
+function assertStoreReplaceable(store: string, copy: string, maxFormat: number): void {
+  const format = readStoreFormat(copy);
+  if (format === null || format > maxFormat) {
+    throw new CliError("settings.invalid", `backup ${copy} format is incompatible with rollback target`, { exitCode: EXIT_FAIL });
+  }
+  const folder = lstatSync(dirname(store));
+  if (folder.isSymbolicLink() || !folder.isDirectory()) {
+    throw new CliError("settings.invalid", `${dirname(store)} is not a real directory`, { exitCode: EXIT_FAIL });
+  }
+  try {
+    const stat = lstatSync(store);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new CliError("settings.invalid", `${store} is not a regular file`, { exitCode: EXIT_FAIL });
+    }
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== "ENOENT") throw error;
+  }
+}
+
+/**
+ * ST6, DI10: the copy in place of the store, by one rename. Its Atom is gone. What the store before had beside it goes first: the
+ * log of one store beside another is taken for that one's own, also where this is cut off in between.
+ */
+function putStoreBack(store: string, copy: string): void {
+  const staged = `${store}.restore-${process.pid}-${randomBytes(4).toString("hex")}`;
+  try {
+    stageFileExclusive(staged, new Uint8Array(readFileSync(copy)), 0o600);
+    for (const side of [`${store}-wal`, `${store}-shm`]) rmSync(side, { force: true });
+    renameSync(staged, store);
+  } catch (error) {
+    rmSync(staged, { force: true });
+    throw error;
+  }
+}
+
 /**
  * DI10, DI15: puts the previous version back in place atomically and restarts compatible local profiles.
  * - On macOS: verifies `.avioos.previous` signature before probing, clones `.avioos.previous` into a `0700`
  *   staging dir (`/bin/cp -cRp`), verifies clone signature, swaps via `renamex_np`, re-verifies live bundle,
  *   and deletes the displaced bundle — keeping `.avioos.previous` intact so `rollback` -> `rollback --store` is idempotent.
  * - Without `--store`: leaves stores untouched; stops any profile whose store format is newer than
- *   the older program supports (`stoppedIncompatible`).
+ *   the older program supports, and names it (`off`).
  * - With `--store` (after caller has verified typed `rollback` confirmation): restores each
  *   profile's latest ST6 `<store>.format-<n>.copy` backup before restarting.
+ * - Whatever is stopped is stopped before the program is changed; where one does not stop, or the program cannot be changed,
+ *   nothing is, and what was stopped is started again.
  */
 export function performRollback(ctx: RollbackContext): RollbackOutcome {
   return withUpdateLockSync(ctx.env, ctx.platform, () => {
@@ -627,120 +713,126 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
     const targetVersion = ctx.probeVersion ? ctx.probeVersion(prevBin) : defaultProbeVersion(prevBin, ctx.serviceCtx.runner);
     const maxFormat = ctx.previousMaxFormat ?? probePreviousFormat(prevBin, ctx.serviceCtx.runner);
 
-    if (ctx.platform === "darwin") {
-      const layout = resolveMacBundle(ctx.execPath)!;
-      const stageDir = join(layout.bundleDir, `.avioos.rollback.${process.pid}.${randomBytes(6).toString("hex")}`);
-      mkdirSync(stageDir, { mode: 0o700 });
-      chmodSync(stageDir, 0o700);
-      try {
-        const stagedClone = join(stageDir, "avioos.app");
-        cloneBundleDirectory(layout.prevBundlePath, stagedClone, ctx.serviceCtx.runner);
-        chmodSync(stagedClone, 0o755);
-        verifyMacBundleSignature(stagedClone, ctx.binaryChannel, ctx.serviceCtx.runner, ctx.appleTeamId);
-        swapDirectoriesAtomic(stagedClone, layout.bundlePath, ctx.serviceCtx.runner);
+    // Everything is looked at first, and everything whose store is touched is stopped, before anything is changed.
+    const plans = listProfiles(ctx.profileEnv)
+      .filter((p): p is LocalProfile => p.kind === "local")
+      .map(p => {
+        const copy = ctx.restoreStore ? findLatestStoreCopy(p.settings.store, maxFormat) : null;
+        if (copy !== null) assertStoreReplaceable(p.settings.store, copy.path, maxFormat);
+        const format = readStoreFormat(p.settings.store);
+        const status = queryServiceStatus(ctx.serviceCtx, p);
+        // One that may run, and would go on as the newer version, is not passed over.
+        if (unsure(ctx.serviceCtx, p, status)) throw new CliError("server.failed", CLI_WORDS.serviceUnknown(p.name), { exitCode: EXIT_FAIL });
+        const running = status.running;
+        return { p, copy, running, on: running || serviceInstalled(ctx.serviceCtx, p), tooNew: copy === null && format !== null && format > maxFormat };
+      });
+    const stopped: typeof plans = [];
+    try {
+      for (const plan of plans) {
+        if (plan.copy === null && !plan.tooNew) continue;
+        // Also one with no process right now: the new version may be failing, and be started again at any moment.
+        stopped.push(plan);
+        stopService(ctx.serviceCtx, plan.p);
+      }
+      if (ctx.platform === "darwin") {
+        const layout = resolveMacBundle(ctx.execPath)!;
+        const stageDir = join(layout.bundleDir, `.avioos.rollback.${process.pid}.${randomBytes(6).toString("hex")}`);
+        mkdirSync(stageDir, { mode: 0o700 });
+        chmodSync(stageDir, 0o700);
         try {
-          verifyMacBundleSignature(layout.bundlePath, ctx.binaryChannel, ctx.serviceCtx.runner, ctx.appleTeamId);
-        } catch (verifyErr) {
+          const stagedClone = join(stageDir, "avioos.app");
+          cloneBundleDirectory(layout.prevBundlePath, stagedClone, ctx.serviceCtx.runner);
+          chmodSync(stagedClone, 0o755);
+          verifyMacBundleSignature(stagedClone, ctx.binaryChannel, ctx.serviceCtx.runner, ctx.appleTeamId);
+          swapDirectoriesAtomic(stagedClone, layout.bundlePath, ctx.serviceCtx.runner);
           try {
-            swapDirectoriesAtomic(stagedClone, layout.bundlePath, ctx.serviceCtx.runner);
-          } catch {
-            // Best-effort restore.
+            verifyMacBundleSignature(layout.bundlePath, ctx.binaryChannel, ctx.serviceCtx.runner, ctx.appleTeamId);
+          } catch (verifyErr) {
+            try {
+              swapDirectoriesAtomic(stagedClone, layout.bundlePath, ctx.serviceCtx.runner);
+            } catch {
+              // Best-effort restore.
+            }
+            throw verifyErr;
           }
-          throw verifyErr;
+          registerBundleWithLaunchServices(layout.bundlePath, ctx.serviceCtx.runner);
+        } finally {
+          // Deletes the displaced bundle while keeping `.avioos.previous` intact (idempotent rollback!).
+          rmSync(stageDir, { recursive: true, force: true });
         }
-        registerBundleWithLaunchServices(layout.bundlePath, ctx.serviceCtx.runner);
-      } finally {
-        // Deletes the displaced bundle while keeping `.avioos.previous` intact (idempotent rollback!).
-        rmSync(stageDir, { recursive: true, force: true });
+      } else {
+        const dir = dirname(ctx.execPath);
+        const staging = join(dir, `.avioos.rollback.${process.pid}.${randomBytes(6).toString("hex")}`);
+        try {
+          linkSync(prevBin, staging);
+          chmodSync(staging, 0o755);
+          renameSync(staging, ctx.execPath);
+        } catch (error) {
+          rmSync(staging, { force: true });
+          throw error;
+        }
       }
-    } else {
-      const dir = dirname(ctx.execPath);
-      const staging = join(dir, `.avioos.rollback.${process.pid}.${randomBytes(6).toString("hex")}`);
-      try {
-        linkSync(prevBin, staging);
-        chmodSync(staging, 0o755);
-        renameSync(staging, ctx.execPath);
-      } catch (error) {
-        rmSync(staging, { force: true });
-        throw error;
+    } catch (error) {
+      // Nothing was changed: what was stopped for it runs again as it did, or is named.
+      const off: Off = { start: [], newerStore: [], noCopy: [] };
+      for (const plan of stopped) {
+        if (!plan.on) continue;
+        try {
+          startService(ctx.serviceCtx, plan.p);
+        } catch {
+          off.start.push(plan.p.name);
+        }
       }
+      throw withOff(error, off);
     }
 
     const restarted: string[] = [];
-    const stoppedIncompatible: string[] = [];
     const restoredStores: string[] = [];
+    // What fails for one profile keeps none of the others from it: the first failure is told at the end, with who is off for it.
+    let failed: unknown = null;
+    const off: Off = { start: [], newerStore: [], noCopy: [] };
 
-    for (const p of listProfiles(ctx.profileEnv)) {
-      if (p.kind !== "local") continue;
-      const wasRunning = queryServiceStatus(ctx.serviceCtx, p).running;
-
-      if (ctx.restoreStore) {
-        const copy = findLatestStoreCopy(p.settings.store, maxFormat);
-        if (copy !== null) {
-          const copyFmt = readStoreFormat(copy.path);
-          if (copyFmt === null || copyFmt > maxFormat) {
-            throw new CliError("settings.invalid", `backup ${copy.path} format is incompatible with rollback target`, { exitCode: EXIT_FAIL });
-          }
-          const storeDirStat = lstatSync(dirname(p.settings.store));
-          if (storeDirStat.isSymbolicLink() || !storeDirStat.isDirectory()) {
-            throw new CliError("settings.invalid", `${dirname(p.settings.store)} is not a real directory`, { exitCode: EXIT_FAIL });
-          }
-          try {
-            const storeStat = lstatSync(p.settings.store);
-            if (storeStat.isSymbolicLink() || !storeStat.isFile()) {
-              throw new CliError("settings.invalid", `${p.settings.store} is not a regular file`, { exitCode: EXIT_FAIL });
-            }
-          } catch (error) {
-            if ((error as { code?: unknown }).code !== "ENOENT") throw error;
-          }
-          if (wasRunning) stopService(ctx.serviceCtx, p);
-          const tmpStore = `${p.settings.store}.restore-${process.pid}-${randomBytes(4).toString("hex")}`;
-          try {
-            const copyBytes = new Uint8Array(readFileSync(copy.path));
-            stageFileExclusive(tmpStore, copyBytes, 0o600);
-            renameSync(tmpStore, p.settings.store);
-            for (const side of [`${p.settings.store}-wal`, `${p.settings.store}-shm`]) {
-              try {
-                const s = lstatSync(side);
-                if (s.isFile() && !s.isSymbolicLink()) rmSync(side, { force: true });
-              } catch {
-                // Absent.
-              }
-            }
-            restoredStores.push(p.name);
-          } catch (error) {
-            rmSync(tmpStore, { force: true });
-            throw error;
-          }
-          if (wasRunning) {
-            startService(ctx.serviceCtx, p);
-            restarted.push(p.name);
+    for (const { p, copy, on, running, tooNew } of plans) {
+      if (tooNew) {
+        (ctx.restoreStore ? off.noCopy : off.newerStore).push(p.name);
+        continue;
+      }
+      try {
+        if (copy === null) {
+          if (running && restartRunningService(ctx.serviceCtx, p)) restarted.push(p.name);
+          else if (running) {
+            off.start.push(p.name);
+            failed ??= new CliError("server.failed", "avioos did not start again", { exitCode: EXIT_FAIL });
           }
           continue;
         }
+        putStoreBack(p.settings.store, copy.path);
+        restoredStores.push(p.name);
+        if (on) {
+          startService(ctx.serviceCtx, p);
+          restarted.push(p.name);
+        } else {
+          off.start.push(p.name);
+        }
+      } catch (error) {
+        failed ??= error;
+        (copy !== null && !restoredStores.includes(p.name) ? off.newerStore : off.start).push(p.name);
       }
-
-      const fmt = readStoreFormat(p.settings.store);
-      if (fmt !== null && fmt > maxFormat) {
-        stopService(ctx.serviceCtx, p);
-        stoppedIncompatible.push(p.name);
-        continue;
-      }
-      if (wasRunning && restartRunningService(ctx.serviceCtx, p)) restarted.push(p.name);
     }
 
     for (const p of listProfiles(ctx.profileEnv)) {
       if (p.kind !== "local") continue;
-      logProfileEvent(p, `system rollback: ${ctx.currentVersion} -> ${targetVersion} (store=${ctx.restoreStore ? "put back" : "kept"})`, ctx.now);
+      logProfileEvent(p, `system rollback: ${ctx.currentVersion} -> ${targetVersion} (store=${restoredStores.includes(p.name) ? "put back" : "kept"})`, ctx.now);
     }
+    if (failed !== null) throw withOff(failed, off);
 
     return {
       from: ctx.currentVersion,
       to: targetVersion,
       store: ctx.restoreStore ? "put back" : "kept",
       restarted,
-      stoppedIncompatible,
       restoredStores,
+      off,
     };
   });
 }

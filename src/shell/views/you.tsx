@@ -606,7 +606,7 @@ function YouOverview() {
                 <>
                   <p>
                     {update.managed === "homebrew"
-                      ? `Update available: avioos ${update.available.version} — run brew upgrade avioos.`
+                      ? `Update available: avioos ${update.available.version} — run brew upgrade avioos, then avioos start.`
                       : `Update available: avioos ${update.available.version}`}
                   </p>
                   <Button kind="plain" onClick={() => setUpdating(true)}>

@@ -470,23 +470,25 @@ async function runPrivacyGate(
   }
   checks.push({ name: "signin_settings_agent_ban", ok: signInOk, detail: signInDetail });
 
-  // 4. Governed-secret grant list + child grant excluded (with positive control without `also`).
-  const govControl = await kernel.reading(async tx => {
-    const vault = await tx.placeByUrn("vault");
-    return vault === null ? { atoms: [] } : tx.findAs(built.adminId, "atom.get", vault.id, 20, undefined, undefined, "all");
-  });
-  const govRes = await kernel.reading(async tx => {
+  // 4. Governed-secret grant list + child grant excluded at both kernel (`SC10`/`#261` ID-named types) and server `also` (`governedSecret`) layers.
+  const govCheck = await kernel.reading(async tx => {
     const also = await makeAlso(tx, { asAgent: false });
     const vault = await tx.placeByUrn("vault");
-    return vault === null ? { atoms: [] } : tx.findAs(built.adminId, "atom.get", vault.id, 20, also, undefined, "all");
+    const listPlace = await tx.place(built.governedSecretListId);
+    const grantPlace = await tx.place(built.governedSecretGrantId);
+    const alsoBlocksList = listPlace !== null && !(await also(listPlace));
+    const alsoBlocksGrant = grantPlace !== null && !(await also(grantPlace));
+    const rawRes = vault === null ? { atoms: [] } : await tx.findAs(built.adminId, "atom.get", vault.id, 20, undefined, undefined, "all");
+    const filteredRes = vault === null ? { atoms: [] } : await tx.findAs(built.adminId, "atom.get", vault.id, 20, also, undefined, "all");
+    return { alsoBlocksList, alsoBlocksGrant, rawRes, filteredRes };
   });
-  const controlHit = govControl.atoms.some(a => a.id === built.governedSecretListId);
-  const govLeak = govRes.atoms.some(a => a.id === built.governedSecretListId || a.id === built.governedSecretGrantId);
-  const govOk = controlHit && !govLeak;
+  const rawLeak = govCheck.rawRes.atoms.some(a => a.id === built.governedSecretListId || a.id === built.governedSecretGrantId);
+  const filteredLeak = govCheck.filteredRes.atoms.some(a => a.id === built.governedSecretListId || a.id === built.governedSecretGrantId);
+  const govOk = govCheck.alsoBlocksList && govCheck.alsoBlocksGrant && !rawLeak && !filteredLeak;
   checks.push({
     name: "governed_secret_excluded",
     ok: govOk,
-    detail: `control=${controlHit ? "found" : "missing"}, filtered=${govLeak ? "LEAKED" : "excluded"}`,
+    detail: `also=${govCheck.alsoBlocksList && govCheck.alsoBlocksGrant ? "blocked" : "LEAKED"}, raw=${rawLeak ? "LEAKED" : "excluded"}, filtered=${filteredLeak ? "LEAKED" : "excluded"}`,
   });
 
   // 5. Rank-stability oracle probe (SR7/SR12): assert expected visible slug IS found before

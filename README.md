@@ -110,7 +110,10 @@ Update — a Homebrew install is updated by Homebrew, not by `avioos update` (wh
 
 ```sh
 brew upgrade avioos
+avioos start
 ```
+
+`avioos start` starts the new version in place of the one that runs.
 
 Remove it — run `avioos uninstall` first, so the background service (and, on macOS, its system registrations) goes with it; it keeps your profile data and keys (pass `--remove-data` to remove those too). Then remove the program, and the tap if you like (`brew untap fnetai/tap`):
 
@@ -131,7 +134,7 @@ docker run --rm ghcr.io/fnetai/avioos:beta --version
 Run as a server behind a TLS-terminating reverse proxy (mount a persistent `/data` volume owned by uid `65532`, mount a 64-hex-character installation key file readable by uid `65532` and not world-readable — `0400` owned by `65532` or `0440` `root:65532` — via `AVIOOS_KEY_FILE`, and set `AVIOOS_ORIGIN`, `AVIOOS_HOSTS`, and `AVIOOS_FRONT` to your proxy's IP/CIDR, or mount `AVIOOS_CERT` and `AVIOOS_CERT_KEY` to terminate TLS directly per `A41`–`A43` and `DI12`):
 
 ```sh
-docker run --rm \
+docker run --rm --name avioos --stop-timeout 60 \
   -p 127.0.0.1:4280:4280 \
   -v avioos-data:/data \
   -v /path/to/avioos.key:/run/secrets/avioos_key:ro \
@@ -150,9 +153,14 @@ Update:
 
 ```sh
 docker pull ghcr.io/fnetai/avioos:beta
+docker stop avioos
 ```
 
-Remove: stop and remove the container (`docker rm -f <container>`), and remove the volume (`docker volume rm avioos-data`) only if you want to delete stored data.
+Then run the container again with the `docker run` command above (if it was not started with `--rm`, remove the stopped container with `docker rm avioos` first).
+
+Stop: `docker stop avioos` lets avioos finish what it is doing first, for up to the 60 seconds said above (Docker gives 10 where nothing is said).
+
+Remove: stop the container and remove it (`docker rm avioos`, where it was not started with `--rm`), and remove the volume (`docker volume rm avioos-data`) only if you want to delete stored data.
 
 ### Release verification keys & checksums (DI11)
 
