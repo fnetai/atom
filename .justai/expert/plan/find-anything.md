@@ -148,7 +148,7 @@ Every stage obeys the six principles fixed in Epic #233:
 
 ## 1. Today (verified against `main` at `b9d9265`)
 
-### 1.1 Store schema and write path (SQLite Format 12 & PostgreSQL)
+### 1.1 Store schema and write path (SQLite Formats 12–13 & PostgreSQL)
 
 | Component | SQLite (`src/kernel/store.ts`, `src/kernel/kernel.ts`) | PostgreSQL (`src/kernel/postgres.ts`) |
 | --- | --- | --- |
@@ -158,7 +158,7 @@ Every stage obeys the six principles fixed in Epic #233:
 | Body text word index (`SR4`, `SR5`) | `atom_text` FTS5 virtual table (`body, content='', contentless_delete=1, prefix='3', tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'"`) + `atom_text_row (id, row)` + `atom_ix_text_row` | `atom_text (id, seq bigint, tsv tsvector)` with GIN index `atom_text_ix_tsv` (bounded tokens `<= 2,000` UTF-8 bytes via `pgTokensOf` + `array_to_tsvector`) |
 | Type search sweep state (`SR5`) | `type_search (type, fingerprint)` `STRICT, WITHOUT ROWID`; async sweeper `src/server/search/sweep.ts` using bounds in `src/kernel/text.ts` (`SWEEP_ATOMS_LIMIT = 1000`, `SWEEP_TEXT_BYTES = 4 MiB`, `SWEEP_DOC_BYTES = 64 MiB`) | `type_search (type text COLLATE "C", fingerprint text COLLATE "C")` PK `(type)` |
 | Secret exclusion (`SC12`, `W14`) | `SECRET_FOLDERS` (`src/server/atoms.ts`: `sign-in`, `sessions`, `tokens`, `idps`, `uploads`, `archives`, `firings`, `runs`, `vault`, `agents`, `held`) excluded on write and filtered on read | Identical exclusion and read-time check |
-| Recent Format & Files progress (`the-files.md`) | **Format 12** (`FL5`–`FL9` and `FL10` Part 3, built in `#248`): closed 5-URN allowlist (`type/atom.file`, `.markdown`, `.text`, `.json`, `.yaml`) + bounded `doc.fields` frontmatter projection. MCP file tools (`FL11`–`FL12`, built in `#250`). Part 1 evaluation harness (`#235`) + `FL9` `files` slice built in `bench/find-eval/` (`#246`, `#249`). **Pending:** Format 13 (`FL10` Part 5 / `FL14`, reserved `@avioos` scope). | Same Format 12 and pending Format 13 steps (`FL9`, `FL10`). |
+| Recent Format & Files progress (`the-files.md`) | **Format 12** (`FL5`–`FL9` and `FL10` Part 3, built in `#248`): closed 5-URN allowlist (`type/atom.file`, `.markdown`, `.text`, `.json`, `.yaml`) + bounded `doc.fields` frontmatter projection. MCP file tools (`FL11`–`FL12`, built in `#250`). Part 1 evaluation harness (`#235`) + `FL9` `files` slice built in `bench/find-eval/` (`#246`, `#249`). **Format 13** (`FL10` Part 5 / `FL14`, built in `#254`): reserved `@avioos` scope and built-in Text/JSON/YAML apps. | Same Format 12 and Format 13 steps (`FL9`, `FL10`, `FL14`). |
 
 ### 1.2 Query pipeline, ranking, limits, and doors
 
@@ -771,7 +771,7 @@ to a package or takes from one. A hostile process can go around them (`PK14`).
 | `FL17` (`[[links]]` and `atom_links`, deferred post-Part 6) | `doc.links: Array<{ target_id, label? }>` (`<= 500`/note) and planned `atom_links` | **Proposed adjustment for the Files chapter:** introduce `atom_edge(from_id, to_id, kind, weight)` **once** in Part 3 (covering `parent`, `link`, `ref`, `trigger`; excluding `share` and `run`) instead of creating a separate `atom_links` table first and migrating it later. |
 | `PK1`–`PK19` (package store, trust, install copies, audit) | Repository keys (`PK1`–`PK6`), reader tokens (`PK7`), pinned fingerprints (`PK8`), safe fetch (`PK9`), source-bound deps (`PK10`), archive copy outside registry (`PK11`), consent/proof (`PK13`), full trust (`PK14`), updates (`PK15`), marks (`PK17`), policy (`PK18`), audit (`PK19`) | Qdrant (`#239`) uses the package store instead of `avioos vector install`. Package Store Part 6 must address `G19`/`G18`/`G21` size bounds (`10 MiB` compressed / `128 MiB` unpacked / `1 GiB` free-space floor) without raising `G19`/`G18` globally for unprivileged `role/publisher` uploads (`G8`), POSIX `ustar` packaging + `chmod 0700`, and how Atom and a package's process speak (Open decision 4). |
 | `PK20`–`PK22` (manifest, activation, built-ins) | `contributes` schema (Package Store Part 1), activation events (`PK21`), built-ins through same door (`PK22`), find contribution points (Package Store Part 6) | Package-store search is find's first real customer (all bound sources, locally). `#237`–`#239` wait for Package Store Part 6; `#236` prepares the core lexical/RRF seam. |
-| Store formats | Format 12 (`FL9`, built), Format 13 (`FL10` Part 5 / `FL14`, pending) | Derived tables for Parts 3 and 4 take the **next free format numbers** (starting at **Format 14+**), never colliding with Formats 12–13 (see Open decision #2 on core schema vs. package-owned DB). |
+| Store formats | Format 12 (`FL9`, built), Format 13 (`FL10` Part 5 / `FL14`, built) | Derived tables for Parts 3 and 4 take the **next free format numbers** (starting at **Format 14+**), never colliding with Formats 12–13 (see Open decision #2 on core schema vs. package-owned DB). |
 
 ### 7.4 Staged PR roadmap
 

@@ -579,6 +579,16 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     expect(bobApp.apps).toBe(true);
     await eveReg.expectNone(150);
 
+    // LV5, FL14, SH16: entry-level `builtin:disabled` mark alone (without touching `app:*`) notifies Bob (`apps: true`) and not Eve.
+    const disabledMark = await atom.kernel.create({ parent_id: entry.id, doc: { name: "builtin:disabled", type: "registry.mark", disabled: true } });
+    const bobDisabled = await bobReg.next();
+    expect(bobDisabled.apps).toBe(true);
+    await eveReg.expectNone(150);
+    await atom.kernel.remove(disabledMark.id);
+    const bobReenabled = await bobReg.next();
+    expect(bobReenabled.apps).toBe(true);
+    await eveReg.expectNone(150);
+
     bobReg.close();
     eveReg.close();
     await Promise.all([bobReg.waitClose(), eveReg.waitClose()]);

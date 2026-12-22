@@ -1,5 +1,14 @@
 {
-  "text@1.0.0": "sha256-dcb42cb612fa70b240c49b8f01124d20c40728150f061795a5a8c98e0e494898",
-  "json@1.0.0": "sha256-8ed63e3ed8fbf2fb3a3f69befb257a4d7a4ae07af29b989c0203282983c1e6a5",
-  "yaml@1.0.0": "sha256-aa3601fbc02dfa1a143ba83f2660d2bdf82aa44153e6fad1f7b447d5f6e7defe"
+  "text@1.0.0": {
+    "archive": "sha256-dcb42cb612fa70b240c49b8f01124d20c40728150f061795a5a8c98e0e494898",
+    "manifest": "sha256-dedff88ac2800eacecb84daf1265c8f42724099f9f31bbfc314ed529e5ddd062"
+  },
+  "json@1.0.0": {
+    "archive": "sha256-8ed63e3ed8fbf2fb3a3f69befb257a4d7a4ae07af29b989c0203282983c1e6a5",
+    "manifest": "sha256-19a919a9e7d79fac1166a54d81437391ca27e0f9d86c84483f50d6c52320003b"
+  },
+  "yaml@1.0.0": {
+    "archive": "sha256-aa3601fbc02dfa1a143ba83f2660d2bdf82aa44153e6fad1f7b447d5f6e7defe",
+    "manifest": "sha256-3ca59e8ee979322572ea35a61f5f78575cea985ded342fa3e2dcd976146b8561"
+  }
 }
