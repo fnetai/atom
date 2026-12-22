@@ -88,7 +88,6 @@ export function startProcess(folder: string, code: Uint8Array, on: { message(mes
         rmSync(folder, { recursive: true, force: true });
       } catch {
         // What it left may refuse to go (a folder it made read-only): it is gone all the same, and who waits for it is told.
-        // A later start tries again, as with what a crash left.
       }
       leave();
       gone();
