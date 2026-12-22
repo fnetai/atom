@@ -4,6 +4,21 @@ Changes to avioos written for people as each change is made (RT10).
 Each user-visible pull request adds a fragment file under `changes/` (never editing this file directly).
 At each beta, `scripts/release/train.ts --fold` folds `changes/*.md` under `## <beta>` and removes the consumed fragments; at each stable release, the beta sections since the last stable move under `## <stable>`.
 
+## 0.1.0-beta.10
+
+Fixes: #272, #276, #277, #284
+
+- If you come from beta.9, there is nothing special to do before or after this update: your data keeps its format. If you come from beta.8 or older, read the notes of beta.9 first: they say what to do.
+- `avioos update` now says what it is doing while it works: that it looks for a newer version, which one it found, how far the download is (in a terminal), that it checks it and puts it in place, and which avioos it restarts. If your computer refuses to restart one, it says so and what to run, and goes on with the others. With `--json` it says only the result, as before, and names in `not_restarted` each profile that could not be restarted, or of which the computer does not say whether it runs.
+- If you update to this version with `avioos update`, the avioos you have now still does the work, so you see almost nothing until it is done. From the next `avioos update` on, you see each step. An update from avioos's own page looks as it did before.
+- An avioos that you run yourself with `avioos serve` is not restarted by `avioos update`, as before, and is not named by it: stop it and start it again.
+- `avioos rollback` now says what it is doing while it works: that it checks the version that was there before, which one it goes back to, which avioos it stops or restarts and how long that can take, and what it starts again. With `--store` it also says whose data it puts back and from when that copy is.
+- `avioos rollback --store` now puts back an older copy of your data only where the older avioos cannot open the data you have. Before, it could put back a copy from an earlier update, and everything since then was lost. It tells you what happens to the data of each avioos before you agree, stops all of them before it decides, and never puts a copy back when it is in doubt. This holds from this version on: if you go back to beta.9, do not run `avioos rollback --store` there.
+- After `avioos rollback`, every avioos that is off and has data is now named, and one that the newer version could not start any more is started again if the older version can open its data. An avioos that you run yourself with `avioos serve` is left running, and that is said: stop it and start it again. If `--store` would have to replace its data, nothing is changed, and you are asked to stop it first.
+- The install command now says what it does and, in a terminal, shows how far the download is. A download that no longer moves is given up after 30 seconds instead of hanging; nothing is installed then, and you can try again.
+- In the container, avioos now clears away what is left of a program that a flow started in the background, once that program has ended. Before, these leftovers (ended programs that still stand in the list of processes) stayed until the container was started again. A program that still runs is not ended by this.
+- On Linux, `avioos status` now says so when the computer does not let avioos keep track of the programs that flows leave in the background.
+
 ## 0.1.0-beta.9
 
 Fixes: #162, #193, #256, #261, #264

@@ -1,1 +1,0 @@
-- The install command now says what it does and shows how far the download is, and a download that no longer moves is given up after 30 seconds instead of hanging.
