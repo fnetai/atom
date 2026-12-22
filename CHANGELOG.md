@@ -4,6 +4,18 @@ Changes to avioos written for people as each change is made (RT10).
 Each user-visible pull request adds a fragment file under `changes/` (never editing this file directly).
 At each beta, `scripts/release/train.ts --fold` folds `changes/*.md` under `## <beta>` and removes the consumed fragments; at each stable release, the beta sections since the last stable move under `## <stable>`.
 
+## 0.1.0-beta.10
+
+Fixes: #272, #276, #277
+
+- `avioos update` now says what it is doing while it works: that it looks for a newer version, which one it found, how far the download is, that it checks it and puts it in place, and which avioos it restarts. If one could not be restarted, it says so and what to run, and goes on with the others. With `--json` it says only the result, as before, and names such a profile in `not_restarted`.
+- The update to this version is still done by the avioos you have now, so it says nothing while it works. The next one does.
+- `avioos rollback` now says what it is doing while it works: that it checks the version that was there before, which one it goes back to, which avioos it stops and how long that can take, whose data it puts back and from when that copy is, and what it starts again.
+- The install command now says what it does and shows how far the download is, and a download that no longer moves is given up after 30 seconds instead of hanging.
+- In the container, avioos now clears away what is left of a program that a flow started in the background, once that program has ended. Before, these leftovers stayed in the container's list of processes until it was started again.
+- On Linux, `avioos status` now says so when the computer does not let avioos keep track of the programs that flows leave in the background.
+- If you come from beta.8 or older, read the notes of beta.9 first: they say what to do before and after the update.
+
 ## 0.1.0-beta.9
 
 Fixes: #162, #193, #256, #261, #264
