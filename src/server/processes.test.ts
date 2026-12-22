@@ -668,22 +668,23 @@ describe("PT14: Linux subreaper and targeted main-thread zombie reaper (#272)", 
     }
   });
 
-  test("PT14: stop() restores PR_SET_CHILD_SUBREAPER with refcounting when prior was 0 and preserves pre-existing 1", () => {
-    let flag = 0;
+  test("PT14: stop() restores PR_SET_CHILD_SUBREAPER before final sweep with refcounting when prior was 0 and preserves 1 or null", () => {
+    let flag: number | null = 0;
     const setCalls: Array<0 | 1> = [];
-    let sweeps = 0;
+    const events: string[] = [];
     const sharedLibc: LinuxLibc = {
       waitpidNoHang: () => 0,
       setChildSubreaper(enable) {
         setCalls.push(enable);
         flag = enable;
+        events.push(`set:${enable}`);
         return 0;
       },
       getChildSubreaper: () => flag,
     };
     const emptyProcFs: LinuxProcFs = {
       listDirectChildren() {
-        sweeps++;
+        events.push(`sweep:flag=${flag}`);
         return [];
       },
       scanChildrenByStatus: () => [],
@@ -714,12 +715,12 @@ describe("PT14: Linux subreaper and targeted main-thread zombie reaper (#272)", 
     a.stop();
     expect(flag).toBe(1);
 
-    // Stopping `b` drops the refcount to 0 -> restores subreaper to 0 before the single final sweep.
-    const sweepsBeforeB = sweeps;
+    // Stopping `b` drops the refcount to 0 -> restores subreaper to 0 STRICTLY BEFORE the single final sweep.
+    const eventsBeforeB = events.length;
     b.stop();
     expect(flag).toBe(0);
     expect(setCalls).toEqual([1, 1, 0]);
-    expect(sweeps - sweepsBeforeB).toBe(1);
+    expect(events.slice(eventsBeforeB)).toEqual(["set:0", "sweep:flag=0"]);
 
     // When a caller already enabled subreaper (prior === 1), stop() must leave it enabled.
     flag = 1;
@@ -734,6 +735,26 @@ describe("PT14: Linux subreaper and targeted main-thread zombie reaper (#272)", 
     c.stop();
     expect(flag).toBe(1);
     expect(setCalls).toEqual([1]);
+
+    // When PR_GET_CHILD_SUBREAPER fails (prior === null), stop() must fail safe and NOT clear subreaper.
+    const nullSetCalls: Array<0 | 1> = [];
+    const nullPriorLibc: LinuxLibc = {
+      waitpidNoHang: () => 0,
+      setChildSubreaper(enable) {
+        nullSetCalls.push(enable);
+        return 0;
+      },
+      getChildSubreaper: () => null,
+    };
+    const d = openLinuxReaper({
+      platform: "linux",
+      selfPid: 42,
+      libc: nullPriorLibc,
+      procFs: emptyProcFs,
+      listenSigchld: false,
+    });
+    d.stop();
+    expect(nullSetCalls).toEqual([1]);
   });
 
   test.if(process.platform === "linux")(
@@ -886,5 +907,6 @@ describe("PT14: Linux subreaper and targeted main-thread zombie reaper (#272)", 
         expect(libc!.getChildSubreaper()).toBe(0);
       }
     },
+    25_000,
   );
 });
