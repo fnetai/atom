@@ -111,6 +111,43 @@ export function slugifyHeading(raw: string): string {
   return slug || "section";
 }
 
+/** Escapes any character outside printable ASCII (`0x20..0x7E`) in MK13 form (`‹U+XXXX›`). */
+export function escapeNonPrintableAscii(text: string): string {
+  let out = "";
+  for (const ch of text) {
+    const cp = ch.codePointAt(0)!;
+    if (cp >= 0x20 && cp <= 0x7e) {
+      out += ch;
+    } else {
+      out += `\u2039U+${cp.toString(16).toUpperCase().padStart(4, "0")}\u203A`;
+    }
+  }
+  return out;
+}
+
+/**
+ * FL16 / MK13: canonicalizes an allowed `http:`, `https:`, or `mailto:` link via `new URL()`
+ * so IDN hosts appear in punycode (`xn--...`), paths are percent-encoded, and any remaining
+ * non-ASCII or direction/control characters (such as `U+202E` in `mailto:`) render as `‹U+XXXX›`.
+ */
+export function formatDisplayLinkUrl(rawHref: string): { ok: true; href: string } | { ok: false } {
+  const cleaned = cleanUri(rawHref);
+  if (!isAllowedLinkHref(cleaned) || cleaned.startsWith("#")) return { ok: false };
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    return { ok: false };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:" && parsed.protocol !== "mailto:") {
+    return { ok: false };
+  }
+  if ((parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname === "") {
+    return { ok: false };
+  }
+  return { ok: true, href: escapeNonPrintableAscii(parsed.href) };
+}
+
 /** FL16: `<img src>` allows strictly raster `data:image/(png|jpeg|gif|webp);base64,...` (never SVG or remote tracking pixels). */
 export function isAllowedImageSrc(raw: string): boolean {
   const uri = cleanUri(raw);

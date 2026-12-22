@@ -21,7 +21,7 @@ import {
   type FieldValue,
   type FrontmatterField,
 } from "./frontmatter";
-import { createMarkdownRenderer, HEADING_ID_PREFIX, slugifyHeading } from "./sanitize";
+import { createMarkdownRenderer, formatDisplayLinkUrl, HEADING_ID_PREFIX, slugifyHeading } from "./sanitize";
 import { ensureMarkdownStyles } from "./styles";
 
 type ViewMode = "write" | "preview" | "fields";
@@ -283,11 +283,22 @@ function createMarkdownApp(container: HTMLElement, props: AppRunProps): { dispos
     lastClickedLink = null;
   }
 
-  function showExternalLinkBar(url: string, sourceLink: HTMLAnchorElement): void {
+  function showExternalLinkBar(rawHref: string, sourceLink: HTMLAnchorElement): void {
     lastClickedLink = sourceLink;
-    currentLinkUrl = url;
-    linkPrompt.textContent = `This link goes to ${url}`;
-    linkUrlInput.value = url;
+    const formatted = formatDisplayLinkUrl(rawHref);
+    if (!formatted.ok) {
+      currentLinkUrl = "";
+      linkPrompt.textContent = "This link is not a valid address.";
+      linkUrlInput.value = "";
+      linkUrlInput.hidden = true;
+      linkCopyBtn.hidden = true;
+      linkBar.hidden = false;
+      linkCloseBtn.focus();
+      return;
+    }
+    currentLinkUrl = formatted.href;
+    linkPrompt.textContent = "This link goes to";
+    linkUrlInput.value = formatted.href;
     linkUrlInput.hidden = false;
     linkCopyBtn.hidden = false;
     linkCopyBtn.textContent = "Copy";
@@ -438,12 +449,15 @@ function createMarkdownApp(container: HTMLElement, props: AppRunProps): { dispos
   }
 
   function assignHeadingIds(): void {
-    const used = new Map<string, number>();
+    const taken = new Set<string>();
     for (const heading of previewContent.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
       const base = slugifyHeading(heading.textContent ?? "");
-      const count = (used.get(base) ?? 0) + 1;
-      used.set(base, count);
-      const slug = count === 1 ? base : `${base}-${count}`;
+      let slug = base;
+      let n = 2;
+      while (taken.has(slug)) {
+        slug = `${base}-${n++}`;
+      }
+      taken.add(slug);
       heading.id = `${HEADING_ID_PREFIX}${slug}`;
     }
   }

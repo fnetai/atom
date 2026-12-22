@@ -12,7 +12,13 @@ import {
   serializeWithFrontmatter,
   splitFrontmatter,
 } from "../../apps/markdown/frontmatter";
-import { isAllowedImageSrc, isAllowedLinkHref, slugifyHeading } from "../../apps/markdown/sanitize";
+import {
+  escapeNonPrintableAscii,
+  formatDisplayLinkUrl,
+  isAllowedImageSrc,
+  isAllowedLinkHref,
+  slugifyHeading,
+} from "../../apps/markdown/sanitize";
 import type { Id } from "../../contract/model";
 import { BUILTIN_APPS } from "./apps/builtin";
 import { compileBuiltinApps } from "./apps/builtin-macro";
@@ -207,6 +213,20 @@ describe("FL16: @avioos/markdown frontmatter, sanitizer URI guards, budget, and 
     expect(slugifyHeading("Security Check")).toBe("security-check");
     expect(slugifyHeading("  Hello, World! (2026)  ")).toBe("hello-world-2026");
     expect(slugifyHeading("!!!")).toBe("section");
+
+    // FL16 / MK13: URL canonicalization exposes IDN punycode, percent-encodes paths, escapes non-ASCII/BiDi in mailto, and refuses invalid URLs.
+    expect(formatDisplayLinkUrl("https://ex\u0430mple.com/a\u202Eb")).toEqual({
+      ok: true,
+      href: "https://xn--exmple-4nf.com/a%E2%80%AEb",
+    });
+    const mailtoBidi = formatDisplayLinkUrl("mailto:user\u202E@example.com");
+    expect(mailtoBidi).toEqual({
+      ok: true,
+      href: "mailto:user%E2%80%AE@example.com",
+    });
+    expect(escapeNonPrintableAscii("a\u202Eb\u0430")).toBe("a\u2039U+202E\u203Ab\u2039U+0430\u203A");
+    expect(formatDisplayLinkUrl("https://[::1")).toEqual({ ok: false });
+    expect(formatDisplayLinkUrl("http://")).toEqual({ ok: false });
   });
 
   test("FL13, FL16, DI14, UX4: @avioos/markdown archive is deterministic, <= 512 KiB gzipped, and icon meets WCAG AA", () => {
@@ -297,6 +317,9 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
       '<a href="data:text/html,<script>window.__xss=1</script>">Data link</a>',
       '<a href="blob:https://example.com/abc">Blob link</a>',
       '<a href="mailto:user@example.com">Mail link</a>',
+      '<a href="https://ex\u0430mple.com/a\u202Eb">Homograph link</a>',
+      '<a href="mailto:user\u202E@example.com">BiDi mail link</a>',
+      '<a href="https://[::1">Broken URL link</a>',
       '<a href="#security-check">Anchor link</a>',
       '<a href="#deep-section">Deep link</a>',
       '<a href="#missing-part">Missing anchor</a>',
@@ -306,6 +329,12 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
       "",
       "- [x] Checked item",
       "- [ ] Open item",
+      "",
+      "## A",
+      "",
+      "## A",
+      "",
+      "## A 2",
       "",
       ...Array.from({ length: 30 }, (_, i) => `Spacer paragraph ${i + 1}.\n`),
       "## Deep Section",
@@ -571,7 +600,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
       origin: window.origin,
     })`);
     expect(httpsClick).toEqual({
-      prompt: "This link goes to https://example.com/docs",
+      prompt: "This link goes to",
       urlVal: "https://example.com/docs",
       copyVisible: true,
       origin: "null",
@@ -583,18 +612,35 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     await evalInAppFrame(`document.querySelector('[data-role="link-close"]').click()`);
     expect(await waitFor(`document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
 
+    // 1b. Homograph Cyrillic + BiDi U+202E http(s) link displays canonical punycode + percent-encoded path.
+    await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'Homograph link').click()`);
+    expect(
+      await waitFor(`!document.querySelector('[data-role="link-bar"]').hidden && document.querySelector('[data-role="link-url"]').value === 'https://xn--exmple-4nf.com/a%E2%80%AEb'`),
+    ).toBe(true);
+
+    // 1c. BiDi U+202E inside mailto: is percent-encoded (pure printable ASCII, never raw BiDi override).
+    await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'BiDi mail link').click()`);
+    expect(
+      await waitFor(`!document.querySelector('[data-role="link-bar"]').hidden && document.querySelector('[data-role="link-url"]').value === 'mailto:user%E2%80%AE@example.com'`),
+    ).toBe(true);
+
+    // 1d. Invalid URL (`https://[::1`) refuses Copy and explains it is not a valid address.
+    await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'Broken URL link').click()`);
+    expect(
+      await waitFor(`!document.querySelector('[data-role="link-bar"]').hidden && document.querySelector('[data-role="link-prompt"]').textContent === 'This link is not a valid address.' && document.querySelector('[data-role="link-copy"]').hidden && document.querySelector('[data-role="link-url"]').hidden`),
+    ).toBe(true);
+    await evalInAppFrame(`document.querySelector('[data-role="link-close"]').click()`);
+    expect(await waitFor(`document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
+
     // 2. Click mailto: link -> shows mailto address and Escape closes it.
     await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'Mail link').click()`);
     expect(await waitFor(`!document.querySelector('[data-role="link-bar"]').hidden && document.querySelector('[data-role="link-url"]').value === 'mailto:user@example.com'`)).toBe(true);
     await evalInAppFrame(`document.querySelector('[data-role="link-bar"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
     expect(await waitFor(`document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
 
-    // 3. Click #deep-section -> prefixed heading ID `md-h-deep-section`, scrolls preview without opening link bar.
-    const headingIds = await evalInAppFrame<{ h1: string; h2: string }>(`({
-      h1: document.querySelector('[data-role="preview-content"] h1').id,
-      h2: document.querySelector('[data-role="preview-content"] h2').id,
-    })`);
-    expect(headingIds).toEqual({ h1: "md-h-security-check", h2: "md-h-deep-section" });
+    // 3. Collision-free heading IDs (`A`, `A`, `A 2` -> `md-h-a`, `md-h-a-2`, `md-h-a-2-2`) and `#deep-section` scroll.
+    const headingIds = await evalInAppFrame<string[]>(`[...document.querySelectorAll('[data-role="preview-content"] h1, [data-role="preview-content"] h2')].map(h => h.id)`);
+    expect(headingIds).toEqual(["md-h-security-check", "md-h-a", "md-h-a-2", "md-h-a-2-2", "md-h-deep-section"]);
     await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'Deep link').click()`);
     expect(await waitFor(`document.querySelector('[data-role="preview-content"]').scrollTop > 0`)).toBe(true);
     expect(await evalInAppFrame<boolean>(`document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
