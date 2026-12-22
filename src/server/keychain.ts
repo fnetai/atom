@@ -3,6 +3,7 @@
 
 import { isAbsolute } from "node:path";
 import { AtomError } from "../../contract/model";
+import { spawnSync } from "../process/spawn";
 
 /** DI3: keychain service name shared across all avioos profiles. */
 export const KEYCHAIN_SERVICE = "avioos";
@@ -36,7 +37,7 @@ export type SecurityRunner = (args: string[], stdin?: string) => SecuritySpawnRe
 
 function defaultSecurityRunner(args: string[], stdin?: string): SecuritySpawnResult {
   try {
-    const ran = Bun.spawnSync(["/usr/bin/security", ...args], {
+    const ran = spawnSync(["/usr/bin/security", ...args], {
       stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
       stdout: "pipe",
       stderr: "pipe",

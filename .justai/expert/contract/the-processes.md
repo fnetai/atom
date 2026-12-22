@@ -8,18 +8,18 @@ tags:
   - distribution
 
 summary: |
-  Processes, Part 2 (decided, not built yet; issue #270, closing #272): rules PT1, PT2, PT3, PT12,
-  and PT13 to PT16 for tracking, ending, and recovering whole process trees started by Atom. Part 1
-  (F6 clean end, #256/#263) is already built; PT4 to PT11 (cgroups, limits, output, Activity
-  Processes UI, and services) come in Parts 3 to 5 per `../plan/processes.md`. Defines in-memory
-  process records without OS PIDs or host paths (PT1), OS-native whole-tree following (PT2),
-  ordered post-F6 and self-exit tree cleanup with DI5 `stopSeconds` (+3 s once) (PT3),
-  untrusted-input-safe crash recovery records beside `running` with boot_id, Linux pid_ns, and F5
-  stale cleanup (PT12), one process-start door with a static CI guard (PT13), Linux
-  `PR_SET_CHILD_SUBREAPER` and container PID 1 targeted main-thread zombie reaping closing #272
-  (PT14), bounded macOS `NOTE_FORK` watching with `EVFILT_USER` teardown (PT15), plain-language
-  `avioos status` fallback reporting (PT16), what each OS does not allow, planned tests, and the
-  six-PR build order.
+  Processes, Part 2 (PT13 built; PT1, PT2, PT3, PT12, PT14 to PT16 decided, not built yet; issue
+  #270, closing #272): rules PT1, PT2, PT3, PT12, and PT13 to PT16 for tracking, ending, and
+  recovering whole process trees started by Atom. Part 1 (F6 clean end, #256/#263) is already
+  built; PT4 to PT11 (cgroups, limits, output, Activity Processes UI, and services) come in Parts 3
+  to 5 per `../plan/processes.md`. Defines in-memory process records without OS PIDs or host paths
+  (PT1), OS-native whole-tree following (PT2), ordered post-F6 and self-exit tree cleanup with DI5
+  `stopSeconds` (+3 s once) (PT3), untrusted-input-safe crash recovery records beside `running`
+  with boot_id, Linux pid_ns, and F5 stale cleanup (PT12), one process-start door with a static CI
+  guard (PT13, built), Linux `PR_SET_CHILD_SUBREAPER` and container PID 1 targeted main-thread
+  zombie reaping closing #272 (PT14), bounded macOS `NOTE_FORK` watching with `EVFILT_USER`
+  teardown (PT15), plain-language `avioos status` fallback reporting (PT16), what each OS does not
+  allow, planned tests, and the six-PR build order.
 
 queries:
   # Questions
@@ -73,7 +73,7 @@ queries:
 
 # The processes
 
-**Status: decided for Processes, Part 2 (`PT1`, `PT2`, `PT3`, `PT12`, and `PT13` to `PT16` — issue #270, closing #272); not built yet.**
+**Status: `PT13` is built (`src/process/spawn.ts`, `src/server/processes.test.ts`); `PT1`, `PT2`, `PT3`, `PT12`, `PT14`, `PT15`, and `PT16` are decided for Processes, Part 2 (issue #270, closing #272) and not built yet.**
 Part 1 (the clean end of `F6`, issue #256, merged in #263) is already built (`the-flows-atom-runs.md`).
 Rules `PT4` to `PT11` (Linux cgroups, memory/process limits, process output, Activity › Processes tree UI, and managed services) remain proposals in `../plan/processes.md` until Parts 3 to 5 take them. All OS trial measurements live in `../plan/processes.md` (#271).
 
@@ -106,7 +106,7 @@ The words: a **root process** is a process Atom started directly (today a flow's
 
 ## The rules
 
-Decided for the new Atom (kind new). None of `PT1`–`PT3`, `PT12`, or `PT13`–`PT16` is built yet; each rule names the exact tests that will verify it when built.
+Decided for the new Atom (kind new). `PT13` is built and tested; `PT1`–`PT3`, `PT12`, and `PT14`–`PT16` are not built yet, and each rule names the exact tests that will verify it when built.
 
 | Rule | |
 | --- | --- |
@@ -158,7 +158,7 @@ Each rule will have automated tests carrying its exact rule id when built:
 
 Built as six small pull requests in order, each useful on its own:
 
-1. **(a) One spawn door and its guard (`PT13`):** `src/process/spawn.ts`, routing every production spawn in `src/` through it, and the static CI guard test.
+1. **(a) One spawn door and its guard (`PT13`, built):** `src/process/spawn.ts`, routing every production spawn in `src/` through it, and the static CI guard test.
 2. **(b) Linux subreaper and targeted zombie reaper (`PT14`, Linux `PT16`, closes #272):** `PR_SET_CHILD_SUBREAPER` + container PID 1 unconditional `waitpid` binding, main-thread targeted reaper skipping `directPids`, Linux `avioos status` probe, and regression tests proving zero zombies and zero `ECHILD` races.
 3. **(c) Process records and tree following without the watcher (`PT1`, `PT2`, macOS `PT16`):** in-memory `PT1` records (live + 100 ended), macOS flavor 17 `p_uniqueid`/`p_puniqueid` + `sysctl` ancestor lookup + fallback, Linux `/proc/<pid>/stat` + positive `HOME`/`cwd` adopted-orphan attribution, and macOS `avioos status` probe.
 4. **(d) Whole-tree end and `DI5` stop time (`PT3`, `DI5`):** ordered ≤ 3-pass cleanup after `F6` grace and on self-exit, parent-before-child signalling with identity re-verification (and Linux `pidfd`), post-`PT3` cleanup ordering, and `+ 3 s` once in `stopSeconds`.
