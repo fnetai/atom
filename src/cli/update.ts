@@ -590,6 +590,8 @@ export interface RollbackContext {
   serviceCtx: ServiceContext;
   profileEnv: ProfileEnv;
   restoreStore: boolean;
+  /** Told each step as it begins, for a person who waits. */
+  onStep?: (step: UpdateStep) => void;
   /** Optional version probe for previous binary (defaults to executing `<prev> --version --json`). */
   probeVersion?: (binPath: string) => string;
   /** Maximum store format supported by previous binary (defaults to current `FORMAT`). */
@@ -635,7 +637,7 @@ export function probePreviousFormat(binPath: string, runner: CommandRunner): num
 /** Validates preconditions for `avioos rollback` before prompting the user (including macOS codesign pre-probe!). */
 export function precheckRollback(
   ctx: Pick<RollbackContext, "env" | "execPath" | "binaryChannel" | "isHomebrew" | "isManaged"> &
-    Partial<Pick<RollbackContext, "platform" | "serviceCtx" | "appleTeamId">>,
+    Partial<Pick<RollbackContext, "platform" | "serviceCtx" | "appleTeamId" | "onStep">>,
 ): string {
   if (ctx.isHomebrew ?? isHomebrewPath(ctx.execPath, ctx.env)) {
     throw new CliError("update.homebrew", "avioos was installed via Homebrew; roll back through Homebrew", { exitCode: EXIT_FAIL });
@@ -643,6 +645,7 @@ export function precheckRollback(
   if (ctx.isManaged ?? isManagedInstall(ctx.env)) {
     throw new CliError("update.managed", "avioos is managed externally; roll back its image tag", { exitCode: EXIT_FAIL });
   }
+  ctx.onStep?.({ at: "checking_previous" });
   const platform = ctx.platform ?? process.platform;
   if (platform === "darwin") {
     const layout = resolveMacBundle(ctx.execPath);
@@ -772,11 +775,16 @@ function putStoreBack(store: string, copy: string): void {
  */
 export function performRollback(ctx: RollbackContext): RollbackOutcome {
   return withUpdateLockSync(ctx.env, ctx.platform, () => {
-    const prevBin = precheckRollback(ctx);
+    // Said already, by the one who looked before asking the person.
+    const prevBin = precheckRollback({ ...ctx, onStep: undefined });
 
     const targetVersion = ctx.probeVersion ? ctx.probeVersion(prevBin) : defaultProbeVersion(prevBin, ctx.serviceCtx.runner);
     const maxFormat = ctx.previousMaxFormat ?? probePreviousFormat(prevBin, ctx.serviceCtx.runner);
 
+    const say = ctx.onStep ?? (() => {});
+    // Where the wait is said before it, the service manager's own notice of it says nothing.
+    const toldAlready: ServiceContext = { ...ctx.serviceCtx, notice: () => {} };
+    say({ at: "going_back", version: targetVersion, current: ctx.currentVersion });
     // Everything is looked at first, and everything whose store is touched is stopped, before anything is changed.
     const plans = listProfiles(ctx.profileEnv)
       .filter((p): p is LocalProfile => p.kind === "local")
@@ -788,7 +796,7 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
         // One that may run, and would go on as the newer version, is not passed over.
         if (unsure(ctx.serviceCtx, p, status)) throw new CliError("server.failed", CLI_WORDS.serviceUnknown(p.name), { exitCode: EXIT_FAIL });
         const running = status.running;
-        return { p, copy, running, on: running || serviceInstalled(ctx.serviceCtx, p), tooNew: copy === null && format !== null && format > maxFormat };
+        return { p, copy, running, seconds: secondsToStop(ctx.serviceCtx, p, status), on: running || serviceInstalled(ctx.serviceCtx, p), tooNew: copy === null && format !== null && format > maxFormat };
       });
     const stopped: typeof plans = [];
     try {
@@ -796,8 +804,10 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
         if (plan.copy === null && !plan.tooNew) continue;
         // Also one with no process right now: the new version may be failing, and be started again at any moment.
         stopped.push(plan);
-        stopService(ctx.serviceCtx, plan.p);
+        if (plan.on) say({ at: "stopping", profile: plan.p.name, seconds: plan.seconds });
+        stopService(toldAlready, plan.p);
       }
+      say({ at: "placing" });
       if (ctx.platform === "darwin") {
         const layout = resolveMacBundle(ctx.execPath)!;
         const stageDir = join(layout.bundleDir, `.avioos.rollback.${process.pid}.${randomBytes(6).toString("hex")}`);
@@ -841,6 +851,7 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
       const off: Off = { start: [], newerStore: [], noCopy: [] };
       for (const plan of stopped) {
         if (!plan.on) continue;
+        say({ at: "starting", profile: plan.p.name });
         try {
           startService(ctx.serviceCtx, plan.p);
         } catch {
@@ -863,22 +874,27 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
       }
       try {
         if (copy === null) {
-          if (running && restartRunningService(ctx.serviceCtx, p)) restarted.push(p.name);
+          const before = (seconds: number) => say({ at: "restarting", profile: p.name, seconds, waits: ctx.platform === "darwin" });
+          const refused = (reason: string) => logProfileEvent(p, `system rollback: not restarted: ${reason}`, ctx.now);
+          if (running && restartRunningService(toldAlready, p, false, { before, refused })) restarted.push(p.name);
           else if (running) {
             off.start.push(p.name);
             failed ??= new CliError("server.failed", "avioos did not start again", { exitCode: EXIT_FAIL });
           }
           continue;
         }
+        say({ at: "putting_store_back", profile: p.name, copied: copy.mtime });
         putStoreBack(p.settings.store, copy.path);
         restoredStores.push(p.name);
         if (on) {
+          say({ at: "starting", profile: p.name });
           startService(ctx.serviceCtx, p);
           restarted.push(p.name);
         } else {
           off.start.push(p.name);
         }
       } catch (error) {
+        logProfileEvent(p, `system rollback: not started again: ${error instanceof Error ? error.message : String(error)}`, ctx.now);
         failed ??= error;
         (copy !== null && !restoredStores.includes(p.name) ? off.newerStore : off.start).push(p.name);
       }

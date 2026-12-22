@@ -19,6 +19,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -280,6 +281,121 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     }
   });
 
+  test("DI10 a rollback says each step before it is done; where nothing was changed, a profile that is still ending is waited for with a word", async () => {
+    const home = join(tmpRoot, "back-says");
+    const execPath = join(home, "bin", "avioos");
+    mkdirSync(dirname(execPath), { recursive: true, mode: 0o755 });
+    writeFileSync(execPath, "newer", { mode: 0o755 });
+    writeFileSync(join(dirname(execPath), "avioos.previous"), "older", { mode: 0o755 });
+    const env = { HOME: home, XDG_DATA_HOME: join(home, "data"), XDG_CONFIG_HOME: join(home, "config"), USER: "alice" };
+    const store = join(profileDir("default", env, "linux"), "atom.db");
+    const formatOf = () => (new Database(store, { readonly: true }).query("PRAGMA user_version").get() as { user_version: number }).user_version;
+    const events: string[] = [];
+    let runs = true;
+    // How long the Atom told to stop is still there, and until when.
+    let endsIn = 0;
+    let gone = Infinity;
+    const mock = mockRunner((cmd, args) => {
+      if (cmd !== "systemctl") return { exitCode: 0 };
+      if (args[1] === "stop") {
+        events.push("[stop]");
+        if (endsIn === 0) runs = false;
+        else gone = Date.now() + endsIn;
+      }
+      if (args[1] === "show" && Date.now() >= gone) runs = false;
+      if (args[1] === "start") {
+        events.push("[start]");
+        runs = true;
+      }
+      return { exitCode: 0, stdout: args[1] === "show" ? (runs ? "ActiveState=active\nMainPID=9\n" : "ActiveState=inactive\nMainPID=0\n") : "" };
+    });
+    const ctx: DispatchContext = {
+      env,
+      platform: "linux",
+      execPath,
+      uid: 1000,
+      version: { version: "2.0.0", channel: "stable", commit: "def5678" },
+      runner: mock.runner,
+      isHomebrew: false,
+      isManaged: false,
+      isPortFree: async () => true,
+      probeVersion: () => "1.0.0",
+      previousMaxFormat: FORMAT,
+      stderrIsTTY: false,
+      writeStderr: text => events.push(`${text.split(" ")[0]} program=${readFileSync(execPath, "utf8")} store=${formatOf() - FORMAT}`),
+    };
+    expect((await dispatch(["profile", "create", "default", "--json"], ctx)).exitCode).toBe(EXIT_OK);
+    for (const [path, format] of [[store, FORMAT + 1], [`${store}.format-${FORMAT}.copy`, FORMAT]] as const) {
+      const db = new Database(path);
+      db.run(`PRAGMA user_version = ${format}`);
+      db.close();
+    }
+    const copied = new Date("2026-01-01T12:00:00Z");
+    utimesSync(`${store}.format-${FORMAT}.copy`, copied, copied);
+    mkdirSync(dirname(systemdUnitPath("default", env)), { recursive: true });
+    writeFileSync(systemdUnitPath("default", env), "[Unit]\n");
+
+    // An Atom that does not end: nothing is changed, and the second wait, before it is started again, is said as well.
+    endsIn = Infinity;
+    let clock = 0;
+    const heard: string[] = [];
+    const steps: UpdateStep[] = [];
+    const rollback = (onStep?: (step: UpdateStep) => void) =>
+      performRollback({
+        env,
+        platform: "linux",
+        execPath,
+        currentVersion: "2.0.0",
+        binaryChannel: "stable",
+        serviceCtx: { env, platform: "linux", execPath, uid: 1000, user: "alice", runner: mock.runner, now: () => (clock += 1000), notice: text => void heard.push(text) },
+        profileEnv: { env, platform: "linux", channel: "stable" },
+        restoreStore: true,
+        probeVersion: () => "1.0.0",
+        previousMaxFormat: FORMAT,
+        isHomebrew: false,
+        isManaged: false,
+        ...(onStep !== undefined ? { onStep } : {}),
+      });
+    expect(() => rollback(step => steps.push(step))).toThrow("has not stopped yet");
+    expect(steps.map(step => step.at)).toEqual(["going_back", "stopping", "starting"]);
+    expect(heard).toEqual(["avioos (default) is finishing what it is doing. This can take up to 90 seconds."]);
+    expect([readFileSync(execPath, "utf8"), formatOf()]).toEqual(["newer", FORMAT + 1]);
+
+    endsIn = 0;
+    events.length = 0;
+    expect((await dispatch(["rollback", "--store"], { ...ctx, io: scriptedIO(["rollback"]) })).exitCode).toBe(EXIT_OK);
+    expect(events).toEqual([
+      "Checking program=newer store=1",
+      "Going program=newer store=1",
+      "Stopping program=newer store=1",
+      "[stop]",
+      "Putting program=newer store=1",
+      "Putting program=older store=1",
+      "Starting program=older store=0",
+      // `avioos start` tells the one before to stop, also where none runs (DI5).
+      "[stop]",
+      "[start]",
+    ]);
+
+    // One between two starts, as the newer one fails, has no process now: that it is stopped is said too. With `--json` nothing
+    // is said, also where the stop takes longer than a person would be left without a word.
+    const newerAgain = () => {
+      writeFileSync(execPath, "newer", { mode: 0o755 });
+      const db = new Database(store);
+      db.run(`PRAGMA user_version = ${FORMAT + 1}`);
+      db.close();
+      events.length = 0;
+    };
+    newerAgain();
+    runs = false;
+    expect((await dispatch(["rollback", "--store"], { ...ctx, io: scriptedIO(["rollback"]) })).exitCode).toBe(EXIT_OK);
+    expect(events.slice(1, 4)).toEqual(["Going program=newer store=1", "Stopping program=newer store=1", "[stop]"]);
+    newerAgain();
+    endsIn = 2200;
+    expect((await dispatch(["rollback", "--store", "--yes", "--json"], ctx)).exitCode).toBe(EXIT_OK);
+    expect(events.filter(event => !event.startsWith("["))).toEqual([]);
+  });
+
   test("DI10 on macOS a profile that launchctl does not load again is named, and keeps none of the others from its restart", () => {
     const home = join(tmpRoot, "says-mac");
     const env = { HOME: home, USER: "alice" };
@@ -444,10 +560,14 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     copyDb.run(`PRAGMA user_version = ${FORMAT}`);
     copyDb.close();
 
+    let rbSaid = "";
     const rbCtx: DispatchContext = {
       ...baseCtx,
       version: { version: "2.0.0", channel: "stable", commit: "def5678" },
       previousMaxFormat: FORMAT,
+      writeStderr: text => {
+        rbSaid += text;
+      },
     };
     const rbKeep = await dispatch(["rollback", "--json"], rbCtx);
     expect(rbKeep.exitCode).toBe(EXIT_OK);
@@ -608,9 +728,26 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       if (args[1] === "start") runs.add(unit);
       return { exitCode: 0, stdout: args[1] === "show" ? (runs.has(unit) ? "ActiveState=active\nMainPID=9\n" : "ActiveState=inactive\nMainPID=0\n") : "" };
     });
+    rbSaid = "";
     const half = await dispatch(["rollback", "--store"], { ...rbCtx, runner: lame.runner, io: scriptedIO(["rollback"]) });
+    // DI10: each step is said as it begins, the failure after them.
+    const stopping = (name: string) => `Stopping avioos (${name}). It finishes what it is doing first, which can take up to 90 seconds.`;
+    const copySaid = (name: string, copy: string) => `Putting back the copy of the data of avioos (${name}) from ${statSync(copy).mtime.toISOString().slice(0, 16).replace("T", " ")} UTC.`;
+    expect(rbSaid.split("\n")).toEqual([
+      "Checking the avioos that was here before.",
+      "Going back to avioos 1.0.0. You have 2.0.0.",
+      stopping("default"),
+      stopping("work"),
+      "Putting it in place.",
+      copySaid("default", copyPath),
+      "Starting avioos (default).",
+      copySaid("work", `${workStore}.format-${FORMAT}.copy`),
+      "Starting avioos (work).",
+      "",
+    ]);
     expect([half.exitCode, [...runs]]).toEqual([EXIT_FAIL, [unitOf("work")]]);
     expect(half.stderr).toContain("server.failed: systemctl start failed: Job failed\n");
+    expect(readDailyLogs(defLogsDir).map(entry => entry.message)).toContain("system rollback: not started again: server.failed: systemctl start failed: Job failed");
     expect(half.stderr).toContain("Stopped now: default. To start one: avioos start --profile default");
     expect([formatOf(storePath), formatOf(workStore)]).toEqual([FORMAT, FORMAT]);
     // Nor does one whose store cannot be put back: it keeps the store it has, stays off and is named, and its log does not say otherwise.
@@ -634,8 +771,18 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     writeFileSync(systemdUnitPath("default", env), "[Unit]\n");
     newer();
     order.length = 0;
-    const strict = mockRunner((cmd, args) => (cmd === "systemctl" && args[1] === "restart" ? { exitCode: 1 } : well.runner(cmd, args)));
+    const strict = mockRunner((cmd, args) => (cmd === "systemctl" && args[1] === "restart" ? { exitCode: 1, stderr: "Transaction is destructive." } : well.runner(cmd, args)));
+    rbSaid = "";
+    const workLogs = join(profileDir("work", env, "linux"), "logs");
+    mkdirSync(workLogs, { recursive: true, mode: 0o700 });
     const plain = await dispatch(["rollback"], { ...rbCtx, runner: strict.runner });
+    expect(readDailyLogs(workLogs).map(entry => entry.message)).toContain("system rollback: not restarted: Transaction is destructive.");
+    expect(rbSaid.split("\n").slice(2)).toEqual([
+      stopping("default"),
+      "Putting it in place.",
+      "Restarting avioos (work). It finishes what it is doing first, which can take up to 90 seconds and goes on after this command ends.",
+      "",
+    ]);
     expect([plain.exitCode, order]).toEqual([EXIT_FAIL, [`${unitOf("default")} newer`]]);
     expect(plain.stderr).toContain("avioos did not start again\nStopped now: work. To start one: avioos start --profile work\nStopped now, because their data is from the newer version: default.");
     // With --store and no copy, there is nothing to put back, and that is said.
@@ -643,7 +790,9 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     rmSync(copyPath);
     runs.add(unitOf("default"));
     writeFileSync(systemdUnitPath("default", env), "[Unit]\n");
+    rbSaid = "";
     const none = await dispatch(["rollback", "--store", "--yes", "--json"], { ...rbCtx, runner: well.runner });
+    expect(rbSaid).toBe("");
     expect([none.exitCode, JSON.parse(none.stdout)]).toEqual([EXIT_OK, { from: "2.0.0", to: "1.0.0", store: "put back", stopped: ["default"] }]);
     // A plain rollback, which would touch no store, does not pass over a service nobody can ask about either.
     newer();

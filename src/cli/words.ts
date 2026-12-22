@@ -41,6 +41,14 @@ export const CLI_WORDS = {
   updateNotRestarted: (name: string) => `avioos (${name}) was not restarted. Restart it with: avioos start --profile ${name}`,
   updateUnsure: (name: string) =>
     `This computer does not say whether avioos (${name}) is running. If it is, restart it with: avioos start --profile ${name}`,
+  // DI10: `avioos rollback`, while it works
+  rollbackChecking: "Checking the avioos that was here before.",
+  rollbackGoingBack: (version: string, current: string) => `Going back to avioos ${version}. You have ${current}.`,
+  rollbackStopping: (name: string, seconds: number) =>
+    `Stopping avioos (${name}). It finishes what it is doing first, which can take up to ${seconds} seconds.`,
+  rollbackStore: (name: string, copied: Date) =>
+    `Putting back the copy of the data of avioos (${name}) from ${copied.toISOString().slice(0, 16).replace("T", " ")} UTC.`,
+  rollbackStarting: (name: string) => `Starting avioos (${name}).`,
   // OW15: `avioos start`
   startFirstMac: "avioos is running. Finish setting it up in your browser.",
   startFirstMacFallback: "If the page didn't open, use this link. It works once, for 10 minutes:",
