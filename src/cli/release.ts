@@ -697,6 +697,8 @@ export interface BoundedFetchOptions {
   /** DI9: defaults strictly to `"avioos"` (never sends version, machine id, or telemetry). */
   userAgent?: string;
   ca?: string;
+  /** Told how many bytes have come so far, after each piece. */
+  onBytes?: (received: number) => void;
 }
 
 /**
@@ -804,6 +806,7 @@ export async function fetchBoundedHttps(url: string, options: BoundedFetchOption
         throw new CliError("release.digest", `download exceeded ${options.maxBytes} byte limit`, { exitCode: EXIT_FAIL });
       }
       chunks.push(chunk);
+      options.onBytes?.(total);
     }
   } catch (error) {
     activeController?.abort(error);

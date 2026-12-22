@@ -58,12 +58,14 @@ import {
   queryServiceStatus,
   serviceInstalled,
   startService,
+  stopSeconds,
   stopService,
   unsure,
   type CommandRunner,
   writeLaunchdPlist,
   type ServiceContext,
 } from "./service";
+import type { UpdateStep } from "./update-says";
 import { checkForUpdate, type UpdateNotice } from "./updates";
 import type { ReleaseChannel } from "./version";
 import { CLI_WORDS } from "./words";
@@ -218,9 +220,10 @@ export function detectReleaseTarget(platform: NodeJS.Platform = process.platform
  * the next time it is loaded, and Atom is restarted with the one that is. launchctl returns when the old one is gone, and Atom
  * hears that it is to stop only while it waits for nothing: so nothing waits for that launchctl.
  */
-export function restartRunningService(ctx: ServiceContext, profile: LocalProfile, self = false): boolean {
+export function restartRunningService(ctx: ServiceContext, profile: LocalProfile, self = false, before?: () => void): boolean {
   const status = queryServiceStatus(ctx, profile);
   if (!status.running) return false;
+  before?.();
   if (ctx.platform === "darwin") {
     if (needsLegacyPlistRefresh(ctx, profile, status.exitTimeout)) {
       if (!self) {
@@ -282,6 +285,8 @@ export interface PerformUpdateContext {
   /** Override Homebrew/managed detection in tests. */
   isHomebrew?: boolean;
   isManaged?: boolean;
+  /** Told each step as it begins, for a person who waits (`avioos update` at the command line). */
+  onStep?: (step: UpdateStep) => void;
   /** Skip restarting profiles (used when caller triggers restart asynchronously). */
   deferRestart?: boolean;
   /** Override pinned Apple Developer ID Team ID in tests (DI15). */
@@ -338,6 +343,8 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
   }
 
   return await withUpdateLock(ctx.env, ctx.platform, async () => {
+    const say = ctx.onStep ?? (() => {});
+    say({ at: "looking" });
     const check = await checkForUpdate({
       env: ctx.env,
       platform: ctx.platform,
@@ -373,11 +380,16 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
       });
     }
 
+    const came = (done: number) => say({ at: "downloading", done, total: entry.size });
     const fetcher =
       ctx.fetchBytes ??
-      ((url: string, maxBytes: number) => fetchBoundedHttps(url, { maxBytes, userAgent: "avioos", ca: ctx.ca }));
+      ((url: string, maxBytes: number) => fetchBoundedHttps(url, { maxBytes, userAgent: "avioos", ca: ctx.ca, onBytes: came }));
 
+    say({ at: "found", version: check.available.version, current: ctx.currentVersion });
+    came(0);
     const archiveBytes = await fetcher(entry.url, entry.size);
+    came(archiveBytes.byteLength);
+    say({ at: "checking" });
 
     if (ctx.platform === "darwin" || isBundleTarget(target)) {
       const layout = resolveMacBundle(ctx.execPath);
@@ -397,6 +409,7 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
         const stagedApp = verifyAndExtractBundleZip(archiveBytes, entry, stageDir);
         verifyMacBundleSignature(stagedApp, ctx.binaryChannel, ctx.serviceCtx.runner, ctx.appleTeamId);
 
+        say({ at: "placing" });
         // DI15: atomically exchange staged bundle <-> live avioos.app via JXA renamex_np (RENAME_SWAP).
         swapDirectoriesAtomic(stagedApp, layout.bundlePath, ctx.serviceCtx.runner);
 
@@ -433,6 +446,7 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
       assertSafeBinaryTarget(ctx.execPath, prevPath);
       const stagingPath = join(dir, `.avioos.new.${process.pid}.${randomBytes(6).toString("hex")}`);
 
+      say({ at: "placing" });
       try {
         // DI10: write exclusively with mode 0755, fsync, and re-verify SHA-256 on disk via fd before rename.
         stageFileExclusive(stagingPath, unpacked, 0o755, expectedUnpackedSha);
@@ -450,7 +464,13 @@ export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOu
       for (const p of listProfiles(ctx.profileEnv)) {
         if (p.kind !== "local") continue;
         logProfileEvent(p, `system update: ${ctx.currentVersion} -> ${check.available.version}`, ctx.now);
-        if (restartRunningService(ctx.serviceCtx, p)) restarted.push(p.name);
+        let ran = false;
+        const again = restartRunningService(ctx.serviceCtx, p, false, () => {
+          ran = true;
+          say({ at: "restarting", profile: p.name, seconds: stopSeconds(p) });
+        });
+        if (again) restarted.push(p.name);
+        else if (ran) say({ at: "not_restarted", profile: p.name });
       }
     }
 

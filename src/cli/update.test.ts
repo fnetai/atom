@@ -44,6 +44,7 @@ import { buildTestMacBundleZip } from "./testing-zip";
 import type { PromptIO } from "./prompt";
 import type { CommandRunner } from "./service";
 import { detectReleaseTarget, performRollback } from "./update";
+import { updateSayer } from "./update-says";
 import { checkForUpdate } from "./updates";
 
 // Use short root under /tmp so macOS Unix socket paths (sun_path <= 103 bytes) fit.
@@ -117,6 +118,89 @@ function buildTestRelease(
 }
 
 describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
+  test("DI10 `avioos update` says each step as it begins, on stderr, and what did not start again; stdout holds the result alone", async () => {
+    const home = join(tmpRoot, "says");
+    const binDir = join(home, "bin");
+    const relDir = join(home, "rel-2-0-0");
+    mkdirSync(binDir, { recursive: true, mode: 0o755 });
+    const execPath = join(binDir, "avioos");
+    writeFileSync(execPath, "#!/bin/sh\necho v1-binary\n", { mode: 0o755 });
+    const rk = generateTestKeyPair();
+    const fk = generateTestKeyPair();
+    const roots: TrustRoots = { release: rk.publicHex, freshness: fk.publicHex, offline: generateTestKeyPair().publicHex };
+    const feedBase = "https://releases.avioos.test";
+    buildTestRelease(relDir, "2.0.0", "v2-binary", rk, fk, feedBase);
+    let cut = false;
+    const fetchBytes = async (url: string): Promise<Uint8Array> => {
+      if (cut && url.endsWith(".gz")) throw new CliError("server.failed", "download stalled", { exitCode: EXIT_FAIL });
+      return new Uint8Array(readFileSync(join(relDir, url.split("/").pop()!)));
+    };
+    const env = { HOME: home, XDG_DATA_HOME: join(home, "data"), XDG_CONFIG_HOME: join(home, "config"), USER: "alice" };
+    const mock = mockRunner((cmd, args) => {
+      const name = args.at(-1);
+      if (cmd === "systemctl" && args[1] === "show") return { exitCode: 0, stdout: name === "avioos@off.service" ? "ActiveState=inactive\nMainPID=0\n" : "ActiveState=active\nMainPID=1234\n" };
+      return { exitCode: cmd === "systemctl" && args[1] === "restart" && name === "avioos@work.service" ? 1 : 0 };
+    });
+    let said = "";
+    const ctx: DispatchContext = {
+      env,
+      platform: "linux",
+      target: "linux-x64",
+      execPath,
+      uid: 1000,
+      version: { version: "1.0.0", channel: "stable", commit: "abc1234" },
+      runner: mock.runner,
+      roots,
+      fetchBytes,
+      isHomebrew: false,
+      isManaged: false,
+      isPortFree: async () => true,
+      stderrIsTTY: false,
+      writeStderr: text => {
+        said += text;
+      },
+    };
+    for (const name of ["default", "work", "off"]) expect((await dispatch(["profile", "create", name, "--json"], ctx)).exitCode).toBe(EXIT_OK);
+    expect((await dispatch(["feed", feedBase, "--json"], ctx)).exitCode).toBe(EXIT_OK);
+
+    // A download that fails at a terminal: the failure begins on a line of its own, and nothing after it is said.
+    cut = true;
+    said = "";
+    const failed = await dispatch(["update"], { ...ctx, stderrIsTTY: true });
+    expect([failed.exitCode, failed.stdout]).toEqual([EXIT_FAIL, ""]);
+    expect(said).toBe("Looking for a newer avioos.\navioos 2.0.0 is out. You have 1.0.0.\n\rDownloading: 0% of 1 MB\n");
+
+    cut = false;
+    said = "";
+    const updated = await dispatch(["update"], ctx);
+    expect([updated.exitCode, updated.stdout, updated.stderr]).toEqual([EXIT_OK, "Updated avioos from 1.0.0 to 2.0.0.\n", ""]);
+    expect(said.split("\n")).toEqual([
+      "Looking for a newer avioos.",
+      "avioos 2.0.0 is out. You have 1.0.0.",
+      "Downloading 1 MB.",
+      "Checking that it is the real avioos.",
+      "Putting it in place.",
+      "Restarting avioos (default). It finishes what it is doing first, which can take up to 56 seconds.",
+      "Restarting avioos (work). It finishes what it is doing first, which can take up to 56 seconds.",
+      "avioos (work) did not start again. Start it with: avioos start --profile work",
+      "",
+    ]);
+  });
+
+  test("DI10 at a terminal the download is one line, written over at each percent; elsewhere one plain line", () => {
+    const told = (terminal: boolean) => {
+      const wrote: string[] = [];
+      const sayer = updateSayer(text => wrote.push(text), terminal);
+      for (const done of [0, 100_000, 740_000, 750_000, 37_000_000, 74_000_000]) sayer.say({ at: "downloading", done, total: 74_000_000 });
+      sayer.say({ at: "checking" });
+      sayer.end();
+      return wrote.join("");
+    };
+    const at = (percent: number) => `\rDownloading: ${percent}% of 74 MB`;
+    expect(told(true)).toBe(`${at(0)}${at(1)}${at(50)}${at(100)}\nChecking that it is the real avioos.\n`);
+    expect(told(false)).toBe("Downloading 74 MB.\nChecking that it is the real avioos.\n");
+  });
+
   test("DI10 update hard-links previous, verifies SHA-256, renames atomically, restarts running profiles; rollback restores previous & --store requires confirmation", async () => {
     const home = join(tmpRoot, "u1");
     const binDir = join(home, "bin");
@@ -213,10 +297,16 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect(mock.calls.some(c => c.cmd === "systemctl" && c.args[1] === "restart" && c.args[3] === "avioos@work.service")).toBe(false);
 
     // 3. Already up to date -> exit 0, updated: false.
+    let noopSaid = "";
     const noop = await dispatch(["update", "--json"], {
       ...baseCtx,
       version: { version: "2.0.0", channel: "stable", commit: "def5678" },
+      writeStderr: text => {
+        noopSaid += text;
+      },
     });
+    // DI10: a program that asked with `--json` is told the result alone.
+    expect(noopSaid).toBe("");
     expect(noop.exitCode).toBe(EXIT_OK);
     expect(JSON.parse(noop.stdout)).toEqual({ updated: false, from: "2.0.0", to: "2.0.0" });
 
@@ -558,6 +648,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect(readFileSync(execPath, "utf8")).toContain("v2-binary");
 
     const cliMissingText = await dispatch(["update"], {
+      writeStderr: () => {},
       ...baseCtx,
       now: () => issued,
       fetchBytes: fetchWithoutFresh,
@@ -968,7 +1059,7 @@ describe("DI13: clean uninstall (keeps data unless confirmed, symlink-safe, leav
       isHomebrew: false,
       isManaged: false,
     };
-    const cliText = await dispatch(["update"], baseCtx);
+    const cliText = await dispatch(["update"], { ...baseCtx, writeStderr: () => {} });
     expect(cliText.exitCode).toBe(EXIT_OK);
     expect(cliText.stdout.trim()).toBe("avioos 2.0.0 needs macOS 26 or later. This Mac has macOS 15.4, so avioos stays at 1.0.0.");
     const cliJson = await dispatch(["update", "--json"], baseCtx);

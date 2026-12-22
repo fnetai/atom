@@ -15,6 +15,11 @@ function quoteArg(value: string): string {
   return /[\s"'\\$`|&;<>()!*?[\]{}~#]/.test(value) ? JSON.stringify(value) : value;
 }
 
+/** A download's size as a person reads it. */
+function megabytes(bytes: number): string {
+  return `${Math.max(1, Math.round(bytes / 1_000_000))} MB`;
+}
+
 export const CLI_WORDS = {
   // DI5: a service that takes its time to stop
   stopping: (name: string, seconds: number) => `avioos (${name}) is finishing what it is doing. This can take up to ${seconds} seconds.`,
@@ -24,6 +29,15 @@ export const CLI_WORDS = {
   profilesNewerStore: (names: string[]) => `Stopped now, because their data is from the newer version: ${names.join(", ")}. To put back the copy from before it: avioos rollback --store`,
   profilesNoCopy: (names: string[]) => `Stopped now, because their data is from the newer version and there is no copy from before it: ${names.join(", ")}. Update avioos to use them again.`,
   profilesStopped: (names: string[]) => `Stopped now: ${names.join(", ")}. To start one: avioos start --profile ${names[0]!}`,
+  // DI10: `avioos update`, while it works
+  updateLooking: "Looking for a newer avioos.",
+  updateFound: (version: string, current: string) => `avioos ${version} is out. You have ${current}.`,
+  updateDownloading: (bytes: number) => `Downloading ${megabytes(bytes)}.`,
+  updateDownloaded: (percent: number, bytes: number) => `Downloading: ${percent}% of ${megabytes(bytes)}`,
+  updateChecking: "Checking that it is the real avioos.",
+  updatePlacing: "Putting it in place.",
+  updateRestarting: (name: string, seconds: number) => `Restarting avioos (${name}). It finishes what it is doing first, which can take up to ${seconds} seconds.`,
+  updateNotRestarted: (name: string) => `avioos (${name}) did not start again. Start it with: avioos start --profile ${name}`,
   // OW15: `avioos start`
   startFirstMac: "avioos is running. Finish setting it up in your browser.",
   startFirstMacFallback: "If the page didn't open, use this link. It works once, for 10 minutes:",
