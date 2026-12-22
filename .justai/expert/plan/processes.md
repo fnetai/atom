@@ -13,8 +13,10 @@ summary: |
   it with the end of its output, and keeps a service running that an administrator turned on. Says where
   Flownet stops and Atom starts, what Linux and macOS do not allow, the Part 2 OS trials and what follows
   for PT2 (macOS unique IDs and best-effort NOTE_FORK worker; Linux PR_SET_CHILD_SUBREAPER and container
-  PID 1 targeted zombie reaping without waitpid(-1)), what it would change in rules already written, the
-  threats, the parts in order, and what the owner decided.
+  PID 1 targeted zombie reaping without waitpid(-1)), the Part 3 tree memory measurements (macOS
+  `ri_phys_footprint` vs `pti_resident_size` and Linux `/proc/<pid>/stat` `rss` vs `smaps_rollup`
+  `Pss` accuracy and `PT2` 20x cost), what it would change in rules already written, the threats, the
+  parts in order, and what the owner decided.
 
 queries:
   # Questions
@@ -44,8 +46,11 @@ queries:
   - "Why can't Atom use waitpid(-1) with Bun.spawn?"
   - "How does PT2 track process trees on macOS and Linux?"
   - "Does kqueue NOTE_FORK catch background forks under CPU load on macOS?"
+  - "How far off is Linux RSS compared to PSS in smaps_rollup for a tree of Bun processes?"
+  - "How much does reading smaps_rollup or proc_pid_rusage cost during PT2 looks?"
   # Noun/keyword phrases
   - "process tree"
+  - "proc_pid_rusage ri_phys_footprint smaps_rollup Pss"
   - "service supervision restart backoff"
   - "cgroup scope subreaper"
   - "orphan process"
@@ -144,6 +149,8 @@ takes 10 to 36.
 | **Part 2: `kqueue` `NOTE_FORK` (macOS 27.3, Bun 1.5.0 `Worker`)** | `NOTE_TRACK` is unsupported (`ENOTSUP`). An immediate `NOTE_FORK \| NOTE_EXIT` worker caught `double-fork` 30/30 idle and bare `sh -c '(/bin/sleep &)'` 27/30 idle, dropping to 18/30 with all 16 cores busy, 12/30 at 2x load, and 0/20 with a 5 ms delay (#271). Works under ad hoc `--options runtime` with `allow-jit`; unknown: Developer ID signature |
 | **Part 2: `PROC_PIDUNIQIDENTIFIERINFO` flavor 17 (macOS 27.3, Bun 1.5.0 FFI + compiled)** | Private XNU ABI (`proc_info_private.h`, 56 bytes); scans 947/948 processes in 0.51 ms median (0.48 ms compiled) and proves direct orphans (including SIP binaries and across `execve`), but cannot bridge an unseen dead middle parent (#271). Works under ad hoc `--options runtime` with `allow-jit`; unknown: future macOS ABI stability and Developer ID signature |
 | **Part 2: `PR_SET_CHILD_SUBREAPER` and PID 1 (Linux 6.8, Bun 1.5.0 & `ghcr.io/fnetai/avioos:beta`)** | `prctl(36, 1)` works unprivileged (`uid=65532`) and compiled; Bun does not auto-reap adopted orphans (5/5 stayed zombie under PID 1 in our container image today). Naive `waitpid(-1, WNOHANG)` steals `Bun.spawn` children (`ECHILD`); targeted `waitpid(orphanPid, WNOHANG)` skipping tracked direct PIDs reaped 30/30 orphans alongside 50/50 `Bun.spawn` children (#271). Unknown: musl/Alpine (no musl Bun image here) and kernels without `CONFIG_PROC_CHILDREN` |
+| **Part 3: Tree memory on macOS (macOS 27.3 arm64, Bun 1.5.0 FFI + compiled)** | `proc_pid_rusage(pid, RUSAGE_INFO_V4)` `ri_phys_footprint` (offset 72) excludes clean shared binary/dyld pages (`102.12 MiB` vs `155.69 MiB` `pti_resident_size`/`ps rss`, 1.52× overcount for 8 idle Bun), tracks dirty allocations accurately (`+20.10 MiB` for 20 MiB dirty), works on Apple SIP binaries (`/bin/sleep`, `/bin/sh`) and under ad hoc `--options runtime` with `allow-jit`, and costs **0.5 µs/PID** (`0.004 ms` for 8 PIDs, `0.029 ms` for 64 PIDs; total look `0.40 ms`, `20× = 8.0 ms << 50 ms` floor; #293) |
+| **Part 3: Tree memory on Linux (Linux 6.8 arm64, Bun 1.5.0 & `ghcr.io/fnetai/avioos:beta`, `uid=65532`)** | `/proc/<pid>/stat` `rss` overcounts shared pages severely across a Bun tree (**1.74×** for 1 idle Bun, **3.36×** for 4, **4.63×** for 8: `103.01 MiB` vs `22.25 MiB` `smaps_rollup` `Pss`; **1.88×** for 8 Bun × 10 MiB dirty: `195.92 MiB` vs `104.02 MiB`). `/proc/<pid>/smaps_rollup` `Pss` works 100% unprivileged (`uid=65532`) inside distroless `ghcr.io/fnetai/avioos:beta` (`BUN_BE_BUN=1`) and costs `0.63 ms` for 8 Bun (`snap+rollup = 0.69 ms`, `20× = 13.8 ms`), `1.09 ms` for 8 heavy Bun (20 MiB + 400 chunks each), and `1.00 ms` for 64 tracked PIDs (`snap+rollup = 1.19 ms`, `20× = 23.7 ms << 50 ms` floor; #293). Fallback `pageSize` must come from `/proc/self/auxv` (`AT_PAGESZ`), never `getconf` (absent in distroless) |
 | **To be tried first, parts 4 and 5** | A cgroup below the unit (`Delegate=`); a lock that is inherited; who listens at a port, on Linux |
 
 ### What follows for PT2
@@ -151,6 +158,44 @@ takes 10 to 36.
 1. **macOS: identity by the unique number.** A record keeps `p_uniqueid` (for the root and each seen descendant), and a process is a descendant where its `p_puniqueid` is one we recorded. That is stronger than number and start time, survives `execve`, and holds after the parent ended (still re-checked right before signalling in PT3). Where flavor 17 does not answer on a later macOS, PT2 falls back to number and start time and says so in `avioos status`.
 2. **macOS: `NOTE_FORK` wakes the look; it is no promise.** 27/30 idle and 12/30 to 18/30 under 16-core/2x CPU load on bare `sh -c '(/bin/sleep &)'` (and 0/20 at 5 ms delay) means it finds multi-hop background forks *mostly*, not always. It lives in one `Worker` that exists only while a process runs (DI14), with a rate/coalescing bound so a fork storm cannot make Atom scan without end.
 3. **Linux without a cgroup (and PID 1 in our container): subreaper with a targeted main-thread reaper, never `waitpid(-1)`.** Atom adopts orphans via `PR_SET_CHILD_SUBREAPER` (and already gets them as PID 1 in our container image) and reaps only zombie children that Atom did not start itself. Every async process start in Atom (`Bun.spawn`, `Bun.$`, `node:child_process`) goes through one door that records the PID synchronously (enforced by tests), and running the reaper on the main thread keeps `Bun.spawnSync` free of races as well.
+
+### Part 3 tree memory measurements and what follows (#293)
+
+Measured on 2026-12-22 with Bun 1.5.0 on macOS 27.3 arm64 (native + compiled hardened runtime with `allow-jit`) and Linux 6.8 arm64 (`uid=65532` in both `atom-preflight:bun1.5.0` and distroless `ghcr.io/fnetai/avioos:beta` with `BUN_BE_BUN=1`).
+
+**Accuracy across single processes and Bun trees:**
+
+| Scenario | macOS `ri_phys_footprint` | macOS `pti_resident_size` (`ps rss`) | Linux `smaps_rollup` `Pss` | Linux `/proc/<pid>/stat` `rss` (overcount) |
+| --- | --- | --- | --- | --- |
+| 1 idle Bun | 12.78 MiB | 19.45 MiB (1.52×) | 7.49 MiB | 13.05 MiB (1.74×, +5.57 MiB) |
+| 1 Bun + 20 MiB dirty | 32.88 MiB | 40.70 MiB (1.24×) | 28.65 MiB | 34.72 MiB (1.21×, +6.07 MiB) |
+| 1 Bun + 50 MiB dirty | 62.94 MiB | 72.98 MiB (1.16×) | 60.73 MiB | 66.86 MiB (1.10×, +6.13 MiB) |
+| 2 idle Bun (tree) | 25.50 MiB | 38.83 MiB (1.52×) | 10.78 MiB | 26.05 MiB (2.42×, +15.27 MiB) |
+| 4 idle Bun (tree) | 50.96 MiB | 77.72 MiB (1.53×) | 15.26 MiB | 51.21 MiB (3.36×, +35.95 MiB) |
+| 8 idle Bun (tree) | 102.12 MiB | 155.69 MiB (1.52×) | 22.25 MiB | 103.01 MiB (4.63×, +80.76 MiB) |
+| 4 Bun + 10 MiB dirty each | 91.53 MiB | 122.88 MiB (1.34×) | 56.75 MiB | 97.93 MiB (1.73×, +41.18 MiB) |
+| 8 Bun + 10 MiB dirty each | — | — | 104.02 MiB | 195.92 MiB (1.88×, +91.90 MiB) |
+| Mixed (Bun + `/bin/sh` + `/bin/sleep` + Bun 20 MiB) | 47.94 MiB | 62.33 MiB (1.30×) | 32.23 MiB | 49.98 MiB (1.55×, +17.75 MiB) |
+
+**Cost inside `PT2` looks (200 iterations, tracked PIDs only, zero extra timers per `DI14`):**
+
+| Platform & workload | Memory read alone (median / p95) | Full `PT2` look + memory (median / p95) | `PT2` `20×` look gap (vs 50 ms floor) |
+| --- | --- | --- | --- |
+| macOS baseline snapshot (646 procs) | — | 0.407 ms / 0.517 ms | 8.1 ms (< 50 ms) |
+| macOS `proc_pid_rusage` × 8 PIDs | 0.004 ms / 0.005 ms (0.5 µs/PID) | 0.400 ms / 0.417 ms | 8.0 ms (< 50 ms) |
+| macOS `proc_pid_rusage` × 64 PIDs | 0.029 ms / 0.035 ms (0.5 µs/PID) | 0.402 ms / 0.439 ms | 8.0 ms (< 50 ms) |
+| Linux baseline snapshot (`avioos:beta`, 17 procs / `preflight`, 66 procs) | — | 0.056 ms / 0.098 ms (0.182 ms / 0.209 ms) | 1.1 ms (3.6 ms) (< 50 ms) |
+| Linux `smaps_rollup` × 1 heavy Bun (50 MiB + 400 chunks) | 0.202 ms / 0.322 ms | 0.270 ms / 0.507 ms | 5.4 ms (< 50 ms) |
+| Linux `smaps_rollup` × 8 Bun (1 heavy + 7 idle, `avioos:beta`) | 0.627 ms / 0.998 ms (78 µs/PID) | 0.689 ms / 1.201 ms | 13.8 ms (< 50 ms) |
+| Linux `smaps_rollup` × 8 heavy Bun (20 MiB + 400 chunks each) | 1.095 ms / 1.471 ms (137 µs/PID) | ~1.15 ms | ~23.0 ms (< 50 ms) |
+| Linux `smaps_rollup` × 16 Bun (`avioos:beta`) | 1.127 ms / 1.582 ms (70 µs/PID) | 1.195 ms / 1.551 ms | 23.9 ms (< 50 ms) |
+| Linux `smaps_rollup` × 64 tracked PIDs (8 Bun + 56 `sleep`, `preflight`) | 1.000 ms / 1.175 ms (16 µs/PID) | 1.186 ms / 1.349 ms | 23.7 ms (< 50 ms) |
+
+**What follows for `PT7` (Part 3) and `PT5` (Part 4):**
+
+1. **macOS: use `proc_pid_rusage(pid, RUSAGE_INFO_V4)` `ri_phys_footprint` (offset 72) for tracked PIDs only**, falling back to `PROC_PIDTASKINFO` `pti_resident_size` (offset 8) only if `proc_pid_rusage` fails for a PID. It matches Activity Monitor and Darwin memorystatus, avoids the 1.52× shared-binary double-count of `pti_resident_size`/`ps rss`, works on Apple SIP binaries and under hardened runtime (`allow-jit`), and adds 0.5 µs/PID.
+2. **Linux: use `/proc/<pid>/smaps_rollup` `Pss` (KiB × 1,024) for tracked PIDs only**, falling back to `/proc/<pid>/stat` field 24 (`rss × pageSize`, reading `pageSize` from `/proc/self/auxv` `AT_PAGESZ` — never spawning `getconf`) only on kernels `< 4.14` or unreadable `smaps_rollup`. Summing `/proc/<pid>/stat` `rss` overcounts an 8-Bun tree by 4.63× (+80.76 MiB idle, +91.90 MiB with 10 MiB dirty each) and would misfire `PT5`'s future 1 GiB limit on multi-process pipelines; `smaps_rollup` `Pss` removes that shared-page error, works unprivileged in distroless `ghcr.io/fnetai/avioos:beta`, and stays well under `PT2`'s 50 ms look floor (`20×` = 13.8–23.9 ms; `PT2`'s `20×` cost bound still throttles extreme high-VMA trees to ≤ 5% CPU with zero extra timers).
+3. **Caveats carried openly**: `Pss` splits shared executable pages proportionally across all mapping processes (including Atom's own parent Bun process) and counts resident RAM only (in Part 4, `PT5` outside cgroups can add `SwapPss` when swap is enabled, while cgroup `memory.current` is authoritative under `PT4`); Linux `< 4.14` or permission-restricted environments fall back to `stat` `rss`; macOS Developer ID notarized builds remain to be checked alongside flavor 17.
 
 ## Threats
 
