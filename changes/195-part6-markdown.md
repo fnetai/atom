@@ -1,1 +1,0 @@
-- Built-in `@avioos/markdown` app (`FL16`, `#195`): CodeMirror 6 editor with byte-exact CRLF/BOM preservation, live DOMPurify-sanitized CommonMark preview with strict XSS allowlist, structured frontmatter Fields editor with graceful error handling, conflict recovery, read-only mode, and responsive phone/desktop layouts.
