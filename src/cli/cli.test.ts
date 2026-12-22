@@ -19,7 +19,9 @@ import { loadProfile, removeDirNoFollow, removeLocalProfileKey, removeLocalProfi
 import type { PromptIO } from "./prompt";
 import { needsLegacyPlistRefresh, queryServiceStatus, renderLaunchdPlist, renderSystemdUnit, startService, stopService, type CommandRunner, type ServiceContext } from "./service";
 import { restartProfiles } from "../server/updates";
+import { probeProcessTracking } from "../process/status";
 import { restartRunningService } from "./update";
+import { CLI_WORDS } from "./words";
 
 // Use short root under /tmp so macOS Unix socket paths (sun_path <= 103 bytes) always fit.
 const root = realpathSync(mkdtempSync("/tmp/av-"));
@@ -1300,5 +1302,138 @@ describe("DI1, DI8, DI13 (#125): Unix socket sun_path fallback/refusal and `avio
       if (savedKey === undefined) delete process.env.AVIOOS_KEY; else process.env.AVIOOS_KEY = savedKey;
       if (savedOldKey === undefined) delete process.env.ATOM_KEY; else process.env.ATOM_KEY = savedOldKey;
     }
+  });
+});
+
+describe("PT16: avioos status process tracking reporting (Linux)", () => {
+  test("PT16: probeProcessTracking reports linux.subreaper, linux.pid1, and degraded fallback codes cleanly", () => {
+    const okLibc = {
+      waitpidNoHang: () => 0,
+      setChildSubreaper: () => 0,
+      getChildSubreaper: () => 0,
+    };
+    expect(probeProcessTracking({ platform: "linux", selfPid: 42, running: true, servicePid: 42, linuxLibc: okLibc })).toEqual({
+      platform: "linux",
+      mode: "linux.subreaper",
+      degraded: false,
+    });
+
+    expect(probeProcessTracking({ platform: "linux", selfPid: 1, running: true, linuxLibc: okLibc })).toEqual({
+      platform: "linux",
+      mode: "linux.pid1",
+      degraded: false,
+    });
+
+    expect(probeProcessTracking({ platform: "linux", selfPid: 25, running: true, servicePid: 1, linuxLibc: okLibc })).toEqual({
+      platform: "linux",
+      mode: "linux.pid1",
+      degraded: false,
+    });
+
+    expect(
+      probeProcessTracking({
+        platform: "linux",
+        selfPid: 42,
+        running: false,
+        linuxLibc: { waitpidNoHang: () => 0, setChildSubreaper: () => -1, getChildSubreaper: () => 0 },
+      }),
+    ).toEqual({
+      platform: "linux",
+      mode: "linux.pid_starttime",
+      degraded: true,
+      detail: "subreaper_unavailable",
+    });
+
+    expect(
+      probeProcessTracking({
+        platform: "linux",
+        selfPid: 1,
+        running: true,
+        linuxLibc: null,
+      }),
+    ).toEqual({
+      platform: "linux",
+      mode: "linux.pid_starttime",
+      degraded: true,
+      detail: "waitpid_unavailable",
+    });
+  });
+
+  test("PT16: avioos status includes process_tracking in --json (exit 0 and exit 3) and prints plain human fallback text only when degraded", async () => {
+    const { env } = freshHome("pt16");
+    const systemdRunning = mockRunner((cmd, args) => {
+      if (cmd === "systemctl" && args.includes("show")) {
+        return { exitCode: 0, stdout: "ActiveState=active\nMainPID=4242\n", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }).runner;
+    const systemdStopped = mockRunner((cmd, args) => {
+      if (cmd === "systemctl" && args.includes("show")) {
+        return { exitCode: 0, stdout: "ActiveState=inactive\nMainPID=0\n", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }).runner;
+
+    // 1. Running (exit 0), not degraded: --json has process_tracking, text has NO fallback warning.
+    const okJson = await dispatch(["status", "--json"], {
+      env,
+      platform: "linux",
+      runner: systemdRunning,
+      version: { version: "0.1.0-beta.9", channel: "beta", commit: "abc1234" },
+      probeTracking: () => ({ platform: "linux", mode: "linux.subreaper", degraded: false }),
+    });
+    expect(okJson.exitCode).toBe(EXIT_OK);
+    expect(JSON.parse(okJson.stdout).process_tracking).toEqual({
+      platform: "linux",
+      mode: "linux.subreaper",
+      degraded: false,
+    });
+
+    const okText = await dispatch(["status"], {
+      env,
+      platform: "linux",
+      runner: systemdRunning,
+      version: { version: "0.1.0-beta.9", channel: "beta", commit: "abc1234" },
+      probeTracking: () => ({ platform: "linux", mode: "linux.subreaper", degraded: false }),
+    });
+    expect(okText.exitCode).toBe(EXIT_OK);
+    expect(okText.stdout).not.toContain(CLI_WORDS.processTrackingFallback);
+
+    // 2. Stopped (exit 3), degraded: --json carries static detail, text prints exact plain sentence.
+    const degJson = await dispatch(["status", "--json"], {
+      env,
+      platform: "linux",
+      runner: systemdStopped,
+      version: { version: "0.1.0-beta.9", channel: "beta", commit: "abc1234" },
+      probeTracking: () => ({
+        platform: "linux",
+        mode: "linux.pid_starttime",
+        degraded: true,
+        detail: "subreaper_unavailable",
+      }),
+    });
+    expect(degJson.exitCode).toBe(EXIT_STOPPED);
+    expect(JSON.parse(degJson.stdout).process_tracking).toEqual({
+      platform: "linux",
+      mode: "linux.pid_starttime",
+      degraded: true,
+      detail: "subreaper_unavailable",
+    });
+
+    const degText = await dispatch(["status"], {
+      env,
+      platform: "linux",
+      runner: systemdStopped,
+      version: { version: "0.1.0-beta.9", channel: "beta", commit: "abc1234" },
+      probeTracking: () => ({
+        platform: "linux",
+        mode: "linux.pid_starttime",
+        degraded: true,
+        detail: "waitpid_unavailable",
+      }),
+    });
+    expect(degText.exitCode).toBe(EXIT_STOPPED);
+    expect(degText.stdout).toContain("On this computer avioos may miss a program that a flow leaves in the background.");
+    expect(degText.stdout).not.toContain("waitpid_unavailable");
   });
 });

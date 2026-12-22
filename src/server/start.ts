@@ -10,6 +10,7 @@ import seedText from "../../seed/system.yaml" with { type: "text" };
 import { Kernel, type AgentTrailLimits } from "../kernel/kernel";
 import { isPostgresUrl } from "../kernel/pg-url";
 import { FORMAT, PLAN } from "../kernel/store";
+import { openLinuxReaper } from "../process/linux-reaper";
 import { loadSeedFresh, upgradeSeed } from "./seed/upgrade";
 import { keyOfStore, type KeyFrom } from "./key";
 import type { KeychainStore } from "./keychain";
@@ -317,6 +318,9 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     // F5, F6, VT6 to VT8, CL8, CL11, CL12: run flows via remote `avioos runner` when `AVIOOS_FLOW_RUNNER` is set;
     // otherwise run local flow processes under pod-local `AVIOOS_CACHE/running` (or beside local archives).
     const clock = options.flows?.now ?? (() => Date.now());
+    // PT14 (#272): Linux subreaper & targeted main-thread zombie reaper (zero-cost no-op on non-Linux).
+    const linuxReaper = openLinuxReaper({ log, now: clock });
+    cleanup.push(() => linuxReaper.stop());
     const flows: Flows =
       settings.flowRunner !== null
         ? openRemoteFlows({
@@ -347,6 +351,10 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
             hasSecrets: (entry, version) => kernel.reading(tx => hasVersionSecrets(tx, entry, version)),
             secret: (entry, version, name, runId, leg) => readSecretForLeg(kernel, key.key, entry, version, name, runId, leg, clock()),
             recordRead: task => recordSecretRead(kernel, task),
+            onRunFinished: () => {
+              if (linuxReaper.mode === "linux.pid1") linuxReaper.trigger();
+            },
+            onProcessExited: () => linuxReaper.trigger(),
           });
     // F6, DI14: hold the flow-pool look timer ONLY while at least one flow process or cooldown is active.
     const flowLookMs = options.flows?.lookMs ?? LOOK_MS;
@@ -368,6 +376,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
             .finally(() => {
               if (flowLookInFlight === p) flowLookInFlight = null;
               lookingFlows = false;
+              linuxReaper.trigger();
               syncFlowTimer();
             });
           flowLookInFlight = p;
@@ -623,6 +632,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         }
         if (flowLookInFlight !== null) await flowLookInFlight;
         await flows.stop();
+        linuxReaper.stop();
         await processStateSync.stop();
         // CL14, ST13: wait briefly if a forced-drain handler is still unwinding a kernel reading/transaction
         // so `kernel.close()` never throws an unhandled `ST13` rejection during `SIGTERM` shutdown.

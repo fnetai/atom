@@ -6,6 +6,7 @@ import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { resolve } from "node:path";
 import type { Atom, Found, Page } from "../../contract/model";
+import { probeProcessTracking, type ProcessTrackingStatus } from "../process/status";
 import { MACOS_OSASCRIPT, resolveMacBundle } from "./bundle";
 import type { KeychainStore } from "../server/keychain";
 import { readDailyLogs } from "../server/logs";
@@ -98,6 +99,8 @@ export interface DispatchContext {
   stderrIsTTY?: boolean;
   pollIntervalMs?: number;
   onNotice?: (line: string) => void;
+  /** PT16: optional override for local process tracking probe in `avioos status` tests. */
+  probeTracking?: (opts: { platform: NodeJS.Platform; running: boolean; servicePid?: number }) => ProcessTrackingStatus | null;
   /** Optional stderr writer for streaming approval notices (defaults to `process.stderr.write`). */
   writeStderr?: (chunk: string) => void;
   hostname?: string;
@@ -885,25 +888,32 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
       return json ? jsonOut(out) : ok(`Stopped ${profile.name}.\n`);
     }
 
-    // `avioos status` — DI1: exit 3 when stopped (not an error, still prints `{ profile, running: false, port }`!).
+    // `avioos status` — DI1, PT16: exit 3 when stopped (not an error, still prints `{ profile, running: false, port }`!).
     if (cmd === "status") {
       if (rest.length > 0) throw new CliError("input.invalid", "usage: avioos status", { exitCode: EXIT_USAGE });
       const profile = requireLocal(await resolveProfile(profileEnv, parsed.profile, { createDefault: true }), "status");
       const svc = queryServiceStatus(serviceCtx, profile);
       const healthy = await probeProfileHealth(profile);
       const running = svc.running || healthy;
+      const tracking = (ctx.probeTracking ?? probeProcessTracking)({
+        platform,
+        running,
+        servicePid: running ? svc.pid : undefined,
+      });
       const out = {
         profile: profile.name,
         running,
         ...(running && svc.pid !== undefined ? { pid: svc.pid } : {}),
         port: profile.settings.port,
         ...(running ? { version: ver.version } : {}),
+        ...(tracking !== null ? { process_tracking: tracking } : {}),
       };
       const code = running ? EXIT_OK : EXIT_STOPPED;
       if (json) return jsonOut(out, code);
-      const text = running
+      const baseLine = running
         ? `${profile.name}: running${svc.pid !== undefined ? ` (pid ${svc.pid})` : ""}, port ${profile.settings.port}, version ${ver.version}\n`
         : `${profile.name}: stopped (port ${profile.settings.port})\n`;
+      const text = tracking?.degraded ? `${baseLine}${CLI_WORDS.processTrackingFallback}\n` : baseLine;
       return ok(text, code);
     }
 

@@ -44,6 +44,7 @@ import {
   type PoolSnapshot,
 } from "../flows/pool";
 import { endings, removeFlowDir, startProcess, type Process } from "../flows/process";
+import { openLinuxReaper, type LinuxReaper } from "../../process/linux-reaper";
 import type { Log } from "../serve";
 import { DECLARED_NAME, READS_AT_MOST } from "../vault/places";
 import {
@@ -201,6 +202,9 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
   const lookMs = options.lookMs ?? LOOK_MS;
   const heartbeatMs = options.heartbeatMs ?? RUNNER_HEARTBEAT_MS;
   const idleMs = options.idleMs ?? IDLE_MS;
+  // PT14 (#272): opened strictly after cache validation and `Bun.serve` succeed so startup failures
+  // never leak a `SIGCHLD` listener or mutate `PR_SET_CHILD_SUBREAPER`.
+  let linuxReaper: LinuxReaper | null = null;
 
   // Bounded 0700 cache root: `bundles/` (strictly keyed by hex SHA-256 `fileHash`) and `running/` (isolated child dirs).
   let tempCacheRoot: string | null = null;
@@ -528,6 +532,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     if (!active.channel.closed) {
       sendJson(active.channel.ws, { kind: "result", reqId: active.reqId, outcome });
     }
+    if (linuxReaper?.mode === "linux.pid1") linuxReaper.trigger();
   }
 
   function armStopKill(one: RunnerProcess, ipcId: number, active: RunnerActiveRun): void {
@@ -553,6 +558,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     }
     one.runs.clear();
     notifyExit(one);
+    linuxReaper?.trigger();
     if (one.byAtom || !one.said) return;
     const t = now();
     const recent = [...(ends.get(one.key) ?? []), t].filter(when => t - when < ENDS_MS);
@@ -578,6 +584,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
         // Process folder removed concurrently.
       }
     }
+    linuxReaper?.trigger();
     syncLookTimer();
   }
 
@@ -1132,6 +1139,8 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     throw error;
   }
 
+  linuxReaper = openLinuxReaper({ log, now });
+
   const urls = servers.map(s => s.url.href);
   const firstHost = settings.listen[0]!.includes(":") ? `[${settings.listen[0]}]` : settings.listen[0]!;
   const wsUrl = `ws://${firstHost}:${port}/runner`;
@@ -1201,6 +1210,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
         for (const one of all) end(one);
         // F6: those told to end just before are waited for too.
         await leaving.gone();
+        linuxReaper?.stop();
         await Promise.allSettled(servers.map(s => s.stop(true)));
         if (tempCacheRoot !== null) {
           try {
