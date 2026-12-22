@@ -1377,7 +1377,7 @@ describe("PT2: whole-tree follower across macOS and Linux (flavor 17, fallback, 
         return [{ pid: 6100, ppid: process.pid, startTime: "1000", name: "bun" }];
       },
     };
-    const follower = openTreeFollower({ ledger, os, scheduleTimers: true, backoffMs: [30, 120, 400] });
+    const follower = openTreeFollower({ ledger, os, scheduleTimers: true, backoffMs: [30, 120, 400], costFactor: 0 });
     try {
       const recId = ledger.start({
         kind: "flow",
