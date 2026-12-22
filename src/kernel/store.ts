@@ -476,7 +476,7 @@ function made(file: string): boolean {
  * waits for another Atom as a statement does, and when it cannot say what the format is
  * it fails. The store is not opened another way to find out.
  */
-function peek(file: string, wait: number): number {
+export function peek(file: string, wait: number): number {
   const head = headOf(file);
   if (head.length === 0) return 0;
   const writeAhead = head.length === HEAD && head.toString("latin1", 0, MAGIC.length) === MAGIC && head[18] === 2 && head[19] === 2;

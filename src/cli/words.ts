@@ -30,6 +30,7 @@ export const CLI_WORDS = {
   noSystemd: (name: string) => `avioos start needs systemd, which this computer does not use. Run this instead: avioos serve --profile ${name}`,
   profilesNewerStore: (names: string[]) => `Stopped now, because their data is from the newer version: ${names.join(", ")}. To put back the copy from before it: avioos rollback --store`,
   profilesNoCopy: (names: string[]) => `Stopped now, because their data is from the newer version and there is no copy from before it: ${names.join(", ")}. Update avioos to use them again.`,
+  profilesByHand: (names: string[]) => `Started by hand, and still running as the newer version: ${names.join(", ")}. Stop it where you started it, and start it again there.`,
   profilesStopped: (names: string[]) => `Stopped now: ${names.join(", ")}. To start one: avioos start --profile ${names[0]!}`,
   // DI10: `avioos update`, while it works
   updateLooking: "Looking for a newer avioos.",
@@ -50,6 +51,23 @@ export const CLI_WORDS = {
     `Stopping avioos (${name}). It finishes what it is doing first, which can take up to ${seconds} seconds.`,
   rollbackStore: (name: string, copied: Date) =>
     `Putting back the copy of the data of avioos (${name}) from ${copied.toISOString().slice(0, 16).replace("T", " ")} UTC.`,
+  rollbackNoStore: "No data is put back. Only avioos itself goes back to the version before.",
+  rollbackStoreStays: (name: string) => `  - ${name}: the data stays as it is, because it was not changed to a newer format`,
+  rollbackStoreNewer: (name: string) =>
+    `  - ${name}: the data is from the newer version and there is no copy from before it, so this avioos stays off until you update again`,
+  rollbackStoreBroken: (name: string) => `  - ${name}: the data there cannot be opened by any avioos, and there is no copy of it`,
+  rollbackStoreUnread: (name: string) => `  - ${name}: the data could not be read, so it is left as it is`,
+  rollbackStoreByHand: (name: string) => `  - ${name}: it was started by hand and is still running, so it is left as it is, with its data`,
+  rollbackStoreElsewhere: (name: string) => `  - ${name}: the data is in PostgreSQL and is not changed here`,
+  rollbackOver: { newer: "", broken: " (the data there now cannot be opened by any avioos)", gone: " (there is no data now)" },
+  rollbackStoreUnsure: (name: string, file: string, why: string) =>
+    `The data of avioos (${name}) could not be read, so nothing was changed: ${file} (${why}). Try again in a moment, and check that you may read this file. To go back without touching any data: avioos rollback`,
+  rollbackCopyUnusable: (name: string, copy: string) =>
+    `The copy of the data of avioos (${name}) cannot be used, so nothing was changed: ${copy}. Move it away and run this again.`,
+  rollbackByHand: (name: string) =>
+    `avioos (${name}) was started by hand and is still running, so nothing was changed. Stop it where you started it, and run this again.`,
+  rollbackStoreChanged: (name: string) =>
+    `The data of avioos (${name}) has changed since you were asked, so nothing was changed. Run this again: avioos rollback --store`,
   rollbackStarting: (name: string) => `Starting avioos (${name}).`,
   // OW15: `avioos start`
   startFirstMac: "avioos is running. Finish setting it up in your browser.",

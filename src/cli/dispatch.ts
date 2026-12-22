@@ -41,6 +41,7 @@ import {
   queryServiceStatus,
   startService,
   stopService,
+  unsure,
   type CommandRunner,
   type ServiceContext,
 } from "./service";
@@ -56,7 +57,7 @@ import {
 import { performUninstall } from "./uninstall";
 import { exportStore, importStore } from "./export";
 import { FORMAT } from "../kernel/store";
-import { findLatestStoreCopy, offSaid, performRollback, performUpdate, precheckRollback, probePreviousFormat } from "./update";
+import { offSaid, performRollback, performUpdate, precheckRollback, probePreviousFormat, rollbackStores, type RollbackStore } from "./update";
 import { updateSayer } from "./update-says";
 import { readFeedUrl, readUpdatesEnabled, writeFeedUrl, writeUpdatesEnabled } from "./updates";
 import { versionInfo, type ReleaseChannel, type VersionInfo } from "./version";
@@ -277,7 +278,7 @@ Commands:
   updates [on|off]             Show or toggle daily update checks for this installation
   feed [<url>|default]         Show or set the HTTPS release feed URL
   update                       Download, verify, and apply the latest release
-  rollback [--store]           Roll back to the previous version (with --store to restore pre-upgrade copies)
+  rollback [--store]           Roll back to the previous version (--store also puts back the copy of data that version cannot open)
   uninstall [--remove-data]    Remove services and program (--remove-data removes folders and keys)
   --version                    Show version, channel, and commit
 `;
@@ -1279,24 +1280,54 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         appleTeamId: ctx.appleTeamId,
       });
       const prevMaxFmt = ctx.previousMaxFormat ?? probePreviousFormat(prevPath, serviceCtx.runner);
+      // One started by hand (`avioos serve`) is not stopped by a rollback: it goes on as the newer version, and would go on writing
+      // where a copy was put. One that takes the call and says nothing is there as well.
+      const startedByHand = async (): Promise<Set<string>> => {
+        const names = new Set<string>();
+        for (const p of listProfiles(profileEnv)) {
+          if (p.kind !== "local") continue;
+          const status = queryServiceStatus(serviceCtx, p);
+          if (status.running || unsure(serviceCtx, p, status)) continue;
+          if (await Promise.race([probeProfileHealth(p), Bun.sleep(3_000).then(() => true)])) names.add(p.name);
+        }
+        return names;
+      };
+      let agreed: RollbackStore[] | undefined;
       if (restoreStore) {
         if (json) {
           if (flags.get("yes") !== true) {
             throw new CliError("confirm.missing", "pass --yes with --json to confirm putting pre-upgrade stores back", { exitCode: EXIT_FAIL });
           }
         } else {
-          const copies = listProfiles(profileEnv)
-            .filter((p): p is LocalProfile => p.kind === "local")
-            .map(p => ({ name: p.name, copy: findLatestStoreCopy(p.settings.store, prevMaxFmt) }))
-            .filter(item => item.copy !== null);
-          const copySummary =
-            copies.length > 0
-              ? copies.map(c => `  - ${c.name}: format ${c.copy!.format} backup from ${c.copy!.mtime.toISOString()}`).join("\n")
-              : "  (no pre-upgrade store backup copies found)";
+          agreed = rollbackStores(profileEnv, prevMaxFmt);
+          const byHand = await startedByHand();
+          const held = agreed.find(one => one.does === "copy" && byHand.has(one.name));
+          if (held !== undefined) throw new CliError("server.failed", CLI_WORDS.rollbackByHand(held.name), { exitCode: EXIT_FAIL });
+          const lines = agreed.flatMap(one => {
+            if (byHand.has(one.name)) return [CLI_WORDS.rollbackStoreByHand(one.name)];
+            switch (one.does) {
+              case "copy":
+                return [`  - ${one.name}: format ${one.copy.format} backup from ${one.copy.mtime.toISOString()}${CLI_WORDS.rollbackOver[one.over]}`];
+              case "stays":
+                return [CLI_WORDS.rollbackStoreStays(one.name)];
+              case "newer":
+                return [CLI_WORDS.rollbackStoreNewer(one.name)];
+              case "broken":
+                return [CLI_WORDS.rollbackStoreBroken(one.name)];
+              case "unread":
+                return [CLI_WORDS.rollbackStoreUnread(one.name)];
+              case "elsewhere":
+                return [CLI_WORDS.rollbackStoreElsewhere(one.name)];
+              case "none":
+                return [];
+            }
+          });
           const prompt =
-            `Warning: putting the store back will permanently lose everything written since the copy was made, ` +
-            `and tokens and sessions ended, passwords changed, and users and secrets removed since will come back as they were then.\n` +
-            `${copySummary}\n` +
+            (agreed.some(one => one.does === "copy")
+              ? `Warning: putting the store back will permanently lose everything written since the copy was made, ` +
+                `and tokens and sessions ended, passwords changed, and users and secrets removed since will come back as they were then.\n`
+              : `${CLI_WORDS.rollbackNoStore}\n`) +
+            lines.map(line => `${line}\n`).join("") +
             `Type "rollback" to continue: `;
           const typed = (await io.readLine(prompt, { echo: true })).trim();
           if (typed !== "rollback") {
@@ -1314,15 +1345,18 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         ...(says !== null ? { onStep: says.say } : {}),
         profileEnv,
         restoreStore,
+        ...(agreed !== undefined ? { agreed } : {}),
+        // Asked again after the question: one may have been started, or stopped, while the person read it.
+        byHand: await startedByHand(),
         probeVersion: ctx.probeVersion,
         previousMaxFormat: prevMaxFmt,
         isHomebrew: ctx.isHomebrew,
         isManaged: ctx.isManaged,
         appleTeamId: ctx.appleTeamId,
       });
-      const { start, newerStore, noCopy } = outcome.off;
+      const { start, newerStore, noCopy, byHand: runsOn } = outcome.off;
       const stopped = [...start, ...newerStore, ...noCopy];
-      const out = { from: outcome.from, to: outcome.to, store: outcome.store, ...(stopped.length > 0 ? { stopped } : {}) };
+      const out = { from: outcome.from, to: outcome.to, store: outcome.store, ...(stopped.length > 0 ? { stopped } : {}), ...(runsOn.length > 0 ? { by_hand: runsOn } : {}) };
       if (json) return jsonOut(out);
       const said = offSaid(outcome.off);
       return ok(`Rolled back avioos from ${outcome.from} to ${outcome.to} (store: ${outcome.store}).${said === "" ? "" : `\n${said}`}\n`);
