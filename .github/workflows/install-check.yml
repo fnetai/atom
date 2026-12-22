@@ -1,13 +1,18 @@
 name: install-check
 
-# DI11 (#226): runs the README's `## Installing avioos` commands verbatim on clean hosted runners.
-# - Triggered ONLY after `release.yml` completes (stable or beta) or manually via `workflow_dispatch`.
+# DI11 (#226): runs the README's `## Installing avioos` commands verbatim on clean machines.
+# - Called by `release.yml` as its last job, once a stable or beta release is published, or started by hand.
 # - Never triggered on `pull_request` or `schedule`.
 # - Read-only (`contents: read`), zero secrets, zero signing.
+# - Its Mac legs run on fnetai's own macOS lane (`vars.RUNNER_MACOS`, RT3), or on `macos-26` without it: in a VM made for the
+#   job. The lane does not take `workflow_run`, so the release calls it (#234).
 on:
-  workflow_run:
-    workflows: ["release"]
-    types: [completed]
+  workflow_call:
+    inputs:
+      tag:
+        description: "The release tag that was just published."
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       tag:
@@ -21,9 +26,6 @@ permissions:
 
 jobs:
   resolve:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -48,9 +50,9 @@ jobs:
       - id: plan
         name: Extract README install commands and resolve target release
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          WORKFLOW_RUN_TAG: ${{ github.event.workflow_run.head_branch }}
-          DISPATCH_TAG: ${{ inputs.tag }}
+          # Called by a release, `github` is the release's: a tag's push.
+          CHECK_FOR: ${{ github.event_name == 'workflow_dispatch' && 'dispatch' || 'release' }}
+          CHECK_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           bun scripts/ci/extract-readme-install.ts --resolve --github-output "$GITHUB_OUTPUT"
@@ -60,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, ubuntu-latest, ubuntu-24.04-arm]
+        os: ["${{ vars.RUNNER_MACOS || 'macos-26' }}", ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -428,7 +430,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, ubuntu-latest]
+        os: ["${{ vars.RUNNER_MACOS || 'macos-26' }}", ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:

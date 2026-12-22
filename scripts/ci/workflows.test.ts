@@ -600,15 +600,23 @@ describe("RT12: GitHub Actions workflow invariants", () => {
   test("DI11, RT12 (#226): install-check.yml is read-only, secret-free, runs only after release or dispatch, and executes README commands verbatim", () => {
     const { stripped, parsed } = readWorkflow("install-check.yml");
     const triggers = triggerKeys(parsed.on);
-    expect([...triggers].sort()).toEqual(["workflow_dispatch", "workflow_run"]);
+    expect([...triggers].sort()).toEqual(["workflow_call", "workflow_dispatch"]);
     expect(triggers.has("pull_request")).toBe(false);
     expect(triggers.has("pull_request_target")).toBe(false);
     expect(triggers.has("push")).toBe(false);
     expect(triggers.has("schedule")).toBe(false);
 
-    const wfRunCfg = (parsed.on as Record<string, { workflows?: string[]; types?: string[] }>).workflow_run;
-    expect(wfRunCfg?.workflows).toEqual(["release"]);
-    expect(wfRunCfg?.types).toEqual(["completed"]);
+    // The release calls it once everything is published, gives it the tag and no secret; it alone calls it.
+    const callCfg = (parsed.on as Record<string, { inputs?: Record<string, { required?: boolean }>; secrets?: unknown }>).workflow_call;
+    expect([callCfg?.inputs?.tag?.required, callCfg?.secrets]).toEqual([true, undefined]);
+    const caller = readWorkflow("release.yml").parsed.jobs?.["install-check"] as unknown as Record<string, unknown>;
+    expect(caller).toEqual({
+      needs: ["meta", "sign-and-publish", "container"],
+      permissions: { contents: "read" },
+      uses: "./.github/workflows/install-check.yml",
+      with: { tag: "${{ needs.meta.outputs.tag }}" },
+    });
+    expect(readdirSync(WORKFLOWS_DIR).filter(file => /\.ya?ml$/.test(file) && readWorkflow(file).raw.includes("uses: ./.github/workflows/install-check.yml"))).toEqual(["release.yml"]);
     const dispatchCfg = (parsed.on as Record<string, { inputs?: Record<string, { required?: boolean }> }>).workflow_dispatch;
     expect(dispatchCfg?.inputs?.tag?.required).toBe(false);
 
@@ -627,7 +635,7 @@ describe("RT12: GitHub Actions workflow invariants", () => {
       expect(allStepRuns(job)).not.toContain("${{");
       for (const step of job.steps ?? []) {
         if (step.uses?.startsWith("actions/checkout@")) {
-          // Never persist credentials and never check out an untrusted ref on workflow_run.
+          // Never persist credentials and never check out an untrusted ref for a release.
           expect(step.with?.["persist-credentials"]).toBe(false);
           expect(step.with?.ref).toBeUndefined();
         }
@@ -637,16 +645,13 @@ describe("RT12: GitHub Actions workflow invariants", () => {
       }
     }
 
-    // `resolve` gates workflow_run strictly on success + v* tag and calls extract-readme-install.ts --resolve.
-    const resolveIf = normalizeExpr(jobs.resolve?.if);
-    expect(resolveIf).toContain("github.event_name == 'workflow_dispatch'");
-    expect(resolveIf).toContain("github.event.workflow_run.conclusion == 'success'");
-    expect(resolveIf).toContain("startsWith(github.event.workflow_run.head_branch, 'v')");
+    // `resolve` calls extract-readme-install.ts --resolve, which takes a release's pinned tag alone when a release calls.
+    expect(jobs.resolve?.if).toBeUndefined();
     expect(allStepRuns(jobs.resolve)).toContain("scripts/ci/extract-readme-install.ts --resolve");
 
-    // `native` covers macos-26 (Apple silicon), ubuntu-latest (x64), ubuntu-24.04-arm (arm64) and verifies LaunchServices cleanup.
+    // `native` covers the macOS lane, or macos-26 (Apple silicon), ubuntu-latest (x64), ubuntu-24.04-arm (arm64) and verifies LaunchServices cleanup.
     const nativeMatrix = (jobs.native as unknown as { strategy?: { matrix?: { os?: string[] } } })?.strategy?.matrix?.os;
-    expect(nativeMatrix).toEqual(["macos-26", "ubuntu-latest", "ubuntu-24.04-arm"]);
+    expect(nativeMatrix).toEqual(["${{ vars.RUNNER_MACOS || 'macos-26' }}", "ubuntu-latest", "ubuntu-24.04-arm"]);
     const nativeRuns = allStepRuns(jobs.native);
     expect(nativeRuns).toContain("scripts/ci/extract-readme-install.ts --field install_cmd");
     expect(nativeRuns).toContain("scripts/ci/extract-readme-install.ts --field version_cmd");
@@ -675,7 +680,7 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(containerRuns).toContain("update.managed");
 
     const hbMatrix = (jobs.homebrew as unknown as { strategy?: { matrix?: { os?: string[] } } })?.strategy?.matrix?.os;
-    expect(hbMatrix).toEqual(["macos-26", "ubuntu-latest"]);
+    expect(hbMatrix).toEqual(["${{ vars.RUNNER_MACOS || 'macos-26' }}", "ubuntu-latest"]);
     const hbIf = normalizeExpr(jobs.homebrew?.if);
     expect(hbIf).toContain("needs.resolve.outputs.homebrew_published == 'true'");
     expect(hbIf).toContain("needs.resolve.outputs.readme_has_homebrew == 'true'");

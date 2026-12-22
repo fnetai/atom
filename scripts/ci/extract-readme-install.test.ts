@@ -252,7 +252,7 @@ describe("DI11 (#226): scripts/ci/extract-readme-install.ts", () => {
     // 1. Pre-stable beta: workflow_dispatch blank -> uses beta without pin; tap 404 -> homebrewPublished=false
     const preStable = await resolveInstallCheckPlan({
       commands: betaCmds,
-      eventName: "workflow_dispatch",
+      checkFor: "dispatch",
       fetchImpl: mockFetch({
         "https://github.com/fnetai/atom/releases/download/beta/release.json": {
           status: 200,
@@ -272,8 +272,8 @@ describe("DI11 (#226): scripts/ci/extract-readme-install.ts", () => {
     // defaultInstallVersion="0.1.0", targetChannelLatestVersion="0.1.0", channelLatestVersion="0.1.0-beta.8", pinVersion=""
     const firstStable = await resolveInstallCheckPlan({
       commands: betaCmds,
-      eventName: "workflow_run",
-      workflowRunTag: "v0.1.0",
+      checkFor: "release",
+      tag: "v0.1.0",
       fetchImpl: mockFetch({
         "https://github.com/fnetai/atom/releases/download/stable/release.json": {
           status: 200,
@@ -302,8 +302,8 @@ describe("DI11 (#226): scripts/ci/extract-readme-install.ts", () => {
     // 3. Post-stable beta release: stable 0.1.0 is live, beta 0.2.0-beta.1 ships -> pins beta tag, tap keeps stable 0.1.0
     const postStableBeta = await resolveInstallCheckPlan({
       commands: betaCmds,
-      eventName: "workflow_run",
-      workflowRunTag: "v0.2.0-beta.1",
+      checkFor: "release",
+      tag: "v0.2.0-beta.1",
       fetchImpl: mockFetch({
         "https://github.com/fnetai/atom/releases/download/stable/release.json": {
           status: 200,
@@ -330,8 +330,8 @@ describe("DI11 (#226): scripts/ci/extract-readme-install.ts", () => {
     // 4. Stale tap formula records homebrewVersionError instead of aborting resolve (isolates native/alpine/container legs)
     const staleTap = await resolveInstallCheckPlan({
       commands: betaCmds,
-      eventName: "workflow_run",
-      workflowRunTag: "v0.1.0-beta.8",
+      checkFor: "release",
+      tag: "v0.1.0-beta.8",
       fetchImpl: mockFetch({
         "https://github.com/fnetai/atom/releases/download/beta/release.json": {
           status: 200,
@@ -350,8 +350,8 @@ describe("DI11 (#226): scripts/ci/extract-readme-install.ts", () => {
     await expect(
       resolveInstallCheckPlan({
         commands: betaCmds,
-        eventName: "workflow_dispatch",
-        dispatchTag: "v0.1.0; id",
+        checkFor: "dispatch",
+        tag: "v0.1.0; id",
         fetchImpl: mockFetch({
           "https://github.com/fnetai/atom/releases/download/beta/release.json": {
             status: 200,
@@ -365,7 +365,7 @@ describe("DI11 (#226): scripts/ci/extract-readme-install.ts", () => {
       await expect(
         resolveInstallCheckPlan({
           commands: betaCmds,
-          eventName: "workflow_dispatch",
+          checkFor: "dispatch",
           repo: badRepo,
           fetchImpl: mockFetch({}),
         }),
@@ -375,7 +375,7 @@ describe("DI11 (#226): scripts/ci/extract-readme-install.ts", () => {
     await expect(
       resolveInstallCheckPlan({
         commands: betaCmds,
-        eventName: "workflow_dispatch",
+        checkFor: "dispatch",
         releaseHost: "https://evil.example",
         fetchImpl: mockFetch({}),
       }),
