@@ -557,8 +557,13 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     newer();
     expect(JSON.parse((await dispatch(["rollback", "--json"], ctx)).stdout).stopped).toEqual(["ahead"]);
     expect([...on]).toEqual(["avioos@same.service"]);
-    rmSync(systemdUnitPath("same", env));
     on.clear();
+    // Where that one does not start either, avioos went back all the same: it is named, and nothing failed.
+    newer();
+    const lame = mockRunner((cmd, args) => (cmd === "systemctl" && args[1] === "start" ? { exitCode: 1, stderr: "Job failed" } : { exitCode: 0, stdout: args[1] === "show" ? "ActiveState=failed\nMainPID=0\n" : "" })).runner;
+    const undone = await dispatch(["rollback", "--json"], { ...ctx, runner: lame });
+    expect([undone.exitCode, program(), JSON.parse(undone.stdout).stopped]).toEqual([EXIT_OK, "older", ["ahead", "same"]]);
+    rmSync(systemdUnitPath("same", env));
 
     // One from the newer version without a copy is named in the question: it will be off.
     readable();

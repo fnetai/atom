@@ -987,7 +987,8 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
         }
       } catch (error) {
         logProfileEvent(p, `system rollback: not started again: ${error instanceof Error ? error.message : String(error)}`, ctx.now);
-        failed ??= error;
+        // One that had no process before is no worse off for this rollback: it is named, and the rollback is done.
+        if (store !== null || running) failed ??= error;
         (copy !== null && !restoredStores.includes(p.name) ? off.newerStore : off.start).push(p.name);
       }
     }
