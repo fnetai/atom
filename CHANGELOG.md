@@ -8,31 +8,33 @@ At each beta, `scripts/release/train.ts --fold` folds `changes/*.md` under `## <
 
 Fixes: #162, #193, #256, #261, #264
 
-- Opening an atom now shows its **Content** (what you can edit, and "Show source") apart from its **Info** (kind, path, who made and changed it, also which agent, owner, permissions in plain words, and the technical details).
-- The folders avioos keeps for itself no longer stand among your atoms. Press `⌘⇧.` on a Mac, use the More menu of Atoms, or turn on **You › Preferences › Show system atoms** to see them.
-- Protected folders of the system, such as the vault, now show a lock and the word "Protected" in Atoms instead of looking empty. When you are signed in you can open the vault, agents and held requests there, see their names, and go on to where they are handled.
-- The vault stands in one place in Atoms, at `system/vault`, and administrators also find it with `⌘K`.
-- avioos now keeps text files as atoms: Markdown, plain text, JSON and YAML. What you save is kept exactly, byte for byte.
-- The fields at the top of a Markdown note (its frontmatter) can be searched, and a mistake in them never stops you from saving. JSON and YAML files say where a mistake is, and can be checked against a schema.
-- Search finds text inside your files, and still shows only what you may see. The first start after this update brings your data to a new format, and keeps a copy of it as it was.
-- AI agents and other programs connected over MCP can now read, write, list and search your files with four new tools (`file_read`, `file_write`, `tree` and `grep`), within the permissions, places and approvals you gave them.
-- If you allow a built-in app less than it asks for, that choice stays when avioos is updated or rolled back, and anything new the app asks for stays off until you allow it.
-- Text, JSON and YAML files open in editors that come with avioos (`@avioos/text`, `@avioos/json`, `@avioos/yaml`). Nothing has to be installed.
+- After this update, run `avioos start` once (for each profile: `avioos start --profile <name>`), so that avioos gets the time it needs to finish its work when it is stopped or restarted. On a Mac that was five seconds.
+- The first start after this update brings your data to a new format. Before that, avioos keeps a copy of your data as it was, beside it. On PostgreSQL avioos makes no copy: back up the database first, then start avioos with `AVIOOS_UPGRADE_COPY=11`. Without it, avioos does not start.
+- avioos beta.8 cannot open the new format. To go back, use `avioos rollback --store`: it puts back the copy from before the update, and what you changed since then is lost. With Homebrew and in the container there is no `avioos rollback`; there, back up your data before you update.
+- If you run the container: start it again with the command in the README, which now has `--stop-timeout 60`, so that avioos has the time to finish when it is stopped. To update it: pull, stop it, and run it again.
+- avioos can now be installed with Homebrew on macOS 26 or later (Apple silicon) and Linux: `brew install fnetai/tap/avioos`. To update: `brew upgrade avioos`, then `avioos start`; avioos now tells you both.
+- avioos can now keep text files as atoms: Markdown, plain text, JSON and YAML, up to 1 MB each. What is saved is kept exactly, byte for byte. For now, files are made by your agents and programs; in avioos you open, read and edit them.
+- Text, JSON and YAML files open in editors that come with avioos (`@avioos/text`, `@avioos/json`, `@avioos/yaml`). Nothing has to be installed. The first time, avioos asks whether the editor may read and change the file.
 - Markdown files open in an editor of their own (`@avioos/markdown`): write and see the page beside it (on a phone, one at a time), and edit the fields at the top as a form. If the file changed elsewhere meanwhile, you are told before anything is saved, and you decide which text stays.
-- When avioos stops a flow, it now asks it to end first, so the flow can finish and end the programs it started. What is still there after ten seconds is ended
-- avioos now has the time it needs to finish its work when it is stopped or restarted; on a Mac that was five seconds. If avioos already runs on your computer, run `avioos start` once after this update
-- Updating avioos from its own page on a Mac no longer ends it by force after some seconds
-- `avioos stop` and `avioos rollback --store` now wait until avioos has really stopped, and say so if it has not
-- On Linux, `avioos start` now starts the version you just installed also when an older one is running, as it does on a Mac
-- `avioos rollback --store` now stops avioos before it changes anything, also when the newer version keeps crashing and restarting; if it cannot, nothing is changed
-- A profile that does not come back after a rollback no longer keeps the others from it, and `avioos rollback` names every profile that is stopped and what to do about it
-- On Linux, `avioos stop`, `uninstall` and `rollback` now say so when they cannot find out whether avioos is running, instead of going on; without systemd, `avioos start` says what to run instead
-- The ⌘K search box keeps what is highlighted when a slower item appears in the list; before, the highlight could jump to another item just before Enter, which then opened the wrong place
-- On a phone, red buttons such as **Remove** no longer run over their border.
+- The fields at the top of a Markdown note (its frontmatter) can be searched, and a mistake in them never stops you from saving. JSON and YAML files tell you when there is a mistake in them. A JSON or YAML file can also have a schema; then only text that fits it is saved.
+- Search finds text inside your files (the first 64 KB of each), and still shows only what you may see.
+- AI agents and other programs connected over MCP can now read, write, list and search the files you keep in avioos (not the files on your computer) with four new tools (`file_read`, `file_write`, `tree` and `grep`), within the permissions, places and approvals you gave them.
+- When an administrator lets a built-in app do less than it asks for (through the API for now), that choice stays when avioos is updated or rolled back, and anything new the app asks for stays off until an administrator allows it.
+- What Atoms shows about an atom is now in two parts: its Content (what you can edit, and "Show source") and its Info (kind, path, who made and changed it, also which agent, owner, permissions in plain words, and the technical details).
+- The folders avioos keeps for itself no longer stand among your atoms. Press `⌘⇧.` on a Mac, use the More menu of Atoms, or turn on You › Preferences › Show system atoms to see them. An administrator now finds the notice of a new version at the end of You; in Atoms it shows only together with the system folders.
+- With the system folders shown, protected ones such as the vault have a lock and the word "Protected" instead of looking empty. Administrators can open the vault, the agents and the held requests there, see what is in them, and go on to where they are handled.
+- Vault no longer has a row of its own in Atoms. Administrators find it with the search (`⌘K`), or at `system/vault` when the system folders are shown.
+- When avioos stops a flow, it now asks it to end first, so the flow can finish and end the programs it started. What is still there after ten seconds is ended.
+- Updating avioos from its own page on a Mac no longer ends it by force after some seconds.
+- `avioos stop` and `avioos rollback --store` now wait until avioos has really stopped, and say so if it has not.
+- `avioos rollback --store` now stops avioos before it changes anything, also when the newer version keeps crashing and restarting; if it cannot, nothing is changed.
+- If one profile does not start again after a rollback, the others still do, and `avioos rollback` names every profile that is stopped and what to do about it.
+- On Linux, `avioos start` now starts the version you just installed also when an older one is running, as it does on a Mac.
+- On Linux, `avioos stop`, `uninstall` and `rollback` now say so when they cannot find out whether avioos is running, instead of going on; without systemd, `avioos start` says what to run instead.
+- The `⌘K` search box keeps what is highlighted when a slower item appears in the list; before, the highlight could jump to another item just before Enter, which then opened the wrong place.
 - Search no longer lists the system's own entries whose names are only ids, so administrators see no raw ids in `⌘K`.
-- With Homebrew, avioos now tells you to run `brew upgrade avioos` and then `avioos start`; the README says how to update the container: pull, stop it, and run it again.
-- A folder that a flow made read-only is now cleaned up as well.
-- avioos can now be installed with Homebrew on macOS (Apple silicon) and Linux: `brew install fnetai/tap/avioos`; the README shows how to install, check, update (`brew upgrade avioos`) and remove it.
+- On a phone, red buttons such as Remove no longer run over their border.
+- What a flow leaves behind in its own working folder is now removed also where the flow made it read-only.
 
 ## 0.1.0-beta.8
 
