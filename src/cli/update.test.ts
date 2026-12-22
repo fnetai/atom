@@ -396,7 +396,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     });
     const half = await dispatch(["rollback", "--store"], { ...rbCtx, runner: lame.runner, io: scriptedIO(["rollback"]) });
     expect([half.exitCode, [...runs]]).toEqual([EXIT_FAIL, [unitOf("work")]]);
-    expect(half.stderr).toContain("Job failed");
+    expect(half.stderr).toContain("server.failed: systemctl start failed: Job failed\n");
     expect(half.stderr).toContain("Stopped now: default. To start one: avioos start --profile default");
     expect([formatOf(storePath), formatOf(workStore)]).toEqual([FORMAT, FORMAT]);
     // Nor does one whose store cannot be put back: it keeps the store it has, stays off and is named, and its log does not say otherwise.
@@ -408,11 +408,33 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     order.length = 0;
     const blocked = await dispatch(["rollback", "--store"], { ...rbCtx, runner: well.runner, io: scriptedIO(["rollback"]) });
     expect([blocked.exitCode, [...runs], formatOf(workStore)]).toEqual([EXIT_FAIL, [unitOf("work")], FORMAT]);
-    expect(blocked.stderr).toContain("Stopped now: default.");
+    expect(blocked.stderr).toContain("Stopped now, because their data is from the newer version: default. To put back the copy from before it: avioos rollback --store");
     expect(order).toEqual([`${unitOf("default")} newer`, `${unitOf("work")} newer`, `${unitOf("work")} older`]);
     expect(readDailyLogs(defLogsDir).at(-1)!.message).toBe("system rollback: 2.0.0 -> 1.0.0 (store=kept)");
     rmSync(`${storePath}-wal`, { recursive: true });
     expect(formatOf(storePath)).toBe(FORMAT + 1);
+
+    // Without --store: a profile the older program cannot read is stopped before the program is changed; and where another fails,
+    // both are named, each with what to do.
+    runs.add(unitOf("default"));
+    writeFileSync(systemdUnitPath("default", env), "[Unit]\n");
+    newer();
+    order.length = 0;
+    const strict = mockRunner((cmd, args) => (cmd === "systemctl" && args[1] === "restart" ? { exitCode: 1 } : well.runner(cmd, args)));
+    const plain = await dispatch(["rollback"], { ...rbCtx, runner: strict.runner });
+    expect([plain.exitCode, order]).toEqual([EXIT_FAIL, [`${unitOf("default")} newer`]]);
+    expect(plain.stderr).toContain("avioos did not start again\nStopped now: work. To start one: avioos start --profile work\nStopped now, because their data is from the newer version: default.");
+    // With --store and no copy, there is nothing to put back, and that is said.
+    newer();
+    rmSync(copyPath);
+    runs.add(unitOf("default"));
+    writeFileSync(systemdUnitPath("default", env), "[Unit]\n");
+    const none = await dispatch(["rollback", "--store", "--yes", "--json"], { ...rbCtx, runner: well.runner });
+    expect([none.exitCode, JSON.parse(none.stdout)]).toEqual([EXIT_OK, { from: "2.0.0", to: "1.0.0", store: "put back", stopped: ["default"] }]);
+    // A plain rollback, which would touch no store, does not pass over a service nobody can ask about either.
+    newer();
+    const quiet = await dispatch(["rollback"], { ...rbCtx, runner: silent.runner });
+    expect([quiet.exitCode, quiet.stderr.includes("does not say whether"), readFileSync(execPath, "utf8").includes("newer")]).toEqual([EXIT_FAIL, true, true]);
 
     // 6. Security guards: feed rejects query/fragment/newline, --store-format prints FORMAT, symlinked execPath refused.
     expect((await dispatch(["feed", "https://example.com/dl?x=1", "--json"], baseCtx)).exitCode).toBe(EXIT_FAIL);

@@ -55,7 +55,7 @@ import {
 import { performUninstall } from "./uninstall";
 import { exportStore, importStore } from "./export";
 import { FORMAT } from "../kernel/store";
-import { findLatestStoreCopy, performRollback, performUpdate, precheckRollback, probePreviousFormat } from "./update";
+import { findLatestStoreCopy, offSaid, performRollback, performUpdate, precheckRollback, probePreviousFormat } from "./update";
 import { readFeedUrl, readUpdatesEnabled, writeFeedUrl, writeUpdatesEnabled } from "./updates";
 import { versionInfo, type ReleaseChannel, type VersionInfo } from "./version";
 import { CLI_WORDS } from "./words";
@@ -1294,15 +1294,12 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         isManaged: ctx.isManaged,
         appleTeamId: ctx.appleTeamId,
       });
-      const off = [...outcome.stoppedIncompatible, ...outcome.left];
-      const out = { from: outcome.from, to: outcome.to, store: outcome.store, ...(off.length > 0 ? { stopped: off } : {}) };
+      const { start, newerStore, noCopy } = outcome.off;
+      const stopped = [...start, ...newerStore, ...noCopy];
+      const out = { from: outcome.from, to: outcome.to, store: outcome.store, ...(stopped.length > 0 ? { stopped } : {}) };
       if (json) return jsonOut(out);
-      const stoppedNote =
-        outcome.stoppedIncompatible.length > 0
-          ? ` Stopped profiles with newer store format: ${outcome.stoppedIncompatible.join(", ")} (${restoreStore ? "there is no copy of it to put back" : "re-run with --store to restore backup"}).`
-          : "";
-      const leftNote = outcome.left.length > 0 ? `\n${CLI_WORDS.profilesStopped(outcome.left)}` : "";
-      return ok(`Rolled back avioos from ${outcome.from} to ${outcome.to} (store: ${outcome.store}).${stoppedNote}${leftNote}\n`);
+      const said = offSaid(outcome.off);
+      return ok(`Rolled back avioos from ${outcome.from} to ${outcome.to} (store: ${outcome.store}).${said === "" ? "" : `\n${said}`}\n`);
     }
 
     // `avioos export [--profile <name> | --store <path> | --store-file <file>] [--out <file>] [--archives <dir>] [--json]` — CL6, CL7 (ST8).

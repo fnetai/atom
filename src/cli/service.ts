@@ -329,7 +329,7 @@ export function startService(ctx: ServiceContext, profile: LocalProfile): Servic
   if (ctx.platform === "linux") {
     const unit = systemdUnitName(profile.name);
     const unitPath = systemdUnitPath(profile.name, ctx.env);
-    if (!systemdHere(ctx)) throw new CliError("system.unsupported", CLI_WORDS.noSystemd, { exitCode: EXIT_FAIL });
+    if (!systemdHere(ctx)) throw new CliError("system.unsupported", CLI_WORDS.noSystemd(profile.name), { exitCode: EXIT_FAIL });
     const before = existsSync(unitPath);
     mkdirSync(systemdUserDir(ctx.env), { recursive: true, mode: 0o755 });
     writeFileSync(unitPath, renderSystemdUnit(profile, ctx.execPath), { mode: 0o644 });

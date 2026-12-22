@@ -542,10 +542,8 @@ export interface RollbackOutcome {
   to: string;
   store: "kept" | "put back";
   restarted: string[];
-  stoppedIncompatible: string[];
   restoredStores: string[];
-  /** Profiles whose store was put back and that were off before, so that they are off now. */
-  left: string[];
+  off: Off;
 }
 
 function defaultProbeVersion(binPath: string, runner: CommandRunner): string {
@@ -631,11 +629,33 @@ export function precheckRollback(
   return prevPath;
 }
 
-/** A failure, and with it the profiles that were on and are off for it. */
-function withOff(error: unknown, off: string[]): unknown {
-  if (off.length === 0) return error;
-  const said = error instanceof Error ? error.message : String(error);
-  return new CliError(error instanceof CliError ? error.code : "server.failed", `${said}\n${CLI_WORDS.profilesStopped(off)}`, { exitCode: EXIT_FAIL, cause: error });
+/** DI10: the profiles that are off after a rollback, by what a person does about it. */
+export interface Off {
+  /** Can be started. */
+  start: string[];
+  /** Has the newer program's store, with a copy from before it to put back. */
+  newerStore: string[];
+  /** Has the newer program's store, and no copy. */
+  noCopy: string[];
+}
+
+/** What is said of them, a line for each kind there is. */
+export function offSaid(off: Off): string {
+  return [
+    off.start.length > 0 ? CLI_WORDS.profilesStopped(off.start) : "",
+    off.newerStore.length > 0 ? CLI_WORDS.profilesNewerStore(off.newerStore) : "",
+    off.noCopy.length > 0 ? CLI_WORDS.profilesNoCopy(off.noCopy) : "",
+  ]
+    .filter(line => line !== "")
+    .join("\n");
+}
+
+/** A failure, and with it the profiles that are off. */
+function withOff(error: unknown, off: Off): unknown {
+  const said = offSaid(off);
+  if (said === "") return error;
+  const first = error instanceof CliError ? (error.detail ?? error.message) : error instanceof Error ? error.message : String(error);
+  return new CliError(error instanceof CliError ? error.code : "server.failed", `${first}\n${said}`, { exitCode: EXIT_FAIL, cause: error });
 }
 
 /** DI10: refuses a store, or a copy of one, that is not what a rollback may put in place or replace. */
@@ -680,7 +700,7 @@ function putStoreBack(store: string, copy: string): void {
  *   staging dir (`/bin/cp -cRp`), verifies clone signature, swaps via `renamex_np`, re-verifies live bundle,
  *   and deletes the displaced bundle — keeping `.avioos.previous` intact so `rollback` -> `rollback --store` is idempotent.
  * - Without `--store`: leaves stores untouched; stops any profile whose store format is newer than
- *   the older program supports (`stoppedIncompatible`).
+ *   the older program supports, and names it (`off`).
  * - With `--store` (after caller has verified typed `rollback` confirmation): restores each
  *   profile's latest ST6 `<store>.format-<n>.copy` backup before restarting.
  * - Whatever is stopped is stopped before the program is changed; where one does not stop, or the program cannot be changed,
@@ -754,35 +774,36 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
       }
     } catch (error) {
       // Nothing was changed: what was stopped for it runs again as it did, or is named.
-      const off: string[] = [];
+      const off: Off = { start: [], newerStore: [], noCopy: [] };
       for (const plan of stopped) {
         if (!plan.on) continue;
         try {
           startService(ctx.serviceCtx, plan.p);
         } catch {
-          off.push(plan.p.name);
+          off.start.push(plan.p.name);
         }
       }
       throw withOff(error, off);
     }
 
     const restarted: string[] = [];
-    const stoppedIncompatible: string[] = [];
     const restoredStores: string[] = [];
-    const left: string[] = [];
     // What fails for one profile keeps none of the others from it: the first failure is told at the end, with who is off for it.
     let failed: unknown = null;
-    const off: string[] = [];
+    const off: Off = { start: [], newerStore: [], noCopy: [] };
 
     for (const { p, copy, on, running, tooNew } of plans) {
       if (tooNew) {
-        stoppedIncompatible.push(p.name);
+        (ctx.restoreStore ? off.noCopy : off.newerStore).push(p.name);
         continue;
       }
       try {
         if (copy === null) {
           if (running && restartRunningService(ctx.serviceCtx, p)) restarted.push(p.name);
-          else if (running) off.push(p.name);
+          else if (running) {
+            off.start.push(p.name);
+            failed ??= new CliError("server.failed", "avioos did not start again", { exitCode: EXIT_FAIL });
+          }
           continue;
         }
         putStoreBack(p.settings.store, copy.path);
@@ -791,11 +812,11 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
           startService(ctx.serviceCtx, p);
           restarted.push(p.name);
         } else {
-          left.push(p.name);
+          off.start.push(p.name);
         }
       } catch (error) {
         failed ??= error;
-        if (on) off.push(p.name);
+        (copy !== null && !restoredStores.includes(p.name) ? off.newerStore : off.start).push(p.name);
       }
     }
 
@@ -803,16 +824,15 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
       if (p.kind !== "local") continue;
       logProfileEvent(p, `system rollback: ${ctx.currentVersion} -> ${targetVersion} (store=${restoredStores.includes(p.name) ? "put back" : "kept"})`, ctx.now);
     }
-    if (failed !== null || off.length > 0) throw withOff(failed ?? new CliError("server.failed", "avioos did not start again", { exitCode: EXIT_FAIL }), off);
+    if (failed !== null) throw withOff(failed, off);
 
     return {
       from: ctx.currentVersion,
       to: targetVersion,
       store: ctx.restoreStore ? "put back" : "kept",
       restarted,
-      stoppedIncompatible,
       restoredStores,
-      left,
+      off,
     };
   });
 }

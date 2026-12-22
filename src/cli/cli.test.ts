@@ -503,7 +503,7 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     expect(stopService(ctx, profile)).toEqual({ unit: "avioos@default.service", removedUnit: false });
     // Without systemd nothing runs under it: a start says what to do and leaves no unit, and one an older avioos left is taken away.
     const without = { ...ctx, systemd: false };
-    expect(() => startService(without, profile)).toThrow("Run `avioos serve` instead");
+    expect(() => startService(without, profile)).toThrow("Run this instead: avioos serve --profile default");
     expect(existsSync(unit)).toBe(false);
     writeFileSync(unit, "[Unit]\n");
     expect(stopService(without, profile)).toEqual({ unit: "avioos@default.service", removedUnit: true });
