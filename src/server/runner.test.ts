@@ -546,6 +546,43 @@ describe("CL12/CL14/CL15: runner probes, auth wall, bundle verification, and hea
       expect(closedCode).toBe(1008);
       expect(runner.cachedBundleCount).toBe(0);
 
+      // PT1: malformed "run" frame with non-archive-relative `file` closes channel with 1008 and spawns 0 processes.
+      const ts2 = Date.now();
+      const nonce2 = randomBytes(32).toString("hex");
+      const headers2 = {
+        "X-Runner-Version": RUNNER_PROTOCOL_VERSION,
+        "X-Runner-Timestamp": String(ts2),
+        "X-Runner-Nonce": nonce2,
+        "X-Runner-Proof": signClientAuth(settings.secret, ts2, nonce2),
+      };
+      const wsBadRun = new WebSocket(runner.wsUrl, { headers: headers2 } as unknown as string[]);
+      await new Promise<void>((resolve, reject) => {
+        wsBadRun.addEventListener("message", () => resolve(), { once: true });
+        wsBadRun.addEventListener("error", () => reject(new Error("wsBadRun error")), { once: true });
+      });
+      const badRunClosed = new Promise<number>(resolve => {
+        wsBadRun.addEventListener("close", ev => resolve(ev.code), { once: true });
+      });
+      wsBadRun.send(
+        JSON.stringify({
+          kind: "run",
+          reqId: "bad-1",
+          key: "k-bad",
+          digest: "d",
+          fileHash: sha256Hex(bytes),
+          file: "/etc/passwd",
+          isolated: false,
+          entry: "e1",
+          version: "1.0.0",
+          byChange: false,
+          legToken: "tok",
+          call: { flow: "f", params: {}, run: { id: "r1", key: "k", leg: 1, again: 0 }, ends: Date.now() + 60_000 },
+        }),
+      );
+      expect(await badRunClosed).toBe(1008);
+      expect(runner.processCount).toBe(0);
+      expect(runner.processLedger.active()).toEqual([]);
+
       // DI14: once channel closes, timers return to 0!
       await new Promise(r => setTimeout(r, 30));
       expect(runner.openChannels).toBe(0);
@@ -662,11 +699,17 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
       expect(runner.cachedBundleCount).toBe(1);
       expect(atom.flows.runnerReplicaId?.()).toBe("runner:runner-e2e-1");
 
-      // 2. Snapshot is strictly AC5-sanitized (zero OS PIDs or paths).
+      // 2. Snapshot is strictly AC5-sanitized (zero OS PIDs or paths); PT1 runner ledger omits `allowedBy` (CL11).
       const snap = atom.flows.snapshot();
       expect(snap.processes.length).toBe(1);
       expect(snap.processes[0]!.file).toBe(FILE);
       expect("pid" in snap.processes[0]!).toBe(false);
+      const runnerRecs = runner.processLedger.active();
+      expect(runnerRecs.length).toBe(1);
+      expect(runnerRecs[0]!.file).toBe(FILE);
+      expect(runnerRecs[0]!.first.kind).toBe("run");
+      expect(runnerRecs[0]!.sources.every(s => s.allowedBy === undefined)).toBe(true);
+      expect(JSON.stringify(runnerRecs[0])).not.toMatch(/\bpid\b|uniqueId|allowedBy|folder|cwd/i);
 
       // 3. Vault secret callback via Atom-server-only legToken (VT6, VT7).
       const rSec = await api(atom, "POST", "/secret_hash", {
@@ -842,6 +885,9 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
       });
       await new Promise(r => setTimeout(r, 120));
       await runner.stop(0);
+      expect(runner.timerCount).toBe(0);
+      expect(runner.processLedger.active()).toEqual([]);
+      expect(runner.processLedger.ended().some(r => r.why === "stopping")).toBe(true);
       const midRun = await midRunPromise;
       expect(midRun.status).toBe(502);
       expect(midRun.body.error).toBe("flow.failed");

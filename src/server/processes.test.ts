@@ -1,9 +1,10 @@
 // PT13: one door for starting a process in Atom, and its static guard.
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { attributeLinuxAdoptedChild, readLinuxAncestors } from "../process/linux-proc";
 import {
   bindLinuxLibc,
   MAX_PROCESS_NAME_BYTES,
@@ -17,7 +18,25 @@ import {
   type LinuxLibc,
   type LinuxProcFs,
 } from "../process/linux-reaper";
+import { readMacAncestors } from "../process/macos-proc";
+import {
+  assertArchiveRelativeFile,
+  MAX_ENDED_RECORDS,
+  MAX_RECORD_NAMES,
+  openProcessLedger,
+  sanitizeDescendantNames,
+  sanitizeProgramBasename,
+} from "../process/records";
 import { directChildPids, isDirectChild, isValidPid, MAX_PID, spawn, spawnSync } from "../process/spawn";
+import {
+  MAX_TREE_EXITED_UNIQUE_IDS,
+  MAX_TREE_LIVE_DESCENDANTS,
+  openTreeFollower,
+  type ProcessSnapshotRow,
+  type TreeOsAdapter,
+} from "../process/tree";
+import { openFlows, RUNS_AT_ONCE } from "./flows/pool";
+import type { Unpacked } from "./gateway/unpacked";
 import type { Log } from "./serve";
 
 const REPO_ROOT = join(import.meta.dir, "../..");
@@ -905,6 +924,938 @@ describe("PT14: Linux subreaper and targeted main-thread zombie reaper (#272)", 
       }
       if (process.pid !== 1 && priorSubreaper === 0) {
         expect(libc!.getChildSubreaper()).toBe(0);
+      }
+    },
+    25_000,
+  );
+});
+
+describe("PT1: in-memory process records (live + 100 ended ring buffer, zero OS PIDs or host paths)", () => {
+  test("PT1: sanitizeProgramBasename strips host paths, control/BiDi chars, rejects traversal, and caps at 64 UTF-8 bytes", () => {
+    expect(sanitizeProgramBasename("/Users/alice/secret-project/bin/worker")).toBe("worker");
+    expect(sanitizeProgramBasename("../etc/passwd")).toBe("passwd");
+    expect(sanitizeProgramBasename("C:\\Users\\alice\\app.exe")).toBe("app.exe");
+    expect(sanitizeProgramBasename("..")).toBe("unknown");
+    expect(sanitizeProgramBasename(".")).toBe("unknown");
+    expect(sanitizeProgramBasename("/trailing/slash/")).toBe("unknown");
+    expect(sanitizeProgramBasename("/opt/bad\nname\u202e\u009b31m")).toBe("badname31m");
+    const longMultiByte = `/opt/bin/${"ğ".repeat(40)}`;
+    const truncated = sanitizeProgramBasename(longMultiByte);
+    expect(Buffer.byteLength(truncated, "utf8")).toBeLessThanOrEqual(MAX_PROCESS_NAME_BYTES);
+    expect(truncated).toBe("ğ".repeat(32));
+
+    const many = Array.from({ length: MAX_RECORD_NAMES + 20 }, (_, i) => `/tmp/dir/proc-${i}`);
+    many.push("/other/dir/proc-0"); // Duplicate basename after path strip
+    const deduped = sanitizeDescendantNames(many);
+    expect(deduped.length).toBe(MAX_RECORD_NAMES);
+    expect(deduped[0]).toBe("proc-0");
+    expect(deduped.some(n => n.includes("/") || n.includes("\\"))).toBe(false);
+  });
+
+  test("PT1: ProcessLedger enforces archive-relative files, opaque UUID ids, allowedBy preservation, self-only exitCode/signal, clamping, and 100-entry FIFO ring buffer", () => {
+    const ledger = openProcessLedger(MAX_ENDED_RECORDS);
+
+    // Reject absolute host paths, traversal segments, backslashes, and control chars in `file`.
+    for (const badFile of ["/etc/passwd", "../flow.js", "a/../b.js", "C:\\flow.js", "a\\b.js", "bad\nfile.js", ""]) {
+      expect(() => assertArchiveRelativeFile(badFile), badFile).toThrow();
+      expect(() =>
+        ledger.start({
+          kind: "flow",
+          sources: [{ entry: "e1", version: "1.0.0" }],
+          file: badFile,
+          first: { kind: "address", id: "addr-1" },
+          started: 1_000,
+        }),
+      ).toThrow();
+    }
+
+    const id = ledger.start({
+      kind: "flow",
+      sources: [{ entry: "e1", version: "1.0.0", allowedBy: "admin-1" }],
+      file: "dist/flow.js",
+      first: { kind: "address", id: "addr-1\n\u202e" },
+      started: 1_000,
+    });
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+
+    // addSource without allowedBy preserves existing allowedBy; adding second source works cleanly.
+    ledger.addSource(id, { entry: "e1", version: "1.0.0" });
+    ledger.addSource(id, { entry: "e2", version: "2.0.0", allowedBy: "admin-2" });
+    ledger.updateDescendants(id, Number.NaN, ["/usr/bin/sleep", "worker"]);
+
+    const live = ledger.get(id)!;
+    expect(live.kind).toBe("flow");
+    expect(live.file).toBe("dist/flow.js");
+    expect(live.first).toEqual({ kind: "address", id: "addr-1" });
+    expect(live.sources).toEqual([
+      { entry: "e1", version: "1.0.0", allowedBy: "admin-1" },
+      { entry: "e2", version: "2.0.0", allowedBy: "admin-2" },
+    ]);
+    expect(live.descendants).toEqual({ count: 0, names: ["sleep", "worker"] });
+
+    // Non-self end ignores exitCode/signal/endedBy and clamps NaN stray to 0.
+    ledger.end(id, {
+      ended: 2_000,
+      why: "idle",
+      exitCode: 137,
+      signal: "SIGKILL",
+      endedBy: "admin-1",
+      stray: Number.POSITIVE_INFINITY,
+    });
+    const endedIdle = ledger.get(id)!;
+    expect(endedIdle.why).toBe("idle");
+    expect(endedIdle.exitCode).toBeUndefined();
+    expect(endedIdle.signal).toBeUndefined();
+    expect(endedIdle.endedBy).toBeUndefined();
+    expect(endedIdle.stray).toBe(0);
+    expect(ledger.active()).toEqual([]);
+
+    // `endedBy` is preserved strictly when `why === "person"` (reserved for Part 3 PT7).
+    const personId = ledger.start({
+      kind: "flow",
+      sources: [{ entry: "e1", version: "1.0.0" }],
+      file: "dist/flow.js",
+      first: { kind: "address", id: "addr-p" },
+      started: 2_500,
+    });
+    ledger.end(personId, { ended: 2_600, why: "person", endedBy: "admin-1", exitCode: 0 });
+    const endedPerson = ledger.get(personId)!;
+    expect(endedPerson.why).toBe("person");
+    expect(endedPerson.endedBy).toBe("admin-1");
+    expect(endedPerson.exitCode).toBeUndefined();
+
+    // Self-exit preserves exitCode and signal.
+    const selfId = ledger.start({
+      kind: "flow",
+      sources: [{ entry: "e1", version: "1.0.0" }],
+      file: "dist/flow.js",
+      first: { kind: "trigger", id: "trig-1" },
+      started: 3_000,
+    });
+    ledger.end(selfId, { ended: 3_500, why: "self", exitCode: 1, signal: null, stray: 2 });
+    const endedSelf = ledger.get(selfId)!;
+    expect(endedSelf.why).toBe("self");
+    expect(endedSelf.exitCode).toBe(1);
+    expect(endedSelf.signal).toBeNull();
+    expect(endedSelf.stray).toBe(2);
+
+    // Serialized records contain zero OS PIDs, uniqueId, or host path fields.
+    const serialized = JSON.stringify(endedSelf);
+    expect(serialized).not.toMatch(/\bpid\b|uniqueId|p_uniqueid|folder|cwd|argv/i);
+
+    // Ring buffer retains strictly the last 100 ended records (FIFO eviction).
+    const ring = openProcessLedger(Number.NaN); // Falls back to MAX_ENDED_RECORDS (100)
+    const ids: string[] = [];
+    for (let i = 0; i < MAX_ENDED_RECORDS + 15; i++) {
+      const rid = ring.start({
+        kind: "flow",
+        sources: [{ entry: `e-${i}`, version: "1.0.0" }],
+        file: "flow.js",
+        first: { kind: "run", id: `run-${i}` },
+        started: 1_000 + i,
+      });
+      ring.end(rid, { ended: 2_000 + i, why: "evicted" });
+      ids.push(rid);
+    }
+    expect(ring.ended().length).toBe(MAX_ENDED_RECORDS);
+    expect(ring.get(ids[0]!)).toBeUndefined();
+    expect(ring.get(ids[14]!)).toBeUndefined();
+    expect(ring.get(ids[15]!)).toBeDefined();
+    expect(ring.get(ids[ids.length - 1]!)).toBeDefined();
+  });
+
+  test("PT1: openFlows records unloadable, self (+exitCode & F12), revoked, evicted, timeout, stopping, final lookNow, and resumed shared-process allowedBy", async () => {
+    const bundles = new Map<string, Uint8Array>([
+      [
+        "ok",
+        new TextEncoder().encode(
+          `export default class Engine { flow(n) { return { run: async p => { if (n === "crash") process.exit(7); if (n === "badipc") { process.send("not-a-caller-msg"); await new Promise(() => {}); } if (n === "hang") await new Promise(() => {}); return { ok: p }; } }; } }`,
+        ),
+      ],
+      ["ok2", new TextEncoder().encode(`export default class Engine { flow() { return { run: async () => ({ v: 2 }) }; } }`)],
+      ["bad", new TextEncoder().encode(`export default 123;`)],
+    ]);
+    const unpacked = {
+      async of(digest: string) {
+        const bytes = bundles.get(digest)!;
+        return {
+          files: new Map([["flow.js", { path: "flow.js", size: bytes.byteLength }]]),
+          part: () => bytes,
+        };
+      },
+      drop() {},
+    } as unknown as Unpacked;
+
+    const ledger = openProcessLedger();
+    let lookNows = 0;
+    const fakeTree = {
+      degraded: false,
+      useFlavor17: false,
+      track() {},
+      onRunStarted() {},
+      lookNow() {
+        lookNows++;
+        return [];
+      },
+      descendantsOf: () => [],
+      isTrackedDescendant: () => false,
+      untrack() {},
+      activeTimerCount: () => 0,
+      stop() {},
+    };
+    let stillOk = true;
+    const allowedMap = new Map<string, string>([
+      ["e1@1.0.0", "admin-1"],
+      ["e2@2.0.0", "admin-2"],
+      ["e3@1.0.0", "admin-3"],
+    ]);
+    const flows = openFlows({
+      most: 1,
+      readyMs: 2_000,
+      graceMs: 200,
+      seconds: 0.15,
+      folder: null,
+      unpacked,
+      still: () => stillOk,
+      now: () => Date.now(),
+      ledger,
+      tree: fakeTree,
+      allowedBy: async (entry, version) => {
+        await Bun.sleep(5);
+        return allowedMap.get(`${entry}@${version}`) ?? null;
+      },
+    });
+    const call = (flow: string, id: string) => ({
+      flow,
+      params: {},
+      request: { method: "POST", path: [], query: {} },
+      run: { id, key: "k", leg: 1, again: 0 },
+      ends: Date.now() + 60_000,
+    });
+
+    try {
+      // 1. Fast-failing unloadable flow -> recorded strictly as why="unloadable" (NOT "self", no exitCode).
+      const badRes = await flows.run(
+        { digest: "bad", file: "flow.js", scope: "@a", entry: "e1", version: "1.0.0", first: { kind: "trigger", id: "trig-bad" }, still: () => true },
+        call("any", "r-bad"),
+      );
+      expect(badRes).toEqual({ kind: "unloadable" });
+      const badRec = ledger.ended().at(-1)!;
+      expect(badRec.why).toBe("unloadable");
+      expect(badRec.first).toEqual({ kind: "trigger", id: "trig-bad" });
+      expect(badRec.exitCode).toBeUndefined();
+
+      // 2. Shared process started by e1@1.0.0, then joined by resumed waiting run e2@2.0.0 without `asked.allowedBy`:
+      //    pool.ts MUST populate `allowedBy: "admin-2"` for e2@2.0.0 too!
+      const ok1 = await flows.run(
+        { digest: "ok", file: "flow.js", scope: "@a", entry: "e1", version: "1.0.0", allowedBy: "admin-1", first: { kind: "address", id: "addr-1" }, still: () => true },
+        call("ping", "r-1"),
+      );
+      expect(ok1.kind).toBe("value");
+      const ok2 = await flows.run(
+        { digest: "ok", file: "flow.js", scope: "@a", entry: "e2", version: "2.0.0", first: { kind: "run", id: "run-2" }, still: () => true },
+        call("ping", "r-2"),
+      );
+      expect(ok2.kind).toBe("value");
+      const sharedRec = ledger.active()[0]!;
+      expect(sharedRec.sources).toEqual([
+        { entry: "e1", version: "1.0.0", allowedBy: "admin-1" },
+        { entry: "e2", version: "2.0.0", allowedBy: "admin-2" },
+      ]);
+
+      // 2b. F11 concurrency regression: 20 concurrent take() calls without asked.allowedBy and with async
+      //     allowedBy lookup MUST still enforce RUNS_AT_ONCE (16) strictly (16 admitted, 4 busy).
+      const burstTakes = await Promise.all(
+        Array.from({ length: RUNS_AT_ONCE + 4 }, (_, i) =>
+          flows.take({
+            digest: "ok",
+            file: "flow.js",
+            scope: "@a",
+            entry: `eb-${i}`,
+            version: "1.0.0",
+            still: () => true,
+          }),
+        ),
+      );
+      const admitted = burstTakes.filter((t): t is Exclude<typeof t, { kind: string }> => !("kind" in t));
+      const busy = burstTakes.filter(t => "kind" in t && t.kind === "busy");
+      expect(admitted.length).toBe(RUNS_AT_ONCE);
+      expect(busy.length).toBe(4);
+      for (const slot of admitted) slot.back();
+
+      // 3. Eviction (most = 1) -> previous process ends with why="evicted" and triggers lookNow().
+      const lookBeforeEvict = lookNows;
+      const okEvict = await flows.run(
+        { digest: "ok2", file: "flow.js", scope: "@a", entry: "e3", version: "1.0.0", first: { kind: "address", id: "addr-3" }, still: () => true },
+        call("ping", "r-3"),
+      );
+      expect(okEvict.kind).toBe("value");
+      await Bun.sleep(20);
+      expect(ledger.get(sharedRec.id)?.why).toBe("evicted");
+      expect(lookNows).toBeGreaterThan(lookBeforeEvict);
+
+      // 4. Revocation (`still = false` on look()) -> why="revoked".
+      const revRecId = ledger.active()[0]!.id;
+      stillOk = false;
+      await flows.look();
+      await Bun.sleep(20);
+      expect(ledger.get(revRecId)?.why).toBe("revoked");
+      stillOk = true;
+
+      // 5. Self-exit with real exitCode=7 -> why="self", exitCode=7.
+      const crashRes = await flows.run(
+        { digest: "ok", file: "flow.js", scope: "@a", entry: "e1", version: "1.0.0", allowedBy: "admin-1", still: () => true },
+        call("crash", "r-crash"),
+      );
+      expect(crashRes).toEqual({ kind: "failed" });
+      const crashRec = ledger.ended().at(-1)!;
+      expect(crashRec.why).toBe("self");
+      expect(crashRec.exitCode).toBe(7);
+
+      // 6. F12 malformed caller IPC -> why="self".
+      const badIpcRes = await flows.run(
+        { digest: "ok", file: "flow.js", scope: "@a", entry: "e1", version: "1.0.0", allowedBy: "admin-1", still: () => true },
+        call("badipc", "r-badipc"),
+      );
+      expect(badIpcRes).toEqual({ kind: "failed" });
+      expect(ledger.ended().at(-1)!.why).toBe("self");
+
+      // 7. F10 non-stop timeout -> why="timeout" (after STOP_MS = 1000 ms).
+      const hangRes = await flows.run(
+        { digest: "ok", file: "flow.js", scope: "@a", entry: "e1", version: "1.0.0", allowedBy: "admin-1", still: () => true },
+        call("hang", "r-hang"),
+      );
+      expect(hangRes).toEqual({ kind: "timeout" });
+      const waitTimeout = performance.now() + 3_000;
+      while (ledger.active().length > 0 && performance.now() < waitTimeout) await Bun.sleep(25);
+      expect(ledger.ended().at(-1)!.why).toBe("timeout");
+
+      // 8. Shutdown -> why="stopping".
+      const finalOk = await flows.run(
+        { digest: "ok2", file: "flow.js", scope: "@a", entry: "e3", version: "1.0.0", still: () => true },
+        call("ping", "r-stop"),
+      );
+      expect(finalOk.kind).toBe("value");
+      const stopRecId = ledger.active()[0]!.id;
+      await flows.stop();
+      expect(ledger.get(stopRecId)?.why).toBe("stopping");
+    } finally {
+      await flows.stop();
+    }
+  }, 15_000);
+});
+
+describe("PT2: whole-tree follower across macOS and Linux (flavor 17, fallback, positive attribution, security invariants)", () => {
+  test("PT2: macOS flavor 17 follows detached orphans after parent exit, honors negative p_puniqueid proof, harvests zombie uniqueId, updates execve name, and blocks root PID reuse", () => {
+    const ledger = openProcessLedger();
+    let rows: ProcessSnapshotRow[] = [
+      { pid: 5000, ppid: process.pid, startTime: "1000", uniqueId: "700", parentUniqueId: "10", name: "bun" },
+      // Direct child that already detached to ppid=1; linked strictly by p_puniqueid === "700"
+      { pid: 5001, ppid: 1, startTime: "1005", uniqueId: "701", parentUniqueId: "700", name: "/bin/sleep" },
+      // Unrelated process with ppid=5000 + newer startTime, BUT conflicting p_puniqueid === "99999" (must NOT match!)
+      { pid: 5002, ppid: 5000, startTime: "1006", uniqueId: "702", parentUniqueId: "99999", name: "impostor" },
+    ];
+    const os: TreeOsAdapter = {
+      platform: "darwin",
+      useFlavor17: true,
+      readProcess: pid => rows.find(r => r.pid === pid) ?? null,
+      snapshot: () => rows,
+    };
+    const follower = openTreeFollower({ ledger, os, scheduleTimers: false });
+    const recId = ledger.start({
+      kind: "flow",
+      sources: [{ entry: "e1", version: "1.0.0" }],
+      file: "flow.js",
+      first: { kind: "address", id: "a1" },
+      started: 1_000,
+    });
+    follower.track({ recordId: recId, rootPid: 5000, folder: "/tmp/atom-f1" });
+
+    // First look: catches detached 5001 (basename "sleep"), rejects 5002 (negative flavor 17 proof).
+    expect(follower.lookNow(recId).map(d => d.pid)).toEqual([5001]);
+    expect(ledger.get(recId)!.descendants).toEqual({ count: 1, names: ["sleep"] });
+    expect(follower.isTrackedDescendant(5001)).toBe(true);
+    expect(follower.isTrackedDescendant(5002)).toBe(false);
+
+    // 5001 execve's into "worker", spawns a zombie middle child 5003 (uniqueId 703) whose live child 5004 is detached.
+    // Meanwhile, root 5000 exits and PID 5000 is REUSED by unrelated pg_worker (startTime 2000, uniqueId 9999)
+    // which spawns child 5099!
+    rows = [
+      { pid: 5000, ppid: 1, startTime: "2000", uniqueId: "9999", parentUniqueId: "1", name: "pg_worker" },
+      { pid: 5099, ppid: 5000, startTime: "2001", uniqueId: "10000", parentUniqueId: "9999", name: "pg_child" },
+      { pid: 5001, ppid: 1, startTime: "1005", uniqueId: "701", parentUniqueId: "700", name: "worker" },
+      { pid: 5003, ppid: 5001, startTime: "1010", uniqueId: "703", parentUniqueId: "701", name: "sh", zombie: true },
+      { pid: 5004, ppid: 1, startTime: "1011", uniqueId: "704", parentUniqueId: "703", name: "grandchild" },
+    ];
+    const after = follower.lookNow(recId);
+    // Must contain 5001 ("worker") and 5004 ("grandchild"), NOT zombie 5003 and NEVER reused-root's child 5099!
+    expect(after.map(d => d.pid).sort((a, b) => a - b)).toEqual([5001, 5004]);
+    expect(ledger.get(recId)!.descendants).toEqual({ count: 2, names: ["worker", "grandchild"] });
+    expect(follower.isTrackedDescendant(5099)).toBe(false);
+    expect(follower.isTrackedDescendant(5003)).toBe(false);
+
+    follower.untrack(recId);
+    expect(follower.activeTimerCount()).toBe(0);
+
+    // Root already SZOMB at track() time must still retain its p_uniqueid in exitedUniqueIds
+    // so a detached child spawned just before exit is linked by p_puniqueid.
+    const zombRows: ProcessSnapshotRow[] = [
+      { pid: 9000, ppid: process.pid, startTime: "3000", uniqueId: "8800", parentUniqueId: "10", name: "bun", zombie: true },
+      { pid: 9001, ppid: 1, startTime: "3001", uniqueId: "8801", parentUniqueId: "8800", name: "sleep" },
+    ];
+    rows = zombRows;
+    const zombRec = ledger.start({
+      kind: "flow",
+      sources: [{ entry: "e-z", version: "1.0.0" }],
+      file: "flow.js",
+      first: { kind: "run", id: "z1" },
+      started: 2_000,
+    });
+    follower.track({ recordId: zombRec, rootPid: 9000, folder: "/tmp/atom-fz" });
+    expect(follower.lookNow(zombRec).map(d => d.pid)).toEqual([9001]);
+
+    // Exited uniqueId FIFO cap (MAX_TREE_EXITED_UNIQUE_IDS = 1024): add 1030 short-lived children,
+    // let them exit, then verify oldest evicted uniqueId no longer matches while newest still matches.
+    const capRec = ledger.start({
+      kind: "flow",
+      sources: [{ entry: "e-cap", version: "1.0.0" }],
+      file: "flow.js",
+      first: { kind: "run", id: "cap1" },
+      started: 3_000,
+    });
+    rows = [{ pid: 9100, ppid: process.pid, startTime: "4000", uniqueId: "91000", parentUniqueId: "10", name: "bun" }];
+    follower.track({ recordId: capRec, rootPid: 9100, folder: "/tmp/atom-fcap" });
+    const wave1 = Array.from({ length: 600 }, (_, i) => ({
+      pid: 20_000 + i,
+      ppid: 9100,
+      startTime: String(4001 + i),
+      uniqueId: String(100_000 + i),
+      parentUniqueId: "91000",
+      name: "w1",
+    }));
+    rows = [rows[0]!, ...wave1];
+    follower.lookNow(capRec);
+    // Wave 1 exits -> 600 uniqueIds moved into exitedUniqueIds.
+    const wave2 = Array.from({ length: MAX_TREE_EXITED_UNIQUE_IDS - 600 + 20 }, (_, i) => ({
+      pid: 21_000 + i,
+      ppid: 9100,
+      startTime: String(5001 + i),
+      uniqueId: String(200_000 + i),
+      parentUniqueId: "91000",
+      name: "w2",
+    }));
+    rows = [rows[0]!, ...wave2];
+    follower.lookNow(capRec);
+    // Wave 2 exits -> total exited = 1044 -> first 20 from wave1 (100000..100019) evicted!
+    rows = [
+      rows[0]!,
+      { pid: 30_001, ppid: 1, startTime: "6001", uniqueId: "300001", parentUniqueId: "100000", name: "evicted-orphan" },
+      { pid: 30_002, ppid: 1, startTime: "6002", uniqueId: "300002", parentUniqueId: "200000", name: "retained-orphan" },
+    ];
+    const capAfter = follower.lookNow(capRec).map(d => d.pid);
+    expect(capAfter).not.toContain(30_001);
+    expect(capAfter).toContain(30_002);
+
+    // Invalid PIDs (<= 1, > INT32_MAX, selfPid) are ignored safely by track() and runScan().
+    follower.track({ recordId: "bad-pid-1", rootPid: 1, folder: "/tmp/x" });
+    follower.track({ recordId: "bad-pid-2", rootPid: MAX_PID + 1, folder: "/tmp/x" });
+    expect(follower.descendantsOf("bad-pid-1")).toEqual([]);
+    expect(follower.descendantsOf("bad-pid-2")).toEqual([]);
+
+    follower.stop();
+  });
+
+  test("PT2: onRunStarted coalesces without starving scans under >20 req/s load and advances backoff schedule cleanly", async () => {
+    const ledger = openProcessLedger();
+    let scans = 0;
+    const os: TreeOsAdapter = {
+      platform: "darwin",
+      useFlavor17: false,
+      readProcess: pid => (pid === 6100 ? { pid: 6100, ppid: process.pid, startTime: "1000", name: "bun" } : null),
+      snapshot: () => {
+        scans++;
+        return [{ pid: 6100, ppid: process.pid, startTime: "1000", name: "bun" }];
+      },
+    };
+    const follower = openTreeFollower({ ledger, os, scheduleTimers: true, backoffMs: [30, 120, 400] });
+    try {
+      const recId = ledger.start({
+        kind: "flow",
+        sources: [{ entry: "e1", version: "1.0.0" }],
+        file: "flow.js",
+        first: { kind: "address", id: "coalesce" },
+        started: 1_000,
+      });
+      follower.track({ recordId: recId, rootPid: 6100, folder: "/tmp/atom-coal" });
+
+      // Hammer onRunStarted() every 10 ms (> 3x faster than 30 ms backoff[0]) for 130 ms:
+      // scans MUST fire (never starved to 0!).
+      for (let i = 0; i < 13; i++) {
+        await Bun.sleep(10);
+        follower.onRunStarted(recId);
+      }
+      expect(scans).toBeGreaterThanOrEqual(2);
+
+      // Stop calling onRunStarted and let backoff step from 30 ms -> 120 ms -> 400 ms:
+      // then a new onRunStarted() pulls the long 400 ms timer back in to 30 ms!
+      await Bun.sleep(180);
+      const scansBeforeWake = scans;
+      follower.onRunStarted(recId);
+      await Bun.sleep(60);
+      expect(scans).toBeGreaterThan(scansBeforeWake);
+
+      follower.untrack(recId);
+      expect(follower.activeTimerCount()).toBe(0);
+    } finally {
+      follower.stop();
+    }
+  });
+
+  test("PT2: fallback mode (pid + startTime) rejects start_time < parent.start_time, blocks late reused-root hydration, handles 400-node deep chains in O(N), and keeps 0 timers when idle (DI14)", () => {
+    const ml = memoryLog();
+    const ledger = openProcessLedger();
+    // Simulate macOS flavor 17 failure via macLib: null -> logs 1 startup warning and falls back.
+    const degradedFollower = openTreeFollower({
+      ledger,
+      log: ml.log,
+      platform: "darwin",
+      macLib: null,
+      scheduleTimers: false,
+    });
+    expect(degradedFollower.degraded).toBe(true);
+    expect(degradedFollower.useFlavor17).toBe(false);
+    expect(ml.errors.length).toBe(1);
+    degradedFollower.stop();
+
+    // Fallback mode (useFlavor17: false): reject child.startTime < parent.startTime + block late non-child root hydration.
+    let rows: ProcessSnapshotRow[] = [
+      { pid: 6000, ppid: process.pid, startTime: "5000", name: "bun" },
+      { pid: 6001, ppid: 6000, startTime: "4999", name: "older-reused" }, // Must be REJECTED!
+      { pid: 6002, ppid: 6000, startTime: "5000", name: "same-tick-child" }, // Valid (>=)
+      // Deep 400-node chain in reverse PID order to prove O(N) BFS:
+      ...Array.from({ length: 400 }, (_, i) => ({
+        pid: 8000 - i,
+        ppid: i === 0 ? 6002 : 8000 - (i - 1),
+        startTime: String(5010 + i),
+        name: `hop-${i % 10}`,
+      })),
+    ];
+    const os: TreeOsAdapter = {
+      platform: "darwin",
+      useFlavor17: false,
+      readProcess: pid => rows.find(r => r.pid === pid) ?? null,
+      snapshot: () => rows,
+    };
+    const follower = openTreeFollower({ ledger, os, scheduleTimers: true, backoffMs: [50, 250, 1000] });
+    try {
+      const rec1 = ledger.start({
+        kind: "flow",
+        sources: [{ entry: "e1", version: "1.0.0" }],
+        file: "flow.js",
+        first: { kind: "run", id: "r1" },
+        started: 1_000,
+      });
+      follower.track({ recordId: rec1, rootPid: 6000, folder: "/tmp/atom-f2" });
+      // Duplicate track() on same recordId must not leak a second timer.
+      follower.track({ recordId: rec1, rootPid: 6000, folder: "/tmp/atom-f2" });
+      expect(follower.activeTimerCount()).toBe(1);
+
+      const found = follower.lookNow(rec1);
+      expect(found.length).toBe(401);
+      expect(found.some(d => d.pid === 6001)).toBe(false);
+      expect(found.some(d => d.pid === 6002)).toBe(true);
+      expect(found.some(d => d.pid === 7601)).toBe(true);
+
+      // Late hydration defense: root 7777 already exited before track(), later reused by sshd (ppid=1 != selfPid) with child 7778.
+      const rec2 = ledger.start({
+        kind: "flow",
+        sources: [{ entry: "e2", version: "1.0.0" }],
+        file: "flow.js",
+        first: { kind: "run", id: "r2" },
+        started: 2_000,
+      });
+      follower.track({ recordId: rec2, rootPid: 7777, folder: "/tmp/atom-f3" });
+      rows = [
+        ...rows,
+        { pid: 7777, ppid: 1, startTime: "9000", name: "sshd" },
+        { pid: 7778, ppid: 7777, startTime: "9001", name: "bash" },
+      ];
+      expect(follower.lookNow(rec2)).toEqual([]);
+
+      // DI14: untracking all trees leaves 0 active timers!
+      follower.untrack(rec1);
+      follower.untrack(rec2);
+      expect(follower.activeTimerCount()).toBe(0);
+    } finally {
+      follower.stop();
+    }
+  });
+
+  test("PT2: one shared timer across all trees (8 trees make no more looks than 1 tree) and cost-adaptive 20x gap spreads slow snapshots while lookNow stays immediate", () => {
+    function runSimulated(treeCount: number, scanDurationMs: number, totalMs: number, runEveryMs: number) {
+      let clock = 0;
+      let timerSeq = 0;
+      const timerState: { pending: { id: number; at: number; fn: () => void } | null } = { pending: null };
+      const scanTimes: number[] = [];
+
+      const ledger = openProcessLedger();
+      const roots = Array.from({ length: treeCount }, (_, i) => ({
+        pid: 4000 + i,
+        ppid: process.pid,
+        startTime: String(1000 + i),
+        name: `root-${i}`,
+      }));
+
+      const os: TreeOsAdapter = {
+        platform: "linux",
+        useFlavor17: false,
+        readProcess: pid => roots.find(r => r.pid === pid) ?? null,
+        snapshot: () => {
+          scanTimes.push(clock);
+          clock += scanDurationMs;
+          return roots;
+        },
+      };
+
+      const follower = openTreeFollower({
+        ledger,
+        os,
+        now: () => clock,
+        schedule: {
+          set(fn, ms) {
+            const id = ++timerSeq;
+            timerState.pending = { id, at: clock + ms, fn };
+            return id;
+          },
+          clear(handle) {
+            if (timerState.pending !== null && timerState.pending.id === handle) timerState.pending = null;
+          },
+        },
+      });
+
+      const ids: string[] = [];
+      for (let i = 0; i < treeCount; i++) {
+        const id = ledger.start({
+          kind: "flow",
+          sources: [{ entry: `e${i}`, version: "1.0.0" }],
+          file: "flow.js",
+          first: { kind: "run", id: `r${i}` },
+          started: 1,
+        });
+        ids.push(id);
+        follower.track({ recordId: id, rootPid: 4000 + i, folder: `/tmp/atom-cost-${i}` });
+      }
+      // Strictly one shared timer even with N trees tracked!
+      expect(follower.activeTimerCount()).toBe(1);
+
+      let nextRunAt = runEveryMs;
+      while (clock < totalMs) {
+        const nextTimerAt = timerState.pending !== null ? timerState.pending.at : Infinity;
+        const stepTo = Math.min(totalMs, nextRunAt, nextTimerAt);
+        if (stepTo > clock) clock = stepTo;
+        if (timerState.pending !== null && timerState.pending.at <= clock) {
+          const fire = timerState.pending;
+          timerState.pending = null;
+          fire.fn();
+        }
+        if (nextRunAt <= clock) {
+          for (const id of ids) follower.onRunStarted(id);
+          nextRunAt += runEveryMs;
+        }
+      }
+
+      // Immediate lookNow (used by PT3 before end) never waits for the cost-adaptive timer!
+      const beforeImmediate = scanTimes.length;
+      follower.lookNow(ids[0]);
+      expect(scanTimes.length).toBe(beforeImmediate + 1);
+
+      follower.stop();
+      expect(follower.activeTimerCount()).toBe(0);
+      return scanTimes;
+    }
+
+    // 1. Fast snapshots (1 ms): 8 active trees with steady 10 ms runs make NO MORE looks than 1 tree!
+    const fast1 = runSimulated(1, 1, 3_000, 10);
+    const fast8 = runSimulated(8, 1, 3_000, 10);
+    expect(fast8.length).toBe(fast1.length);
+    expect(fast1.length).toBeGreaterThanOrEqual(40);
+    expect(fast1.length).toBeLessThanOrEqual(62);
+
+    // 2. Slow snapshots (10 ms): cost-adaptive 20x floor spreads timed looks to >= 200 ms (~<= 5% main thread)!
+    const slow1 = runSimulated(1, 10, 3_000, 10);
+    const slow8 = runSimulated(8, 10, 3_000, 10);
+    expect(slow8.length).toBe(slow1.length);
+    // Excluding the final immediate lookNow, every timed gap between consecutive scan starts is >= 210 ms (10 ms scan + 200 ms wait).
+    const timedSlow = slow8.slice(0, -1);
+    expect(timedSlow.length).toBeLessThanOrEqual(16);
+    for (let i = 1; i < timedSlow.length; i++) {
+      expect(timedSlow[i]! - timedSlow[i - 1]!).toBeGreaterThanOrEqual(210);
+    }
+  });
+
+  test("PT2: Linux positive attribution requires exact HOME or cwd inside tree folder, rejects relative/root/sibling/older orphans, and enforces 1024-descendant cap", () => {
+    const folders = new Map<string, string>([
+      ["/var/atom/running/flow-a", "tree-a"],
+      ["/var/atom/running/flow-b", "tree-b"],
+    ]);
+    expect(attributeLinuxAdoptedChild(100, folders, () => "/var/atom/running/flow-a", () => "/tmp")).toBe("tree-a");
+    expect(attributeLinuxAdoptedChild(101, folders, () => "/tmp", () => "/var/atom/running/flow-b/sub")).toBe("tree-b");
+    // Prefix collision (`/flow-a-other`) must NOT match `/flow-a`.
+    expect(attributeLinuxAdoptedChild(102, folders, () => "/var/atom/running/flow-a-other", () => "/var/atom/running/flow-a-other")).toBeNull();
+    // Relative HOME `.` and root `/` must NEVER match.
+    expect(attributeLinuxAdoptedChild(103, new Map([[process.cwd(), "cwd-tree"]]), () => ".", () => "/")).toBeNull();
+    expect(attributeLinuxAdoptedChild(104, new Map([["/", "root-tree"]]), () => "/", () => "/tmp")).toBeNull();
+
+    // Verify TreeFollower enforces childStart >= rootStart on adopted children AND caps at MAX_TREE_LIVE_DESCENDANTS (1024).
+    const ledger = openProcessLedger();
+    const rows: ProcessSnapshotRow[] = [
+      { pid: 3000, ppid: process.pid, startTime: "5000", name: "bun" },
+      // Older adopted orphan (startTime 4000 < 5000) -> rejected even if HOME matches!
+      { pid: 3001, ppid: process.pid, startTime: "4000", name: "old-orphan" },
+      // Valid adopted orphan + 1040 children -> capped at 1024 live descendants.
+      ...Array.from({ length: MAX_TREE_LIVE_DESCENDANTS + 20 }, (_, i) => ({
+        pid: 10_000 + i,
+        ppid: process.pid,
+        startTime: String(5001 + i),
+        name: `child-${i}`,
+      })),
+    ];
+    const os: TreeOsAdapter = {
+      platform: "linux",
+      useFlavor17: false,
+      readProcess: pid => rows.find(r => r.pid === pid) ?? null,
+      snapshot: () => rows,
+      attributeAdopted: (_pid, map) => map.get("/var/atom/running/flow-a") ?? null,
+    };
+    const follower = openTreeFollower({ ledger, os, scheduleTimers: false });
+    const recId = ledger.start({
+      kind: "flow",
+      sources: [{ entry: "e1", version: "1.0.0" }],
+      file: "flow.js",
+      first: { kind: "run", id: "r-cap" },
+      started: 1_000,
+    });
+    follower.track({ recordId: recId, rootPid: 3000, folder: "/var/atom/running/flow-a" });
+    const found = follower.lookNow(recId);
+    expect(found.some(d => d.pid === 3001)).toBe(false);
+    expect(found.length).toBe(MAX_TREE_LIVE_DESCENDANTS);
+    follower.stop();
+  });
+
+  test.if(process.platform === "darwin")(
+    "PT2: live macOS flavor 17 follows detached /bin/sleep after parent exits and sysctl reaches launchd (PID 1)",
+    async () => {
+      const ancestors = readMacAncestors(process.pid);
+      expect(ancestors.has(1)).toBe(true);
+
+      const tmp = realpathSync(mkdtempSync(join(tmpdir(), "pt2-mac-")));
+      const pidFile = join(tmp, "sleep.pid");
+      const ledger = openProcessLedger();
+      const follower = openTreeFollower({ ledger, scheduleTimers: true });
+      let sleepPid = -1;
+      try {
+        expect(follower.useFlavor17).toBe(true);
+        expect(follower.degraded).toBe(false);
+
+        const recId = ledger.start({
+          kind: "flow",
+          sources: [{ entry: "e1", version: "1.0.0" }],
+          file: "flow.js",
+          first: { kind: "address", id: "mac-live" },
+          started: Date.now(),
+        });
+        // Root spawns a detached `/bin/sleep 30` (Apple SIP binary) directly, writes its PID, and exits.
+        const helper = [
+          `const c = Bun.spawn(["/bin/sleep", "30"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true });`,
+          `await Bun.write(${JSON.stringify(pidFile + ".tmp")}, String(c.pid));`,
+          `const { renameSync } = await import("node:fs");`,
+          `renameSync(${JSON.stringify(pidFile + ".tmp")}, ${JSON.stringify(pidFile)});`,
+          `c.unref();`,
+          `await Bun.sleep(40);`,
+        ].join("\n");
+        const root = spawn([process.execPath, "-e", helper], {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        });
+        follower.track({ recordId: recId, rootPid: root.pid, folder: tmp });
+        expect(await root.exited).toBe(0);
+
+        const deadline = performance.now() + 10_000;
+        while (performance.now() < deadline) {
+          if (existsSync(pidFile)) {
+            const p = Number(readFileSync(pidFile, "utf8").trim());
+            if (isValidPid(p)) {
+              sleepPid = p;
+              break;
+            }
+          }
+          await Bun.sleep(10);
+        }
+        expect(isValidPid(sleepPid)).toBe(true);
+
+        // Even AFTER root exited, flavor 17 `p_puniqueid` matches detached `/bin/sleep`!
+        const desc = follower.lookNow(recId);
+        expect(desc.some(d => d.pid === sleepPid)).toBe(true);
+        expect(ledger.get(recId)!.descendants.names).toContain("sleep");
+
+        follower.untrack(recId);
+        expect(follower.activeTimerCount()).toBe(0);
+      } finally {
+        follower.stop();
+        if (!isValidPid(sleepPid) && existsSync(pidFile)) {
+          const p = Number(readFileSync(pidFile, "utf8").trim());
+          if (isValidPid(p)) sleepPid = p;
+        }
+        if (isValidPid(sleepPid)) {
+          try {
+            process.kill(sleepPid, "SIGKILL");
+          } catch {
+            // Already exited.
+          }
+        }
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+    25_000,
+  );
+
+  test.if(process.platform === "linux")(
+    "PT2: live Linux attributes adopted double-fork orphan strictly to its own flow folder (never sibling or unattributed) and reaches PID 1",
+    async () => {
+      if (process.pid !== 1) {
+        expect(readLinuxAncestors(process.pid).has(1)).toBe(true);
+      }
+
+      const tmp = realpathSync(mkdtempSync(join(tmpdir(), "pt2-linux-")));
+      const dirA = join(tmp, "flow-a");
+      const dirB = join(tmp, "flow-b");
+      mkdirSync(dirA, { mode: 0o700 });
+      mkdirSync(dirB, { mode: 0o700 });
+      const pidAFile = join(tmp, "orph-a.pid");
+      const pidUFile = join(tmp, "orph-u.pid");
+
+      const ledger = openProcessLedger();
+      const follower = openTreeFollower({ ledger, scheduleTimers: true });
+      const reaper = openLinuxReaper({
+        throttleMs: 10,
+        isTrackedDescendant: pid => follower.isTrackedDescendant(pid),
+      });
+      let orphAPid = -1;
+      let orphUPid = -1;
+      let rootB: ReturnType<typeof spawn> | null = null;
+      try {
+        const recA = ledger.start({
+          kind: "flow",
+          sources: [{ entry: "e-a", version: "1.0.0" }],
+          file: "a.js",
+          first: { kind: "address", id: "addr-a" },
+          started: Date.now(),
+        });
+        const recB = ledger.start({
+          kind: "flow",
+          sources: [{ entry: "e-b", version: "1.0.0" }],
+          file: "b.js",
+          first: { kind: "address", id: "addr-b" },
+          started: Date.now(),
+        });
+
+        // Root A double-forks a detached `sleep 30` inheriting HOME=dirA, then Root A exits.
+        const rootA = spawn(
+          [
+            "/bin/sh",
+            "-c",
+            `(sh -c 'echo $$ > ${pidAFile}.tmp && mv ${pidAFile}.tmp ${pidAFile}; exec sleep 30' </dev/null >/dev/null 2>&1 &)`,
+          ],
+          { cwd: dirA, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dirA }, stdin: "ignore", stdout: "ignore", stderr: "ignore" },
+        );
+        follower.track({ recordId: recA, rootPid: rootA.pid, folder: dirA });
+
+        // Sibling Root B stays alive with HOME=dirB and spawns no children (`exec` replaces sh).
+        rootB = spawn(["/bin/sh", "-c", "exec sleep 30"], {
+          cwd: dirB,
+          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dirB },
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        });
+        follower.track({ recordId: recB, rootPid: rootB.pid, folder: dirB });
+
+        // Unattributed double-fork orphan with HOME=/tmp and cwd=/tmp.
+        const unattr = spawn(
+          [
+            "/bin/sh",
+            "-c",
+            `(sh -c 'echo $$ > ${pidUFile}.tmp && mv ${pidUFile}.tmp ${pidUFile}; exec sleep 30' </dev/null >/dev/null 2>&1 &)`,
+          ],
+          { cwd: "/tmp", env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/tmp" }, stdin: "ignore", stdout: "ignore", stderr: "ignore" },
+        );
+
+        expect(await rootA.exited).toBe(0);
+        expect(await unattr.exited).toBe(0);
+
+        const deadline = performance.now() + 10_000;
+        while (performance.now() < deadline) {
+          if (!isValidPid(orphAPid) && existsSync(pidAFile)) {
+            const p = Number(readFileSync(pidAFile, "utf8").trim());
+            if (isValidPid(p)) orphAPid = p;
+          }
+          if (!isValidPid(orphUPid) && existsSync(pidUFile)) {
+            const p = Number(readFileSync(pidUFile, "utf8").trim());
+            if (isValidPid(p)) orphUPid = p;
+          }
+          if (isValidPid(orphAPid) && isValidPid(orphUPid)) {
+            const descA = follower.lookNow(recA);
+            if (descA.some(d => d.pid === orphAPid)) break;
+          }
+          await Bun.sleep(15);
+        }
+
+        expect(isValidPid(orphAPid)).toBe(true);
+        expect(isValidPid(orphUPid)).toBe(true);
+        expect(follower.descendantsOf(recA).some(d => d.pid === orphAPid)).toBe(true);
+        // Never cross-attributed to sibling flow B, and unattributed orphan never enters either tree!
+        expect(follower.descendantsOf(recB)).toEqual([]);
+        expect(follower.descendantsOf(recA).some(d => d.pid === orphUPid)).toBe(false);
+        expect(follower.isTrackedDescendant(orphAPid)).toBe(true);
+        expect(follower.isTrackedDescendant(orphUPid)).toBe(false);
+
+        follower.untrack(recA);
+        follower.untrack(recB);
+        expect(follower.activeTimerCount()).toBe(0);
+      } finally {
+        follower.stop();
+        if (!isValidPid(orphAPid) && existsSync(pidAFile)) {
+          const p = Number(readFileSync(pidAFile, "utf8").trim());
+          if (isValidPid(p)) orphAPid = p;
+        }
+        if (!isValidPid(orphUPid) && existsSync(pidUFile)) {
+          const p = Number(readFileSync(pidUFile, "utf8").trim());
+          if (isValidPid(p)) orphUPid = p;
+        }
+        if (rootB !== null) {
+          try {
+            rootB.kill("SIGKILL");
+            await rootB.exited;
+          } catch {}
+        }
+        for (const p of [orphAPid, orphUPid]) {
+          if (isValidPid(p)) {
+            try {
+              process.kill(p, "SIGKILL");
+            } catch {}
+          }
+        }
+        // Reap the two killed orphans cleanly before restoring subreaper.
+        const reapEnd = performance.now() + 3_000;
+        while (performance.now() < reapEnd) {
+          reaper.sweep({ force: true });
+          const left = [orphAPid, orphUPid].filter(p => isValidPid(p) && existsSync(`/proc/${p}`));
+          if (left.length === 0) break;
+          await Bun.sleep(10);
+        }
+        reaper.stop();
+        rmSync(tmp, { recursive: true, force: true });
       }
     },
     25_000,

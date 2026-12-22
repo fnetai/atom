@@ -7,6 +7,14 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError, type Change, type Id, type JsonObject } from "../../../contract/model";
+import {
+  assertArchiveRelativeFile,
+  type ProcessEndReason,
+  type ProcessFirstAsker,
+  type ProcessLedger,
+  type ProcessSource,
+} from "../../process/records";
+import type { TreeFollower } from "../../process/tree";
 import type { Unpacked } from "../gateway/unpacked";
 import { ASK_BYTES, parseAsk } from "../runs/ask-schema";
 import type { AskConfig } from "../runs/roles";
@@ -14,7 +22,7 @@ import type { Log } from "../serve";
 import type { LegSecretResult, ReadRecordTask } from "../vault/bindings";
 import { findLeakedSecret, leakForms, type GivenSecret } from "../vault/leak";
 import { DECLARED_NAME, READS_AT_MOST } from "../vault/places";
-import { endings, removeFlowDir, startProcess, type Process } from "./process";
+import { endings, removeFlowDir, startProcess, type Process, type ProcessExitInfo } from "./process";
 
 /** F11: the runs a process has on their way at once. */
 export const RUNS_AT_ONCE = 16;
@@ -82,6 +90,10 @@ export interface Asked {
   scope: string;
   entry: Id;
   version: string;
+  /** PT1: administrator user id who last wrote this version's `runs` mark (server only; omitted in runner). */
+  allowedBy?: Id;
+  /** PT1: opaque identifier of what first asked for this process (`address`, `trigger`, or `run`). */
+  first?: ProcessFirstAsker;
   /** F4, F6: whether the request would still be answered by this run, asked again of the store as it was asked at first. */
   still(): boolean | Promise<boolean>;
 }
@@ -176,6 +188,12 @@ export interface Keeping {
   secret?: (entry: Id, version: string, name: string, runId: string, leg: number) => LegSecretResult | null | Promise<LegSecretResult | null>;
   /** VT7: best-effort last-read record write (dropped on `store.busy` without delaying the read). */
   recordRead?: (task: ReadRecordTask) => void | Promise<void>;
+  /** PT1: optional in-memory process record ledger (live + last 100 ended). */
+  ledger?: ProcessLedger;
+  /** PT2: optional OS process tree follower. */
+  tree?: TreeFollower;
+  /** PT1: optional fallback lookup for `(entry, version)`'s `runs`-mark admin id when `asked.allowedBy` is absent. */
+  allowedBy?: (entry: Id, version: string) => Id | null | Promise<Id | null>;
   /** PT14: optional hook invoked after a flow run finishes (triggers throttled Linux PID 1 zombie reaper). */
   onRunFinished?: () => void;
   /** PT14: optional hook invoked when a flow child process actually exits (not merely when SIGTERM is sent). */
@@ -250,6 +268,14 @@ interface Kept {
   primary: string;
   /** The versions whose `runs` it was started and asked for. */
   sources: Map<string, { entry: Id; version: string }>;
+  /** PT1: per-source `allowedBy` admin user ids collected on Atom server (never exposed in runner or AC5). */
+  sourceAllowedBy: Map<string, Id>;
+  /** PT1: opaque asker that caused this process to start. */
+  first: ProcessFirstAsker;
+  /** PT1: opaque in-memory process record id once `startProcess` succeeds. */
+  recordId: string | null;
+  /** PT1: end reason recorded when Atom initiates termination (or F12 malformed IPC). */
+  endReason: ProcessEndReason | null;
   /** Atom ended it itself (F6, F10): not counted (F11). */
   byAtom: boolean;
   ended: boolean;
@@ -465,11 +491,19 @@ export function openFlows(at: Keeping): Flows {
     emitLifecycle("exited");
   }
 
+  function mapPoolEndReason(reason: "evicted" | "idle" | "changed" | "timeout" | "unloadable" | "shutdown"): ProcessEndReason {
+    if (reason === "changed") return "revoked";
+    if (reason === "shutdown") return "stopping";
+    return reason;
+  }
+
   /** F6: ended by Atom itself: its group told to end, and its place and its runs given up at once. */
   function end(one: Kept, reason: "evicted" | "idle" | "changed" | "timeout" | "unloadable" | "shutdown"): void {
     const hadProcess = !one.ended && one.process !== null;
     one.byAtom = true;
     one.ended = true;
+    if (one.endReason === null) one.endReason = mapPoolEndReason(reason);
+    if (one.recordId !== null) at.tree?.lookNow(one.recordId);
     forget(one);
     leaving.end(one.process);
     notifyExit(one);
@@ -482,9 +516,24 @@ export function openFlows(at: Keeping): Flows {
   }
 
   /** F11: it ended: the runs on their way in it failed, and an end of its own is counted. */
-  function exited(one: Kept): void {
+  function exited(one: Kept, exitInfo?: ProcessExitInfo): void {
     one.ended = true;
     forget(one);
+    if (one.recordId !== null) {
+      const recordId = one.recordId;
+      one.recordId = null;
+      if (one.endReason === null) at.tree?.lookNow(recordId);
+      at.tree?.untrack(recordId);
+      // PT1: a child that exits before `{ ready: true }` without F12 malformed IPC is `"unloadable"`.
+      const why = one.endReason ?? (!one.said ? "unloadable" : "self");
+      at.ledger?.end(recordId, {
+        ended: at.now(),
+        why,
+        ...(why === "self" && exitInfo !== undefined
+          ? { exitCode: exitInfo.exitCode, signal: exitInfo.signal }
+          : {}),
+      });
+    }
     for (const active of one.runs.values()) {
       active.clearLate();
       active.given.length = 0;
@@ -540,6 +589,8 @@ export function openFlows(at: Keeping): Flows {
       const req = secretRequestOf(message);
       if (req === null) {
         one.ended = true;
+        if (one.endReason === null) one.endReason = "self";
+        if (one.recordId !== null) at.tree?.lookNow(one.recordId);
         forget(one);
         leaving.end(one.process);
         return;
@@ -577,6 +628,8 @@ export function openFlows(at: Keeping): Flows {
     const answer = answerOf(message);
     if (answer === null) {
       one.ended = true;
+      if (one.endReason === null) one.endReason = "self";
+      if (one.recordId !== null) at.tree?.lookNow(one.recordId);
       forget(one);
       leaving.end(one.process);
       return;
@@ -627,6 +680,41 @@ export function openFlows(at: Keeping): Flows {
     }
     // Ended while its file was read (Atom stops, its version runs no more): nothing is started.
     if (one.ended) return { kind: "failed" };
+    // PT1: validate archive-relative `file` BEFORE spawning, and resolve `allowedBy` for every source collected so far.
+    if (at.ledger !== undefined) {
+      try {
+        assertArchiveRelativeFile(one.file);
+      } catch (error) {
+        forget(one);
+        one.ended = true;
+        notifyExit(one);
+        throw error;
+      }
+    }
+    const initialSourceKey = `${asked.entry} ${asked.version}`;
+    if (asked.allowedBy !== undefined) {
+      one.sourceAllowedBy.set(initialSourceKey, asked.allowedBy);
+    }
+    if (at.allowedBy !== undefined) {
+      const missing: Array<{ key: string; entry: Id; version: string }> = [];
+      if (!one.sourceAllowedBy.has(initialSourceKey)) {
+        missing.push({ key: initialSourceKey, entry: asked.entry, version: asked.version });
+      }
+      for (const [k, s] of one.sources) {
+        if (k !== initialSourceKey && !one.sourceAllowedBy.has(k)) {
+          missing.push({ key: k, entry: s.entry, version: s.version });
+        }
+      }
+      for (const item of missing) {
+        try {
+          const who = await at.allowedBy(item.entry, item.version);
+          if (who !== null) one.sourceAllowedBy.set(item.key, who);
+        } catch {
+          // Best-effort metadata lookup.
+        }
+      }
+    }
+    if (one.ended) return { kind: "failed" };
     let say: (loaded: boolean) => void = () => {};
     const loaded = new Promise<boolean>(resolve => (say = resolve));
     try {
@@ -641,9 +729,9 @@ export function openFlows(at: Keeping): Flows {
             emitLifecycle("ready");
           } else heard(one, null);
         },
-        exit() {
+        exit(info) {
           say(false);
-          exited(one);
+          exited(one, info);
         },
       }, at.graceMs);
     } catch (error) {
@@ -652,6 +740,37 @@ export function openFlows(at: Keeping): Flows {
       one.ended = true;
       notifyExit(one);
       throw error;
+    }
+    if (at.ledger !== undefined) {
+      try {
+        const recordSources: ProcessSource[] = [];
+        for (const [k, s] of one.sources) {
+          const allowedBy = one.sourceAllowedBy.get(k);
+          recordSources.push(allowedBy !== undefined ? { entry: s.entry, version: s.version, allowedBy } : { entry: s.entry, version: s.version });
+        }
+        if (recordSources.length === 0) {
+          const allowedBy = one.sourceAllowedBy.get(initialSourceKey);
+          recordSources.push(
+            allowedBy !== undefined
+              ? { entry: asked.entry, version: asked.version, allowedBy }
+              : { entry: asked.entry, version: asked.version },
+          );
+        }
+        one.recordId = at.ledger.start({
+          kind: "flow",
+          sources: recordSources,
+          file: one.file,
+          first: one.first,
+          started: one.started,
+        });
+        at.tree?.track({ recordId: one.recordId, rootPid: one.process.pid, folder: one.process.folder });
+      } catch (error) {
+        forget(one);
+        one.ended = true;
+        leaving.end(one.process);
+        notifyExit(one);
+        throw error;
+      }
     }
     logLifecycle(`flow process started: ${one.primary}`);
     const late = setTimeout(() => say(false), at.readyMs);
@@ -683,6 +802,10 @@ export function openFlows(at: Keeping): Flows {
       asked: now,
       primary: `${asked.entry}@${asked.version}`,
       sources: new Map(),
+      sourceAllowedBy: new Map(),
+      first: asked.first ?? { kind: "run", id: "unknown" },
+      recordId: null,
+      endReason: null,
       byAtom: false,
       ended: false,
       notifiedExit: false,
@@ -736,6 +859,7 @@ export function openFlows(at: Keeping): Flows {
         },
       };
       one.runs.set(id, record);
+      if (one.recordId !== null) at.tree?.onRunStarted(one.recordId);
       one.process!.send({ id, flow: call.flow, params: call.params, ...(call.trigger === undefined ? { request: call.request } : { trigger: call.trigger }), run: call.run, ends: call.ends, ...(call.ask === undefined ? {} : { ask: call.ask }) });
     });
   }
@@ -747,6 +871,18 @@ export function openFlows(at: Keeping): Flows {
     // VT6: a version with bound secrets runs in a process of its own (keyed by digest, file, entry, version).
     const isolated = (await at.hasSecrets?.(asked.entry, asked.version)) ?? false;
     const key = keyOf(asked, isolated);
+    const sourceKey = `${asked.entry} ${asked.version}`;
+    // PT1: resolve `allowedBy` BEFORE the synchronous slot-reservation critical section so `RUNS_AT_ONCE`
+    // (`F11`), `BY_CHANGE_AT_ONCE` (`TR24`), and eviction checks run atomically with zero `await`s.
+    let resolvedAllowedBy = asked.allowedBy;
+    if (resolvedAllowedBy === undefined && at.allowedBy !== undefined && !kept.get(key)?.sourceAllowedBy.has(sourceKey)) {
+      try {
+        const who = await at.allowedBy(asked.entry, asked.version);
+        if (who !== null) resolvedAllowedBy = who;
+      } catch {
+        // Best-effort metadata lookup.
+      }
+    }
     if ((heldUntil.get(key)?.until ?? 0) > at.now()) return { kind: "unloadable" };
     let one = kept.get(key);
     if (one === undefined) {
@@ -756,7 +892,7 @@ export function openFlows(at: Keeping): Flows {
         if (idle === undefined) return { kind: "busy" };
         end(idle, "evicted");
       }
-      one = begin(asked, isolated);
+      one = begin(resolvedAllowedBy !== undefined ? { ...asked, allowedBy: resolvedAllowedBy } : asked, isolated);
     }
     // F11: sixteen at once, those that wait for it to load among them.
     if (one.runs.size + one.waiting >= RUNS_AT_ONCE) return { kind: "busy" };
@@ -765,7 +901,19 @@ export function openFlows(at: Keeping): Flows {
     const process = one;
     if (byChange) process.byChange++;
     process.asked = at.now();
-    process.sources.set(`${asked.entry} ${asked.version}`, { entry: asked.entry, version: asked.version });
+    process.sources.set(sourceKey, { entry: asked.entry, version: asked.version });
+    if (resolvedAllowedBy !== undefined) {
+      process.sourceAllowedBy.set(sourceKey, resolvedAllowedBy);
+    }
+    if (process.recordId !== null) {
+      const allowedBy = resolvedAllowedBy ?? process.sourceAllowedBy.get(sourceKey);
+      at.ledger?.addSource(
+        process.recordId,
+        allowedBy !== undefined
+          ? { entry: asked.entry, version: asked.version, allowedBy }
+          : { entry: asked.entry, version: asked.version },
+      );
+    }
     process.waiting++;
     /** Whether the place was given back, or its run asked. */
     let used = false;

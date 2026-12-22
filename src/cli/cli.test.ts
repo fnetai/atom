@@ -126,7 +126,9 @@ describe("DI1: CLI commands, exit codes, and --json shapes", () => {
     const status = await dispatch(["status", "--json"], { ...baseCtx, isPortFree: async () => true });
     expect(status.exitCode).toBe(EXIT_STOPPED);
     expect(status.stderr).toBe("");
-    expect(JSON.parse(status.stdout)).toEqual({ profile: "default", running: false, port: 4280 });
+    const statusBody = JSON.parse(status.stdout) as Record<string, unknown>;
+    expect(statusBody).toMatchObject({ profile: "default", running: false, port: 4280 });
+    expect((statusBody.process_tracking as { platform?: string })?.platform).toBe("darwin");
   });
 });
 
@@ -631,7 +633,9 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     // Status running -> exit 0 with pid.
     const statusUp = await dispatch(["status", "--json"], macCtx);
     expect(statusUp.exitCode).toBe(EXIT_OK);
-    expect(JSON.parse(statusUp.stdout)).toEqual({ profile: "default", running: true, pid: 42424, port: 4280, version: "1.0.0" });
+    const statusUpBody = JSON.parse(statusUp.stdout) as Record<string, unknown>;
+    expect(statusUpBody).toMatchObject({ profile: "default", running: true, pid: 42424, port: 4280, version: "1.0.0" });
+    expect((statusUpBody.process_tracking as { platform?: string })?.platform).toBe("darwin");
 
     // Human-readable `profiles` includes version when running (DI3).
     const profilesHuman = await dispatch(["profiles"], macCtx);
@@ -666,7 +670,9 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     expect(existsSync(plistFile)).toBe(false);
     const statusDown = await dispatch(["status", "--json"], macCtx);
     expect(statusDown.exitCode).toBe(EXIT_STOPPED);
-    expect(JSON.parse(statusDown.stdout)).toEqual({ profile: "default", running: false, port: 4280 });
+    const statusDownBody = JSON.parse(statusDown.stdout) as Record<string, unknown>;
+    expect(statusDownBody).toMatchObject({ profile: "default", running: false, port: 4280 });
+    expect((statusDownBody.process_tracking as { platform?: string })?.platform).toBe("darwin");
 
     // 2. Linux systemd + lingering warning
     const lin = freshHome("di5-linux");
@@ -1305,8 +1311,47 @@ describe("DI1, DI8, DI13 (#125): Unix socket sun_path fallback/refusal and `avio
   });
 });
 
-describe("PT16: avioos status process tracking reporting (Linux)", () => {
-  test("PT16: probeProcessTracking reports linux.subreaper, linux.pid1, and degraded fallback codes cleanly", () => {
+describe("PT16: avioos status process tracking reporting (macOS and Linux)", () => {
+  test("PT16: probeProcessTracking reports macos.uniqueid, linux.subreaper, linux.pid1, and degraded fallback codes cleanly", () => {
+    const okMacLib = {
+      listAllPids: () => [42],
+      readBsdInfo: () => ({ pid: 42, ppid: 1, startTimeUs: "1000", name: "avioos" }),
+      readUniqInfo: () => ({ uniqueId: "777", parentUniqueId: "1" }),
+      readKinfoProc: () => ({ pid: 42, ppid: 1, startTimeUs: "1000", name: "avioos" }),
+    };
+    expect(probeProcessTracking({ platform: "darwin", selfPid: 42, running: true, macLib: okMacLib })).toEqual({
+      platform: "darwin",
+      mode: "macos.uniqueid",
+      degraded: false,
+    });
+    expect(
+      probeProcessTracking({
+        platform: "darwin",
+        selfPid: 42,
+        running: false,
+        macLib: { ...okMacLib, readUniqInfo: () => null },
+      }),
+    ).toEqual({
+      platform: "darwin",
+      mode: "macos.pid_starttime",
+      degraded: true,
+      detail: "flavor17_unavailable",
+    });
+    expect(probeProcessTracking({ platform: "darwin", selfPid: 42, running: false, macLib: null })).toEqual({
+      platform: "darwin",
+      mode: "macos.pid_starttime",
+      degraded: true,
+      detail: "flavor17_unavailable",
+    });
+
+    if (process.platform === "darwin") {
+      expect(probeProcessTracking({ running: false })).toEqual({
+        platform: "darwin",
+        mode: "macos.uniqueid",
+        degraded: false,
+      });
+    }
+
     const okLibc = {
       waitpidNoHang: () => 0,
       setChildSubreaper: () => 0,
@@ -1435,5 +1480,42 @@ describe("PT16: avioos status process tracking reporting (Linux)", () => {
     expect(degText.exitCode).toBe(EXIT_STOPPED);
     expect(degText.stdout).toContain("On this computer avioos may miss a program that a flow leaves in the background.");
     expect(degText.stdout).not.toContain("waitpid_unavailable");
+
+    // 3. macOS flavor 17 fallback: --json reports flavor17_unavailable, text prints exact plain sentence.
+    const macDegJson = await dispatch(["status", "--json"], {
+      env,
+      platform: "darwin",
+      runner: mockRunner(() => ({ exitCode: 113, stdout: "", stderr: "" })).runner,
+      version: { version: "0.1.0-beta.10", channel: "beta", commit: "abc1234" },
+      probeTracking: () => ({
+        platform: "darwin",
+        mode: "macos.pid_starttime",
+        degraded: true,
+        detail: "flavor17_unavailable",
+      }),
+    });
+    expect(macDegJson.exitCode).toBe(EXIT_STOPPED);
+    expect(JSON.parse(macDegJson.stdout).process_tracking).toEqual({
+      platform: "darwin",
+      mode: "macos.pid_starttime",
+      degraded: true,
+      detail: "flavor17_unavailable",
+    });
+
+    const macDegText = await dispatch(["status"], {
+      env,
+      platform: "darwin",
+      runner: mockRunner(() => ({ exitCode: 113, stdout: "", stderr: "" })).runner,
+      version: { version: "0.1.0-beta.10", channel: "beta", commit: "abc1234" },
+      probeTracking: () => ({
+        platform: "darwin",
+        mode: "macos.pid_starttime",
+        degraded: true,
+        detail: "flavor17_unavailable",
+      }),
+    });
+    expect(macDegText.exitCode).toBe(EXIT_STOPPED);
+    expect(macDegText.stdout).toContain(CLI_WORDS.processTrackingFallback);
+    expect(macDegText.stdout).not.toContain("flavor17_unavailable");
   });
 });

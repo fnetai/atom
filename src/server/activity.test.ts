@@ -1754,6 +1754,59 @@ describe("Activity AC5: GET /api/v1/activity/processes", () => {
     const afterExpire = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
     expect(afterExpire.body.held).toEqual([]);
   });
+
+  test("PT1, AC5: live & ended process records capture allowedBy, first, archive-relative file, and end reasons while AC5 HTTP shape stays unchanged with zero PIDs", async () => {
+    const env = await openEnv({ readyMs: 500 });
+    const adminSession = await makeSessionFor(env.atom, env.root);
+    const adminToken = await makeTokenFor(env.atom, env.root, ["atom.get", "atom.list", "atom.create", "atom.edit", "address.open", "system.get", "flow.run"]);
+
+    const addrId = (await http(env.atom, "POST", A, {
+      token: adminToken,
+      body: { parent_id: env.host, doc: { name: "pt1addr", type: "gateway.address", serves: { flow: { of: PKG, version: "1.0.0", flow: "sibling" } } } },
+    })).body.id as Id;
+    expect(addrId).toBeDefined();
+
+    // 1. Start a live flow process via address -> PT1 live record has opaque UUID, allowedBy, first.kind="address", archive-relative file.
+    const r = await http(env.atom, "POST", "/pt1addr", { host: "site.example.test", token: adminToken, body: { ms: 5 } });
+    expect(r.status).toBe(200);
+
+    const activeRecords = env.atom.processLedger.active();
+    expect(activeRecords.length).toBe(1);
+    const rec = activeRecords[0]!;
+    expect(rec.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(rec.kind).toBe("flow");
+    expect(rec.file).toBe(FILE);
+    expect(rec.first).toEqual({ kind: "address", id: addrId });
+    expect(rec.sources).toEqual([{ entry: env.entry, version: "1.0.0", allowedBy: env.root }]);
+    expect(JSON.stringify(rec)).not.toMatch(/\bpid\b|uniqueId|p_uniqueid|folder|cwd|argv/i);
+
+    // 2. AC5 HTTP response keeps exact Part 2 wire shape (no pid, allowedBy, or PT1 fields leaked).
+    const ac5 = await http(env.atom, "GET", "/api/v1/activity/processes", { session: adminSession });
+    expect(ac5.status).toBe(200);
+    expect(ac5.body.processes.length).toBe(1);
+    expect(Object.keys(ac5.body.processes[0]).sort()).toEqual([
+      "asked",
+      "by_change",
+      "file",
+      "idle_ends",
+      "running",
+      "sources",
+      "started",
+      "state",
+      "waiting",
+    ]);
+    expect(JSON.stringify(ac5.body)).not.toMatch(/\bpid\b|uniqueId|allowedBy|allowed_by/i);
+
+    // 3. Idle expiration moves record to ended ring buffer with why="idle" and leaves 0 tree look timers (DI14).
+    ahead += IDLE_MS;
+    await env.atom.flows.look();
+    expect(env.atom.processLedger.active()).toEqual([]);
+    expect(env.atom.treeFollower.activeTimerCount()).toBe(0);
+    const endedIdle = env.atom.processLedger.get(rec.id);
+    expect(endedIdle?.why).toBe("idle");
+    expect(endedIdle?.ended).toBeGreaterThanOrEqual(rec.started);
+    expect(endedIdle?.exitCode).toBeUndefined();
+  });
 });
 
 describe("Activity AC6 & AC7: watch: { activity: true } live updates & older stores", () => {

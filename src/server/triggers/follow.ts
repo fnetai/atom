@@ -481,7 +481,19 @@ export function openFollows(at: Following): Follows {
       const first = at.runs.first();
       const ask = await kernel.reading(tx => askConfigOf(tx, ran.entry, ran.version));
       const given = { id: trigger.id, name: trigger.name, changes: changes.map(told), missed: claimedAs.missed };
-      const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: one.says.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params: one.says.params, trigger: given, run: first.run, ends: first.ends, ask });
+      const outcome = await at.flows.run(
+        {
+          digest: ran.digest,
+          file: ran.file,
+          scope: one.says.scope,
+          entry: ran.entry,
+          version: ran.version,
+          allowedBy: ran.allowedBy,
+          first: { kind: "trigger", id: trigger.id },
+          still,
+        },
+        { flow: ran.flow, params: one.says.params, trigger: given, run: first.run, ends: first.ends, ask },
+      );
       firing = { ...claimedAs, took: at.now() - claimedAs.began, ...cameOf(outcome), ...(outcome.kind === "gone" ? { why } : {}) };
       if (outcome.kind === "wait") {
         // RN3, RN4: the run and the trigger's record are written in one transaction, by nobody: a firing that returned, for what is owed (TR21). Where the run cannot be kept, the firing has failed (RN5).
