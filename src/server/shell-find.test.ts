@@ -604,7 +604,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       await page!.evaluate(`window.heldBack.holdSearch = false`);
       await closed();
 
-      // A list that a finger scrolled is left where it is by what comes late: the row under the finger stays under it.
+      // A list scrolled by hand while the first is chosen is not scrolled back to it by a late item (Chrome keeps the row in its place besides).
       await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 480, deviceScaleFactor: 2, mobile: true });
       try {
         await page!.go(origin);

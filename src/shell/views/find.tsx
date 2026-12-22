@@ -369,7 +369,7 @@ export function Find() {
   const activeId = safeActive >= 0 ? optionId(items[safeActive]!) : undefined;
 
   // Keep the chosen option in view: when another is chosen, and, where the arrow keys chose it, when others come or go before
-  // it. A list that a finger scrolled is left where it is.
+  // it. A list scrolled by hand while the first is chosen is not scrolled back to it.
   const shown = useRef<string | undefined>(undefined);
   useEffect(() => {
     const another = shown.current !== activeId;
