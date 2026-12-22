@@ -3,6 +3,7 @@
 // fallback sentence in text output when degraded.
 
 import { bindLinuxLibc, type LinuxLibc } from "./linux-reaper";
+import { bindMacLibSystem, probeMacFlavor17, type MacLibSystem } from "./macos-proc";
 
 export type ProcessTrackingDetail =
   | "flavor17_unavailable"
@@ -31,19 +32,39 @@ export interface ProbeTrackingOptions {
   servicePid?: number;
   /** Injectable Linux libc binding for cross-platform unit tests. */
   linuxLibc?: LinuxLibc | null;
+  /** Injectable macOS libSystem binding for cross-platform unit tests. */
+  macLib?: MacLibSystem | null;
 }
 
 /**
- * PT16: probes the local OS tracking capability for `avioos status`.
- * In PR (b), Linux capability probing is active (`linux.subreaper`, `linux.pid1`, or
- * `linux.pid_starttime` with `waitpid_unavailable` / `subreaper_unavailable`).
- * macOS probing joins in PR (c) alongside `PROC_PIDUNIQIDENTIFIERINFO` (flavor 17).
+ * PT16: probes the local OS tracking capability for `avioos status` across both macOS and Linux.
+ * macOS reports `macos.uniqueid` (upgraded to `macos.uniqueid_notefork` if PR (f) adds PT15) or
+ * `macos.pid_starttime` (`flavor17_unavailable`); Linux reports `linux.subreaper`, `linux.pid1`,
+ * or `linux.pid_starttime` (`waitpid_unavailable` / `subreaper_unavailable`).
  */
 export function probeProcessTracking(opts: ProbeTrackingOptions): ProcessTrackingStatus | null {
   const platform = opts.platform ?? process.platform;
+  const selfPid = opts.selfPid ?? process.pid;
+
+  if (platform === "darwin") {
+    const lib = opts.macLib !== undefined ? opts.macLib : bindMacLibSystem(platform);
+    if (probeMacFlavor17(lib, selfPid)) {
+      return {
+        platform: "darwin",
+        mode: "macos.uniqueid",
+        degraded: false,
+      };
+    }
+    return {
+      platform: "darwin",
+      mode: "macos.pid_starttime",
+      degraded: true,
+      detail: "flavor17_unavailable",
+    };
+  }
+
   if (platform !== "linux") return null;
 
-  const selfPid = opts.selfPid ?? process.pid;
   const libc = opts.linuxLibc !== undefined ? opts.linuxLibc : bindLinuxLibc(platform);
   if (libc === null) {
     return {

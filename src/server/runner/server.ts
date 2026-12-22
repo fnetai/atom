@@ -43,8 +43,16 @@ import {
   type PoolProcessSnapshot,
   type PoolSnapshot,
 } from "../flows/pool";
-import { endings, removeFlowDir, startProcess, type Process } from "../flows/process";
+import { endings, removeFlowDir, startProcess, type Process, type ProcessExitInfo } from "../flows/process";
 import { openLinuxReaper, type LinuxReaper } from "../../process/linux-reaper";
+import {
+  isArchiveRelativeFile,
+  openProcessLedger,
+  type ProcessEndReason,
+  type ProcessFirstAsker,
+  type ProcessLedger,
+} from "../../process/records";
+import { openTreeFollower, type TreeFollower } from "../../process/tree";
 import type { Log } from "../serve";
 import { DECLARED_NAME, READS_AT_MOST } from "../vault/places";
 import {
@@ -94,6 +102,10 @@ export interface StartedRunner {
   readonly pingCount: number;
   readonly processCount: number;
   readonly cachedBundleCount: number;
+  /** PT1: runner-local process records (omits server-only `allowedBy`, CL11). */
+  readonly processLedger: ProcessLedger;
+  /** PT2, DI14: runner-local OS tree follower (0 timers at idle). */
+  readonly treeFollower: TreeFollower;
   snapshot(): PoolSnapshot;
   stop(drainMs?: number): Promise<void>;
 }
@@ -136,6 +148,9 @@ interface RunnerProcess {
   started: number;
   asked: number;
   sources: Map<string, { entry: Id; version: string }>;
+  first: ProcessFirstAsker;
+  recordId: string | null;
+  endReason: ProcessEndReason | null;
   byAtom: boolean;
   ended: boolean;
   notifiedExit: boolean;
@@ -202,8 +217,10 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
   const lookMs = options.lookMs ?? LOOK_MS;
   const heartbeatMs = options.heartbeatMs ?? RUNNER_HEARTBEAT_MS;
   const idleMs = options.idleMs ?? IDLE_MS;
-  // PT14 (#272): opened strictly after cache validation and `Bun.serve` succeed so startup failures
-  // never leak a `SIGCHLD` listener or mutate `PR_SET_CHILD_SUBREAPER`.
+  // PT1, PT2, PT14 (#272): opened strictly after cache validation and `Bun.serve` succeed so startup
+  // failures never leak a `SIGCHLD` listener or mutate `PR_SET_CHILD_SUBREAPER`.
+  const processLedger = openProcessLedger();
+  let treeFollower: TreeFollower | null = null;
   let linuxReaper: LinuxReaper | null = null;
 
   // Bounded 0700 cache root: `bundles/` (strictly keyed by hex SHA-256 `fileHash`) and `running/` (isolated child dirs).
@@ -484,9 +501,11 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     broadcastSnapshot("exited");
   }
 
-  function end(one: RunnerProcess): void {
+  function end(one: RunnerProcess, reason: ProcessEndReason): void {
     one.byAtom = true;
     one.ended = true;
+    if (one.endReason === null) one.endReason = reason;
+    if (one.recordId !== null) treeFollower?.lookNow(one.recordId);
     forget(one);
     leaving.end(one.process);
     notifyExit(one);
@@ -539,16 +558,31 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     if (active.stopTimer !== null) return;
     const stopTimer = setTimeout(() => {
       if (one.runs.has(ipcId) && !one.ended) {
-        end(one);
+        end(one, "timeout");
       }
     }, STOP_MS);
     stopTimer.unref();
     active.stopTimer = stopTimer;
   }
 
-  function exited(one: RunnerProcess): void {
+  function exited(one: RunnerProcess, exitInfo?: ProcessExitInfo): void {
     one.ended = true;
     forget(one);
+    if (one.recordId !== null) {
+      const recordId = one.recordId;
+      one.recordId = null;
+      if (one.endReason === null) treeFollower?.lookNow(recordId);
+      treeFollower?.untrack(recordId);
+      // PT1: a child that exits before `{ ready: true }` without F12 malformed IPC is `"unloadable"`.
+      const why = one.endReason ?? (!one.said ? "unloadable" : "self");
+      processLedger.end(recordId, {
+        ended: now(),
+        why,
+        ...(why === "self" && exitInfo !== undefined
+          ? { exitCode: exitInfo.exitCode, signal: exitInfo.signal }
+          : {}),
+      });
+    }
     for (const [ipcId, active] of [...one.runs]) {
       if (active.settled) {
         active.clearLate();
@@ -575,7 +609,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     for (const one of [...kept.values()]) {
       if (one.ended || one.process === null) continue;
       if (one.runs.size === 0 && one.waiting === 0 && t - one.asked >= idleMs) {
-        end(one);
+        end(one, "idle");
         continue;
       }
       try {
@@ -599,6 +633,8 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
         Object.keys(message).sort().join(" ") !== "id kind name"
       ) {
         one.ended = true;
+        if (one.endReason === null) one.endReason = "self";
+        if (one.recordId !== null) treeFollower?.lookNow(one.recordId);
         forget(one);
         leaving.end(one.process);
         return;
@@ -630,6 +666,8 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     const answer = answerOf(message);
     if (answer === null) {
       one.ended = true;
+      if (one.endReason === null) one.endReason = "self";
+      if (one.recordId !== null) treeFollower?.lookNow(one.recordId);
       forget(one);
       leaving.end(one.process);
       return;
@@ -645,6 +683,12 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
 
   async function loadProcess(one: RunnerProcess, code: Uint8Array): Promise<"ready" | "unloadable" | "failed"> {
     if (one.ended) return "failed";
+    if (!isArchiveRelativeFile(one.file)) {
+      forget(one);
+      one.ended = true;
+      notifyExit(one);
+      return "failed";
+    }
     let say: (loaded: boolean) => void = () => {};
     const loaded = new Promise<boolean>(resolve => {
       say = resolve;
@@ -662,9 +706,9 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
             heard(one, null);
           }
         },
-        exit() {
+        exit(info) {
           say(false);
-          exited(one);
+          exited(one, info);
         },
       }, options.graceMs);
     } catch (error) {
@@ -672,6 +716,25 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
       one.ended = true;
       notifyExit(one);
       log.error("runner failed to start flow process", error);
+      return "failed";
+    }
+    // PT1, PT2, CL11: record started process locally (strictly omitting `allowedBy` in runner).
+    try {
+      const initialSources = [...one.sources.values()].map(s => ({ entry: s.entry, version: s.version }));
+      one.recordId = processLedger.start({
+        kind: "flow",
+        sources: initialSources,
+        file: one.file,
+        first: one.first,
+        started: one.started,
+      });
+      treeFollower?.track({ recordId: one.recordId, rootPid: one.process.pid, folder: one.process.folder });
+    } catch (error) {
+      forget(one);
+      one.ended = true;
+      leaving.end(one.process);
+      notifyExit(one);
+      log.error("runner failed to track flow process", error);
       return "failed";
     }
     const late = setTimeout(() => say(false), readyMs);
@@ -682,7 +745,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     if (one.byAtom || stopping) return "failed";
     heldUntil.set(one.key, { until: now() + ENDS_MS, file: one.file, sources: new Map(one.sources) });
     broadcastSnapshot("held");
-    end(one);
+    end(one, "unloadable");
     return "unloadable";
   }
 
@@ -709,8 +772,12 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
           sendJson(ch.ws, { kind: "result", reqId: msg.reqId, outcome: { kind: "busy" } });
           return;
         }
-        end(idle);
+        end(idle, "evicted");
       }
+      const firstAsker: ProcessFirstAsker =
+        msg.call.trigger !== undefined
+          ? { kind: "trigger", id: msg.call.trigger.id }
+          : { kind: "run", id: msg.call.run.id };
       one = {
         key: msg.key,
         digest: msg.digest,
@@ -726,7 +793,10 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
         runs: new Map(),
         started: t,
         asked: t,
-        sources: new Map(),
+        sources: new Map([[`${msg.entry} ${msg.version}`, { entry: msg.entry, version: msg.version }]]),
+        first: firstAsker,
+        recordId: null,
+        endReason: null,
         byAtom: false,
         ended: false,
         notifiedExit: false,
@@ -752,6 +822,9 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     if (msg.byChange) proc.byChange++;
     proc.asked = t;
     proc.sources.set(`${msg.entry} ${msg.version}`, { entry: msg.entry, version: msg.version });
+    if (proc.recordId !== null) {
+      processLedger.addSource(proc.recordId, { entry: msg.entry, version: msg.version });
+    }
     proc.waiting++;
 
     void (async () => {
@@ -768,6 +841,8 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
       let state: "ready" | "unloadable" | "failed" | "aborted";
       try {
         state = await Promise.race([proc.loaded, waitAbort]);
+      } catch {
+        state = "failed";
       } finally {
         waitingAbortByReqId.delete(msg.reqId);
         proc.waiting = Math.max(0, proc.waiting - 1);
@@ -813,6 +888,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
       };
       proc.runs.set(ipcId, active);
       runsByReqId.set(msg.reqId, { one: proc, ipcId, active });
+      if (proc.recordId !== null) treeFollower?.onRunStarted(proc.recordId);
       const call = msg.call;
       proc.process.send({
         id: ipcId,
@@ -865,7 +941,7 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
   function handleEvictRequest(keys: readonly string[]): void {
     for (const key of keys) {
       const one = kept.get(key);
-      if (one !== undefined) end(one);
+      if (one !== undefined) end(one, "revoked");
     }
   }
 
@@ -998,12 +1074,16 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
             typeof msg.fileHash !== "string" ||
             !FILE_HASH_RE.test(msg.fileHash) ||
             typeof msg.file !== "string" ||
+            !isArchiveRelativeFile(msg.file) ||
             typeof msg.isolated !== "boolean" ||
             typeof msg.entry !== "string" ||
             typeof msg.version !== "string" ||
             typeof msg.byChange !== "boolean" ||
             typeof msg.legToken !== "string" ||
-            !isObj(msg.call)
+            !isObj(msg.call) ||
+            !isObj(msg.call.run) ||
+            typeof msg.call.run.id !== "string" ||
+            (msg.call.trigger !== undefined && (!isObj(msg.call.trigger) || typeof msg.call.trigger.id !== "string"))
           ) {
             ws.close(1008, "invalid run request");
             return;
@@ -1139,7 +1219,13 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     throw error;
   }
 
-  linuxReaper = openLinuxReaper({ log, now });
+  const activeTreeFollower = openTreeFollower({ ledger: processLedger, log });
+  treeFollower = activeTreeFollower;
+  linuxReaper = openLinuxReaper({
+    log,
+    now,
+    isTrackedDescendant: pid => activeTreeFollower.isTrackedDescendant(pid),
+  });
 
   const urls = servers.map(s => s.url.href);
   const firstHost = settings.listen[0]!.includes(":") ? `[${settings.listen[0]}]` : settings.listen[0]!;
@@ -1150,11 +1236,13 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
     urls,
     wsUrl,
     runnerId: settings.runnerId,
+    processLedger,
+    treeFollower: activeTreeFollower,
     get openChannels() {
       return channels.size;
     },
     get timerCount() {
-      return (heartbeatTimer !== null ? 1 : 0) + (lookTimer !== null ? 1 : 0);
+      return (heartbeatTimer !== null ? 1 : 0) + (lookTimer !== null ? 1 : 0) + activeTreeFollower.activeTimerCount();
     },
     get pingCount() {
       return pingCount;
@@ -1207,9 +1295,10 @@ export function startRunner(settings: RunnerSettings, log: Log, options: RunnerO
         }
         channels.clear();
         const all = [...kept.values()];
-        for (const one of all) end(one);
+        for (const one of all) end(one, "stopping");
         // F6: those told to end just before are waited for too.
         await leaving.gone();
+        activeTreeFollower.stop();
         linuxReaper?.stop();
         await Promise.allSettled(servers.map(s => s.stop(true)));
         if (tempCacheRoot !== null) {

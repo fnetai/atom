@@ -103,21 +103,31 @@ function laid(folder: string, code: Uint8Array): void {
   for (const [name, content] of [[FILE, code], [CALLER, caller], [SETTINGS, ""], ["package.json", "{}"], ["tsconfig.json", "{}"]] as const) writeFileSync(join(folder, name), content, { mode: 0o600 });
 }
 
+export interface ProcessExitInfo {
+  readonly exitCode: number | null;
+  readonly signal: string | null;
+}
+
 /**
  * Starts it. `message` is called with each message of the process, and `exit` once, when it
  * is gone, however it went, or was told to end.
  */
-export function startProcess(folder: string, code: Uint8Array, on: { message(message: unknown): void; exit(): void }, graceMs = GRACE_MS): Process {
+export function startProcess(
+  folder: string,
+  code: Uint8Array,
+  on: { message(message: unknown): void; exit(info?: ProcessExitInfo): void },
+  graceMs = GRACE_MS,
+): Process {
   laid(folder, code);
   let gone: () => void = () => {};
   let exited = false;
   let ending = false;
   let grace: ReturnType<typeof setTimeout> | null = null;
   let left = false;
-  const leave = () => {
+  const leave = (info?: ProcessExitInfo) => {
     if (left) return;
     left = true;
-    on.exit();
+    on.exit(info);
   };
   const ended = new Promise<void>(resolve => (gone = resolve));
   const child = spawn([process.execPath, "--no-install", "--no-env-file", `--config=${join(folder, SETTINGS)}`, join(folder, CALLER), join(folder, FILE)], {
@@ -134,7 +144,7 @@ export function startProcess(folder: string, code: Uint8Array, on: { message(mes
     ipc: message => {
       if (!ending) on.message(message);
     },
-    onExit: () => {
+    onExit: (_proc, exitCode, signalCode) => {
       // F6: ended whole, however it ended: what it started itself goes with it. Its group keeps its number while one of it lives, so this ends no other's.
       try {
         process.kill(-child.pid, "SIGKILL");
@@ -148,7 +158,10 @@ export function startProcess(folder: string, code: Uint8Array, on: { message(mes
       } catch {
         // What it left may still refuse to go: it is gone all the same, and who waits for it is told.
       }
-      leave();
+      leave({
+        exitCode: typeof exitCode === "number" ? exitCode : null,
+        signal: typeof signalCode === "string" ? signalCode : null,
+      });
       gone();
     },
   });
@@ -178,7 +191,7 @@ export function startProcess(folder: string, code: Uint8Array, on: { message(mes
       child.kill("SIGTERM");
       grace = setTimeout(kill, graceMs);
       // Not within this call: who ends it says first that it did.
-      queueMicrotask(leave);
+      queueMicrotask(() => leave());
     },
     kill,
     ended,

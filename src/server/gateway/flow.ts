@@ -27,6 +27,8 @@ export interface Ran {
   file: string;
   flow: string;
   entry: Id;
+  /** PT1: administrator user id who last wrote this version's `runs` mark. */
+  allowedBy: Id;
 }
 
 /** F1, F4: a user that is there, is on, and is a member of the administrators. */
@@ -36,9 +38,15 @@ async function administers(kernel: KernelReader, id: Id | null): Promise<Atom | 
 }
 
 /** F4: what was let run of a version, when who said it last is an administrator still. */
-async function letRun(kernel: KernelReader, entry: Id, version: string): Promise<Runs | null> {
+async function letRun(kernel: KernelReader, entry: Id, version: string): Promise<{ runs: Runs; allowedBy: Id } | null> {
   const said = await runsOf(kernel, entry, version);
-  return said !== null && (await administers(kernel, authorOf(said.mark))) !== null ? said.runs : null;
+  const admin = said !== null ? await administers(kernel, authorOf(said.mark)) : null;
+  return said !== null && admin !== null ? { runs: said.runs, allowedBy: admin.id } : null;
+}
+
+/** PT1: administrator user id who last wrote `(entry, version)`'s `runs` mark, if still an administrator. */
+export async function allowedByOf(kernel: KernelReader, entry: Id, version: string): Promise<Id | null> {
+  return (await letRun(kernel, entry, version))?.allowedBy ?? null;
 }
 
 /**
@@ -56,10 +64,10 @@ export async function ranBy(kernel: KernelReader, atom: Atom, serves: Says, held
   const scope = registry === null ? null : await kernel.child(registry.id, serves.scope);
   const entry = scope === null ? null : await kernel.child(scope.id, serves.name);
   if (writer === null || entry === null || !(await kernel.can(writer.id, "atom.get", entry.id))) return { nothing: "writer" };
-  let found: { name: string; runs: Runs; yanked: boolean } | null = null;
+  let found: { name: string; runs: Runs; allowedBy: Id; yanked: boolean } | null = null;
   if (serves.range === null) {
-    const runs = (await marked(kernel, entry.id, "withdrawn", serves.version)) ? null : await letRun(kernel, entry.id, serves.version);
-    if (runs !== null) found = { name: serves.version, runs, yanked: await marked(kernel, entry.id, "yanked", serves.version) };
+    const allowed = (await marked(kernel, entry.id, "withdrawn", serves.version)) ? null : await letRun(kernel, entry.id, serves.version);
+    if (allowed !== null) found = { name: serves.version, runs: allowed.runs, allowedBy: allowed.allowedBy, yanked: await marked(kernel, entry.id, "yanked", serves.version) };
   } else {
     const range = serves.range;
     // By the names of the entry's children alone (H20); a mark is read only of a version that satisfies and has one.
@@ -69,9 +77,9 @@ export async function ranBy(kernel: KernelReader, atom: Atom, serves: Says, held
     for (const { name, version } of has.versions) {
       // What is let run is few among the versions: asked first, before the range is read against each.
       if (!has.runs.has(name) || has.withdrawn.has(name) || !satisfies(version, range)) continue;
-      const runs = await letRun(kernel, entry.id, name);
-      if (runs === null) continue;
-      found = { name, runs, yanked: has.yanked.has(name) };
+      const allowed = await letRun(kernel, entry.id, name);
+      if (allowed === null) continue;
+      found = { name, runs: allowed.runs, allowedBy: allowed.allowedBy, yanked: has.yanked.has(name) };
       break;
     }
   }
@@ -79,7 +87,7 @@ export async function ranBy(kernel: KernelReader, atom: Atom, serves: Says, held
   if (!found.runs.flows.includes(serves.flow)) return { nothing: "flow" };
   const digest = await archiveOf(kernel, entry.id, found.name);
   if (digest === null) return { nothing: "version" };
-  return { digest, version: found.name, file: found.runs.file, flow: serves.flow, entry: entry.id };
+  return { digest, version: found.name, file: found.runs.file, flow: serves.flow, entry: entry.id, allowedBy: found.allowedBy };
 }
 
 /**
@@ -91,12 +99,12 @@ export async function ranAs(kernel: KernelReader, by: Id | null, entry: Id, vers
   const writer = await administers(kernel, by);
   const at = await kernel.get(entry);
   if (writer === null || at === null || !(await kernel.can(writer.id, "atom.get", at.id))) return { nothing: "writer" };
-  const runs = (await marked(kernel, at.id, "withdrawn", version)) ? null : await letRun(kernel, at.id, version);
-  if (runs === null || (await marked(kernel, at.id, "yanked", version))) return { nothing: "version" };
-  if (!runs.flows.includes(flow)) return { nothing: "flow" };
+  const allowed = (await marked(kernel, at.id, "withdrawn", version)) ? null : await letRun(kernel, at.id, version);
+  if (allowed === null || (await marked(kernel, at.id, "yanked", version))) return { nothing: "version" };
+  if (!allowed.runs.flows.includes(flow)) return { nothing: "flow" };
   const digest = await archiveOf(kernel, at.id, version);
   if (digest === null) return { nothing: "version" };
-  return { digest, version, file: runs.file, flow, entry: at.id };
+  return { digest, version, file: allowed.runs.file, flow, entry: at.id, allowedBy: allowed.allowedBy };
 }
 
 /** The archive of a version, when it has one. */
@@ -113,5 +121,5 @@ async function archiveOf(kernel: KernelReader, entry: Id, version: string): Prom
  */
 export async function stillRuns(kernel: KernelReader, entry: Id, version: string, digest: string, file: string): Promise<boolean> {
   if ((await marked(kernel, entry, "withdrawn", version)) || (await marked(kernel, entry, "yanked", version))) return false;
-  return (await letRun(kernel, entry, version))?.file === file && (await archiveOf(kernel, entry, version)) === digest;
+  return (await letRun(kernel, entry, version))?.runs.file === file && (await archiveOf(kernel, entry, version)) === digest;
 }

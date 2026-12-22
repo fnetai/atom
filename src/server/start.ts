@@ -11,6 +11,8 @@ import { Kernel, type AgentTrailLimits } from "../kernel/kernel";
 import { isPostgresUrl } from "../kernel/pg-url";
 import { FORMAT, PLAN } from "../kernel/store";
 import { openLinuxReaper } from "../process/linux-reaper";
+import { openProcessLedger, type ProcessLedger } from "../process/records";
+import { openTreeFollower, type TreeFollower } from "../process/tree";
 import { loadSeedFresh, upgradeSeed } from "./seed/upgrade";
 import { keyOfStore, type KeyFrom } from "./key";
 import type { KeychainStore } from "./keychain";
@@ -61,7 +63,7 @@ import { framed } from "./apps/frames";
 import { answerOfShell, shellOf } from "./shell/files";
 import { SECRET_FOLDERS } from "./atoms";
 import { byApp } from "./apps/tokens";
-import { stillRuns } from "./gateway/flow";
+import { allowedByOf, stillRuns } from "./gateway/flow";
 import { openFires, type Fires } from "./triggers/fire";
 import { openFollows, type Follows } from "./triggers/follow";
 import { recordRoutes } from "./record/routes";
@@ -122,6 +124,10 @@ export interface Started extends Serving {
   agentReads: AgentReads;
   /** AG15, DI14: macOS local notification controller (0 timers at idle; no-op outside local Mac profiles). */
   notifications: MacNotifications;
+  /** PT1: in-memory process records (live + last 100 ended; zero OS PIDs or host paths). */
+  processLedger: ProcessLedger;
+  /** PT2, DI14: OS process tree follower (0 timers at idle). */
+  treeFollower: TreeFollower;
 }
 
 /**
@@ -318,8 +324,16 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     // F5, F6, VT6 to VT8, CL8, CL11, CL12: run flows via remote `avioos runner` when `AVIOOS_FLOW_RUNNER` is set;
     // otherwise run local flow processes under pod-local `AVIOOS_CACHE/running` (or beside local archives).
     const clock = options.flows?.now ?? (() => Date.now());
+    // PT1, PT2: in-memory process records and OS tree follower (0 timers at idle, DI14).
+    const processLedger = openProcessLedger();
+    const treeFollower = openTreeFollower({ ledger: processLedger, log });
+    cleanup.push(() => treeFollower.stop());
     // PT14 (#272): Linux subreaper & targeted main-thread zombie reaper (zero-cost no-op on non-Linux).
-    const linuxReaper = openLinuxReaper({ log, now: clock });
+    const linuxReaper = openLinuxReaper({
+      log,
+      now: clock,
+      isTrackedDescendant: pid => treeFollower.isTrackedDescendant(pid),
+    });
     cleanup.push(() => linuxReaper.stop());
     const flows: Flows =
       settings.flowRunner !== null
@@ -351,6 +365,9 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
             hasSecrets: (entry, version) => kernel.reading(tx => hasVersionSecrets(tx, entry, version)),
             secret: (entry, version, name, runId, leg) => readSecretForLeg(kernel, key.key, entry, version, name, runId, leg, clock()),
             recordRead: task => recordSecretRead(kernel, task),
+            ledger: processLedger,
+            tree: treeFollower,
+            allowedBy: (entry, version) => kernel.reading(tx => allowedByOf(tx, entry, version)),
             onRunFinished: () => {
               if (linuxReaper.mode === "linux.pid1") linuxReaper.trigger();
             },
@@ -607,6 +624,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       heldCalls,
       agentReads,
       notifications,
+      processLedger,
+      treeFollower,
       async stop() {
         // CL14, TR13, RN18, SR5, DI9: flip `/health/ready` and `/health` to `503` IMMEDIATELY,
         // stop claiming new trigger firings & waiting-run legs, close WS (1001) & MCP SSE,
@@ -632,6 +651,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         }
         if (flowLookInFlight !== null) await flowLookInFlight;
         await flows.stop();
+        treeFollower.stop();
         linuxReaper.stop();
         await processStateSync.stop();
         // CL14, ST13: wait briefly if a forced-drain handler is still unwinding a kernel reading/transaction

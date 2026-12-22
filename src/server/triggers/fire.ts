@@ -218,7 +218,19 @@ export function openFires(at: FiringAt): Fires {
       const first = at.runs.first();
       const ask = await kernel.reading(tx => askConfigOf(tx, ran.entry, ran.version));
       const given = { id: trigger.id, name: trigger.name, due: iso(due) };
-      const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: says.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params: says.params, trigger: given, run: first.run, ends: first.ends, ask });
+      const outcome = await at.flows.run(
+        {
+          digest: ran.digest,
+          file: ran.file,
+          scope: says.scope,
+          entry: ran.entry,
+          version: ran.version,
+          allowedBy: ran.allowedBy,
+          first: { kind: "trigger", id: trigger.id },
+          still,
+        },
+        { flow: ran.flow, params: says.params, trigger: given, run: first.run, ends: first.ends, ask },
+      );
       firing = { due, began: claimed.began, took: at.now() - claimed.began, ...cameOf(outcome), ...(outcome.kind === "gone" ? { why } : {}) };
       failing.run = null;
       if (outcome.kind === "wait") {

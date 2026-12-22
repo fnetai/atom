@@ -63,7 +63,7 @@ export interface Keeping {
   /** What began it: the address or the trigger. */
   source: Id;
   how: "address" | "trigger";
-  ran: Ran;
+  ran: Omit<Ran, "allowedBy">;
   scope: string;
   params: JsonObject;
   request?: Request;
@@ -313,8 +313,16 @@ export function openRuns(at: RunsAt): Runs {
   }
 
   /** What is run of a run, and whether it may go on still (RN10), asked of the store as it is then. */
-  function askedOf(one: Pick<Run, "source" | "by" | "entry" | "version" | "digest" | "file" | "flow" | "scope">): Asked {
-    return { digest: one.digest, file: one.file, scope: one.scope, entry: one.entry, version: one.version, still: () => kernel.reading(async tx => (await stops(tx, one)) === null) };
+  function askedOf(one: Pick<Run, "id" | "source" | "by" | "entry" | "version" | "digest" | "file" | "flow" | "scope">): Asked {
+    return {
+      digest: one.digest,
+      file: one.file,
+      scope: one.scope,
+      entry: one.entry,
+      version: one.version,
+      first: { kind: "run", id: one.id },
+      still: () => kernel.reading(async tx => (await stops(tx, one)) === null),
+    };
   }
 
   /**

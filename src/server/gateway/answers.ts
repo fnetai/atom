@@ -142,7 +142,16 @@ export async function runGatewayFlow(
   const first = ctx.runs.first();
   const ask = await ctx.kernel.reading(tx => askConfigOf(tx, ran.entry, ran.version));
   const outcome = await ctx.flows.run(
-    { digest: ran.digest, file: ran.file, scope: serves.scope, entry: ran.entry, version: ran.version, still },
+    {
+      digest: ran.digest,
+      file: ran.file,
+      scope: serves.scope,
+      entry: ran.entry,
+      version: ran.version,
+      allowedBy: ran.allowedBy,
+      first: { kind: "address", id: running.atom },
+      still,
+    },
     { flow: ran.flow, params, request, run: first.run, ends: first.ends, ask },
   );
   if (outcome.kind !== "wait") {
@@ -315,7 +324,19 @@ async function run(
   // RN1, AS3: every run is a first leg, given the id of its run, the key of the leg, and the version's ask role names.
   const first = at.runs.first();
   const ask = await at.kernel.reading(tx => askConfigOf(tx, ran.entry, ran.version));
-  const outcome = await at.flows.run({ digest: ran.digest, file: ran.file, scope: serves.scope, entry: ran.entry, version: ran.version, still }, { flow: ran.flow, params, request, run: first.run, ends: first.ends, ask });
+  const outcome = await at.flows.run(
+    {
+      digest: ran.digest,
+      file: ran.file,
+      scope: serves.scope,
+      entry: ran.entry,
+      version: ran.version,
+      allowedBy: ran.allowedBy,
+      first: { kind: "address", id: running.atom },
+      still,
+    },
+    { flow: ran.flow, params, request, run: first.run, ends: first.ends, ask },
+  );
   if (outcome.kind !== "wait") return answerTo(outcome);
   // RN3, RN5: the run is made now, in the name of the one who asked; where it cannot be kept, the leg has failed, though it ran.
   const why = await at.runs.keep({ first, source: running.atom, how: "address", ran, scope: serves.scope, params, request, by: askedBy(asker), still }, outcome);
