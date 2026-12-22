@@ -50,16 +50,22 @@ export const CLI_WORDS = {
     `Stopping avioos (${name}). It finishes what it is doing first, which can take up to ${seconds} seconds.`,
   rollbackStore: (name: string, copied: Date) =>
     `Putting back the copy of the data of avioos (${name}) from ${copied.toISOString().slice(0, 16).replace("T", " ")} UTC.`,
-rollbackNoStore: "No data is put back. Only avioos itself goes back to the version before.",
-  rollbackStoreStays: (name: string) => `  - ${name}: the data stays as it is, because the older avioos keeps it in the same way`,
+  rollbackNoStore: "No data is put back. Only avioos itself goes back to the version before.",
+  rollbackStoreStays: (name: string) => `  - ${name}: the data stays as it is, because it was not changed to a newer format`,
   rollbackStoreNewer: (name: string) =>
     `  - ${name}: the data is from the newer version and there is no copy from before it, so this avioos stays off until you update again`,
+  rollbackStoreBroken: (name: string) => `  - ${name}: the data there cannot be opened by any avioos, and there is no copy of it`,
+  rollbackStoreUnread: (name: string) => `  - ${name}: the data could not be read, so it is left as it is`,
   rollbackStoreElsewhere: (name: string) => `  - ${name}: the data is in PostgreSQL and is not changed here`,
-  rollbackStoreBroken: "the data there now cannot be opened by any avioos",
-  rollbackStoreUnsure: (name: string) =>
-    `The data of avioos (${name}) could not be read just now, so nothing was changed. Try again in a moment.`,
+  rollbackOver: { newer: "", broken: " (the data there now cannot be opened by any avioos)", gone: " (there is no data now)" },
+  rollbackStoreUnsure: (name: string, file: string, why: string) =>
+    `The data of avioos (${name}) could not be read, so nothing was changed: ${file} (${why}). If another program is using it, try again in a moment. If not, check that you may read this file. To go back without touching any data: avioos rollback`,
+  rollbackCopyUnusable: (name: string, copy: string) =>
+    `The copy of the data of avioos (${name}) cannot be used, so nothing was changed: ${copy}. Move it away and run this again.`,
+  rollbackByHand: (name: string) =>
+    `avioos (${name}) was started by hand and is still running, so nothing was changed. Stop it where you started it, and run this again.`,
   rollbackStoreChanged: (name: string) =>
-    `The data of avioos (${name}) has changed since you were asked, so nothing was put back. Run this again: avioos rollback --store`,
+    `The data of avioos (${name}) has changed since you were asked, so nothing was changed. Run this again: avioos rollback --store`,
   rollbackStarting: (name: string) => `Starting avioos (${name}).`,
   // OW15: `avioos start`
   startFirstMac: "avioos is running. Finish setting it up in your browser.",

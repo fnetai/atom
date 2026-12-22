@@ -563,7 +563,7 @@ export function findLatestStoreCopy(storePath: string, maxFormat?: number): { pa
 }
 
 /** DI10: how a store lies there. `unsure`: it is there, and what its format is could not be found out now (it is held, or may not be read). */
-type Lies = { at: "format"; format: number } | { at: "gone" } | { at: "broken" } | { at: "unsure" };
+type Lies = { at: "format"; format: number } | { at: "gone" } | { at: "broken" } | { at: "unsure"; why: string };
 
 /** How long a look at a store waits for one who holds it for a moment, as an Atom does that opens or closes it. */
 const STORE_WAIT_MS = 2_000;
@@ -571,16 +571,16 @@ const STORE_WAIT_MS = 2_000;
 function howStoreLies(storePath: string): Lies {
   try {
     const st = lstatSync(storePath);
-    if (st.isSymbolicLink() || !st.isFile()) return { at: "unsure" };
+    if (st.isSymbolicLink() || !st.isFile()) return { at: "unsure", why: "not a regular file" };
     // Its first page may still be in the log alone.
-    if (st.size === 0) return (statSync(`${storePath}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0 ? { at: "unsure" } : { at: "broken" };
+    if (st.size === 0) return (statSync(`${storePath}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0 ? { at: "unsure", why: "half written" } : { at: "broken" };
     const format = peek(storePath, STORE_WAIT_MS);
     return format > 0 ? { at: "format", format } : { at: "broken" };
   } catch (error) {
     const code = String((error as { code?: unknown }).code);
     if (code === "ENOENT") return { at: "gone" };
     // Only what SQLite is certain of: a store that is busy, or that this user may not read, is a store with data in it.
-    return code === "SQLITE_NOTADB" || code.startsWith("SQLITE_CORRUPT") ? { at: "broken" } : { at: "unsure" };
+    return code === "SQLITE_NOTADB" || code.startsWith("SQLITE_CORRUPT") ? { at: "broken" } : { at: "unsure", why: code };
   }
 }
 
@@ -738,10 +738,10 @@ function withOff(error: unknown, off: Off): unknown {
 }
 
 /** DI10: refuses a store, or a copy of one, that is not what a rollback may put in place or replace. */
-function assertStoreReplaceable(store: string, copy: string, maxFormat: number): void {
+function assertStoreReplaceable(name: string, store: string, copy: string, maxFormat: number): void {
   const format = readStoreFormat(copy);
   if (format === null || format > maxFormat) {
-    throw new CliError("settings.invalid", `backup ${copy} format is incompatible with rollback target`, { exitCode: EXIT_FAIL });
+    throw new CliError("settings.invalid", CLI_WORDS.rollbackCopyUnusable(name, copy), { exitCode: EXIT_FAIL });
   }
   const folder = lstatSync(dirname(store));
   if (folder.isSymbolicLink() || !folder.isDirectory()) {
@@ -759,31 +759,33 @@ function assertStoreReplaceable(store: string, copy: string, maxFormat: number):
 
 /**
  * DI10: what `avioos rollback --store` does with one profile's data. `copy`: it is put back; `stays`: the older program can read
- * what is there; `newer`: it cannot, and there is no copy; `elsewhere`: in PostgreSQL; `none`: there is neither a store nor a copy.
+ * what is there; `newer`: it cannot, and there is no copy; `broken`: no program can, and there is no copy; `unread`: nobody can
+ * tell, and there is no copy that could be put back; `elsewhere`: in PostgreSQL; `none`: there is neither a store nor a copy.
  */
-export type RollbackStore = { name: string; broken: boolean } & (
-  | { does: "copy"; copy: NonNullable<ReturnType<typeof findLatestStoreCopy>> }
-  | { does: "stays" | "newer" | "elsewhere" | "none"; copy: null }
+export type RollbackStore = { name: string } & (
+  /** `over`: what the copy is put in place of. */
+  | { does: "copy"; copy: NonNullable<ReturnType<typeof findLatestStoreCopy>>; over: "newer" | "broken" | "gone" }
+  | { does: "stays" | "newer" | "broken" | "unread" | "elsewhere" | "none"; copy: null }
 );
 
 /**
  * DI10: a store that the older program can read stays, whatever copy is beside it: putting that back would lose what was written
- * since. Where nobody can tell now, nothing is decided: it is refused.
+ * since. Where nobody can tell now and there is a copy, nothing is decided: it is refused.
  */
 function rollbackStore(p: LocalProfile, maxFormat: number): RollbackStore {
   const { name, settings } = p;
-  if (isPostgresUrl(settings.store)) return { name, broken: false, does: "elsewhere", copy: null };
+  if (isPostgresUrl(settings.store)) return { name, does: "elsewhere", copy: null };
   const lies = howStoreLies(settings.store);
-  if (lies.at === "unsure") {
-    const stat = lstatSync(settings.store, { throwIfNoEntry: false });
-    if (stat !== undefined && !stat.isFile()) throw new CliError("settings.invalid", `${settings.store} is not a regular file`, { exitCode: EXIT_FAIL });
-    throw new CliError("server.failed", CLI_WORDS.rollbackStoreUnsure(name), { exitCode: EXIT_FAIL });
-  }
-  const broken = lies.at === "broken";
-  if (lies.at === "format" && lies.format <= maxFormat) return { name, broken, does: "stays", copy: null };
+  if (lies.at === "format" && lies.format <= maxFormat) return { name, does: "stays", copy: null };
   const copy = findLatestStoreCopy(settings.store, maxFormat);
-  if (copy !== null) return { name, broken, does: "copy", copy };
-  return { name, broken, does: lies.at === "format" ? "newer" : "none", copy: null };
+  if (lies.at === "unsure") {
+    if (copy === null) return { name, does: "unread", copy: null };
+    throw new CliError("server.failed", CLI_WORDS.rollbackStoreUnsure(name, settings.store, lies.why), { exitCode: EXIT_FAIL });
+  }
+  const over = lies.at === "format" ? "newer" : lies.at;
+  if (copy === null) return { name, does: over === "gone" ? "none" : over, copy: null };
+  assertStoreReplaceable(name, settings.store, copy.path, maxFormat);
+  return { name, does: "copy", copy, over };
 }
 
 /** DI10: what `avioos rollback --store` would do with each local profile's data, for the question to the person. */
@@ -793,10 +795,10 @@ export function rollbackStores(profileEnv: ProfileEnv, maxFormat: number): Rollb
     .map(p => rollbackStore(p, maxFormat));
 }
 
-/** Whether a person who was shown `was` agreed to `now` as well: never to a copy they were not shown, nor to less than was said. */
+/** Whether a person who was shown `was` agreed to `now` as well: never to a copy they were not shown, nor to it in place of something else. */
 function asAgreed(was: RollbackStore | undefined, now: RollbackStore): boolean {
-  if (now.does === "copy") return was?.does === "copy" && was.copy.path === now.copy.path && was.copy.mtime.getTime() === now.copy.mtime.getTime();
-  return !(was?.does === "stays" && now.does !== "stays");
+  if (now.does !== "copy") return !(was?.does === "stays" && now.does !== "stays");
+  return was?.does === "copy" && was.over === now.over && was.copy.path === now.copy.path && was.copy.mtime.getTime() === now.copy.mtime.getTime();
 }
 
 /**
@@ -846,7 +848,6 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
       .map(p => {
         // A first look, so that what cannot be put back is refused before anything is stopped.
         const store = ctx.restoreStore ? rollbackStore(p, maxFormat) : null;
-        if (store?.does === "copy") assertStoreReplaceable(p.settings.store, store.copy.path, maxFormat);
         const format = store === null ? readStoreFormat(p.settings.store) : null;
         const status = queryServiceStatus(ctx.serviceCtx, p);
         // One that may run, and would go on as the newer version, is not passed over.
@@ -872,7 +873,6 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
         if (ctx.agreed !== undefined && !asAgreed(ctx.agreed.find(one => one.name === plan.p.name), now)) {
           throw new CliError("confirm.missing", CLI_WORDS.rollbackStoreChanged(plan.p.name), { exitCode: EXIT_FAIL });
         }
-        if (now.does === "copy") assertStoreReplaceable(plan.p.settings.store, now.copy.path, maxFormat);
         plan.store = now;
         plan.tooNew = now.does === "newer";
       }
@@ -946,12 +946,16 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
         if (store === null) {
           const before = (seconds: number) => say({ at: "restarting", profile: p.name, seconds, waits: ctx.platform === "darwin" });
           const refused = (reason: string) => logProfileEvent(p, `system rollback: not restarted: ${reason}`, ctx.now);
-          if (running && restartRunningService(toldAlready, p, false, { before, refused })) restarted.push(p.name);
-          else if (running) {
-            off.start.push(p.name);
-            failed ??= new CliError("server.failed", "avioos did not start again", { exitCode: EXIT_FAIL });
+          if (running) {
+            if (restartRunningService(toldAlready, p, false, { before, refused })) {
+              restarted.push(p.name);
+            } else {
+              off.start.push(p.name);
+              failed ??= new CliError("server.failed", "avioos did not start again", { exitCode: EXIT_FAIL });
+            }
+            continue;
           }
-          continue;
+          // On, and without a process: the newer version failed, and the service manager gave it up. The older one is started below.
         }
         if (copy !== null) {
           say({ at: "putting_store_back", profile: p.name, copied: copy.mtime });
@@ -962,7 +966,7 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
           say({ at: "starting", profile: p.name });
           startService(ctx.serviceCtx, p);
           restarted.push(p.name);
-        } else if (store.does !== "none") {
+        } else if (store === null ? isPostgresUrl(p.settings.store) || existsSync(p.settings.store) : store.does !== "none") {
           // One without any data was never started: there is nothing to say of it.
           off.start.push(p.name);
         }

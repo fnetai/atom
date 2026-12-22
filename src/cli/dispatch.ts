@@ -1288,12 +1288,22 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         } else {
           agreed = rollbackStores(profileEnv, prevMaxFmt);
           const lines = agreed.flatMap(one => {
-            if (one.does === "copy") {
-              return [`  - ${one.name}: format ${one.copy.format} backup from ${one.copy.mtime.toISOString()}${one.broken ? ` (${CLI_WORDS.rollbackStoreBroken})` : ""}`];
+            switch (one.does) {
+              case "copy":
+                return [`  - ${one.name}: format ${one.copy.format} backup from ${one.copy.mtime.toISOString()}${CLI_WORDS.rollbackOver[one.over]}`];
+              case "stays":
+                return [CLI_WORDS.rollbackStoreStays(one.name)];
+              case "newer":
+                return [CLI_WORDS.rollbackStoreNewer(one.name)];
+              case "broken":
+                return [CLI_WORDS.rollbackStoreBroken(one.name)];
+              case "unread":
+                return [CLI_WORDS.rollbackStoreUnread(one.name)];
+              case "elsewhere":
+                return [CLI_WORDS.rollbackStoreElsewhere(one.name)];
+              case "none":
+                return [];
             }
-            if (one.does === "stays") return [CLI_WORDS.rollbackStoreStays(one.name)];
-            if (one.does === "newer") return [CLI_WORDS.rollbackStoreNewer(one.name)];
-            return one.does === "elsewhere" ? [CLI_WORDS.rollbackStoreElsewhere(one.name)] : [];
           });
           const prompt =
             (agreed.some(one => one.does === "copy")
@@ -1306,6 +1316,14 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
           if (typed !== "rollback") {
             throw new CliError("confirm.missing", "confirmation did not match; nothing was rolled back", { exitCode: EXIT_FAIL });
           }
+        }
+      }
+      if (restoreStore) {
+        // One started by hand (`avioos serve`) is not stopped by a rollback, and would go on writing where the copy was put.
+        const replaced = new Set(rollbackStores(profileEnv, prevMaxFmt).flatMap(one => (one.does === "copy" ? [one.name] : [])));
+        for (const p of listProfiles(profileEnv)) {
+          if (p.kind !== "local" || !replaced.has(p.name) || queryServiceStatus(serviceCtx, p).running || !(await probeProfileHealth(p))) continue;
+          throw new CliError("server.failed", CLI_WORDS.rollbackByHand(p.name), { exitCode: EXIT_FAIL });
         }
       }
       const outcome = performRollback({

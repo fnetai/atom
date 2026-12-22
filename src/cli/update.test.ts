@@ -44,7 +44,7 @@ import {
 import { buildTestMacBundleZip } from "./testing-zip";
 import type { PromptIO } from "./prompt";
 import type { CommandRunner } from "./service";
-import type { LocalProfile } from "./profiles";
+import { loadProfile, type LocalProfile } from "./profiles";
 import { detectReleaseTarget, performRollback, restartEach } from "./update";
 import { updateSayer, type UpdateStep } from "./update-says";
 import { checkForUpdate } from "./updates";
@@ -476,7 +476,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect([both.exitCode, both.stdout.includes("(store: put back)"), noteOf("same"), noteOf("ahead")]).toEqual([EXIT_OK, true, "today", "before the update"]);
     expect(asked).toContain("Warning: putting the store back will permanently lose everything");
     expect(asked).toContain(`  - ahead: format ${FORMAT} backup from `);
-    expect(asked).toContain("  - same: the data stays as it is, because the older avioos keeps it in the same way\n");
+    expect(asked).toContain("  - same: the data stays as it is, because it was not changed to a newer format\n");
     expect(asked).not.toContain("- same: format");
     expect(said).toContain("Putting back the copy of the data of avioos (ahead)");
     expect(said).not.toContain("Putting back the copy of the data of avioos (same)");
@@ -516,7 +516,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     };
     try {
       const held = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback", hold) });
-      expect([held.exitCode, held.stderr.includes("The data of avioos (same) could not be read just now, so nothing was changed.")]).toEqual([EXIT_FAIL, true]);
+      expect([held.exitCode, held.stderr.includes(`The data of avioos (same) could not be read, so nothing was changed: ${storeOf("same")} (SQLITE_BUSY).`)]).toEqual([EXIT_FAIL, true]);
       const quiet = await dispatch(["rollback", "--store", "--yes", "--json"], ctx);
       expect([quiet.exitCode, JSON.parse(quiet.stderr).error, program()]).toEqual([EXIT_FAIL, "server.failed", "newer"]);
     } finally {
@@ -545,6 +545,16 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     const second = await dispatch(["rollback", "--store", "--yes", "--json"], ctx);
     expect(JSON.parse(second.stdout)).toEqual({ from: "2.0.0", to: "1.0.0", store: "kept", stopped: ["ahead", "same"] });
 
+    // A plain one names them as well, and starts one that is on and has no process, as the newer version failed.
+    newer();
+    expect(JSON.parse((await dispatch(["rollback", "--json"], ctx)).stdout).stopped).toEqual(["ahead", "same"]);
+    writeFileSync(systemdUnitPath("same", env), "[Unit]\n");
+    newer();
+    expect(JSON.parse((await dispatch(["rollback", "--json"], ctx)).stdout).stopped).toEqual(["ahead"]);
+    expect([...on]).toEqual(["avioos@same.service"]);
+    rmSync(systemdUnitPath("same", env));
+    on.clear();
+
     // One from the newer version without a copy is named in the question: it will be off.
     readable();
     write(storeOf("same"), FORMAT + 1, "today");
@@ -553,12 +563,55 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect(asked).toContain("  - same: the data is from the newer version and there is no copy from before it, so this avioos stays off until you update again\n");
     expect([without.exitCode, without.stdout.includes("there is no copy from before it: same."), noteOf("same")]).toEqual([EXIT_OK, true, "today"]);
 
-    // What is no database any more is what the copy is for, and that is said.
+    // One that nobody can read, and that has no copy, keeps none of the others from theirs: nothing of it can be lost.
+    asBefore();
+    const aside = `${storeOf("same")}.aside`;
+    renameSync(storeOf("same"), aside);
+    symlinkSync(aside, storeOf("same"));
+    expect((await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") })).exitCode).toBe(EXIT_OK);
+    expect(asked).toContain("  - same: the data could not be read, so it is left as it is\n");
+    expect([lstatSync(storeOf("same")).isSymbolicLink(), noteOf("ahead")]).toEqual([true, "before the update"]);
+    rmSync(storeOf("same"));
+
+    // What is no database any more is what the copy is for, and that is said; without a copy that is said too.
     readable();
-    writeFileSync(storeOf("ahead"), "this is no database, and longer than the head of one is, so that nobody takes it for one that is only new.....");
+    const noDatabase = "this is no database, and longer than the head of one is, so that nobody takes it for one that is only new.....";
+    writeFileSync(storeOf("ahead"), noDatabase);
+    writeFileSync(storeOf("same"), noDatabase);
     const broken = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
     expect(asked).toContain("(the data there now cannot be opened by any avioos)\n");
-    expect([broken.exitCode, noteOf("same"), noteOf("ahead")]).toEqual([EXIT_OK, "today", "before the update"]);
+    expect(asked).toContain("  - same: the data there cannot be opened by any avioos, and there is no copy of it\n");
+    expect([broken.exitCode, readFileSync(storeOf("same"), "utf8"), noteOf("ahead")]).toEqual([EXIT_OK, noDatabase, "before the update"]);
+    // The person agreed because nothing usable was there: a store that is put there meanwhile is not replaced.
+    readable();
+    writeFileSync(storeOf("ahead"), noDatabase);
+    const mended = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback", () => write(storeOf("ahead"), FORMAT + 1, "mended")) });
+    expect([mended.exitCode, mended.stderr.includes("has changed since you were asked"), program(), noteOf("ahead")]).toEqual([EXIT_FAIL, true, "newer", "mended"]);
+    // A store that is gone: that is said before its copy is put there.
+    rmSync(storeOf("ahead"));
+    expect((await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") })).exitCode).toBe(EXIT_OK);
+    expect(asked).toContain(" (there is no data now)\n");
+    expect(noteOf("ahead")).toBe("before the update");
+
+    // One started by hand is stopped by nobody here, and would go on writing where the copy was put.
+    asBefore();
+    const byHand = Bun.serve({ unix: (loadProfile({ env, platform: "linux", channel: "stable" }, "ahead") as LocalProfile).settings.socket, fetch: () => Response.json({ up: true }) });
+    try {
+      const running = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
+      expect([running.exitCode, running.stderr.includes("avioos (ahead) was started by hand and is still running, so nothing was changed.")]).toEqual([EXIT_FAIL, true]);
+      expect([program(), noteOf("ahead")]).toEqual(["newer", "today"]);
+    } finally {
+      await byHand.stop(true);
+    }
+
+    // A copy that cannot be used is told before anything is asked, with what to do.
+    asBefore();
+    const copy = `${storeOf("ahead")}.format-${FORMAT}.copy`;
+    writeFileSync(copy, noDatabase);
+    asked = "";
+    const unusable = await dispatch(["rollback", "--store"], { ...ctx, io: answers("rollback") });
+    expect([unusable.exitCode, asked, program(), noteOf("ahead")]).toEqual([EXIT_FAIL, "", "newer", "today"]);
+    expect(unusable.stderr).toContain(`cannot be used, so nothing was changed: ${copy}. Move it away and run this again.`);
   });
 
   test("DI10 on macOS a profile that launchctl does not load again is named, and keeps none of the others from its restart", () => {
@@ -879,7 +932,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     renameSync(workStore, aside);
     symlinkSync(aside, workStore);
     const linked = await dispatch(["rollback", "--store"], { ...rbCtx, runner: well.runner, io: scriptedIO(["rollback"]) });
-    expect([linked.exitCode, linked.stderr.includes("is not a regular file"), order]).toEqual([EXIT_FAIL, true, []]);
+    expect([linked.exitCode, linked.stderr.includes("(not a regular file)"), order]).toEqual([EXIT_FAIL, true, []]);
     rmSync(workStore);
     renameSync(aside, workStore);
     expect(readFileSync(execPath, "utf8")).toContain("newer");
