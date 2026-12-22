@@ -7,6 +7,7 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import caller from "./caller.mjs" with { type: "text" };
+import { GRACE_MS } from "./grace";
 
 /** The names of what lies in a process's folder. */
 export const FILE = "flow.js";
@@ -18,8 +19,15 @@ export interface Process {
   folder: string;
   /** A message for Atom's caller. */
   send(message: unknown): void;
-  /** F6: ends the process whole: its group, and so what it started itself. */
+  /**
+   * F6: ends the process whole: it is told to end (`SIGTERM`), so that a flow can end what it started, what left its group
+   * too; its group is ended (`SIGKILL`) when it has, or after `graceMs`. The process alone is told, and not its group: what a
+   * flow ends itself would be told twice, and many a program takes the second for "now". To who asked for it the process is
+   * gone at once: `exit` is called, and nothing it says after is passed on.
+   */
   end(): void;
+  /** F6: ends its group now, with no time to do so in order. */
+  kill(): void;
   /** When it is gone, and its folder with it. */
   ended: Promise<void>;
 }
@@ -38,12 +46,20 @@ function laid(folder: string, code: Uint8Array): void {
 
 /**
  * Starts it. `message` is called with each message of the process, and `exit` once, when it
- * is gone, however it went.
+ * is gone, however it went, or was told to end.
  */
-export function startProcess(folder: string, code: Uint8Array, on: { message(message: unknown): void; exit(): void }): Process {
+export function startProcess(folder: string, code: Uint8Array, on: { message(message: unknown): void; exit(): void }, graceMs = GRACE_MS): Process {
   laid(folder, code);
   let gone: () => void = () => {};
   let exited = false;
+  let ending = false;
+  let grace: ReturnType<typeof setTimeout> | null = null;
+  let left = false;
+  const leave = () => {
+    if (left) return;
+    left = true;
+    on.exit();
+  };
   const ended = new Promise<void>(resolve => (gone = resolve));
   const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", `--config=${join(folder, SETTINGS)}`, join(folder, CALLER), join(folder, FILE)], {
     cwd: folder,
@@ -56,7 +72,9 @@ export function startProcess(folder: string, code: Uint8Array, on: { message(mes
     stderr: "ignore",
     serialization: "json",
     detached: true,
-    ipc: message => on.message(message),
+    ipc: message => {
+      if (!ending) on.message(message);
+    },
     onExit: () => {
       // F6: ended whole, however it ended: what it started itself goes with it. Its group keeps its number while one of it lives, so this ends no other's.
       try {
@@ -65,11 +83,26 @@ export function startProcess(folder: string, code: Uint8Array, on: { message(mes
         // Nothing of it was left.
       }
       exited = true;
-      rmSync(folder, { recursive: true, force: true });
-      on.exit();
+      if (grace !== null) clearTimeout(grace);
+      try {
+        rmSync(folder, { recursive: true, force: true });
+      } catch {
+        // What it left may refuse to go (a folder it made read-only): it is gone all the same, and who waits for it is told.
+      }
+      leave();
       gone();
     },
   });
+  const kill = () => {
+    // Once it is gone, its number may be another process's: nothing is ended by it then.
+    if (exited) return;
+    try {
+      // The whole group: the process is its head.
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      child.kill("SIGKILL");
+    }
+  };
   return {
     pid: child.pid,
     folder,
@@ -81,15 +114,42 @@ export function startProcess(folder: string, code: Uint8Array, on: { message(mes
       }
     },
     end() {
-      // Once it is gone, its number may be another process's: nothing is ended by it then.
-      if (exited) return;
-      try {
-        // The whole group: the process is its head.
-        process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
+      if (exited || ending) return;
+      ending = true;
+      child.kill("SIGTERM");
+      grace = setTimeout(kill, graceMs);
+      // Not within this call: who ends it says first that it did.
+      queueMicrotask(leave);
+    },
+    kill,
+    ended,
+  };
+}
+
+/** F6: the processes on their way out: so many at most, and waited for when Atom stops. */
+export interface Endings {
+  /** Ends it, and with it, at once, the one that is on its way out longest where there are more than so many. */
+  end(process: Process | null): void;
+  /** When every one of them is gone. */
+  gone(): Promise<void>;
+}
+
+export function endings(most: number): Endings {
+  const going = new Set<Process>();
+  return {
+    end(process) {
+      if (process === null || going.has(process)) return;
+      going.add(process);
+      void process.ended.then(() => going.delete(process));
+      process.end();
+      let over = going.size - most;
+      for (const first of going) {
+        if (over-- <= 0) break;
+        first.kill();
       }
     },
-    ended,
+    async gone() {
+      while (going.size > 0) await Promise.all([...going].map(one => one.ended));
+    },
   };
 }

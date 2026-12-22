@@ -53,11 +53,13 @@ import {
 } from "./release";
 import {
   defaultCommandRunner,
+  detachedCommand,
   needsLegacyPlistRefresh,
   queryServiceStatus,
   startService,
   stopService,
   type CommandRunner,
+  writeLaunchdPlist,
   type ServiceContext,
 } from "./service";
 import { checkForUpdate, type UpdateNotice } from "./updates";
@@ -207,18 +209,32 @@ export function detectReleaseTarget(platform: NodeJS.Platform = process.platform
   throw new CliError("system.unsupported", `unsupported platform for updates: ${platform}`, { exitCode: EXIT_FAIL });
 }
 
-/** DI10, DI15: restarts a running local profile asynchronously (refreshing legacy macOS plists first). */
-export function restartRunningService(ctx: ServiceContext, profile: LocalProfile): boolean {
+/**
+ * DI10, DI15: restarts a running local profile asynchronously (refreshing older macOS plists first). `self`: asked by that
+ * profile's own Atom, which launchd ends when its agent is unloaded, before it could load it again: its agent is written for
+ * the next time it is loaded, and Atom is restarted with the one that is. launchctl returns when the old one is gone, and Atom
+ * hears that it is to stop only while it waits for nothing: so nothing waits for that launchctl.
+ */
+export function restartRunningService(ctx: ServiceContext, profile: LocalProfile, self = false): boolean {
   const status = queryServiceStatus(ctx, profile);
   if (!status.running) return false;
   if (ctx.platform === "darwin") {
-    if (needsLegacyPlistRefresh(ctx, profile)) {
-      startService(ctx, profile);
-      return true;
+    if (needsLegacyPlistRefresh(ctx, profile, status.exitTimeout)) {
+      if (!self) {
+        startService(ctx, profile);
+        return true;
+      }
+      writeLaunchdPlist(ctx, profile);
     }
     const label = launchdLabel(profile.name);
-    const res = ctx.runner(MACOS_LAUNCHCTL, ["kickstart", "-k", `gui/${ctx.uid}/${label}`]);
-    return res.exitCode === 0;
+    const again = ["kickstart", "-k", `gui/${ctx.uid}/${label}`];
+    if (self) {
+      // A runner that is not the real one is a test's, and what it is asked stays with it.
+      const start = ctx.detached ?? (ctx.runner === defaultCommandRunner ? detachedCommand : ctx.runner);
+      start(MACOS_LAUNCHCTL, again);
+      return true;
+    }
+    return ctx.runner(MACOS_LAUNCHCTL, again).exitCode === 0;
   }
   if (ctx.platform === "linux") {
     const unit = systemdUnitName(profile.name);
@@ -301,7 +317,7 @@ function logProfileEvent(profile: LocalProfile, line: string, now?: () => Date):
 
 export async function performUpdate(ctx: PerformUpdateContext): Promise<UpdateOutcome> {
   if (ctx.isHomebrew ?? isHomebrewPath(ctx.execPath, ctx.env)) {
-    throw new CliError("update.homebrew", "This avioos is managed by Homebrew. Run `brew upgrade avioos` to update it.", {
+    throw new CliError("update.homebrew", "This avioos is managed by Homebrew. Run `brew upgrade avioos` and then `avioos start` to update it.", {
       exitCode: EXIT_FAIL,
     });
   }

@@ -98,7 +98,7 @@ export const SAID: Record<string, string> = {
   "vault.too_many": "Too many secret reveals just now. Wait a moment, then try again.",
   "mcp.session_unknown": "That agent session has ended or is not known. Connect again.",
   "mcp.too_many": "Too many agent requests or connections just now. Wait a moment, then try again.",
-  "update.homebrew": "This avioos was installed with Homebrew. Run brew upgrade avioos to update it.",
+  "update.homebrew": "This avioos was installed with Homebrew. Run brew upgrade avioos and then avioos start to update it.",
   "update.managed": "This avioos is updated by the container or service that runs it.",
   "update.remote": "Updates from the browser are only for an avioos reached on this machine. Run avioos update on the server.",
   "update.reinstall": "Reinstall avioos once on this Mac to switch to the avioos app before updating.",

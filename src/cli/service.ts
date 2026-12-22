@@ -4,7 +4,10 @@
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { GRACE_MS } from "../server/flows/grace";
+import { READY_MS, STOP_MS } from "../server/flows/pool";
 import { programTokenShape } from "../server/secrets";
+import { FLOW_SECONDS, FLOW_SECONDS_AT_MOST, SHUTDOWN_SECONDS, SHUTDOWN_SECONDS_AT_MOST } from "../server/settings";
 import { hasControlOrBidi } from "../server/signin/welcome";
 import {
   bundlePathFromExec,
@@ -27,6 +30,7 @@ import {
   type EnvMap,
 } from "./paths";
 import type { LocalProfile } from "./profiles";
+import { CLI_WORDS } from "./words";
 
 export interface CommandResult {
   exitCode: number;
@@ -51,6 +55,17 @@ export interface ServiceContext {
   /** Username for Linux `loginctl enable-linger <user>`. */
   user: string;
   runner: CommandRunner;
+  /** Starts a command and does not wait for it, in a group of its own that outlives this program (`detachedCommand`). */
+  detached?: (cmd: string, args: string[]) => void;
+  /** The time, and with it no sleep between two looks (for tests). */
+  now?: () => number;
+  /** Says something to a person who waits (the command line's; nobody waits for a server's). */
+  notice?: (text: string) => void;
+}
+
+/** Starts a command that nothing here waits for and that goes on when this program ends. */
+export function detachedCommand(cmd: string, args: string[]): void {
+  Bun.spawn([cmd, ...args], { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true }).unref();
 }
 
 export function defaultCommandRunner(
@@ -95,11 +110,28 @@ function xmlEscape(text: string): string {
     .replace(/'/g, "&apos;");
 }
 
+/** What the closing of the store, and of all that is not waited for with a time of its own, may take beside the rest. */
+const CLOSING_SECONDS = 5;
+/** What systemd gives a service that says nothing. */
+const SYSTEMD_STOP_SECONDS = 90;
+
+/**
+ * DI5: how long the service manager waits for the profile's Atom to end when it told it to, before it kills it: the requests on
+ * their way (CL14), or a run a trigger or a wait began just before, which is waited for as long as it may take (F6, F10); then
+ * the flows' processes (F6); then the store. launchd gives five seconds where nothing is said.
+ */
+export function stopSeconds(profile: LocalProfile): number {
+  const said = (value: unknown, most: number, otherwise: number) => (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= most ? value : otherwise);
+  const drain = said(profile.settings.shutdown_seconds, SHUTDOWN_SECONDS_AT_MOST, SHUTDOWN_SECONDS);
+  const run = (READY_MS + STOP_MS) / 1000 + said(profile.settings.flow_seconds, FLOW_SECONDS_AT_MOST, FLOW_SECONDS);
+  return Math.max(drain, run) + GRACE_MS / 1000 + CLOSING_SECONDS;
+}
+
 /**
  * DI5, DI15: renders the macOS launchd plist for `com.avioos.<profile>`.
  * Runs `<execPath> serve` with ONLY `AVIOOS_SETTINGS=<profile>/settings.json` in EnvironmentVariables
  * (never any key, token, password, or other `AVIOOS_` variable), `RunAtLoad`, `KeepAlive` on failure,
- * and `AssociatedBundleIdentifiers = ["com.avioos.avioos"]` so Login Items shows "avioos" with its icon.
+ * `ExitTimeOut` (`stopSeconds`), and `AssociatedBundleIdentifiers = ["com.avioos.avioos"]` so Login Items shows "avioos" with its icon.
  */
 export function renderLaunchdPlist(profile: LocalProfile, execPath: string): string {
   assertNoControlChars(execPath, "executable path");
@@ -132,6 +164,8 @@ export function renderLaunchdPlist(profile: LocalProfile, execPath: string): str
     <key>SuccessfulExit</key>
     <false/>
   </dict>
+  <key>ExitTimeOut</key>
+  <integer>${stopSeconds(profile)}</integer>
   <key>StandardOutPath</key>
   <string>/dev/null</string>
   <key>StandardErrorPath</key>
@@ -155,6 +189,8 @@ function systemdEnvQuote(value: string): string {
 
 /**
  * DI5: renders the Linux systemd user unit `avioos@<profile>.service`.
+ * `KillMode=mixed`: Atom alone is told to stop, and ends its flows' processes itself, after the requests that are on their way
+ * in them (F6, CL14); what is left when it is gone is killed.
  * Sets ONLY `AVIOOS_SETTINGS=<profile>/settings.json` in the service environment (never any key,
  * token, password, or other `AVIOOS_` variable), and sends stdout/stderr to null (never journald).
  */
@@ -174,6 +210,8 @@ StandardOutput=null
 StandardError=null
 Restart=on-failure
 RestartSec=2
+KillMode=mixed
+TimeoutStopSec=${Math.max(SYSTEMD_STOP_SECONDS, stopSeconds(profile))}
 
 [Install]
 WantedBy=default.target
@@ -188,30 +226,66 @@ export interface ServiceStartResult {
 }
 
 export interface ServiceStatus {
+  /** Whether there is a process of it, one that is ending too. */
   running: boolean;
   pid?: number;
+  /** macOS: the seconds launchd gives it to stop, as the agent that is loaded says. */
+  exitTimeout?: number;
+}
+
+/** How long a person waits before they are told what for. */
+const SILENT_MS = 2000;
+
+/**
+ * DI5: tells launchd to unload the profile's agent and waits until its Atom is gone: `bootout` may return while it is still
+ * ending, or refuse because it is ending already. It has the time of the agent that is loaded, which may be another than the
+ * settings say now. One that is still there after it is a failure: what comes next may take its store away.
+ */
+function unload(ctx: ServiceContext, profile: LocalProfile): void {
+  const before = queryServiceStatus(ctx, profile);
+  ctx.runner(MACOS_LAUNCHCTL, ["bootout", `gui/${ctx.uid}/${launchdLabel(profile.name)}`]);
+  if (!before.running) return;
+  const seconds = Math.max(stopSeconds(profile), before.exitTimeout ?? 0);
+  const now = ctx.now ?? Date.now;
+  const began = now();
+  const sleep = new Int32Array(new SharedArrayBuffer(4));
+  let told = false;
+  while (queryServiceStatus(ctx, profile).running) {
+    const waited = now() - began;
+    if (waited > (seconds + 1) * 1000) throw new CliError("server.failed", CLI_WORDS.stillStopping(profile.name), { exitCode: EXIT_FAIL });
+    if (!told && waited > SILENT_MS) {
+      told = true;
+      ctx.notice?.(CLI_WORDS.stopping(profile.name, seconds));
+    }
+    if (ctx.now === undefined) Atomics.wait(sleep, 0, 0, 100);
+  }
+}
+
+/** DI5, DI15: writes the launchd agent of `profile` as this program renders it. */
+export function writeLaunchdPlist(ctx: ServiceContext, profile: LocalProfile): string {
+  const plistPath = launchdPlistPath(profile.name, ctx.env);
+  mkdirSync(launchAgentsDir(ctx.env), { recursive: true, mode: 0o755 });
+  writeFileSync(plistPath, renderLaunchdPlist(profile, resolveStableLaunchdExecPath(ctx.execPath)), { mode: 0o644 });
+  chmodSync(plistPath, 0o644);
+  return plistPath;
 }
 
 /** DI5, DI15: installs and starts the user service for `profile`. Never requires sudo. */
 export function startService(ctx: ServiceContext, profile: LocalProfile): ServiceStartResult {
   if (ctx.platform === "darwin") {
     const label = launchdLabel(profile.name);
-    const plistPath = launchdPlistPath(profile.name, ctx.env);
     const launchExec = resolveStableLaunchdExecPath(ctx.execPath);
     const bundlePath = bundlePathFromExec(launchExec);
     if (bundlePath !== null) {
       registerBundleWithLaunchServices(bundlePath, ctx.runner);
     }
-    mkdirSync(launchAgentsDir(ctx.env), { recursive: true, mode: 0o755 });
-    writeFileSync(plistPath, renderLaunchdPlist(profile, launchExec), { mode: 0o644 });
-    chmodSync(plistPath, 0o644);
+    const plistPath = writeLaunchdPlist(ctx, profile);
     const domain = `gui/${ctx.uid}`;
     // Unload any previous definition quietly before bootstrapping the fresh plist.
-    const unloaded = ctx.runner(MACOS_LAUNCHCTL, ["bootout", `${domain}/${label}`]);
+    unload(ctx, profile);
     ctx.runner(MACOS_LAUNCHCTL, ["enable", `${domain}/${label}`]);
     let boot = ctx.runner(MACOS_LAUNCHCTL, ["bootstrap", domain, plistPath]);
     if (
-      unloaded.exitCode === 0 &&
       boot.exitCode !== 0 &&
       /Input\/output error|already in progress/i.test(boot.stderr)
     ) {
@@ -240,9 +314,14 @@ export function startService(ctx: ServiceContext, profile: LocalProfile): Servic
     if (reload.exitCode !== 0) {
       throw new CliError("server.failed", `systemctl daemon-reload failed: ${reload.stderr.trim() || `exit ${reload.exitCode}`}`, { exitCode: EXIT_FAIL });
     }
-    const enable = ctx.runner("systemctl", ["--user", "enable", "--now", unit]);
+    const enable = ctx.runner("systemctl", ["--user", "enable", unit]);
     if (enable.exitCode !== 0) {
-      throw new CliError("server.failed", `systemctl enable --now failed: ${enable.stderr.trim() || `exit ${enable.exitCode}`}`, { exitCode: EXIT_FAIL });
+      throw new CliError("server.failed", `systemctl enable failed: ${enable.stderr.trim() || `exit ${enable.exitCode}`}`, { exitCode: EXIT_FAIL });
+    }
+    // As on macOS: what runs from here on is this program, with the unit as it is written now, also where one ran before.
+    const restart = ctx.runner("systemctl", ["--user", "restart", unit]);
+    if (restart.exitCode !== 0) {
+      throw new CliError("server.failed", `systemctl restart failed: ${restart.stderr.trim() || `exit ${restart.exitCode}`}`, { exitCode: EXIT_FAIL });
     }
     // DI5: enable lingering so user service survives logout; if disallowed, warn clearly.
     let lingerWarning: string | undefined;
@@ -258,17 +337,17 @@ export function startService(ctx: ServiceContext, profile: LocalProfile): Servic
 }
 
 /**
- * DI15: returns true if an existing macOS launchd plist is missing `AssociatedBundleIdentifiers`
- * or points to a different executable than `resolveStableLaunchdExecPath(ctx.execPath)`.
+ * DI5, DI15: returns true if an existing macOS launchd plist is missing `AssociatedBundleIdentifiers`
+ * or gives Atom another time to stop than `stopSeconds` (as written, or as `loaded`), or points to a different executable than `resolveStableLaunchdExecPath(ctx.execPath)`.
  */
-export function needsLegacyPlistRefresh(ctx: ServiceContext, profile: LocalProfile): boolean {
+export function needsLegacyPlistRefresh(ctx: ServiceContext, profile: LocalProfile, loaded?: number): boolean {
   if (ctx.platform !== "darwin") return false;
   const plistPath = launchdPlistPath(profile.name, ctx.env);
   if (!existsSync(plistPath)) return false;
   try {
     const text = readFileSync(plistPath, "utf8");
     const expectedExec = xmlEscape(resolveStableLaunchdExecPath(ctx.execPath));
-    return !text.includes("<key>AssociatedBundleIdentifiers</key>") || !text.includes(`<string>${expectedExec}</string>`);
+    return !text.includes("<key>AssociatedBundleIdentifiers</key>") || !text.includes(`<key>ExitTimeOut</key>\n  <integer>${stopSeconds(profile)}</integer>`) || (loaded !== undefined && loaded !== stopSeconds(profile)) || !text.includes(`<string>${expectedExec}</string>`);
   } catch {
     return false;
   }
@@ -279,7 +358,7 @@ export function stopService(ctx: ServiceContext, profile: LocalProfile): { unit:
   if (ctx.platform === "darwin") {
     const label = launchdLabel(profile.name);
     const plistPath = launchdPlistPath(profile.name, ctx.env);
-    ctx.runner(MACOS_LAUNCHCTL, ["bootout", `gui/${ctx.uid}/${label}`]);
+    unload(ctx, profile);
     const existed = existsSync(plistPath);
     if (existed) rmSync(plistPath, { force: true });
     return { unit: label, removedUnit: existed };
@@ -288,7 +367,9 @@ export function stopService(ctx: ServiceContext, profile: LocalProfile): { unit:
   if (ctx.platform === "linux") {
     const unit = systemdUnitName(profile.name);
     const unitPath = systemdUnitPath(profile.name, ctx.env);
+    // `systemctl` waits until it is gone, or gives up: what comes next may take its store away.
     ctx.runner("systemctl", ["--user", "disable", "--now", unit]);
+    if (queryServiceStatus(ctx, profile).running) throw new CliError("server.failed", CLI_WORDS.stillStopping(profile.name), { exitCode: EXIT_FAIL });
     const existed = existsSync(unitPath);
     if (existed) {
       rmSync(unitPath, { force: true });
@@ -309,16 +390,18 @@ export function queryServiceStatus(ctx: ServiceContext, profile: LocalProfile): 
     const pidMatch = /^\s*pid\s*=\s*(\d+)\s*$/im.exec(res.stdout);
     const running = /^\s*state\s*=\s*running\s*$/im.test(res.stdout) || pidMatch !== null;
     const pid = pidMatch !== null ? Number(pidMatch[1]) : undefined;
-    return running ? { running: true, ...(pid !== undefined && pid > 0 ? { pid } : {}) } : { running: false };
+    const timeout = /^\s*exit timeout\s*=\s*(\d+)\s*$/im.exec(res.stdout);
+    return running ? { running: true, ...(pid !== undefined && pid > 0 ? { pid } : {}), ...(timeout !== null ? { exitTimeout: Number(timeout[1]) } : {}) } : { running: false };
   }
 
   if (ctx.platform === "linux") {
     const unit = systemdUnitName(profile.name);
     const res = ctx.runner("systemctl", ["--user", "show", "-p", "ActiveState", "-p", "MainPID", unit]);
     if (res.exitCode !== 0) return { running: false };
-    const active = /^ActiveState=active$/m.test(res.stdout);
     const pidMatch = /^MainPID=(\d+)$/m.exec(res.stdout);
     const pid = pidMatch !== null ? Number(pidMatch[1]) : undefined;
+    // One that is ending has the store open still; one between two starts has no process.
+    const active = /^ActiveState=active$/m.test(res.stdout) || (pid !== undefined && pid > 0 && /^ActiveState=(?:activating|deactivating|reloading)$/m.test(res.stdout));
     return active ? { running: true, ...(pid !== undefined && pid > 0 ? { pid } : {}) } : { running: false };
   }
 

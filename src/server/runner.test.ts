@@ -89,6 +89,10 @@ export default class Engine {
         await sleep(params.ms ?? 300);
         return { waited: true, pid: process.pid };
       },
+      stubborn: async () => {
+        process.on("SIGTERM", () => {});
+        return { pid: process.pid };
+      },
       heed: async () =>
         await new Promise(resolve => {
           ctx.signal.addEventListener("abort", () => resolve({ aborted: true, pid: process.pid }));
@@ -143,7 +147,7 @@ export default class Engine {
 }
 `;
 
-const FLOW_LIST = ["echo", "slow", "heed", "heed_secret_on_abort", "secret_hash", "secret_leak", "secret_many_caught"];
+const FLOW_LIST = ["echo", "stubborn", "slow", "heed", "heed_secret_on_abort", "secret_hash", "secret_leak", "secret_many_caught"];
 
 const testedAsker = (of: () => Kernel) =>
   (async (req: Request): Promise<Asker> => {
@@ -1177,6 +1181,62 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
       ]);
     }
   }, 15_000);
+
+  test("CL12 F6: the runner ends a process as Atom does: told to, given its time, its place given up at once, the oldest ended now where one more is on its way out, and waited for as the runner stops", async () => {
+    const secretFile = writeSecretFile("ending-runner.secret", RUNNER_SECRET_HEX);
+    const storeDir = join(tempRoot, "ending-atom");
+    mkdirSync(storeDir, { recursive: true, mode: 0o700 });
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let runner: ReturnType<typeof startRunner> | null = null;
+    let atom: Started | null = null;
+    try {
+      const own = { AVIOOS_FLOWS: "1", AVIOOS_FLOW_SECONDS: "5" };
+      runner = startRunner(readRunnerSettings({ AVIOOS_RUNNER_LISTEN: "127.0.0.1", AVIOOS_RUNNER_PORT: "0", AVIOOS_RUNNER_SECRET_FILE: secretFile, AVIOOS_REPLICA_ID: "runner-ending-1", ...own }), makeLog().log, { graceMs: 4000 });
+      atom = await start(
+        readSettings({ AVIOOS_STORE: join(storeDir, "atom.db"), AVIOOS_FILES: join(storeDir, "files"), AVIOOS_PORT: "0", AVIOOS_GATEWAY_HOSTS: "flows.example.test", AVIOOS_FLOW_RUNNER: runner.wsUrl, AVIOOS_RUNNER_SECRET_FILE: secretFile, AVIOOS_KEY: ATOM_KEY_HEX, ...own }),
+        makeLog().log,
+        { askedBy: testedAsker(() => atom!.kernel), askedOnHost: testedAsker(() => atom!.kernel) },
+      );
+      const { adminId, hostName } = await setupAtomWithFlow(atom);
+      // A second version, of a file that does not heed being told to end either.
+      const sent = archive([{ path: "package/second.js", content: 'process.on("SIGTERM", () => {}); export default class Engine { flow() { return { run: async () => ({ pid: process.pid }) }; } }' }]);
+      expect([200, 201]).toContain((await api(atom, "PUT", `/api/v1/registry/${PKG}/files/${sent.digest}`, { as: adminId, body: sent.bytes, headers: { "content-type": "application/gzip" } })).status);
+      expect([200, 201]).toContain((await api(atom, "PUT", `/api/v1/registry/${PKG}/2.0.0`, { as: adminId, body: { kind: "fnet.flow", files: { build: sent.digest } } })).status);
+      expect((await api(atom, "PUT", `/api/v1/registry/${PKG}/2.0.0/runs`, { as: adminId, body: { runs: true, file: "package/second.js", flows: ["second"] } })).status).toBe(200);
+      const host = (await atom.kernel.child((await atom.kernel.byUrn("gateway"))!.id, hostName))!;
+      expect((await api(atom, "POST", "/api/v1/atoms", { as: adminId, body: { parent_id: host.id, doc: { name: "second", type: "gateway.address", serves: { flow: { of: PKG, version: "2.0.0", flow: "second", methods: ["POST"] } } } } })).status).toBe(201);
+      const pidOf = async (path: string): Promise<number> => {
+        const answer = await api(atom!, "POST", path, { host: hostName, as: adminId, body: {} });
+        expect([path, answer.status]).toEqual([path, 200]);
+        return answer.body.pid as number;
+      };
+
+      const first = await pidOf("/stubborn");
+      // The one place there is goes to the other file's process; the first has its time.
+      const second = await pidOf("/second");
+      expect([alive(first), alive(second), runner.processCount]).toEqual([true, true, 1]);
+      // One more on its way out than there are places: the oldest is ended now, long before its time is over.
+      const began = performance.now();
+      const third = await pidOf("/stubborn");
+      while (alive(first) && performance.now() - began < 3000) await new Promise(r => setTimeout(r, 20));
+      expect(performance.now() - began).toBeLessThan(2500);
+      expect([alive(first), alive(second), alive(third)]).toEqual([false, true, true]);
+      await atom.stop();
+      atom = null;
+      await runner.stop(0);
+      runner = null;
+      expect([alive(second), alive(third)]).toEqual([false, false]);
+    } finally {
+      await Promise.allSettled([...(atom !== null ? [atom.stop()] : []), ...(runner !== null ? [runner.stop(0)] : [])]);
+    }
+  }, 20_000);
 
   test("CL14: graceful drain flips /health/ready to 503 immediately while finishing in-flight flow run", async () => {
     const runnerLog = makeLog();

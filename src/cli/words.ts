@@ -16,6 +16,9 @@ function quoteArg(value: string): string {
 }
 
 export const CLI_WORDS = {
+  // DI5: a service that takes its time to stop
+  stopping: (name: string, seconds: number) => `avioos (${name}) is finishing what it is doing. This can take up to ${seconds} seconds.`,
+  stillStopping: (name: string) => `avioos (${name}) has not stopped yet. Try again in a moment.`,
   // OW15: `avioos start`
   startFirstMac: "avioos is running. Finish setting it up in your browser.",
   startFirstMacFallback: "If the page didn't open, use this link. It works once, for 10 minutes:",

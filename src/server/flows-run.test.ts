@@ -43,7 +43,7 @@ const tested = (of: () => Kernel) =>
 /** The file Atom runs: an engine whose flows show what a run is given and what a process does. */
 const ENGINE = `
 import { spawn } from "node:child_process";
-import { readdirSync, statSync, readFileSync } from "node:fs";
+import { readdirSync, statSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 let count = 0;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -76,6 +76,8 @@ export default class Engine {
       spin: async () => { for (;;) {} },
       exit: async () => process.exit(3),
       child: async () => { const made = spawn("sleep", ["300"], { stdio: "ignore" }); return { child: made.pid, self: process.pid }; },
+      orderly: async params => { process.on("SIGTERM", () => setTimeout(() => { writeFileSync(params.mark, "ended"); process.exit(0); }, 200)); return "ready"; },
+      stubborn: async () => { process.on("SIGTERM", () => {}); return { pid: process.pid }; },
       say: async params => { process.send(params.message); await sleep(50); return "said"; },
       print: async () => { console.log("to its output"); console.error("to its errors"); return "printed"; },
       proto: async params => ({ own: Object.hasOwn(params, "__proto__"), polluted: {}.polluted, query: Object.hasOwn(context.request.query, "__proto__") }),
@@ -85,7 +87,7 @@ export default class Engine {
   }
 }
 `;
-const FLOWS = ["echo", "nothing", "nil", "count", "where", "refuse", "fail", "text", "bigint", "cycle", "fn", "long", "wait", "load", "heed", "spin", "exit", "child", "say", "print", "proto", "missing", "norun", "none"];
+const FLOWS = ["echo", "nothing", "nil", "count", "where", "refuse", "fail", "text", "bigint", "cycle", "fn", "long", "wait", "load", "heed", "spin", "exit", "child", "orderly", "stubborn", "say", "print", "proto", "missing", "norun", "none"];
 
 /** Other files of the same archive: each a process of its own, or none. */
 const FILES: Record<string, string> = {
@@ -128,9 +130,9 @@ async function ask(on: Server, method: string, path: string, more: { name?: stri
 }
 
 /** A server of its own, with a version published and let run, and a host. */
-async function served(settings: Record<string, string> = {}, files: string | null = null, lookMs?: number): Promise<Server> {
+async function served(settings: Record<string, string> = {}, files: string | null = null, lookMs?: number, graceMs?: number): Promise<Server> {
   let kernel!: Kernel;
-  const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "1", ...(files === null ? {} : { AVIOOS_FILES: files }), ...settings }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel), flows: { now, readyMs: 1500, lookMs } });
+  const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "1", ...(files === null ? {} : { AVIOOS_FILES: files }), ...settings }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel), flows: { now, readyMs: 1500, lookMs, graceMs } });
   kernel = atom.kernel;
   const root = (await kernel.byUrn("user/root"))!.id;
   const on: Server = { atom, kernel, root, entry: "", host: "" };
@@ -682,6 +684,53 @@ describe("flows: the process (F5, F6)", () => {
     // What a process started itself is ended with it; the system takes a moment to take it away.
     expect(await until(() => !alive(where.pid) && !alive(made.child))).toBe(true);
     expect(existsSync(root)).toBe(false);
+  });
+
+  test("F6 F10 a process that takes its time to end holds nobody up: the runs on their way in it fail at once, its place is given up, and Atom waits for it as it stops", async () => {
+    const one = await served({ AVIOOS_FLOWS: "1" }, null, undefined, 2500);
+    for (const flow of ["stubborn", "wait", "count"]) await address(one, flow, flow);
+    const pid = (await run(one, "/stubborn")).body.pid as number;
+    // The first is over its second, is told to stop, does not, and ends the process a second later: with it the one that came after.
+    const began = performance.now();
+    const over = run(one, "/wait", { body: { ms: 60_000 } });
+    await Bun.sleep(1500);
+    const beside = run(one, "/wait", { body: { ms: 900 } });
+    expect((await over).status).toBe(504);
+    expect([(await beside).status, (await beside).body]).toEqual([502, { error: "flow.failed" }]);
+    expect(performance.now() - began).toBeLessThan(3500);
+    expect(alive(pid)).toBe(true);
+    // The one place there is (AVIOOS_FLOWS) is another process's already.
+    const next = (await run(one, "/count")).body;
+    expect([next.count, next.pid === pid, alive(pid)]).toEqual([1, false, true]);
+    await one.atom.stop();
+    expect([alive(pid), alive(next.pid)]).toEqual([false, false]);
+  });
+
+  test("F6 so many are on their way out as there may be processes, and one Atom ends as it stops has its time too", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "atom-flows-end-"));
+    const one = await served({ AVIOOS_FLOWS: "1" }, null, undefined, 4000);
+    try {
+      for (const flow of ["stubborn", "orderly"]) await address(one, flow, flow);
+      const idle = async () => {
+        ahead += IDLE_MS;
+        await one.atom.flows.look();
+      };
+      const first = (await run(one, "/stubborn")).body.pid as number;
+      await idle();
+      expect(alive(first)).toBe(true);
+      const second = (await run(one, "/stubborn")).body.pid as number;
+      await idle();
+      expect(await until(() => !alive(first), 2000)).toBe(true);
+      expect(alive(second)).toBe(true);
+      const mark = join(folder, "ended");
+      expect((await run(one, "/orderly", { body: { mark } })).status).toBe(200);
+      expect(existsSync(mark)).toBe(false);
+      await one.atom.stop();
+      expect([existsSync(mark), alive(second)]).toEqual([true, false]);
+    } finally {
+      await one.atom.stop();
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   test("F5 G21 with a folder of archives, the processes' folders lie in its running; what a crash left there for more than an hour goes at a start", async () => {

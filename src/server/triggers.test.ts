@@ -897,6 +897,32 @@ describe("triggers: firing stops as Atom does, the request, and the seed (TR10, 
     await one.atom.stop();
   });
 
+  test("CL14 TR13 a run Atom began by itself just before it stops is waited for past the drain, so that its flow is not cut short; what it came to is not written", async () => {
+    const store = mkdtempSync(join(tmpdir(), "atom-triggers-waited-"));
+    const first = await served({ AVIOOS_FLOW_SECONDS: "5", AVIOOS_SHUTDOWN_SECONDS: "1" }, store, { readMs: 50, lookMs: 50 });
+    try {
+      const to = notes();
+      const id = await made(first, "cl14-waited", to, {}, { flow: "wait", params: { to, ms: 2500 } });
+      const due = nextAfter({ every: 60, at: 0 }, now());
+      ahead += due - now() + 250;
+      const deadline = Date.now() + 3000;
+      while ((await firing(first, id)).body.last?.came !== "running" && Date.now() < deadline) await Bun.sleep(25);
+      const began = performance.now();
+      await first.atom.stop();
+      expect(performance.now() - began).toBeGreaterThan(1500);
+      expect(noted(to)).toEqual(["waited"]);
+      const second = await served({ AVIOOS_FLOW_SECONDS: "5" }, store, undefined, false);
+      try {
+        expect((await firing(second, id)).body.last).toMatchObject({ due: iso(due), came: "running", took: null });
+      } finally {
+        await second.atom.stop();
+      }
+    } finally {
+      await first.atom.stop();
+      rmSync(store, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   test("TR13 TR9 TR10 an Atom that stops while a run is on its way writes no record of its end; asked later, that firing is lost", async () => {
     const store = mkdtempSync(join(tmpdir(), "atom-triggers-stop-"));
     const first = await served({ AVIOOS_FLOW_SECONDS: "2" }, store);

@@ -180,7 +180,8 @@ The program of `bun run build` needs none of them.
 
 Atom says where it listens and which address to open (`http://localhost:4280`). A store in
 memory is `AVIOOS_STORE=:memory:`; it and its key go when Atom stops. Atom stops on `SIGINT`
-and `SIGTERM`, after the requests it is answering.
+and `SIGTERM`: it waits for the requests it is answering (`AVIOOS_SHUTDOWN_SECONDS`, 25 seconds at most when nothing is said)
+and for a run a trigger just began, then ends the flows' processes, which have ten seconds (CL14, F6).
 
 ## Atom as one program
 
@@ -270,7 +271,7 @@ in the environment and as an array in the file; yes and no as `yes`/`no` (or `tr
 | `AVIOOS_FILES_FREE` | `files_free` | the room the disk of the archives has to have left for an upload to be taken, in whole mebibytes, 0 to 1048576 (G21) | `1024` |
 | `AVIOOS_GATEWAY_HOSTS` | `gateway_hosts` | the names a host of the gateway may have (GW2): names, and `*.<name>` for every name that is one label more, in lower case and without a port; never one of Atom's own names, of its origin or of `AVIOOS_ORIGINS` | `*.localhost` where Atom listens on this machine only and has no certificate; elsewhere none; `"gateway_hosts": []` in the file lets none on this machine either |
 | `AVIOOS_GATEWAY_UNPACKED_LIMIT` | `gateway_unpacked_limit` | all that the gateway keeps unpacked of the archives it serves files from, in whole mebibytes, up to 1048576 and never less than four times `AVIOOS_FILES_UNPACKED_LIMIT` (GW12) | `1024`, or four times `AVIOOS_FILES_UNPACKED_LIMIT` where that is more |
-| `AVIOOS_FLOWS` | `flows` | how many processes of flows Atom keeps at once, a whole number from 1 to 256: one more takes the place of the one asked longest ago that has no run on its way (F6 in `contract/the-flows-atom-runs.md`). An idle process of a small file was measured at some 5 MiB of memory of its own on Linux, and 30 MiB with what it shares with the others | `8` |
+| `AVIOOS_FLOWS` | `flows` | how many processes of flows Atom keeps at once, a whole number from 1 to 256: one more takes the place of the one asked longest ago that has no run on its way (F6 in `contract/the-flows-atom-runs.md`). Beside them, as many again may be on their way out, for ten seconds at most. An idle process of a small file was measured at some 5 MiB of memory of its own on Linux, and 30 MiB with what it shares with the others | `8` |
 | `AVIOOS_FLOW_SECONDS` | `flow_seconds` | how long a run of a flow may take, in whole seconds from 1 to 240; at its end the request is `504 flow.timeout` (F10) | `30` |
 | `AVIOOS_RUNS` | `runs` | how many runs that wait Atom keeps at most, those that are over among them, a whole number from 1 to 100000; one address or trigger has a tenth of it; where there are so many and none is over, a first leg that waits is `507 run.too_many` (RN14 in `contract/the-runs-that-wait.md`). It is also what bounds the room the runs take in the store: some 150 KB of a visitor's own for each run of a public address, and what its flow keeps beside (RN17) | `10000` |
 | `AVIOOS_RUN_DAYS` | `run_days` | how many days a run that waits lives at most, a whole number from 1 to 365; at its end it is over, `expired` (RN13) | `30` |

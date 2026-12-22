@@ -423,9 +423,8 @@ Verified from `https://api.github.com/repos/qdrant/qdrant/releases/latest` (publ
     `AVIOOS_STORE`, no DB credentials; only explicit `QDRANT__*` vars), `detached: true`,
     `stdin: "ignore"`, stdout/stderr routed to bounded/rotated profile logs (**never exposed on
     `AC5`/`/api/v1` and never containing API keys or atom text**), `exited`-guarded
-    process-group kill (avoiding PID reuse as `process.ts:85` does) with **graceful `SIGTERM` →
-    timeout → `SIGKILL` fallback** (note: `process.ts` sends `SIGKILL` immediately for stateless
-    flows, whereas stateful Qdrant shuts down cleanly on `SIGTERM`), plus bounded crash-loop backoff.
+    process-group kill (avoiding PID reuse as `kill` in `src/server/flows/process.ts` does) with **graceful `SIGTERM` →
+    timeout → `SIGKILL` fallback** (as `process.ts` does for flows, `F6`), plus bounded crash-loop backoff.
   - **Data directory:** host-allocated `<profile>/services/<source_id>/<pkg_id>/qdrant/` (`0700`),
     strictly disposable/derived (`ST8`-excluded); never a free-form manifest path colliding with
     `store`, `keys`, `archives`, `running`, or `unpacked`.
