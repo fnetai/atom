@@ -1104,9 +1104,9 @@ describe("seed upgrades (SU1 to SU9)", () => {
         const upgraded2 = log2.lines.some(l => l.includes("revision 11 (inferred) to 17"));
         expect(upgraded1 !== upgraded2).toBe(true);
 
-        // Changes recorded exactly once (31 seed creates + 1 seed update + 12 built-in app sync creates = 44 changes), all by `null` (C3)!
+        // Changes recorded exactly once (31 seed creates + 1 seed update + 16 built-in app sync creates = 48 changes), all by `null` (C3)!
         const page = await a1.kernel.changes(beforeChanges, 100);
-        expect(page.changes.length).toBe(44);
+        expect(page.changes.length).toBe(48);
         expect(page.changes.every(c => c.by === null)).toBe(true);
       } finally {
         await Promise.all([a1.stop(), a2.stop()]);
@@ -1379,7 +1379,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
         expect(rbacAvioos!.name).toBe(avioosScope!.id);
 
         // Built-in apps synced cleanly under `registry/avioos`.
-        for (const name of ["text", "json", "yaml"]) {
+        for (const name of ["text", "json", "yaml", "markdown"]) {
           const entry = await atom.kernel.child(avioosScope!.id, name);
           expect(entry).not.toBeNull();
           expect(await atom.kernel.child(entry!.id, "app:1.0.0")).not.toBeNull();

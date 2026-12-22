@@ -11,7 +11,7 @@ summary: |
   own: what a person sees when they open it is the shell, Atom's own page at its origin,
   where they sign in, find what they keep (Home, Atoms) and open it. An app is a Flownet app
   published to the registry and let open atoms by an administrator — or one of Atom's own built-in
-  `@avioos/*` apps carried inside `avioos` (`the-files.md`, FL13–FL15) — for the types it says:
+  `@avioos/*` apps carried inside `avioos` (`the-files.md`, FL13–FL16) — for the types it says:
   an atom opens in the app of its type, as a file opens in its app. An app runs in a frame of
   no origin, with no cookie, and is handed a token that reaches the place it opened and does
   what it was granted, on the user's consent. Atom built as one program, with the seed, the shell,
@@ -160,7 +160,7 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 
 | Rule | |
 | --- | --- |
-| SH21 | **Atom built as one program starts with nothing beside it.** `bun run build` makes one file, `avioos`, of Atom (`bun build --compile`, DI1). `avioos serve` starts an Atom; started in any folder, it needs nothing of the repository and no Bun installed: the seed (A52), the shell's page, stylesheet, script, mark and icons (SH1), and the byte-deterministic built-in `@avioos` app archives from `apps/<name>` (`the-files.md`, `FL13`–`FL15`; `FL16` designed for Part 6) are inside it, taken in when it is built, and a flow's process (F5), which Atom starts as `bun`, is the program itself, made to start as `bun` by `BUN_BE_BUN`. It is set as `bun src/cli/main.ts serve` (or `bun src/server/main.ts`) is, by its `AVIOOS_` environment (A47, DI2), and by nothing of the folder it starts in: it reads no `.env`, `bunfig.toml`, `tsconfig.json` or `package.json` there, which a program Bun builds reads unless it is built not to, so that whoever may write into that folder can neither set Atom nor run code in it. `bun run start` reads no `.env` either (`--no-env-file`). Where it runs is A56. |
+| SH21 | **Atom built as one program starts with nothing beside it.** `bun run build` makes one file, `avioos`, of Atom (`bun build --compile`, DI1). `avioos serve` starts an Atom; started in any folder, it needs nothing of the repository and no Bun installed: the seed (A52), the shell's page, stylesheet, script, mark and icons (SH1), and the byte-deterministic built-in `@avioos` app archives from `apps/<name>` (`the-files.md`, `FL13`–`FL16`) are inside it, taken in when it is built, and a flow's process (F5), which Atom starts as `bun`, is the program itself, made to start as `bun` by `BUN_BE_BUN`. It is set as `bun src/cli/main.ts serve` (or `bun src/server/main.ts`) is, by its `AVIOOS_` environment (A47, DI2), and by nothing of the folder it starts in: it reads no `.env`, `bunfig.toml`, `tsconfig.json` or `package.json` there, which a program Bun builds reads unless it is built not to, so that whoever may write into that folder can neither set Atom nor run code in it. `bun run start` reads no `.env` either (`--no-env-file`). Where it runs is A56. |
 
 ## What an app has to know
 
@@ -192,7 +192,7 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 | G15 | a version taken back or withdrawn is no app, and its consents go |
 | T11, `permissions.md` | the types of apps, Atom's own, and the seed's `app.grant` |
 | `failures.md` | `app.refused` and its fields, `app.unconsented` |
-| `the-files.md` (`FL13`–`FL15` built in Part 5; `FL16` designed for Part 6) | built-in `@avioos` apps (`apps/<name>`) carried inside `avioos` (`SH21`), reserved `@avioos` scope (`W17`), system-only manifest-verified `builtin: true` mark (unforgeable via `SH6`), `group/authenticated` read on `registry/avioos` (`SH7`), and zero shortcuts on `SH8`–`SH18` |
+| `the-files.md` (`FL13`–`FL16` built in Parts 5–6) | built-in `@avioos` apps (`apps/<name>`) carried inside `avioos` (`SH21`), reserved `@avioos` scope (`W17`), system-only manifest-verified `builtin: true` mark (unforgeable via `SH6`), `group/authenticated` read on `registry/avioos` (`SH7`), and zero shortcuts on `SH8`–`SH18` |
 
 The other rules an app's token and the shell rest on (A30 to A35, W14, W22, F2's order, G2 to G12, GW3) hold as they are written: an app's token is a token of its user (A33), the shell a client of the API.
 

@@ -167,8 +167,8 @@ describe("FL13: byte-deterministic built-in app archives and data-only manifest"
     expect(reader.end().count).toBe(2);
   });
 
-  test("BUILTIN_APPS is strictly data-only, deterministic across rebuilds, and within 64 KiB DI14 budget", () => {
-    expect(BUILTIN_APPS.map(a => a.name)).toEqual(["text", "json", "yaml"]);
+  test("BUILTIN_APPS is strictly data-only, deterministic across rebuilds, and within DI14 archive budgets", () => {
+    expect(BUILTIN_APPS.map(a => a.name)).toEqual(["text", "json", "yaml", "markdown"]);
     const rebuilt = buildBuiltinManifest();
     expect(rebuilt.length).toBe(BUILTIN_APPS.length);
 
@@ -178,7 +178,7 @@ describe("FL13: byte-deterministic built-in app archives and data-only manifest"
       expect(Object.isFrozen(embedded)).toBe(true);
       expect(embedded.digest).toBe(fresh.digest);
       expect(embedded.size).toBe(fresh.size);
-      expect(embedded.size).toBeLessThanOrEqual(64 * 1024);
+      expect(embedded.size).toBeLessThanOrEqual(embedded.name === "markdown" ? 512 * 1024 : 64 * 1024);
       expect(embedded.asks).toEqual(["atom.get", "atom.edit"]);
       expect(embedded.archiveBase64).toBe(fresh.archiveBase64);
       // Verify gzip header normalization on embedded bytes directly.
@@ -388,7 +388,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       const aliceDir = (await atom.kernel.child((await atom.kernel.byUrn("userdirs"))!.id, alice.userId))!;
 
       const aliceApps = (await apiReq(atom, "GET", "/api/v1/apps", { session: alice })).body.apps as Array<{ id: Id; scope: string; name: string }>;
-      expect(aliceApps.filter(a => a.scope === "@avioos").map(a => a.name).sort()).toEqual(["json", "text", "yaml"]);
+      expect(aliceApps.filter(a => a.scope === "@avioos").map(a => a.name).sort()).toEqual(["json", "markdown", "text", "yaml"]);
 
       for (const [appName, fileName, fileType, text] of [
         ["text", "hello.txt", "atom.file.text", "hello"],
@@ -808,7 +808,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
       // Non-admin sees all 3 built-in apps through SH7 (`group/authenticated` read on `registry/avioos`).
       const aliceApps = (await apiReq(atom, "GET", "/api/v1/apps", { session: alice })).body.apps as Array<{ id: Id; scope: string; name: string }>;
-      expect(aliceApps.filter(a => a.scope === "@avioos").map(a => a.name).sort()).toEqual(["json", "text", "yaml"]);
+      expect(aliceApps.filter(a => a.scope === "@avioos").map(a => a.name).sort()).toEqual(["json", "markdown", "text", "yaml"]);
 
       // Create base `atom.file`, `atom.file.text`, `atom.file.json`, and `atom.file.yaml` in Alice's directory.
       const baseFile = (await apiReq(atom, "POST", "/api/v1/atoms", { session: alice, body: { parent_id: aliceDir.id, doc: { name: "raw.dat", type: "atom.file", text: "raw" } } })).body.id as Id;
@@ -1097,7 +1097,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
       const admin = await setupWithLog(a1, cap1.lines);
       const alice = await createUser(a1, admin, "alice-clash@atom.test");
-      expect(((await apiReq(a1, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ scope: string }>).filter(a => a.scope === "@avioos").length).toBe(3);
+      expect(((await apiReq(a1, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ scope: string }>).filter(a => a.scope === "@avioos").length).toBe(4);
       expect(((await apiReq(a1, "GET", "/api/v1/apps", { session: alice })).body.apps as Array<{ scope: string }>).length).toBe(0);
 
       // Admin repairs via API: creates a read-only role (`atom.get`, `atom.list`) and grants it to `group/authenticated` in `rbac/registry/avioos`.
@@ -1125,7 +1125,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
       // Ordinary user immediately sees all 3 built-in apps!
       const aliceApps = (await apiReq(a1, "GET", "/api/v1/apps", { session: alice })).body.apps as Array<{ scope: string; name: string }>;
-      expect(aliceApps.filter(a => a.scope === "@avioos").map(a => a.name).sort()).toEqual(["json", "text", "yaml"]);
+      expect(aliceApps.filter(a => a.scope === "@avioos").map(a => a.name).sort()).toEqual(["json", "markdown", "text", "yaml"]);
     } finally {
       await a1.stop();
     }
@@ -1278,9 +1278,9 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     expect(themeSrc).toContain(".editor-textarea:focus-visible");
     expect(themeSrc).toContain(".editor-overlay:focus-visible");
 
-    // All three `apps/<name>/icon.svg` tiles have >= 3.0:1 contrast against light & dark shell surfaces
+    // All four `apps/<name>/icon.svg` tiles have >= 3.0:1 contrast against light & dark shell surfaces
     // AND >= 3.0:1 internal white glyph contrast.
-    for (const appName of ["text", "json", "yaml"]) {
+    for (const appName of ["text", "json", "yaml", "markdown"]) {
       const svg = readFileSync(join(import.meta.dir, `../../apps/${appName}/icon.svg`), "utf8");
       const fillMatch = /<rect[^>]*fill="(#[0-9a-fA-F]{6})"/.exec(svg);
       expect(fillMatch).not.toBeNull();
