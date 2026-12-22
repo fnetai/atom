@@ -6,13 +6,13 @@ tags:
   - services
 
 summary: |
-  Design, for the owner to decide, of avioos as what starts, follows and ends trees of processes: what a
+  Design, kept by the owner, of avioos as what starts, follows and ends trees of processes: what a
   system that runs other people's programs owes for each of them, what Atom does today, and what is
   missing. Atom keeps a record of what it started and from what, follows the whole tree and not only its
   group, ends it in order and leaves nothing it can show to be its own, bounds what a tree may hold, shows
   it with the end of its output, and keeps a service running that an administrator turned on. Says where
   Flownet stops and Atom starts, what Linux and macOS do not allow, what it would change in rules already
-  written, the threats, the parts in order, and what is left for the owner.
+  written, the threats, the parts in order, and what the owner decided.
 
 queries:
   # Questions
@@ -31,7 +31,7 @@ queries:
   - "What does Flownet clean up and what does Atom clean up?"
   - "What is left running when avioos crashes?"
   - "Why can macOS not prove that an orphan process is ours?"
-  - "Which decisions about processes are open?"
+  - "What did the owner decide about processes and services?"
   - "Can I limit the CPU of a flow?"
   - "Is a service always on or started when needed?"
   - "Can two Atoms run the same service?"
@@ -49,8 +49,8 @@ queries:
 
 # Processes
 
-**Status: proposed on 2026-12-22, for the owner to decide (the questions are at the end, "Left for the owner"). Nothing here is built.** The clean end of F6 that it builds on
-(issue #256) is written and not merged. Rule ids are `PT*` and are proposals until a contract chapter takes them. This is the
+**Status: designed; the owner kept it and its five open decisions on 2026-12-22 (see "Decided by the owner"). Of the parts below
+only the first is built:** the clean end of F6 (issue #256, merged with #263). Rule ids are `PT*` and are proposals until a contract chapter takes them. This is the
 design of the chapter *Services* in `../where-is-atom-today.md`, and first of what the flows need of it already.
 
 avioos starts programs that others wrote: a flow, later a package's service. A system that does that answers for each of them
@@ -72,7 +72,7 @@ from its start to its end. This plan says what that means, part by part.
 | Started by a request, a time or a change | Built: F7, TR1 to TR24 |
 | Work that waits survives a restart | Built: RN1 to RN19 |
 | What fails again and again is not started without end | Built: F11 |
-| Ended in order: told, given time, then ended | Written, not merged (#256) |
+| Ended in order: told, given time, then ended | Built: F6 (#256) |
 | Nothing of the tree left behind | Only what is in the process's group is ended. What left it stays, and nobody is told. On Linux under `avioos start`, systemd ends it when Atom itself ends (by its documentation, not tried); on macOS and in a container nothing does |
 | A tree cannot take the whole machine | Time and count only (F10, F11). No memory, no number of processes |
 | What runs can be seen | The flows' processes (AC5); not their children, not what they use, not what they said |
@@ -150,14 +150,14 @@ takes 10 to 36.
 | AC5 and "What it is not" in `../contract/the-activity.md` | No output; a process that serves several runs is not ended from the page | PT6 asks more than AC5; *End* says how many runs go with it (PT7) |
 | DI14 | An idle Atom keeps no process | A service that is on is not idle |
 | PK14 | A process's memory is not bounded | PT5, where the system can |
-| PK21 | A package's service starts when it is needed and stops when idle | The owner's question 4 below |
+| PK21 | A package's service starts when it is needed and stops when idle | The same by default; a package may say always on, and the administrator sees it when turning it on (decision 4 below) |
 | `find-anything.md` §3.5 | Qdrant's output in log files; never started by a cluster's pods | PT6: in memory; PT11: by one Atom, or not at all. §3.5 follows what is decided here |
 
 ## In what order
 
 | Part | What | Needs |
 | --- | --- | --- |
-| 1 | The clean end (F6, #256) | written, not merged |
+| 1 | The clean end (F6, #256) | built |
 | 2 | Records, following and ending the whole tree, what an Atom that is gone left (PT1 to PT3, PT12). First its trials, above | 1 |
 | 3 | Seeing it: trees, what they hold, the end of the output, *End* (PT6, PT7) | 2 |
 | 4 | Limits, and cgroups on Linux (PT4, PT5) | 2 |
@@ -170,23 +170,23 @@ takes 10 to 36.
 - **No scheduler of containers.** Kubernetes and Docker do that; avioos runs in them as well.
 - **No replacement of `@fnet/service`.** Who wants a program the operating system keeps running, without avioos, uses that.
 
-## Left for the owner
+## Decided by the owner (2026-12-22)
 
-1. **What a process said (PT6): kept or not?** It helps to find out why a flow fails, and it can hold secrets and what people
-   sent. Recommended: the last 64 KiB in memory, for an administrator who proves it again, each reading recorded, never on disk.
-2. **Limits when nobody says one (PT5).** Recommended: 1 GiB and 256 processes for a flow's tree (twenty steps side by side, each
-   a pipeline, make some eighty). That is each tree's: with F6's eight processes it is 8 GiB together, so a smaller machine says
-   less, here or in `AVIOOS_FLOWS`; a service says its own, and the administrator sees it when turning it on.
-3. **May a flow in an Atom call an installed program (`call: bin:`)?** Today it cannot: it looks in the home folder, and a flow's
-   is its own empty one. Recommended: not. It is something the machine's owner installed, not something the version brought. A
+1. **What a process said (PT6) is kept, in memory only:** the last 64 KiB, for an administrator who proves it again, each reading
+   recorded, never on disk. It helps to find out why a flow fails, and it can hold secrets and what people sent.
+2. **Limits when nobody says one (PT5): 1 GiB and 256 processes for a flow's tree** (twenty steps side by side, each a pipeline,
+   make some eighty). That is each tree's: with F6's eight processes it is 8 GiB together, so a smaller machine says less, here or
+   in `AVIOOS_FLOWS`; a service says its own, and the administrator sees it when turning it on.
+3. **A flow in an Atom does not call an installed program (`call: bin:`).** It is something the machine's owner installed, not
+   something the version brought. Today it cannot either: it looks in the home folder, and a flow's is its own empty one. A
    package brings its program as a service, and an administrator lets it run.
-4. **Is a service always on, or on when needed (PK21)?** Recommended: what the package says, seen when it is turned on; on when
-   needed as the default, so that an avioos where nobody searches by meaning spends nothing on it. The first use then waits until it is up.
-5. **The order.** Recommended: parts 2 and 3 after Files Part 6; 4 and 5 before Part 6 of the package store.
+4. **A service is on when needed, unless its package says always on (PK21),** which is seen when it is turned on. So an avioos
+   where nobody searches by meaning spends nothing on it. The first use waits until it is up.
+5. **The order:** parts 2 and 3 now, after Files Part 6; 4 and 5 before Part 6 of the package store.
 
 ## Left for the contract chapter
 
-What the readings found and the owner need not decide:
+What the readings found, for the chapter to settle:
 
 - PT12 before F5's sweep of `running`, with the records touched as the folders are; none for a store in memory; the namespace of
   the numbers in it, for containers of one machine; done by `avioos stop` after Atom is gone too;
