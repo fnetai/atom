@@ -6,15 +6,17 @@ At each beta, `scripts/release/train.ts --fold` folds `changes/*.md` under `## <
 
 ## 0.1.0-beta.10
 
-Fixes: #272, #276, #277
+Fixes: #272, #276, #277, #284
 
-- `avioos update` now says what it is doing while it works: that it looks for a newer version, which one it found, how far the download is, that it checks it and puts it in place, and which avioos it restarts. If one could not be restarted, it says so and what to run, and goes on with the others. With `--json` it says only the result, as before, and names such a profile in `not_restarted`.
-- The update to this version is still done by the avioos you have now, so it says nothing while it works. The next one does.
-- `avioos rollback` now says what it is doing while it works: that it checks the version that was there before, which one it goes back to, which avioos it stops and how long that can take, whose data it puts back and from when that copy is, and what it starts again.
-- The install command now says what it does and shows how far the download is, and a download that no longer moves is given up after 30 seconds instead of hanging.
-- In the container, avioos now clears away what is left of a program that a flow started in the background, once that program has ended. Before, these leftovers stayed in the container's list of processes until it was started again.
+- If you come from beta.9, there is nothing special to do before or after this update: your data keeps its format. If you come from beta.8 or older, read the notes of beta.9 first: they say what to do.
+- `avioos update` now says what it is doing while it works: that it looks for a newer version, which one it found, how far the download is (in a terminal), that it checks it and puts it in place, and which avioos it restarts. If your computer refuses to restart one, it says so and what to run, and goes on with the others. With `--json` it says only the result, as before, and names in `not_restarted` each profile that was not restarted or may still run the old version.
+- If you update to this version with `avioos update`, the avioos you have now still does the work, so you see almost nothing until it is done. From the next `avioos update` on, you see each step. An update from avioos's own page looks as it did before.
+- An avioos that you run yourself with `avioos serve` is not restarted by `avioos update`, as before: stop it and start it again.
+- `avioos rollback` now says what it is doing while it works: that it checks the version that was there before, which one it goes back to, which avioos it stops or restarts and how long that can take, and what it starts again. With `--store` it also says whose data it puts back and from when that copy is.
+- `avioos rollback --store` now puts back an older copy of your data only where the older avioos cannot open the data you have. Before, it could put back a copy from an earlier update, and everything since then was lost.
+- The install command now says what it does and, in a terminal, shows how far the download is. A download that no longer moves is given up after 30 seconds instead of hanging; nothing is installed then, and you can try again.
+- In the container, avioos now clears away what is left of a program that a flow started in the background, once that program has ended. Before, these leftovers (ended programs that still stand in the list of processes) stayed until the container was started again. A program that still runs is not ended by this.
 - On Linux, `avioos status` now says so when the computer does not let avioos keep track of the programs that flows leave in the background.
-- If you come from beta.8 or older, read the notes of beta.9 first: they say what to do before and after the update.
 
 ## 0.1.0-beta.9
 
