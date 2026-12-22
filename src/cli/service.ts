@@ -229,6 +229,8 @@ export interface ServiceStatus {
   /** Whether there is a process of it, one that is ending too. */
   running: boolean;
   pid?: number;
+  /** The service manager could not be asked, so that `running` says nothing. */
+  unknown?: true;
   /** macOS: the seconds launchd gives it to stop, as the agent that is loaded says. */
   exitTimeout?: number;
 }
@@ -237,15 +239,18 @@ export interface ServiceStatus {
 const SILENT_MS = 2000;
 
 /**
- * DI5: tells launchd to unload the profile's agent and waits until its Atom is gone: `bootout` may return while it is still
- * ending, or refuse because it is ending already. It has the time of the agent that is loaded, which may be another than the
- * settings say now. One that is still there after it is a failure: what comes next may take its store away.
+ * DI5: tells the service manager to stop the profile's Atom, which starts it no more by itself then, and waits until it is gone:
+ * `bootout` may return while it is still ending, or refuse because it is ending already. It has the time of the agent that is
+ * loaded, which may be another than the settings say now. One that is still there after it is a failure, and so is a service
+ * that is installed and cannot be asked about: what comes next may take its store away.
  */
 function unload(ctx: ServiceContext, profile: LocalProfile): void {
   const before = queryServiceStatus(ctx, profile);
-  ctx.runner(MACOS_LAUNCHCTL, ["bootout", `gui/${ctx.uid}/${launchdLabel(profile.name)}`]);
+  if (ctx.platform === "darwin") ctx.runner(MACOS_LAUNCHCTL, ["bootout", `gui/${ctx.uid}/${launchdLabel(profile.name)}`]);
+  else ctx.runner("systemctl", ["--user", "stop", "--no-block", systemdUnitName(profile.name)]);
+  if (before.unknown && serviceInstalled(ctx, profile)) throw new CliError("server.failed", CLI_WORDS.serviceUnknown(profile.name), { exitCode: EXIT_FAIL });
   if (!before.running) return;
-  const seconds = Math.max(stopSeconds(profile), before.exitTimeout ?? 0);
+  const seconds = Math.max(stopSeconds(profile), before.exitTimeout ?? (ctx.platform === "linux" ? SYSTEMD_STOP_SECONDS : 0));
   const now = ctx.now ?? Date.now;
   const began = now();
   const sleep = new Int32Array(new SharedArrayBuffer(4));
@@ -259,6 +264,11 @@ function unload(ctx: ServiceContext, profile: LocalProfile): void {
     }
     if (ctx.now === undefined) Atomics.wait(sleep, 0, 0, 100);
   }
+}
+
+/** DI5: whether the profile's service is on: it runs, or the service manager starts it, at login or after a failure. `avioos stop` turns it off. */
+export function serviceInstalled(ctx: ServiceContext, profile: LocalProfile): boolean {
+  return existsSync(ctx.platform === "darwin" ? launchdPlistPath(profile.name, ctx.env) : systemdUnitPath(profile.name, ctx.env));
 }
 
 /** DI5, DI15: writes the launchd agent of `profile` as this program renders it. */
@@ -319,9 +329,10 @@ export function startService(ctx: ServiceContext, profile: LocalProfile): Servic
       throw new CliError("server.failed", `systemctl enable failed: ${enable.stderr.trim() || `exit ${enable.exitCode}`}`, { exitCode: EXIT_FAIL });
     }
     // As on macOS: what runs from here on is this program, with the unit as it is written now, also where one ran before.
-    const restart = ctx.runner("systemctl", ["--user", "restart", unit]);
-    if (restart.exitCode !== 0) {
-      throw new CliError("server.failed", `systemctl restart failed: ${restart.stderr.trim() || `exit ${restart.exitCode}`}`, { exitCode: EXIT_FAIL });
+    unload(ctx, profile);
+    const start = ctx.runner("systemctl", ["--user", "start", unit]);
+    if (start.exitCode !== 0) {
+      throw new CliError("server.failed", `systemctl start failed: ${start.stderr.trim() || `exit ${start.exitCode}`}`, { exitCode: EXIT_FAIL });
     }
     // DI5: enable lingering so user service survives logout; if disallowed, warn clearly.
     let lingerWarning: string | undefined;
@@ -367,9 +378,8 @@ export function stopService(ctx: ServiceContext, profile: LocalProfile): { unit:
   if (ctx.platform === "linux") {
     const unit = systemdUnitName(profile.name);
     const unitPath = systemdUnitPath(profile.name, ctx.env);
-    // `systemctl` waits until it is gone, or gives up: what comes next may take its store away.
-    ctx.runner("systemctl", ["--user", "disable", "--now", unit]);
-    if (queryServiceStatus(ctx, profile).running) throw new CliError("server.failed", CLI_WORDS.stillStopping(profile.name), { exitCode: EXIT_FAIL });
+    unload(ctx, profile);
+    ctx.runner("systemctl", ["--user", "disable", unit]);
     const existed = existsSync(unitPath);
     if (existed) {
       rmSync(unitPath, { force: true });
@@ -397,7 +407,8 @@ export function queryServiceStatus(ctx: ServiceContext, profile: LocalProfile): 
   if (ctx.platform === "linux") {
     const unit = systemdUnitName(profile.name);
     const res = ctx.runner("systemctl", ["--user", "show", "-p", "ActiveState", "-p", "MainPID", unit]);
-    if (res.exitCode !== 0) return { running: false };
+    // It answers for a unit it does not know too: another code is that it could not be asked (a shell with no user bus).
+    if (res.exitCode !== 0) return { running: false, unknown: true };
     const pidMatch = /^MainPID=(\d+)$/m.exec(res.stdout);
     const pid = pidMatch !== null ? Number(pidMatch[1]) : undefined;
     // One that is ending has the store open still; one between two starts has no process.

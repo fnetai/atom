@@ -458,21 +458,49 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     expect((await dispatch(["profile", "create", "default", "--json"], dispatched)).exitCode).toBe(EXIT_OK);
     const profile = loadProfile({ env: lin.env, platform: "linux", channel: "stable" }, "default");
     if (profile.kind !== "local") throw new Error("expected local profile");
-    let state = "ActiveState=active\nMainPID=77\n";
-    const { runner, calls } = mockRunner((_cmd, args) => (args[1] === "show" ? { exitCode: 0, stdout: state } : { exitCode: args[1] === "disable" ? 1 : 0 }));
+    // As systemd: told to stop, it is ending for two looks more, and then gone.
+    let looks = -1;
+    let state = "active\nMainPID=77";
+    let asked = true;
+    const { runner, calls } = mockRunner((_cmd, args) => {
+      if (args[1] === "stop" && state !== "stuck") looks = 2;
+      if (args[1] === "start") state = "active\nMainPID=78";
+      if (args[1] !== "show") return { exitCode: 0 };
+      if (!asked) return { exitCode: 1, stderr: "Failed to connect to bus: No medium found" };
+      if (looks > 0) state = "deactivating\nMainPID=77";
+      if (looks-- === 0) state = "inactive\nMainPID=0";
+      return { exitCode: 0, stdout: `ActiveState=${state === "stuck" ? "deactivating\nMainPID=77" : state}\n` };
+    });
     const ctx: ServiceContext = { env: lin.env, platform: "linux", execPath: "/home/alice/.local/bin/avioos", uid: 1000, user: "alice", runner };
+    const verbs = () => calls.splice(0).filter(c => c.cmd === "systemctl").map(c => c.args[1]);
     startService(ctx, profile);
-    expect(calls.filter(c => c.cmd === "systemctl").map(c => c.args[1])).toEqual(["daemon-reload", "enable", "restart"]);
+    expect(verbs()).toEqual(["daemon-reload", "enable", "show", "stop", "show", "show", "show", "start"]);
     const unit = systemdUnitPath("default", lin.env);
-    expect(() => stopService(ctx, profile)).toThrow("has not stopped yet");
+    // systemd cannot be asked, as in a shell with no user bus: with a unit there, nothing says that it stopped.
+    asked = false;
+    expect(() => stopService(ctx, profile)).toThrow("does not say whether");
+    expect([queryServiceStatus(ctx, profile), existsSync(unit)]).toEqual([{ running: false, unknown: true }, true]);
+    asked = true;
+    // One that does not end: a failure, after the time systemd has for it.
+    state = "stuck";
+    looks = -1;
+    let ahead = 0;
+    expect(() => stopService({ ...ctx, now: () => (ahead += 1000) }, profile)).toThrow("has not stopped yet");
+    expect(ahead).toBeGreaterThan(90_000);
     expect(existsSync(unit)).toBe(true);
     // One that is ending has a process still; one between two starts has none.
     for (const [said, running] of [["deactivating\nMainPID=77", true], ["activating\nMainPID=77", true], ["activating\nMainPID=0", false], ["inactive\nMainPID=0", false]] as const) {
-      state = `ActiveState=${said}\n`;
+      state = said;
+      looks = -1;
       expect([said, queryServiceStatus(ctx, profile).running]).toEqual([said, running]);
     }
+    verbs();
     stopService(ctx, profile);
+    expect(verbs()).toEqual(["show", "stop", "disable", "daemon-reload"]);
     expect(existsSync(unit)).toBe(false);
+    // Never installed here (an avioos started by hand, a system without systemd): nothing to stop, and no failure.
+    asked = false;
+    expect(stopService(ctx, profile)).toEqual({ unit: "avioos@default.service", removedUnit: false });
   });
 
   test("DI10 DI5 an Atom that updated restarts the other profiles first, one that fails among them, and itself last, without unloading its agent or waiting for launchctl", async () => {
@@ -623,9 +651,11 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
 
     // 2. Linux systemd + lingering warning
     const lin = freshHome("di5-linux");
+    let linRunning = false;
     const linMock = mockRunner((cmd, args) => {
       if (cmd === "loginctl" && args[0] === "enable-linger") return { exitCode: 1, stderr: "polkit denied" };
-      if (cmd === "systemctl" && args[1] === "show") return { exitCode: 0, stdout: "ActiveState=active\nMainPID=7777\n" };
+      if (cmd === "systemctl" && args[1] === "start") linRunning = true;
+      if (cmd === "systemctl" && args[1] === "show") return { exitCode: 0, stdout: linRunning ? "ActiveState=active\nMainPID=7777\n" : "ActiveState=inactive\nMainPID=0\n" };
       return { exitCode: 0 };
     });
     const linCtx: DispatchContext = {

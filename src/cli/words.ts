@@ -19,6 +19,8 @@ export const CLI_WORDS = {
   // DI5: a service that takes its time to stop
   stopping: (name: string, seconds: number) => `avioos (${name}) is finishing what it is doing. This can take up to ${seconds} seconds.`,
   stillStopping: (name: string) => `avioos (${name}) has not stopped yet. Try again in a moment.`,
+  serviceUnknown: (name: string) => `This computer does not say whether avioos (${name}) is running, so nothing was changed. Log in to this computer as yourself and try again.`,
+  profilesStopped: (names: string[]) => `Stopped now: ${names.join(", ")}. To start one: avioos start --profile ${names[0]!}`,
   // OW15: `avioos start`
   startFirstMac: "avioos is running. Finish setting it up in your browser.",
   startFirstMacFallback: "If the page didn't open, use this link. It works once, for 10 minutes:",

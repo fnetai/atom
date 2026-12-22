@@ -7,6 +7,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
+  copyFileSync,
   chmodSync,
   existsSync,
   lstatSync,
@@ -28,7 +29,7 @@ import { readDailyLogs } from "../server/logs";
 import { dispatch, type DispatchContext } from "./dispatch";
 import { CliError, EXIT_FAIL, EXIT_OK } from "./errors";
 import { generateTestKeyPair, type TrustRoots } from "./keys";
-import { keyFilePath, launchdPlistPath, profileDir } from "./paths";
+import { keyFilePath, launchdPlistPath, profileDir, systemdUnitPath } from "./paths";
 import {
   expectedAssetForTarget,
   isBundleTarget,
@@ -41,7 +42,7 @@ import {
 import { buildTestMacBundleZip } from "./testing-zip";
 import type { PromptIO } from "./prompt";
 import type { CommandRunner } from "./service";
-import { detectReleaseTarget } from "./update";
+import { detectReleaseTarget, performRollback } from "./update";
 import { checkForUpdate } from "./updates";
 
 // Use short root under /tmp so macOS Unix socket paths (sun_path <= 103 bytes) fit.
@@ -150,10 +151,10 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
           ? { exitCode: 0, stdout: "ActiveState=active\nMainPID=1234\n" }
           : { exitCode: 0, stdout: "ActiveState=inactive\nMainPID=0\n" };
       }
-      if (cmd === "systemctl" && args[1] === "disable" && args[3] === "avioos@default.service") {
+      if (cmd === "systemctl" && args[1] === "stop" && args[3] === "avioos@default.service") {
         runningSet.delete("default");
       }
-      if (cmd === "systemctl" && args[1] === "enable") {
+      if (cmd === "systemctl" && args[1] === "start") {
         runningSet.add("default");
       }
       return { exitCode: 0 };
@@ -238,8 +239,8 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect(JSON.parse(rbKeep.stdout)).toEqual({ from: "2.0.0", to: "1.0.0", store: "kept" });
     expect(readDailyLogs(defLogsDir).map(e => e.message)).toContain("system rollback: 2.0.0 -> 1.0.0 (store=kept)");
     expect(readFileSync(execPath, "utf8")).toContain("v1-binary");
-    // Stopped incompatible profile via disable --now!
-    expect(mock.calls.some(c => c.cmd === "systemctl" && c.args[1] === "disable" && c.args[3] === "avioos@default.service")).toBe(true);
+    // Stopped the incompatible profile, and turned it off.
+    for (const [verb, at] of [["stop", 3], ["disable", 2]] as const) expect(mock.calls.some(c => c.cmd === "systemctl" && c.args[1] === verb && c.args[at] === "avioos@default.service")).toBe(true);
 
     // 5. Rollback --store requires typed confirmation (`rollback`) or `--yes` with `--json`.
     const rbNoYes = await dispatch(["rollback", "--store", "--json"], rbCtx);
@@ -255,6 +256,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     const rbStore = await dispatch(["rollback", "--store"], { ...rbCtx, io: scriptedIO(["rollback"]) });
     expect(rbStore.exitCode).toBe(EXIT_OK);
     expect(rbStore.stdout).toContain("put back");
+    expect(rbStore.stdout).not.toContain("Stopped now");
     // Verify store format was restored from backup copy AND previously running service was re-bootstrapped!
     const verifyDb = new Database(storePath, { readonly: true });
     const fmtRow = verifyDb.query<{ user_version: number }, []>("PRAGMA user_version").get();
@@ -262,6 +264,80 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect(fmtRow?.user_version).toBe(FORMAT);
     expect(runningSet.has("default")).toBe(true);
     expect(mock.calls.some(c => c.cmd === "systemctl" && c.args[1] === "enable")).toBe(true);
+
+    // DI10 (#264): one that has no process at the moment, because the newer version fails and is started again and again, is
+    // stopped before its store is touched, and runs again after; one that was off is left off, and that is said.
+    const formatOf = (path: string) => {
+      const db = new Database(path, { readonly: true });
+      try {
+        return db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
+      } finally {
+        db.close();
+      }
+    };
+    const tooNew = () => {
+      const db = new Database(storePath);
+      db.run(`PRAGMA user_version = ${FORMAT + 1}`);
+      db.close();
+    };
+    const verbs = () => mock.calls.splice(0).filter(c => c.cmd === "systemctl" && c.args.at(-1) === "avioos@default.service" && c.args[1] !== "show").map(c => c.args[1]);
+    const back = () => dispatch(["rollback", "--store"], { ...rbCtx, io: scriptedIO(["rollback"]) });
+    tooNew();
+    runningSet.delete("default");
+    verbs();
+    expect((await back()).exitCode).toBe(EXIT_OK);
+    expect(verbs()).toEqual(["stop", "disable", "enable", "stop", "start"]);
+    expect([formatOf(storePath), runningSet.has("default")]).toEqual([FORMAT, true]);
+    tooNew();
+    expect((await dispatch(["stop"], baseCtx)).exitCode).toBe(EXIT_OK);
+    verbs();
+    const off = await back();
+    expect(verbs()).toEqual(["stop", "disable"]);
+    expect([off.exitCode, formatOf(storePath), runningSet.has("default")]).toEqual([EXIT_OK, FORMAT, false]);
+    expect(off.stdout).toContain("Stopped now: default. To start one: avioos start --profile default");
+
+    // Where systemd cannot be asked, nothing is changed: not the program, not the store.
+    expect((await dispatch(["start"], baseCtx)).exitCode).toBe(EXIT_OK);
+    tooNew();
+    writeFileSync(execPath, "#!/bin/sh\necho 'newer'\n", { mode: 0o755 });
+    const silent = mockRunner((cmd, args) => (cmd === "systemctl" && args[1] === "show" ? { exitCode: 1, stderr: "Failed to connect to bus" } : { exitCode: 0 }));
+    const refused = await dispatch(["rollback", "--store"], { ...rbCtx, runner: silent.runner, io: scriptedIO(["rollback"]) });
+    expect([refused.exitCode, refused.stderr.includes("does not say whether")]).toEqual([EXIT_FAIL, true]);
+    expect([readFileSync(execPath, "utf8").includes("newer"), formatOf(storePath)]).toEqual([true, FORMAT + 1]);
+    // Nor where one of them does not stop: and the one that did runs again.
+    const unitOf = (name: string) => `avioos@${name}.service`;
+    writeFileSync(systemdUnitPath("work", env), "[Unit]\n");
+    const workStore = join(profileDir("work", env, "linux"), "atom.db");
+    copyFileSync(storePath, workStore);
+    copyFileSync(copyPath, `${workStore}.format-${FORMAT}.copy`);
+    const runs = new Set([unitOf("default"), unitOf("work")]);
+    const stuck = mockRunner((cmd, args) => {
+      const unit = args.at(-1)!;
+      if (cmd !== "systemctl") return { exitCode: 0 };
+      if (args[1] === "stop" && unit === unitOf("default")) runs.delete(unit);
+      if (args[1] === "start") runs.add(unit);
+      return { exitCode: 0, stdout: args[1] === "show" ? (runs.has(unit) ? "ActiveState=active\nMainPID=9\n" : "ActiveState=inactive\nMainPID=0\n") : "" };
+    });
+    let ahead = 0;
+    expect(() =>
+      performRollback({
+        env,
+        platform: "linux",
+        execPath,
+        currentVersion: "2.0.0",
+        binaryChannel: "stable",
+        serviceCtx: { env, platform: "linux", execPath, uid: 1000, user: "alice", runner: stuck.runner, now: () => (ahead += 1000) },
+        profileEnv: { env, platform: "linux", channel: "stable" },
+        restoreStore: true,
+        probeVersion: () => "1.0.0",
+        previousMaxFormat: FORMAT,
+        isHomebrew: false,
+        isManaged: false,
+      }),
+    ).toThrow("avioos (work) has not stopped yet");
+    expect([...runs].sort()).toEqual([unitOf("default"), unitOf("work")]);
+    expect(stuck.calls.filter(c => c.args.at(-1) === unitOf("default") && c.args[1] !== "show").map(c => c.args[1])).toEqual(["stop", "disable", "enable", "stop", "start"]);
+    expect([readFileSync(execPath, "utf8").includes("newer"), formatOf(storePath), formatOf(workStore)]).toEqual([true, FORMAT + 1, FORMAT + 1]);
 
     // 6. Security guards: feed rejects query/fragment/newline, --store-format prints FORMAT, symlinked execPath refused.
     expect((await dispatch(["feed", "https://example.com/dl?x=1", "--json"], baseCtx)).exitCode).toBe(EXIT_FAIL);

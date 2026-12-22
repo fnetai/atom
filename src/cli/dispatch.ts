@@ -1300,7 +1300,8 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         outcome.stoppedIncompatible.length > 0
           ? ` Stopped profiles with newer store format: ${outcome.stoppedIncompatible.join(", ")} (re-run with --store to restore backup).`
           : "";
-      return ok(`Rolled back avioos from ${outcome.from} to ${outcome.to} (store: ${outcome.store}).${stoppedNote}\n`);
+      const leftNote = outcome.left.length > 0 ? `\n${CLI_WORDS.profilesStopped(outcome.left)}` : "";
+      return ok(`Rolled back avioos from ${outcome.from} to ${outcome.to} (store: ${outcome.store}).${stoppedNote}${leftNote}\n`);
     }
 
     // `avioos export [--profile <name> | --store <path> | --store-file <file>] [--out <file>] [--archives <dir>] [--json]` — CL6, CL7 (ST8).
