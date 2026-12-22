@@ -59,12 +59,14 @@ import {
   serviceInstalled,
   startService,
   stopService,
+  unsure,
   type CommandRunner,
   writeLaunchdPlist,
   type ServiceContext,
 } from "./service";
 import { checkForUpdate, type UpdateNotice } from "./updates";
 import type { ReleaseChannel } from "./version";
+import { CLI_WORDS } from "./words";
 
 /** DI10, DI15: detects whether `execPath` (after resolving symlinks) lies under a Homebrew prefix. */
 export function isHomebrewPath(execPath: string, env: EnvMap = process.env): boolean {
@@ -629,6 +631,13 @@ export function precheckRollback(
   return prevPath;
 }
 
+/** A failure, and with it the profiles that were on and are off for it. */
+function withOff(error: unknown, off: string[]): unknown {
+  if (off.length === 0) return error;
+  const said = error instanceof Error ? error.message : String(error);
+  return new CliError(error instanceof CliError ? error.code : "server.failed", `${said}\n${CLI_WORDS.profilesStopped(off)}`, { exitCode: EXIT_FAIL, cause: error });
+}
+
 /** DI10: refuses a store, or a copy of one, that is not what a rollback may put in place or replace. */
 function assertStoreReplaceable(store: string, copy: string, maxFormat: number): void {
   const format = readStoreFormat(copy);
@@ -649,23 +658,19 @@ function assertStoreReplaceable(store: string, copy: string, maxFormat: number):
   }
 }
 
-/** ST6, DI10: the copy in place of the store, by one rename, and what the store before had beside it away. Its Atom is gone. */
+/**
+ * ST6, DI10: the copy in place of the store, by one rename. Its Atom is gone. What the store before had beside it goes first: the
+ * log of one store beside another is taken for that one's own, also where this is cut off in between.
+ */
 function putStoreBack(store: string, copy: string): void {
   const staged = `${store}.restore-${process.pid}-${randomBytes(4).toString("hex")}`;
   try {
     stageFileExclusive(staged, new Uint8Array(readFileSync(copy)), 0o600);
+    for (const side of [`${store}-wal`, `${store}-shm`]) rmSync(side, { force: true });
     renameSync(staged, store);
   } catch (error) {
     rmSync(staged, { force: true });
     throw error;
-  }
-  for (const side of [`${store}-wal`, `${store}-shm`]) {
-    try {
-      const stat = lstatSync(side);
-      if (stat.isFile() && !stat.isSymbolicLink()) rmSync(side, { force: true });
-    } catch {
-      // Absent.
-    }
   }
 }
 
@@ -695,7 +700,10 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
         const copy = ctx.restoreStore ? findLatestStoreCopy(p.settings.store, maxFormat) : null;
         if (copy !== null) assertStoreReplaceable(p.settings.store, copy.path, maxFormat);
         const format = readStoreFormat(p.settings.store);
-        const running = queryServiceStatus(ctx.serviceCtx, p).running;
+        const status = queryServiceStatus(ctx.serviceCtx, p);
+        // One that may run, and would go on as the newer version, is not passed over.
+        if (unsure(ctx.serviceCtx, p, status)) throw new CliError("server.failed", CLI_WORDS.serviceUnknown(p.name), { exitCode: EXIT_FAIL });
+        const running = status.running;
         return { p, copy, running, on: running || serviceInstalled(ctx.serviceCtx, p), tooNew: copy === null && format !== null && format > maxFormat };
       });
     const stopped: typeof plans = [];
@@ -745,53 +753,57 @@ export function performRollback(ctx: RollbackContext): RollbackOutcome {
         }
       }
     } catch (error) {
-      // Nothing was changed: what was stopped for it runs again as it did.
+      // Nothing was changed: what was stopped for it runs again as it did, or is named.
+      const off: string[] = [];
       for (const plan of stopped) {
+        if (!plan.on) continue;
         try {
-          if (plan.on) startService(ctx.serviceCtx, plan.p);
+          startService(ctx.serviceCtx, plan.p);
         } catch {
-          // The failure that is told is the first one.
+          off.push(plan.p.name);
         }
       }
-      throw error;
+      throw withOff(error, off);
     }
 
     const restarted: string[] = [];
     const stoppedIncompatible: string[] = [];
     const restoredStores: string[] = [];
     const left: string[] = [];
+    // What fails for one profile keeps none of the others from it: the first failure is told at the end, with who is off for it.
     let failed: unknown = null;
+    const off: string[] = [];
 
     for (const { p, copy, on, running, tooNew } of plans) {
       if (tooNew) {
         stoppedIncompatible.push(p.name);
         continue;
       }
-      if (copy === null) {
-        if (running && restartRunningService(ctx.serviceCtx, p)) restarted.push(p.name);
-        continue;
-      }
       try {
+        if (copy === null) {
+          if (running && restartRunningService(ctx.serviceCtx, p)) restarted.push(p.name);
+          else if (running) off.push(p.name);
+          continue;
+        }
         putStoreBack(p.settings.store, copy.path);
+        restoredStores.push(p.name);
+        if (on) {
+          startService(ctx.serviceCtx, p);
+          restarted.push(p.name);
+        } else {
+          left.push(p.name);
+        }
       } catch (error) {
-        // Its store is as it was, and the program is the older one: it stays off, and the others go on.
         failed ??= error;
-        continue;
-      }
-      restoredStores.push(p.name);
-      if (on) {
-        startService(ctx.serviceCtx, p);
-        restarted.push(p.name);
-      } else {
-        left.push(p.name);
+        if (on) off.push(p.name);
       }
     }
 
     for (const p of listProfiles(ctx.profileEnv)) {
       if (p.kind !== "local") continue;
-      logProfileEvent(p, `system rollback: ${ctx.currentVersion} -> ${targetVersion} (store=${ctx.restoreStore ? "put back" : "kept"})`, ctx.now);
+      logProfileEvent(p, `system rollback: ${ctx.currentVersion} -> ${targetVersion} (store=${restoredStores.includes(p.name) ? "put back" : "kept"})`, ctx.now);
     }
-    if (failed !== null) throw failed;
+    if (failed !== null || off.length > 0) throw withOff(failed ?? new CliError("server.failed", "avioos did not start again", { exitCode: EXIT_FAIL }), off);
 
     return {
       from: ctx.currentVersion,

@@ -1294,11 +1294,12 @@ export async function dispatch(argv: readonly string[], ctx: DispatchContext = {
         isManaged: ctx.isManaged,
         appleTeamId: ctx.appleTeamId,
       });
-      const out = { from: outcome.from, to: outcome.to, store: outcome.store };
+      const off = [...outcome.stoppedIncompatible, ...outcome.left];
+      const out = { from: outcome.from, to: outcome.to, store: outcome.store, ...(off.length > 0 ? { stopped: off } : {}) };
       if (json) return jsonOut(out);
       const stoppedNote =
         outcome.stoppedIncompatible.length > 0
-          ? ` Stopped profiles with newer store format: ${outcome.stoppedIncompatible.join(", ")} (re-run with --store to restore backup).`
+          ? ` Stopped profiles with newer store format: ${outcome.stoppedIncompatible.join(", ")} (${restoreStore ? "there is no copy of it to put back" : "re-run with --store to restore backup"}).`
           : "";
       const leftNote = outcome.left.length > 0 ? `\n${CLI_WORDS.profilesStopped(outcome.left)}` : "";
       return ok(`Rolled back avioos from ${outcome.from} to ${outcome.to} (store: ${outcome.store}).${stoppedNote}${leftNote}\n`);

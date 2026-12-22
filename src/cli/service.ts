@@ -57,6 +57,8 @@ export interface ServiceContext {
   runner: CommandRunner;
   /** Starts a command and does not wait for it, in a group of its own that outlives this program (`detachedCommand`). */
   detached?: (cmd: string, args: string[]) => void;
+  /** Linux: whether systemd runs this system (for tests; else it is looked at). */
+  systemd?: boolean;
   /** The time, and with it no sleep between two looks (for tests). */
   now?: () => number;
   /** Says something to a person who waits (the command line's; nobody waits for a server's). */
@@ -248,14 +250,14 @@ function unload(ctx: ServiceContext, profile: LocalProfile): void {
   const before = queryServiceStatus(ctx, profile);
   if (ctx.platform === "darwin") ctx.runner(MACOS_LAUNCHCTL, ["bootout", `gui/${ctx.uid}/${launchdLabel(profile.name)}`]);
   else ctx.runner("systemctl", ["--user", "stop", "--no-block", systemdUnitName(profile.name)]);
-  if (before.unknown && serviceInstalled(ctx, profile)) throw new CliError("server.failed", CLI_WORDS.serviceUnknown(profile.name), { exitCode: EXIT_FAIL });
-  if (!before.running) return;
+  if (unsure(ctx, profile, before)) throw new CliError("server.failed", CLI_WORDS.serviceUnknown(profile.name), { exitCode: EXIT_FAIL });
   const seconds = Math.max(stopSeconds(profile), before.exitTimeout ?? (ctx.platform === "linux" ? SYSTEMD_STOP_SECONDS : 0));
   const now = ctx.now ?? Date.now;
   const began = now();
   const sleep = new Int32Array(new SharedArrayBuffer(4));
   let told = false;
-  while (queryServiceStatus(ctx, profile).running) {
+  // Looked at once more also where there was no process before: one that fails again and again may have been started in between.
+  for (let status = queryServiceStatus(ctx, profile); status.running || unsure(ctx, profile, status); status = queryServiceStatus(ctx, profile)) {
     const waited = now() - began;
     if (waited > (seconds + 1) * 1000) throw new CliError("server.failed", CLI_WORDS.stillStopping(profile.name), { exitCode: EXIT_FAIL });
     if (!told && waited > SILENT_MS) {
@@ -264,6 +266,16 @@ function unload(ctx: ServiceContext, profile: LocalProfile): void {
     }
     if (ctx.now === undefined) Atomics.wait(sleep, 0, 0, 100);
   }
+}
+
+/** Whether systemd runs this system, as systemd's own `sd_booted` tells. A runner that is not the real one is a test's, and says so itself. */
+function systemdHere(ctx: ServiceContext): boolean {
+  return ctx.systemd ?? (ctx.runner !== defaultCommandRunner || existsSync("/run/systemd/system"));
+}
+
+/** Nothing says whether it runs, though it may: it is installed, under a systemd that could not be asked. Without systemd nothing runs under it. */
+export function unsure(ctx: ServiceContext, profile: LocalProfile, status: ServiceStatus): boolean {
+  return status.unknown === true && systemdHere(ctx) && serviceInstalled(ctx, profile);
 }
 
 /** DI5: whether the profile's service is on: it runs, or the service manager starts it, at login or after a failure. `avioos stop` turns it off. */
@@ -317,11 +329,15 @@ export function startService(ctx: ServiceContext, profile: LocalProfile): Servic
   if (ctx.platform === "linux") {
     const unit = systemdUnitName(profile.name);
     const unitPath = systemdUnitPath(profile.name, ctx.env);
+    if (!systemdHere(ctx)) throw new CliError("system.unsupported", CLI_WORDS.noSystemd, { exitCode: EXIT_FAIL });
+    const before = existsSync(unitPath);
     mkdirSync(systemdUserDir(ctx.env), { recursive: true, mode: 0o755 });
     writeFileSync(unitPath, renderSystemdUnit(profile, ctx.execPath), { mode: 0o644 });
     chmodSync(unitPath, 0o644);
     const reload = ctx.runner("systemctl", ["--user", "daemon-reload"]);
     if (reload.exitCode !== 0) {
+      // A unit nobody could load is not left as a service that is on.
+      if (!before) rmSync(unitPath, { force: true });
       throw new CliError("server.failed", `systemctl daemon-reload failed: ${reload.stderr.trim() || `exit ${reload.exitCode}`}`, { exitCode: EXIT_FAIL });
     }
     const enable = ctx.runner("systemctl", ["--user", "enable", unit]);

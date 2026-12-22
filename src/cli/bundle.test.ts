@@ -530,7 +530,7 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
     const callsBeforeRollback = calls.length;
     const rb1 = await dispatch(["rollback", "--json"], rbCtx);
     expect(rb1.exitCode).toBe(EXIT_OK);
-    expect(JSON.parse(rb1.stdout)).toEqual({ from: "1.0.0-dev.3", to: "1.0.0-dev.2", store: "kept" });
+    expect(JSON.parse(rb1.stdout)).toEqual({ from: "1.0.0-dev.3", to: "1.0.0-dev.2", store: "kept", stopped: ["default"] });
     expect(readFileSync(join(liveApp, "Contents/MacOS/avioos"), "utf8")).toContain("v2-bundle");
     expect(readFileSync(join(prevApp, "Contents/MacOS/avioos"), "utf8")).toContain("v2-bundle"); // still v2!
     const rbCalls = calls.slice(callsBeforeRollback);
@@ -542,7 +542,7 @@ describe("DI15: macOS avioos.app bundle, strict ZIP extractor, codesign -R, atom
 
     const rb2 = await dispatch(["rollback", "--store", "--yes", "--json"], rbCtx);
     expect(rb2.exitCode).toBe(EXIT_OK);
-    expect(JSON.parse(rb2.stdout)).toEqual({ from: "1.0.0-dev.3", to: "1.0.0-dev.2", store: "put back" });
+    expect(JSON.parse(rb2.stdout)).toEqual({ from: "1.0.0-dev.3", to: "1.0.0-dev.2", store: "put back", stopped: ["default"] });
     expect(readFileSync(join(liveApp, "Contents/MacOS/avioos"), "utf8")).toContain("v2-bundle"); // still v2, NOT flipped back to v3!
     const restoredDb = new Database(storePath, { readonly: true });
     expect(restoredDb.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(FORMAT);

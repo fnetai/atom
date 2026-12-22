@@ -8,6 +8,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   copyFileSync,
+  renameSync,
   chmodSync,
   existsSync,
   lstatSync,
@@ -236,7 +237,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     };
     const rbKeep = await dispatch(["rollback", "--json"], rbCtx);
     expect(rbKeep.exitCode).toBe(EXIT_OK);
-    expect(JSON.parse(rbKeep.stdout)).toEqual({ from: "2.0.0", to: "1.0.0", store: "kept" });
+    expect(JSON.parse(rbKeep.stdout)).toEqual({ from: "2.0.0", to: "1.0.0", store: "kept", stopped: ["default"] });
     expect(readDailyLogs(defLogsDir).map(e => e.message)).toContain("system rollback: 2.0.0 -> 1.0.0 (store=kept)");
     expect(readFileSync(execPath, "utf8")).toContain("v1-binary");
     // Stopped the incompatible profile, and turned it off.
@@ -280,6 +281,12 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
       db.run(`PRAGMA user_version = ${FORMAT + 1}`);
       db.close();
     };
+    // The newer program, as a file of its own: after a rollback the program and the one before are one file.
+    const newer = () => {
+      rmSync(execPath);
+      writeFileSync(execPath, "#!/bin/sh\necho 'newer'\n", { mode: 0o755 });
+      expect(readFileSync(join(binDir, "avioos.previous"), "utf8")).toContain("v1-binary");
+    };
     const verbs = () => mock.calls.splice(0).filter(c => c.cmd === "systemctl" && c.args.at(-1) === "avioos@default.service" && c.args[1] !== "show").map(c => c.args[1]);
     const back = () => dispatch(["rollback", "--store"], { ...rbCtx, io: scriptedIO(["rollback"]) });
     tooNew();
@@ -299,7 +306,7 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     // Where systemd cannot be asked, nothing is changed: not the program, not the store.
     expect((await dispatch(["start"], baseCtx)).exitCode).toBe(EXIT_OK);
     tooNew();
-    writeFileSync(execPath, "#!/bin/sh\necho 'newer'\n", { mode: 0o755 });
+    newer();
     const silent = mockRunner((cmd, args) => (cmd === "systemctl" && args[1] === "show" ? { exitCode: 1, stderr: "Failed to connect to bus" } : { exitCode: 0 }));
     const refused = await dispatch(["rollback", "--store"], { ...rbCtx, runner: silent.runner, io: scriptedIO(["rollback"]) });
     expect([refused.exitCode, refused.stderr.includes("does not say whether")]).toEqual([EXIT_FAIL, true]);
@@ -338,6 +345,74 @@ describe("DI10: atomic update, rollback, and Homebrew/managed guards", () => {
     expect([...runs].sort()).toEqual([unitOf("default"), unitOf("work")]);
     expect(stuck.calls.filter(c => c.args.at(-1) === unitOf("default") && c.args[1] !== "show").map(c => c.args[1])).toEqual(["stop", "disable", "enable", "stop", "start"]);
     expect([readFileSync(execPath, "utf8").includes("newer"), formatOf(storePath), formatOf(workStore)]).toEqual([true, FORMAT + 1, FORMAT + 1]);
+
+    // Nor where the program cannot be put back: what was stopped for it runs again.
+    let step = 0;
+    const order: string[] = [];
+    const well = mockRunner((cmd, args) => {
+      const unit = args.at(-1)!;
+      if (cmd !== "systemctl") return { exitCode: 0 };
+      if (args[1] === "stop") {
+        runs.delete(unit);
+        // The program is the newer one still when a service is told to stop.
+        order.push(`${unit} ${readFileSync(execPath, "utf8").includes("newer") ? "newer" : "older"}`);
+      }
+      if (args[1] === "start") runs.add(unit);
+      return { exitCode: 0, stdout: args[1] === "show" ? (runs.has(unit) ? "ActiveState=active\nMainPID=9\n" : "ActiveState=inactive\nMainPID=0\n") : "" };
+    });
+    const prevPathOf = join(binDir, "avioos.previous");
+    const previous = readFileSync(prevPathOf);
+    const probing = {
+      ...rbCtx,
+      runner: well.runner,
+      // The program before is there as it is looked at, and gone as it is to be put back.
+      probeVersion: () => {
+        if (step++ === 0) rmSync(prevPathOf);
+        return "1.0.0";
+      },
+    };
+    expect((await dispatch(["rollback", "--store"], { ...probing, io: scriptedIO(["rollback"]) })).exitCode).toBe(EXIT_FAIL);
+    expect([[...runs].sort(), formatOf(storePath), formatOf(workStore)]).toEqual([[unitOf("default"), unitOf("work")], FORMAT + 1, FORMAT + 1]);
+    writeFileSync(prevPathOf, previous, { mode: 0o755 });
+    // Nor where what is to be put back, or replaced, is not what it should be: that is seen before anything is stopped.
+    order.length = 0;
+    const aside = `${workStore}.aside`;
+    renameSync(workStore, aside);
+    symlinkSync(aside, workStore);
+    const linked = await dispatch(["rollback", "--store"], { ...rbCtx, runner: well.runner, io: scriptedIO(["rollback"]) });
+    expect([linked.exitCode, linked.stderr.includes("is not a regular file"), order]).toEqual([EXIT_FAIL, true, []]);
+    rmSync(workStore);
+    renameSync(aside, workStore);
+    expect(readFileSync(execPath, "utf8")).toContain("newer");
+
+    // Once the program is changed, a profile that does not start again keeps none of the others from it, and is named.
+    const lame = mockRunner((cmd, args) => {
+      const unit = args.at(-1)!;
+      if (cmd !== "systemctl") return { exitCode: 0 };
+      if (args[1] === "stop") runs.delete(unit);
+      if (args[1] === "start" && unit === unitOf("default")) return { exitCode: 1, stderr: "Job failed" };
+      if (args[1] === "start") runs.add(unit);
+      return { exitCode: 0, stdout: args[1] === "show" ? (runs.has(unit) ? "ActiveState=active\nMainPID=9\n" : "ActiveState=inactive\nMainPID=0\n") : "" };
+    });
+    const half = await dispatch(["rollback", "--store"], { ...rbCtx, runner: lame.runner, io: scriptedIO(["rollback"]) });
+    expect([half.exitCode, [...runs]]).toEqual([EXIT_FAIL, [unitOf("work")]]);
+    expect(half.stderr).toContain("Job failed");
+    expect(half.stderr).toContain("Stopped now: default. To start one: avioos start --profile default");
+    expect([formatOf(storePath), formatOf(workStore)]).toEqual([FORMAT, FORMAT]);
+    // Nor does one whose store cannot be put back: it keeps the store it has, stays off and is named, and its log does not say otherwise.
+    tooNew();
+    runs.add(unitOf("default"));
+    newer();
+    // What stands in the way of a store's log going: a folder of its name.
+    mkdirSync(`${storePath}-wal/kept`, { recursive: true });
+    order.length = 0;
+    const blocked = await dispatch(["rollback", "--store"], { ...rbCtx, runner: well.runner, io: scriptedIO(["rollback"]) });
+    expect([blocked.exitCode, [...runs], formatOf(workStore)]).toEqual([EXIT_FAIL, [unitOf("work")], FORMAT]);
+    expect(blocked.stderr).toContain("Stopped now: default.");
+    expect(order).toEqual([`${unitOf("default")} newer`, `${unitOf("work")} newer`, `${unitOf("work")} older`]);
+    expect(readDailyLogs(defLogsDir).at(-1)!.message).toBe("system rollback: 2.0.0 -> 1.0.0 (store=kept)");
+    rmSync(`${storePath}-wal`, { recursive: true });
+    expect(formatOf(storePath)).toBe(FORMAT + 1);
 
     // 6. Security guards: feed rejects query/fragment/newline, --store-format prints FORMAT, symlinked execPath refused.
     expect((await dispatch(["feed", "https://example.com/dl?x=1", "--json"], baseCtx)).exitCode).toBe(EXIT_FAIL);

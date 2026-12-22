@@ -449,7 +449,7 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     expect(existsSync(agent)).toBe(false);
     // Nothing runs: nothing is waited for.
     stopService(ctx, profile);
-    expect(asked()).toEqual(["print", "bootout"]);
+    expect(asked()).toEqual(["print", "bootout", "print"]);
   });
 
   test("DI5 on Linux too, a start puts this program in place of the one that runs, and a stop that did not stop it is a failure", async () => {
@@ -496,11 +496,28 @@ describe("DI5: launchd & systemd service units, daily log rotation, open, and se
     }
     verbs();
     stopService(ctx, profile);
-    expect(verbs()).toEqual(["show", "stop", "disable", "daemon-reload"]);
+    expect(verbs()).toEqual(["show", "stop", "show", "show", "show", "disable", "daemon-reload"]);
     expect(existsSync(unit)).toBe(false);
     // Never installed here (an avioos started by hand, a system without systemd): nothing to stop, and no failure.
     asked = false;
     expect(stopService(ctx, profile)).toEqual({ unit: "avioos@default.service", removedUnit: false });
+    // Without systemd nothing runs under it: a start says what to do and leaves no unit, and one an older avioos left is taken away.
+    const without = { ...ctx, systemd: false };
+    expect(() => startService(without, profile)).toThrow("Run `avioos serve` instead");
+    expect(existsSync(unit)).toBe(false);
+    writeFileSync(unit, "[Unit]\n");
+    expect(stopService(without, profile)).toEqual({ unit: "avioos@default.service", removedUnit: true });
+    // With one that cannot be asked, a first start that fails leaves none either.
+    const deaf: ServiceContext = { ...ctx, runner: mockRunner(() => ({ exitCode: 1, stderr: "Failed to connect to bus" })).runner };
+    expect(() => startService(deaf, profile)).toThrow("daemon-reload failed");
+    expect(existsSync(unit)).toBe(false);
+
+    // One that is between two starts as it is looked at, and is started before it is told to stop: it is waited for all the same.
+    writeFileSync(unit, "[Unit]\n");
+    const states = ["activating\nMainPID=0", "active\nMainPID=80", "deactivating\nMainPID=80", "inactive\nMainPID=0"];
+    const flapping = mockRunner((_cmd, args) => ({ exitCode: 0, stdout: args[1] === "show" ? `ActiveState=${states.length > 1 ? states.shift()! : states[0]!}\n` : "" }));
+    stopService({ ...ctx, runner: flapping.runner }, profile);
+    expect(states).toEqual(["inactive\nMainPID=0"]);
   });
 
   test("DI10 DI5 an Atom that updated restarts the other profiles first, one that fails among them, and itself last, without unloading its agent or waiting for launchctl", async () => {
