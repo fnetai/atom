@@ -222,7 +222,7 @@ Compared with TUF 1.0.37: one root key (no threshold) is acceptable for a person
 - **Vault**: holds each repository's version and freshness keys as a class of their own; the root key stays offline (PK2).
 - **Find (#233)**: the package store's search is find's first real customer (all bound sources, locally);
   semantic search, the embedder, Qdrant and graph become packages with contribution points
-  `search.provider`, `embedder`, `service` and `mcp.tools`. This supersedes, once the owner keeps it, the delivery planned in
+  `search.provider`, `embedder`, `service` and `mcp.tools`. This supersedes the delivery planned in
   `find-anything.md` (`avioos vector install`, #239): Qdrant comes as a `service` package instead.
 - **Peer protocol (step 8)**: when it exists, it is one more way to reach a repository; the trust
   (PK6, PK8) does not change.
@@ -246,6 +246,7 @@ Each part is one PR, with the roles that read it.
 
 What the readings of PK14 found, to settle in Part 0 or in the part that builds it:
 
+- how a `service` runs is designed in `processes.md` (PT4 to PT12): its folder, its limits, its end;
 - which parts of F5 a `service` keeps, being a native program and not a file `bun` runs: none of
   Atom's environment, a folder and a process group of its own, ended whole (F6);
 - a limit of their own for package processes, so that they do not take the eight of the flows (F6);

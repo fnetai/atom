@@ -87,6 +87,7 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | Document | Holds |
 | --- | --- |
 | `plan/find-anything.md` | English-first analysis and six-part roadmap for Epic #233 (tree, search, pluggable semantic embeddings with English/EN+TR benchmarks and verified licenses, exact KNN vs optional Qdrant, snapshot graph algorithms, threat model, evaluation harness, and coordination with `the-files.md`) |
+| `plan/processes.md` | Design, kept by the owner, of avioos as what starts, follows and ends trees of processes: records, the whole tree and not only the group, ending in order, limits, output, services that stay, what a crash left; where Flownet stops and Atom starts; what Linux and macOS do not allow; parts in order |
 | `plan/store-and-repositories.md` | Design of the package store ("Store") and its repositories (a package store is fed by the repositories it binds, never by another package store; trust per repository pinned to its key; TUF-style signed versions and freshness reusing DI7's key pattern; manifest and contribution points; threat model, revocation, policy, audit; staged plan) |
 
 ## Working on Atom

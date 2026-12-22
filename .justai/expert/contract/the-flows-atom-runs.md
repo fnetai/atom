@@ -298,6 +298,7 @@ asks nothing of the seed but what the registry and the gateway need.
 
 - `the-gateway.md`: addresses, who may open them, who answers for them (GW4, GW7, GW9), what is unpacked (GW12)
 - `the-registry.md`: versions, their archives, the marks beside them (G15)
+- `../plan/processes.md`: a design of what is missing here: the whole tree, limits, the output, services
 - `who-is-asking.md`: the administrators, tokens (A33), the start settings (A47), a browser's change (W11 in `the-api.md`)
 - `the-asks.md`: private ask-role mapping on `PUT .../runs` (AS3, built)
 - `the-activity.md`: read-only local process snapshots (`GET /api/v1/activity/processes`), lifecycle nudges, and cooperative run cancellation without killing shared processes (AC3, AC5, AC6, built)
