@@ -162,7 +162,7 @@ export function refreshConsent(who: string): void {
       else if (pRes.status === 404 || pRes.status === 403) freshParent = undefined;
     }
     if (!sameAtom(still.atom, freshAtom) || !sameAtom(still.app, match) || !sameAtom(still.parent, freshParent)) {
-      asking.value = { app: match, atom: freshAtom, parent: freshParent };
+      asking.value = { app: match, atom: freshAtom, parent: freshParent, mode: still.mode };
     }
   });
 }

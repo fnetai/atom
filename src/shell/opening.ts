@@ -91,8 +91,9 @@ async function open(app: App, atom: AtomSeen, back: string, seq: number, consent
   const answer = await api(`/api/v1/apps/${encodeURIComponent(app.id)}/open`, { method: "POST", body });
   if (answer.ok && answer.data !== null && typeof answer.data.frame === "string") {
     if (seq !== openSeq || me.value?.id !== who) {
-      // #637: a newer opening or navigation won while this request was in flight; drop it and end its token.
-      if (spareUrl !== null && answer.data.frame === spareUrl) discardSpare();
+      // SH10: a newer opening or navigation won while this request was in flight; drop it and end its token.
+      // Only discard the held spare if it is still that exact spare URL (never discard a freshly warmed replacement).
+      if (spareUrl !== null && answer.data.frame === spareUrl && spareUrlFor(app.id) === spareUrl) discardSpare();
       else leaveFrame(answer.data.frame);
       return null;
     }

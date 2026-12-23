@@ -186,8 +186,8 @@ export async function openFor(
   const samePoolHeld: Atom[] = [];
   for (const token of appTokens) {
     const expiredOrDead = tokenEndedAt(token, now) !== null || !(await cache.tokenStands(token));
-    // Correction D: for `mode` ("read" / "edit") tokens, keep other tabs' tokens on the same `(app, atom)` alive;
-    // for legacy omitted-`mode` tokens, preserve today's rule replacing an earlier omitted-`mode` token on the same `(app, atom)`.
+    // SH10: for `mode` ("read" / "edit") tokens, keep other tabs' tokens on the same `(app, atom)` alive;
+    // for legacy omitted-`mode` tokens, preserve the rule replacing an earlier omitted-`mode` token on the same `(app, atom)`.
     const replacedLegacy =
       opts.mode === undefined &&
       token.doc.mode === undefined &&
@@ -233,7 +233,7 @@ export async function openFor(
     urn: `token/${digest}`,
   });
 
-  // #634 Q1: if caller supplied a still-valid unused spare frame of this session & app, bind it atomically.
+  // SH9: if caller supplied a still-valid unused spare frame of this session & app, bind it atomically.
   if (typeof opts.spareKey === "string" && FRAME_KEY_RE.test(opts.spareKey)) {
     const spareFrame = await kernel.byUrn(`frame/${digestOf(opts.spareKey)}`);
     if (

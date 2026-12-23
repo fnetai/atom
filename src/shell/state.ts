@@ -105,7 +105,7 @@ export const scrollTo = signal<Scrolls | null>(null);
 export const opened = signal<Opened | null>(null);
 /** #297: whether the permanent frame host currently holds a warm spare iframe (keeps `apps` live watch subscribed). */
 export const hasSpare = signal(false);
-/** #297 (Correction C): frame URL of the active opening when a second load tore it down. */
+/** SH8, SH11: frame URL of the active opening when a second load tore it down. */
 export const frameLeft = signal<string | null>(null);
 /** A consent the shell asks for, in a sheet (SH13). */
 export const asking = signal<{ app: App; atom: AtomSeen; parent: AtomSeen | undefined; mode?: OpenMode } | null>(null);

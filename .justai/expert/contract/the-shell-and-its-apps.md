@@ -12,10 +12,13 @@ summary: |
   where they sign in, find what they keep (Home, Atoms) and open it. An app is a Flownet app
   published to the registry and let open atoms by an administrator — or one of Atom's own built-in
   `@avioos/*` apps carried inside `avioos` (`the-files.md`, FL13–FL16) — for the types it says:
-  an atom opens in the app of its type, as a file opens in its app. An app runs in a frame of
-  no origin, with no cookie, and is handed a token that reaches the place it opened and does
-  what it was granted, on the user's consent. Atom built as one program, with the seed, the shell,
-  and the built-in apps inside it. Rules SH1 to SH21.
+  an atom opens in the app of its type, as a file opens in its app. Each opening runs in its own
+  origin-less `<iframe>` inside a permanent `.frame-host` with no cookie and a scoped token
+  (read-first `mode: "read" | "edit"` with an outer shell Edit button; single-atom `exact: true`
+  tokens without consent prompts and pre-warmed spare frames with `modulepreload` for verified
+  shipped built-ins; consent-backed tokens for outside apps; 10-second `leave` expiry and
+  per-app choices surviving version upgrades). Atom built as one program, with the seed, the
+  shell, and the built-in apps inside it. Rules SH1 to SH21.
 
 queries:
   # Questions
@@ -49,6 +52,16 @@ queries:
   - "PUT /api/v1/registry/@scope/name/<version>/app"
   - "GET /api/v1/apps"
   - "POST /api/v1/apps/<id>/open"
+  - "POST /api/v1/apps/<id>/spare"
+  - "POST /api/v1/apps/leave"
+  - "PUT /api/v1/me/apps/<id>"
+  - "default_for: []"
+  - "mode read edit can_edit"
+  - "exact: true app token"
+  - "frame-host"
+  - "spare frame"
+  - "modulepreload"
+  - "The app left its page."
   - "createApp run dispose"
   - "sandboxed frame"
   - "app token"
@@ -78,14 +91,14 @@ triggers and live processes (`the-activity.md`), and the Vault for sealed flow s
 https://atom.example.com/                 the shell: Home, Atoms, what waits, the apps
   Atoms › Shop › Orders › #1042           an atom of the type "order", in the inspector
   "Open in Orders"                        Orders is a version of @acme/shop let open "order"
-    POST /api/v1/apps/<id>/open           a token that reaches #1042 and does what Orders was granted,
-      { atom: "<id of #1042>" }           and a frame address that is good for as long
+    POST /api/v1/apps/<id>/open           a token for #1042 (read-first mode, can_edit),
+      { atom: "<id of #1042>", mode }     and a frame address that is good for as long
     <iframe sandbox="allow-scripts allow-downloads">
-                                          the frame: no origin of its own, no cookie
+                                          one frame per opening, no origin, no cookie
       Atom's frame page says it is ready, with a port of its own;
       the shell sends the props once, over that port;
       the frame page imports the app's module, and calls
-      createApp({ container }).run({ atom, token, api })
+      createApp({ container }).run({ atom, mode, token, api })
 ```
 
 The words are those of `the-registry.md` (a **scope**, an **entry**, a **version**, its
@@ -106,8 +119,8 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 | **What a version asks and what an administrator grants are two things.** | The version says which types it can open and what it would do (`doc.app`); an administrator says which of those it does here, as `runs` is said beside what the version holds (F2). What a publisher writes means nothing by itself: code the registry holds is not run with anyone's power until an administrator says so, with proof (except Atom's own compiled-in `@avioos/*` apps verified against the running binary's manifest, which administrators may still turn off, FL14). |
 | **An app runs with no origin, and holds a token, not a session.** | An app is code of someone else's. In a frame that the browser gives no origin (`sandbox` without `allow-same-origin`), it reads no cookie of Atom's, no storage of the shell's, and nothing of the page around it; what it asks of Atom it asks with a token, which reaches the place it opened and does no more than it was granted and the user may do (A33). The API answers a page of no origin for such a token alone: never for the guest, so that no page elsewhere reads, through a visitor's browser, what an Atom on their home network shows the guest. |
 | **An app is trusted as far as it was let, and no further.** | A frame can always send what it reads elsewhere: it may navigate itself anywhere, and no policy of a page stops that. So the sandbox keeps an app from what it was not given, not from leaking what it was: what keeps a user's atoms is the administrator's let (SH6), the place the user opened, and the user's consent. |
-| **A user says yes before an app reaches more than what they opened.** | The first time an app would change something, or read what lies below the atom, the shell says what and where, and asks: as a phone asks before an app reads the photos. Once is enough for that app and that place, until the user takes it back; and no app can say yes for them, because the consents lie where no token reaches. |
-| **An atom opens in the app of its type.** | As a file opens in its app. Many apps may open one type: the user's choice, else the administrator's, else the built-in default (FL14), else the one let first; "Open with" shows the others, from the marks alone. A type that no app opens opens in the shell's inspector, which every atom has. |
+| **A built-in app opens without a prompt; an app from outside asks first.** | A verified shipped built-in opened with `mode: "read" \| "edit"` gets a single-atom `exact: true` token (`atom.get`, plus `atom.edit` only when the user clicks the shell's outer Edit button) with no consent prompt. An outside app opened with `mode` always requires a consent on record, even on a read-only leaf (`SH10`, `SH13`). Once is enough for that app and that place, until the user takes it back; and no app can say yes for them, because the consents lie where no token reaches. |
+| **An atom opens in the app of its type.** | As a file opens in its app. Many apps may open one type: the user's choice (kept per app entry so it survives version upgrades, with the newest allowed version of an app first, `SH12`, `SH15`), else the administrator's, else the built-in default (FL14), else the one let first; "Open with" shows the others, from the marks alone. A type that no app opens opens in the shell's inspector, which every atom has. |
 
 ## The rules
 
@@ -166,9 +179,9 @@ before an app does it for them, for a **place**: an atom and what lies below it.
 
 | | |
 | --- | --- |
-| It is a module, not a page | Atom imports `entry` and calls `createApp({ container })`, then `run({ atom, token, api })`. The page the CLI builds beside it is not used. `run` should give back `dispose`. |
+| It is a module, not a page | Atom imports `entry` and calls `createApp({ container })`, then `run({ atom, mode?, token, api })`. The page the CLI builds beside it is not used. `run` may return either a plain cleanup function or an object with `dispose()`. |
 | It has no origin and no cookie | `fetch(api + '/api/v1/…', { headers: { Authorization: 'Bearer ' + token } })`. `localStorage`, `IndexedDB`, cookies and history are not there: what it keeps, it keeps in atoms. |
-| Its token reaches one place | The atom it was opened on and what lies below it, with what it was granted and the user consented to, never more than the user may do. A request elsewhere is `403` or `404`. |
+| Its token reaches one place | For a verified built-in opened with `mode`, the single atom alone (`exact: true`, never its descendants); for an outside or legacy opening, the atom and what lies below it, with what it was granted and the user consented to, never more than the user may do. A request elsewhere is `403` or `404`. |
 | Every address is relative | Its own files are under the frame's address; it fetches from no server but Atom (`connect-src`), and posts no form. |
 | It is trusted as far as it was let | It could send away what it reads; the administrator who let it and the user who consented are trusting it with that. |
 
@@ -201,10 +214,8 @@ The other rules an app's token and the shell rest on (A30 to A35, W14, W22, F2's
 `src/server/apps/`: `said.ts` (`doc.app`), `marks.ts` (the marks, read by scanning each
 entry for the names that begin `app:`: a home cloud has few entries), `mark.ts` (letting),
 `builtin.ts`, `builtin-macro.ts` and `builtin-pack.ts` (built-in `@avioos/*` apps: compile-time macro bundling, deterministic `.tgz` packing, manifest verification, and bidirectional startup sync, FL13–FL14),
-`list.ts` (the list, the order, the icon), `open.ts` (opening), `tokens.ts` (an app's token,
-kept as a token of the user that says `app`, `place` and `session`, and its frame's key, an
-atom `frame/<digest>` beside it), `consent.ts` and `mine.ts` (consents and choices),
-`frames.ts` and `frame-script.ts` (the frame page, its script and the app's files).
+`list.ts` (the list, per-entry newest-version-first order, the icon), `open.ts` (opening with `mode`/`can_edit`, `/spare`, and `/leave`), `tokens.ts` (an app's tokens in two separate 100-token pools — walking read vs edit/legacy — single-pass folder scan, 8 unused spares, atomic spare binding, and 10-second `leave` clamping with zero idle timers), `consent.ts` and `mine.ts` (consents and entry-keyed choices, including `{ default_for: [] }`),
+`frames.ts` and `frame-script.ts` (the frame page with `modulepreload` for verified built-ins, its script supporting both plain-function and `{ dispose() }` cleanups, and the app's files).
 `src/shell/`, on Preact and its signals: the page (`index.html`), `main.tsx` (renders the
 shell), `session.ts` (who is signed in, signing out), `api.ts` (the API, with the guard),
 `state.ts` (what the shell shows, as signals), `asks.ts` and `asks-more.ts` (shared `/api/v1/me/asks` signal, plus lazy pagination, drafts, and passive live refresh: AS11 to AS14 in `the-asks.md`), `announce.ts` (shared live status announcements and BiDi text helpers: MK6, MK9, MK13), `changing.ts` (folder/rename/move/delete sheets: MK1 to MK13), `coalesce.ts` (live refresh coalescing), `address.ts` and `address-routes.ts` (a view's address, the
@@ -214,7 +225,7 @@ UX11, AS12), `opening.ts` (opening an atom in an app with monotonic `openSeq` ca
 `words.ts` (a sentence for every failure, UX6), `activity-data.ts` and `activity-words.ts` (Activity's store and plain-English vocabulary, AC8 to AC12), `vault-data.ts` (Vault's store and requests, VT9, VT11, VT17), `ui/` (the design system: `tokens.css`,
 `base.css`, `components.tsx`, `css.ts`, `sheet.tsx`, `field.tsx`, `empty-view.tsx`, `icons.tsx`, `segmented.tsx`, `form-controls.tsx`, `crumbs.tsx`, `layout.ts`), and modules for the views under `views/` with
 their stylesheets beside them (`shell` the frame, `sign-in`, `home`, `home-app-sheet`, `waiting`, `ask-row`, `atoms`, `atom-row`, `changes`, `sites`, `activity`, `vault`, `version-runs`, `proof-fields`, `find`,
-`inspector`, `consent`, `app-view`, `you`). Non-Home views (`sign-in`, `home-app-sheet`, `waiting`, `atoms`, `sites`, `activity`, `vault`, `version-runs`, `proof-fields`, `you`, `app-view`, `find`, and the consent sheet `consent`), and what Home does not need for first paint (`ui/sheet.tsx`, `ui/field.tsx`, `ui/form-controls.tsx`, `ui/crumbs.tsx`, `ui/empty-view.tsx`, `ui/icons.tsx`, `ui/segmented.tsx`, `address-routes.ts`, `first-level.ts`, `asks-more.ts`, `opening.ts`, `when-fully.ts`, `ask-words.ts`, `activity-data.ts`, `activity-words.ts`, `vault-data.ts`, `live-sync.ts`, `live-sync-apps.ts`), are loaded only with what uses them (the views by dynamic `import()` in `views/shell.tsx` and `views/home.tsx`, `views/version-runs.tsx` by `views/inspector.tsx`, `address-routes.ts` by `address.ts`, `opening.ts` by `address-routes.ts`, `live-sync.ts` by `session.ts`, `live-sync-apps.ts` by `live-sync.ts`). Non-Home view stylesheets (`ui/door.css`, `views/{activity,app-view,atoms,changes,consent,find,inspector,proof-fields,sites,vault,waiting,you}.css`) are imported `with { type: "file" }` so Bun emits each as a content-hashed CSS asset outside `index.html`, and `ensureCss` (`src/shell/ui/css.ts`) links and awaits them in parallel with each view's JS chunk before mount (zero FOUC, `style-src 'self'` compliant, deduplicated, retry-safe on network errors), leaving only shared tokens/base/components/motion/frame/Home/ask-row CSS in Home's entry stylesheet. `SHELL_BUILD` enables `splitting: true` and `bun run build` (`SH21`) uses `--splitting --minify-whitespace --minify-syntax --public-path /` so both dev mode and the compiled single binary embed and serve the entry bundle, all lazy view JS chunks, and all lazy view CSS assets under their content digests while keeping what Home needs well within SH4's 150 KiB budget and keeping server function names readable in error stack traces; its own
+`inspector`, `consent`, `app-view`, `you`). Non-Home views (`sign-in`, `home-app-sheet`, `waiting`, `atoms`, `sites`, `activity`, `vault`, `version-runs`, `proof-fields`, `you`, `app-view`, `find`, and the consent sheet `consent`), and what Home does not need for first paint (`ui/sheet.tsx`, `ui/field.tsx`, `ui/form-controls.tsx`, `ui/crumbs.tsx`, `ui/empty-view.tsx`, `ui/icons.tsx`, `ui/segmented.tsx`, `address-routes.ts`, `first-level.ts`, `asks-more.ts`, `opening.ts`, `frame-host.ts`, `when-fully.ts`, `ask-words.ts`, `activity-data.ts`, `activity-words.ts`, `vault-data.ts`, `live-sync.ts`, `live-sync-apps.ts`), are loaded only with what uses them (the views by dynamic `import()` in `views/shell.tsx` and `views/home.tsx`, `views/version-runs.tsx` by `views/inspector.tsx`, `address-routes.ts` by `address.ts`, `opening.ts` by `address-routes.ts`, `live-sync.ts` by `session.ts`, `live-sync-apps.ts` by `live-sync.ts`). Non-Home view stylesheets (`ui/door.css`, `views/{activity,app-view,atoms,changes,consent,find,inspector,proof-fields,sites,vault,waiting,you}.css`) are imported `with { type: "file" }` so Bun emits each as a content-hashed CSS asset outside `index.html`, and `ensureCss` (`src/shell/ui/css.ts`) links and awaits them in parallel with each view's JS chunk before mount (zero FOUC, `style-src 'self'` compliant, deduplicated, retry-safe on network errors), leaving only shared tokens/base/components/motion/frame/Home/ask-row CSS in Home's entry stylesheet. `SHELL_BUILD` enables `splitting: true` and `bun run build` (`SH21`) uses `--splitting --minify-whitespace --minify-syntax --public-path /` so both dev mode and the compiled single binary embed and serve the entry bundle, all lazy view JS chunks, and all lazy view CSS assets under their content digests while keeping what Home needs well within SH4's 150 KiB budget and keeping server function names readable in error stack traces; its own
 `tsconfig.json` says the DOM and Preact's JSX, and `bun run typecheck` checks it as a project of
 its own. `src/server/shell/files.ts` imports the page: built as one program, the import is
 the list of what Bun's bundler made of it, inside the program; run from its code, Atom has
@@ -238,10 +249,11 @@ users have signed in, which a home cloud keeps few.
 | SH10, SH13 | a session with its guard; a reader on a leaf without consent, its token reaching that atom alone; consent needed for more than reading or for a folder; for the atom or its parent and nothing else; a consent covering what is made below after |
 | SH14 | an app's token answered from no origin with `ACAO: null`; the guest, a change and a program's token refused; the question before a request answered |
 | SH8 | the whole policy of the frame; a refusal's fixed policy, with nothing of the path |
-| SH10 | twelve hours; a hundred app tokens, the oldest ending; the same app on the same atom ends the token before |
-| SH12, SH17 (the shell) | `shell-reading.test.ts`: where Atoms is a stack, a document an app opens pressed in a list opened in the first app, the band's ⓘ its inspector as a step whose way back opens the app again; linked to, at its inspector |
-| SH13 | consent asked again when the mark is said again with more |
-| SH15, SH16 | the user's choice first; its refusals; the user's own taking back; a consent whose place is gone; taking the app back, or its version, ends its token and its frame and forgets every choice and consent; the user's ways show none of it; `frame/` refused as a urn |
+| SH10 | twelve hours; two separate 100-token pools (walking read vs edit/legacy), walking 150 atoms never evicts an edit token; multi-tab coexistence on the same `(app, atom)` in all 4 read/edit orders for `mode` tokens (legacy omitted-`mode` replacement preserved); `exact: true` enforced in `within`, `createAtom`, `copyAtom`, and `watch/match.ts`; `POST /api/v1/apps/leave` 10-second expiry for both modes with zero idle timers (`apps-opening.test.ts`) |
+| SH8, SH9, SH11 (`shell-opening.test.ts`) | permanent `.frame-host` outside Preact children with `load` count === 1 through `spare -> shown -> retiring`, `modulepreload` single-fetch cache hit with zero pre-prop execution, second-load teardown + `leave` + `"The app left its page."` / `"Open again"`, plain-function `run()` cleanup on `pagehide`, distinct `<iframe>` per opening with unsolicited handshakes rejected, monotonic `openSeq` dropping late `/open` answers, 1-second retiring grace for edit writes with immediate sign-out teardown, and hidden-tab spare retention without new spare creation |
+| SH12, SH17 (the shell) | `shell-reading.test.ts`: where Atoms is a stack, a document an app opens pressed in a list opened in the first app, the band's ⓘ its inspector as a step whose way back opens the app again; linked to, at its inspector; `builtin-apps.test.ts` & `shell-markdown.test.ts`: verified built-ins open read-first without consent and switch to edit via the shell's outer `Edit` button |
+| SH13 | consent asked again when the mark is said again with more; verified shipped built-in `mode` openings need no consent while outside apps (including look-alike names) always require consent on `mode`, and omitted `mode` preserves legacy rules (`apps-opening.test.ts`) |
+| SH15, SH16 | the user's choice first (entry-keyed, newest semver version first, surviving version upgrades and single-version revocation while another version stands); `PUT /me/apps/:id { default_for: [] }` clears choices without losing consents; its refusals; `DELETE /me/apps/:id` takes back choices and consents; a consent whose place is gone; taking back the last version ends its tokens, frames, spares, choices, and consents; the user's ways show none of it; `frame/` refused as a urn |
 | SH21 | the program built, started in a folder that holds only a `.env` that would stop it and a `bunfig.toml` that would run a file of the folder before it, with nothing of the repository's environment, no `bun` on its path among it: neither read; the seed loaded, `/health`, the shell and each of its files answered; the program started as a flow's process is, as `bun`, running a file it is given; a version published to it, let run and given an address, asked as a visitor asks: its flow answers from a process that is the program |
 
 Tried again on 2026-12-13 after the shell was rebuilt as modules on Bun's bundler, the same way, from its code and as one program: signing in, Home, Files, the inspector, and the folder opened in the app, which read it with its token.

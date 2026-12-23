@@ -54,18 +54,21 @@ async function found(kernel: KernelReader, asker: Asker, id: string, atomId: str
 }
 
 /**
- * #297 (Correction E): computes whether the token this opening would mint can edit `atom`.
- * Checked against the token's actual scope (`within` applies P18 so `system: true` atoms return `false`,
- * because app tokens never hold `system.edit`) AND the user's live `atom.edit` permission.
+ * SH10, P18 (#297): computes whether the token this opening would mint can edit `atom`.
+ * Intersects with `app.let.grants` (honoring admin `builtin:grants` narrowing), checks against
+ * the token's actual scope (`within` applies P18 so `system: true` atoms return `false`),
+ * and verifies the user's live `atom.edit` permission.
  */
 async function canTokenEdit(tx: KernelReader, asker: Asker, app: App, atom: Atom, exact: boolean): Promise<boolean> {
   if (!app.let.grants.includes("atom.edit")) return false;
-  const editScope: Scope = { token: "", permissions: ["atom.get", "atom.edit"], atoms: [atom.id], ...(exact ? { exact: true } : {}) };
+  if (exact && !app.let.grants.includes("atom.get")) return false;
+  const editPerms = (["atom.get", "atom.edit"] as const).filter(g => app.let.grants.includes(g));
+  const editScope: Scope = { token: "", permissions: editPerms, atoms: [atom.id], ...(exact ? { exact: true } : {}) };
   if (!(await within(tx, editScope, "atom.edit", atom))) return false;
   return await may(tx, asker, "atom.edit", atom.id);
 }
 
-/** #297 (Correction E): verifies the token's scope can actually read `atom` (blocks `system: true` for app tokens). */
+/** SH10, P18 (#297): verifies the token's scope can actually read `atom` (blocks `system: true` for app tokens). */
 async function assertTokenCanRead(tx: KernelReader, atom: Atom, permissions: readonly string[], exact: boolean): Promise<void> {
   const readScope: Scope = { token: "", permissions, atoms: [atom.id], ...(exact ? { exact: true } : {}) };
   if (!(await within(tx, readScope, "atom.get", atom))) {
@@ -91,13 +94,13 @@ export function openApp(at: Opening): Handler {
       const parsedSpare = said.spare !== null ? parseFrameUrl(said.spare) : null;
       const spareKey = parsedSpare !== null && parsedSpare.appId === app.mark.id ? parsedSpare.key : null;
 
-      // Correction E: compute `can_edit` against the scope the edit token would actually hold.
+      // SH10, P18: compute `can_edit` against the scope the edit token would actually hold.
       const exact = builtin && said.mode !== undefined;
       const canEdit = await canTokenEdit(tx, asker, app, atom, exact);
 
       let permissions: string[];
       if (said.mode === undefined) {
-        // Correction H: `mode` omitted means today's exact opening, consent included, for built-in apps too.
+        // SH10, SH13: omitted `mode` preserves legacy opening rules (consent included, for built-in apps too).
         permissions = app.let.grants.filter(grant => READING.includes(grant));
         if (await needsConsent(tx, app, atom)) {
           if (!(await consented(tx, asker.user, app, atom))) {
@@ -109,17 +112,18 @@ export function openApp(at: Opening): Handler {
           permissions = [...app.let.grants];
         }
       } else if (builtin) {
-        // SH10, SH13, FL14: verified shipped built-in with `mode` gets a single-atom non-subtree token exempt from consent.
+        // SH10, SH13, FL14: verified shipped built-in with `mode` gets a single-atom non-subtree token exempt from consent,
+        // strictly intersected with `app.let.grants` so admin `builtin:grants` narrowing is never bypassed.
         if (said.mode === "read") {
           permissions = app.let.grants.includes("atom.get") ? ["atom.get"] : [];
           await assertTokenCanRead(tx, atom, permissions, true);
         } else {
           if (!canEdit) throw new AtomError("permission.denied", atom.system ? "system.edit" : "atom.edit");
-          permissions = ["atom.get", "atom.edit"];
+          permissions = (["atom.get", "atom.edit"] as const).filter(g => app.let.grants.includes(g));
           await assertTokenCanRead(tx, atom, permissions, true);
         }
       } else {
-        // Threat #3 & Correction H: an outside app with `mode` ALWAYS requires a consent on record (even for read-only leaves).
+        // SH10, SH13: an outside app with `mode` always requires a consent on record (even for read-only leaves).
         if (!(await consented(tx, asker.user, app, atom))) {
           const place = said.consent;
           const mayPlace = place !== null && (place === atom.id || place === atom.parent_id) && (await readable(tx, asker, await tx.get(place))) !== null;

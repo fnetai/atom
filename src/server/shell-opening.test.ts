@@ -1,12 +1,12 @@
-// #297 Part 3 real-Chrome E2E tests:
-// - Correction A & B: permanent `.frame-host`, zero DOM moves, `load` count === 1 through `spare -> shown -> retiring`
-// - Correction C: second `load` tears frame down, leaves token, shows "The app left its page." + "Open again"
-// - Correction G: hidden page keeps existing spare, never creates a new spare while hidden; sign-out & revocation discard spare
-// - `#637`: two-openings-in-flight regression test (0 cross-atom token leakage, distinct `<iframe>` elements) & `openSeq` out-of-order cancellation
-// - Plain-function `run()` cleanup on `pagehide`
-// - Leaving while editing: 1 s hidden retiring window lets last write flush; sign-out tears down immediately
-// - Focus stays outside iframe on `mode: "read"`
-// - `modulepreload` proof: 1 network hit to entry across spare + open, zero app module code executed before props arrive
+// #297 Part 3 real-Chrome E2E tests (SH8–SH11, SH16, LV7):
+// - SH8, SH9: permanent `.frame-host`, zero DOM moves, `load` count === 1 through `spare -> shown -> retiring`
+// - SH8, SH11: second `load` tears frame down, leaves token, shows "The app left its page." + "Open again"
+// - SH9, SH16: hidden page keeps existing spare, never creates a new spare while hidden; sign-out & revocation discard spare
+// - SH8, SH11: each opening gets its own distinct `<iframe>`, unsolicited frame handshakes never receive another opening's props, and monotonic `openSeq` drops late `/open` answers
+// - SH11: plain-function `run()` cleanup on `pagehide`
+// - SH8: leaving while editing keeps a 1 s hidden retiring window so a last write flushes; sign-out tears down immediately; fresh Edit-mode iframe geometry aligns synchronously with `.app-frame-box`
+// - SH8: focus stays outside iframe on `mode: "read"`
+// - SH9: `modulepreload` proof: 1 network hit to entry across spare + open, zero app module code executed before props arrive
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Id } from "../../contract/model";
@@ -402,7 +402,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     })()`);
   }
 
-  test("Correction A & B + modulepreload + focus: load count === 1 through spare -> shown -> retiring, 1 network hit to entry, zero pre-prop execution, focus not stolen", async () => {
+  test("SH8, SH9 + modulepreload + focus: load count === 1 through spare -> shown -> retiring, 1 network hit to entry, zero pre-prop execution, focus not stolen", async () => {
     await page.go(`${atom.origin}/atoms/${doc1}`);
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);
     await installProbes();
@@ -480,7 +480,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(await page.evaluate<string>(`window.__spare2.dataset.testLoads`)).toBe("1");
   }, 30_000);
 
-  test("Correction C: second load inside a frame closes port, removes iframe, calls leave, and shows 'The app left its page.' + 'Open again'", async () => {
+  test("SH8, SH11: second load inside a frame closes port, removes iframe, calls leave, and shows 'The app left its page.' + 'Open again'", async () => {
     await goToAtom(navDoc);
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Navigator"))`)).toBe(true);
     await installProbes();
@@ -518,7 +518,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(await page.until(`window.__probes.some(p => p.__probe === "plain-cleanup-fired" && p.atomId === ${JSON.stringify(cleanupDoc)})`)).toBe(true);
   }, 20_000);
 
-  test("#637 regression: hostile app cannot steal next opening's token and each opening gets its own distinct <iframe>", async () => {
+  test("SH8, SH11: each opening gets its own distinct <iframe> and unsolicited frame handshakes never receive another opening's props", async () => {
     await goToAtom(customDocA);
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Hostile"))`)).toBe(true);
     await installProbes();
@@ -541,7 +541,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(result).toEqual({ distinctIframe: true, stolenCount: 0 });
   }, 20_000);
 
-  test("#637 openSeq cancellation: holding back 1st of 3 openings lets 3rd win and leaves dropped 1st frame", async () => {
+  test("SH10 openSeq cancellation: holding back 1st of 3 openings lets 3rd win and leaves dropped 1st frame", async () => {
     await goToAtom(doc1);
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);
     await installProbes();
@@ -604,10 +604,18 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(await page.press("Open in Retirewriter")).toBe(true);
     expect(await page.until(`window.__probes.some(p => p.__probe === "retire-ready" && p.mode === "read")`)).toBe(true);
 
-    // Switch to Edit mode via shell's Edit button!
+    // Switch to Edit mode via shell's Edit button (fresh non-spare iframe must align synchronously with `.app-frame-box`)!
     await page.evaluate(`window.__probes = []`);
     expect(await page.press("Edit")).toBe(true);
     expect(await page.until(`window.__probes.some(p => p.__probe === "retire-ready" && p.mode === "edit")`)).toBe(true);
+    const editGeom = await page.evaluate<{ dx: number; dy: number; dw: number; dh: number; w: number; h: number }>(`(() => {
+      const f = document.querySelector("iframe.app-frame").getBoundingClientRect();
+      const b = document.querySelector(".app-frame-box").getBoundingClientRect();
+      return { dx: Math.abs(f.left - b.left), dy: Math.abs(f.top - b.top), dw: Math.abs(f.width - b.width), dh: Math.abs(f.height - b.height), w: f.width, h: f.height };
+    })()`);
+    expect(editGeom.w).toBeGreaterThan(400);
+    expect(editGeom.h).toBeGreaterThan(200);
+    expect(Math.max(editGeom.dx, editGeom.dy, editGeom.dw, editGeom.dh)).toBeLessThanOrEqual(2);
 
     const editSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
     // Arm the 200 ms delayed PATCH write, then immediately click Back to leave the edit frame.
@@ -636,7 +644,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(await page.until(`document.querySelectorAll("iframe").length === 0 && !!document.querySelector(".sign-in")`)).toBe(true);
   }, 25_000);
 
-  test("Correction G: hidden page keeps existing spare, makes no new spare while hidden, and app revocation discards spare", async () => {
+  test("SH9, SH16: hidden page keeps existing spare, makes no new spare while hidden, and app revocation discards spare", async () => {
     watchNow += 15_000;
     const beforeWatch = atom.watch.watchCount;
     await signIn();

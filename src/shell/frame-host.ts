@@ -1,9 +1,9 @@
 // SH8, SH9, SH11, #297: permanent iframe host outside Preact's children.
-// Every opening gets its own `<iframe>`; no `<iframe>` element is ever moved in the DOM
-// (Correction A), `load` is attached and `src` set before `appendChild` (Correction B),
-// a second `load` tears the frame down and leaves it (Correction C), editing frames stay
-// hidden for 1 second when left so a last draft gets out, and at most one spare frame is
-// kept warm for a verified built-in app (never created while hidden, Correction G).
+// Every opening gets its own `<iframe>`; no `<iframe>` element is ever moved in the DOM,
+// `load` is attached and `src` set before `appendChild`, a second `load` tears the frame
+// down and leaves it, editing frames stay hidden for 1 second when left so a last draft
+// gets out, and at most one spare frame is kept warm for a verified built-in app (never
+// created while `document.hidden` is true).
 
 import { api, currentGuard } from "./api";
 import { frameLeft, hasSpare, me, opened, registerFrameHooks, type App, type Opened, type OpenMode } from "./state";
@@ -48,7 +48,7 @@ function closePort(port: MessagePort | null): void {
   } catch {}
 }
 
-/** Correction F: notifies the server that a frame was left so its token ends in 10 s (or unused spare is removed). */
+/** SH10: notifies the server that a frame was left so its token ends in 10 s (or unused spare is removed). */
 export function leaveFrame(frame: string): void {
   if (currentGuard() === null) return;
   void api("/api/v1/apps/leave", { method: "POST", body: { frame }, keepalive: true });
@@ -63,16 +63,16 @@ function deliverProps(entry: FrameEntry, port: MessagePort, props: Record<string
   port.postMessage(props);
 }
 
-function syncGeometry(): void {
-  if (shown === null || targetBox === null) return;
+function syncGeometry(target: FrameEntry | null = shown): void {
+  if (target === null || targetBox === null) return;
   const host = ensureHost();
   if (host === null) return;
   const boxRect = targetBox.getBoundingClientRect();
   const hostRect = host.getBoundingClientRect();
-  shown.el.style.top = `${boxRect.top - hostRect.top}px`;
-  shown.el.style.left = `${boxRect.left - hostRect.left}px`;
-  shown.el.style.width = `${boxRect.width}px`;
-  shown.el.style.height = `${boxRect.height}px`;
+  target.el.style.top = `${boxRect.top - hostRect.top}px`;
+  target.el.style.left = `${boxRect.left - hostRect.left}px`;
+  target.el.style.width = `${boxRect.width}px`;
+  target.el.style.height = `${boxRect.height}px`;
 }
 
 function applyState(entry: FrameEntry): void {
@@ -82,7 +82,7 @@ function applyState(entry: FrameEntry): void {
     entry.el.inert = false;
     entry.el.removeAttribute("aria-hidden");
     entry.el.removeAttribute("tabindex");
-    syncGeometry();
+    syncGeometry(entry);
   } else {
     entry.el.className = entry.state === "spare" ? "app-frame-spare" : "app-frame-retiring";
     if (typeof document !== "undefined" && document.activeElement === entry.el) {
@@ -115,7 +115,7 @@ function setSpare(next: FrameEntry | null): void {
   hasSpare.value = next !== null;
 }
 
-/** Correction C: second load inside a frame tears it down immediately, leaves its token, and notifies the shell. */
+/** SH8, SH11: second load inside a frame tears it down immediately, leaves its token, and notifies the shell. */
 function handleSecondLoad(entry: FrameEntry): void {
   const wasShown = shown === entry;
   if (shown === entry) shown = null;
@@ -145,9 +145,9 @@ function onWindowMessage(event: MessageEvent): void {
     return;
   }
   if (entry.delivered || entry.readyPort !== null) {
-    // SH11, Correction C: a second ready handshake from the same frame never receives props.
+    // SH8, SH11: a second ready handshake from the same frame never receives props and tears it down immediately.
     closePort(port);
-    if (entry.loads >= 1) handleSecondLoad(entry);
+    handleSecondLoad(entry);
     return;
   }
   if (entry.pendingProps !== null) {
@@ -198,7 +198,7 @@ function createIframeEntry(
     retireTimer: null,
   };
   applyState(entry);
-  // Correction B: attach load listener, set src, THEN appendChild (no spurious about:blank load).
+  // SH8: attach load listener, set src, THEN appendChild (no spurious about:blank load).
   el.addEventListener("load", () => {
     entry.loads++;
     if (entry.loads > 1) {
@@ -249,8 +249,8 @@ export function discardSpare(): void {
 }
 
 /**
- * Warms at most one spare frame for a verified built-in app.
- * Correction G: never makes a new spare while `document.hidden === true`, and never discards an existing spare on hide.
+ * SH9: warms at most one spare frame for a verified built-in app.
+ * Never makes a new spare while `document.hidden === true`, and never discards an existing spare on hide.
  */
 export async function warmSpare(app: App): Promise<void> {
   if (app.builtin !== true) return;
@@ -329,7 +329,7 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
     api: location.origin,
   };
 
-  // Correction A: adopt the spare in place (zero DOM move) ONLY when answered `frame === spare.frame`.
+  // SH8, SH9: adopt the spare in place (zero DOM move) ONLY when answered `frame === spare.frame`.
   if (spare !== null && spare.frame === open.frame && spare.loads <= 1) {
     const adopted = spare;
     setSpare(null);
@@ -378,19 +378,32 @@ export function detachBox(box: HTMLElement): void {
   }
 }
 
-/** Immediately removes the shown frame (no 1-second retiring grace) on SH16 revocation or LV7 atom removal. */
+/** SH8, SH16, LV7: immediately removes the shown and retiring frames (and matching spare) on revocation or atom removal. */
 export function closeShownImmediate(): void {
+  const revokedAppId = shown?.appId ?? null;
   if (shown !== null) {
-    const appId = shown.appId;
     retireOrRemoveShown(true);
-    if (spare !== null && spare.appId === appId) {
-      discardSpare();
-    }
+  }
+  if (retiring !== null) {
+    const r = retiring;
+    retiring = null;
+    destroyEntry(r, true);
+  }
+  if (revokedAppId !== null && spare !== null && spare.appId === revokedAppId) {
+    discardSpare();
   }
 }
 
-/** Discards the held spare if its app was revoked, version-changed, or superseded by a newer allowed version. */
+/** SH9, SH16: discards any held spare or retiring frame whose app was revoked, version-changed, or superseded. */
 export function syncSpareWithApps(listed: readonly App[]): void {
+  if (retiring !== null) {
+    const retiringMatch = listed.find(a => a.id === retiring!.appId);
+    if (retiringMatch === undefined || retiringMatch.version !== retiring.appVersion) {
+      const r = retiring;
+      retiring = null;
+      destroyEntry(r, true);
+    }
+  }
   if (spare === null) return;
   const match = listed.find(a => a.id === spare!.appId);
   const superseded = spare.entryId !== undefined && listed.some(a => a.entry === spare!.entryId && a.id !== spare!.appId);

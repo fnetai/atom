@@ -16,6 +16,7 @@ import { asWords } from "../wording";
 export function AppView({ opened: open }: { opened: Opened }) {
   const { app, atom, frame, back, mode, can_edit } = open;
   const boxRef = useRef<HTMLDivElement>(null);
+  const mountedBoxRef = useRef<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const left = frameLeft.value === frame;
@@ -26,14 +27,23 @@ export function AppView({ opened: open }: { opened: Opened }) {
   }, [frame]);
 
   useLayoutEffect(() => {
-    if (left) return;
+    if (left) {
+      if (mountedBoxRef.current !== null) {
+        detachBox(mountedBoxRef.current);
+        mountedBoxRef.current = null;
+      }
+      return;
+    }
+    mountedBoxRef.current = boxRef.current;
     mountOpened(open, boxRef.current);
   }, [frame, app.name, atom.name, mode, left]);
 
   useEffect(() => {
-    const box = boxRef.current;
     return () => {
-      if (box !== null) detachBox(box);
+      if (mountedBoxRef.current !== null) {
+        detachBox(mountedBoxRef.current);
+        mountedBoxRef.current = null;
+      }
     };
   }, []);
 

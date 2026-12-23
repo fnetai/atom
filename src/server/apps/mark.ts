@@ -116,7 +116,12 @@ async function looked(at: Letting, scope: string, digest: string | null, said: A
 }
 
 /** Retire every `app:*` mark under an entry via `SH16` `forgetApp`. */
-async function retireEntryAppMarks(kernel: KernelWriter, entryId: string, by?: ReturnType<typeof askedBy>): Promise<void> {
+async function retireEntryAppMarks(
+  kernel: KernelWriter,
+  entryId: string,
+  manifest: readonly BuiltinAppSpec[],
+  by?: ReturnType<typeof askedBy>,
+): Promise<void> {
   const marks: Atom[] = [];
   for (let from: string | undefined = "app:"; ; ) {
     const names = await kernel.namesOfChildren(entryId, 1000, from);
@@ -132,14 +137,14 @@ async function retireEntryAppMarks(kernel: KernelWriter, entryId: string, by?: R
     from = names.at(-1);
   }
   for (const m of marks) {
-    await forgetApp(kernel, m.id);
+    await forgetApp(kernel, m.id, manifest);
     await kernel.remove(m.id, by);
   }
 }
 
 /** FL14: disable a built-in app at the entry level so it stays disabled across restarts, upgrades, and rollbacks. */
-async function disableBuiltin(kernel: KernelWriter, asker: Asker, entry: Atom): Promise<void> {
-  await retireEntryAppMarks(kernel, entry.id, askedBy(asker));
+async function disableBuiltin(kernel: KernelWriter, asker: Asker, entry: Atom, manifest: readonly BuiltinAppSpec[]): Promise<void> {
+  await retireEntryAppMarks(kernel, entry.id, manifest, askedBy(asker));
   const there = await kernel.child(entry.id, BUILTIN_DISABLED_MARK);
   const doc = { name: BUILTIN_DISABLED_MARK, type: MARK, disabled: true };
   if (there === null) await kernel.create({ parent_id: entry.id, doc }, askedBy(asker));
@@ -283,7 +288,7 @@ export function letOpen(at: Letting): Handler {
         if (asker.how === "session") await at.proof(req, asker.user, body);
         return await changing(at.kernel, asker, async tx => {
           const { scope, entry, version } = await asked(tx, asker, params);
-          if (isSeedBuiltinScope(scope)) await disableBuiltin(tx, asker, entry);
+          if (isSeedBuiltinScope(scope)) await disableBuiltin(tx, asker, entry, manifest);
           else await mark(tx, asker, entry, version, null, manifest);
           return answer(await shownWhole(tx, asker, scope, entry, version));
         });

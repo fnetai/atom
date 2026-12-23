@@ -1,8 +1,8 @@
-// #297 Part 3 server tests: mode ("read" | "edit"), can_edit, exact single-atom scope,
-// separate walking read pool, Correction D (two tabs on one atom), Correction E (system atoms),
-// Correction F (leave 10 s expiry with injected clock, zero timers), Correction H (mode omitted vs
-// outside apps), spare frames (verified built-in only, 8 cap, atomic bind, fallback), modulepreload,
-// Origin: null pre-auth blocks, and per-app choices (SH12, SH15).
+// #297 Part 3 server tests (SH7–SH16, FL14, DI14, P18): mode ("read" | "edit"), can_edit,
+// exact single-atom scope, separate walking read pool, multi-tab isolation, system atoms,
+// POST /api/v1/apps/leave 10 s expiry (clock-driven, zero timers), omitted-mode vs outside-app
+// consent, spare frames (verified built-in only, 8 cap, atomic bind, fallback), modulepreload,
+// Origin: null pre-auth blocks, narrowed built-in grants, and per-app choices.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Id } from "../../contract/model";
@@ -228,7 +228,7 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     await atom?.stop();
   });
 
-  test("SH10, SH13, Correction E & H: mode read/edit, can_edit, system atoms, consent exemption strictly for verified shipped built-in", async () => {
+  test("SH10, SH13, P18, FL14: mode read/edit, can_edit, system atoms, consent exemption strictly for verified shipped built-in", async () => {
     // 1. Built-in @avioos/text with mode: "read" needs NO consent (even when atom holds children) and returns can_edit + exact: true.
     const rAdmin = await req(atom, "POST", `/api/v1/apps/${textAppId}/open`, {
       session: admin,
@@ -268,7 +268,7 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     expect(eMe.body.token.permissions).toEqual(["atom.get", "atom.edit"]);
     expect(eMe.body.token.exact).toBe(true);
 
-    // 4. Correction H: omitted mode on built-in keeps legacy behavior (requires consent because built-in has atom.edit).
+    // 4. SH10, SH13: omitted mode on built-in keeps legacy behavior (requires consent because built-in has atom.edit).
     const legacyBuiltin = await req(atom, "POST", `/api/v1/apps/${textAppId}/open`, {
       session: admin,
       body: { atom: textFileId },
@@ -276,7 +276,7 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     expect(legacyBuiltin.status).toBe(403);
     expect(legacyBuiltin.body.error).toBe("app.unconsented");
 
-    // 5. Correction E: system: true atom -> mode: "read" and mode: "edit" refused 403; omitted mode reports can_edit: false.
+    // 5. SH10, P18: system: true atom -> mode: "read" and mode: "edit" refused 403; omitted mode reports can_edit: false.
     const sysRead = await req(atom, "POST", `/api/v1/apps/${textAppId}/open`, {
       session: admin,
       body: { atom: systemTextId, mode: "read" },
@@ -298,7 +298,7 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     expect(sysLegacy.status).toBe(200);
     expect(sysLegacy.body.can_edit).toBe(false);
 
-    // 6. Threat #3 & Correction H: outside app with mode ALWAYS requires consent, even read-only leaf or same-name `@other/text`.
+    // 6. SH10, SH13: outside app with mode always requires consent, even read-only leaf or same-name `@other/text`.
     const extReadNoConsent = await req(atom, "POST", `/api/v1/apps/${outsideReadOnlyId}/open`, {
       session: admin,
       body: { atom: textFileId, mode: "read" },
@@ -410,7 +410,7 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     expect(scopeAllows(subtreeScope, childPlace, "atom.get")).toBe(true);
   });
 
-  test("Correction D & separate read pool: two tabs on one atom in all 4 orders, and walking 150 atoms never evicts an edit token", async () => {
+  test("SH10 separate read pool & multi-tab isolation: two tabs on one atom in all 4 orders, and walking 150 atoms never evicts an edit token", async () => {
     // All 4 orders on the same (app, atom) across two tabs:
     const pairs: Array<["read" | "edit", "read" | "edit"]> = [
       ["read", "read"],
@@ -456,7 +456,7 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     expect((await req(atom, "GET", `/api/v1/atoms/${textFileId}`, { bearer: readTokens.at(-1) })).status).toBe(200);
   });
 
-  test("Correction F & DI14: POST /api/v1/apps/leave ends both read and edit tokens 10 s later (clock-driven, zero timers)", async () => {
+  test("SH10, DI14: POST /api/v1/apps/leave ends both read and edit tokens 10 s later (clock-driven, zero timers)", async () => {
     const readOpen = await req(atom, "POST", `/api/v1/apps/${textAppId}/open`, {
       session: admin,
       body: { atom: textFileId, mode: "read" },
@@ -553,7 +553,7 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     expect((await req(atom, "GET", spares.at(-1)!)).status).toBe(200);
   });
 
-  test("SH12, SH15 per-app choices: newest version wins, choice survives version replacement, and { default_for: [] } keeps consents", async () => {
+  test("SH12, SH15 per-app choices: newest version wins (strict weak ordering & semver prereleases), choice survives version replacement, and { default_for: [] } keeps consents", async () => {
     const typesFolder = (await atom.kernel.byUrn("types"))!;
     expect(
       (
@@ -563,9 +563,12 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
         })
       ).status,
     ).toBe(201);
-    const v1 = await publishOutsideApp(atom, admin, "@choice", "notes", "1.0.0", ["note.p3"], ["atom.get", "atom.edit"]);
-    const v2 = await publishOutsideApp(atom, admin, "@choice", "notes", "2.0.0", ["note.p3"], ["atom.get", "atom.edit"]);
+    // Publish X@1.0.0-alpha.2 (t=1), Y@1.0.0 (t=2), X@1.0.0-alpha.10 (t=3), X@2.0.0 (t=4) to verify
+    // strict weak ordering (no cycle with Y in between) and G3 numeric prerelease ordering.
+    const v1 = await publishOutsideApp(atom, admin, "@choice", "notes", "1.0.0-alpha.2", ["note.p3"], ["atom.get", "atom.edit"]);
     const other = await publishOutsideApp(atom, admin, "@choice", "alt", "1.0.0", ["note.p3"], ["atom.get"]);
+    const vPre10 = await publishOutsideApp(atom, admin, "@choice", "notes", "1.0.0-alpha.10", ["note.p3"], ["atom.get", "atom.edit"]);
+    const v2 = await publishOutsideApp(atom, admin, "@choice", "notes", "2.0.0", ["note.p3"], ["atom.get", "atom.edit"]);
 
     const noteId = (
       await req(atom, "POST", "/api/v1/atoms", {
@@ -573,6 +576,11 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
         body: { parent_id: adminDirId, doc: { name: "n1", type: "note.p3" } },
       })
     ).body.id as Id;
+
+    // Before any user choice: all versions of `@choice/notes` group at its earliest mark (t=1, before `alt` at t=2),
+    // ordered strictly newest-version-first: 2.0.0 > 1.0.0-alpha.10 > 1.0.0-alpha.2, then `alt`.
+    const initialForNote = await req(atom, "GET", `/api/v1/apps?for=${noteId}`, { session: admin });
+    expect((initialForNote.body.apps as Array<{ id: Id }>).map(a => a.id)).toEqual([v2.markId, vPre10.markId, v1.markId, other.markId]);
 
     // Grant consent to v2 on noteId.
     const opened = await req(atom, "POST", `/api/v1/apps/${v2.markId}/open`, {
@@ -584,10 +592,11 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     // Choose `@choice/notes` (via v1's mark ID) for `note.p3`: choice is stored by entry ID, and newest version (2.0.0) wins!
     expect((await req(atom, "PUT", `/api/v1/me/apps/${v1.markId}`, { session: admin, body: { default_for: ["note.p3"] } })).status).toBe(200);
     let forNote = await req(atom, "GET", `/api/v1/apps?for=${noteId}`, { session: admin });
-    expect((forNote.body.apps as Array<{ id: Id; version: string }>).slice(0, 2).map(a => a.id)).toEqual([v2.markId, v1.markId]);
+    expect((forNote.body.apps as Array<{ id: Id; version: string }>).slice(0, 3).map(a => a.id)).toEqual([v2.markId, vPre10.markId, v1.markId]);
 
-    // Revoke v1 while v2 remains: choice MUST survive!
-    expect((await req(atom, "PUT", "/api/v1/registry/@choice/notes/1.0.0/app", { session: admin, body: { app: false } })).status).toBe(200);
+    // Revoke v1 and vPre10 while v2 remains: choice MUST survive!
+    expect((await req(atom, "PUT", "/api/v1/registry/@choice/notes/1.0.0-alpha.2/app", { session: admin, body: { app: false } })).status).toBe(200);
+    expect((await req(atom, "PUT", "/api/v1/registry/@choice/notes/1.0.0-alpha.10/app", { session: admin, body: { app: false } })).status).toBe(200);
     forNote = await req(atom, "GET", `/api/v1/apps?for=${noteId}`, { session: admin });
     expect((forNote.body.apps as Array<{ id: Id }>)[0]!.id).toBe(v2.markId);
 
@@ -632,6 +641,43 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
       expect((await choices(up.kernel, root.id)).get("atom.file.text")).toBe(entry.id);
     } finally {
       await up.stop();
+    }
+  });
+
+  test("SH6, SH10, FL14: admin narrowing built-in grants to omit atom.get blocks mode: edit from re-granting atom.get", async () => {
+    const narrowAtom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, { terminal: false });
+    try {
+      const setup = await req(narrowAtom, "POST", "/api/v1/setup", {
+        body: { code: narrowAtom.gate.setup!.code, name: "admin@atom.test", password: ADMIN_PASS },
+        headers: { origin: narrowAtom.origin },
+      });
+      const sess = await createSession(narrowAtom, setup.body.user.id as Id);
+      const dir = (await req(narrowAtom, "GET", "/api/v1/me", { session: sess })).body.directory as Id;
+      const doc = (
+        await req(narrowAtom, "POST", "/api/v1/atoms", {
+          session: sess,
+          body: { parent_id: dir, doc: { name: "narrow.txt", type: "atom.file.text", text: "secret" } },
+        })
+      ).body.id as Id;
+      const textInfo = (
+        (await req(narrowAtom, "GET", "/api/v1/apps", { session: sess })).body.apps as Array<{ id: Id; scope: string; name: string; version: string }>
+      ).find(a => a.scope === "@avioos" && a.name === "text")!;
+
+      // Admin narrows @avioos/text grants to ["atom.edit"] only (stripping "atom.get").
+      const narrowRes = await req(narrowAtom, "PUT", `/api/v1/registry/@avioos/text/${textInfo.version}/app`, {
+        session: sess,
+        body: { app: true, opens: ["atom.file", "atom.file.text"], grants: ["atom.edit"], defaults: ["atom.file", "atom.file.text"], current: ADMIN_PASS },
+      });
+      expect(narrowRes.status).toBe(200);
+      const refreshed = (
+        (await req(narrowAtom, "GET", "/api/v1/apps", { session: sess })).body.apps as Array<{ id: Id; scope: string; name: string }>
+      ).find(a => a.scope === "@avioos" && a.name === "text")!;
+
+      // Opening with mode: "read" or mode: "edit" MUST refuse 403 (never re-granting stripped atom.get).
+      expect((await req(narrowAtom, "POST", `/api/v1/apps/${refreshed.id}/open`, { session: sess, body: { atom: doc, mode: "read" } })).status).toBe(403);
+      expect((await req(narrowAtom, "POST", `/api/v1/apps/${refreshed.id}/open`, { session: sess, body: { atom: doc, mode: "edit" } })).status).toBe(403);
+    } finally {
+      await narrowAtom.stop();
     }
   });
 });

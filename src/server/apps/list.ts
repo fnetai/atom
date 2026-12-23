@@ -43,20 +43,38 @@ export async function appsFor(kernel: KernelReader, apps: App[], atom: Atom, cho
   const ordered: App[] = [];
   for (const type of await typesOf(kernel, atom)) {
     const these = apps.filter(app => app.let.opens.includes(type) && !ordered.includes(app));
-    these.sort((a, b) => {
-      const rDiff = rank(a, type) - rank(b, type);
-      if (rDiff !== 0) return rDiff;
-      if (a.entry.id === b.entry.id) {
-        const vDiff = compareVersionsDesc(a.version.name, b.version.name);
-        if (vDiff !== 0) return vDiff;
-        const tDiff = b.mark.created_at.localeCompare(a.mark.created_at);
-        if (tDiff !== 0) return tDiff;
-        return Buffer.compare(Buffer.from(a.mark.id), Buffer.from(b.mark.id));
+    // Compute per-entry earliest (created_at, id) within each rank so the comparator is a strict weak ordering
+    // (entries never split or form cycles when multiple versions of one app tie with another app).
+    const earliest = new Map<string, { at: string; id: string }>();
+    for (const app of these) {
+      const key = `${rank(app, type)}:${app.entry.id}`;
+      const cur = earliest.get(key);
+      if (
+        cur === undefined ||
+        app.mark.created_at < cur.at ||
+        (app.mark.created_at === cur.at && Buffer.compare(Buffer.from(app.mark.id), Buffer.from(cur.id)) < 0)
+      ) {
+        earliest.set(key, { at: app.mark.created_at, id: app.mark.id });
       }
-      return (
-        a.mark.created_at.localeCompare(b.mark.created_at) ||
-        Buffer.compare(Buffer.from(a.mark.id), Buffer.from(b.mark.id))
-      );
+    }
+    these.sort((a, b) => {
+      const ra = rank(a, type);
+      const rb = rank(b, type);
+      if (ra !== rb) return ra - rb;
+      if (a.entry.id !== b.entry.id) {
+        const ea = earliest.get(`${ra}:${a.entry.id}`)!;
+        const eb = earliest.get(`${rb}:${b.entry.id}`)!;
+        const atDiff = ea.at.localeCompare(eb.at);
+        if (atDiff !== 0) return atDiff;
+        const idDiff = Buffer.compare(Buffer.from(ea.id), Buffer.from(eb.id));
+        if (idDiff !== 0) return idDiff;
+        return Buffer.compare(Buffer.from(a.entry.id), Buffer.from(b.entry.id));
+      }
+      const vDiff = compareVersionsDesc(a.version.name, b.version.name);
+      if (vDiff !== 0) return vDiff;
+      const tDiff = b.mark.created_at.localeCompare(a.mark.created_at);
+      if (tDiff !== 0) return tDiff;
+      return Buffer.compare(Buffer.from(a.mark.id), Buffer.from(b.mark.id));
     });
     ordered.push(...these);
   }

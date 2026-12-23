@@ -97,6 +97,9 @@ export async function copyAtom(
   const hidden = await out(tx);
 
   // Destination permission check.
+  if (asker.scope?.exact === true) {
+    throw new AtomError("permission.denied", to === null ? "system.create" : "atom.create");
+  }
   if (to === null) {
     await mayDo(tx, asker, "system.create", (await tx.byUrn("system"))!);
   } else {

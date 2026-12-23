@@ -720,7 +720,7 @@ export async function matchChanges(
             const parentWatchers = byAtom.get(targetPlace.parent_id);
             if (parentWatchers !== undefined) {
               for (const w of parentWatchers) {
-                if (w.selfOnly || change.number <= w.since) continue;
+                if (w.selfOnly || w.scope?.exact === true || change.number <= w.since) continue;
                 const dirty = dirties.get(w)!;
                 if (dirty.reset || dirty.atoms.has(targetPlace.parent_id)) continue;
                 const conn = conns.get(w)!;
@@ -922,7 +922,7 @@ export async function matchChanges(
         const parentWatchers = byAtom.get(change.parent_id);
         if (parentWatchers !== undefined) {
           for (const w of parentWatchers) {
-            if (w.selfOnly || change.number <= w.since) continue;
+            if (w.selfOnly || w.scope?.exact === true || change.number <= w.since) continue;
             const dirty = dirties.get(w)!;
             if (dirty.reset || dirty.atoms.has(change.parent_id)) continue;
             const conn = conns.get(w)!;
@@ -950,7 +950,7 @@ export async function matchChanges(
         const isRoot = subId === change.id;
         const chain = isRoot ? [] : change.path.slice(i + 1);
         for (const w of subWatchers) {
-          if (change.number <= w.since) continue;
+          if (w.scope?.exact === true || change.number <= w.since) continue;
           const dirty = dirties.get(w)!;
           if (dirty.reset || dirty.subtrees.has(subId)) continue;
           const conn = conns.get(w)!;
@@ -1048,7 +1048,7 @@ export async function matchChanges(
         if (subWatchers === undefined) continue;
         const chain = subId === change.id ? [] : change.path.slice(i + 1);
         for (const w of subWatchers) {
-          if (change.number <= w.since) continue;
+          if (w.scope?.exact === true || change.number <= w.since) continue;
           const dirty = dirties.get(w)!;
           if (dirty.reset || dirty.subtrees.has(subId)) continue;
           const conn = conns.get(w)!;
@@ -1107,7 +1107,7 @@ export async function matchChanges(
           const oldParentWatchers = byAtom.get(change.from.parent_id);
           if (oldParentWatchers !== undefined) {
             for (const w of oldParentWatchers) {
-              if (w.selfOnly || change.number <= w.since) continue;
+              if (w.selfOnly || w.scope?.exact === true || change.number <= w.since) continue;
               const dirty = dirties.get(w)!;
               if (dirty.reset || dirty.atoms.has(change.from.parent_id)) continue;
               const conn = conns.get(w)!;
@@ -1210,7 +1210,7 @@ export async function matchChanges(
         const parentWatchers = byAtom.get(change.parent_id);
         if (parentWatchers !== undefined) {
           for (const w of parentWatchers) {
-            if (w.selfOnly || change.number <= w.since) continue;
+            if (w.selfOnly || w.scope?.exact === true || change.number <= w.since) continue;
             const dirty = dirties.get(w)!;
             if (dirty.reset || dirty.atoms.has(change.parent_id)) continue;
             const conn = conns.get(w)!;
@@ -1229,7 +1229,7 @@ export async function matchChanges(
         if (subWatchers === undefined) continue;
         const chain = change.path.slice(i + 1, change.path.length - 1);
         for (const w of subWatchers) {
-          if (change.number <= w.since) continue;
+          if (w.scope?.exact === true || change.number <= w.since) continue;
           const dirty = dirties.get(w)!;
           if (dirty.reset || dirty.subtrees.has(subId)) continue;
           const conn = conns.get(w)!;
@@ -1354,7 +1354,7 @@ export async function matchChanges(
     for (const hostId of hostIds) {
       const existing = w.gatewayEntries.get(hostId);
       if (!existing) continue;
-      const cacheKey = JSON.stringify([w.user, w.scope?.permissions ?? null, w.scope?.atoms ?? null, hostId]);
+      const cacheKey = JSON.stringify([w.user, w.scope?.permissions ?? null, w.scope?.atoms ?? null, w.scope?.exact === true, hostId]);
       const cached = rescanCache.get(cacheKey);
       if (cached) {
         w.gatewayEntries.set(hostId, cached);

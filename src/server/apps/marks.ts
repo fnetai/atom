@@ -6,6 +6,7 @@ import { authorOf } from "../agents/seen";
 import type { Atom, Id } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
 import { marked, markName, registryOf } from "../registry/places";
+import { order as orderVersion, readVersion } from "../registry/versions";
 import { memberOfAdministrators } from "../store/users";
 import {
   BUILTIN_APPS,
@@ -134,25 +135,15 @@ export async function isShippedBuiltin(
   return versionMatchesBuiltinManifest(app.version, spec) && markMatchesBuiltinManifest(app.let, spec, narrowed);
 }
 
-/** #297 (SH12): compares two version strings newest-first (semver numeric major.minor.patch desc, prerelease/lexicographic tie-break). */
+/** #297 (SH12): compares two version strings newest-first using Atom's strict G3 semver ordering (`registry/versions.ts`). */
 export function compareVersionsDesc(a: string, b: string): number {
-  const parse = (v: string) => {
-    const [core, pre = ""] = v.split("-", 2);
-    const nums = core!.split(".").map(part => (/^\d+$/.test(part) ? Number(part) : Number.NaN));
-    return { nums, pre, valid: nums.length >= 1 && nums.every(n => Number.isFinite(n)) };
-  };
-  const pa = parse(a);
-  const pb = parse(b);
-  if (pa.valid && pb.valid) {
-    const len = Math.max(pa.nums.length, pb.nums.length);
-    for (let i = 0; i < len; i++) {
-      const diff = (pb.nums[i] ?? 0) - (pa.nums[i] ?? 0);
-      if (diff !== 0) return diff;
-    }
-    // Release (no prerelease) beats prerelease.
-    if (pa.pre === "" && pb.pre !== "") return -1;
-    if (pa.pre !== "" && pb.pre === "") return 1;
-    if (pa.pre !== pb.pre) return pb.pre.localeCompare(pa.pre);
+  const va = readVersion(a);
+  const vb = readVersion(b);
+  if (va !== null && vb !== null) {
+    const diff = orderVersion(vb, va);
+    if (diff !== 0) return diff;
+  } else if (va !== null || vb !== null) {
+    return va !== null ? -1 : 1;
   }
   return b.localeCompare(a);
 }
