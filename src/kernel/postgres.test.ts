@@ -1369,7 +1369,7 @@ try {
         expect((await k.listBin(rootUser.id, nowMs)).entries.map(e => e.id)).toEqual(["pg-bin-1"]);
         expect((await k.binGrants("pg-bin-1")).length).toBe(3);
         // Draft & opened kept while in Bin!
-        expect((await k.getDraft(rootUser.id, child1.id))?.text).toBe("concurrent draft");
+        expect((await k.getDraft(rootUser.id, child1.id))?.text).toBe(unicodeDraft);
         // CL2 parity: binAtomIds returns unexpired binned IDs for matching owner(s) alone.
         expect([...(await k.binAtomIds([rootUser.id], [child1.id, "not-there"], nowMs))]).toEqual([child1.id]);
         expect([...(await k.binAtomIds([rootUser.id, null], [child1.id, folder.id], nowMs))].sort()).toEqual([child1.id, folder.id].sort());
