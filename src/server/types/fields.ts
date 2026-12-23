@@ -32,7 +32,13 @@ function ofKind(value: Json, kind: string): boolean {
  * not the one who asks may see what it names, and the answer does not say whether the atom is
  * missing or of another type. `spared` are fields not asked T5 (A49).
  */
-export async function checkFields(kernel: KernelReader, doc: JsonObject, rules: PathRule[], spared: Set<string> = new Set()): Promise<void> {
+export async function checkFields(
+  kernel: KernelReader,
+  doc: JsonObject,
+  rules: PathRule[],
+  spared: Set<string> = new Set(),
+  incomingTypes?: ReadonlyMap<string, string>,
+): Promise<void> {
   for (const rule of rules) {
     const field = fieldAt(doc, rule.parts);
     if (!field.there) {
@@ -41,10 +47,53 @@ export async function checkFields(kernel: KernelReader, doc: JsonObject, rules: 
     }
     if (rule.ref) {
       if (spared.has(rule.name)) continue;
-      const named = typeof field.value === "string" ? await kernel.get(field.value) : null;
-      if (named === null || !(await isA(kernel, named.type, rule.type))) throw refused("T5", { field: rule.name });
+      let targetType: string | null = null;
+      if (typeof field.value === "string") {
+        targetType = incomingTypes?.get(field.value) ?? (await kernel.place(field.value))?.type ?? null;
+      }
+      if (targetType === null || !(await isA(kernel, targetType, rule.type))) throw refused("T5", { field: rule.name });
     } else if (!ofKind(field.value!, rule.type)) {
       throw refused("T4", { field: rule.name });
     }
   }
+}
+
+/** #297: rewrites string `ref: true` fields (and `doc.links[].target_id`) whose targets lie inside `idMap`. */
+export function rewriteRefsInDoc(doc: JsonObject, rules: readonly PathRule[], idMap: ReadonlyMap<string, string>): JsonObject {
+  let out: JsonObject = doc;
+  const clonePath = (obj: JsonObject, parts: readonly string[], nextVal: string): JsonObject => {
+    if (parts.length === 1) {
+      return { ...obj, [parts[0]!]: nextVal };
+    }
+    const head = parts[0]!;
+    const child = obj[head];
+    if (!isObject(child)) return obj;
+    return { ...obj, [head]: clonePath(child, parts.slice(1), nextVal) };
+  };
+  for (const rule of rules) {
+    if (!rule.ref) continue;
+    const field = fieldAt(out, rule.parts);
+    if (field.there && typeof field.value === "string") {
+      const mapped = idMap.get(field.value);
+      if (mapped !== undefined) {
+        out = clonePath(out, rule.parts, mapped);
+      }
+    }
+  }
+  // Also rewrite `doc.links[].target_id` if present (FL17 wiki-links).
+  if (Array.isArray(out.links)) {
+    let changed = false;
+    const nextLinks = out.links.map(entry => {
+      if (isObject(entry) && typeof entry.target_id === "string") {
+        const mapped = idMap.get(entry.target_id);
+        if (mapped !== undefined) {
+          changed = true;
+          return { ...entry, target_id: mapped };
+        }
+      }
+      return entry;
+    });
+    if (changed) out = { ...out, links: nextLinks };
+  }
+  return out;
 }

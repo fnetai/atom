@@ -7,6 +7,7 @@ import type { AgentTrailLimits, Kernel, WriteTx } from "../../kernel/kernel";
 import { type Asker, asAllowedAgent, askedBy, may } from "../asker";
 import type { AskerOf } from "../atoms";
 import { bodyOf, createAtom, moveAtom, OTHER_BODY_LIMIT, removeAtom, updateAtom } from "../changes";
+import { copyAtom } from "../copy";
 import type { Flows } from "../flows/pool";
 import { resolveGatewayFlow, runGatewayFlow, type RunningFlow } from "../gateway/answers";
 import type { Gateway } from "../gateway/written";
@@ -223,6 +224,39 @@ async function executeOneAnswer(
       ) {
         return { kind: "stale", body: await markEnd("stale") };
       }
+      if (typeof args.copy_from === "string") {
+        const sourceId = String(snap.source_id);
+        const source = await tx.get(sourceId);
+        const summary = source === null ? null : await tx.subtreeSummary(sourceId, HELD_SUBTREE_COUNT_CAP);
+        if (
+          source === null ||
+          summary === null ||
+          source.revision !== Number(snap.source_revision) ||
+          (snap.source_path !== undefined && source.path.join("/") !== String(snap.source_path)) ||
+          summary.count !== Number(snap.source_count) ||
+          summary.more !== Boolean(snap.source_more) ||
+          summary.newestChange !== Number(snap.source_newest_change)
+        ) {
+          return { kind: "stale", body: await markEnd("stale") };
+        }
+        try {
+          const made = await tx.transaction(async subTx => {
+            const copyBody: JsonObject = {
+              parent_id: parentId,
+              ...(typeof args.name === "string" ? { name: args.name } : {}),
+            };
+            const res = await copyAtom(subTx, agentAsker, gateway, args.copy_from as Id, copyBody, undefined, { now, limits: at.agentTrailLimits });
+            if ("status" in res) throw new AtomError("store.failed", "allowed copy must not re-hold");
+            return res;
+          }, askedBy(agentAsker));
+          return { kind: "ok", body: await markEnd("done", { result: { id: made.id } }) };
+        } catch (error) {
+          if (error instanceof AtomError && (STATUS[error.code] ?? 500) < 500) {
+            return { kind: "ok", body: await markEnd("failed", { failure: error.code }) };
+          }
+          throw error;
+        }
+      }
       try {
         const made = await tx.transaction(async subTx => {
           const res = await createAtom(subTx, agentAsker, gateway, args, undefined, { now, limits: at.agentTrailLimits });
@@ -313,7 +347,7 @@ async function executeOneAnswer(
           if ("status" in res) throw new AtomError("store.failed", "allowed delete must not re-hold");
           return res;
         }, askedBy(agentAsker));
-        return { kind: "ok", body: await markEnd("done", { result: { removed: removed.removed } }) };
+        return { kind: "ok", body: await markEnd("done", { result: { removed: removed.removed, bin: removed.bin } }) };
       } catch (error) {
         if (error instanceof AtomError && (STATUS[error.code] ?? 500) < 500) {
           return { kind: "ok", body: await markEnd("failed", { failure: error.code }) };

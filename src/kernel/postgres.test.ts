@@ -11,11 +11,14 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { contract } from "../../contract";
 import { AtomError, type Id, type Model } from "../../contract/model";
+import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { exportStore, importStore } from "../cli/export";
 import type { ProfileEnv } from "../cli/profiles";
 import { asModel, Kernel, SqliteKernel } from "./kernel";
 import { parsePostgresUrl } from "./pg-url";
 import { FORMAT } from "./store";
+
+const seedFile = Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url));
 
 const PG_URL = process.env.AVIOOS_TEST_POSTGRES?.trim() ?? "";
 
@@ -307,7 +310,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
-        await raw.unsafe("DROP TABLE IF EXISTS agent_trail, agent_reads");
+        await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
         await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via");
         await raw.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
       } finally {
@@ -373,7 +376,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       const stray = new SQL(parsePostgresUrl(url));
       try {
         await stray`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
-        await stray.unsafe("DROP TABLE IF EXISTS agent_trail, agent_reads");
+        await stray.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
         await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via");
         await stray.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
         expect(await catchCode(() => Kernel.open(url, { upgradeCopy: oldFormat }))).toBe("store.failed");
@@ -396,7 +399,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`UPDATE store SET value = '10' WHERE name = 'format'`;
-        await raw.unsafe("DROP TABLE IF EXISTS agent_trail, agent_reads");
+        await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
       } finally {
         await raw.close();
       }
@@ -1235,6 +1238,228 @@ try {
           await raw.close();
         }
       } finally {
+        await k.close();
+      }
+    });
+  });
+
+  test("#297 Format 14 PG parity: upgrade 13->14, lock-free draft/opened, childrenAsLight, and Bin/BulkSubtree", async () => {
+    await withFreshDb(async url => {
+      // 1) Simulate Format 13 -> 14 upgrade with AVIOOS_UPGRADE_COPY=13.
+      const initK = await Kernel.open(url);
+      await loadSnapshot(asModel(initK), await readSnapshot(seedFile));
+      const rootUser = (await initK.byUrn("user/root"))!;
+      const rootDir = (await initK.byUrn("userdir/root"))!;
+      const folder = await initK.create({ parent_id: rootDir.id, doc: { name: "PgBox", type: "atom.folder" } }, rootUser.id);
+      const child1 = await initK.create({ parent_id: folder.id, doc: { name: "PgNote1", type: "atom", body: "hello postgres" } }, rootUser.id);
+      const child2 = await initK.create({ parent_id: folder.id, doc: { name: "PgNote2", type: "atom", body: "second note" } }, rootUser.id);
+      await initK.close();
+
+      const raw = new SQL(parsePostgresUrl(url));
+      try {
+        await raw`UPDATE store SET value = '13' WHERE name = 'format'`;
+        await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin");
+      } finally {
+        await raw.close();
+      }
+
+      // Unacknowledged fails; AVIOOS_UPGRADE_COPY=13 upgrades cleanly to Format 14!
+      expect(await catchCode(() => Kernel.open(url))).toBe("store.failed");
+      const k = await Kernel.open(url, { upgradeCopy: 13 });
+      const k2 = await Kernel.open(url);
+      try {
+        // 2) `childrenAsLight` returns light rows without `doc`/`config`.
+        const light = await k.childrenAsLight(rootUser.id, "atom.list", folder.id, { limit: 10 }, "atom.get");
+        expect(light.atoms.map(a => a.name)).toEqual(["PgNote1", "PgNote2"]);
+        expect("doc" in (light.atoms[0] as unknown as Record<string, unknown>)).toBe(false);
+        expect("config" in (light.atoms[0] as unknown as Record<string, unknown>)).toBe(false);
+
+        // 3) `putDraft`, `deleteDraft`, and `recordOpened` execute OUTSIDE `STORE_WRITE_LOCK`!
+        // Hold `STORE_WRITE_LOCK` in `k` while `k2` writes draft + opened concurrently without blocking!
+        let releaseLock!: () => void;
+        let lockHeld!: () => void;
+        const heldPromise = new Promise<void>(r => { lockHeld = r; });
+        const releasePromise = new Promise<void>(r => { releaseLock = r; });
+        const txHolder = k.transaction(async tx => {
+          await tx.update(child1.id, { doc: { ...child1.doc, note: "holding lock" } }, rootUser.id);
+          lockHeld();
+          await releasePromise;
+        }, rootUser.id);
+
+        await heldPromise;
+        const nowMs = Date.now();
+        await k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, text: "concurrent draft", at: nowMs });
+        await k2.putDraft({ userId: rootUser.id, atomId: child2.id, app: "@avioos/editor", revision: 1, text: "to delete", at: nowMs });
+        expect(await k2.deleteDraft(rootUser.id, child2.id)).toBe(true);
+        await k2.recordOpened([{ userId: rootUser.id, atomId: child1.id, at: nowMs }]);
+        expect((await k2.getDraft(rootUser.id, child1.id))?.text).toBe("concurrent draft");
+        expect(await k2.getDraft(rootUser.id, child2.id)).toBeNull();
+        expect((await k2.listOpened(rootUser.id)).map(o => o.atomId)).toEqual([child1.id]);
+        // CL2 parity: raw NUL in draft text refused with input.invalid.
+        expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, text: "bad\u0000", at: nowMs }))).toBe("input.invalid");
+        releaseLock();
+        await txHolder;
+
+        // Verify LIGHT_ATOM_SQL_PG uses Index Scan on atom_pkey (no Seq Scan).
+        const rawPlan = new SQL(parsePostgresUrl(url));
+        const nodeTypesOf = (plan: Record<string, unknown>): string[] => {
+          const out: string[] = [];
+          if (typeof plan["Node Type"] === "string") out.push(plan["Node Type"]);
+          if (Array.isArray(plan.Plans)) {
+            for (const sub of plan.Plans) out.push(...nodeTypesOf(sub as Record<string, unknown>));
+          }
+          return out;
+        };
+        try {
+          const [pLight] = await rawPlan<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }[]>`
+            EXPLAIN (FORMAT JSON)
+            SELECT id, parent_id, path, name, type, system, updated_at, updated_by, updated_via
+            FROM atom
+            WHERE id = ANY(${rawPlan.array([child1.id, child2.id], "TEXT")}::text[])
+          `;
+          const lightNodes = nodeTypesOf(pLight!["QUERY PLAN"][0]!.Plan);
+          expect(lightNodes.some(t => t.includes("Index"))).toBe(true);
+          expect(lightNodes).not.toContain("Seq Scan");
+        } finally {
+          await rawPlan.close();
+        }
+
+        // 4) Move subtree to Bin (`moveToBin`) WITH non-empty `grants`, list/read Bin, and restore via `insertBulkSubtree` (1 `created` change, `atoms: 3`).
+        const adminsGroup = (await k.byUrn("group/administrators"))!.id;
+        const ownerRole = (await k.byUrn("role/owner"))!.id;
+        const stats = await k.subtreeBinStats(folder.id, 5000, 32 * 1024 * 1024);
+        expect(stats?.atoms).toBe(3);
+        const moved = await k.moveToBin({
+          atomId: folder.id,
+          binId: "pg-bin-1",
+          ownerId: rootUser.id,
+          by: rootUser.id,
+          byVia: null,
+          byAllowedBy: null,
+          fromParent: rootDir.id,
+          name: folder.name,
+          rootId: folder.id,
+          rootType: folder.type,
+          at: nowMs,
+          atoms: stats!.atoms,
+          bytes: stats!.bytes,
+          grants: [
+            { atomId: folder.id, kind: "list", principalId: "", roleId: "" },
+            { atomId: folder.id, kind: "group", principalId: adminsGroup, roleId: ownerRole },
+            { atomId: folder.id, kind: "user", principalId: rootUser.id, roleId: ownerRole },
+          ],
+          shareCount: 1,
+          asked: rootUser.id,
+        });
+        expect(moved.removed).toBe(3);
+        expect((await k.listBin(rootUser.id, nowMs)).entries.map(e => e.id)).toEqual(["pg-bin-1"]);
+        expect((await k.binGrants("pg-bin-1")).length).toBe(3);
+        // Draft & opened kept while in Bin!
+        expect((await k.getDraft(rootUser.id, child1.id))?.text).toBe("concurrent draft");
+
+        const rows = await k.binAtoms("pg-bin-1");
+        expect(rows.length).toBe(3);
+        const beforeChange = (await k.changes(Number.MAX_SAFE_INTEGER)).last;
+        await k.insertBulkSubtree({
+          atoms: rows.map(r => ({
+            id: r.id,
+            parent_id: r.parent_id,
+            path: r.path,
+            name: r.name,
+            type: r.type,
+            system: r.system,
+            doc: JSON.parse(r.doc),
+            docText: r.doc,
+            config: r.config === null ? null : JSON.parse(r.config),
+            configText: r.config,
+            urn: r.urn,
+            revision: r.id === folder.id ? r.revision + 1 : r.revision,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+            created_by: r.created_by,
+            updated_by: r.updated_by,
+            created_via: r.created_via,
+            updated_via: r.updated_via,
+          })),
+          grants: [
+            {
+              atomId: folder.id,
+              grants: [
+                { kind: "group", principalId: adminsGroup, roleId: ownerRole },
+                { kind: "user", principalId: rootUser.id, roleId: ownerRole },
+              ],
+            },
+          ],
+          rootId: folder.id,
+          by: rootUser.id,
+          deleteBinId: "pg-bin-1",
+        });
+        const afterChanges = (await k.changes(beforeChange)).changes;
+        expect(afterChanges.length).toBe(1);
+        expect(afterChanges[0]!.kind).toBe("created");
+        expect(afterChanges[0]!.atoms).toBe(3);
+        expect((await k.get(folder.id))?.revision).toBe(folder.revision + 1);
+        expect((await k.get(child2.id))?.name).toBe("PgNote2");
+        const rbacFolder = (await k.byUrn("rbac"))!;
+        expect(await k.child(rbacFolder.id, folder.id)).not.toBeNull();
+
+        // 4b) #297: `canMany` and `binGrantSnapshot` match single `can` / grant lists on PostgreSQL.
+        const snap = await k.binGrantSnapshot([folder.id, child1.id]);
+        expect(snap.map(g => `${g.atomId}:${g.kind}:${g.principalId}`).sort()).toEqual(
+          [
+            `${folder.id}:list:`,
+            `${folder.id}:group:${adminsGroup}`,
+            `${folder.id}:user:${rootUser.id}`,
+          ].sort(),
+        );
+        const perms = ["atom.get", "atom.delete", "system.get"];
+        const checkIds = [folder.id, child1.id, "missing-pg-id"];
+        const bulk = await k.canMany(rootUser.id, perms, checkIds);
+        for (const aid of checkIds) {
+          for (const perm of perms) {
+            expect(bulk.get(aid)?.has(perm) ?? false).toBe(await k.can(rootUser.id, perm, aid));
+          }
+        }
+
+        // 5) Transfer Bin to admin + expired purge removes drafts/opened too.
+        await k.moveToBin({
+          atomId: folder.id,
+          binId: "pg-bin-2",
+          ownerId: rootUser.id,
+          by: rootUser.id,
+          byVia: null,
+          byAllowedBy: null,
+          fromParent: rootDir.id,
+          name: folder.name,
+          rootId: folder.id,
+          rootType: folder.type,
+          at: nowMs,
+          atoms: 3,
+          bytes: stats!.bytes,
+          grants: [],
+          shareCount: 0,
+          asked: rootUser.id,
+        });
+        expect(await k.transferBinToAdmin(rootUser.id)).toBe(1);
+        const adminList = await k.listBin(null, nowMs);
+        expect(adminList.entries[0]?.wasOwner).toBe(rootUser.id);
+        const purged = await k.purgeExpiredBinStep(nowMs + 31 * 24 * 60 * 60 * 1000);
+        expect(purged.purgedEntries).toBe(1);
+        expect(await k.getDraft(rootUser.id, child1.id)).toBeNull();
+        expect(await k.listOpened(rootUser.id)).toEqual([]);
+
+        // 6) ST12: putDraft, deleteDraft, and recordOpened refuse with `store.too_new` if store format advances.
+        const bump = new SQL(parsePostgresUrl(url));
+        try {
+          await bump`UPDATE store SET value = ${String(FORMAT + 1)} WHERE name = 'format'`;
+        } finally {
+          await bump.close();
+        }
+        expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, text: "late", at: nowMs }))).toBe("store.too_new");
+        expect(await catchCode(() => k2.deleteDraft(rootUser.id, child1.id))).toBe("store.too_new");
+        expect(await catchCode(() => k2.recordOpened([{ userId: rootUser.id, atomId: child1.id, at: nowMs }]))).toBe("store.too_new");
+      } finally {
+        await k2.close();
         await k.close();
       }
     });

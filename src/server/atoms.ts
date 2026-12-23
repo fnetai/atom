@@ -3,10 +3,11 @@
 // may see and not do (W4), and never reaches what is in the folders of signing in (W14).
 
 import type { Atom, Id, PageAs, PageRequest } from "../../contract/model";
-import type { Kernel, KernelReader, ReadTx } from "../kernel/kernel";
+import type { Kernel, KernelReader, LightAtom, LightPageAs, ReadTx } from "../kernel/kernel";
 import { may, within, type Asker } from "./asker";
 import { answer, failure, type Params, type Routes } from "./serve";
 import { type AgentReads } from "./agents/reads";
+import { isActiveAdministrator } from "./activity/access";
 import { type Seen, seenBy } from "./agents/seen";
 
 /** A35, W14: the folders whose content no request about atoms reaches, by their urns. */
@@ -120,13 +121,83 @@ async function listable(kernel: KernelReader, asker: Asker, id: Id): Promise<Res
   return null;
 }
 
+/** #297: lightweight listing reading zero `doc`/`config` columns (`?fields=light`). */
+async function listedLight(page: LightPageAs, kernel: KernelReader, asker: Asker, top: Id | null, agentReads?: AgentReads): Promise<Response> {
+  const hidden = await out(kernel);
+  const scope = asker.scope;
+  const lists = new Map<Id, boolean>();
+  const bound = new Map<Id, boolean>();
+  const listableItem = async (atom: Pick<LightAtom, "id" | "parent_id" | "path" | "system">): Promise<boolean> => {
+    if (scope === undefined || atom.id === top) return true;
+    const known = lists.get(atom.id);
+    if (known !== undefined) return known;
+    const parentPlace = atom.parent_id === null || atom.parent_id === top ? null : await kernel.place(atom.parent_id);
+    const parent =
+      parentPlace === null
+        ? null
+        : { id: parentPlace.id, parent_id: parentPlace.parent_id, path: parentPlace.path.split("/"), system: parentPlace.system !== 0 };
+    const yes = (await within(kernel, scope, "atom.list", atom, bound)) && (parent === null || (await listableItem(parent)));
+    lists.set(atom.id, yes);
+    return yes;
+  };
+  const atoms: unknown[] = [];
+  let adminKnown: boolean | undefined;
+  const isAdmin = async (): Promise<boolean> => (adminKnown ??= await isActiveAdministrator(kernel, asker));
+  const signIn = asker.agent === undefined ? null : await kernel.placeByUrn("settings/sign-in");
+  for (let i = 0; i < page.atoms.length; i++) {
+    const atom = page.atoms[i]!;
+    if ((await hidden.ofLists(atom)) || !(await listableItem(atom))) continue;
+    if (signIn !== null && atom.path.includes(signIn.id)) continue;
+    const whole = page.held![i] && (scope === undefined || (await within(kernel, scope, "atom.get", atom, bound)));
+    if (!whole) {
+      atoms.push({ id: atom.id, name: atom.name, type: atom.type });
+      continue;
+    }
+    const outItem: Record<string, unknown> = {
+      id: atom.id,
+      name: atom.name,
+      type: atom.type,
+      system: atom.system,
+      updated_at: atom.updated_at,
+      updated_by: atom.updated_by,
+    };
+    if (atom.updated_via !== undefined) {
+      // AG12: reveal agent ID only to the non-agent owner or an active administrator; everyone else (agents included) sees `true`.
+      const own = asker.agent === undefined && asker.how !== "guest" && atom.updated_by === asker.user;
+      const reveal = own || (await isAdmin());
+      outItem.updated_via = reveal ? atom.updated_via : true;
+    }
+    atoms.push(outItem);
+  }
+  agentReads?.record(asker);
+  return answer({ atoms, next: page.next });
+}
+
+/** #297: validates optional `?fields=` query parameter (`null` = full, `"light"` = light, anything else = `400 input.invalid`). */
+function fieldsOf(req: Request): "full" | "light" | "invalid" {
+  const fields = new URL(req.url).searchParams.get("fields");
+  if (fields === null) return "full";
+  if (fields === "light") return "light";
+  return "invalid";
+}
+
 async function children(kernel: KernelReader, asker: Asker, id: Id, req: Request, agentReads?: AgentReads): Promise<Response> {
+  const mode = fieldsOf(req);
+  if (mode === "invalid") return failure("input.invalid");
   const refused = await listable(kernel, asker, id);
   if (refused !== null) return refused;
+  if (mode === "light") {
+    return await listedLight(await kernel.childrenAsLight(asker.user, "atom.list", id, pageOf(req), "atom.get"), kernel, asker, id, agentReads);
+  }
   return await listed(await kernel.childrenAs(asker.user, "atom.list", id, pageOf(req), "atom.get"), kernel, asker, id, agentReads);
 }
 
 async function roots(kernel: KernelReader, asker: Asker, req: Request, agentReads?: AgentReads): Promise<Response> {
+  const mode = fieldsOf(req);
+  if (mode === "invalid") return failure("input.invalid");
+  if (mode === "light") {
+    return await listedLight(await kernel.childrenAsLight(asker.user, "atom.list", null, pageOf(req), "atom.get"), kernel, asker, null, agentReads);
+  }
   return await listed(await kernel.childrenAs(asker.user, "atom.list", null, pageOf(req), "atom.get"), kernel, asker, null, agentReads);
 }
 
@@ -169,22 +240,25 @@ function pageOf(req: Request): PageRequest {
 export async function out(kernel: KernelReader) {
   const folders: Id[] = [];
   for (const urn of SECRET_FOLDERS) {
-    const found = await kernel.byUrn(urn);
+    const found = await kernel.placeByUrn(urn);
     if (found !== null) folders.push(found.id);
   }
-  const lists = (await kernel.byUrn("rbac"))?.id ?? null;
-  const governedSecret = async (atom: Atom): Promise<boolean> => {
+  const lists = (await kernel.placeByUrn("rbac"))?.id ?? null;
+  type OutAtom = { id: Id; path: Id[]; type: string; name: string };
+  const governedSecret = async (atom: OutAtom): Promise<boolean> => {
     // A grant list lies directly under `rbac`, and a grant in a list: the list is the next on the path.
     if (lists === null) return false;
     const at = atom.path.indexOf(lists);
     if (at === -1 || at + 1 >= atom.path.length) return false;
-    const list = atom.path[at + 1] === atom.id ? atom : await kernel.get(atom.path[at + 1]!);
-    if (list === null || list.type !== GRANT_LIST) return false;
-    const governed = await kernel.get(list.name);
-    return governed !== null && folders.some(folder => governed.path.includes(folder));
+    const listPlace = atom.path[at + 1] === atom.id ? atom : await kernel.place(atom.path[at + 1]!);
+    if (listPlace === null || listPlace.type !== GRANT_LIST) return false;
+    const governed = await kernel.place(listPlace.name);
+    if (governed === null) return false;
+    const govPath = governed.path.split("/");
+    return folders.some(folder => govPath.includes(folder));
   };
   return {
-    ofReach: async (atom: Atom) => folders.some(folder => atom.path.includes(folder)) || (await governedSecret(atom)),
-    ofLists: async (atom: Atom) => folders.some(folder => atom.path.includes(folder) && atom.id !== folder) || (await governedSecret(atom)),
+    ofReach: async (atom: OutAtom) => folders.some(folder => atom.path.includes(folder)) || (await governedSecret(atom)),
+    ofLists: async (atom: OutAtom) => folders.some(folder => atom.path.includes(folder) && atom.id !== folder) || (await governedSecret(atom)),
   };
 }

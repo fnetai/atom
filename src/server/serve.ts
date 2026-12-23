@@ -106,6 +106,8 @@ const HELD_CALL_PATH = /^\/api\/v1\/(held-calls(\/|$)|me\/agents\/[^/]+\/(refuse
 const PREFS_PATH = /^\/api\/v1\/me\/prefs$/;
 /** FL3: Protected-folder listing routes refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const PROTECTED_PATH = /^\/api\/v1\/protected(\/|$)/;
+/** #297: Bin routes are session-only (`A34`) and refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
+const BIN_PATH = /^\/api\/v1\/(me\/bin|bin)(\/|$)/;
 
 /** GW3: what answers the requests that come under a name which is not Atom's own. */
 export interface Hosting {
@@ -308,7 +310,8 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
         name === "agent.too_fast" ||
         name === "held_call.too_fast" ||
         name === "flow.busy" ||
-        name === "files.busy") &&
+        name === "files.busy" ||
+        name === "copy.busy") &&
       error instanceof AtomError
     ) {
       const wait = waitSeconds(error.about);
@@ -475,7 +478,8 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     const heldCallPath = fromNowhere && HELD_CALL_PATH.test(pathname);
     const prefsPath = fromNowhere && PREFS_PATH.test(pathname);
     const protectedPath = fromNowhere && PROTECTED_PATH.test(pathname);
-    if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath || heldCallPath || prefsPath || protectedPath) return failure("request.forged", { Vary: "Origin" });
+    const binPath = fromNowhere && BIN_PATH.test(pathname);
+    if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath || heldCallPath || prefsPath || protectedPath || binPath) return failure("request.forged", { Vary: "Origin" });
     const byApp = fromNowhere && !framePath && !watchPath && req.method !== "OPTIONS" && ((await options.byApp?.(req)) ?? false);
     if (fromNowhere && !framePath && req.method !== "OPTIONS" && !byApp) return failure("request.forged", { Vary: "Origin" });
 
@@ -943,6 +947,15 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "file.too_large": 413,
   "file.blob_unsupported": 400,
   "file.schema_invalid": 400,
+  "bin.full": 409,
+  "bin.too_large": 413,
+  "bin.not_allowed": 409,
+  "bin.id_taken": 409,
+  "bin.undo_over": 409,
+  "bin.place_gone": 409,
+  "draft.full": 409,
+  "copy.too_large": 413,
+  "copy.busy": 429,
   "password.invalid": 400,
   "setup.refused": 403,
   "request.forged": 403,

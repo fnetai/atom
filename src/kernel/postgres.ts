@@ -80,6 +80,31 @@ import {
   matchNearInName,
   TYPE_READS_AT_MOST,
 } from "./kernel";
+import {
+  BIN_MAX_ATOMS,
+  BIN_OWNER_MAX_BYTES,
+  BIN_OWNER_MAX_ENTRIES,
+  BIN_PURGE_MAX_ATOMS,
+  BIN_PURGE_MAX_BYTES,
+  BIN_RETENTION_MS,
+  DRAFT_MAX_BYTES,
+  DRAFT_MAX_PER_USER,
+  LIGHT_ATOM_SQL_PG,
+  OPENED_MAX_PER_USER,
+  type BinAtomRow,
+  type BinEntry,
+  type BinGrantRow,
+  type BinLimits,
+  type BinPurgeLimits,
+  type BinPurgeResult,
+  type BulkSubtreeInsertInput,
+  type DraftEntry,
+  type LightAtom,
+  type LightPageAs,
+  type MoveToBinInput,
+  type OpenedEntry,
+  type SubtreeBinStats,
+} from "./format14";
 import { Marks, newKey } from "./mark";
 import type { AgentRateBackend, EphemeralBackend, EphemeralRow, ProcessStateBackend, ProcessStateRow } from "./operational";
 import { createPostgresSql, parsePostgresUrl } from "./pg-url";
@@ -238,6 +263,64 @@ const PG_CORE_DDL: readonly string[] = [
     count    bigint NOT NULL,
     PRIMARY KEY (agent_id, day)
   )`,
+  `CREATE TABLE IF NOT EXISTS draft (
+    user_id  text COLLATE "C" NOT NULL,
+    atom_id  text COLLATE "C" NOT NULL,
+    app      text COLLATE "C" NOT NULL,
+    revision integer NOT NULL,
+    text     text NOT NULL,
+    at       bigint NOT NULL,
+    PRIMARY KEY (user_id, atom_id, app)
+  )`,
+  `CREATE TABLE IF NOT EXISTS opened (
+    user_id text COLLATE "C" NOT NULL,
+    atom_id text COLLATE "C" NOT NULL,
+    at      bigint NOT NULL,
+    PRIMARY KEY (user_id, atom_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS bin (
+    id            text COLLATE "C" PRIMARY KEY,
+    owner_id      text COLLATE "C",
+    was_owner     text COLLATE "C",
+    by            text COLLATE "C",
+    by_via        text COLLATE "C",
+    by_allowed_by text COLLATE "C",
+    from_parent   text COLLATE "C",
+    name          text COLLATE "C" NOT NULL,
+    root_id       text COLLATE "C" NOT NULL,
+    root_type     text COLLATE "C" NOT NULL,
+    at            bigint NOT NULL,
+    atoms         integer NOT NULL,
+    bytes         integer NOT NULL,
+    share_count   integer NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS bin_atom (
+    bin_id      text COLLATE "C" NOT NULL,
+    id          text COLLATE "C" NOT NULL,
+    parent_id   text COLLATE "C",
+    path        text COLLATE "C" NOT NULL,
+    name        text COLLATE "C" NOT NULL,
+    type        text COLLATE "C" NOT NULL,
+    system      smallint NOT NULL,
+    doc         text NOT NULL,
+    config      text,
+    urn         text COLLATE "C",
+    revision    integer NOT NULL,
+    created_at  text COLLATE "C" NOT NULL,
+    updated_at  text COLLATE "C" NOT NULL,
+    created_by  text COLLATE "C",
+    updated_by  text COLLATE "C",
+    created_via text COLLATE "C",
+    updated_via text COLLATE "C",
+    PRIMARY KEY (bin_id, id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS bin_grant (
+    bin_id       text COLLATE "C" NOT NULL,
+    atom_id      text COLLATE "C" NOT NULL,
+    kind         text COLLATE "C" NOT NULL,
+    principal_id text COLLATE "C" NOT NULL,
+    role_id      text COLLATE "C" NOT NULL
+  )`,
 ];
 
 /**
@@ -289,6 +372,66 @@ const PG_STEPS: Record<number, readonly string[]> = {
     // FL10, FL14, SU8, ST12, W17: `registry/avioos` joins W17's KEPT set; empty SQL step so
     // Format-12 Atoms refuse to open Format-13 stores instead of allowing writes under `@avioos`.
   ],
+  14: [
+    `CREATE TABLE draft (
+      user_id  text COLLATE "C" NOT NULL,
+      atom_id  text COLLATE "C" NOT NULL,
+      app      text COLLATE "C" NOT NULL,
+      revision integer NOT NULL,
+      text     text NOT NULL,
+      at       bigint NOT NULL,
+      PRIMARY KEY (user_id, atom_id, app)
+    )`,
+    `CREATE TABLE opened (
+      user_id text COLLATE "C" NOT NULL,
+      atom_id text COLLATE "C" NOT NULL,
+      at      bigint NOT NULL,
+      PRIMARY KEY (user_id, atom_id)
+    )`,
+    `CREATE TABLE bin (
+      id            text COLLATE "C" PRIMARY KEY,
+      owner_id      text COLLATE "C",
+      was_owner     text COLLATE "C",
+      by            text COLLATE "C",
+      by_via        text COLLATE "C",
+      by_allowed_by text COLLATE "C",
+      from_parent   text COLLATE "C",
+      name          text COLLATE "C" NOT NULL,
+      root_id       text COLLATE "C" NOT NULL,
+      root_type     text COLLATE "C" NOT NULL,
+      at            bigint NOT NULL,
+      atoms         integer NOT NULL,
+      bytes         integer NOT NULL,
+      share_count   integer NOT NULL
+    )`,
+    `CREATE TABLE bin_atom (
+      bin_id      text COLLATE "C" NOT NULL,
+      id          text COLLATE "C" NOT NULL,
+      parent_id   text COLLATE "C",
+      path        text COLLATE "C" NOT NULL,
+      name        text COLLATE "C" NOT NULL,
+      type        text COLLATE "C" NOT NULL,
+      system      smallint NOT NULL,
+      doc         text NOT NULL,
+      config      text,
+      urn         text COLLATE "C",
+      revision    integer NOT NULL,
+      created_at  text COLLATE "C" NOT NULL,
+      updated_at  text COLLATE "C" NOT NULL,
+      created_by  text COLLATE "C",
+      updated_by  text COLLATE "C",
+      created_via text COLLATE "C",
+      updated_via text COLLATE "C",
+      PRIMARY KEY (bin_id, id)
+    )`,
+    `CREATE TABLE bin_grant (
+      bin_id       text COLLATE "C" NOT NULL,
+      atom_id      text COLLATE "C" NOT NULL,
+      kind         text COLLATE "C" NOT NULL,
+      principal_id text COLLATE "C" NOT NULL,
+      role_id      text COLLATE "C" NOT NULL
+    )`,
+  ],
 };
 
 const PG_OPERATIONAL_DDL: readonly string[] = [
@@ -339,6 +482,15 @@ const PG_INDEX_DDL: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS agent_trail_ix_agent_seq ON agent_trail (agent_id COLLATE "C", seq DESC)`,
   `CREATE INDEX IF NOT EXISTS agent_trail_ix_agent_atom_rev ON agent_trail (agent_id COLLATE "C", atom_id COLLATE "C", revision)`,
   `CREATE INDEX IF NOT EXISTS agent_reads_ix_owner_day ON agent_reads (owner_id COLLATE "C", day COLLATE "C")`,
+  // #297: operational drafts, recently opened, and Bin indexes.
+  `CREATE INDEX IF NOT EXISTS draft_ix_user_at ON draft (user_id COLLATE "C", at)`,
+  `CREATE INDEX IF NOT EXISTS draft_ix_atom ON draft (atom_id COLLATE "C")`,
+  `CREATE INDEX IF NOT EXISTS opened_ix_user_at ON opened (user_id COLLATE "C", at DESC)`,
+  `CREATE INDEX IF NOT EXISTS opened_ix_atom ON opened (atom_id COLLATE "C")`,
+  `CREATE INDEX IF NOT EXISTS bin_ix_owner_at ON bin ((coalesce(owner_id, '') COLLATE "C"), at DESC, id COLLATE "C" DESC)`,
+  `CREATE INDEX IF NOT EXISTS bin_ix_at ON bin (at, id COLLATE "C")`,
+  `CREATE INDEX IF NOT EXISTS bin_atom_ix_path ON bin_atom (bin_id COLLATE "C", path COLLATE "C")`,
+  `CREATE INDEX IF NOT EXISTS bin_grant_ix_bin_atom ON bin_grant (bin_id COLLATE "C", atom_id COLLATE "C")`,
 ];
 
 interface Row {
@@ -1025,6 +1177,10 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#canPg(pg, user_id, permission, atom_id));
   }
 
+  canMany(user_id: Id, permissions: readonly string[], atom_ids: readonly Id[]): Promise<Map<Id, ReadonlySet<string>>> {
+    return this.#readOp(undefined, pg => this.#canManyPg(pg, user_id, permissions, atom_ids));
+  }
+
   canBudgeted(
     user_id: Id,
     permission: string,
@@ -1037,6 +1193,10 @@ export class PostgresKernel implements Kernel {
 
   place(id: Id): Promise<Place | null> {
     return this.#readOp(undefined, pg => this.#placePg(pg, id));
+  }
+
+  places(ids: readonly Id[]): Promise<Map<Id, Place>> {
+    return this.#readOp(undefined, pg => this.#placesPg(pg, ids));
   }
 
   placeByUrn(urn: string): Promise<Place | null> {
@@ -1095,6 +1255,195 @@ export class PostgresKernel implements Kernel {
     return this.#writeOp(undefined, pg => this.#deleteAgentTrailAndReadsPg(pg, filter));
   }
 
+  subtreeBinStats(atomId: Id, maxAtoms: number, maxBytes: number): Promise<SubtreeBinStats | null> {
+    return this.#readOp(undefined, pg => this.#subtreeBinStatsPg(pg, atomId, maxAtoms, maxBytes));
+  }
+
+  getBinEntry(binId: Id, nowMs: number): Promise<BinEntry | null> {
+    return this.#readOp(undefined, pg => this.#getBinEntryPg(pg, binId, nowMs));
+  }
+
+  listBin(ownerId: Id | null, nowMs: number, page?: PageRequest): Promise<{ entries: BinEntry[]; next: string | null }> {
+    return this.#readOp(undefined, pg => this.#listBinPg(pg, ownerId, nowMs, page));
+  }
+
+  binAtoms(binId: Id): Promise<BinAtomRow[]> {
+    return this.#readOp(undefined, pg => this.#binAtomsPg(pg, binId));
+  }
+
+  binGrants(binId: Id): Promise<BinGrantRow[]> {
+    return this.#readOp(undefined, pg => this.#binGrantsPg(pg, binId));
+  }
+
+  binGrantSnapshot(listedAtomIds: readonly Id[]): Promise<BinGrantRow[]> {
+    return this.#readOp(undefined, pg => this.#binGrantSnapshotPg(pg, listedAtomIds));
+  }
+
+  binIdsTaken(binId: Id): Promise<boolean> {
+    return this.#readOp(undefined, pg => this.#binIdsTakenPg(pg, binId));
+  }
+
+  binUsage(ownerId: Id | null, nowMs: number): Promise<{ entries: number; bytes: number }> {
+    return this.#readOp(undefined, pg => this.#binUsagePg(pg, ownerId, nowMs));
+  }
+
+  getDraft(userId: Id, atomId: Id, app?: string): Promise<DraftEntry | null> {
+    return this.#readOp(undefined, pg => this.#getDraftPg(pg, userId, atomId, app));
+  }
+
+  listDrafts(userId: Id, limit?: number): Promise<DraftEntry[]> {
+    return this.#readOp(undefined, pg => this.#listDraftsPg(pg, userId, limit));
+  }
+
+  listOpened(userId: Id, limit?: number): Promise<OpenedEntry[]> {
+    return this.#readOp(undefined, pg => this.#listOpenedPg(pg, userId, limit));
+  }
+
+  purgeExpiredBinStep(nowMs: number, limits?: BinPurgeLimits): Promise<BinPurgeResult> {
+    return this.#writeOp(undefined, pg => this.#purgeExpiredBinStepPg(pg, nowMs, limits));
+  }
+
+  moveToBin(input: MoveToBinInput): Promise<{ removed: number; binId: Id }> {
+    return this.#writeOp(undefined, (pg, ws) => this.#moveToBinPg(pg, ws, input));
+  }
+
+  deleteBinEntry(binId: Id, ownerId: Id | null, nowMs: number): Promise<boolean> {
+    return this.#writeOp(undefined, pg => this.#deleteBinEntryPg(pg, binId, ownerId, nowMs));
+  }
+
+  emptyBinStep(ownerId: Id | null, nowMs: number, limits?: BinPurgeLimits): Promise<{ removedEntries: number; more: boolean }> {
+    return this.#writeOp(undefined, pg => this.#emptyBinStepPg(pg, ownerId, nowMs, limits));
+  }
+
+  transferBinToAdmin(removedUserId: Id): Promise<number> {
+    return this.#writeOp(undefined, pg => this.#transferBinToAdminPg(pg, removedUserId));
+  }
+
+  clearUserDraftsAndOpened(userId: Id): Promise<void> {
+    return this.#writeOp(undefined, pg => this.#clearUserDraftsAndOpenedPg(pg, userId));
+  }
+
+  insertBulkSubtree(input: BulkSubtreeInsertInput): Promise<Atom> {
+    return this.#writeOp(undefined, (pg, ws) => this.#insertBulkSubtreePg(pg, ws, input));
+  }
+
+  /** #297: saves a draft OUTSIDE `STORE_WRITE_LOCK` (uses a per-user advisory lock for the 50-draft cap). */
+  async putDraft(entry: DraftEntry): Promise<void> {
+    if (this.#closed || this.#closing) throw new AtomError("store.closed");
+    const uid = text(entry.userId, "user_id");
+    const aid = text(entry.atomId, "atom_id");
+    const app = text(entry.app, "app");
+    if (typeof entry.text !== "string" || entry.text.includes("\u0000") || !entry.text.isWellFormed()) {
+      throw new AtomError("input.invalid", "text");
+    }
+    if (Buffer.byteLength(entry.text, "utf8") > DRAFT_MAX_BYTES) throw new AtomError("file.too_large", "draft");
+    if (!Number.isInteger(entry.revision) || entry.revision < 1) throw new AtomError("input.invalid", "revision");
+    if (!Number.isSafeInteger(entry.at)) throw new AtomError("input.invalid", "at");
+    this.#activeTx++;
+    try {
+      await this.#sql.begin(async pg => {
+        await this.#currentPg(pg);
+        await pg`SELECT pg_advisory_xact_lock(hashtext('draft:' || ${uid}))`;
+        const [existing] = await pg<{ one: number }[]>`
+          SELECT 1 AS one FROM draft WHERE user_id = ${uid} AND atom_id = ${aid} AND app = ${app}
+        `;
+        if (!existing) {
+          const [cnt] = await pg<{ n: number | string }[]>`
+            SELECT count(*)::int AS n FROM draft WHERE user_id = ${uid}
+          `;
+          if (Number(cnt?.n ?? 0) >= DRAFT_MAX_PER_USER) throw new AtomError("draft.full");
+        }
+        await pg`
+          INSERT INTO draft (user_id, atom_id, app, revision, text, at)
+          VALUES (${uid}, ${aid}, ${app}, ${entry.revision}, ${entry.text}, ${entry.at})
+          ON CONFLICT (user_id, atom_id, app) DO UPDATE
+          SET revision = EXCLUDED.revision, text = EXCLUDED.text, at = EXCLUDED.at
+        `;
+      });
+    } catch (error) {
+      if (error instanceof AtomError) throw error;
+      if (this.#closed || this.#closing) throw new AtomError("store.closed");
+      throw nameOf(error, "postgres");
+    } finally {
+      this.#activeTx--;
+    }
+  }
+
+  /** #297: deletes a draft OUTSIDE `STORE_WRITE_LOCK`. */
+  async deleteDraft(userId: Id, atomId: Id, app?: string): Promise<boolean> {
+    if (this.#closed || this.#closing) throw new AtomError("store.closed");
+    const uid = text(userId, "user_id");
+    const aid = text(atomId, "atom_id");
+    const appClean = app === undefined ? undefined : text(app, "app");
+    this.#activeTx++;
+    try {
+      return await this.#sql.begin(async pg => {
+        await this.#currentPg(pg);
+        const rows =
+          appClean !== undefined
+            ? await pg<{ atom_id: string }[]>`
+                DELETE FROM draft WHERE user_id = ${uid} AND atom_id = ${aid} AND app = ${appClean} RETURNING atom_id
+              `
+            : await pg<{ atom_id: string }[]>`
+                DELETE FROM draft WHERE user_id = ${uid} AND atom_id = ${aid} RETURNING atom_id
+              `;
+        return rows.length > 0;
+      });
+    } catch (error) {
+      if (error instanceof AtomError) throw error;
+      if (this.#closed || this.#closing) throw new AtomError("store.closed");
+      throw nameOf(error, "postgres");
+    } finally {
+      this.#activeTx--;
+    }
+  }
+
+  /** #297: records recently opened atoms OUTSIDE `STORE_WRITE_LOCK`, pruning each user to the last 50 under a per-user advisory lock. */
+  async recordOpened(entries: readonly OpenedEntry[]): Promise<void> {
+    if (this.#closed || this.#closing) throw new AtomError("store.closed");
+    if (entries.length === 0) return;
+    const clean = entries.map(e => {
+      if (!Number.isSafeInteger(e.at)) throw new AtomError("input.invalid", "at");
+      return { userId: text(e.userId, "user_id"), atomId: text(e.atomId, "atom_id"), at: e.at };
+    });
+    const ordered = clean.sort((a, b) =>
+      a.userId !== b.userId ? (a.userId < b.userId ? -1 : 1) : a.atomId < b.atomId ? -1 : a.atomId > b.atomId ? 1 : 0,
+    );
+    const touchedUsers = [...new Set(ordered.map(e => e.userId))];
+    this.#activeTx++;
+    try {
+      await this.#sql.begin(async pg => {
+        await this.#currentPg(pg);
+        // Deterministic per-user lock order prevents 40P01 deadlocks and transient >50 counts under concurrent writes.
+        for (const uid of touchedUsers) {
+          await pg`SELECT pg_advisory_xact_lock(hashtext('opened:' || ${uid}))`;
+        }
+        for (const e of ordered) {
+          await pg`
+            INSERT INTO opened (user_id, atom_id, at)
+            VALUES (${e.userId}, ${e.atomId}, ${e.at})
+            ON CONFLICT (user_id, atom_id) DO UPDATE SET at = GREATEST(opened.at, EXCLUDED.at)
+          `;
+        }
+        for (const uid of touchedUsers) {
+          await pg`
+            DELETE FROM opened
+            WHERE user_id = ${uid}
+              AND atom_id NOT IN (
+                SELECT atom_id FROM opened WHERE user_id = ${uid} ORDER BY at DESC, atom_id ASC LIMIT ${OPENED_MAX_PER_USER}
+              )
+          `;
+        }
+      });
+    } catch (error) {
+      if (error instanceof AtomError) throw error;
+      if (this.#closed || this.#closing) throw new AtomError("store.closed");
+      throw nameOf(error, "postgres");
+    } finally {
+      this.#activeTx--;
+    }
+  }
+
   /** AG13, ST12, ST13: operational daily read count upsert outside `STORE_WRITE_LOCK` (zero C1 changes, skips deleted agents). */
   async addAgentReads(batch: readonly AgentReadBatch[], cutoffDay: string): Promise<void> {
     if (this.#closed || this.#closing) throw new AtomError("store.closed");
@@ -1135,6 +1484,10 @@ export class PostgresKernel implements Kernel {
 
   childrenAs(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): Promise<PageAs> {
     return this.#readOp(undefined, pg => this.#childrenAsPg(pg, user_id, permission, parent_id, page, also));
+  }
+
+  childrenAsLight(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): Promise<LightPageAs> {
+    return this.#readOp(undefined, pg => this.#childrenAsLightPg(pg, user_id, permission, parent_id, page, also));
   }
 
   subtreeAs(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string, closing?: Id[]): Promise<PageAs> {
@@ -1925,6 +2278,7 @@ export class PostgresKernel implements Kernel {
       subtree: (id, page) => this.#readOp(ctx, pg => this.#subtreePg(pg, id, page)),
       byUrn: urn => this.#readOp(ctx, pg => this.#byUrnPg(pg, urn)),
       can: (user_id, permission, atom_id) => this.#readOp(ctx, pg => this.#canPg(pg, user_id, permission, atom_id)),
+      canMany: (user_id, permissions, atom_ids) => this.#readOp(ctx, pg => this.#canManyPg(pg, user_id, permissions, atom_ids)),
       canBudgeted: (user_id, permission, atom_id, asking, cache) =>
         this.#readOp(ctx, pg => this.#canBudgetedPg(pg, user_id, permission, atom_id, asking, cache)),
       governing: atom_id => this.#readOp(ctx, pg => this.#governingPublicPg(pg, atom_id)),
@@ -1935,11 +2289,14 @@ export class PostgresKernel implements Kernel {
       namesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#namesOfChildrenPg(pg, parent_id, limit, after)),
       childrenAs: (user_id, permission, parent_id, page, also) =>
         this.#readOp(ctx, pg => this.#childrenAsPg(pg, user_id, permission, parent_id, page, also)),
+      childrenAsLight: (user_id, permission, parent_id, page, also) =>
+        this.#readOp(ctx, pg => this.#childrenAsLightPg(pg, user_id, permission, parent_id, page, also)),
       subtreeAs: (user_id, permission, id, page, also, closing) =>
         this.#readOp(ctx, pg => this.#subtreeAsPg(pg, user_id, permission, id, page, also, closing)),
       findAs: (user_id, permission, sought, limit, also, from, within) =>
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within),
       place: id => this.#readOp(ctx, pg => this.#placePg(pg, id)),
+      places: ids => this.#readOp(ctx, pg => this.#placesPg(pg, ids)),
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, pg => this.#childPlacePg(pg, parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after)),
@@ -1953,6 +2310,17 @@ export class PostgresKernel implements Kernel {
       agentTrailCountsByAgent: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#agentTrailCountsByAgentPg(pg, ownerId, nowMs)),
       listAgentReads: (agentId, cutoffDay) => this.#readOp(ctx, pg => this.#listAgentReadsPg(pg, agentId, cutoffDay)),
       agentReadTotalsByAgent: (ownerId, cutoffDay) => this.#readOp(ctx, pg => this.#agentReadTotalsByAgentPg(pg, ownerId, cutoffDay)),
+      subtreeBinStats: (atomId, maxAtoms, maxBytes) => this.#readOp(ctx, pg => this.#subtreeBinStatsPg(pg, atomId, maxAtoms, maxBytes)),
+      getBinEntry: (binId, nowMs) => this.#readOp(ctx, pg => this.#getBinEntryPg(pg, binId, nowMs)),
+      listBin: (ownerId, nowMs, page) => this.#readOp(ctx, pg => this.#listBinPg(pg, ownerId, nowMs, page)),
+      binAtoms: binId => this.#readOp(ctx, pg => this.#binAtomsPg(pg, binId)),
+      binGrants: binId => this.#readOp(ctx, pg => this.#binGrantsPg(pg, binId)),
+      binGrantSnapshot: listedAtomIds => this.#readOp(ctx, pg => this.#binGrantSnapshotPg(pg, listedAtomIds)),
+      binIdsTaken: binId => this.#readOp(ctx, pg => this.#binIdsTakenPg(pg, binId)),
+      binUsage: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#binUsagePg(pg, ownerId, nowMs)),
+      getDraft: (userId, atomId, app) => this.#readOp(ctx, pg => this.#getDraftPg(pg, userId, atomId, app)),
+      listDrafts: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftsPg(pg, userId, limit)),
+      listOpened: (userId, limit) => this.#readOp(ctx, pg => this.#listOpenedPg(pg, userId, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, pg => this.#keyFingerprintPg(pg)),
       seedRevision: () => this.#readOp(ctx, pg => this.#seedRevisionPg(pg)),
@@ -1971,6 +2339,7 @@ export class PostgresKernel implements Kernel {
       subtree: (id, page) => this.#readOp(ctx, pg => this.#subtreePg(pg, id, page)),
       byUrn: urn => this.#readOp(ctx, pg => this.#byUrnPg(pg, urn)),
       can: (user_id, permission, atom_id) => this.#readOp(ctx, pg => this.#canPg(pg, user_id, permission, atom_id)),
+      canMany: (user_id, permissions, atom_ids) => this.#readOp(ctx, pg => this.#canManyPg(pg, user_id, permissions, atom_ids)),
       canBudgeted: (user_id, permission, atom_id, asking, cache) =>
         this.#readOp(ctx, pg => this.#canBudgetedPg(pg, user_id, permission, atom_id, asking, cache)),
       governing: atom_id => this.#readOp(ctx, pg => this.#governingPublicPg(pg, atom_id)),
@@ -1981,11 +2350,14 @@ export class PostgresKernel implements Kernel {
       namesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#namesOfChildrenPg(pg, parent_id, limit, after)),
       childrenAs: (user_id, permission, parent_id, page, also) =>
         this.#readOp(ctx, pg => this.#childrenAsPg(pg, user_id, permission, parent_id, page, also)),
+      childrenAsLight: (user_id, permission, parent_id, page, also) =>
+        this.#readOp(ctx, pg => this.#childrenAsLightPg(pg, user_id, permission, parent_id, page, also)),
       subtreeAs: (user_id, permission, id, page, also, closing) =>
         this.#readOp(ctx, pg => this.#subtreeAsPg(pg, user_id, permission, id, page, also, closing)),
       findAs: (user_id, permission, sought, limit, also, from, within) =>
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within),
       place: id => this.#readOp(ctx, pg => this.#placePg(pg, id)),
+      places: ids => this.#readOp(ctx, pg => this.#placesPg(pg, ids)),
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, pg => this.#childPlacePg(pg, parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after)),
@@ -1999,6 +2371,17 @@ export class PostgresKernel implements Kernel {
       agentTrailCountsByAgent: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#agentTrailCountsByAgentPg(pg, ownerId, nowMs)),
       listAgentReads: (agentId, cutoffDay) => this.#readOp(ctx, pg => this.#listAgentReadsPg(pg, agentId, cutoffDay)),
       agentReadTotalsByAgent: (ownerId, cutoffDay) => this.#readOp(ctx, pg => this.#agentReadTotalsByAgentPg(pg, ownerId, cutoffDay)),
+      subtreeBinStats: (atomId, maxAtoms, maxBytes) => this.#readOp(ctx, pg => this.#subtreeBinStatsPg(pg, atomId, maxAtoms, maxBytes)),
+      getBinEntry: (binId, nowMs) => this.#readOp(ctx, pg => this.#getBinEntryPg(pg, binId, nowMs)),
+      listBin: (ownerId, nowMs, page) => this.#readOp(ctx, pg => this.#listBinPg(pg, ownerId, nowMs, page)),
+      binAtoms: binId => this.#readOp(ctx, pg => this.#binAtomsPg(pg, binId)),
+      binGrants: binId => this.#readOp(ctx, pg => this.#binGrantsPg(pg, binId)),
+      binGrantSnapshot: listedAtomIds => this.#readOp(ctx, pg => this.#binGrantSnapshotPg(pg, listedAtomIds)),
+      binIdsTaken: binId => this.#readOp(ctx, pg => this.#binIdsTakenPg(pg, binId)),
+      binUsage: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#binUsagePg(pg, ownerId, nowMs)),
+      getDraft: (userId, atomId, app) => this.#readOp(ctx, pg => this.#getDraftPg(pg, userId, atomId, app)),
+      listDrafts: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftsPg(pg, userId, limit)),
+      listOpened: (userId, limit) => this.#readOp(ctx, pg => this.#listOpenedPg(pg, userId, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, pg => this.#keyFingerprintPg(pg)),
       seedRevision: () => this.#readOp(ctx, pg => this.#seedRevisionPg(pg)),
@@ -2012,6 +2395,13 @@ export class PostgresKernel implements Kernel {
       setSeedRevision: revision => this.#writeOp(ctx, pg => this.#setSeedRevisionPg(pg, revision)),
       recordAgentTrail: (entry, limits) => this.#writeOp(ctx, pg => this.#recordAgentTrailPg(pg, entry, limits)),
       deleteAgentTrailAndReads: filter => this.#writeOp(ctx, pg => this.#deleteAgentTrailAndReadsPg(pg, filter)),
+      purgeExpiredBinStep: (nowMs, limits) => this.#writeOp(ctx, pg => this.#purgeExpiredBinStepPg(pg, nowMs, limits)),
+      moveToBin: input => this.#writeOp(ctx, (pg, ws) => this.#moveToBinPg(pg, ws, input)),
+      deleteBinEntry: (binId, ownerId, nowMs) => this.#writeOp(ctx, pg => this.#deleteBinEntryPg(pg, binId, ownerId, nowMs)),
+      emptyBinStep: (ownerId, nowMs, limits) => this.#writeOp(ctx, pg => this.#emptyBinStepPg(pg, ownerId, nowMs, limits)),
+      transferBinToAdmin: removedUserId => this.#writeOp(ctx, pg => this.#transferBinToAdminPg(pg, removedUserId)),
+      clearUserDraftsAndOpened: userId => this.#writeOp(ctx, pg => this.#clearUserDraftsAndOpenedPg(pg, userId)),
+      insertBulkSubtree: input => this.#writeOp(ctx, (pg, ws) => this.#insertBulkSubtreePg(pg, ws, input)),
       transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
       tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),
     };
@@ -2447,7 +2837,7 @@ export class PostgresKernel implements Kernel {
     return toAtom(moved);
   }
 
-  async #removePg(pg: TransactionSQL, ws: PgWriteState, id: Id, by?: Asked): Promise<number> {
+  async #removePg(pg: TransactionSQL, ws: PgWriteState, id: Id, by?: Asked, keepDraftsAndOpened = false): Promise<number> {
     const maker = makerOf(by) ?? ws.by;
     const row = await this.#existingPg(pg, text(id, "id"));
     const { lower, upper } = below(row.path);
@@ -2457,6 +2847,18 @@ export class PostgresKernel implements Kernel {
       SELECT count(*)::int AS n FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper})
     `;
     const removed = Number(cnt?.n ?? 0);
+
+    // #297: permanent deletes remove drafts and opened rows; moves to Bin keep them for Undo/Restore.
+    if (!keepDraftsAndOpened) {
+      await pg`
+        DELETE FROM draft
+        WHERE atom_id IN (SELECT id FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper}))
+      `;
+      await pg`
+        DELETE FROM opened
+        WHERE atom_id IN (SELECT id FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper}))
+      `;
+    }
 
     const lists = await this.#placeByUrnRowPg(pg, "rbac");
     if (lists && !isAtOrUnder(lists.path, row.path)) {
@@ -2468,10 +2870,31 @@ export class PostgresKernel implements Kernel {
           AND list.type = 'atom.rbac'
           AND (target.path = ${row.path} OR (target.path > ${lower} AND target.path < ${upper}))
       `;
-      for (const list of govLists) {
-        const range = below(list.path);
-        await this.#unindexBelowPg(pg, ws, list.path, range.lower, range.upper);
-        await pg`DELETE FROM atom WHERE path = ${list.path} OR (path > ${range.lower} AND path < ${range.upper})`;
+      if (govLists.length > 0) {
+        // #297: remove all governed grant lists and their descendants in bulk (1 statement per table per batch).
+        const allGovRows: { id: string; name: string }[] = [];
+        for (let i = 0; i < govLists.length; i += 1000) {
+          const slice = govLists.slice(i, i + 1000);
+          const paths = slice.map(l => l.path);
+          const lowers = slice.map(l => below(l.path).lower);
+          const uppers = slice.map(l => below(l.path).upper);
+          const found = await pg<{ id: string; name: string }[]>`
+            SELECT a.id, a.name
+            FROM atom a
+            JOIN UNNEST(
+              ${pg.array(paths, "TEXT")}::text[],
+              ${pg.array(lowers, "TEXT")}::text[],
+              ${pg.array(uppers, "TEXT")}::text[]
+            ) AS g(p, lo, hi)
+              ON a.path = g.p OR (a.path > g.lo AND a.path < g.hi)
+          `;
+          for (const r of found) allGovRows.push(r);
+        }
+        await this.#unindexRowsPg(pg, ws, allGovRows);
+        for (let i = 0; i < allGovRows.length; i += 1000) {
+          const ids = allGovRows.slice(i, i + 1000).map(r => r.id);
+          await pg`DELETE FROM atom WHERE id = ANY(${pg.array(ids, "TEXT")})`;
+        }
       }
     }
 
@@ -2628,6 +3051,255 @@ export class PostgresKernel implements Kernel {
     return list !== null && permission_id !== null && (await this.#holdsPg(pg, who, list, user, permission_id)) === true;
   }
 
+  async #canManyPg(
+    pg: TransactionSQL,
+    user_id: Id,
+    permissions: readonly string[],
+    atom_ids: readonly Id[],
+  ): Promise<Map<Id, ReadonlySet<string>>> {
+    const user = text(user_id, "user_id");
+    const asks: Array<{ name: string; ask: (place: Place) => Promise<Id | null> }> = [];
+    for (const p of permissions) {
+      asks.push({ name: p, ask: await this.#askerPg(pg, p) });
+    }
+    const result = new Map<Id, Set<string>>();
+    const uniqueIds: Id[] = [];
+    for (const rawId of atom_ids) {
+      const id = text(rawId, "atom_id");
+      if (!result.has(id)) {
+        result.set(id, new Set<string>());
+        uniqueIds.push(id);
+      }
+    }
+    if (uniqueIds.length === 0 || asks.length === 0) return result;
+    const who = await this.#whoPg(pg);
+    if (!who) return result;
+
+    // Cross-batch caches (500-ID batches): fetch rows in bulk, decide in TypeScript with the exact same P-rules as `#canPg`.
+    const listByTarget = new Map<Id, Id | null>();
+    const grantsByList = new Map<Id, { directRoleId: string | null; groupGrants: Array<{ name: Id; roleId: string | null }> }>();
+    const groupMemberCache = new Map<Id, boolean>();
+    const roleChecked = new Set<Id>();
+    const validRoleIdsLoaded = new Set<Id>();
+    const roleHoldsCache = new Map<string, boolean>();
+    const neededPermIds = new Set<Id>();
+
+    const BATCH = 500;
+    for (let i = 0; i < uniqueIds.length; i += BATCH) {
+      const batchIds = uniqueIds.slice(i, i + BATCH);
+      const rawPlaces = await pg<Place[]>`
+        SELECT id, parent_id, path, name, type, system
+        FROM atom
+        WHERE id = ANY(${pg.array(batchIds, "TEXT")})
+      `;
+      if (rawPlaces.length === 0) continue;
+      const placeRows = rawPlaces.map(normalizePlace);
+
+      // Resolve all permission IDs needed for this batch (handles P18 system.* mapping via `#askerPg`).
+      const batchPermIds: Array<Map<string, Id | null>> = [];
+      const newPermIds: Id[] = [];
+      for (const atom of placeRows) {
+        const perAtom = new Map<string, Id | null>();
+        for (const { name, ask } of asks) {
+          const pid = await ask(atom);
+          perAtom.set(name, pid);
+          if (pid !== null && !neededPermIds.has(pid)) {
+            neededPermIds.add(pid);
+            newPermIds.push(pid);
+          }
+        }
+        batchPermIds.push(perAtom);
+      }
+      // If a new permission_id appeared (e.g. first system atom in a later batch), reload already-verified valid roles for it.
+      if (newPermIds.length > 0 && validRoleIdsLoaded.size > 0 && who.roles !== null) {
+        const existingRoles = [...validRoleIdsLoaded];
+        const extra = await pg<{ parent_id: string; name: string }[]>`
+          SELECT parent_id, name FROM atom
+          WHERE coalesce(parent_id, '') = ANY(${pg.array(existingRoles, "TEXT")})
+            AND name = ANY(${pg.array(newPermIds, "TEXT")})
+            AND type = 'atom.role.permission'
+        `;
+        for (const r of extra) roleHoldsCache.set(`${r.parent_id}\0${r.name}`, true);
+      }
+
+      // Bulk-fetch grant lists for every ancestor/self ID on the paths of this batch.
+      const missingTargets: Id[] = [];
+      const seenMissing = new Set<Id>();
+      for (const atom of placeRows) {
+        for (const seg of atom.path.split(SEPARATOR)) {
+          if (!listByTarget.has(seg) && !seenMissing.has(seg)) {
+            seenMissing.add(seg);
+            missingTargets.push(seg);
+          }
+        }
+      }
+      if (missingTargets.length > 0) {
+        const foundLists = await this.#listsForMapPg(pg, who.lists, missingTargets);
+        for (const t of missingTargets) listByTarget.set(t, foundLists.get(t) ?? null);
+      }
+
+      // Compute nearest governing list per atom using the exact same deepest-path walk as `#governingPg`.
+      const governingListIds: Array<Id | null> = [];
+      const newListIds: Id[] = [];
+      const seenNewList = new Set<Id>();
+      for (const atom of placeRows) {
+        const segs = atom.path.split(SEPARATOR);
+        let nearest: Id | null = null;
+        for (let k = segs.length - 1; k >= 0; k--) {
+          const lid = listByTarget.get(segs[k]!);
+          if (lid !== undefined && lid !== null) {
+            nearest = lid;
+            break;
+          }
+        }
+        governingListIds.push(nearest);
+        if (nearest !== null && !grantsByList.has(nearest) && !seenNewList.has(nearest)) {
+          seenNewList.add(nearest);
+          newListIds.push(nearest);
+        }
+      }
+
+      // Bulk-fetch direct user grants + group grants for every new governing list in this batch.
+      if (newListIds.length > 0) {
+        for (const lid of newListIds) grantsByList.set(lid, { directRoleId: null, groupGrants: [] });
+        const grantRows = await pg<{ parent_id: string; type: string; name: string; doc: string }[]>`
+          SELECT parent_id, type, name, doc
+          FROM atom
+          WHERE coalesce(parent_id, '') = ANY(${pg.array(newListIds, "TEXT")})
+            AND ((type = ${GRANT_TO_USER} AND name = ${user}) OR type = ${GRANT_TO_GROUP})
+          ORDER BY parent_id ASC, name ASC
+        `;
+        for (const g of grantRows) {
+          const bucket = grantsByList.get(g.parent_id)!;
+          if (g.type === GRANT_TO_USER) {
+            bucket.directRoleId = roleOf(g.doc);
+          } else if (g.type === GRANT_TO_GROUP && bucket.groupGrants.length < GROUP_GRANTS_LIMIT) {
+            bucket.groupGrants.push({ name: g.name, roleId: roleOf(g.doc) });
+          }
+        }
+      }
+
+      // Bulk-resolve group memberships for any new groups referenced by lists in this batch (same checks as `#isMemberPg`).
+      const newGroupIds: Id[] = [];
+      const seenNewGroup = new Set<Id>();
+      for (const lid of newListIds) {
+        const bucket = grantsByList.get(lid)!;
+        for (const g of bucket.groupGrants) {
+          if (!groupMemberCache.has(g.name) && !seenNewGroup.has(g.name)) {
+            seenNewGroup.add(g.name);
+            newGroupIds.push(g.name);
+          }
+        }
+      }
+      if (newGroupIds.length > 0) {
+        for (const gid of newGroupIds) groupMemberCache.set(gid, false);
+        if (who.groups !== null) {
+          const validGroups = await pg<{ id: string }[]>`
+            SELECT id FROM atom
+            WHERE id = ANY(${pg.array(newGroupIds, "TEXT")})
+              AND type = 'atom.group'
+              AND parent_id = ${who.groups}
+          `;
+          if (validGroups.length > 0) {
+            const validIds = validGroups.map(g => g.id);
+            const memberFolders = await pg<{ id: string; parent_id: string }[]>`
+              SELECT id, parent_id FROM atom
+              WHERE coalesce(parent_id, '') = ANY(${pg.array(validIds, "TEXT")})
+                AND name = ${MEMBERS}
+                AND type = 'atom.group.member.folder'
+            `;
+            if (memberFolders.length > 0) {
+              const folderToGroup = new Map<Id, Id>();
+              for (const mf of memberFolders) folderToGroup.set(mf.id, mf.parent_id);
+              const folderIds = memberFolders.map(mf => mf.id);
+              const memberships = await pg<{ parent_id: string }[]>`
+                SELECT parent_id FROM atom
+                WHERE coalesce(parent_id, '') = ANY(${pg.array(folderIds, "TEXT")})
+                  AND name = ${user}
+                  AND type = 'atom.group.member'
+              `;
+              for (const m of memberships) {
+                const gid = folderToGroup.get(m.parent_id);
+                if (gid !== undefined) groupMemberCache.set(gid, true);
+              }
+            }
+          }
+        }
+      }
+
+      // Bulk-resolve valid roles and their permissions for any candidate role IDs not yet checked (same checks as `#roleHoldsPg`).
+      const newRoleIds: Id[] = [];
+      const seenNewRole = new Set<Id>();
+      for (const lid of newListIds) {
+        const bucket = grantsByList.get(lid)!;
+        if (bucket.directRoleId !== null && !roleChecked.has(bucket.directRoleId) && !seenNewRole.has(bucket.directRoleId)) {
+          seenNewRole.add(bucket.directRoleId);
+          newRoleIds.push(bucket.directRoleId);
+        }
+        for (const g of bucket.groupGrants) {
+          if (groupMemberCache.get(g.name) === true && g.roleId !== null && !roleChecked.has(g.roleId) && !seenNewRole.has(g.roleId)) {
+            seenNewRole.add(g.roleId);
+            newRoleIds.push(g.roleId);
+          }
+        }
+      }
+      if (newRoleIds.length > 0) {
+        for (const rid of newRoleIds) roleChecked.add(rid);
+        if (who.roles !== null) {
+          const validRoles = await pg<{ id: string }[]>`
+            SELECT id FROM atom
+            WHERE id = ANY(${pg.array(newRoleIds, "TEXT")})
+              AND type = 'atom.role'
+              AND parent_id = ${who.roles}
+          `;
+          if (validRoles.length > 0) {
+            const validRoleIds = validRoles.map(r => r.id);
+            for (const rid of validRoleIds) validRoleIdsLoaded.add(rid);
+            if (neededPermIds.size > 0) {
+              const permArr = [...neededPermIds];
+              const rolePerms = await pg<{ parent_id: string; name: string }[]>`
+                SELECT parent_id, name FROM atom
+                WHERE coalesce(parent_id, '') = ANY(${pg.array(validRoleIds, "TEXT")})
+                  AND name = ANY(${pg.array(permArr, "TEXT")})
+                  AND type = 'atom.role.permission'
+              `;
+              for (const rp of rolePerms) roleHoldsCache.set(`${rp.parent_id}\0${rp.name}`, true);
+            }
+          }
+        }
+      }
+
+      // Decide each (atom, permission) in TypeScript with exact `#holdsPg` semantics.
+      for (let idx = 0; idx < placeRows.length; idx++) {
+        const atom = placeRows[idx]!;
+        const listId = governingListIds[idx]!;
+        if (listId === null) continue;
+        const bucket = grantsByList.get(listId)!;
+        const perAtom = batchPermIds[idx]!;
+        const heldSet = result.get(atom.id)!;
+
+        for (const { name } of asks) {
+          const pid = perAtom.get(name) ?? null;
+          if (pid === null) continue;
+          let holds = false;
+          if (bucket.directRoleId !== null && roleHoldsCache.get(`${bucket.directRoleId}\0${pid}`) === true) {
+            holds = true;
+          } else {
+            for (const g of bucket.groupGrants) {
+              if (groupMemberCache.get(g.name) === true && g.roleId !== null && roleHoldsCache.get(`${g.roleId}\0${pid}`) === true) {
+                holds = true;
+                break;
+              }
+            }
+          }
+          if (holds) heldSet.add(name);
+        }
+      }
+    }
+
+    return result;
+  }
+
   async #canBudgetedPg(
     pg: TransactionSQL,
     user_id: Id,
@@ -2660,6 +3332,30 @@ export class PostgresKernel implements Kernel {
 
   async #placePg(pg: TransactionSQL, id: Id): Promise<Place | null> {
     return await this.#placeRowPg(pg, text(id, "id"));
+  }
+
+  async #placesPg(pg: TransactionSQL, ids: readonly Id[]): Promise<Map<Id, Place>> {
+    const out = new Map<Id, Place>();
+    const uniqueIds: Id[] = [];
+    const seen = new Set<Id>();
+    for (const rawId of ids) {
+      const id = text(rawId, "id");
+      if (!seen.has(id)) {
+        seen.add(id);
+        uniqueIds.push(id);
+      }
+    }
+    const BATCH = 500;
+    for (let i = 0; i < uniqueIds.length; i += BATCH) {
+      const chunk = uniqueIds.slice(i, i + BATCH);
+      const rows = await pg<Place[]>`
+        SELECT id, parent_id, path, name, type, system
+        FROM atom
+        WHERE id = ANY(${pg.array(chunk, "TEXT")})
+      `;
+      for (const r of rows) out.set(r.id, normalizePlace(r));
+    }
+    return out;
   }
 
   async #placeByUrnPg(pg: TransactionSQL, urn: string): Promise<Place | null> {
@@ -2928,6 +3624,675 @@ export class PostgresKernel implements Kernel {
       await pg`DELETE FROM agent_trail WHERE owner_id = ${id}`;
       await pg`DELETE FROM agent_reads WHERE owner_id = ${id}`;
     }
+  }
+
+  #mapBinRowPg(row: {
+    id: string;
+    owner_id: string | null;
+    was_owner: string | null;
+    by: string | null;
+    by_via: string | null;
+    by_allowed_by: string | null;
+    from_parent: string | null;
+    name: string;
+    root_id: string;
+    root_type: string;
+    at: number | string;
+    atoms: number | string;
+    bytes: number | string;
+    share_count: number | string;
+  }): BinEntry {
+    return {
+      id: row.id,
+      ownerId: row.owner_id,
+      wasOwner: row.was_owner,
+      by: row.by,
+      byVia: row.by_via,
+      byAllowedBy: row.by_allowed_by,
+      fromParent: row.from_parent,
+      name: row.name,
+      rootId: row.root_id,
+      rootType: row.root_type,
+      at: Number(row.at),
+      atoms: Number(row.atoms),
+      bytes: Number(row.bytes),
+      shareCount: Number(row.share_count),
+    };
+  }
+
+  async #subtreeBinStatsPg(pg: TransactionSQL, atomId: Id, maxAtoms: number, maxBytes: number): Promise<SubtreeBinStats | null> {
+    const place = await this.#placeRowPg(pg, text(atomId, "id"));
+    if (!place) return null;
+    const { lower, upper } = below(place.path);
+    const rows = await pg<{ system: number | string; type: string; urn: string | null; bytes: number | string }[]>`
+      SELECT system, type, urn, (octet_length(doc) + coalesce(octet_length(config), 0))::bigint AS bytes
+      FROM atom
+      WHERE path = ${place.path} OR (path >= ${lower} AND path < ${upper})
+      LIMIT ${maxAtoms + 1}
+    `;
+    let bytes = 0;
+    let hasSystem = false;
+    let hasUserDir = false;
+    const typeSet = new Set<string>();
+    const urns: string[] = [];
+    for (const r of rows) {
+      bytes += Number(r.bytes);
+      if (Number(r.system) === 1) hasSystem = true;
+      if (r.type === "atom.user.directory") hasUserDir = true;
+      typeSet.add(r.type);
+      if (r.urn !== null) urns.push(r.urn);
+    }
+    const exceeded = rows.length > maxAtoms || bytes > maxBytes;
+    return { atoms: rows.length, bytes, exceeded, hasSystem, hasUserDir, types: [...typeSet], urns };
+  }
+
+  async #getBinEntryPg(pg: TransactionSQL, binId: Id, nowMs: number): Promise<BinEntry | null> {
+    const cutoff = nowMs - BIN_RETENTION_MS;
+    const [row] = await pg<any[]>`
+      SELECT id, owner_id, was_owner, by, by_via, by_allowed_by, from_parent, name, root_id, root_type, at, atoms, bytes, share_count
+      FROM bin
+      WHERE id = ${text(binId, "id")} AND at > ${cutoff}
+    `;
+    return row ? this.#mapBinRowPg(row) : null;
+  }
+
+  async #listBinPg(pg: TransactionSQL, ownerId: Id | null, nowMs: number, page?: PageRequest): Promise<{ entries: BinEntry[]; next: string | null }> {
+    const ownerKey = ownerId === null ? "" : text(ownerId, "owner_id");
+    const list = listOf("bin", ownerKey);
+    const { after, limit } = asked(page);
+    const cutoff = nowMs - BIN_RETENTION_MS;
+    let rows: any[];
+    if (after === null) {
+      rows = await pg<any[]>`
+        SELECT id, owner_id, was_owner, by, by_via, by_allowed_by, from_parent, name, root_id, root_type, at, atoms, bytes, share_count
+        FROM bin
+        WHERE coalesce(owner_id, '') = ${ownerKey} AND at > ${cutoff}
+        ORDER BY at DESC, id DESC
+        LIMIT ${limit + 1}
+      `;
+    } else {
+      const opened = this.#marks.open(list, after);
+      const sep = opened.indexOf("|");
+      const cursorAt = Number(opened.slice(0, sep));
+      const cursorId = opened.slice(sep + 1);
+      rows = await pg<any[]>`
+        SELECT id, owner_id, was_owner, by, by_via, by_allowed_by, from_parent, name, root_id, root_type, at, atoms, bytes, share_count
+        FROM bin
+        WHERE coalesce(owner_id, '') = ${ownerKey} AND at > ${cutoff}
+          AND (at < ${cursorAt} OR (at = ${cursorAt} AND id < ${cursorId}))
+        ORDER BY at DESC, id DESC
+        LIMIT ${limit + 1}
+      `;
+    }
+    const hasMore = rows.length > limit;
+    const slice = hasMore ? rows.slice(0, limit) : rows;
+    const entries = slice.map(r => this.#mapBinRowPg(r));
+    const last = entries.at(-1);
+    const next = hasMore && last !== undefined ? this.#marks.seal(list, `${last.at}|${last.id}`) : null;
+    return { entries, next };
+  }
+
+  async #binAtomsPg(pg: TransactionSQL, binId: Id): Promise<BinAtomRow[]> {
+    const rows = await pg<any[]>`
+      SELECT id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via
+      FROM bin_atom
+      WHERE bin_id = ${text(binId, "bin_id")}
+      ORDER BY path ASC
+      LIMIT ${BIN_MAX_ATOMS}
+    `;
+    return rows.map(r => ({
+      ...r,
+      system: Number(r.system) === 1,
+      revision: Number(r.revision),
+    }));
+  }
+
+  async #binGrantsPg(pg: TransactionSQL, binId: Id): Promise<BinGrantRow[]> {
+    const rows = await pg<{ atom_id: string; kind: string; principal_id: string; role_id: string }[]>`
+      SELECT atom_id, kind, principal_id, role_id
+      FROM bin_grant
+      WHERE bin_id = ${text(binId, "bin_id")}
+      ORDER BY atom_id ASC
+    `;
+    return rows.map(r => ({
+      atomId: r.atom_id,
+      kind: r.kind as BinGrantRow["kind"],
+      principalId: r.principal_id,
+      roleId: r.role_id,
+    }));
+  }
+
+  async #binGrantSnapshotPg(pg: TransactionSQL, listedAtomIds: readonly Id[]): Promise<BinGrantRow[]> {
+    if (listedAtomIds.length === 0) return [];
+    const rbac = await this.#placeByUrnRowPg(pg, "rbac");
+    if (!rbac) return [];
+    const uniqueSorted = [...new Set(listedAtomIds.map(id => text(id, "atom_id")))].sort();
+    const out: BinGrantRow[] = [];
+    const BATCH = 500;
+    for (let i = 0; i < uniqueSorted.length; i += BATCH) {
+      const chunk = uniqueSorted.slice(i, i + BATCH);
+      const lists = await pg<{ id: string; name: string }[]>`
+        SELECT id, name FROM atom
+        WHERE coalesce(parent_id, '') = ${rbac.id}
+          AND type = ${GRANT_LIST}
+          AND name = ANY(${pg.array(chunk, "TEXT")})
+        ORDER BY name ASC
+      `;
+      if (lists.length === 0) continue;
+      const listIds = lists.map(l => l.id);
+      const grants = await pg<{ parent_id: string; type: string; name: string; doc: string }[]>`
+        SELECT parent_id, type, name, doc FROM atom
+        WHERE coalesce(parent_id, '') = ANY(${pg.array(listIds, "TEXT")})
+          AND type IN (${GRANT_TO_USER}, ${GRANT_TO_GROUP})
+        ORDER BY parent_id ASC, name ASC
+      `;
+      const byList = new Map<Id, Array<{ type: string; name: string; doc: string }>>();
+      for (const g of grants) {
+        let arr = byList.get(g.parent_id);
+        if (arr === undefined) {
+          arr = [];
+          byList.set(g.parent_id, arr);
+        }
+        arr.push(g);
+      }
+      for (const l of lists) {
+        out.push({ atomId: l.name, kind: "list", principalId: "", roleId: "" });
+        for (const g of byList.get(l.id) ?? []) {
+          const roleId = roleOf(g.doc) ?? "";
+          if (g.type === GRANT_TO_USER) {
+            out.push({ atomId: l.name, kind: "user", principalId: g.name, roleId });
+          } else if (g.type === GRANT_TO_GROUP) {
+            out.push({ atomId: l.name, kind: "group", principalId: g.name, roleId });
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  async #binIdsTakenPg(pg: TransactionSQL, binId: Id): Promise<boolean> {
+    const [found] = await pg<{ one: number }[]>`
+      SELECT 1 AS one
+      FROM bin_atom ba
+      WHERE ba.bin_id = ${text(binId, "bin_id")}
+        AND EXISTS (SELECT 1 FROM atom a WHERE a.id = ba.id)
+      LIMIT 1
+    `;
+    return found !== undefined;
+  }
+
+  async #binUsagePg(pg: TransactionSQL, ownerId: Id | null, nowMs: number): Promise<{ entries: number; bytes: number }> {
+    const ownerKey = ownerId === null ? "" : text(ownerId, "owner_id");
+    const cutoff = nowMs - BIN_RETENTION_MS;
+    const [row] = await pg<{ n: number | string; total: number | string }[]>`
+      SELECT count(*)::bigint AS n, coalesce(sum(bytes), 0)::bigint AS total
+      FROM bin
+      WHERE coalesce(owner_id, '') = ${ownerKey} AND at > ${cutoff}
+    `;
+    return { entries: Number(row?.n ?? 0), bytes: Number(row?.total ?? 0) };
+  }
+
+  async #deleteBinIdsPg(pg: TransactionSQL, ids: readonly Id[]): Promise<void> {
+    if (ids.length === 0) return;
+    const idArr = pg.array([...ids], "TEXT");
+    await pg`DELETE FROM draft WHERE atom_id IN (SELECT id FROM bin_atom WHERE bin_id = ANY(${idArr}))`;
+    await pg`DELETE FROM opened WHERE atom_id IN (SELECT id FROM bin_atom WHERE bin_id = ANY(${idArr}))`;
+    await pg`DELETE FROM bin WHERE id = ANY(${idArr})`;
+    await pg`DELETE FROM bin_grant WHERE bin_id = ANY(${idArr})`;
+    await pg`DELETE FROM bin_atom WHERE bin_id = ANY(${idArr})`;
+  }
+
+  async #purgeExpiredBinStepPg(pg: TransactionSQL, nowMs: number, limits?: BinPurgeLimits): Promise<BinPurgeResult> {
+    const cutoff = nowMs - BIN_RETENTION_MS;
+    const maxAtoms = limits?.maxAtoms ?? BIN_PURGE_MAX_ATOMS;
+    const maxBytes = limits?.maxBytes ?? BIN_PURGE_MAX_BYTES;
+    const candidates = await pg<{ id: string; atoms: number | string; bytes: number | string }[]>`
+      SELECT id, atoms, bytes FROM bin WHERE at <= ${cutoff} ORDER BY at ASC, id ASC LIMIT 200
+    `;
+    if (candidates.length === 0) {
+      return { purgedEntries: 0, purgedAtoms: 0, purgedBytes: 0, more: false };
+    }
+    const chosen: Id[] = [];
+    let purgedAtoms = 0;
+    let purgedBytes = 0;
+    for (const c of candidates) {
+      const ca = Number(c.atoms);
+      const cb = Number(c.bytes);
+      if (chosen.length > 0 && (purgedAtoms + ca > maxAtoms || purgedBytes + cb > maxBytes)) {
+        break;
+      }
+      chosen.push(c.id);
+      purgedAtoms += ca;
+      purgedBytes += cb;
+    }
+    await this.#deleteBinIdsPg(pg, chosen);
+    const [remaining] = await pg<{ one: number }[]>`SELECT 1 AS one FROM bin WHERE at <= ${cutoff} LIMIT 1`;
+    return { purgedEntries: chosen.length, purgedAtoms, purgedBytes, more: remaining !== undefined };
+  }
+
+  async #moveToBinPg(pg: TransactionSQL, ws: PgWriteState, input: MoveToBinInput): Promise<{ removed: number; binId: Id }> {
+    await this.#purgeExpiredBinStepPg(pg, input.at);
+    const maxEntries = input.limits?.maxEntries ?? BIN_OWNER_MAX_ENTRIES;
+    const maxBytes = input.limits?.maxBytes ?? BIN_OWNER_MAX_BYTES;
+    const usage = await this.#binUsagePg(pg, input.ownerId, input.at);
+    if (usage.entries + 1 > maxEntries || usage.bytes + input.bytes > maxBytes) {
+      throw new AtomError("bin.full");
+    }
+    const row = await this.#existingPg(pg, text(input.atomId, "id"));
+    const { lower, upper } = below(row.path);
+
+    await pg`
+      INSERT INTO bin (id, owner_id, was_owner, by, by_via, by_allowed_by, from_parent, name, root_id, root_type, at, atoms, bytes, share_count)
+      VALUES (${input.binId}, ${input.ownerId}, ${null}, ${input.by}, ${input.byVia}, ${input.byAllowedBy}, ${input.fromParent}, ${input.name}, ${input.rootId}, ${input.rootType}, ${input.at}, ${input.atoms}, ${input.bytes}, ${input.shareCount})
+    `;
+
+    if (input.grants.length > 0) {
+      const bIds = input.grants.map(() => input.binId);
+      const aIds = input.grants.map(g => g.atomId);
+      const kinds = input.grants.map(g => g.kind);
+      const pIds = input.grants.map(g => g.principalId);
+      const rIds = input.grants.map(g => g.roleId);
+      await pg`
+        INSERT INTO bin_grant (bin_id, atom_id, kind, principal_id, role_id)
+        SELECT * FROM UNNEST(
+          ${pg.array(bIds, "TEXT")}::text[],
+          ${pg.array(aIds, "TEXT")}::text[],
+          ${pg.array(kinds, "TEXT")}::text[],
+          ${pg.array(pIds, "TEXT")}::text[],
+          ${pg.array(rIds, "TEXT")}::text[]
+        )
+      `;
+    }
+
+    // #297: copy subtree directly via INSERT ... SELECT — zero whole-subtree JSON built in memory.
+    await pg`
+      INSERT INTO bin_atom (bin_id, id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
+      SELECT ${input.binId}, id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via
+      FROM atom
+      WHERE path = ${row.path} OR (path >= ${lower} AND path < ${upper})
+    `;
+
+    const removed = await this.#removePg(pg, ws, input.atomId, input.asked, true);
+    return { removed, binId: input.binId };
+  }
+
+  async #deleteBinEntryPg(pg: TransactionSQL, binId: Id, ownerId: Id | null, nowMs: number): Promise<boolean> {
+    const ownerKey = ownerId === null ? "" : text(ownerId, "owner_id");
+    const cutoff = nowMs - BIN_RETENTION_MS;
+    const [found] = await pg<{ id: string }[]>`
+      SELECT id FROM bin WHERE id = ${text(binId, "id")} AND coalesce(owner_id, '') = ${ownerKey} AND at > ${cutoff}
+    `;
+    if (!found) return false;
+    await this.#deleteBinIdsPg(pg, [found.id]);
+    return true;
+  }
+
+  async #emptyBinStepPg(pg: TransactionSQL, ownerId: Id | null, _nowMs: number, limits?: BinPurgeLimits): Promise<{ removedEntries: number; more: boolean }> {
+    const ownerKey = ownerId === null ? "" : text(ownerId, "owner_id");
+    const maxAtoms = limits?.maxAtoms ?? BIN_PURGE_MAX_ATOMS;
+    const maxBytes = limits?.maxBytes ?? BIN_PURGE_MAX_BYTES;
+    const candidates = await pg<{ id: string; atoms: number | string; bytes: number | string }[]>`
+      SELECT id, atoms, bytes FROM bin WHERE coalesce(owner_id, '') = ${ownerKey} ORDER BY at ASC, id ASC LIMIT 200
+    `;
+    if (candidates.length === 0) return { removedEntries: 0, more: false };
+    const chosen: Id[] = [];
+    let totalAtoms = 0;
+    let totalBytes = 0;
+    for (const c of candidates) {
+      const ca = Number(c.atoms);
+      const cb = Number(c.bytes);
+      if (chosen.length > 0 && (totalAtoms + ca > maxAtoms || totalBytes + cb > maxBytes)) {
+        break;
+      }
+      chosen.push(c.id);
+      totalAtoms += ca;
+      totalBytes += cb;
+    }
+    await this.#deleteBinIdsPg(pg, chosen);
+    const [remaining] = await pg<{ one: number }[]>`
+      SELECT 1 AS one FROM bin WHERE coalesce(owner_id, '') = ${ownerKey} LIMIT 1
+    `;
+    return { removedEntries: chosen.length, more: remaining !== undefined };
+  }
+
+  async #transferBinToAdminPg(pg: TransactionSQL, removedUserId: Id): Promise<number> {
+    const uid = text(removedUserId, "owner_id");
+    const rows = await pg<{ id: string }[]>`
+      UPDATE bin SET owner_id = NULL, was_owner = ${uid} WHERE coalesce(owner_id, '') = ${uid} RETURNING id
+    `;
+    return rows.length;
+  }
+
+  async #clearUserDraftsAndOpenedPg(pg: TransactionSQL, userId: Id): Promise<void> {
+    const uid = text(userId, "user_id");
+    await pg`DELETE FROM draft WHERE user_id = ${uid}`;
+    await pg`DELETE FROM opened WHERE user_id = ${uid}`;
+  }
+
+  async #insertBulkSubtreePg(pg: TransactionSQL, ws: PgWriteState, input: BulkSubtreeInsertInput): Promise<Atom> {
+    if (input.atoms.length === 0) throw new AtomError("input.invalid", "atoms: empty bulk insert");
+    const maker = makerOf(input.by) ?? ws.by;
+    if (input.deleteBinId !== undefined) {
+      const [binRow] = await pg<{ id: string }[]>`SELECT id FROM bin WHERE id = ${text(input.deleteBinId, "bin_id")}`;
+      if (!binRow) throw new AtomError("atom.not_found", input.deleteBinId);
+      for (let i = 0; i < input.atoms.length; i += 1000) {
+        const chunk = input.atoms.slice(i, i + 1000).map(a => a.id);
+        const [clash] = await pg<{ id: string }[]>`SELECT id FROM atom WHERE id = ANY(${pg.array(chunk, "TEXT")}) LIMIT 1`;
+        if (clash) throw new AtomError("bin.id_taken", clash.id);
+      }
+    }
+
+    const rowsToInsert: Row[] = [];
+    let rootRow: Row | null = null;
+    for (const a of input.atoms) {
+      if (levelOf(a.path) > DEPTH_LIMIT) throw new AtomError("atom.too_deep", a.name);
+      if (a.id === input.rootId && (await this.#childPlaceRowPg(pg, a.parent_id ?? ROOTS, a.name))) {
+        throw new AtomError("atom.name_taken", a.name);
+      }
+      const row: Row = {
+        id: a.id,
+        parent_id: a.parent_id,
+        path: a.path,
+        name: a.name,
+        type: a.type,
+        system: a.system ? 1 : 0,
+        doc: a.docText,
+        config: a.configText,
+        urn: a.urn,
+        revision: a.revision,
+        created_at: a.created_at,
+        updated_at: a.updated_at,
+        created_by: a.created_by,
+        updated_by: a.updated_by,
+        created_via: a.created_via,
+        updated_via: a.updated_via,
+      };
+      rowsToInsert.push(row);
+      if (a.id === input.rootId) rootRow = row;
+    }
+    if (rootRow === null) throw new AtomError("input.invalid", "rootId not in atoms");
+
+    // Prepare grant list + grant rows beside atoms (zero per-list change rows).
+    if (input.grants.length > 0) {
+      const rbac = await this.#placeByUrnRowPg(pg, "rbac");
+      if (!rbac) throw new AtomError("store.failed", "rbac folder missing");
+      const nowIso = new Date().toISOString();
+      for (const gl of input.grants) {
+        const listId = newId();
+        const listPath = pathUnder(rbac.path, listId);
+        rowsToInsert.push({
+          id: listId,
+          parent_id: rbac.id,
+          path: listPath,
+          name: gl.atomId,
+          type: GRANT_LIST,
+          system: 0,
+          doc: JSON.stringify({ name: gl.atomId, type: GRANT_LIST }),
+          config: null,
+          urn: null,
+          revision: 1,
+          created_at: nowIso,
+          updated_at: nowIso,
+          created_by: maker?.user ?? null,
+          updated_by: maker?.user ?? null,
+          created_via: maker?.via ?? null,
+          updated_via: maker?.via ?? null,
+        });
+        for (const g of gl.grants) {
+          const gType = g.kind === "user" ? "atom.rbac.user" : "atom.rbac.group";
+          const gId = newId();
+          rowsToInsert.push({
+            id: gId,
+            parent_id: listId,
+            path: pathUnder(listPath, gId),
+            name: g.principalId,
+            type: gType,
+            system: 0,
+            doc: JSON.stringify({ name: g.principalId, type: gType, role_id: g.roleId }),
+            config: null,
+            urn: null,
+            revision: 1,
+            created_at: nowIso,
+            updated_at: nowIso,
+            created_by: maker?.user ?? null,
+            updated_by: maker?.user ?? null,
+            created_via: maker?.via ?? null,
+            updated_via: maker?.via ?? null,
+          });
+        }
+      }
+    }
+
+    // Batch-insert `atom` rows in chunks of 250 using UNNEST so 5,000 atoms stay O(20) RTTs.
+    const ATOM_BATCH = 250;
+    for (let i = 0; i < rowsToInsert.length; i += ATOM_BATCH) {
+      const slice = rowsToInsert.slice(i, i + ATOM_BATCH);
+      await pg`
+        INSERT INTO atom (
+          id, parent_id, path, name, type, system, doc, config, urn, revision,
+          created_at, updated_at, created_by, updated_by, created_via, updated_via
+        )
+        SELECT * FROM UNNEST(
+          ${pg.array(slice.map(r => r.id), "TEXT")}::text[],
+          ${pg.array(slice.map(r => r.parent_id), "TEXT")}::text[],
+          ${pg.array(slice.map(r => r.path), "TEXT")}::text[],
+          ${pg.array(slice.map(r => r.name), "TEXT")}::text[],
+          ${pg.array(slice.map(r => r.type), "TEXT")}::text[],
+          ${pg.array(slice.map(r => r.system), "INT2")}::smallint[],
+          ${pg.array(slice.map(r => r.doc), "TEXT")}::text[],
+          ${pg.array(slice.map(r => r.config), "TEXT")}::text[],
+          ${pg.array(slice.map(r => r.urn), "TEXT")}::text[],
+          ${pg.array(slice.map(r => r.revision), "INT4")}::integer[],
+          ${pg.array(slice.map(r => r.created_at), "TEXT")}::text[],
+          ${pg.array(slice.map(r => r.updated_at), "TEXT")}::text[],
+          ${pg.array(slice.map(r => r.created_by), "TEXT")}::text[],
+          ${pg.array(slice.map(r => r.updated_by), "TEXT")}::text[],
+          ${pg.array(slice.map(r => r.created_via ?? null), "TEXT")}::text[],
+          ${pg.array(slice.map(r => r.updated_via ?? null), "TEXT")}::text[]
+        )
+      `;
+    }
+
+    // Batch-index every indexed row into `name_key`, `name_del`, and queue `name_text` + `atom_text` flush.
+    const BATCH_TUPLES = 2500;
+    let kWords: number[] = [];
+    let kKeys: string[] = [];
+    let kIds: string[] = [];
+    let dDels: string[] = [];
+    let dIds: string[] = [];
+    const flushKeys = async () => {
+      if (kIds.length === 0) return;
+      await pg`
+        INSERT INTO name_key (word, key, id)
+        SELECT * FROM UNNEST(
+          ${pg.array(kWords, "INT2")}::smallint[],
+          ${pg.array(kKeys, "TEXT")}::text[],
+          ${pg.array(kIds, "TEXT")}::text[]
+        )
+        ON CONFLICT DO NOTHING
+      `;
+      kWords = [];
+      kKeys = [];
+      kIds = [];
+    };
+    const flushDels = async () => {
+      if (dIds.length === 0) return;
+      await pg`
+        INSERT INTO name_del (del, id)
+        SELECT * FROM UNNEST(
+          ${pg.array(dDels, "TEXT")}::text[],
+          ${pg.array(dIds, "TEXT")}::text[]
+        )
+        ON CONFLICT DO NOTHING
+      `;
+      dDels = [];
+      dIds = [];
+    };
+
+    // Resolve unindexed folder paths and `types` folder ONCE before looping (zero per-row RTTs inside STORE_WRITE_LOCK).
+    const unindexedUrns = [...(await this.#listedPg(pg, ws))];
+    const unindexedUrnSet = new Set(unindexedUrns);
+    const unindexedPaths: string[] = [];
+    if (unindexedUrns.length > 0) {
+      const foundUnindexed = await pg<{ path: string }[]>`
+        SELECT path FROM atom WHERE urn = ANY(${pg.array(unindexedUrns, "TEXT")})
+      `;
+      for (const f of foundUnindexed) unindexedPaths.push(f.path);
+    }
+    const isIndexedBulk = (path: string, urn: string | null): boolean => {
+      if (urn !== null && unindexedUrnSet.has(urn)) return false;
+      for (const p of unindexedPaths) {
+        if (path === p || path.startsWith(`${p}/`)) return false;
+      }
+      return true;
+    };
+    const [typesFolder] = await pg<{ id: string }[]>`SELECT id FROM atom WHERE urn = 'types'`;
+    const typesFolderId = typesFolder?.id ?? null;
+
+    const pathsByType = new Map<string, SearchPath[]>();
+    const pathsForType = async (typeName: string): Promise<SearchPath[]> => {
+      let cached = pathsByType.get(typeName);
+      if (cached === undefined) {
+        cached = await this.#searchPathsOfPg(pg, typeName);
+        pathsByType.set(typeName, cached);
+      }
+      return cached;
+    };
+
+    const BATCH_TEXT = 250;
+    let nameTextBatch: Array<{ id: string; name: string; plain: string; name_trgm: string[]; plain_trgm: string[] }> = [];
+    let bodyTextBatch: Array<{ id: string; seq: number; tokens: string[] }> = [];
+
+    const flushNameTexts = async () => {
+      if (nameTextBatch.length === 0) return;
+      await pg`
+        INSERT INTO name_text (id, name, plain, name_trgm, plain_trgm)
+        SELECT x.id, x.name, x.plain, x.name_trgm, x.plain_trgm
+        FROM jsonb_to_recordset(CAST(${JSON.stringify(nameTextBatch)} AS text)::jsonb)
+          AS x(id text, name text, plain text, name_trgm text[], plain_trgm text[])
+        ON CONFLICT (id) DO UPDATE SET
+          name = EXCLUDED.name,
+          plain = EXCLUDED.plain,
+          name_trgm = EXCLUDED.name_trgm,
+          plain_trgm = EXCLUDED.plain_trgm
+      `;
+      nameTextBatch = [];
+    };
+    const flushBodyTexts = async () => {
+      if (bodyTextBatch.length === 0) return;
+      await pg`
+        INSERT INTO atom_text (id, seq, tsv)
+        SELECT x.id, x.seq, array_to_tsvector(x.tokens)
+        FROM jsonb_to_recordset(CAST(${JSON.stringify(bodyTextBatch)} AS text)::jsonb)
+          AS x(id text, seq bigint, tokens text[])
+        ON CONFLICT (id) DO UPDATE SET seq = EXCLUDED.seq, tsv = EXCLUDED.tsv
+      `;
+      bodyTextBatch = [];
+    };
+
+    for (const row of rowsToInsert) {
+      if (row.urn === "types" || (typesFolderId !== null && row.parent_id === typesFolderId && row.type === "atom.type")) {
+        ws.typesTouched = true;
+      }
+      if (isIndexedBulk(row.path, row.urn)) {
+        for (const [w, k] of this.#keysOf(row.name)) {
+          kWords.push(w);
+          kKeys.push(k);
+          kIds.push(row.id);
+          if (kIds.length >= BATCH_TUPLES) await flushKeys();
+        }
+        for (const d of delKeysOfName(row.name)) {
+          dDels.push(d);
+          dIds.push(row.id);
+          if (dIds.length >= BATCH_TUPLES) await flushDels();
+        }
+        const folded = fold(row.name);
+        const plain = strip(row.name);
+        nameTextBatch.push({
+          id: row.id,
+          name: folded,
+          plain,
+          name_trgm: trigramsOf(folded),
+          plain_trgm: trigramsOf(plain),
+        });
+        if (nameTextBatch.length >= BATCH_TEXT) await flushNameTexts();
+
+        const searchPaths = await pathsForType(row.type);
+        if (searchPaths.length > 0) {
+          const body = strip(extractText(JSON.parse(row.doc) as JsonObject, searchPaths));
+          if (body !== "") {
+            const tokens = pgTokensOf(body);
+            if (tokens.length > 0) {
+              const seq = await this.#nextTextSeqPg(pg, ws);
+              bodyTextBatch.push({ id: row.id, seq, tokens });
+              if (bodyTextBatch.length >= BATCH_TEXT) await flushBodyTexts();
+            }
+          }
+        }
+      }
+    }
+    await flushKeys();
+    await flushDels();
+    await flushNameTexts();
+    await flushBodyTexts();
+
+    // C1, C2, C4: exactly ONE `created` change for the whole restore/undo/copy, with `atoms: n`.
+    await this.#changedPg(pg, ws, "created", rootRow, maker, { atoms: input.atoms.length });
+
+    if (input.deleteBinId !== undefined) {
+      const bid = text(input.deleteBinId, "bin_id");
+      await pg`DELETE FROM bin_grant WHERE bin_id = ${bid}`;
+      await pg`DELETE FROM bin_atom WHERE bin_id = ${bid}`;
+      await pg`DELETE FROM bin WHERE id = ${bid}`;
+    }
+    return toAtom(rootRow);
+  }
+
+  async #getDraftPg(pg: TransactionSQL, userId: Id, atomId: Id, app?: string): Promise<DraftEntry | null> {
+    const uid = text(userId, "user_id");
+    const aid = text(atomId, "atom_id");
+    const [row] =
+      app !== undefined
+        ? await pg<{ user_id: string; atom_id: string; app: string; revision: number | string; text: string; at: number | string }[]>`
+            SELECT user_id, atom_id, app, revision, text, at
+            FROM draft
+            WHERE user_id = ${uid} AND atom_id = ${aid} AND app = ${text(app, "app")}
+          `
+        : await pg<{ user_id: string; atom_id: string; app: string; revision: number | string; text: string; at: number | string }[]>`
+            SELECT user_id, atom_id, app, revision, text, at
+            FROM draft
+            WHERE user_id = ${uid} AND atom_id = ${aid}
+            ORDER BY at DESC
+            LIMIT 1
+          `;
+    if (!row) return null;
+    return { userId: row.user_id, atomId: row.atom_id, app: row.app, revision: Number(row.revision), text: row.text, at: Number(row.at) };
+  }
+
+  async #listDraftsPg(pg: TransactionSQL, userId: Id, limit = DRAFT_MAX_PER_USER): Promise<DraftEntry[]> {
+    const uid = text(userId, "user_id");
+    const cap = Math.max(1, Math.min(DRAFT_MAX_PER_USER, Math.floor(limit)));
+    const rows = await pg<{ user_id: string; atom_id: string; app: string; revision: number | string; text: string; at: number | string }[]>`
+      SELECT user_id, atom_id, app, revision, text, at
+      FROM draft
+      WHERE user_id = ${uid}
+      ORDER BY at DESC
+      LIMIT ${cap}
+    `;
+    return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: Number(r.revision), text: r.text, at: Number(r.at) }));
+  }
+
+  async #listOpenedPg(pg: TransactionSQL, userId: Id, limit = OPENED_MAX_PER_USER): Promise<OpenedEntry[]> {
+    const uid = text(userId, "user_id");
+    const cap = Math.max(1, Math.min(OPENED_MAX_PER_USER, Math.floor(limit)));
+    const rows = await pg<{ user_id: string; atom_id: string; at: number | string }[]>`
+      SELECT user_id, atom_id, at
+      FROM opened
+      WHERE user_id = ${uid}
+      ORDER BY at DESC, atom_id ASC
+      LIMIT ${cap}
+    `;
+    return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, at: Number(r.at) }));
   }
 
   async #isMemberPublicPg(pg: TransactionSQL, user_id: Id, group_id: Id): Promise<boolean> {
@@ -3240,6 +4605,61 @@ export class PostgresKernel implements Kernel {
 
       if (looked.length < step) return await this.#shownPg(pg, seen, list, null, asking.also);
       if (left <= 0) return await this.#shownPg(pg, seen, list, cursor, asking.also);
+    }
+  }
+
+  async #childrenAsLightPg(
+    pg: TransactionSQL,
+    user_id: Id,
+    permission: string,
+    parent_id: Id | null,
+    page?: PageRequest,
+    also?: string,
+  ): Promise<LightPageAs> {
+    const user = text(user_id, "user_id");
+    const parent = textOrNull(parent_id, "parent_id");
+    const asking = await this.#askingAsPg(pg, user, permission, also);
+    const list = listOf("childrenAsLight", parent ?? ROOTS, user, ...asking.names);
+    const { after, limit } = asked(page);
+    let cursor = after === null ? ROOTS : this.#marks.open(list, after);
+
+    const who = await this.#whoPg(pg);
+    if (!who) return asking.also ? { atoms: [], next: null, held: [] } : { atoms: [], next: null };
+
+    let inherited: Id | null = null;
+    if (parent !== null) {
+      const above = await this.#placeRowPg(pg, parent);
+      if (!above) return asking.also ? { atoms: [], next: null, held: [] } : { atoms: [], next: null };
+      inherited = await this.#governingPg(pg, who, above.path);
+    }
+
+    const seen: Seen[] = [];
+    let left = LOOK_AT_MOST;
+    for (;;) {
+      const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
+      const lookedRaw = await pg<Place[]>`
+        SELECT id, parent_id, path, name, type, system
+        FROM atom
+        WHERE coalesce(parent_id, '') = ${parent ?? ROOTS} AND name > ${cursor}
+        ORDER BY name ASC
+        LIMIT ${step}
+      `;
+      const looked = lookedRaw.map(normalizePlace);
+      left -= looked.length;
+
+      const own = await this.#listsForMapPg(pg, who.lists, looked.map(p => p.id));
+      for (const place of looked) {
+        const verdict = await asking.verdict(who, own.get(place.id) ?? inherited, place);
+        if (verdict === null) return await this.#shownLightPg(pg, seen, list, cursor, asking.also);
+        if (verdict.holds) {
+          if (seen.length === limit) return await this.#shownLightPg(pg, seen, list, seen[limit - 1]!.place.name, asking.also);
+          seen.push({ place, held: verdict.held, mark: place.name });
+        }
+        cursor = place.name;
+      }
+
+      if (looked.length < step) return await this.#shownLightPg(pg, seen, list, null, asking.also);
+      if (left <= 0) return await this.#shownLightPg(pg, seen, list, cursor, asking.also);
     }
   }
 
@@ -3793,6 +5213,44 @@ export class PostgresKernel implements Kernel {
     return page(after === null ? null : this.#marks.seal(list, after));
   }
 
+  /** #297: hydrates light atom rows via `LIGHT_ATOM_SQL_PG` (zero `doc` or `config` read). */
+  async #shownLightPg(pg: TransactionSQL, seen: Seen[], list: string, after: string | null, also: boolean): Promise<LightPageAs> {
+    const atoms: LightAtom[] = [];
+    for (let at = 0; at < seen.length; at += WHOLE_AT_A_TIME) {
+      const some = seen.slice(at, at + WHOLE_AT_A_TIME);
+      const ids = some.map(one => one.place.id);
+      const rows = (await pg.unsafe(LIGHT_ATOM_SQL_PG, [ids])) as Array<{
+        id: string;
+        parent_id: string | null;
+        path: string;
+        name: string;
+        type: string;
+        system: number | string;
+        updated_at: string;
+        updated_by: string | null;
+        updated_via: string | null;
+      }>;
+      const wholeMap = new Map(rows.map(row => [row.id, row]));
+      for (const one of some) {
+        const row = wholeMap.get(one.place.id)!;
+        const light: LightAtom = {
+          id: row.id,
+          parent_id: row.parent_id,
+          path: row.path.split(SEPARATOR),
+          name: row.name,
+          type: row.type,
+          system: Number(row.system) === 1,
+          updated_at: row.updated_at,
+          updated_by: row.updated_by,
+          ...(row.updated_via !== null ? { updated_via: row.updated_via } : {}),
+        };
+        atoms.push(light);
+      }
+    }
+    const next = after === null ? null : this.#marks.seal(list, after);
+    return also ? { atoms, next, held: seen.map(one => one.held === true) } : { atoms, next };
+  }
+
   async #listedPg(pg: TransactionSQL, ws?: PgWriteState): Promise<readonly string[]> {
     if (ws !== undefined && ws.listedFolders !== null) return ws.listedFolders;
     const [row] = await pg<{ value: string }[]>`SELECT value FROM store WHERE name = 'name_index'`;
@@ -3878,6 +5336,10 @@ export class PostgresKernel implements Kernel {
     const atoms = await pg<{ id: string; name: string }[]>`
       SELECT id, name FROM atom WHERE path = ${path} OR (path > ${lower} AND path < ${upper})
     `;
+    await this.#unindexRowsPg(pg, ws, atoms);
+  }
+
+  async #unindexRowsPg(pg: TransactionSQL, ws: PgWriteState, atoms: readonly { id: string; name: string }[]): Promise<void> {
     if (atoms.length === 0) return;
     const BATCH_IDS = 1000;
     const BATCH_TUPLES = 2500;

@@ -59,6 +59,33 @@ import {
   WORD_BREAKS,
   wordsOf,
 } from "./fold";
+import {
+  BIN_MAX_ATOMS,
+  BIN_OWNER_MAX_BYTES,
+  BIN_OWNER_MAX_ENTRIES,
+  BIN_PURGE_MAX_ATOMS,
+  BIN_PURGE_MAX_BYTES,
+  BIN_RETENTION_MS,
+  DRAFT_MAX_BYTES,
+  DRAFT_MAX_PER_USER,
+  LIGHT_ATOM_SQL_SQLITE,
+  OPENED_MAX_PER_USER,
+  type BinAtomRow,
+  type BinEntry,
+  type BinGrantRow,
+  type BinLimits,
+  type BinPurgeLimits,
+  type BinPurgeResult,
+  type BulkAtomInsert,
+  type BulkSubtreeInsertInput,
+  type DraftEntry,
+  type LightAtom,
+  type LightPageAs,
+  type MoveToBinInput,
+  type OpenedEntry,
+  type SubtreeBinStats,
+} from "./format14";
+export * from "./format14";
 import { Marks } from "./mark";
 import type { AgentRateBackend, EphemeralBackend, ProcessStateBackend } from "./operational";
 import { isPostgresUrl } from "./pg-url";
@@ -267,6 +294,12 @@ export interface KernelReader {
   subtree(id: Id, page?: PageRequest): Promise<Page>;
   byUrn(urn: string): Promise<Atom | null>;
   can(user_id: Id, permission: string, atom_id: Id): Promise<boolean>;
+  /**
+   * #297: evaluates `permissions` for `user_id` on each atom in `atom_ids` in batches (500),
+   * returning a Map of `atomId -> Set<string>` of held permissions with the exact same P-rules,
+   * P18 system-atom mapping, groups, roles, and limits as `can`.
+   */
+  canMany(user_id: Id, permissions: readonly string[], atom_ids: readonly Id[]): Promise<Map<Id, ReadonlySet<string>>>;
   canBudgeted(
     user_id: Id,
     permission: string,
@@ -281,6 +314,8 @@ export interface KernelReader {
   typesOfChildren(parent_id: Id | null, limit: number): Promise<string[]>;
   namesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<string[]>;
   childrenAs(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): Promise<PageAs>;
+  /** #297: lightweight children listing reading zero `doc`/`config` columns from `atom`. */
+  childrenAsLight(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): Promise<LightPageAs>;
   subtreeAs(user_id: Id, permission: string, id: Id, page?: PageRequest, also?: string, closing?: Id[]): Promise<PageAs>;
   findAs(
     user_id: Id,
@@ -292,6 +327,8 @@ export interface KernelReader {
     within?: SearchIn,
   ): Promise<Found>;
   place(id: Id): Promise<Place | null>;
+  /** #297: fetches atom metadata (without doc/config) for a batch of IDs in one pass. */
+  places(ids: readonly Id[]): Promise<Map<Id, Place>>;
   placeByUrn(urn: string): Promise<Place | null>;
   childPlace(parent_id: Id | null, name: string): Promise<Place | null>;
   placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]>;
@@ -313,6 +350,28 @@ export interface KernelReader {
   listAgentReads(agentId: Id, cutoffDay: string): Promise<AgentReadDay[]>;
   /** AG13: persisted 30-day total read counts per agent (`day >= cutoffDay`) for one owner, or all agents when `ownerId === null`. */
   agentReadTotalsByAgent(ownerId: Id | null, cutoffDay: string): Promise<Map<Id, number>>;
+  /** #297: bounded subtree count, byte size, and eligibility probe without loading docs into memory. */
+  subtreeBinStats(atomId: Id, maxAtoms: number, maxBytes: number): Promise<SubtreeBinStats | null>;
+  /** #297: point lookup of an unexpired Bin entry by id (`null` if missing or expired). */
+  getBinEntry(binId: Id, nowMs: number): Promise<BinEntry | null>;
+  /** #297: newest-first paginated unexpired Bin entries for `ownerId` (`null` = administrators' bin). */
+  listBin(ownerId: Id | null, nowMs: number, page?: PageRequest): Promise<{ entries: BinEntry[]; next: string | null }>;
+  /** #297: atoms stored inside a Bin entry in strict `path ASC` order. */
+  binAtoms(binId: Id): Promise<BinAtomRow[]>;
+  /** #297: saved grant-list markers and grants for a Bin entry. */
+  binGrants(binId: Id): Promise<BinGrantRow[]>;
+  /** #297: bulk snapshot of grant lists and their user/group grants for `listedAtomIds` (ordered `atom_id asc`). */
+  binGrantSnapshot(listedAtomIds: readonly Id[]): Promise<BinGrantRow[]>;
+  /** #297: whether any atom id stored in `binId` already exists in live `atom`. */
+  binIdsTaken(binId: Id): Promise<boolean>;
+  /** #297: unexpired Bin usage (entry count and bytes) for an owner (`null` = administrators' bin). */
+  binUsage(ownerId: Id | null, nowMs: number): Promise<{ entries: number; bytes: number }>;
+  /** #297: reads a user's draft for `atomId` (and optional `app`; latest if omitted). */
+  getDraft(userId: Id, atomId: Id, app?: string): Promise<DraftEntry | null>;
+  /** #297: lists a user's drafts newest first (up to `limit`, default 50). */
+  listDrafts(userId: Id, limit?: number): Promise<DraftEntry[]>;
+  /** #297: lists a user's recently opened atoms newest first (up to `limit`, default 50). */
+  listOpened(userId: Id, limit?: number): Promise<OpenedEntry[]>;
   isMember(user_id: Id, group_id: Id): Promise<boolean>;
   keyFingerprint(): Promise<string | null>;
   seedRevision(): Promise<number | null>;
@@ -337,6 +396,20 @@ export interface KernelWriter extends KernelReader {
   recordAgentTrail(entry: AgentTrailInput, limits?: AgentTrailLimits): Promise<number>;
   /** AG11, AG13: removes all `agent_trail` and `agent_reads` rows for an agent or owner inside the active write tx. */
   deleteAgentTrailAndReads(filter: { agentId: Id } | { ownerId: Id }): Promise<void>;
+  /** #297: removes up to 5,000 `bin_atom` rows / 32 MiB of oldest expired Bin entries (+ matching drafts/opened) in one tx. */
+  purgeExpiredBinStep(nowMs: number, limits?: BinPurgeLimits): Promise<BinPurgeResult>;
+  /** #297: moves an eligible subtree into `bin`/`bin_atom`/`bin_grant` via `INSERT ... SELECT` and removes live atoms (keeping drafts/opened). */
+  moveToBin(input: MoveToBinInput): Promise<{ removed: number; binId: Id }>;
+  /** #297: deletes one unexpired Bin entry for good along with its `bin_atom`, `bin_grant`, and matching `draft`/`opened` rows. */
+  deleteBinEntry(binId: Id, ownerId: Id | null, nowMs: number): Promise<boolean>;
+  /** #297: empties up to 5,000 `bin_atom` rows / 32 MiB of an owner's Bin in one tx (+ matching `draft`/`opened` rows). */
+  emptyBinStep(ownerId: Id | null, nowMs: number, limits?: BinPurgeLimits): Promise<{ removedEntries: number; more: boolean }>;
+  /** #297, A50, A51: moves a removed user's Bin entries to the administrators' Bin (`owner_id = NULL`, preserving `was_owner`). */
+  transferBinToAdmin(removedUserId: Id): Promise<number>;
+  /** #297, A50: clears a removed user's `draft` and `opened` rows inside the active write transaction. */
+  clearUserDraftsAndOpened(userId: Id): Promise<void>;
+  /** #297: inserts a bulk subtree + optional grant lists, rebuilds search indexes, writes ONE `created` change (`atoms: n`), and optionally deletes `deleteBinId`. */
+  insertBulkSubtree(input: BulkSubtreeInsertInput): Promise<Atom>;
   transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
   tryTransaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
 }
@@ -357,6 +430,12 @@ export interface Kernel extends ReadTx, WriteTx {
   readonly agentRate: AgentRateBackend | null;
   /** AG13: atomically adds approximate daily read counts into `agent_reads` (zero C1 changes, skips deleted agents, no `STORE_WRITE_LOCK` on PostgreSQL). */
   addAgentReads(batch: readonly AgentReadBatch[], cutoffDay: string): Promise<void>;
+  /** #297: saves a draft (<= 1 MiB, <= 50/user else `draft.full`; outside `STORE_WRITE_LOCK` on PostgreSQL). */
+  putDraft(entry: DraftEntry): Promise<void>;
+  /** #297: deletes a draft for `(userId, atomId, app?)` (outside `STORE_WRITE_LOCK` on PostgreSQL). */
+  deleteDraft(userId: Id, atomId: Id, app?: string): Promise<boolean>;
+  /** #297: records recently opened atoms (pruning to last 50/user; outside `STORE_WRITE_LOCK` on PostgreSQL). */
+  recordOpened(entries: readonly OpenedEntry[]): Promise<void>;
   onCommit(listener: (paths: readonly string[]) => void): () => void;
   onTypeChange(listener: () => void): () => void;
   sweepPending(): Promise<string[]>;
@@ -494,6 +573,8 @@ export const STATEMENTS = {
   range: "select * from atom where path > ?1 and path < ?2 order by path limit ?3",
   // The atoms whose ids are in the JSON array ?1.
   byIds: "select * from atom where id in (select value from json_each(?1))",
+  // #297: lightweight atom columns without doc or config.
+  lightByIds: LIGHT_ATOM_SQL_SQLITE,
   byUrn: "select * from atom where urn = ?",
   placeByUrn: "select id, parent_id, path, name, type, system from atom where urn = ?",
   childPlace: "select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 and name = ?2",
@@ -705,6 +786,20 @@ export class SqliteKernel implements Kernel {
   readonly #lookBelowFrom: Statement<Place, [string, string, number]>;
   readonly #range: Statement<Row, [string, string, number]>;
   readonly #byIds: Statement<Row, [string]>;
+  readonly #lightByIds: Statement<
+    {
+      id: string;
+      parent_id: string | null;
+      path: string;
+      name: string;
+      type: string;
+      system: number;
+      updated_at: string;
+      updated_by: string | null;
+      updated_via: string | null;
+    },
+    [string]
+  >;
   readonly #byUrn: Statement<Row, [string]>;
   readonly #placeByUrn: Statement<Place, [string]>;
   readonly #childPlace: Statement<Place, [string, string]>;
@@ -815,6 +910,7 @@ export class SqliteKernel implements Kernel {
     this.#lookBelowFrom = db.prepare(STATEMENTS.lookBelowFrom);
     this.#range = db.prepare(STATEMENTS.range);
     this.#byIds = db.prepare(STATEMENTS.byIds);
+    this.#lightByIds = db.prepare(STATEMENTS.lightByIds);
     this.#byUrn = db.prepare(STATEMENTS.byUrn);
     this.#placeByUrn = db.prepare(STATEMENTS.placeByUrn);
     this.#childPlace = db.prepare(STATEMENTS.childPlace);
@@ -1061,6 +1157,10 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#canSync(user_id, permission, atom_id));
   }
 
+  canMany(user_id: Id, permissions: readonly string[], atom_ids: readonly Id[]): Promise<Map<Id, ReadonlySet<string>>> {
+    return this.#readOp(undefined, () => this.#canManySync(user_id, permissions, atom_ids));
+  }
+
   /**
    * LV5, LV10: `can` with a shared verdict cache (`user\0list\0permission`) and a P14-style
    * group-grant budget (`asking.left`). Returns `null` when checking the list's group grants
@@ -1079,6 +1179,11 @@ export class SqliteKernel implements Kernel {
   /** LV3, LV5: an atom's metadata without reading its doc; null where not found. */
   place(id: Id): Promise<Place | null> {
     return this.#readOp(undefined, () => this.#placeSync(id));
+  }
+
+  /** #297: fetches atom metadata (without doc/config) for a batch of IDs in one pass. */
+  places(ids: readonly Id[]): Promise<Map<Id, Place>> {
+    return this.#readOp(undefined, () => this.#placesSync(ids));
   }
 
   /** LV3, LV5: an atom's metadata by urn without reading its doc; null where not found. */
@@ -1139,6 +1244,92 @@ export class SqliteKernel implements Kernel {
 
   deleteAgentTrailAndReads(filter: { agentId: Id } | { ownerId: Id }): Promise<void> {
     return this.#writeOp(undefined, () => this.#deleteAgentTrailAndReadsSync(filter));
+  }
+
+  subtreeBinStats(atomId: Id, maxAtoms: number, maxBytes: number): Promise<SubtreeBinStats | null> {
+    return this.#readOp(undefined, () => this.#subtreeBinStatsSync(atomId, maxAtoms, maxBytes));
+  }
+
+  getBinEntry(binId: Id, nowMs: number): Promise<BinEntry | null> {
+    return this.#readOp(undefined, () => this.#getBinEntrySync(binId, nowMs));
+  }
+
+  listBin(ownerId: Id | null, nowMs: number, page?: PageRequest): Promise<{ entries: BinEntry[]; next: string | null }> {
+    return this.#readOp(undefined, () => this.#listBinSync(ownerId, nowMs, page));
+  }
+
+  binAtoms(binId: Id): Promise<BinAtomRow[]> {
+    return this.#readOp(undefined, () => this.#binAtomsSync(binId));
+  }
+
+  binGrants(binId: Id): Promise<BinGrantRow[]> {
+    return this.#readOp(undefined, () => this.#binGrantsSync(binId));
+  }
+
+  binGrantSnapshot(listedAtomIds: readonly Id[]): Promise<BinGrantRow[]> {
+    return this.#readOp(undefined, () => this.#binGrantSnapshotSync(listedAtomIds));
+  }
+
+  binIdsTaken(binId: Id): Promise<boolean> {
+    return this.#readOp(undefined, () => this.#binIdsTakenSync(binId));
+  }
+
+  binUsage(ownerId: Id | null, nowMs: number): Promise<{ entries: number; bytes: number }> {
+    return this.#readOp(undefined, () => this.#binUsageSync(ownerId, nowMs));
+  }
+
+  getDraft(userId: Id, atomId: Id, app?: string): Promise<DraftEntry | null> {
+    return this.#readOp(undefined, () => this.#getDraftSync(userId, atomId, app));
+  }
+
+  listDrafts(userId: Id, limit?: number): Promise<DraftEntry[]> {
+    return this.#readOp(undefined, () => this.#listDraftsSync(userId, limit));
+  }
+
+  listOpened(userId: Id, limit?: number): Promise<OpenedEntry[]> {
+    return this.#readOp(undefined, () => this.#listOpenedSync(userId, limit));
+  }
+
+  purgeExpiredBinStep(nowMs: number, limits?: BinPurgeLimits): Promise<BinPurgeResult> {
+    return this.#writeOp(undefined, () => this.#purgeExpiredBinStepSync(nowMs, limits));
+  }
+
+  moveToBin(input: MoveToBinInput): Promise<{ removed: number; binId: Id }> {
+    return this.#writeOp(undefined, ws => this.#moveToBinSync(ws, input));
+  }
+
+  deleteBinEntry(binId: Id, ownerId: Id | null, nowMs: number): Promise<boolean> {
+    return this.#writeOp(undefined, () => this.#deleteBinEntrySync(binId, ownerId, nowMs));
+  }
+
+  emptyBinStep(ownerId: Id | null, nowMs: number, limits?: BinPurgeLimits): Promise<{ removedEntries: number; more: boolean }> {
+    return this.#writeOp(undefined, () => this.#emptyBinStepSync(ownerId, nowMs, limits));
+  }
+
+  transferBinToAdmin(removedUserId: Id): Promise<number> {
+    return this.#writeOp(undefined, () => this.#transferBinToAdminSync(removedUserId));
+  }
+
+  clearUserDraftsAndOpened(userId: Id): Promise<void> {
+    return this.#writeOp(undefined, () => this.#clearUserDraftsAndOpenedSync(userId));
+  }
+
+  insertBulkSubtree(input: BulkSubtreeInsertInput): Promise<Atom> {
+    return this.#writeOp(undefined, ws => this.#insertBulkSubtreeSync(ws, input));
+  }
+
+  putDraft(entry: DraftEntry): Promise<void> {
+    return this.#writeOp(undefined, () => this.#putDraftSync(entry));
+  }
+
+  deleteDraft(userId: Id, atomId: Id, app?: string): Promise<boolean> {
+    return this.#writeOp(undefined, () => this.#deleteDraftSync(userId, atomId, app));
+  }
+
+  recordOpened(entries: readonly OpenedEntry[]): Promise<void> {
+    if (this.#closed || this.#closing) return Promise.reject(new AtomError("store.closed"));
+    if (entries.length === 0) return Promise.resolve();
+    return this.#writeOp(undefined, () => this.#recordOpenedSync(entries));
   }
 
   async addAgentReads(batch: readonly AgentReadBatch[], cutoffDay: string): Promise<void> {
@@ -1343,6 +1534,11 @@ export class SqliteKernel implements Kernel {
    */
   childrenAs(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): Promise<PageAs> {
     return this.#readOp(undefined, () => this.#childrenAsSync(user_id, permission, parent_id, page, also));
+  }
+
+  /** #297: lightweight children listing reading zero `doc`/`config` columns from `atom`. */
+  childrenAsLight(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): Promise<LightPageAs> {
+    return this.#readOp(undefined, () => this.#childrenAsLightSync(user_id, permission, parent_id, page, also));
   }
 
   /**
@@ -1684,7 +1880,7 @@ export class SqliteKernel implements Kernel {
     return toAtom(moved);
   }
 
-  #removeSync(ws: WriteState, id: Id, by?: Asked): number {
+  #removeSync(ws: WriteState, id: Id, by?: Asked, keepDraftsAndOpened = false): number {
     const maker = makerOf(by) ?? ws.by;
     const row = this.#existing(text(id, "id"));
     const { lower, upper } = below(row.path);
@@ -1692,6 +1888,16 @@ export class SqliteKernel implements Kernel {
     const held = this.#kept().find(place => isAtOrUnder(place.path, row.path));
     if (held) throw kept(held.urn, "is not removed, nor what it lies in");
     const removed = this.#count.get(row.path, lower, upper)!.n;
+
+    // #297: permanent deletes remove drafts and opened rows; moves to Bin keep them for Undo/Restore.
+    if (!keepDraftsAndOpened) {
+      this.#db
+        .query(`delete from draft where atom_id in (select id from atom where path = ?1 or (path >= ?2 and path < ?3))`)
+        .run(row.path, lower, upper);
+      this.#db
+        .query(`delete from opened where atom_id in (select id from atom where path = ?1 or (path >= ?2 and path < ?3))`)
+        .run(row.path, lower, upper);
+    }
 
     // P9: the grant lists of what goes, go too.
     const lists = this.#placeByUrn.get("rbac");
@@ -1801,6 +2007,45 @@ export class SqliteKernel implements Kernel {
     return list !== null && permission_id !== null && this.#holds(who, list, user, permission_id) === true;
   }
 
+  #canManySync(user_id: Id, permissions: readonly string[], atom_ids: readonly Id[]): Map<Id, ReadonlySet<string>> {
+    const user = text(user_id, "user_id");
+    const asks = permissions.map(p => ({ name: p, ask: this.#asker(p) }));
+    const result = new Map<Id, Set<string>>();
+    const uniqueIds: Id[] = [];
+    for (const rawId of atom_ids) {
+      const id = text(rawId, "atom_id");
+      if (!result.has(id)) {
+        result.set(id, new Set<string>());
+        uniqueIds.push(id);
+      }
+    }
+    if (uniqueIds.length === 0 || asks.length === 0) return result;
+    const who = this.#who();
+    if (!who) return result;
+
+    // Decide using the exact same `#governing`, `#asker`, and `#holds` methods as `#canSync`, caching by `(list, permission_id)`.
+    const verdicts = new Map<string, boolean>();
+    for (const id of uniqueIds) {
+      const atom = this.#place.get(id);
+      if (!atom) continue;
+      const list = this.#governing(who, atom.path);
+      if (list === null) continue;
+      const heldSet = result.get(id)!;
+      for (const { name, ask } of asks) {
+        const permission_id = ask(atom);
+        if (permission_id === null) continue;
+        const key = `${list}\0${permission_id}`;
+        let ok = verdicts.get(key);
+        if (ok === undefined) {
+          ok = this.#holds(who, list, user, permission_id) === true;
+          verdicts.set(key, ok);
+        }
+        if (ok) heldSet.add(name);
+      }
+    }
+    return result;
+  }
+
   #canBudgetedSync(
     user_id: Id,
     permission: string,
@@ -1832,6 +2077,17 @@ export class SqliteKernel implements Kernel {
 
   #placeSync(id: Id): Place | null {
     return this.#place.get(text(id, "id")) ?? null;
+  }
+
+  #placesSync(ids: readonly Id[]): Map<Id, Place> {
+    const out = new Map<Id, Place>();
+    for (const rawId of ids) {
+      const id = text(rawId, "id");
+      if (out.has(id)) continue;
+      const p = this.#place.get(id);
+      if (p) out.set(id, p);
+    }
+    return out;
   }
 
   #placeByUrnSync(urn: string): Place | null {
@@ -2119,6 +2375,579 @@ export class SqliteKernel implements Kernel {
     }
   }
 
+  #mapBinRow(row: {
+    id: string;
+    owner_id: string | null;
+    was_owner: string | null;
+    by: string | null;
+    by_via: string | null;
+    by_allowed_by: string | null;
+    from_parent: string | null;
+    name: string;
+    root_id: string;
+    root_type: string;
+    at: number;
+    atoms: number;
+    bytes: number;
+    share_count: number;
+  }): BinEntry {
+    return {
+      id: row.id,
+      ownerId: row.owner_id,
+      wasOwner: row.was_owner,
+      by: row.by,
+      byVia: row.by_via,
+      byAllowedBy: row.by_allowed_by,
+      fromParent: row.from_parent,
+      name: row.name,
+      rootId: row.root_id,
+      rootType: row.root_type,
+      at: row.at,
+      atoms: row.atoms,
+      bytes: row.bytes,
+      shareCount: row.share_count,
+    };
+  }
+
+  #subtreeBinStatsSync(atomId: Id, maxAtoms: number, maxBytes: number): SubtreeBinStats | null {
+    const place = this.#place.get(text(atomId, "id"));
+    if (!place) return null;
+    const { lower, upper } = below(place.path);
+    const rows = this.#db
+      .query<
+        { system: number; type: string; urn: string | null; bytes: number },
+        [string, string, string, number]
+      >(
+        `select system, type, urn, (length(cast(doc as blob)) + coalesce(length(cast(config as blob)), 0)) as bytes
+         from atom
+         where path = ?1 or (path >= ?2 and path < ?3)
+         limit ?4`,
+      )
+      .all(place.path, lower, upper, maxAtoms + 1);
+    let bytes = 0;
+    let hasSystem = false;
+    let hasUserDir = false;
+    const typeSet = new Set<string>();
+    const urns: string[] = [];
+    for (const r of rows) {
+      bytes += r.bytes;
+      if (r.system === 1) hasSystem = true;
+      if (r.type === "atom.user.directory") hasUserDir = true;
+      typeSet.add(r.type);
+      if (r.urn !== null) urns.push(r.urn);
+    }
+    const exceeded = rows.length > maxAtoms || bytes > maxBytes;
+    return { atoms: rows.length, bytes, exceeded, hasSystem, hasUserDir, types: [...typeSet], urns };
+  }
+
+  #getBinEntrySync(binId: Id, nowMs: number): BinEntry | null {
+    const cutoff = nowMs - BIN_RETENTION_MS;
+    const row = this.#db
+      .query<any, [string, number]>(
+        `select id, owner_id, was_owner, by, by_via, by_allowed_by, from_parent, name, root_id, root_type, at, atoms, bytes, share_count
+         from bin
+         where id = ? and at > ?`,
+      )
+      .get(text(binId, "id"), cutoff);
+    return row ? this.#mapBinRow(row) : null;
+  }
+
+  #listBinSync(ownerId: Id | null, nowMs: number, page?: PageRequest): { entries: BinEntry[]; next: string | null } {
+    const ownerKey = ownerId === null ? "" : text(ownerId, "owner_id");
+    const list = listOf("bin", ownerKey);
+    const { after, limit } = asked(page);
+    const cutoff = nowMs - BIN_RETENTION_MS;
+    let rows: any[];
+    if (after === null) {
+      rows = this.#db
+        .query<any, [string, number, number]>(
+          `select id, owner_id, was_owner, by, by_via, by_allowed_by, from_parent, name, root_id, root_type, at, atoms, bytes, share_count
+           from bin
+           where coalesce(owner_id, '') = ?1 and at > ?2
+           order by at desc, id desc
+           limit ?3`,
+        )
+        .all(ownerKey, cutoff, limit + 1);
+    } else {
+      const opened = this.#marks.open(list, after);
+      const sep = opened.indexOf("|");
+      const cursorAt = Number(opened.slice(0, sep));
+      const cursorId = opened.slice(sep + 1);
+      rows = this.#db
+        .query<any, [string, number, number, string, number]>(
+          `select id, owner_id, was_owner, by, by_via, by_allowed_by, from_parent, name, root_id, root_type, at, atoms, bytes, share_count
+           from bin
+           where coalesce(owner_id, '') = ?1 and at > ?2 and (at < ?3 or (at = ?3 and id < ?4))
+           order by at desc, id desc
+           limit ?5`,
+        )
+        .all(ownerKey, cutoff, cursorAt, cursorId, limit + 1);
+    }
+    const hasMore = rows.length > limit;
+    const slice = hasMore ? rows.slice(0, limit) : rows;
+    const entries = slice.map(r => this.#mapBinRow(r));
+    const last = entries.at(-1);
+    const next = hasMore && last !== undefined ? this.#marks.seal(list, `${last.at}|${last.id}`) : null;
+    return { entries, next };
+  }
+
+  #binAtomsSync(binId: Id): BinAtomRow[] {
+    const rows = this.#db
+      .query<any, [string, number]>(
+        `select id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via
+         from bin_atom
+         where bin_id = ?
+         order by path asc
+         limit ?`,
+      )
+      .all(text(binId, "bin_id"), BIN_MAX_ATOMS);
+    return rows.map(r => ({ ...r, system: r.system === 1 }));
+  }
+
+  #binGrantsSync(binId: Id): BinGrantRow[] {
+    const rows = this.#db
+      .query<{ atom_id: string; kind: string; principal_id: string; role_id: string }, [string]>(
+        `select atom_id, kind, principal_id, role_id
+         from bin_grant
+         where bin_id = ?
+         order by atom_id asc`,
+      )
+      .all(text(binId, "bin_id"));
+    return rows.map(r => ({
+      atomId: r.atom_id,
+      kind: r.kind as BinGrantRow["kind"],
+      principalId: r.principal_id,
+      roleId: r.role_id,
+    }));
+  }
+
+  #binGrantSnapshotSync(listedAtomIds: readonly Id[]): BinGrantRow[] {
+    if (listedAtomIds.length === 0) return [];
+    const rbac = this.#placeByUrn.get("rbac");
+    if (!rbac) return [];
+    const uniqueSorted = [...new Set(listedAtomIds.map(id => text(id, "atom_id")))].sort();
+    const grantsStmt = this.#db.query<{ type: string; name: string; doc: string }, [string]>(
+      `select type, name, doc from atom
+       where coalesce(parent_id, '') = ? and type in ('atom.rbac.user', 'atom.rbac.group')
+       order by name asc`,
+    );
+    const out: BinGrantRow[] = [];
+    for (const atomId of uniqueSorted) {
+      const list = this.#child.get(rbac.id, atomId);
+      if (!list || list.type !== GRANT_LIST) continue;
+      out.push({ atomId, kind: "list", principalId: "", roleId: "" });
+      for (const g of grantsStmt.all(list.id)) {
+        const roleId = roleOf(g.doc) ?? "";
+        if (g.type === GRANT_TO_USER) {
+          out.push({ atomId, kind: "user", principalId: g.name, roleId });
+        } else if (g.type === GRANT_TO_GROUP) {
+          out.push({ atomId, kind: "group", principalId: g.name, roleId });
+        }
+      }
+    }
+    return out;
+  }
+
+  #binIdsTakenSync(binId: Id): boolean {
+    const found = this.#db
+      .query<{ one: number }, [string]>(
+        `select 1 as one from bin_atom ba
+         where ba.bin_id = ? and exists (select 1 from atom a where a.id = ba.id)
+         limit 1`,
+      )
+      .get(text(binId, "bin_id"));
+    return found !== null;
+  }
+
+  #binUsageSync(ownerId: Id | null, nowMs: number): { entries: number; bytes: number } {
+    const ownerKey = ownerId === null ? "" : text(ownerId, "owner_id");
+    const cutoff = nowMs - BIN_RETENTION_MS;
+    const row = this.#db
+      .query<{ n: number; total: number }, [string, number]>(
+        `select count(*) as n, coalesce(sum(bytes), 0) as total
+         from bin
+         where coalesce(owner_id, '') = ?1 and at > ?2`,
+      )
+      .get(ownerKey, cutoff);
+    return { entries: row?.n ?? 0, bytes: row?.total ?? 0 };
+  }
+
+  #deleteBinIdsSync(ids: readonly Id[]): void {
+    if (ids.length === 0) return;
+    const json = JSON.stringify(ids);
+    // Remove drafts and opened rows of permanently purged/deleted Bin atoms first (uses draft_ix_atom / opened_ix_atom).
+    this.#db
+      .query(`delete from draft where atom_id in (select id from bin_atom where bin_id in (select value from json_each(?)))`)
+      .run(json);
+    this.#db
+      .query(`delete from opened where atom_id in (select id from bin_atom where bin_id in (select value from json_each(?)))`)
+      .run(json);
+    // Remove bin rows first so an entry is never half-purged, then its grants and atoms (all in the same tx).
+    this.#db.query(`delete from bin where id in (select value from json_each(?))`).run(json);
+    this.#db.query(`delete from bin_grant where bin_id in (select value from json_each(?))`).run(json);
+    this.#db.query(`delete from bin_atom where bin_id in (select value from json_each(?))`).run(json);
+  }
+
+  #purgeExpiredBinStepSync(nowMs: number, limits?: BinPurgeLimits): BinPurgeResult {
+    const cutoff = nowMs - BIN_RETENTION_MS;
+    const maxAtoms = limits?.maxAtoms ?? BIN_PURGE_MAX_ATOMS;
+    const maxBytes = limits?.maxBytes ?? BIN_PURGE_MAX_BYTES;
+    const candidates = this.#db
+      .query<{ id: string; atoms: number; bytes: number }, [number]>(
+        `select id, atoms, bytes from bin where at <= ? order by at asc, id asc limit 200`,
+      )
+      .all(cutoff);
+    if (candidates.length === 0) {
+      return { purgedEntries: 0, purgedAtoms: 0, purgedBytes: 0, more: false };
+    }
+    const chosen: Id[] = [];
+    let purgedAtoms = 0;
+    let purgedBytes = 0;
+    for (const c of candidates) {
+      if (chosen.length > 0 && (purgedAtoms + c.atoms > maxAtoms || purgedBytes + c.bytes > maxBytes)) {
+        break;
+      }
+      chosen.push(c.id);
+      purgedAtoms += c.atoms;
+      purgedBytes += c.bytes;
+    }
+    this.#deleteBinIdsSync(chosen);
+    const remaining = this.#db.query<{ one: number }, [number]>(`select 1 as one from bin where at <= ? limit 1`).get(cutoff);
+    return { purgedEntries: chosen.length, purgedAtoms, purgedBytes, more: remaining !== null };
+  }
+
+  #moveToBinSync(ws: WriteState, input: MoveToBinInput): { removed: number; binId: Id } {
+    this.#purgeExpiredBinStepSync(input.at);
+    const maxEntries = input.limits?.maxEntries ?? BIN_OWNER_MAX_ENTRIES;
+    const maxBytes = input.limits?.maxBytes ?? BIN_OWNER_MAX_BYTES;
+    const usage = this.#binUsageSync(input.ownerId, input.at);
+    if (usage.entries + 1 > maxEntries || usage.bytes + input.bytes > maxBytes) {
+      throw new AtomError("bin.full");
+    }
+    const row = this.#existing(text(input.atomId, "id"));
+    const { lower, upper } = below(row.path);
+
+    this.#db
+      .query(
+        `insert into bin (id, owner_id, was_owner, by, by_via, by_allowed_by, from_parent, name, root_id, root_type, at, atoms, bytes, share_count)
+         values (?, ?, null, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.binId,
+        input.ownerId,
+        input.by,
+        input.byVia,
+        input.byAllowedBy,
+        input.fromParent,
+        input.name,
+        input.rootId,
+        input.rootType,
+        input.at,
+        input.atoms,
+        input.bytes,
+        input.shareCount,
+      );
+
+    if (input.grants.length > 0) {
+      const insertGrant = this.#db.query(
+        `insert into bin_grant (bin_id, atom_id, kind, principal_id, role_id) values (?, ?, ?, ?, ?)`,
+      );
+      for (const g of input.grants) {
+        insertGrant.run(input.binId, g.atomId, g.kind, g.principalId, g.roleId);
+      }
+    }
+
+    // #297: copy subtree directly via INSERT ... SELECT — zero whole-subtree JSON built in memory.
+    this.#db
+      .query(
+        `insert into bin_atom (bin_id, id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
+         select ?1, id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via
+         from atom
+         where path = ?2 or (path >= ?3 and path < ?4)`,
+      )
+      .run(input.binId, row.path, lower, upper);
+
+    // Keep drafts and opened rows while in Bin so Undo/Restore preserves them.
+    const removed = this.#removeSync(ws, input.atomId, input.asked, true);
+    return { removed, binId: input.binId };
+  }
+
+  #deleteBinEntrySync(binId: Id, ownerId: Id | null, nowMs: number): boolean {
+    const ownerKey = ownerId === null ? "" : text(ownerId, "owner_id");
+    const cutoff = nowMs - BIN_RETENTION_MS;
+    const found = this.#db
+      .query<{ id: string }, [string, string, number]>(
+        `select id from bin where id = ?1 and coalesce(owner_id, '') = ?2 and at > ?3`,
+      )
+      .get(text(binId, "id"), ownerKey, cutoff);
+    if (!found) return false;
+    this.#deleteBinIdsSync([found.id]);
+    return true;
+  }
+
+  #emptyBinStepSync(ownerId: Id | null, nowMs: number, limits?: BinPurgeLimits): { removedEntries: number; more: boolean } {
+    const ownerKey = ownerId === null ? "" : text(ownerId, "owner_id");
+    const maxAtoms = limits?.maxAtoms ?? BIN_PURGE_MAX_ATOMS;
+    const maxBytes = limits?.maxBytes ?? BIN_PURGE_MAX_BYTES;
+    // Empty all entries (including expired ones) for this owner in size-bounded steps.
+    const candidates = this.#db
+      .query<{ id: string; atoms: number; bytes: number }, [string]>(
+        `select id, atoms, bytes from bin where coalesce(owner_id, '') = ?1 order by at asc, id asc limit 200`,
+      )
+      .all(ownerKey);
+    if (candidates.length === 0) return { removedEntries: 0, more: false };
+    const chosen: Id[] = [];
+    let totalAtoms = 0;
+    let totalBytes = 0;
+    for (const c of candidates) {
+      if (chosen.length > 0 && (totalAtoms + c.atoms > maxAtoms || totalBytes + c.bytes > maxBytes)) {
+        break;
+      }
+      chosen.push(c.id);
+      totalAtoms += c.atoms;
+      totalBytes += c.bytes;
+    }
+    this.#deleteBinIdsSync(chosen);
+    const remaining = this.#db
+      .query<{ one: number }, [string]>(`select 1 as one from bin where coalesce(owner_id, '') = ?1 limit 1`)
+      .get(ownerKey);
+    return { removedEntries: chosen.length, more: remaining !== null };
+  }
+
+  #transferBinToAdminSync(removedUserId: Id): number {
+    const uid = text(removedUserId, "owner_id");
+    const res = this.#db.query(`update bin set owner_id = null, was_owner = ?1 where coalesce(owner_id, '') = ?1`).run(uid);
+    return res.changes;
+  }
+
+  #clearUserDraftsAndOpenedSync(userId: Id): void {
+    const uid = text(userId, "user_id");
+    this.#db.query(`delete from draft where user_id = ?`).run(uid);
+    this.#db.query(`delete from opened where user_id = ?`).run(uid);
+  }
+
+  #insertBulkSubtreeSync(ws: WriteState, input: BulkSubtreeInsertInput): Atom {
+    if (input.atoms.length === 0) throw new AtomError("input.invalid", "atoms: empty bulk insert");
+    const maker = makerOf(input.by) ?? ws.by;
+    if (input.deleteBinId !== undefined) {
+      const binRow = this.#db.query<{ id: string }, [string]>(`select id from bin where id = ?`).get(text(input.deleteBinId, "bin_id"));
+      if (!binRow) throw new AtomError("atom.not_found", input.deleteBinId);
+      // Check ID collision in chunks of 500 before writing anything.
+      for (let i = 0; i < input.atoms.length; i += 500) {
+        const chunk = input.atoms.slice(i, i + 500).map(a => a.id);
+        const clash = this.#db
+          .query<{ id: string }, [string]>(`select id from atom where id in (select value from json_each(?)) limit 1`)
+          .get(JSON.stringify(chunk));
+        if (clash) throw new AtomError("bin.id_taken", clash.id);
+      }
+    }
+
+    let rootRow: Row | null = null;
+    for (const a of input.atoms) {
+      if (levelOf(a.path) > DEPTH_LIMIT) throw new AtomError("atom.too_deep", a.name);
+      if (a.parent_id !== null && a.id === input.rootId && this.#child.get(a.parent_id, a.name)) {
+        throw new AtomError("atom.name_taken", a.name);
+      }
+      if (a.parent_id === null && a.id === input.rootId && this.#child.get(ROOTS, a.name)) {
+        throw new AtomError("atom.name_taken", a.name);
+      }
+      const row: Row = {
+        id: a.id,
+        parent_id: a.parent_id,
+        path: a.path,
+        name: a.name,
+        type: a.type,
+        system: a.system ? 1 : 0,
+        doc: a.docText,
+        config: a.configText,
+        urn: a.urn,
+        revision: a.revision,
+        created_at: a.created_at,
+        updated_at: a.updated_at,
+        created_by: a.created_by,
+        updated_by: a.updated_by,
+        created_via: a.created_via,
+        updated_via: a.updated_via,
+      };
+      this.#insert.run(row);
+      if (this.#indexed(row.path, row.urn)) this.#index(ws, row.id, row.name);
+      if (this.#touchesTypes(row.parent_id, row.type, row.urn)) ws.typesTouched = true;
+      if (a.id === input.rootId) rootRow = row;
+    }
+    if (rootRow === null) throw new AtomError("input.invalid", "rootId not in atoms");
+
+    // Insert grant lists + grants directly under `rbac` without emitting per-list change rows (mirrors P9 in #removeSync).
+    if (input.grants.length > 0) {
+      const rbac = this.#placeByUrn.get("rbac");
+      if (!rbac) throw new AtomError("store.failed", "rbac folder missing");
+      const nowIso = new Date().toISOString();
+      for (const gl of input.grants) {
+        const listId = newId();
+        const listPath = pathUnder(rbac.path, listId);
+        const listDoc = JSON.stringify({ name: gl.atomId, type: GRANT_LIST });
+        const listRow: Row = {
+          id: listId,
+          parent_id: rbac.id,
+          path: listPath,
+          name: gl.atomId,
+          type: GRANT_LIST,
+          system: 0,
+          doc: listDoc,
+          config: null,
+          urn: null,
+          revision: 1,
+          created_at: nowIso,
+          updated_at: nowIso,
+          created_by: maker?.user ?? null,
+          updated_by: maker?.user ?? null,
+          created_via: maker?.via ?? null,
+          updated_via: maker?.via ?? null,
+        };
+        this.#insert.run(listRow);
+        if (this.#indexed(listRow.path, null)) this.#index(ws, listRow.id, listRow.name);
+        for (const g of gl.grants) {
+          const gType = g.kind === "user" ? "atom.rbac.user" : "atom.rbac.group";
+          const gId = newId();
+          const gPath = pathUnder(listPath, gId);
+          const gDoc = JSON.stringify({ name: g.principalId, type: gType, role_id: g.roleId });
+          const gRow: Row = {
+            id: gId,
+            parent_id: listId,
+            path: gPath,
+            name: g.principalId,
+            type: gType,
+            system: 0,
+            doc: gDoc,
+            config: null,
+            urn: null,
+            revision: 1,
+            created_at: nowIso,
+            updated_at: nowIso,
+            created_by: maker?.user ?? null,
+            updated_by: maker?.user ?? null,
+            created_via: maker?.via ?? null,
+            updated_via: maker?.via ?? null,
+          };
+          this.#insert.run(gRow);
+          if (this.#indexed(gRow.path, null)) this.#index(ws, gRow.id, gRow.name);
+        }
+      }
+    }
+
+    // C1, C2, C4: exactly ONE `created` change for the whole restore/undo/copy, with `atoms: n`.
+    this.#changed(ws, "created", rootRow, maker, { atoms: input.atoms.length });
+
+    if (input.deleteBinId !== undefined) {
+      const bid = text(input.deleteBinId, "bin_id");
+      this.#db.query(`delete from bin_grant where bin_id = ?`).run(bid);
+      this.#db.query(`delete from bin_atom where bin_id = ?`).run(bid);
+      this.#db.query(`delete from bin where id = ?`).run(bid);
+    }
+    return toAtom(rootRow);
+  }
+
+  #getDraftSync(userId: Id, atomId: Id, app?: string): DraftEntry | null {
+    const uid = text(userId, "user_id");
+    const aid = text(atomId, "atom_id");
+    const row =
+      app !== undefined
+        ? this.#db
+            .query<{ user_id: string; atom_id: string; app: string; revision: number; text: string; at: number }, [string, string, string]>(
+              `select user_id, atom_id, app, revision, text, at from draft where user_id = ? and atom_id = ? and app = ?`,
+            )
+            .get(uid, aid, text(app, "app"))
+        : this.#db
+            .query<{ user_id: string; atom_id: string; app: string; revision: number; text: string; at: number }, [string, string]>(
+              `select user_id, atom_id, app, revision, text, at from draft where user_id = ? and atom_id = ? order by at desc limit 1`,
+            )
+            .get(uid, aid);
+    if (!row) return null;
+    return { userId: row.user_id, atomId: row.atom_id, app: row.app, revision: row.revision, text: row.text, at: row.at };
+  }
+
+  #listDraftsSync(userId: Id, limit = DRAFT_MAX_PER_USER): DraftEntry[] {
+    const uid = text(userId, "user_id");
+    const cap = Math.max(1, Math.min(DRAFT_MAX_PER_USER, Math.floor(limit)));
+    const rows = this.#db
+      .query<{ user_id: string; atom_id: string; app: string; revision: number; text: string; at: number }, [string, number]>(
+        `select user_id, atom_id, app, revision, text, at from draft where user_id = ? order by at desc limit ?`,
+      )
+      .all(uid, cap);
+    return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: r.revision, text: r.text, at: r.at }));
+  }
+
+  #putDraftSync(entry: DraftEntry): void {
+    const uid = text(entry.userId, "user_id");
+    const aid = text(entry.atomId, "atom_id");
+    const app = text(entry.app, "app");
+    if (typeof entry.text !== "string" || entry.text.includes("\u0000") || !entry.text.isWellFormed()) {
+      throw new AtomError("input.invalid", "text");
+    }
+    if (Buffer.byteLength(entry.text, "utf8") > DRAFT_MAX_BYTES) throw new AtomError("file.too_large", "draft");
+    if (!Number.isInteger(entry.revision) || entry.revision < 1) throw new AtomError("input.invalid", "revision");
+    if (!Number.isSafeInteger(entry.at)) throw new AtomError("input.invalid", "at");
+    const existing = this.#db
+      .query<{ one: number }, [string, string, string]>(
+        `select 1 as one from draft where user_id = ? and atom_id = ? and app = ?`,
+      )
+      .get(uid, aid, app);
+    if (!existing) {
+      const cnt = this.#db.query<{ n: number }, [string]>(`select count(*) as n from draft where user_id = ?`).get(uid)?.n ?? 0;
+      if (cnt >= DRAFT_MAX_PER_USER) throw new AtomError("draft.full");
+    }
+    this.#db
+      .query(
+        `insert into draft (user_id, atom_id, app, revision, text, at)
+         values (?, ?, ?, ?, ?, ?)
+         on conflict (user_id, atom_id, app) do update set revision = excluded.revision, text = excluded.text, at = excluded.at`,
+      )
+      .run(uid, aid, app, entry.revision, entry.text, entry.at);
+  }
+
+  #deleteDraftSync(userId: Id, atomId: Id, app?: string): boolean {
+    const uid = text(userId, "user_id");
+    const aid = text(atomId, "atom_id");
+    const res =
+      app !== undefined
+        ? this.#db.query(`delete from draft where user_id = ? and atom_id = ? and app = ?`).run(uid, aid, text(app, "app"))
+        : this.#db.query(`delete from draft where user_id = ? and atom_id = ?`).run(uid, aid);
+    return res.changes > 0;
+  }
+
+  #listOpenedSync(userId: Id, limit = OPENED_MAX_PER_USER): OpenedEntry[] {
+    const uid = text(userId, "user_id");
+    const cap = Math.max(1, Math.min(OPENED_MAX_PER_USER, Math.floor(limit)));
+    const rows = this.#db
+      .query<{ user_id: string; atom_id: string; at: number }, [string, number]>(
+        `select user_id, atom_id, at from opened where user_id = ? order by at desc, atom_id asc limit ?`,
+      )
+      .all(uid, cap);
+    return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, at: r.at }));
+  }
+
+  #recordOpenedSync(entries: readonly OpenedEntry[]): void {
+    const upsert = this.#db.query(
+      `insert into opened (user_id, atom_id, at) values (?, ?, ?)
+       on conflict (user_id, atom_id) do update set at = max(opened.at, excluded.at)`,
+    );
+    const touchedUsers = new Set<Id>();
+    for (const e of entries) {
+      const uid = text(e.userId, "user_id");
+      const aid = text(e.atomId, "atom_id");
+      if (!Number.isSafeInteger(e.at)) throw new AtomError("input.invalid", "at");
+      upsert.run(uid, aid, e.at);
+      touchedUsers.add(uid);
+    }
+    const prune = this.#db.query(
+      `delete from opened
+       where user_id = ?1
+         and atom_id not in (select atom_id from opened where user_id = ?1 order by at desc, atom_id asc limit ?2)`,
+    );
+    for (const uid of touchedUsers) {
+      prune.run(uid, OPENED_MAX_PER_USER);
+    }
+  }
+
   #isMemberPublicSync(user_id: Id, group_id: Id): boolean {
     const who = this.#who();
     return who !== null && this.#isMember(who, text(group_id, "group_id"), text(user_id, "user_id"));
@@ -2376,6 +3205,47 @@ export class SqliteKernel implements Kernel {
       // Enough looked at for one answer. The place to go on from may be a child the user
       // may not see; the mark is sealed, and says only that the list goes on.
       if (left <= 0) return this.#shown(seen, list, cursor, asking.also);
+    }
+  }
+
+  #childrenAsLightSync(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): LightPageAs {
+    const user = text(user_id, "user_id");
+    const parent = textOrNull(parent_id, "parent_id");
+    const asking = this.#askingAs(user, permission, also);
+    const list = listOf("childrenAsLight", parent ?? ROOTS, user, ...asking.names);
+    const { after, limit } = asked(page);
+    let cursor = after === null ? ROOTS : this.#marks.open(list, after);
+
+    const who = this.#who();
+    if (!who) return asking.also ? { atoms: [], next: null, held: [] } : { atoms: [], next: null };
+
+    let inherited: Id | null = null;
+    if (parent !== null) {
+      const above = this.#place.get(parent);
+      if (!above) return asking.also ? { atoms: [], next: null, held: [] } : { atoms: [], next: null };
+      inherited = this.#governing(who, above.path);
+    }
+
+    const seen: Seen[] = [];
+    let left = LOOK_AT_MOST;
+    for (;;) {
+      const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
+      const looked = this.#look.all(parent ?? ROOTS, cursor, step);
+      left -= looked.length;
+
+      const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(place => place.id))).map(found => [found.name, found.id]));
+      for (const place of looked) {
+        const verdict = asking.verdict(who, own.get(place.id) ?? inherited, place);
+        if (verdict === null) return this.#shownLight(seen, list, cursor, asking.also);
+        if (verdict.holds) {
+          if (seen.length === limit) return this.#shownLight(seen, list, seen[limit - 1]!.place.name, asking.also);
+          seen.push({ place, held: verdict.held, mark: place.name });
+        }
+        cursor = place.name;
+      }
+
+      if (looked.length < step) return this.#shownLight(seen, list, null, asking.also);
+      if (left <= 0) return this.#shownLight(seen, list, cursor, asking.also);
     }
   }
 
@@ -3440,6 +4310,7 @@ export class SqliteKernel implements Kernel {
       subtree: (id, page) => this.#readOp(ctx, () => this.#subtreeSync(id, page)),
       byUrn: urn => this.#readOp(ctx, () => this.#byUrnSync(urn)),
       can: (user_id, permission, atom_id) => this.#readOp(ctx, () => this.#canSync(user_id, permission, atom_id)),
+      canMany: (user_id, permissions, atom_ids) => this.#readOp(ctx, () => this.#canManySync(user_id, permissions, atom_ids)),
       canBudgeted: (user_id, permission, atom_id, asking, cache) =>
         this.#readOp(ctx, () => this.#canBudgetedSync(user_id, permission, atom_id, asking, cache)),
       governing: atom_id => this.#readOp(ctx, () => this.#governingPublicSync(atom_id)),
@@ -3450,11 +4321,14 @@ export class SqliteKernel implements Kernel {
       namesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#namesOfChildrenSync(parent_id, limit, after)),
       childrenAs: (user_id, permission, parent_id, page, also) =>
         this.#readOp(ctx, () => this.#childrenAsSync(user_id, permission, parent_id, page, also)),
+      childrenAsLight: (user_id, permission, parent_id, page, also) =>
+        this.#readOp(ctx, () => this.#childrenAsLightSync(user_id, permission, parent_id, page, also)),
       subtreeAs: (user_id, permission, id, page, also, closing) =>
         this.#readOp(ctx, () => this.#subtreeAsSync(user_id, permission, id, page, also, closing)),
       findAs: (user_id, permission, sought, limit, also, from, within) =>
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within),
       place: id => this.#readOp(ctx, () => this.#placeSync(id)),
+      places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
@@ -3468,6 +4342,17 @@ export class SqliteKernel implements Kernel {
       agentTrailCountsByAgent: (ownerId, nowMs) => this.#readOp(ctx, () => this.#agentTrailCountsByAgentSync(ownerId, nowMs)),
       listAgentReads: (agentId, cutoffDay) => this.#readOp(ctx, () => this.#listAgentReadsSync(agentId, cutoffDay)),
       agentReadTotalsByAgent: (ownerId, cutoffDay) => this.#readOp(ctx, () => this.#agentReadTotalsByAgentSync(ownerId, cutoffDay)),
+      subtreeBinStats: (atomId, maxAtoms, maxBytes) => this.#readOp(ctx, () => this.#subtreeBinStatsSync(atomId, maxAtoms, maxBytes)),
+      getBinEntry: (binId, nowMs) => this.#readOp(ctx, () => this.#getBinEntrySync(binId, nowMs)),
+      listBin: (ownerId, nowMs, page) => this.#readOp(ctx, () => this.#listBinSync(ownerId, nowMs, page)),
+      binAtoms: binId => this.#readOp(ctx, () => this.#binAtomsSync(binId)),
+      binGrants: binId => this.#readOp(ctx, () => this.#binGrantsSync(binId)),
+      binGrantSnapshot: listedAtomIds => this.#readOp(ctx, () => this.#binGrantSnapshotSync(listedAtomIds)),
+      binIdsTaken: binId => this.#readOp(ctx, () => this.#binIdsTakenSync(binId)),
+      binUsage: (ownerId, nowMs) => this.#readOp(ctx, () => this.#binUsageSync(ownerId, nowMs)),
+      getDraft: (userId, atomId, app) => this.#readOp(ctx, () => this.#getDraftSync(userId, atomId, app)),
+      listDrafts: (userId, limit) => this.#readOp(ctx, () => this.#listDraftsSync(userId, limit)),
+      listOpened: (userId, limit) => this.#readOp(ctx, () => this.#listOpenedSync(userId, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, () => this.#isMemberPublicSync(user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, () => this.#keyFingerprintSync()),
       seedRevision: () => this.#readOp(ctx, () => this.#seedRevisionSync()),
@@ -3486,6 +4371,7 @@ export class SqliteKernel implements Kernel {
       subtree: (id, page) => this.#readOp(ctx, () => this.#subtreeSync(id, page)),
       byUrn: urn => this.#readOp(ctx, () => this.#byUrnSync(urn)),
       can: (user_id, permission, atom_id) => this.#readOp(ctx, () => this.#canSync(user_id, permission, atom_id)),
+      canMany: (user_id, permissions, atom_ids) => this.#readOp(ctx, () => this.#canManySync(user_id, permissions, atom_ids)),
       canBudgeted: (user_id, permission, atom_id, asking, cache) =>
         this.#readOp(ctx, () => this.#canBudgetedSync(user_id, permission, atom_id, asking, cache)),
       governing: atom_id => this.#readOp(ctx, () => this.#governingPublicSync(atom_id)),
@@ -3496,11 +4382,14 @@ export class SqliteKernel implements Kernel {
       namesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#namesOfChildrenSync(parent_id, limit, after)),
       childrenAs: (user_id, permission, parent_id, page, also) =>
         this.#readOp(ctx, () => this.#childrenAsSync(user_id, permission, parent_id, page, also)),
+      childrenAsLight: (user_id, permission, parent_id, page, also) =>
+        this.#readOp(ctx, () => this.#childrenAsLightSync(user_id, permission, parent_id, page, also)),
       subtreeAs: (user_id, permission, id, page, also, closing) =>
         this.#readOp(ctx, () => this.#subtreeAsSync(user_id, permission, id, page, also, closing)),
       findAs: (user_id, permission, sought, limit, also, from, within) =>
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within),
       place: id => this.#readOp(ctx, () => this.#placeSync(id)),
+      places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
@@ -3514,6 +4403,17 @@ export class SqliteKernel implements Kernel {
       agentTrailCountsByAgent: (ownerId, nowMs) => this.#readOp(ctx, () => this.#agentTrailCountsByAgentSync(ownerId, nowMs)),
       listAgentReads: (agentId, cutoffDay) => this.#readOp(ctx, () => this.#listAgentReadsSync(agentId, cutoffDay)),
       agentReadTotalsByAgent: (ownerId, cutoffDay) => this.#readOp(ctx, () => this.#agentReadTotalsByAgentSync(ownerId, cutoffDay)),
+      subtreeBinStats: (atomId, maxAtoms, maxBytes) => this.#readOp(ctx, () => this.#subtreeBinStatsSync(atomId, maxAtoms, maxBytes)),
+      getBinEntry: (binId, nowMs) => this.#readOp(ctx, () => this.#getBinEntrySync(binId, nowMs)),
+      listBin: (ownerId, nowMs, page) => this.#readOp(ctx, () => this.#listBinSync(ownerId, nowMs, page)),
+      binAtoms: binId => this.#readOp(ctx, () => this.#binAtomsSync(binId)),
+      binGrants: binId => this.#readOp(ctx, () => this.#binGrantsSync(binId)),
+      binGrantSnapshot: listedAtomIds => this.#readOp(ctx, () => this.#binGrantSnapshotSync(listedAtomIds)),
+      binIdsTaken: binId => this.#readOp(ctx, () => this.#binIdsTakenSync(binId)),
+      binUsage: (ownerId, nowMs) => this.#readOp(ctx, () => this.#binUsageSync(ownerId, nowMs)),
+      getDraft: (userId, atomId, app) => this.#readOp(ctx, () => this.#getDraftSync(userId, atomId, app)),
+      listDrafts: (userId, limit) => this.#readOp(ctx, () => this.#listDraftsSync(userId, limit)),
+      listOpened: (userId, limit) => this.#readOp(ctx, () => this.#listOpenedSync(userId, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, () => this.#isMemberPublicSync(user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, () => this.#keyFingerprintSync()),
       seedRevision: () => this.#readOp(ctx, () => this.#seedRevisionSync()),
@@ -3527,6 +4427,13 @@ export class SqliteKernel implements Kernel {
       setSeedRevision: revision => this.#writeOp(ctx, () => this.#setSeedRevisionSync(revision)),
       recordAgentTrail: (entry, limits) => this.#writeOp(ctx, () => this.#recordAgentTrailSync(entry, limits)),
       deleteAgentTrailAndReads: filter => this.#writeOp(ctx, () => this.#deleteAgentTrailAndReadsSync(filter)),
+      purgeExpiredBinStep: (nowMs, limits) => this.#writeOp(ctx, () => this.#purgeExpiredBinStepSync(nowMs, limits)),
+      moveToBin: input => this.#writeOp(ctx, ws => this.#moveToBinSync(ws, input)),
+      deleteBinEntry: (binId, ownerId, nowMs) => this.#writeOp(ctx, () => this.#deleteBinEntrySync(binId, ownerId, nowMs)),
+      emptyBinStep: (ownerId, nowMs, limits) => this.#writeOp(ctx, () => this.#emptyBinStepSync(ownerId, nowMs, limits)),
+      transferBinToAdmin: removedUserId => this.#writeOp(ctx, () => this.#transferBinToAdminSync(removedUserId)),
+      clearUserDraftsAndOpened: userId => this.#writeOp(ctx, () => this.#clearUserDraftsAndOpenedSync(userId)),
+      insertBulkSubtree: input => this.#writeOp(ctx, ws => this.#insertBulkSubtreeSync(ws, input)),
       transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
       tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),
     };
@@ -3626,6 +4533,32 @@ export class SqliteKernel implements Kernel {
       }
     }
     return page(after === null ? null : this.#marks.seal(list, after));
+  }
+
+  /** #297: hydrates light atom rows via `LIGHT_ATOM_SQL_SQLITE` (zero `doc` or `config` read). */
+  #shownLight(seen: Seen[], list: string, after: string | null, also: boolean): LightPageAs {
+    const atoms: LightAtom[] = [];
+    for (let at = 0; at < seen.length; at += WHOLE_AT_A_TIME) {
+      const some = seen.slice(at, at + WHOLE_AT_A_TIME);
+      const whole = new Map(this.#lightByIds.all(JSON.stringify(some.map(one => one.place.id))).map(row => [row.id, row]));
+      for (const one of some) {
+        const row = whole.get(one.place.id)!;
+        const light: LightAtom = {
+          id: row.id,
+          parent_id: row.parent_id,
+          path: row.path.split(SEPARATOR),
+          name: row.name,
+          type: row.type,
+          system: row.system === 1,
+          updated_at: row.updated_at,
+          updated_by: row.updated_by,
+          ...(row.updated_via !== null ? { updated_via: row.updated_via } : {}),
+        };
+        atoms.push(light);
+      }
+    }
+    const next = after === null ? null : this.#marks.seal(list, after);
+    return also ? { atoms, next, held: seen.map(one => one.held === true) } : { atoms, next };
   }
 
   /**

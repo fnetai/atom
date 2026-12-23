@@ -103,7 +103,13 @@ export async function may(kernel: KernelReader, asker: Asker, permission: string
 }
 
 /** A33: whether a token's scope lets it ask the permission on the atom; the user's own grants are asked apart. */
-export async function within(kernel: KernelReader, scope: Scope, permission: string, atom: Atom | null, seen?: Map<Id, boolean>): Promise<boolean> {
+export async function within(
+  kernel: KernelReader,
+  scope: Scope,
+  permission: string,
+  atom: { readonly id: Id; readonly parent_id: Id | null; readonly system: boolean } | null,
+  seen?: Map<Id, boolean>,
+): Promise<boolean> {
   if (atom === null) return false;
   const asked = atom.system && permission.startsWith("atom.") ? `system.${permission.slice(5)}` : permission;
   if (!scope.permissions.includes(asked)) return false;
@@ -111,9 +117,14 @@ export async function within(kernel: KernelReader, scope: Scope, permission: str
 }
 
 /** Whether the atom is one of these or lies below one of them; what was found on the way is kept in `seen`. */
-async function below(kernel: KernelReader, atoms: readonly Id[], atom: Atom, seen = new Map<Id, boolean>()): Promise<boolean> {
+async function below(
+  kernel: KernelReader,
+  atoms: readonly Id[],
+  atom: { readonly id: Id; readonly parent_id: Id | null },
+  seen = new Map<Id, boolean>(),
+): Promise<boolean> {
   const path: Id[] = [];
-  let at: Atom | null = atom;
+  let at: { readonly id: Id; readonly parent_id: Id | null } | null = atom;
   let found = false;
   while (at !== null) {
     const known = seen.get(at.id);
@@ -126,7 +137,7 @@ async function below(kernel: KernelReader, atoms: readonly Id[], atom: Atom, see
       found = true;
       break;
     }
-    at = at.parent_id === null ? null : await kernel.get(at.parent_id);
+    at = at.parent_id === null ? null : await kernel.place(at.parent_id);
   }
   for (const id of path) seen.set(id, found);
   return found;

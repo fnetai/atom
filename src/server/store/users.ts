@@ -2,12 +2,15 @@
 // and what goes with a user switched off or removed (A4).
 
 import { recorded } from "../asker";
-import type { Atom, Id } from "../../../contract/model";
+import { AtomError, type Atom, type Id } from "../../../contract/model";
+import type { BulkGrantInsert } from "../../kernel/format14";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { everyOne, folderOf, PASSWORD, SESSION, TOKEN, USER } from "./folders";
 import { endSession } from "./sessions";
 import { endToken } from "./tokens";
 import { forgetAgentsOf, stopAllOf } from "../agents/stop";
+
+const DIRECTORY = "atom.user.directory";
 
 /** The user named so in `users`, or null. */
 export async function userNamed(kernel: KernelReader, name: string): Promise<Atom | null> {
@@ -118,4 +121,59 @@ export async function forgetUser(kernel: KernelWriter, user: Id): Promise<void> 
     if (folder !== null) await kernel.remove(folder.id);
   }
   await forgetAgentsOf(kernel, user);
+  // #297, A50, A51: transfer the removed person's Bin entries to the administrators' Bin (`owner_id = NULL`, preserving `was_owner`),
+  // and clear their operational `draft` and `opened` rows.
+  await kernel.transferBinToAdmin(user);
+  await kernel.clearUserDraftsAndOpened(user);
+}
+
+/**
+ * #297: returns the owning user ID if `path` lies inside an active (non-put-away) user's directory
+ * directly under `userdirs` whose named `atom.user` still exists under `users`; otherwise `null`.
+ */
+export async function directoryOwnerOf(kernel: KernelReader, path: readonly Id[]): Promise<Id | null> {
+  const userdirs = await kernel.placeByUrn("userdirs");
+  if (userdirs === null) return null;
+  const idx = path.indexOf(userdirs.id);
+  if (idx < 0 || idx + 1 >= path.length) return null;
+  const dir = await kernel.get(path[idx + 1]!);
+  if (dir === null || dir.type !== DIRECTORY || dir.parent_id !== userdirs.id) return null;
+  const users = await kernel.placeByUrn("users");
+  if (users === null) return null;
+  const user = await kernel.get(dir.name);
+  if (user === null || user.type !== USER || user.parent_id !== users.id) return null;
+  return user.id;
+}
+
+/**
+ * #297, W21: builds the strict replacement grant list for Restore and Copy — `group/administrators`
+ * as `role/owner`, plus `ownerUserId` as `role/owner` when provided and still a live user.
+ * Kept in `store/users.ts` to preserve AG3's `KNOWERS` boundary for `administratorsGroup`.
+ */
+export async function strictGrantListGrants(kernel: KernelReader, ownerUserId: Id | null): Promise<BulkGrantInsert[]> {
+  const admins = await administratorsGroup(kernel);
+  const ownerRole = await kernel.byUrn("role/owner");
+  if (admins === null || ownerRole === null) {
+    throw new AtomError("store.failed", "missing administrators group or owner role");
+  }
+  const grants: BulkGrantInsert[] = [{ kind: "group", principalId: admins, roleId: ownerRole.id }];
+  if (ownerUserId !== null) {
+    const users = await kernel.placeByUrn("users");
+    const u = await kernel.get(ownerUserId);
+    if (users !== null && u !== null && u.type === USER && u.parent_id === users.id) {
+      grants.push({ kind: "user", principalId: u.id, roleId: ownerRole.id });
+    }
+  }
+  return grants;
+}
+
+/** #297: resolves the built-in admin group ID once for bulk grant counting (kept in `store/users.ts` for AG3's `KNOWERS` boundary). */
+export async function adminGroupId(kernel: KernelReader): Promise<Id | null> {
+  return await administratorsGroup(kernel);
+}
+
+/** #297: whether `groupId` is the built-in administrators group (kept in `store/users.ts` for AG3's `KNOWERS` boundary). */
+export async function isAdminGroup(kernel: KernelReader, groupId: Id): Promise<boolean> {
+  const admins = await administratorsGroup(kernel);
+  return admins !== null && admins === groupId;
 }

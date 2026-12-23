@@ -1797,14 +1797,14 @@ export default class Engine {
     expect(await listNames(aliceDeleteOnlyToken)).toEqual(["atom_search", "atom_get", "atom_delete", "file_read"]);
     expect(await listNames(aliceWriteToken)).toEqual([
       "atom_search", "atom_get", "atom_list_roots", "atom_list_children",
-      "atom_create", "atom_update", "atom_move", "atom_delete",
+      "atom_create", "atom_update", "atom_move", "atom_copy", "atom_delete",
       "file_read", "file_write", "tree", "grep",
     ]);
     expect(await listNames(aliceFlowOnlyToken)).toEqual(["flow_run"]);
     expect(await listNames(aliceFlowListToken)).toEqual(["atom_search", "atom_get", "flow_list", "flow_run", "file_read"]);
     expect(await listNames(adminAllToken)).toEqual([
       "atom_search", "atom_get", "atom_list_roots", "atom_list_children",
-      "atom_create", "atom_update", "atom_move", "atom_delete",
+      "atom_create", "atom_update", "atom_move", "atom_copy", "atom_delete",
       "flow_list", "flow_run",
       "file_read", "file_write", "tree", "grep",
     ]);

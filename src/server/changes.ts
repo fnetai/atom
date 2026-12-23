@@ -5,10 +5,13 @@
 // A3, A49).
 
 import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type NewAtom } from "../../contract/model";
+import { BIN_MAX_ATOMS, BIN_MAX_BYTES, type BinLimits } from "../kernel/format14";
 import { LOOK_AT_MOST, type AgentTrailLimits, type KernelReader, type KernelWriter, type WriteTx } from "../kernel/kernel";
-import { askedBy, may, type Asker } from "./asker";
+import { askedBy, may, within, type Asker } from "./asker";
 import { administratorsGroup, endAllOf, forgetUser, isAdministrator, KEPT_OF_ADMINISTRATORS } from "./store/users";
 import { out, readable, shownTo, type AskerOf } from "./atoms";
+import { checkListedReadableForBin, hasDisallowedBulkType, isEligibleForBinOrCopy, isReservedUrn, tryMoveAtomToBin, type ListedPrecheck } from "./bin";
+import { copyAtom, openCopyGuard, withCopyGuard, type CopyGuard } from "./copy";
 import { answer, failure, STATUS, type Log, type Params, type Routes } from "./serve";
 import { typesOnCreate, typesOnMove, typesOnRemove, typesOnUpdate } from "./types/check";
 import { TypeRefusal } from "./types/refusal";
@@ -92,6 +95,8 @@ export function changeRoutes(
   agentTrailLimits?: AgentTrailLimits,
   agentReads?: AgentReads,
   log?: Log,
+  copyGuard: CopyGuard = openCopyGuard(),
+  binLimits?: BinLimits,
 ): Routes {
   const asking = async (req: Request): Promise<Asker> => {
     const asker = await askerOf(req);
@@ -139,11 +144,14 @@ export function changeRoutes(
       },
       DELETE: async (req, { id }) => {
         const asker = await asking(req);
+        const binParam = new URL(req.url).searchParams.get("bin");
+        if (binParam !== null && binParam !== "required") throw new AtomError("input.invalid", "bin");
+        const binMode = binParam === "required" ? "required" : "auto";
         const held = holdOf(asker, undefined, req);
         let removedUser: Id | null = null;
         let removedTrigger: Id | null = null;
         const res = await changing(kernel, asker, async tx => {
-          const out = await remove(tx, asker, id!, held, trailOf(held));
+          const out = await remove(tx, asker, id!, held, trailOf(held), { binMode, binLimits });
           if (out.removedUser !== null) removedUser = out.removedUser;
           if (out.removedType === "trigger" && out.removedId !== null) removedTrigger = out.removedId;
           return out.response;
@@ -159,6 +167,20 @@ export function changeRoutes(
         const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
         const held = holdOf(asker, body, req);
         return await changing(kernel, asker, tx => move(tx, asker, gateway, id!, body, held, trailOf(held)));
+      },
+    },
+    "/api/v1/atoms/:id/copy": {
+      POST: async (req, { id }) => {
+        const asker = await asking(req);
+        const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+        const held = holdOf(asker, body, req);
+        return await withCopyGuard(copyGuard, asker.user, () =>
+          changing(kernel, asker, async tx => {
+            const out = await copyAtom(tx, asker, gateway, id!, body, held, trailOf(held));
+            if (isHeldNotice(out)) return answer(out, 202);
+            return shownTo(tx, asker, out, 201);
+          }),
+        );
       },
     },
   };
@@ -533,14 +555,38 @@ export async function moveAtom(kernel: KernelWriter, asker: Asker, gateway: Gate
   return moved;
 }
 
-async function remove(kernel: KernelWriter, asker: Asker, id: Id, held?: HoldContext, trail?: TrailContext): Promise<{ response: Response; removedUser: Id | null; removedId: Id | null; removedType: string | null }> {
-  const res = await removeAtom(kernel, asker, id, held, trail);
-  if (isHeldNotice(res)) return { response: answer(res, 202), removedUser: null, removedId: null, removedType: null };
-  return { response: answer({ removed: res.removed }), removedUser: res.removedUser ?? null, removedId: res.removed, removedType: res.removedType };
+export interface RemoveOptions {
+  binMode?: "auto" | "required";
+  binLimits?: BinLimits;
 }
 
-/** W2, W3, W23, P22, T10, C3, AG7–AG9, AG13: shared domain helper for REST `DELETE /api/v1/atoms/:id` and MCP `atom_delete` (MC5). */
-export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id, held?: HoldContext, trail?: TrailContext): Promise<{ removed: Id; removedUser?: Id; removedType: string } | HeldCallNotice> {
+async function remove(
+  kernel: KernelWriter,
+  asker: Asker,
+  id: Id,
+  held?: HoldContext,
+  trail?: TrailContext,
+  options?: RemoveOptions,
+): Promise<{ response: Response; removedUser: Id | null; removedId: Id | null; removedType: string | null }> {
+  const res = await removeAtom(kernel, asker, id, held, trail, options);
+  if (isHeldNotice(res)) return { response: answer(res, 202), removedUser: null, removedId: null, removedType: null };
+  return {
+    response: answer({ removed: res.removed, bin: res.bin }),
+    removedUser: res.removedUser ?? null,
+    removedId: res.removed,
+    removedType: res.removedType,
+  };
+}
+
+/** W2, W3, W23, P22, T10, C3, AG7–AG9, AG13, #297: shared domain helper for REST `DELETE /api/v1/atoms/:id` and MCP `atom_delete` (MC5). */
+export async function removeAtom(
+  kernel: KernelWriter,
+  asker: Asker,
+  id: Id,
+  held?: HoldContext,
+  trail?: TrailContext,
+  options?: RemoveOptions,
+): Promise<{ removed: Id; bin: Id | null; removedUser?: Id; removedType: string } | HeldCallNotice> {
   const atom = await reach(kernel, asker, await kernel.get(id));
   // AG3: an agent is refused what MCP refuses (MC8), on this door too.
   if (asker.agent !== undefined) await refuseRemove(kernel, atom);
@@ -558,6 +604,7 @@ export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id, hel
   await keptGrant(kernel, asker, atom, list, true);
   await fixedGrant(kernel, atom);
 
+  let listedPrecheck: ListedPrecheck | undefined;
   if (list !== null) {
     // W16: a grant list, or a grant, goes with who may share the atom of the list.
     const governed = await kernel.get(list.name);
@@ -565,12 +612,36 @@ export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id, hel
     else await mayDo(kernel, asker, "atom.delete", atom);
   } else {
     await mayDo(kernel, asker, "atom.delete", atom);
-    // P22: and on every atom below it that has a grant list of its own.
+    // P22 & #297: one batched pass over every grant-listed atom in the subtree asking `atom.delete` and `atom.get` together.
     const below = await kernel.listedBelow(atom.id, REMOVE_AT_MOST);
     if (below.length >= REMOVE_AT_MOST) throw new AtomError("atom.too_many");
-    for (const listed of below) {
-      if (listed !== atom.id) await mayDo(kernel, asker, "atom.delete", (await kernel.get(listed))!);
+    const places = below.length > 0 ? await kernel.places(below) : new Map();
+    const perms = below.length > 0 ? await kernel.canMany(asker.user, ["atom.delete", "atom.get"], below) : new Map();
+    const scopeSeen = new Map<Id, boolean>();
+    if (asker.scope !== undefined && asker.scope.atoms !== null) {
+      // `atom` itself just passed `mayDo(..., "atom.delete", atom)` so seeding `scopeSeen` avoids re-walking above `atom`.
+      scopeSeen.set(atom.id, true);
     }
+    for (const listed of below) {
+      if (listed === atom.id) continue;
+      const target = places.get(listed);
+      const held = perms.get(listed)?.has("atom.delete") === true;
+      const ok =
+        held &&
+        (asker.scope === undefined ||
+          (await within(
+            kernel,
+            asker.scope,
+            "atom.delete",
+            target === undefined ? null : { id: target.id, parent_id: target.parent_id, system: target.system === 1 },
+            scopeSeen,
+          )));
+      if (!ok) {
+        const asked = target !== undefined && target.system === 1 ? "system.delete" : "atom.delete";
+        throw new AtomError("permission.denied", asked);
+      }
+    }
+    listedPrecheck = { listed: below, places, perms, scopeSeen };
   }
 
   // T10: a type in use is not removed.
@@ -583,6 +654,24 @@ export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id, hel
   }
   // AG3, MC8: and nothing is removed with what an agent may never remove below it, asked after the permissions.
   if (asker.agent !== undefined) await assertNoProtectedDescendants(kernel, atom);
+  // #297: for an agent, Bin is ALWAYS required; pre-check eligibility, size, and inner-list readability before holding.
+  const binMode: "auto" | "required" = asker.agent !== undefined ? "required" : (options?.binMode ?? "auto");
+  if (asker.agent !== undefined && asker.agent.allowed_by === undefined) {
+    if (!(await isEligibleForBinOrCopy(kernel, atom))) throw new AtomError("bin.not_allowed");
+    const stats = await kernel.subtreeBinStats(atom.id, BIN_MAX_ATOMS, BIN_MAX_BYTES);
+    if (stats === null) throw new AtomError("atom.not_found");
+    if (stats.exceeded) throw new AtomError("bin.too_large");
+    if (
+      stats.hasSystem ||
+      stats.hasUserDir ||
+      (await hasDisallowedBulkType(kernel, stats.types)) ||
+      stats.urns.some(u => isReservedUrn(u))
+    ) {
+      throw new AtomError("bin.not_allowed");
+    }
+    const listedCheck = await checkListedReadableForBin(kernel, asker, atom.id, listedPrecheck);
+    if (!listedCheck.ok) throw new AtomError("bin.not_allowed");
+  }
   // AG7, AG8, AG9: what an agent's hold rules match (the whole subtree it takes) is kept in this transaction and answered `202` waiting.
   if (asker.agent !== undefined && asker.agent.allowed_by === undefined) {
     if ((await matchesHold(kernel, asker, { action: "delete", atom })) !== null) {
@@ -610,7 +699,10 @@ export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id, hel
       );
     }
   }
-  const removedCount = await kernel.remove(id, askedBy(asker));
+  const nowMs = trail?.now ?? held?.now ?? Date.now();
+  const binned = await tryMoveAtomToBin(kernel, asker, atom, binMode, nowMs, options?.binLimits, listedPrecheck);
+  const removedCount = binned !== null ? binned.removed : await kernel.remove(id, askedBy(asker));
+  const binId = binned !== null ? binned.bin : null;
   await recordAgentWrite(
     kernel,
     asker,
@@ -626,7 +718,9 @@ export async function removeAtom(kernel: KernelWriter, asker: Asker, id: Id, hel
     },
     trail,
   );
-  return atom.type === USER ? { removed: id, removedUser: atom.id, removedType: atom.type } : { removed: id, removedType: atom.type };
+  return atom.type === USER
+    ? { removed: id, bin: binId, removedUser: atom.id, removedType: atom.type }
+    : { removed: id, bin: binId, removedType: atom.type };
 }
 
 // ---- What the requests share ----

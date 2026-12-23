@@ -9,6 +9,7 @@ import { basename, join } from "node:path";
 import { AtomError, CHANGES_KEPT, GROUP_GRANTS_LIMIT, PAGE_LIMIT, type ErrorCode, type Id } from "../../contract/model";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { ASK_AT_MOST, asModel, Kernel, STATEMENTS, type ReadTx, type WriteTx } from "./kernel";
+import { LIGHT_ATOM_SQL_PG, LIGHT_ATOM_SQL_SQLITE } from "./format14";
 import { FORMAT, NEEDS, PLAN, STEPS, type Plan } from "./store";
 
 const folder = mkdtempSync(join(tmpdir(), "atom-store-"));
@@ -447,7 +448,8 @@ describe("kernel: store", () => {
 
     // C9: beside the atoms, the record of what changed; and the little the store knows of itself;
     // SC12, SR1, SR2, SR5: name keys, deletion keys, full-text tables and per-type search fingerprints;
-    // AG13: operational per-agent trail and approximate daily read counts (beside atoms, apart from `change`).
+    // AG13: operational per-agent trail and approximate daily read counts (beside atoms, apart from `change`);
+    // #297 (Format 14): operational Bin (`bin`, `bin_atom`, `bin_grant`), `draft`, and `opened` tables.
     expect(tables).toEqual([
       "agent_reads",
       "agent_trail",
@@ -458,7 +460,11 @@ describe("kernel: store", () => {
       "atom_text_docsize",
       "atom_text_idx",
       "atom_text_row",
+      "bin",
+      "bin_atom",
+      "bin_grant",
       "change",
+      "draft",
       "name_del",
       "name_key",
       "name_row",
@@ -467,6 +473,7 @@ describe("kernel: store", () => {
       "name_text_data",
       "name_text_docsize",
       "name_text_idx",
+      "opened",
       "sqlite_sequence",
       "store",
       "type_search",
@@ -1054,6 +1061,65 @@ describe("kernel: store", () => {
     expect(astray(file)).toBe(0);
   });
 
+  test("#297 ST7 a store of format 13 is brought to format 14 with its copy: adds draft, opened, bin tables, preserves atoms/trail, and stops an Atom of format 13", async () => {
+    const file = newFile();
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-13.sqlite", import.meta.url)), file);
+    expect(formatOf(file)).toBe(13);
+    const olderPlan: Plan = { format: 13, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 13)) };
+    const openOlder = new Database(file);
+    const before = openOlder.query("select count(*) as atoms, (select count(*) from change) as changes, (select count(*) from agent_trail) as trail from atom").get() as {
+      atoms: number;
+      changes: number;
+      trail: number;
+    };
+    expect(before.trail).toBe(1);
+
+    const upgraded = await Kernel.open(file, { unindexed: ["sessions", "vault", "agents", "held"] });
+    expect(upgraded.pragma("user_version")).toBe(FORMAT);
+    expect(upgraded.copy).toBe(`${file}.format-13.copy`);
+    expect(formatOf(upgraded.copy!)).toBe(13);
+    expect((openOlder.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(FORMAT);
+    openOlder.close(true);
+    expect(await codeOf(() => Kernel.open(file, { plan: olderPlan }))).toBe("store.too_new");
+
+    // Existing format-13 atoms (`registry/avioos`, `atom.file.markdown`) and `agent_trail` stay intact.
+    expect(await upgraded.byUrn("registry/avioos")).not.toBeNull();
+    expect(await upgraded.byUrn("type/atom.file.markdown")).not.toBeNull();
+    const owner = (await upgraded.byUrn("user/root"))!.id;
+    expect((await upgraded.agentTrailUsage(owner, Date.parse("2026-12-22T00:00:00Z"))).count).toBe(1);
+
+    // Format 14 operational tables (`draft`, `opened`, `bin`) work immediately after upgrade.
+    const notes = (await upgraded.child(null, "notes"))!;
+    await upgraded.putDraft({ userId: owner, atomId: notes.id, app: "@avioos/editor", revision: notes.revision, text: "draft text", at: Date.now() });
+    expect((await upgraded.getDraft(owner, notes.id))?.text).toBe("draft text");
+    // CL2 parity: raw NUL in draft text is refused with input.invalid on both SQLite and PostgreSQL.
+    expect(await codeOf(() => upgraded.putDraft({ userId: owner, atomId: notes.id, app: "@avioos/editor", revision: 1, text: "bad\u0000text", at: Date.now() }))).toBe("input.invalid");
+    await upgraded.recordOpened([{ userId: owner, atomId: notes.id, at: Date.now() }]);
+    expect((await upgraded.listOpened(owner)).map(o => o.atomId)).toEqual([notes.id]);
+    await upgraded.close();
+    // ST13 parity: recordOpened refuses on a closed kernel.
+    expect(await codeOf(() => upgraded.recordOpened([{ userId: owner, atomId: notes.id, at: Date.now() }]))).toBe("store.closed");
+
+    const db = new Database(file);
+    const counted = db.query("select count(*) as atoms, (select count(*) from change) as changes, (select count(*) from agent_trail) as trail from atom").get() as {
+      atoms: number;
+      changes: number;
+      trail: number;
+    };
+    expect(counted).toEqual(before);
+    db.close(true);
+    expect(astray(file)).toBe(0);
+  });
+
+  test("#297 childrenAsLight SQL statements never select doc or config", () => {
+    for (const sql of [LIGHT_ATOM_SQL_SQLITE, LIGHT_ATOM_SQL_PG]) {
+      const selectClause = sql.toLowerCase().split("from")[0]!;
+      expect(selectClause).not.toMatch(/\bdoc\b/);
+      expect(selectClause).not.toMatch(/\bconfig\b/);
+      expect(selectClause).not.toContain("*");
+    }
+  });
+
   test("ST7 the steps of a format that is on main are what they were", () => {
     // The fingerprint of the steps of each format, taken when the format went to main.
     // A step is never edited: a change to what is stored is a new format, with a new line here
@@ -1072,6 +1138,7 @@ describe("kernel: store", () => {
       11: "7afc055251dae4e2a85bbf6c28f74005412e821e1ef93bbcc9712bbee64d0849",
       12: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       13: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      14: "0279d0e6373de9dbfacb2d98f1166a2bd470a7c44fe151367abc41ba046a6acd",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);

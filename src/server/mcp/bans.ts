@@ -6,7 +6,7 @@ import { AtomError, PAGE_LIMIT, type Atom, type JsonObject } from "../../../cont
 import type { KernelReader } from "../../kernel/kernel";
 import { out } from "../atoms";
 import { KEPT, REMOVE_AT_MOST } from "../changes";
-import { isA } from "../types/read";
+import { isA, remembering } from "../types/read";
 
 export const SIGN_IN_SETTINGS_URN = "settings/sign-in";
 
@@ -84,27 +84,31 @@ export async function assertNoProtectedDescendants(kernel: KernelReader, atom: A
   if (below.length >= REMOVE_AT_MOST) {
     throw new AtomError("atom.too_many");
   }
-  for (const listedId of below) {
-    if (listedId === atom.id) continue;
-    const desc = await kernel.get(listedId);
-    if (desc !== null && (await isProtectedDesc(desc))) {
-      throw new AtomError("permission.denied", "atom.delete");
-    }
-  }
-  let seen = 0;
-  let after: string | undefined;
-  do {
-    const page = await kernel.subtree(atom.id, { limit: PAGE_LIMIT, after });
-    for (const desc of page.atoms) {
-      if (desc.id === atom.id) continue;
-      seen++;
-      if (seen >= REMOVE_AT_MOST) throw new AtomError("atom.too_many");
-      if (await isProtectedDesc(desc)) {
-        throw new AtomError("permission.denied", "atom.delete");
+  await remembering(kernel, async () => {
+    const checkIds = below.filter(id => id !== atom.id);
+    for (let i = 0; i < checkIds.length; i += PAGE_LIMIT) {
+      const batch = await kernel.getMany(checkIds.slice(i, i + PAGE_LIMIT));
+      for (const desc of batch) {
+        if (await isProtectedDesc(desc)) {
+          throw new AtomError("permission.denied", "atom.delete");
+        }
       }
     }
-    after = page.next ?? undefined;
-  } while (after !== undefined);
+    let seen = 0;
+    let after: string | undefined;
+    do {
+      const page = await kernel.subtree(atom.id, { limit: PAGE_LIMIT, after });
+      for (const desc of page.atoms) {
+        if (desc.id === atom.id) continue;
+        seen++;
+        if (seen >= REMOVE_AT_MOST) throw new AtomError("atom.too_many");
+        if (await isProtectedDesc(desc)) {
+          throw new AtomError("permission.denied", "atom.delete");
+        }
+      }
+      after = page.next ?? undefined;
+    } while (after !== undefined);
+  });
 }
 
 /** MC8, AG3: a new atom under `parent` (null: a root), as `doc` says it; the parent was found readable. */

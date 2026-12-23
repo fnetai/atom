@@ -20,13 +20,13 @@ async function anyIsA(kernel: KernelReader, type: string, allowed: readonly stri
 }
 
 /** T6: what a parent lets its children be: its type's `childs`, through its chain, and its own. */
-async function parentAllows(kernel: KernelReader, parent: Atom): Promise<Placing[]> {
+async function parentAllows(kernel: KernelReader, parent: Pick<Atom, "type" | "config">): Promise<Placing[]> {
   const def = await typeNamed(kernel, parent.type);
   return [...(def === null ? [] : (await chainOf(kernel, def)).flatMap(link => link.placing)), ...ownPlacing(parent)];
 }
 
 /** T6: an atom of this chain under this parent (null: a root): its parents allowed, and the parent's childs allowing it. */
-export async function checkPlace(kernel: KernelReader, type: string, chain: TypeDef[], parent: Atom | null): Promise<void> {
+export async function checkPlace(kernel: KernelReader, type: string, chain: TypeDef[], parent: Pick<Atom, "type" | "config"> | null): Promise<void> {
   for (const placing of chain.flatMap(link => link.placing)) {
     if (placing.parents !== null && (parent === null || !(await anyIsA(kernel, parent.type, placing.parents)))) throw refused("T6", { type });
   }
@@ -83,13 +83,13 @@ async function extendersOf(kernel: KernelReader, name: string): Promise<string[]
 }
 
 /** T7: one more atom of this chain does not pass a count of it, or of what it extends, counting the atoms of every type that extends that. */
-export async function checkCount(kernel: KernelReader, chain: TypeDef[], was: string | null = null): Promise<void> {
+export async function checkCount(kernel: KernelReader, chain: TypeDef[], was: string | null = null, adding = 1): Promise<void> {
   for (const link of chain) {
     if (link.count === null || (was !== null && (await isA(kernel, was, link.name)))) continue;
     let held = 0;
     for (const type of [link.name, ...(await extendersOf(kernel, link.name))]) {
       held += await countUpTo(kernel, type, Math.min(COUNT_AT_MOST, link.count - held));
-      if (held >= link.count) throw refused("T7", { type: link.name });
+      if (held + adding > link.count) throw refused("T7", { type: link.name });
     }
   }
 }
