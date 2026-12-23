@@ -7,10 +7,10 @@
 import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type NewAtom } from "../../contract/model";
 import { BIN_MAX_ATOMS, BIN_MAX_BYTES, type BinLimits } from "../kernel/format14";
 import { LOOK_AT_MOST, type AgentTrailLimits, type KernelReader, type KernelWriter, type WriteTx } from "../kernel/kernel";
-import { askedBy, may, type Asker } from "./asker";
+import { askedBy, may, within, type Asker } from "./asker";
 import { administratorsGroup, endAllOf, forgetUser, isAdministrator, KEPT_OF_ADMINISTRATORS } from "./store/users";
 import { out, readable, shownTo, type AskerOf } from "./atoms";
-import { checkListedReadableForBin, isEligibleForBinOrCopy, isReservedUrn, tryMoveAtomToBin } from "./bin";
+import { checkListedReadableForBin, hasDisallowedBulkType, isEligibleForBinOrCopy, isReservedUrn, tryMoveAtomToBin, type ListedPrecheck } from "./bin";
 import { copyAtom, openCopyGuard, withCopyGuard, type CopyGuard } from "./copy";
 import { answer, failure, STATUS, type Log, type Params, type Routes } from "./serve";
 import { typesOnCreate, typesOnMove, typesOnRemove, typesOnUpdate } from "./types/check";
@@ -604,6 +604,7 @@ export async function removeAtom(
   await keptGrant(kernel, asker, atom, list, true);
   await fixedGrant(kernel, atom);
 
+  let listedPrecheck: ListedPrecheck | undefined;
   if (list !== null) {
     // W16: a grant list, or a grant, goes with who may share the atom of the list.
     const governed = await kernel.get(list.name);
@@ -611,12 +612,36 @@ export async function removeAtom(
     else await mayDo(kernel, asker, "atom.delete", atom);
   } else {
     await mayDo(kernel, asker, "atom.delete", atom);
-    // P22: and on every atom below it that has a grant list of its own.
+    // P22 & #297: one batched pass over every grant-listed atom in the subtree asking `atom.delete` and `atom.get` together.
     const below = await kernel.listedBelow(atom.id, REMOVE_AT_MOST);
     if (below.length >= REMOVE_AT_MOST) throw new AtomError("atom.too_many");
-    for (const listed of below) {
-      if (listed !== atom.id) await mayDo(kernel, asker, "atom.delete", (await kernel.get(listed))!);
+    const places = below.length > 0 ? await kernel.places(below) : new Map();
+    const perms = below.length > 0 ? await kernel.canMany(asker.user, ["atom.delete", "atom.get"], below) : new Map();
+    const scopeSeen = new Map<Id, boolean>();
+    if (asker.scope !== undefined && asker.scope.atoms !== null) {
+      // `atom` itself just passed `mayDo(..., "atom.delete", atom)` so seeding `scopeSeen` avoids re-walking above `atom`.
+      scopeSeen.set(atom.id, true);
     }
+    for (const listed of below) {
+      if (listed === atom.id) continue;
+      const target = places.get(listed);
+      const held = perms.get(listed)?.has("atom.delete") === true;
+      const ok =
+        held &&
+        (asker.scope === undefined ||
+          (await within(
+            kernel,
+            asker.scope,
+            "atom.delete",
+            target === undefined ? null : { id: target.id, parent_id: target.parent_id, system: target.system === 1 },
+            scopeSeen,
+          )));
+      if (!ok) {
+        const asked = target !== undefined && target.system === 1 ? "system.delete" : "atom.delete";
+        throw new AtomError("permission.denied", asked);
+      }
+    }
+    listedPrecheck = { listed: below, places, perms, scopeSeen };
   }
 
   // T10: a type in use is not removed.
@@ -636,10 +661,15 @@ export async function removeAtom(
     const stats = await kernel.subtreeBinStats(atom.id, BIN_MAX_ATOMS, BIN_MAX_BYTES);
     if (stats === null) throw new AtomError("atom.not_found");
     if (stats.exceeded) throw new AtomError("bin.too_large");
-    if (stats.hasSystem || stats.hasUserDir || stats.urns.some(u => isReservedUrn(u))) {
+    if (
+      stats.hasSystem ||
+      stats.hasUserDir ||
+      (await hasDisallowedBulkType(kernel, stats.types)) ||
+      stats.urns.some(u => isReservedUrn(u))
+    ) {
       throw new AtomError("bin.not_allowed");
     }
-    const listedCheck = await checkListedReadableForBin(kernel, asker, atom.id);
+    const listedCheck = await checkListedReadableForBin(kernel, asker, atom.id, listedPrecheck);
     if (!listedCheck.ok) throw new AtomError("bin.not_allowed");
   }
   // AG7, AG8, AG9: what an agent's hold rules match (the whole subtree it takes) is kept in this transaction and answered `202` waiting.
@@ -670,7 +700,7 @@ export async function removeAtom(
     }
   }
   const nowMs = trail?.now ?? held?.now ?? Date.now();
-  const binned = await tryMoveAtomToBin(kernel, asker, atom, binMode, nowMs, options?.binLimits);
+  const binned = await tryMoveAtomToBin(kernel, asker, atom, binMode, nowMs, options?.binLimits, listedPrecheck);
   const removedCount = binned !== null ? binned.removed : await kernel.remove(id, askedBy(asker));
   const binId = binned !== null ? binned.bin : null;
   await recordAgentWrite(

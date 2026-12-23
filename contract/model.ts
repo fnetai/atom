@@ -325,6 +325,8 @@ export type ErrorCode =
   | "bin.too_large"
   | "bin.not_allowed"
   | "bin.id_taken"
+  | "bin.undo_over"
+  | "bin.place_gone"
   | "draft.full"
   | "copy.too_large"
   | "copy.busy"

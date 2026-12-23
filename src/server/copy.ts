@@ -14,7 +14,7 @@ import { matchesHold } from "./agents/holds";
 import { recordAgentWrite, type TrailContext } from "./agents/trail";
 import { askedBy, type Asker } from "./asker";
 import { out } from "./atoms";
-import { isDisallowedBulkParent, isDisallowedBulkType, isEligibleForBinOrCopy, isReservedUrn, numberedSiblingName } from "./bin";
+import { hasDisallowedBulkType, isDisallowedBulkParent, isEligibleForBinOrCopy, isReservedUrn, numberedSiblingName } from "./bin";
 import { mayDo, need, type HoldContext } from "./changes";
 import { addressAsLeft, type Gateway } from "./gateway/written";
 import { isBlockedTargetOnly, isForbiddenMcpType, isInBlockedSubtree, refuseCreate } from "./mcp/bans";
@@ -22,6 +22,7 @@ import { iso } from "./store/folders";
 import { directoryOwnerOf, strictGrantListGrants } from "./store/users";
 import { triggerAsLeft } from "./triggers/written";
 import { validateBulkSubtree, type BulkTypeEntry } from "./types/check";
+import { remembering } from "./types/read";
 
 /** #297: per-server in-flight copy guard enforcing 1 concurrent copy per person (`429 copy.busy`). */
 export type CopyGuard = Set<Id>;
@@ -104,6 +105,7 @@ export async function copyAtom(
 
   // Walk entire source subtree within Copy bounds (<= 1,000 atoms and <= 16 MiB) and verify `atom.get` on EVERY atom.
   const sourceAtoms: Atom[] = [];
+  const sourceTypes: string[] = [];
   let totalBytes = 0;
   let after: string | undefined;
   do {
@@ -118,9 +120,10 @@ export async function copyAtom(
       if (await hidden.ofReach(desc)) throw new AtomError("permission.denied", "atom.get");
       await mayDo(tx, asker, "atom.get", desc);
 
-      if (desc.system || (await isDisallowedBulkType(tx, desc.type)) || (desc.urn !== null && isReservedUrn(desc.urn))) {
+      if (desc.system || (desc.urn !== null && isReservedUrn(desc.urn))) {
         throw new AtomError("atom.kept", "cannot copy protected descendant");
       }
+      sourceTypes.push(desc.type);
       if (
         enforceMcpBans &&
         ((await isInBlockedSubtree(tx, desc)) ||
@@ -133,6 +136,10 @@ export async function copyAtom(
     }
     after = page.next ?? undefined;
   } while (after !== undefined);
+
+  if (await hasDisallowedBulkType(tx, sourceTypes)) {
+    throw new AtomError("atom.kept", "cannot copy protected descendant");
+  }
 
   if (sourceAtoms.length === 0) throw new AtomError("atom.not_found");
   sourceAtoms.sort((a, b) => a.path.length - b.path.length || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -210,13 +217,14 @@ export async function copyAtom(
 
   // Validate types and rewrite internal `ref: true` references to the new IDs.
   const rewrittenDocs = await validateBulkSubtree(tx, to, typeEntries, idMap);
-  for (let i = 0; i < prepared.length; i++) {
-    const item = prepared[i]!;
-    const finalDoc = rewrittenDocs[i]!;
-    const { type } = readDoc(finalDoc);
-    await addressAsLeft(tx, asker, gateway, type, finalDoc);
-    await triggerAsLeft(tx, asker, type, finalDoc);
-  }
+  await remembering(tx, async () => {
+    for (let i = 0; i < prepared.length; i++) {
+      const finalDoc = rewrittenDocs[i]!;
+      const { type } = readDoc(finalDoc);
+      await addressAsLeft(tx, asker, gateway, type, finalDoc);
+      await triggerAsLeft(tx, asker, type, finalDoc);
+    }
+  });
 
   // AG7, AG8, AG9: agent create holds apply to copies too (held under action: "create" with source snapshot).
   if (asker.agent !== undefined && asker.agent.allowed_by === undefined && to !== null) {

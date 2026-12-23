@@ -79,6 +79,8 @@ export const SAID: Record<string, string> = {
   "bin.too_large": "That is too large for the Bin.",
   "bin.not_allowed": "That item cannot go to the Bin.",
   "bin.id_taken": "An item with that ID already exists here, so this Bin entry cannot be restored.",
+  "bin.undo_over": "It is too late to undo that delete, but the item is still in the Bin.",
+  "bin.place_gone": "The folder that held this item is gone, but the item is still in the Bin.",
   "draft.full": "You already have 50 drafts saved. Save or discard one before starting another.",
   "copy.too_large": "That is too large to copy at once.",
   "copy.busy": "Another copy is already running. Wait a moment, then try again.",

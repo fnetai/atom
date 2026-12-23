@@ -294,6 +294,12 @@ export interface KernelReader {
   subtree(id: Id, page?: PageRequest): Promise<Page>;
   byUrn(urn: string): Promise<Atom | null>;
   can(user_id: Id, permission: string, atom_id: Id): Promise<boolean>;
+  /**
+   * #297: evaluates `permissions` for `user_id` on each atom in `atom_ids` in batches (500),
+   * returning a Map of `atomId -> Set<string>` of held permissions with the exact same P-rules,
+   * P18 system-atom mapping, groups, roles, and limits as `can`.
+   */
+  canMany(user_id: Id, permissions: readonly string[], atom_ids: readonly Id[]): Promise<Map<Id, ReadonlySet<string>>>;
   canBudgeted(
     user_id: Id,
     permission: string,
@@ -321,6 +327,8 @@ export interface KernelReader {
     within?: SearchIn,
   ): Promise<Found>;
   place(id: Id): Promise<Place | null>;
+  /** #297: fetches atom metadata (without doc/config) for a batch of IDs in one pass. */
+  places(ids: readonly Id[]): Promise<Map<Id, Place>>;
   placeByUrn(urn: string): Promise<Place | null>;
   childPlace(parent_id: Id | null, name: string): Promise<Place | null>;
   placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]>;
@@ -352,6 +360,8 @@ export interface KernelReader {
   binAtoms(binId: Id): Promise<BinAtomRow[]>;
   /** #297: saved grant-list markers and grants for a Bin entry. */
   binGrants(binId: Id): Promise<BinGrantRow[]>;
+  /** #297: bulk snapshot of grant lists and their user/group grants for `listedAtomIds` (ordered `atom_id asc`). */
+  binGrantSnapshot(listedAtomIds: readonly Id[]): Promise<BinGrantRow[]>;
   /** #297: whether any atom id stored in `binId` already exists in live `atom`. */
   binIdsTaken(binId: Id): Promise<boolean>;
   /** #297: unexpired Bin usage (entry count and bytes) for an owner (`null` = administrators' bin). */
@@ -1147,6 +1157,10 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#canSync(user_id, permission, atom_id));
   }
 
+  canMany(user_id: Id, permissions: readonly string[], atom_ids: readonly Id[]): Promise<Map<Id, ReadonlySet<string>>> {
+    return this.#readOp(undefined, () => this.#canManySync(user_id, permissions, atom_ids));
+  }
+
   /**
    * LV5, LV10: `can` with a shared verdict cache (`user\0list\0permission`) and a P14-style
    * group-grant budget (`asking.left`). Returns `null` when checking the list's group grants
@@ -1165,6 +1179,11 @@ export class SqliteKernel implements Kernel {
   /** LV3, LV5: an atom's metadata without reading its doc; null where not found. */
   place(id: Id): Promise<Place | null> {
     return this.#readOp(undefined, () => this.#placeSync(id));
+  }
+
+  /** #297: fetches atom metadata (without doc/config) for a batch of IDs in one pass. */
+  places(ids: readonly Id[]): Promise<Map<Id, Place>> {
+    return this.#readOp(undefined, () => this.#placesSync(ids));
   }
 
   /** LV3, LV5: an atom's metadata by urn without reading its doc; null where not found. */
@@ -1245,6 +1264,10 @@ export class SqliteKernel implements Kernel {
 
   binGrants(binId: Id): Promise<BinGrantRow[]> {
     return this.#readOp(undefined, () => this.#binGrantsSync(binId));
+  }
+
+  binGrantSnapshot(listedAtomIds: readonly Id[]): Promise<BinGrantRow[]> {
+    return this.#readOp(undefined, () => this.#binGrantSnapshotSync(listedAtomIds));
   }
 
   binIdsTaken(binId: Id): Promise<boolean> {
@@ -1984,6 +2007,45 @@ export class SqliteKernel implements Kernel {
     return list !== null && permission_id !== null && this.#holds(who, list, user, permission_id) === true;
   }
 
+  #canManySync(user_id: Id, permissions: readonly string[], atom_ids: readonly Id[]): Map<Id, ReadonlySet<string>> {
+    const user = text(user_id, "user_id");
+    const asks = permissions.map(p => ({ name: p, ask: this.#asker(p) }));
+    const result = new Map<Id, Set<string>>();
+    const uniqueIds: Id[] = [];
+    for (const rawId of atom_ids) {
+      const id = text(rawId, "atom_id");
+      if (!result.has(id)) {
+        result.set(id, new Set<string>());
+        uniqueIds.push(id);
+      }
+    }
+    if (uniqueIds.length === 0 || asks.length === 0) return result;
+    const who = this.#who();
+    if (!who) return result;
+
+    // Decide using the exact same `#governing`, `#asker`, and `#holds` methods as `#canSync`, caching by `(list, permission_id)`.
+    const verdicts = new Map<string, boolean>();
+    for (const id of uniqueIds) {
+      const atom = this.#place.get(id);
+      if (!atom) continue;
+      const list = this.#governing(who, atom.path);
+      if (list === null) continue;
+      const heldSet = result.get(id)!;
+      for (const { name, ask } of asks) {
+        const permission_id = ask(atom);
+        if (permission_id === null) continue;
+        const key = `${list}\0${permission_id}`;
+        let ok = verdicts.get(key);
+        if (ok === undefined) {
+          ok = this.#holds(who, list, user, permission_id) === true;
+          verdicts.set(key, ok);
+        }
+        if (ok) heldSet.add(name);
+      }
+    }
+    return result;
+  }
+
   #canBudgetedSync(
     user_id: Id,
     permission: string,
@@ -2015,6 +2077,17 @@ export class SqliteKernel implements Kernel {
 
   #placeSync(id: Id): Place | null {
     return this.#place.get(text(id, "id")) ?? null;
+  }
+
+  #placesSync(ids: readonly Id[]): Map<Id, Place> {
+    const out = new Map<Id, Place>();
+    for (const rawId of ids) {
+      const id = text(rawId, "id");
+      if (out.has(id)) continue;
+      const p = this.#place.get(id);
+      if (p) out.set(id, p);
+    }
+    return out;
   }
 
   #placeByUrnSync(urn: string): Place | null {
@@ -2354,15 +2427,17 @@ export class SqliteKernel implements Kernel {
     let bytes = 0;
     let hasSystem = false;
     let hasUserDir = false;
+    const typeSet = new Set<string>();
     const urns: string[] = [];
     for (const r of rows) {
       bytes += r.bytes;
       if (r.system === 1) hasSystem = true;
       if (r.type === "atom.user.directory") hasUserDir = true;
+      typeSet.add(r.type);
       if (r.urn !== null) urns.push(r.urn);
     }
     const exceeded = rows.length > maxAtoms || bytes > maxBytes;
-    return { atoms: rows.length, bytes, exceeded, hasSystem, hasUserDir, urns };
+    return { atoms: rows.length, bytes, exceeded, hasSystem, hasUserDir, types: [...typeSet], urns };
   }
 
   #getBinEntrySync(binId: Id, nowMs: number): BinEntry | null {
@@ -2444,6 +2519,33 @@ export class SqliteKernel implements Kernel {
       principalId: r.principal_id,
       roleId: r.role_id,
     }));
+  }
+
+  #binGrantSnapshotSync(listedAtomIds: readonly Id[]): BinGrantRow[] {
+    if (listedAtomIds.length === 0) return [];
+    const rbac = this.#placeByUrn.get("rbac");
+    if (!rbac) return [];
+    const uniqueSorted = [...new Set(listedAtomIds.map(id => text(id, "atom_id")))].sort();
+    const grantsStmt = this.#db.query<{ type: string; name: string; doc: string }, [string]>(
+      `select type, name, doc from atom
+       where coalesce(parent_id, '') = ? and type in ('atom.rbac.user', 'atom.rbac.group')
+       order by name asc`,
+    );
+    const out: BinGrantRow[] = [];
+    for (const atomId of uniqueSorted) {
+      const list = this.#child.get(rbac.id, atomId);
+      if (!list || list.type !== GRANT_LIST) continue;
+      out.push({ atomId, kind: "list", principalId: "", roleId: "" });
+      for (const g of grantsStmt.all(list.id)) {
+        const roleId = roleOf(g.doc) ?? "";
+        if (g.type === GRANT_TO_USER) {
+          out.push({ atomId, kind: "user", principalId: g.name, roleId });
+        } else if (g.type === GRANT_TO_GROUP) {
+          out.push({ atomId, kind: "group", principalId: g.name, roleId });
+        }
+      }
+    }
+    return out;
   }
 
   #binIdsTakenSync(binId: Id): boolean {
@@ -4208,6 +4310,7 @@ export class SqliteKernel implements Kernel {
       subtree: (id, page) => this.#readOp(ctx, () => this.#subtreeSync(id, page)),
       byUrn: urn => this.#readOp(ctx, () => this.#byUrnSync(urn)),
       can: (user_id, permission, atom_id) => this.#readOp(ctx, () => this.#canSync(user_id, permission, atom_id)),
+      canMany: (user_id, permissions, atom_ids) => this.#readOp(ctx, () => this.#canManySync(user_id, permissions, atom_ids)),
       canBudgeted: (user_id, permission, atom_id, asking, cache) =>
         this.#readOp(ctx, () => this.#canBudgetedSync(user_id, permission, atom_id, asking, cache)),
       governing: atom_id => this.#readOp(ctx, () => this.#governingPublicSync(atom_id)),
@@ -4225,6 +4328,7 @@ export class SqliteKernel implements Kernel {
       findAs: (user_id, permission, sought, limit, also, from, within) =>
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within),
       place: id => this.#readOp(ctx, () => this.#placeSync(id)),
+      places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
@@ -4243,6 +4347,7 @@ export class SqliteKernel implements Kernel {
       listBin: (ownerId, nowMs, page) => this.#readOp(ctx, () => this.#listBinSync(ownerId, nowMs, page)),
       binAtoms: binId => this.#readOp(ctx, () => this.#binAtomsSync(binId)),
       binGrants: binId => this.#readOp(ctx, () => this.#binGrantsSync(binId)),
+      binGrantSnapshot: listedAtomIds => this.#readOp(ctx, () => this.#binGrantSnapshotSync(listedAtomIds)),
       binIdsTaken: binId => this.#readOp(ctx, () => this.#binIdsTakenSync(binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, () => this.#binUsageSync(ownerId, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, () => this.#getDraftSync(userId, atomId, app)),
@@ -4266,6 +4371,7 @@ export class SqliteKernel implements Kernel {
       subtree: (id, page) => this.#readOp(ctx, () => this.#subtreeSync(id, page)),
       byUrn: urn => this.#readOp(ctx, () => this.#byUrnSync(urn)),
       can: (user_id, permission, atom_id) => this.#readOp(ctx, () => this.#canSync(user_id, permission, atom_id)),
+      canMany: (user_id, permissions, atom_ids) => this.#readOp(ctx, () => this.#canManySync(user_id, permissions, atom_ids)),
       canBudgeted: (user_id, permission, atom_id, asking, cache) =>
         this.#readOp(ctx, () => this.#canBudgetedSync(user_id, permission, atom_id, asking, cache)),
       governing: atom_id => this.#readOp(ctx, () => this.#governingPublicSync(atom_id)),
@@ -4283,6 +4389,7 @@ export class SqliteKernel implements Kernel {
       findAs: (user_id, permission, sought, limit, also, from, within) =>
         this.#findAsOp(ctx, user_id, permission, sought, limit, also, from, within === undefined ? "all" : within),
       place: id => this.#readOp(ctx, () => this.#placeSync(id)),
+      places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
       placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
@@ -4301,6 +4408,7 @@ export class SqliteKernel implements Kernel {
       listBin: (ownerId, nowMs, page) => this.#readOp(ctx, () => this.#listBinSync(ownerId, nowMs, page)),
       binAtoms: binId => this.#readOp(ctx, () => this.#binAtomsSync(binId)),
       binGrants: binId => this.#readOp(ctx, () => this.#binGrantsSync(binId)),
+      binGrantSnapshot: listedAtomIds => this.#readOp(ctx, () => this.#binGrantSnapshotSync(listedAtomIds)),
       binIdsTaken: binId => this.#readOp(ctx, () => this.#binIdsTakenSync(binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, () => this.#binUsageSync(ownerId, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, () => this.#getDraftSync(userId, atomId, app)),

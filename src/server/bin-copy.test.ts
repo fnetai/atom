@@ -2,10 +2,12 @@
 // drafts & opened lifecycle, quotas, purge, MCP `atom_delete`/`atom_copy`, agent holds, triggers/watchers/search.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { SQL } from "bun";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Atom, Id } from "../../contract/model";
+import { DEPTH_LIMIT, type Atom, type Id } from "../../contract/model";
 import {
   BIN_MAX_ATOMS,
   BIN_OWNER_MAX_ENTRIES,
@@ -17,7 +19,9 @@ import {
   OPENED_MAX_PER_USER,
 } from "../kernel/format14";
 import { Kernel } from "../kernel/kernel";
+import { parsePostgresUrl } from "../kernel/pg-url";
 import { MCP_PROTOCOL_VERSION } from "../shared/mcp";
+import { SAID } from "../shared/words";
 import { openCopyGuard, withCopyGuard } from "./copy";
 import { purgeExpiredBinOnStart } from "./bin";
 import type { Log } from "./serve";
@@ -571,12 +575,14 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
     ]);
     expect([u1.status, u2.status].sort()).toEqual([200, 404]);
 
-    // 10-minute expiry check: delete again, advance clock 10m + 1s -> Undo refused 409 bin.not_allowed, Restore still works!
+    // 10-minute expiry check: delete again, advance clock 10m + 1s -> Undo refused 409 bin.undo_over, Restore still works!
     const delAgain = await env.ask("DELETE", `/api/v1/atoms/${item.body.id}`, { session: env.bob });
     clockMs += BIN_UNDO_MS + 1_000;
     const undoExpired = await env.ask("POST", `/api/v1/bin/${delAgain.body.bin}/undo`, { session: env.bob });
     expect(undoExpired.status).toBe(409);
-    expect(undoExpired.body.error).toBe("bin.not_allowed");
+    expect(undoExpired.body.error).toBe("bin.undo_over");
+    expect(SAID["bin.undo_over"]).toContain("still in the Bin");
+    expect(SAID["bin.place_gone"]).toContain("still in the Bin");
     // Entry still in Alice's Bin and restorable by Alice.
     const rest = await env.ask("POST", `/api/v1/me/bin/${delAgain.body.bin}/restore`, { session: env.alice });
     expect(rest.status).toBe(200);
@@ -745,19 +751,37 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
     expect(openedList.length).toBe(OPENED_MAX_PER_USER);
     expect(openedList[0]!.atomId).toBe(`opened-${OPENED_MAX_PER_USER + 9}`);
 
-    // Bin quota (`409 bin.full`) using small `binLimits` on a dedicated server + Empty Bin clears it.
+    // Bin quota (`409 bin.full` on ?bin=required / MCP / agents; plain REST DELETE falls back to permanent delete `bin: null`).
     const small = await makeServer({ binLimits: { maxEntries: 2, maxBytes: 1024 * 1024 } });
     try {
       const a1 = await small.ask("POST", "/api/v1/atoms", { session: small.alice, body: { parent_id: small.aliceDir, doc: { name: "q1", type: "atom" } } });
       const a2 = await small.ask("POST", "/api/v1/atoms", { session: small.alice, body: { parent_id: small.aliceDir, doc: { name: "q2", type: "atom" } } });
       const a3 = await small.ask("POST", "/api/v1/atoms", { session: small.alice, body: { parent_id: small.aliceDir, doc: { name: "q3", type: "atom" } } });
+      const a4 = await small.ask("POST", "/api/v1/atoms", { session: small.alice, body: { parent_id: small.aliceDir, doc: { name: "q4", type: "atom" } } });
       expect((await small.ask("DELETE", `/api/v1/atoms/${a1.body.id}`, { session: small.alice })).status).toBe(200);
       expect((await small.ask("DELETE", `/api/v1/atoms/${a2.body.id}`, { session: small.alice })).status).toBe(200);
-      const fullRes = await small.ask("DELETE", `/api/v1/atoms/${a3.body.id}`, { session: small.alice });
-      expect(fullRes.status).toBe(409);
-      expect(fullRes.body.error).toBe("bin.full");
-      // Atom a3 stays live!
+
+      // 1) `?bin=required` refuses `409 bin.full` and leaves atom live!
+      const fullReq = await small.ask("DELETE", `/api/v1/atoms/${a3.body.id}?bin=required`, { session: small.alice });
+      expect(fullReq.status).toBe(409);
+      expect(fullReq.body.error).toBe("bin.full");
       expect((await small.ask("GET", `/api/v1/atoms/${a3.body.id}`, { session: small.alice })).status).toBe(200);
+
+      // 2) MCP `atom_delete` with a PERSONAL token is ALWAYS bin=required -> refuses `bin.full`, never permanent!
+      const alicePersonalTok = await small.makePersonalToken(small.alice, ["atom.get", "atom.list", "atom.delete"]);
+      const mcpFull = await small.mcpCall(alicePersonalTok, "atom_delete", { id: a3.body.id });
+      expect(mcpFull.result.isError).toBe(true);
+      expect(mcpFull.result.structuredContent.error).toBe("bin.full");
+      expect((await small.ask("GET", `/api/v1/atoms/${a3.body.id}`, { session: small.alice })).status).toBe(200);
+
+      // 3) Plain REST `DELETE` WITHOUT `?bin=required` deletes permanently (`bin: null`) so today's clients keep working!
+      const plainFull = await small.ask("DELETE", `/api/v1/atoms/${a4.body.id}`, { session: small.alice });
+      expect(plainFull.status).toBe(200);
+      expect(plainFull.body).toEqual({ removed: a4.body.id, bin: null });
+      expect((await small.ask("GET", `/api/v1/atoms/${a4.body.id}`, { session: small.alice })).status).toBe(404);
+      // Existing 2 Bin entries remain untouched.
+      expect((await small.ask("GET", "/api/v1/me/bin", { session: small.alice })).body.entries.length).toBe(2);
+
       // Empty Bin frees quota.
       const emptied = await small.ask("DELETE", "/api/v1/me/bin", { session: small.alice });
       expect(emptied.status).toBe(200);
@@ -1453,5 +1477,419 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
     expect(restPriv.body.atom.parent_id).toBe(env.aliceDir);
     expect((await env.ask("GET", `/api/v1/atoms/${alicePrivate.body.id}`, { session: env.bob })).status).toBe(404);
     expect((await env.ask("GET", `/api/v1/atoms/${alicePrivate.body.id}`, { session: env.alice })).status).toBe(200);
+  });
+});
+
+// ---- Draft 6 round-trip invariant ("what the Bin took, Undo and Restore bring back") on SQLite AND PostgreSQL ----
+
+function defineAwkwardBinRoundTripSuite(
+  label: string,
+  createStore: () => Promise<{ storePath: string; cleanup: () => Promise<void> }>,
+) {
+  describe(`#297 Draft 6: Bin round-trip invariant & awkward contents (${label})`, () => {
+    let storeCleanup: (() => Promise<void>) | null = null;
+    let env: Awaited<ReturnType<typeof makeServer>>;
+
+    beforeAll(async () => {
+      const store = await createStore();
+      storeCleanup = store.cleanup;
+      env = await makeServer({}, store.storePath);
+    }, 60_000);
+
+    afterAll(async () => {
+      await env?.atom.stop();
+      if (storeCleanup !== null) await storeCleanup();
+    }, 60_000);
+
+    const mk = (parent: Id, doc: Record<string, unknown>, s: Session, urn?: string) =>
+      env.ask("POST", "/api/v1/atoms", { session: s, body: { parent_id: parent, doc, ...(urn !== undefined ? { urn } : {}) } });
+
+    test("control-plane types below a folder never enter the Bin (?bin=required, agent, MCP personal token); plain DELETE is permanent", async () => {
+      const { token: adminAgentTok } = await env.makeAgentAndKey(env.admin);
+      const adminPersonalTok = await env.makePersonalToken(env.admin, ["atom.get", "atom.list", "atom.create", "atom.delete"]);
+      const typesFolder = (await env.kernel.byUrn("types"))!;
+      await env.kernel.create({
+        parent_id: typesFolder.id,
+        doc: { name: "custom.sub.type", type: "atom.type", extends: "atom.type" },
+      });
+
+      const controlTypes = [
+        "atom.type",
+        "custom.sub.type",
+        "atom.role",
+        "atom.group",
+        "atom.group.member.folder",
+        "atom.permission",
+        "atom.rbac",
+        "atom.rbac.user",
+        "atom.user",
+        "atom.user.directory",
+      ];
+
+      for (const type of controlTypes) {
+        const folder = await mk(env.adminDir, { name: `Ctrl-${type}`, type: "atom.folder" }, env.admin);
+        expect(folder.status).toBe(201);
+        const extra: Record<string, unknown> = type === "atom.rbac.user" ? { role_id: env.ownerRole } : {};
+        const nm = ["atom.rbac", "atom.rbac.user", "atom.user.directory"].includes(type) ? env.aliceId : "child";
+        const child = await mk(folder.body.id, { name: nm, type, ...extra }, env.admin);
+        if (child.status !== 201) {
+          // Types already blocked at creation under a folder (e.g. atom.user / atom.user.directory) cannot exist there.
+          await env.ask("DELETE", `/api/v1/atoms/${folder.body.id}`, { session: env.admin });
+          continue;
+        }
+
+        // 1) `?bin=required` MUST refuse `409 bin.not_allowed`!
+        const reqDel = await env.ask("DELETE", `/api/v1/atoms/${folder.body.id}?bin=required`, { session: env.admin });
+        expect([type, reqDel.status, reqDel.body.error]).toEqual([type, 409, "bin.not_allowed"]);
+
+        // 2) Agent key DELETE MUST refuse `409 bin.not_allowed`!
+        const agDel = await env.ask("DELETE", `/api/v1/atoms/${folder.body.id}`, { token: adminAgentTok });
+        expect([type, agDel.status, agDel.body.error]).toEqual([type, 409, "bin.not_allowed"]);
+
+        // 3) MCP `atom_delete` with a PERSONAL token MUST refuse `bin.not_allowed` (never permanent)!
+        const mcpDel = await env.mcpCall(adminPersonalTok, "atom_delete", { id: folder.body.id });
+        expect(mcpDel.result.isError).toBe(true);
+        expect([type, mcpDel.result.structuredContent.error]).toEqual([type, "bin.not_allowed"]);
+
+        // 4) Plain REST DELETE without `?bin=required` deletes permanently (`bin: null`).
+        const plainDel = await env.ask("DELETE", `/api/v1/atoms/${folder.body.id}`, { session: env.admin });
+        expect([type, plainDel.status, plainDel.body.bin]).toEqual([type, 200, null]);
+      }
+    });
+
+    test("what the Bin took, Undo and Restore bring back: dangling ref, grown schema, inner T6, empty list, URN, 64 levels", async () => {
+      const typesFolder = (await env.kernel.byUrn("types"))!;
+
+      // Helper to verify BOTH Undo and Restore round-trip on a folder in Alice's directory.
+      const verifyUndoAndRestore = async (
+        folderId: Id,
+        expectedAtoms: number,
+        between?: () => Promise<void>,
+        afterUndo?: () => Promise<void>,
+        afterRestore?: () => Promise<void>,
+      ) => {
+        // Pass 1: Delete -> optional mutation -> Undo!
+        const d1 = await env.ask("DELETE", `/api/v1/atoms/${folderId}?bin=required`, { session: env.alice });
+        expect(d1.status).toBe(200);
+        expect(typeof d1.body.bin).toBe("string");
+        if (between) await between();
+        const u = await env.ask("POST", `/api/v1/bin/${d1.body.bin}/undo`, { session: env.alice });
+        expect([u.status, u.body?.error]).toEqual([200, undefined]);
+        expect(u.body.atoms).toBe(expectedAtoms);
+        if (afterUndo) await afterUndo();
+
+        // Pass 2: Delete -> Restore!
+        const d2 = await env.ask("DELETE", `/api/v1/atoms/${folderId}?bin=required`, { session: env.alice });
+        expect(d2.status).toBe(200);
+        const r = await env.ask("POST", `/api/v1/me/bin/${d2.body.bin}/restore`, { session: env.alice });
+        expect([r.status, r.body?.error]).toEqual([200, undefined]);
+        expect(r.body.atoms).toBe(expectedAtoms);
+        if (afterRestore) await afterRestore();
+      };
+
+      // Case 1: Dangling ref (`ref: true` pointing to a target deleted before the card's folder).
+      await env.kernel.create({
+        parent_id: typesFolder.id,
+        doc: { name: "awk.card", type: "atom.type", extends: "atom", paths: [{ name: "about", ref: true, type: "atom" }] },
+      });
+      const target = (await mk(env.aliceDir, { name: "AwkTarget", type: "atom.folder" }, env.alice)).body;
+      const cardsFolder = (await mk(env.aliceDir, { name: "AwkCards", type: "atom.folder" }, env.alice)).body;
+      const card = await mk(cardsFolder.id, { name: "Card1", type: "awk.card", about: target.id }, env.alice);
+      expect(card.status).toBe(201);
+      expect((await env.ask("DELETE", `/api/v1/atoms/${target.id}?bin=required`, { session: env.alice })).status).toBe(200);
+      await verifyUndoAndRestore(cardsFolder.id, 2);
+      // Copy STILL enforces T5 (refuses dangling ref with `400 type.refused`)!
+      const copyDangling = await env.ask("POST", `/api/v1/atoms/${cardsFolder.id}/copy`, {
+        session: env.alice,
+        body: { parent_id: env.aliceDir, name: "AwkCardsCopy" },
+      });
+      expect(copyDangling.status).toBe(400);
+      expect(copyDangling.body.error).toBe("type.refused");
+
+      // Case 2: Grown schema (new required field added while folder lies in the Bin).
+      const noteType = await env.kernel.create({
+        parent_id: typesFolder.id,
+        doc: { name: "awk.note", type: "atom.type", extends: "atom", paths: [{ name: "a", type: "string" }] },
+      });
+      const notesFolder = (await mk(env.aliceDir, { name: "AwkNotes", type: "atom.folder" }, env.alice)).body;
+      expect((await mk(notesFolder.id, { name: "Note1", type: "awk.note", a: "ok" }, env.alice)).status).toBe(201);
+      await verifyUndoAndRestore(notesFolder.id, 2, async () => {
+        await env.kernel.update(noteType.id, {
+          doc: {
+            name: "awk.note",
+            type: "atom.type",
+            extends: "atom",
+            paths: [
+              { name: "a", type: "string" },
+              { name: "b", type: "string" },
+            ],
+          },
+        });
+      });
+      // Copy STILL enforces T3 (refuses missing new required field with `400 type.refused`)!
+      const copyGrown = await env.ask("POST", `/api/v1/atoms/${notesFolder.id}/copy`, {
+        session: env.alice,
+        body: { parent_id: env.aliceDir, name: "AwkNotesCopy" },
+      });
+      expect(copyGrown.status).toBe(400);
+      expect(copyGrown.body.error).toBe("type.refused");
+
+      // Case 3: Narrowed inner placement (inner T6 is NOT re-asked on Undo/Restore; top T6, T1, and T7 ARE asked).
+      const innerType = await env.kernel.create({
+        parent_id: typesFolder.id,
+        doc: { name: "awk.inner", type: "atom.type", extends: "atom" },
+      });
+      const innerHolder = (await mk(env.aliceDir, { name: "AwkInnerHolder", type: "atom.folder" }, env.alice)).body;
+      expect((await mk(innerHolder.id, { name: "InnerAtom", type: "awk.inner" }, env.alice)).status).toBe(201);
+      await verifyUndoAndRestore(innerHolder.id, 2, async () => {
+        await env.kernel.update(innerType.id, {
+          config: { validations: [{ type: "type", parents: [{ name: "awk.note" }] }] },
+        });
+      });
+
+      // Case 4: Empty grant list after sole non-admin role is deleted while in Bin -> Undo keeps empty list (restricting Bob), Restore creates strict list.
+      const rolesFolder = (await env.kernel.byUrn("roles"))!;
+      const rootUser = (await env.kernel.byUrn("user/root"))!;
+      const tempRole = await env.kernel.create({ parent_id: rolesFolder.id, doc: { name: "awk-temp-role", type: "atom.role" } }, rootUser.id);
+      for (const perm of ["atom.get", "atom.list", "atom.delete"]) {
+        await env.kernel.create(
+          { parent_id: tempRole.id, doc: { name: (await env.kernel.byUrn(`permission/${perm}`))!.id, type: "atom.role.permission" } },
+          rootUser.id,
+        );
+      }
+      const listRoom = (await mk(env.aliceDir, { name: "AwkListRoom", type: "atom.folder" }, env.alice)).body;
+      await env.grantUser(listRoom.id, env.aliceId, env.ownerRole);
+      await env.grantUser(listRoom.id, env.bobId, env.viewerRole);
+      const restrictedChild = (await mk(listRoom.id, { name: "EmptyListChild", type: "atom" }, env.alice)).body;
+      // Grant list holding ONLY tempRole for Alice (remove admin grant too so deleting tempRole leaves an EMPTY list!).
+      const rbac = (await env.kernel.byUrn("rbac"))!;
+      const childList = await env.kernel.create({ parent_id: rbac.id, doc: { name: restrictedChild.id, type: "atom.rbac" } }, rootUser.id);
+      await env.kernel.create(
+        { parent_id: childList.id, doc: { name: env.aliceId, type: "atom.rbac.user", role_id: tempRole.id } },
+        rootUser.id,
+      );
+      await verifyUndoAndRestore(
+        listRoom.id,
+        2,
+        async () => {
+          await env.kernel.remove(tempRole.id, rootUser.id);
+        },
+        async () => {
+          // After Undo: grant list atom MUST exist (even empty!) so Bob still cannot read EmptyListChild.
+          const restoredList = await env.kernel.child(rbac.id, restrictedChild.id);
+          expect(restoredList).not.toBeNull();
+          expect((await env.kernel.children(restoredList!.id)).atoms.length).toBe(0);
+          expect((await env.ask("GET", `/api/v1/atoms/${restrictedChild.id}`, { session: env.bob })).status).toBe(404);
+          // Re-grant Alice so Alice can delete listRoom for the Restore pass.
+          await env.grantUser(restrictedChild.id, env.aliceId, env.ownerRole);
+        },
+        async () => {
+          // After Restore: strict grant list restricts Bob and allows Alice.
+          expect((await env.ask("GET", `/api/v1/atoms/${restrictedChild.id}`, { session: env.bob })).status).toBe(404);
+          expect((await env.ask("GET", `/api/v1/atoms/${restrictedChild.id}`, { session: env.alice })).status).toBe(200);
+        },
+      );
+
+      // Case 5: Custom URN (free vs taken on Undo & Restore).
+      const urnFolder = (await mk(env.aliceDir, { name: "AwkUrnFolder", type: "atom.folder" }, env.alice, "custom/awk-folder")).body;
+      await verifyUndoAndRestore(
+        urnFolder.id,
+        1,
+        undefined,
+        async () => {
+          expect((await env.kernel.byUrn("custom/awk-folder"))?.id).toBe(urnFolder.id);
+        },
+        async () => {
+          expect((await env.kernel.byUrn("custom/awk-folder"))?.id).toBe(urnFolder.id);
+        },
+      );
+      // When URN is taken before Restore, Restore drops it cleanly and succeeds.
+      const delUrn = await env.ask("DELETE", `/api/v1/atoms/${urnFolder.id}?bin=required`, { session: env.alice });
+      expect(delUrn.status).toBe(200);
+      const urnSquatter = await mk(env.aliceDir, { name: "Squatter", type: "atom" }, env.alice, "custom/awk-folder");
+      expect(urnSquatter.status).toBe(201);
+      const restDroppedUrn = await env.ask("POST", `/api/v1/me/bin/${delUrn.body.bin}/restore`, { session: env.alice });
+      expect(restDroppedUrn.status).toBe(200);
+      expect(restDroppedUrn.body.atom.urn).toBeNull();
+
+      // Case 6: 64 levels (`DEPTH_LIMIT`): 62 nested folders below `aliceDir` (depth 2 + 62 = 64 exact boundary).
+      let curParent = env.aliceDir;
+      let topDeepId: Id = "";
+      const chainDepth = DEPTH_LIMIT - 2; // aliceDir has path length 2 (`[userdirs, aliceDir]`)
+      for (let i = 0; i < chainDepth; i++) {
+        const made = await mk(curParent, { name: `L${i}`, type: "atom.folder" }, env.alice);
+        expect(made.status).toBe(201);
+        if (i === 0) topDeepId = made.body.id;
+        curParent = made.body.id;
+      }
+      expect((await env.kernel.get(curParent))!.path.length).toBe(DEPTH_LIMIT);
+      await verifyUndoAndRestore(
+        topDeepId,
+        chainDepth,
+        undefined,
+        async () => {
+          expect((await env.kernel.get(curParent))!.path.length).toBe(DEPTH_LIMIT);
+        },
+        async () => {
+          expect((await env.kernel.get(curParent))!.path.length).toBe(DEPTH_LIMIT);
+        },
+      );
+
+      // Case 7: Words of Undo — gone parent (`409 bin.place_gone`), too late (`409 bin.undo_over`), another user (`404 atom.not_found`).
+      const parentF = (await mk(env.aliceDir, { name: "UndoGoneParent", type: "atom.folder" }, env.alice)).body;
+      const innerF = (await mk(parentF.id, { name: "UndoGoneChild", type: "atom.folder" }, env.alice)).body;
+      const delInner = await env.ask("DELETE", `/api/v1/atoms/${innerF.id}?bin=required`, { session: env.alice });
+      expect(delInner.status).toBe(200);
+      expect((await env.ask("DELETE", `/api/v1/atoms/${parentF.id}?bin=required`, { session: env.alice })).status).toBe(200);
+      // Another user -> 404 atom.not_found.
+      const bobUndo = await env.ask("POST", `/api/v1/bin/${delInner.body.bin}/undo`, { session: env.bob });
+      expect(bobUndo.status).toBe(404);
+      expect(bobUndo.body.error).toBe("atom.not_found");
+      // Original parent gone -> 409 bin.place_gone (entry stays in Bin!).
+      const goneUndo = await env.ask("POST", `/api/v1/bin/${delInner.body.bin}/undo`, { session: env.alice });
+      expect(goneUndo.status).toBe(409);
+      expect(goneUndo.body.error).toBe("bin.place_gone");
+      // Too late -> 409 bin.undo_over (entry stays in Bin!).
+      clockMs += BIN_UNDO_MS + 1_000;
+      const lateUndo = await env.ask("POST", `/api/v1/bin/${delInner.body.bin}/undo`, { session: env.alice });
+      expect(lateUndo.status).toBe(409);
+      expect(lateUndo.body.error).toBe("bin.undo_over");
+      // Restore still succeeds with My Atoms fallback!
+      const restFallback = await env.ask("POST", `/api/v1/me/bin/${delInner.body.bin}/restore`, { session: env.alice });
+      expect(restFallback.status).toBe(200);
+      expect(restFallback.body.moved_to_my_atoms).toBe(true);
+    }, 60_000);
+
+    test("canMany parity with can: user grant, group grant, no grant, empty list, system atom (P18), unknown id, and switched-off person", async () => {
+      const rootUser = (await env.kernel.byUrn("user/root"))!;
+      const rbac = (await env.kernel.byUrn("rbac"))!;
+      const usersFolder = (await env.kernel.byUrn("users"))!;
+      const systemFolder = (await env.kernel.byUrn("system"))!;
+
+      // Create a switched-off user who still has grants in the store.
+      const offUserAtom = await env.kernel.create(
+        { parent_id: usersFolder.id, doc: { name: "off-parity@atom.test", type: "atom.user", off: true } },
+        rootUser.id,
+      );
+      const bobGroup = await env.makeGroup("canmany-bob-group", [env.bobId, offUserAtom.id]);
+      const emptyGroup = await env.makeGroup("canmany-empty-group", []);
+
+      // 1) User grant (direct)
+      const directAtom = await env.kernel.create({ parent_id: env.aliceDir, doc: { name: "CM-Direct", type: "atom" } }, rootUser.id);
+      await env.grantUser(directAtom.id, env.bobId, env.editorRole);
+      await env.grantUser(directAtom.id, offUserAtom.id, env.viewerRole);
+
+      // 2) Group grant (member vs non-member)
+      const groupAtom = await env.kernel.create({ parent_id: env.aliceDir, doc: { name: "CM-Group", type: "atom" } }, rootUser.id);
+      await env.grantGroup(groupAtom.id, bobGroup, env.viewerRole);
+      await env.grantGroup(groupAtom.id, emptyGroup, env.ownerRole);
+
+      // 3) No governing grant list (bare root atom with no rbac list)
+      const ungoverned = await env.kernel.create({ parent_id: null, doc: { name: "CM-UngovernedRoot", type: "atom" } }, rootUser.id);
+
+      // 4) Empty grant list (overrides parent grant!)
+      const emptyListParent = await env.kernel.create({ parent_id: env.aliceDir, doc: { name: "CM-EmptyParent", type: "atom.folder" } }, rootUser.id);
+      await env.grantUser(emptyListParent.id, env.bobId, env.ownerRole);
+      const emptyListChild = await env.kernel.create({ parent_id: emptyListParent.id, doc: { name: "CM-EmptyChild", type: "atom" } }, rootUser.id);
+      await env.kernel.create({ parent_id: rbac.id, doc: { name: emptyListChild.id, type: "atom.rbac" } }, rootUser.id);
+
+      // 5) System atom (P18: atom.* maps to system.* — viewerRole has atom.get/atom.list ONLY, NOT system.get!)
+      const sysAtom = await env.kernel.create(
+        { parent_id: systemFolder.id, doc: { name: "CM-SystemAtom", type: "atom", system: true } },
+        rootUser.id,
+      );
+      await env.grantUser(sysAtom.id, env.bobId, env.viewerRole);
+      await env.grantUser(sysAtom.id, env.aliceId, env.ownerRole);
+
+      // 6) Multi-batch (>500 atoms) including a system atom in batch 2 so cross-batch permission reload is exercised.
+      const batchRoot = await env.kernel.create({ parent_id: env.aliceDir, doc: { name: "CM-BatchRoot", type: "atom.folder" } }, rootUser.id);
+      await env.grantUser(batchRoot.id, env.bobId, env.viewerRole);
+      const batchChildren: Id[] = [];
+      await env.kernel.transaction(async tx => {
+        for (let i = 0; i < 510; i++) {
+          const c = await tx.create({ parent_id: batchRoot.id, doc: { name: `cm-b-${i}`, type: "atom" } }, rootUser.id);
+          batchChildren.push(c.id);
+        }
+      }, rootUser.id);
+      // Put a system atom at the END (batch 2, after 500 non-system atoms).
+      const targetIds: Id[] = [
+        directAtom.id,
+        groupAtom.id,
+        ungoverned.id,
+        emptyListParent.id,
+        emptyListChild.id,
+        "unknown-atom-id-does-not-exist",
+        ...batchChildren,
+        sysAtom.id,
+      ];
+      const perms = ["atom.get", "atom.list", "atom.delete", "system.get", "system.delete"];
+      const usersToCheck = [env.aliceId, env.bobId, env.charlieId, env.adminId, offUserAtom.id];
+
+      for (const uid of usersToCheck) {
+        const bulk = await env.kernel.canMany(uid, perms, targetIds);
+        expect(bulk.size).toBe(targetIds.length);
+        // Check every interesting atom + first/last batch atoms against `can` one by one.
+        const spotIds = [
+          directAtom.id,
+          groupAtom.id,
+          ungoverned.id,
+          emptyListParent.id,
+          emptyListChild.id,
+          "unknown-atom-id-does-not-exist",
+          batchChildren[0]!,
+          batchChildren[505]!,
+          sysAtom.id,
+        ];
+        for (const aid of spotIds) {
+          for (const perm of perms) {
+            const single = await env.kernel.can(uid, perm, aid);
+            const fromBulk = bulk.get(aid)?.has(perm) ?? false;
+            expect([uid, aid, perm, fromBulk]).toEqual([uid, aid, perm, single]);
+          }
+        }
+      }
+
+      // Unknown permission throws `permission.unknown` identically to `can`, even on empty atom_ids.
+      let errCode: string | null = null;
+      try {
+        await env.kernel.canMany(env.aliceId, ["no.such.permission"], []);
+      } catch (e: any) {
+        errCode = e?.code ?? null;
+      }
+      expect(errCode).toBe("permission.unknown");
+    }, 60_000);
+  });
+}
+
+defineAwkwardBinRoundTripSuite("SQLite", async () => ({
+  storePath: ":memory:",
+  cleanup: async () => {},
+}));
+
+const PG_URL = process.env.AVIOOS_TEST_POSTGRES?.trim() ?? "";
+
+describe.skipIf(!PG_URL)("#297 Draft 6: PostgreSQL round-trip parity", () => {
+  defineAwkwardBinRoundTripSuite("PostgreSQL", async () => {
+    const dbName = `atom_bin_${randomBytes(6).toString("hex")}`;
+    const admin = new SQL(parsePostgresUrl(PG_URL));
+    try {
+      await admin.unsafe(`CREATE DATABASE "${dbName}" ENCODING 'UTF8'`);
+    } finally {
+      await admin.close();
+    }
+    const u = new URL(PG_URL);
+    u.pathname = `/${dbName}`;
+    return {
+      storePath: u.toString(),
+      cleanup: async () => {
+        const cleanup = new SQL(parsePostgresUrl(PG_URL));
+        try {
+          await cleanup.unsafe(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${dbName}' AND pid <> pg_backend_pid()`);
+          await cleanup.unsafe(`DROP DATABASE IF EXISTS "${dbName}"`);
+        } finally {
+          await cleanup.close();
+        }
+      },
+    };
   });
 });

@@ -346,6 +346,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     if (persistentCrashRecords) {
       await sweepCrashLeftovers(join(localCacheRoot, "running"), { log });
     }
+    // F5, F6, VT6 to VT8, CL8, CL11, CL12: run flows via remote `avioos runner` when `AVIOOS_FLOW_RUNNER` is set;
+    // otherwise run local flow processes under pod-local `AVIOOS_CACHE/running` (or beside local archives).
     const flows: Flows =
       settings.flowRunner !== null
         ? openRemoteFlows({

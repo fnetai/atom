@@ -219,7 +219,7 @@ export const STEPS: Record<number, string[]> = {
        text      text not null,
        at        integer not null,
        primary key (user_id, atom_id, app)
-     ) strict, without rowid`,
+     ) strict`,
     `create index draft_ix_user_at on draft (user_id, at)`,
     `create index draft_ix_atom on draft (atom_id)`,
     `create table opened (
@@ -267,7 +267,7 @@ export const STEPS: Record<number, string[]> = {
        created_via  text,
        updated_via  text,
        primary key (bin_id, id)
-     ) strict, without rowid`,
+     ) strict`,
     `create index bin_atom_ix_path on bin_atom (bin_id, path)`,
     `create table bin_grant (
        bin_id        text not null,

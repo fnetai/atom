@@ -1403,6 +1403,24 @@ try {
         const rbacFolder = (await k.byUrn("rbac"))!;
         expect(await k.child(rbacFolder.id, folder.id)).not.toBeNull();
 
+        // 4b) #297: `canMany` and `binGrantSnapshot` match single `can` / grant lists on PostgreSQL.
+        const snap = await k.binGrantSnapshot([folder.id, child1.id]);
+        expect(snap.map(g => `${g.atomId}:${g.kind}:${g.principalId}`).sort()).toEqual(
+          [
+            `${folder.id}:list:`,
+            `${folder.id}:group:${adminsGroup}`,
+            `${folder.id}:user:${rootUser.id}`,
+          ].sort(),
+        );
+        const perms = ["atom.get", "atom.delete", "system.get"];
+        const checkIds = [folder.id, child1.id, "missing-pg-id"];
+        const bulk = await k.canMany(rootUser.id, perms, checkIds);
+        for (const aid of checkIds) {
+          for (const perm of perms) {
+            expect(bulk.get(aid)?.has(perm) ?? false).toBe(await k.can(rootUser.id, perm, aid));
+          }
+        }
+
         // 5) Transfer Bin to admin + expired purge removes drafts/opened too.
         await k.moveToBin({
           atomId: folder.id,

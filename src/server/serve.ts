@@ -951,6 +951,8 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "bin.too_large": 413,
   "bin.not_allowed": 409,
   "bin.id_taken": 409,
+  "bin.undo_over": 409,
+  "bin.place_gone": 409,
   "draft.full": 409,
   "copy.too_large": 413,
   "copy.busy": 429,

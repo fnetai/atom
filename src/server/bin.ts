@@ -19,21 +19,20 @@ import {
   type BulkGrantInsert,
   type BulkGrantListInsert,
 } from "../kernel/format14";
-import type { Kernel, KernelReader, KernelWriter } from "../kernel/kernel";
+import type { Kernel, KernelReader, KernelWriter, Place } from "../kernel/kernel";
 import { newId, readConfig, readDoc, SEPARATOR } from "../kernel/rules";
 import { isActiveAdministrator } from "./activity/access";
 import { seenBy, type Seen } from "./agents/seen";
-import { askedBy, may, type Asker } from "./asker";
+import { askedBy, may, within, type Asker } from "./asker";
 import { out, readable, type AskerOf } from "./atoms";
 import { ATOMS_URNS, changing, listOf, mayDo, type Guard } from "./changes";
 import { DIRECTORY, directoryOf } from "./directory";
-import { addressAsLeft, type Gateway } from "./gateway/written";
+import type { Gateway } from "./gateway/written";
 import { answer, failure, STATUS, type Log, type Routes } from "./serve";
 import { iso, USER } from "./store/folders";
-import { directoryOwnerOf, isAdminGroup, strictGrantListGrants } from "./store/users";
-import { triggerAsLeft } from "./triggers/written";
-import { validateBulkSubtree, type BulkTypeEntry } from "./types/check";
-import { isA } from "./types/read";
+import { adminGroupId, directoryOwnerOf, strictGrantListGrants } from "./store/users";
+import { validateBinRestore, type BulkTypeEntry } from "./types/check";
+import { isA, remembering } from "./types/read";
 import { TypeRefusal } from "./types/refusal";
 
 const GRANT_LIST = "atom.rbac";
@@ -46,6 +45,12 @@ const SEED_ROOT_URNS = ["userdirs", "system", "registry", "gateway", "triggers"]
 const DISALLOWED_BIN_TYPES = new Set<string>([
   DIRECTORY,
   USER,
+  "atom.role",
+  "atom.role.permission",
+  "atom.group",
+  "atom.group.member",
+  "atom.group.member.folder",
+  "atom.permission",
   "atom.recovery",
   "atom.agent",
   "atom.held_call",
@@ -53,12 +58,35 @@ const DISALLOWED_BIN_TYPES = new Set<string>([
   GRANT_LIST,
   GRANT_TO_USER,
   GRANT_TO_GROUP,
+  "vault.secret",
+  "vault.version",
   "gateway.host",
   "gateway.address",
   "trigger",
 ]);
 
-const DISALLOWED_BASE_TYPES = [DIRECTORY, "gateway.host", "gateway.address", "trigger", USER, "atom.recovery", "atom.agent", "atom.held_call"] as const;
+const DISALLOWED_BASE_TYPES = [
+  DIRECTORY,
+  USER,
+  "atom.role",
+  "atom.role.permission",
+  "atom.group",
+  "atom.group.member",
+  "atom.group.member.folder",
+  "atom.permission",
+  "atom.recovery",
+  "atom.agent",
+  "atom.held_call",
+  "atom.type",
+  GRANT_LIST,
+  GRANT_TO_USER,
+  GRANT_TO_GROUP,
+  "vault.secret",
+  "vault.version",
+  "gateway.host",
+  "gateway.address",
+  "trigger",
+] as const;
 
 /** #297: whether `type` is disallowed for Bin/Copy (either directly or via T2 `extends`). */
 export async function isDisallowedBulkType(kernel: KernelReader, type: string): Promise<boolean> {
@@ -67,6 +95,19 @@ export async function isDisallowedBulkType(kernel: KernelReader, type: string): 
     if (await isA(kernel, type, base)) return true;
   }
   return false;
+}
+
+/** #297 (Draft 6): checks every distinct type in a subtree against `isDisallowedBulkType` with one shared type cache. */
+export async function hasDisallowedBulkType(kernel: KernelReader, types: readonly string[]): Promise<boolean> {
+  return await remembering(kernel, async () => {
+    const seen = new Set<string>();
+    for (const type of types) {
+      if (seen.has(type)) continue;
+      seen.add(type);
+      if (await isDisallowedBulkType(kernel, type)) return true;
+    }
+    return false;
+  });
 }
 
 /** W18: whether a URN is reserved by Atom (no slash, or one of Atom's reserved prefixes). */
@@ -119,18 +160,44 @@ export async function isEligibleForBinOrCopy(kernel: KernelReader, atom: Atom): 
   return true;
 }
 
+/** #297: pre-fetched bulk inner-list metadata and permission verdicts shared across P22 and Bin checks in one pass. */
+export interface ListedPrecheck {
+  listed: Id[];
+  places: Map<Id, Place>;
+  perms: Map<Id, ReadonlySet<string>>;
+  scopeSeen: Map<Id, boolean>;
+}
+
 /**
- * #297 (Threat #6): verifies the deleter holds `atom.get` on every grant-listed atom in `atomId`'s subtree.
+ * #297 (Threat #6): verifies the deleter holds `atom.get` on every grant-listed atom in `atomId`'s subtree,
+ * checking W14 (`ofReach`) and token/agent `scope` (`within`) for every atom in one batched pass.
  * Because unlisted descendants inherit from their nearest listed ancestor (or root `atom`, already checked by `reach`),
  * this guarantees the Bin never holds an atom its deleter could not read.
  */
-export async function checkListedReadableForBin(kernel: KernelReader, asker: Asker, atomId: Id): Promise<{ ok: boolean; listed: Id[] }> {
-  const listed = await kernel.listedBelow(atomId, BIN_MAX_ATOMS + 1);
+export async function checkListedReadableForBin(
+  kernel: KernelReader,
+  asker: Asker,
+  atomId: Id,
+  prechecked?: ListedPrecheck,
+): Promise<{ ok: boolean; listed: Id[] }> {
+  const listed = prechecked?.listed ?? (await kernel.listedBelow(atomId, BIN_MAX_ATOMS + 1));
   if (listed.length > BIN_MAX_ATOMS) return { ok: false, listed };
+  if (listed.length === 0) return { ok: true, listed };
+  const places = prechecked?.places ?? (await kernel.places(listed));
+  const perms = prechecked?.perms ?? (await kernel.canMany(asker.user, ["atom.get"], listed));
+  const scopeSeen = prechecked?.scopeSeen ?? new Map<Id, boolean>();
   const hidden = await out(kernel);
   for (const listedAtomId of listed) {
-    const target = await kernel.get(listedAtomId);
-    if (target === null || (await hidden.ofReach(target)) || !(await may(kernel, asker, "atom.get", listedAtomId))) {
+    const place = places.get(listedAtomId);
+    if (place === undefined) return { ok: false, listed };
+    if (await hidden.ofReach({ id: place.id, path: place.path.split(SEPARATOR), type: place.type, name: place.name })) {
+      return { ok: false, listed };
+    }
+    if (!perms.get(listedAtomId)?.has("atom.get")) return { ok: false, listed };
+    if (
+      asker.scope !== undefined &&
+      !(await within(kernel, asker.scope, "atom.get", { id: place.id, parent_id: place.parent_id, system: place.system === 1 }, scopeSeen))
+    ) {
       return { ok: false, listed };
     }
   }
@@ -138,11 +205,10 @@ export async function checkListedReadableForBin(kernel: KernelReader, asker: Ask
 }
 
 /**
- * #297: attempts to move an already-authorized atom subtree to the Bin.
+ * #297 (Draft 6): attempts to move an already-authorized atom subtree to the Bin.
  * - Returns `{ removed, bin }` when moved to the Bin.
- * - Returns `null` when `binMode === "auto"` and the atom is ineligible or exceeds Bin size limits (caller permanently deletes).
- * - Throws `bin.not_allowed` / `bin.too_large` when `binMode === "required"` and ineligible/oversize.
- * - Throws `bin.full` when eligible but the owner's Bin quota (10,000 entries / 256 MiB) is reached.
+ * - Returns `null` when `binMode === "auto"` and the atom is ineligible, exceeds Bin size limits, or the owner's Bin is full (caller permanently deletes).
+ * - Throws `bin.not_allowed` / `bin.too_large` / `bin.full` when `binMode === "required"`.
  */
 export async function tryMoveAtomToBin(
   tx: KernelWriter,
@@ -151,6 +217,7 @@ export async function tryMoveAtomToBin(
   binMode: "auto" | "required",
   nowMs: number,
   limits?: BinLimits,
+  prechecked?: ListedPrecheck,
 ): Promise<{ removed: number; bin: Id } | null> {
   if (!(await isEligibleForBinOrCopy(tx, atom))) {
     if (binMode === "required") throw new AtomError("bin.not_allowed");
@@ -163,69 +230,64 @@ export async function tryMoveAtomToBin(
     if (binMode === "required") throw new AtomError("bin.too_large");
     return null;
   }
-  if (stats.hasSystem || stats.hasUserDir || stats.urns.some(u => isReservedUrn(u))) {
+  if (
+    stats.hasSystem ||
+    stats.hasUserDir ||
+    (await hasDisallowedBulkType(tx, stats.types)) ||
+    stats.urns.some(u => isReservedUrn(u))
+  ) {
     if (binMode === "required") throw new AtomError("bin.not_allowed");
     return null;
   }
 
   // Threat #6: never move an atom into the Bin if any grant-listed descendant is unreadable by the deleter.
-  const listedCheck = await checkListedReadableForBin(tx, asker, atom.id);
+  const listedCheck = await checkListedReadableForBin(tx, asker, atom.id, prechecked);
   if (!listedCheck.ok) {
     if (binMode === "required") throw new AtomError("bin.not_allowed");
     return null;
   }
 
-  // Snapshot every grant list and its grants in the subtree before removal.
-  const grants: BinGrantRow[] = [];
-  let shareCount = 0;
+  // Snapshot every grant list and its grants in bulk (preserving empty lists because presence restricts), resolving admin group once.
   const listed = listedCheck.listed;
-  const rbac = await tx.placeByUrn("rbac");
-  if (rbac !== null && listed.length > 0) {
-    for (const listedAtomId of listed) {
-      const listAtom = await tx.child(rbac.id, listedAtomId);
-      if (listAtom === null || listAtom.type !== GRANT_LIST) continue;
-      // Record the presence of the grant list itself (Undo preserves empty lists because presence restricts).
-      grants.push({ atomId: listedAtomId, kind: "list", principalId: "", roleId: "" });
-      let after: string | undefined;
-      do {
-        const page = await tx.children(listAtom.id, { limit: PAGE_LIMIT, after });
-        for (const grant of page.atoms) {
-          const roleId = typeof grant.doc.role_id === "string" ? grant.doc.role_id : "";
-          if (grant.type === GRANT_TO_USER) {
-            grants.push({ atomId: listedAtomId, kind: "user", principalId: grant.name, roleId });
-            shareCount++;
-          } else if (grant.type === GRANT_TO_GROUP) {
-            grants.push({ atomId: listedAtomId, kind: "group", principalId: grant.name, roleId });
-            if (!(await isAdminGroup(tx, grant.name))) shareCount++;
-          }
-        }
-        after = page.next ?? undefined;
-      } while (after !== undefined);
+  const grants = listed.length > 0 ? await tx.binGrantSnapshot(listed) : [];
+  let shareCount = 0;
+  if (grants.length > 0) {
+    const adminsId = await adminGroupId(tx);
+    for (const g of grants) {
+      if (g.kind === "user") shareCount++;
+      else if (g.kind === "group" && (adminsId === null || g.principalId !== adminsId)) shareCount++;
     }
   }
 
   const ownerId = await directoryOwnerOf(tx, atom.path);
   const binId = newId();
-  const res = await tx.moveToBin({
-    atomId: atom.id,
-    binId,
-    ownerId,
-    by: asker.user,
-    byVia: asker.agent?.id ?? null,
-    byAllowedBy: asker.agent?.allowed_by ?? null,
-    fromParent: atom.parent_id,
-    name: atom.name,
-    rootId: atom.id,
-    rootType: atom.type,
-    at: nowMs,
-    atoms: stats.atoms,
-    bytes: stats.bytes,
-    grants,
-    shareCount,
-    asked: askedBy(asker),
-    limits,
-  });
-  return { removed: res.removed, bin: res.binId };
+  try {
+    const res = await tx.moveToBin({
+      atomId: atom.id,
+      binId,
+      ownerId,
+      by: asker.user,
+      byVia: asker.agent?.id ?? null,
+      byAllowedBy: asker.agent?.allowed_by ?? null,
+      fromParent: atom.parent_id,
+      name: atom.name,
+      rootId: atom.id,
+      rootType: atom.type,
+      at: nowMs,
+      atoms: stats.atoms,
+      bytes: stats.bytes,
+      grants,
+      shareCount,
+      asked: askedBy(asker),
+      limits,
+    });
+    return { removed: res.removed, bin: res.binId };
+  } catch (error) {
+    if (binMode === "auto" && error instanceof AtomError && error.code === "bin.full") {
+      return null;
+    }
+    throw error;
+  }
 }
 
 /** #297: formats a Bin entry for API answers, applying AG12 visibility to `by_via`. */
@@ -309,7 +371,7 @@ export async function undoBinEntry(
 ): Promise<UndoResult> {
   const entry = await tx.getBinEntry(binId, nowMs);
   if (entry === null || entry.by !== asker.user) throw new AtomError("atom.not_found");
-  if (nowMs - entry.at > BIN_UNDO_MS) throw new AtomError("bin.not_allowed");
+  if (nowMs - entry.at > BIN_UNDO_MS) throw new AtomError("bin.undo_over");
 
   let destParent: Atom | null = null;
   if (entry.fromParent === null) {
@@ -317,8 +379,8 @@ export async function undoBinEntry(
     await mayDo(tx, asker, "system.create", system);
   } else {
     const parent = await tx.get(entry.fromParent);
-    if (parent === null || (await readable(tx, asker, parent)) === null) throw new AtomError("atom.not_found");
-    if (await isDisallowedBulkParent(tx, parent)) throw new AtomError("bin.not_allowed");
+    if (parent === null || (await readable(tx, asker, parent)) === null) throw new AtomError("bin.place_gone");
+    if (await isDisallowedBulkParent(tx, parent)) throw new AtomError("bin.place_gone");
     await mayDo(tx, asker, "atom.create", parent);
     destParent = parent;
   }
@@ -339,6 +401,7 @@ export async function undoBinEntry(
   const pathById = new Map<Id, string>();
   const bulkAtoms: BulkAtomInsert[] = [];
   const typeEntries: BulkTypeEntry[] = [];
+  const rowTypes: string[] = [];
   const seenUrns = new Set<string>();
 
   for (const row of rows) {
@@ -366,7 +429,8 @@ export async function undoBinEntry(
       throw new AtomError("store.failed", "corrupt bin atom json");
     }
     const { name, type, system, json: docText } = readDoc(doc);
-    if (system || (await isDisallowedBulkType(tx, type))) throw new AtomError("bin.not_allowed");
+    if (system) throw new AtomError("bin.not_allowed");
+    rowTypes.push(type);
     const configText = readConfig(config);
 
     // Undo requires any URN in the subtree to still be free and non-reserved.
@@ -389,7 +453,7 @@ export async function undoBinEntry(
       config,
       configText,
       urn: row.urn,
-      // Draft 5: root revision goes up by one on Undo so If-Match, drafts, and held-call staleness see the change.
+      // Draft 6: root revision goes up by one on Undo so If-Match, drafts, and held-call staleness see the change.
       revision: isRoot ? row.revision + 1 : row.revision,
       created_at: row.created_at,
       updated_at: row.updated_at,
@@ -400,11 +464,8 @@ export async function undoBinEntry(
     });
   }
 
-  await validateBulkSubtree(tx, destParent, typeEntries);
-  for (const a of bulkAtoms) {
-    await addressAsLeft(tx, asker, gateway, a.type, a.doc);
-    await triggerAsLeft(tx, asker, a.type, a.doc);
-  }
+  if (await hasDisallowedBulkType(tx, rowTypes)) throw new AtomError("bin.not_allowed");
+  await validateBinRestore(tx, destParent, typeEntries);
 
   // Restore grant lists at every depth as they were, omitting grants whose user/group/role is gone.
   const savedGrants = await tx.binGrants(entry.id);
@@ -539,6 +600,7 @@ export async function restoreBinEntry(
     const pathById = new Map<Id, string>();
     const bulkAtoms: BulkAtomInsert[] = [];
     const typeEntries: BulkTypeEntry[] = [];
+    const rowTypes: string[] = [];
     const usedUrns = new Set<string>();
 
     for (const row of rows) {
@@ -569,7 +631,8 @@ export async function restoreBinEntry(
         doc = { ...doc, name: finalRootName };
       }
       const { name, type, system, json: docText } = readDoc(doc);
-      if (system || (await isDisallowedBulkType(tx, type))) throw new AtomError("bin.not_allowed");
+      if (system) throw new AtomError("bin.not_allowed");
+      rowTypes.push(type);
       const configText = readConfig(config);
 
       // Drop any reserved or already-taken URN on Restore.
@@ -595,7 +658,7 @@ export async function restoreBinEntry(
         config,
         configText,
         urn: finalUrn,
-        // Draft 5: root revision goes up by one on Restore.
+        // Draft 6: root revision goes up by one on Restore.
         revision: isRoot ? row.revision + 1 : row.revision,
         created_at: row.created_at,
         updated_at: row.updated_at,
@@ -606,11 +669,8 @@ export async function restoreBinEntry(
       });
     }
 
-    await validateBulkSubtree(tx, destParent, typeEntries);
-    for (const a of bulkAtoms) {
-      await addressAsLeft(tx, asker, gateway, a.type, a.doc);
-      await triggerAsLeft(tx, asker, a.type, a.doc);
-    }
+    if (await hasDisallowedBulkType(tx, rowTypes)) throw new AtomError("bin.not_allowed");
+    await validateBinRestore(tx, destParent, typeEntries);
     return { destParent, pathById, bulkAtoms, renamed };
   };
 
@@ -696,10 +756,11 @@ export async function restoreBinEntry(
     return nm;
   };
 
+  const adminsId = await adminGroupId(tx);
   for (const g of savedGrants) {
     if (!pathById.has(g.atomId)) continue;
     if (g.kind !== "user" && g.kind !== "group") continue;
-    if (g.kind === "group" && (await isAdminGroup(tx, g.principalId))) continue;
+    if (g.kind === "group" && adminsId !== null && g.principalId === adminsId) continue;
     if (g.kind === "user" && destDirOwner !== null && g.principalId === destDirOwner) continue;
     if (formerShares.length >= FORMER_SHARES_MAX) {
       formerSharesMore = true;

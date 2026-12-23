@@ -167,6 +167,11 @@ export async function strictGrantListGrants(kernel: KernelReader, ownerUserId: I
   return grants;
 }
 
+/** #297: resolves the built-in admin group ID once for bulk grant counting (kept in `store/users.ts` for AG3's `KNOWERS` boundary). */
+export async function adminGroupId(kernel: KernelReader): Promise<Id | null> {
+  return await administratorsGroup(kernel);
+}
+
 /** #297: whether `groupId` is the built-in administrators group (kept in `store/users.ts` for AG3's `KNOWERS` boundary). */
 export async function isAdminGroup(kernel: KernelReader, groupId: Id): Promise<boolean> {
   const admins = await administratorsGroup(kernel);

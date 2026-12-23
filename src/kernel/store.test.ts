@@ -1138,7 +1138,7 @@ describe("kernel: store", () => {
       11: "7afc055251dae4e2a85bbf6c28f74005412e821e1ef93bbcc9712bbee64d0849",
       12: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       13: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-      14: "e77960a3ddcdc55d27549e949de5e663d99730aed935a6e2853305f43b0dc64b",
+      14: "0279d0e6373de9dbfacb2d98f1166a2bd470a7c44fe151367abc41ba046a6acd",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);

@@ -126,6 +126,7 @@ export interface SubtreeBinStats {
   exceeded: boolean;
   hasSystem: boolean;
   hasUserDir: boolean;
+  types: string[];
   urns: string[];
 }
 

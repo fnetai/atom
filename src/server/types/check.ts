@@ -123,8 +123,45 @@ export interface BulkTypeEntry {
 }
 
 /**
- * #297: validates a bulk subtree (Undo, Restore, or Copy) against live type definitions (T1, T3–T7),
- * optionally rewriting internal `ref: true` references via `idMap` (Copy) and accounting for batch `T7` counts.
+ * #297 (Draft 6): validates a bulk subtree for Undo and Restore.
+ * Unlike Copy (`validateBulkSubtree`), Undo and Restore do NOT re-ask what live atoms say (T3, T4, T5,
+ * own config) nor inner placement (inner T6), because dangling refs and grown schemas are normal for
+ * live atoms. Asked are ONLY: T1 for every atom's type, T6 for the top atom at `rootParent`, and T7
+ * for batch type counts.
+ */
+export async function validateBinRestore(
+  kernel: KernelReader,
+  rootParent: Atom | null,
+  entries: readonly BulkTypeEntry[],
+): Promise<void> {
+  await remembering(kernel, async () => {
+    const addedPerCounted = new Map<string, { chain: TypeDef[]; count: number }>();
+
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i]!;
+      const { type } = readDoc(e.doc);
+      const chain = await chainFor(kernel, type);
+      if (i === 0) {
+        await checkPlace(kernel, type, chain, rootParent);
+      }
+      for (const link of chain) {
+        if (link.count !== null) {
+          const prev = addedPerCounted.get(link.name);
+          if (prev) prev.count++;
+          else addedPerCounted.set(link.name, { chain: [link], count: 1 });
+        }
+      }
+    }
+
+    for (const { chain, count } of addedPerCounted.values()) {
+      await checkCount(kernel, chain, null, count);
+    }
+  });
+}
+
+/**
+ * #297: validates a bulk subtree for Copy against live type definitions (T1, T3–T7),
+ * rewriting internal `ref: true` references via `idMap` and accounting for batch `T7` counts.
  */
 export async function validateBulkSubtree(
   kernel: KernelReader,

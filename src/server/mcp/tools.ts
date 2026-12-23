@@ -253,7 +253,7 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
   },
   {
     name: "atom_delete",
-    description: "Delete an existing non-system Atom and its non-protected descendants. Eligible deletes move to the Bin for 30 days (always required for agents).",
+    description: "Delete an existing non-system Atom and its non-protected descendants. Always moves to the Bin for 30 days (refused if the Bin cannot take it, never permanent).",
     inputSchema: {
       type: "object",
       properties: {
@@ -1039,7 +1039,8 @@ export async function callTool(
         await mayDo(tx, asker, "atom.delete", target);
         await assertNoProtectedDescendants(tx, target);
         return await removeAtom(tx, asker, id, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits }, {
-          binMode: asker.agent !== undefined ? "required" : "auto",
+          // #297 (Draft 6): behind MCP there is always an agent — Bin is ALWAYS required for every MCP caller.
+          binMode: "required",
           binLimits: ctx.binLimits,
         });
       }, askedBy(asker));

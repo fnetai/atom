@@ -301,10 +301,12 @@ The server's own, of how Atom starts and of what it answers about a request:
 | `file.too_large` | writing an inline `atom.file` (or subtype) whose serialized `doc` exceeds `DOC_LIMIT` (`1 MiB`): `413` | FL6 |
 | `file.blob_unsupported` | writing an `atom.file` (or subtype) with `doc.blob` before content-addressed file blobs are built: `400` | FL6 |
 | `file.schema_invalid` | writing an invalid or unsupported `config.schema`, or writing an `atom.file.json` or `atom.file.yaml` with an attached `config.schema` that fails parsing or schema validation (never when `config.schema` is absent): `400`, with safe `path` and `rule` | FL8 |
-| `bin.full` | deleting an eligible atom when the target Bin already holds 10,000 entries or 256 MiB (until entries expire at 30 days, are deleted for good, or the Bin is emptied): `409` | W1, ST2 |
-| `bin.too_large` | deleting with `?bin=required` (or as an agent, where Bin is always required) a subtree exceeding 5,000 atoms or 32 MiB: `413` | W1 |
-| `bin.not_allowed` | deleting with `?bin=required` (or as an agent) an atom ineligible for the Bin (system atom, user directory, secret folder, reserved URN, or control-plane subtree), or calling Undo after the 10-minute window has passed: `409` | W1 |
+| `bin.full` | deleting with `?bin=required`, as an agent, or over MCP when the target Bin already holds 10,000 entries or 256 MiB (until entries expire at 30 days, are deleted for good, or the Bin is emptied; a plain REST delete without `?bin=required` deletes permanently and answers `bin: null`): `409` | W1, ST2 |
+| `bin.too_large` | deleting with `?bin=required`, as an agent, or over MCP (where Bin is always required) a subtree exceeding 5,000 atoms or 32 MiB: `413` | W1 |
+| `bin.not_allowed` | deleting with `?bin=required`, as an agent, or over MCP an atom ineligible for the Bin (system atom, disallowed control-plane type at any depth in the subtree, user directory, secret folder, reserved URN, or unreadable grant-listed descendant): `409` | W1 |
 | `bin.id_taken` | undoing or restoring a Bin entry when any atom ID in the entry is already held by a live atom: `409` | W1 |
+| `bin.undo_over` | calling Undo (`POST /api/v1/bin/:id/undo`) after the 10-minute undo window has passed (the entry stays in the Bin and can still be restored): `409` | W1 |
+| `bin.place_gone` | calling Undo (`POST /api/v1/bin/:id/undo`) when the original parent folder is gone, unreadable, or no longer eligible (the entry stays in the Bin and can still be restored): `409` | W1 |
 | `draft.full` | saving a new draft for a user who already holds 50 drafts (updating an existing draft still succeeds): `409` | ST2 |
 | `copy.too_large` | copying (`POST /api/v1/atoms/:id/copy` or MCP `atom_copy`) a subtree exceeding 1,000 atoms or 16 MiB: `413` | W1, MC5 |
 | `copy.busy` | starting a second concurrent copy for the same user while one is already in flight: `429`, with `Retry-After: 1` and `{ error, wait: 1 }`, not logged (W5) | W1, MC5 |
