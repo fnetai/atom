@@ -482,6 +482,49 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(await page.evaluate<string>(`window.__spare2.dataset.testLoads`)).toBe("1");
   }, 30_000);
 
+  test("SH8, SH11: navigating away and back via bfcache (pageshow.persisted === true) keeps the same <iframe>, load count 1, visible text, and working Edit", async () => {
+    await page.go(`${atom.origin}/atoms/${doc1}`);
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);
+    await installProbes();
+
+    expect(await page.press("Open in Text")).toBe(true);
+    expect(await page.until(`document.querySelector("iframe.app-frame")?.dataset.testLoads === "1"`)).toBe(true);
+    const frameSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
+    expect(
+      await waitUntil(async () => (await evalInFrameBySrc<string>(frameSrc, `document.querySelector("textarea")?.value ?? ""`)) === "one"),
+    ).toBe(true);
+
+    // Record the mounted iframe and hook `pageshow` before navigating away in the same tab.
+    await page.evaluate(`(() => {
+      window.__bfEl = document.querySelector("iframe.app-frame");
+      window.__bfPageshow = null;
+      window.addEventListener("pageshow", ev => {
+        window.__bfPageshow = { persisted: ev.persisted };
+      });
+    })()`);
+
+    // Navigate away in the same tab to `/api/v1/health`, then come back via real `history.back()`.
+    await page.evaluate(`location.href = "/api/v1/health"`);
+    expect(await page.until(`location.pathname === "/api/v1/health"`)).toBe(true);
+    await page.evaluate(`history.back()`);
+
+    // Assert bfcache hit (`persisted === true`) FIRST so the test cannot pass without bfcache.
+    expect(await page.until(`window.__bfPageshow !== null`)).toBe(true);
+    expect(await page.evaluate<boolean>(`window.__bfPageshow.persisted === true`)).toBe(true);
+
+    // Same <iframe> element, load count still 1, text still visible, and Edit still opens!
+    expect(await page.evaluate<boolean>(`document.querySelector("iframe.app-frame") === window.__bfEl`)).toBe(true);
+    expect(await page.evaluate<string>(`window.__bfEl.dataset.testLoads`)).toBe("1");
+    expect(await evalInFrameBySrc<string>(frameSrc, `document.querySelector("textarea")?.value ?? ""`)).toBe("one");
+
+    expect(await page.press("Edit")).toBe(true);
+    expect(await page.until(`!!document.querySelector("iframe.app-frame") && document.querySelector("iframe.app-frame") !== window.__bfEl`)).toBe(true);
+    const editSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
+    expect(
+      await waitUntil(async () => (await evalInFrameBySrc<string>(editSrc, `document.querySelector("textarea")?.value ?? ""`)) === "one"),
+    ).toBe(true);
+  }, 30_000);
+
   test("SH8, SH11: second load inside a frame closes port, removes iframe, calls leave, and shows 'The app left its page.' + 'Open again'", async () => {
     await goToAtom(navDoc);
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Navigator"))`)).toBe(true);

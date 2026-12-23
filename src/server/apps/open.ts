@@ -54,18 +54,29 @@ async function found(kernel: KernelReader, asker: Asker, id: string, atomId: str
 }
 
 /**
- * SH10, P18 (#297): computes whether the token this opening would mint can edit `atom`.
- * Intersects with `app.let.grants` (honoring admin `builtin:grants` narrowing), checks against
- * the token's actual scope (`within` applies P18 so `system: true` atoms return `false`),
- * and verifies the user's live `atom.edit` permission.
+ * SH10, P18 (#297): computes whether the token this opening would mint can edit/mutate `atom`.
+ * - Verified built-in: requires `atom.edit` (and `atom.get` when `exact`), checked via `within` (`P18`) and live `may`.
+ * - Outside app: true when the app holds any grant beyond reading (`atom.create`, `atom.edit`, `atom.delete`)
+ *   that both `within` (`P18`, so `system: true` stays false) and the user's live permissions allow on `atom`.
  */
-async function canTokenEdit(tx: KernelReader, asker: Asker, app: App, atom: Atom, exact: boolean): Promise<boolean> {
-  if (!app.let.grants.includes("atom.edit")) return false;
-  if (exact && !app.let.grants.includes("atom.get")) return false;
-  const editPerms = (["atom.get", "atom.edit"] as const).filter(g => app.let.grants.includes(g));
-  const editScope: Scope = { token: "", permissions: editPerms, atoms: [atom.id], ...(exact ? { exact: true } : {}) };
-  if (!(await within(tx, editScope, "atom.edit", atom))) return false;
-  return await may(tx, asker, "atom.edit", atom.id);
+async function canTokenEdit(tx: KernelReader, asker: Asker, app: App, atom: Atom, exact: boolean, builtin: boolean): Promise<boolean> {
+  if (builtin) {
+    if (!app.let.grants.includes("atom.edit")) return false;
+    if (exact && !app.let.grants.includes("atom.get")) return false;
+    const editPerms = (["atom.get", "atom.edit"] as const).filter(g => app.let.grants.includes(g));
+    const editScope: Scope = { token: "", permissions: editPerms, atoms: [atom.id], ...(exact ? { exact: true } : {}) };
+    if (!(await within(tx, editScope, "atom.edit", atom))) return false;
+    return await may(tx, asker, "atom.edit", atom.id);
+  }
+  const writeGrants = app.let.grants.filter(g => !READING.includes(g));
+  if (writeGrants.length === 0) return false;
+  const editScope: Scope = { token: "", permissions: [...app.let.grants], atoms: [atom.id] };
+  for (const grant of writeGrants) {
+    if ((await within(tx, editScope, grant, atom)) && (await may(tx, asker, grant, atom.id))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** SH10, P18 (#297): verifies the token's scope can actually read `atom` (blocks `system: true` for app tokens). */
@@ -96,7 +107,7 @@ export function openApp(at: Opening): Handler {
 
       // SH10, P18: compute `can_edit` against the scope the edit token would actually hold.
       const exact = builtin && said.mode !== undefined;
-      const canEdit = await canTokenEdit(tx, asker, app, atom, exact);
+      const canEdit = await canTokenEdit(tx, asker, app, atom, exact, builtin);
 
       let permissions: string[];
       if (said.mode === undefined) {
@@ -134,6 +145,10 @@ export function openApp(at: Opening): Handler {
           permissions = app.let.grants.filter(grant => READING.includes(grant));
           await assertTokenCanRead(tx, atom, permissions, false);
         } else {
+          if (!canEdit) {
+            const firstWrite = app.let.grants.find(g => !READING.includes(g)) ?? "atom.edit";
+            throw new AtomError("permission.denied", atom.system ? `system.${firstWrite.slice(5)}` : firstWrite);
+          }
           permissions = [...app.let.grants];
           await assertTokenCanRead(tx, atom, permissions, false);
         }

@@ -680,4 +680,65 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
       await narrowAtom.stop();
     }
   });
+
+  test("SH10: outside app with get/list/create/delete (no atom.edit) reports can_edit accurately, and mode: edit refuses 403 whenever can_edit is false", async () => {
+    const board = await publishOutsideApp(
+      atom,
+      admin,
+      "@ext",
+      "board-app",
+      "1.0.0",
+      ["atom.file.text"],
+      ["atom.get", "atom.list", "atom.create", "atom.delete"],
+    );
+
+    // 1. Admin holds atom.create/atom.delete on textFileId -> read returns can_edit: true (reading grants only), edit returns 200 with all 4 grants.
+    const adminRead = await req(atom, "POST", `/api/v1/apps/${board.markId}/open`, {
+      session: admin,
+      body: { atom: textFileId, mode: "read", consent: textFileId },
+    });
+    expect(adminRead.status).toBe(200);
+    expect(adminRead.body.can_edit).toBe(true);
+    const adminReadMe = await req(atom, "GET", "/api/v1/me", { bearer: adminRead.body.token });
+    expect(adminReadMe.body.token.permissions).toEqual(["atom.get", "atom.list"]);
+
+    const adminEdit = await req(atom, "POST", `/api/v1/apps/${board.markId}/open`, {
+      session: admin,
+      body: { atom: textFileId, mode: "edit" },
+    });
+    expect(adminEdit.status).toBe(200);
+    expect(adminEdit.body.can_edit).toBe(true);
+    const adminEditMe = await req(atom, "GET", "/api/v1/me", { bearer: adminEdit.body.token });
+    expect(adminEditMe.body.token.permissions).toEqual(["atom.get", "atom.list", "atom.create", "atom.delete"]);
+
+    // 2. Read-only viewer lacks create/delete on textFileId -> read returns can_edit: false, edit refuses 403.
+    const viewerRead = await req(atom, "POST", `/api/v1/apps/${board.markId}/open`, {
+      session: viewer,
+      body: { atom: textFileId, mode: "read", consent: textFileId },
+    });
+    expect(viewerRead.status).toBe(200);
+    expect(viewerRead.body.can_edit).toBe(false);
+
+    const viewerEdit = await req(atom, "POST", `/api/v1/apps/${board.markId}/open`, {
+      session: viewer,
+      body: { atom: textFileId, mode: "edit" },
+    });
+    expect(viewerEdit.status).toBe(403);
+    expect(viewerEdit.body.error).toBe("permission.denied");
+
+    // 3. Read-only outside app (`["atom.get"]` only) -> even for admin, can_edit is false and mode: "edit" refuses 403.
+    const roRead = await req(atom, "POST", `/api/v1/apps/${outsideReadOnlyId}/open`, {
+      session: admin,
+      body: { atom: textFileId, mode: "read", consent: textFileId },
+    });
+    expect(roRead.status).toBe(200);
+    expect(roRead.body.can_edit).toBe(false);
+
+    const roEdit = await req(atom, "POST", `/api/v1/apps/${outsideReadOnlyId}/open`, {
+      session: admin,
+      body: { atom: textFileId, mode: "edit" },
+    });
+    expect(roEdit.status).toBe(403);
+    expect(roEdit.body.error).toBe("permission.denied");
+  });
 });

@@ -162,7 +162,10 @@ function wireListeners(): void {
   if (listenersWired || typeof window === "undefined") return;
   listenersWired = true;
   window.addEventListener("message", onWindowMessage);
-  window.addEventListener("pagehide", () => teardownFramesSync());
+  window.addEventListener("pagehide", event => {
+    if (event.persisted) return;
+    teardownFramesSync();
+  });
   window.addEventListener("resize", () => syncGeometry());
 }
 
