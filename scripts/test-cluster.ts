@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 // Local PostgreSQL & multi-replica cluster test runner (`bun run test:cluster`).
 // Starts an ephemeral official PostgreSQL 17 container (pinned by major + digest) on a free
-// loopback port, runs `src/kernel/postgres.test.ts`, `src/server/cluster.test.ts`, and
-// `scripts/cluster/rehearsal.test.ts` with `AVIOOS_TEST_POSTGRES` and `AVIOOS_TEST_CLUSTER=1`,
+// loopback port, runs `src/kernel/postgres.test.ts`, `src/server/bin-copy.test.ts`,
+// `src/server/cluster.test.ts`, and `scripts/cluster/rehearsal.test.ts` with `AVIOOS_TEST_POSTGRES`
+// and `AVIOOS_TEST_CLUSTER=1`,
 // and removes the container on exit.
 
 import { randomBytes } from "node:crypto";
@@ -46,7 +47,7 @@ async function main(): Promise<void> {
   const testTargets =
     extraArgs.length > 0
       ? extraArgs
-      : ["src/kernel/postgres.test.ts", "src/server/cluster.test.ts", "scripts/cluster/rehearsal.test.ts"];
+      : ["src/kernel/postgres.test.ts", "src/server/bin-copy.test.ts", "src/server/cluster.test.ts", "scripts/cluster/rehearsal.test.ts"];
 
   // Allow reusing an explicitly provided PostgreSQL URL if the caller already has one running.
   if (process.env.AVIOOS_TEST_POSTGRES && process.env.AVIOOS_TEST_POSTGRES.trim() !== "") {
