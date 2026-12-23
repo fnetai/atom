@@ -440,6 +440,20 @@ export interface Kernel extends ReadTx, WriteTx {
   putDraft(entry: DraftEntry): Promise<void>;
   /** #297: deletes a draft for `(userId, atomId, app?)` (outside `STORE_WRITE_LOCK` on PostgreSQL). */
   deleteDraft(userId: Id, atomId: Id, app?: string): Promise<boolean>;
+  /**
+   * FL15: atomically reconciles a draft after its app commits a save (outside `STORE_WRITE_LOCK` on PostgreSQL):
+   * deletes the draft when its text equals `savedText`, else rebases `(revision, base)` to `(newRevision, newBase)`
+   * when `prevBase` and `newBase` are non-null and the draft's `base` matches `prevBase`, else leaves it untouched.
+   */
+  reconcileDraftAfterSave(
+    userId: Id,
+    atomId: Id,
+    app: string,
+    savedText: string,
+    prevBase: string | null,
+    newRevision: number,
+    newBase: string | null,
+  ): Promise<"deleted" | "rebased" | "none">;
   /** #297: records recently opened atoms (pruning to last 50/user; outside `STORE_WRITE_LOCK` on PostgreSQL). */
   recordOpened(entries: readonly OpenedEntry[]): Promise<void>;
   onCommit(listener: (paths: readonly string[]) => void): () => void;
@@ -1338,6 +1352,20 @@ export class SqliteKernel implements Kernel {
 
   deleteDraft(userId: Id, atomId: Id, app?: string): Promise<boolean> {
     return this.#writeOp(undefined, () => this.#deleteDraftSync(userId, atomId, app));
+  }
+
+  reconcileDraftAfterSave(
+    userId: Id,
+    atomId: Id,
+    app: string,
+    savedText: string,
+    prevBase: string | null,
+    newRevision: number,
+    newBase: string | null,
+  ): Promise<"deleted" | "rebased" | "none"> {
+    return this.#writeOp(undefined, () =>
+      this.#reconcileDraftAfterSaveSync(userId, atomId, app, savedText, prevBase, newRevision, newBase),
+    );
   }
 
   recordOpened(entries: readonly OpenedEntry[]): Promise<void> {
@@ -2956,6 +2984,37 @@ export class SqliteKernel implements Kernel {
         ? this.#db.query(`delete from draft where user_id = ? and atom_id = ? and app = ?`).run(uid, aid, text(app, "app"))
         : this.#db.query(`delete from draft where user_id = ? and atom_id = ?`).run(uid, aid);
     return res.changes > 0;
+  }
+
+  #reconcileDraftAfterSaveSync(
+    userId: Id,
+    atomId: Id,
+    app: string,
+    savedText: string,
+    prevBase: string | null,
+    newRevision: number,
+    newBase: string | null,
+  ): "deleted" | "rebased" | "none" {
+    const uid = text(userId, "user_id");
+    const aid = text(atomId, "atom_id");
+    const appClean = text(app, "app");
+    if (typeof savedText !== "string" || savedText.includes("\u0000") || !savedText.isWellFormed()) {
+      throw new AtomError("input.invalid", "text");
+    }
+    const prevBaseClean = validateDraftBase(prevBase);
+    const newBaseClean = validateDraftBase(newBase);
+    if (!Number.isInteger(newRevision) || newRevision < 1) throw new AtomError("input.invalid", "revision");
+    const del = this.#db
+      .query(`delete from draft where user_id = ? and atom_id = ? and app = ? and text = ?`)
+      .run(uid, aid, appClean, savedText);
+    if (del.changes > 0) return "deleted";
+    if (prevBaseClean !== null && newBaseClean !== null) {
+      const upd = this.#db
+        .query(`update draft set revision = ?, base = ? where user_id = ? and atom_id = ? and app = ? and base = ? and text <> ?`)
+        .run(newRevision, newBaseClean, uid, aid, appClean, prevBaseClean, savedText);
+      if (upd.changes > 0) return "rebased";
+    }
+    return "none";
   }
 
   #listOpenedSync(userId: Id, limit = OPENED_MAX_PER_USER): OpenedEntry[] {

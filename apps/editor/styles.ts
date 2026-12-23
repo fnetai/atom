@@ -132,10 +132,13 @@ const MARKDOWN_CSS = `
 }
 
 .md-preview table {
-  width: 100%;
+  width: max-content;
+  max-width: 100%;
   border-collapse: collapse;
   display: block;
   overflow-x: auto;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .md-preview th,
@@ -143,6 +146,8 @@ const MARKDOWN_CSS = `
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--border);
   text-align: left;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .md-preview th {

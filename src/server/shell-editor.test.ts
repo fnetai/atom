@@ -999,4 +999,172 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
       }, 5000),
     ).toBe(true);
   }, 35_000);
+
+  test("FL15: typing during a slow server PATCH then leaving by Done, Back, or reload preserves and rebases the draft without false conflict", async () => {
+    const origTx = atom.kernel.transaction.bind(atom.kernel);
+    let slowPatch = false;
+    (atom.kernel as unknown as { transaction: typeof atom.kernel.transaction }).transaction = (async (work, by) => {
+      if (slowPatch && String(work).includes("updateAtom")) {
+        // timer-wait: simulate a slow 1.5s server PATCH so Done/Back/reload happens while PATCH is in flight
+        await Bun.sleep(1_500);
+      }
+      return await origTx(work, by);
+    }) as typeof atom.kernel.transaction;
+
+    try {
+      for (const leaveHow of ["done", "back", "reload"] as const) {
+        slowPatch = false;
+        const id = (
+          await req(atom, "POST", "/api/v1/atoms", {
+            session: admin,
+            body: { parent_id: adminDirId, doc: { name: `slow-${leaveHow}.txt`, type: "atom.file.text", text: "start" } },
+          })
+        ).body.id as Id;
+
+        await openRead(id);
+        await clickEdit();
+        await replaceEditorText("start one");
+        expect(await waitUntil(() => evalInAppFrame<boolean>(`!document.querySelector("[data-role='save']").disabled`))).toBe(true);
+        slowPatch = true;
+        await evalInAppFrame(`document.querySelector("[data-role='save']").click()`);
+        // timer-wait: give pre-PATCH PUT time to finish and PATCH to start on the server
+        await Bun.sleep(200);
+        await replaceEditorText("start one two");
+        // timer-wait: let input dispatch settle before leaving
+        await Bun.sleep(50);
+
+        if (leaveHow === "done") {
+          await clickDone();
+        } else if (leaveHow === "back") {
+          await page.evaluate(`history.back()`);
+        } else {
+          await page.send("Page.reload", {});
+        }
+
+        // Wait for the slow server PATCH to commit and reconcile the draft.
+        expect(
+          await waitUntil(async () => {
+            const cur = await atom.kernel.get(id);
+            const d = await atom.kernel.getDraft(admin.userId, id, "@avioos/editor");
+            return cur?.doc.text === "start one" && d?.text === "start one two" && d?.base === cur?.doc.sha256 && d?.revision === cur?.revision;
+          }, 8_000),
+        ).toBe(true);
+        slowPatch = false;
+
+        // Reopen in edit mode: MUST load `"start one two"` with ZERO false conflict banner!
+        await openRead(id);
+        await clickEdit();
+        expect(
+          await waitUntil(() =>
+            evalInAppFrame<boolean>(
+              `(document.querySelector(".cm-content")?.textContent ?? "") === "start one two" && document.querySelector("[data-role='conflict-banner']")?.hidden === true`,
+            ),
+          ),
+        ).toBe(true);
+      }
+    } finally {
+      slowPatch = false;
+      (atom.kernel as unknown as { transaction: typeof atom.kernel.transaction }).transaction = origTx;
+    }
+  }, 45_000);
+
+  test("FL15: immediate page reload and location.reload under 300ms after typing keep the draft", async () => {
+    for (const reloadKind of ["cdp-reload", "location-reload"] as const) {
+      const id = (
+        await req(atom, "POST", "/api/v1/atoms", {
+          session: admin,
+          body: { parent_id: adminDirId, doc: { name: `fast-${reloadKind}.txt`, type: "atom.file.text", text: "start" } },
+        })
+      ).body.id as Id;
+
+      await openRead(id);
+      await clickEdit();
+      await replaceEditorText("start quick-typed");
+      // Reload immediately (< 300ms debounce window) with zero wait.
+      if (reloadKind === "cdp-reload") {
+        await page.send("Page.reload", {});
+      } else {
+        await page.evaluate(`location.reload()`);
+      }
+
+      expect(
+        await waitUntil(async () => {
+          const d = await atom.kernel.getDraft(admin.userId, id, "@avioos/editor");
+          return d?.text === "start quick-typed";
+        }, 6_000),
+      ).toBe(true);
+    }
+  }, 30_000);
+
+  test("FL16: Markdown tables never break inside single words or numbers on phone or split preview, and scroll within the table", async () => {
+    const tableMd = [
+      "# Quotes",
+      "",
+      "| Item | Shop | Price | Delivery | Remark |",
+      "|---|---|---|---|---|",
+      "| Worktop | North | 1200 | 3 weeks | oak, sealed on both sides |",
+      "",
+    ].join("\n");
+    const tableId = (
+      await req(atom, "POST", "/api/v1/atoms", {
+        session: admin,
+        body: { parent_id: adminDirId, doc: { name: "quotes-table.md", type: "atom.file.markdown", text: tableMd } },
+      })
+    ).body.id as Id;
+
+    const inspectTable = `(() => {
+      const table = document.querySelector(".md-preview table");
+      if (!table) return null;
+      const singleWordCells = ["Item", "Shop", "Price", "Delivery", "Remark", "Worktop", "North", "1200"];
+      const broken = [];
+      for (const cell of table.querySelectorAll("th, td")) {
+        const text = (cell.textContent ?? "").trim();
+        if (!singleWordCells.includes(text)) continue;
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        const rects = [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0);
+        if (rects.length > 1) broken.push({ text, lines: rects.length });
+      }
+      return {
+        broken,
+        tableScrollW: table.scrollWidth,
+        tableClientW: table.clientWidth,
+        docScrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+      };
+    })()`;
+
+    try {
+      // 1. Phone read mode at 390px: zero broken words/numbers, table scrolls inside itself, zero page overflow.
+      await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+      await openRead(tableId);
+      expect(await waitUntil(() => evalInAppFrame<boolean>(`!!document.querySelector(".md-preview table")`))).toBe(true);
+      const phoneMetrics = await evalInAppFrame<{
+        broken: Array<{ text: string; lines: number }>;
+        tableScrollW: number;
+        tableClientW: number;
+        docScrollW: number;
+        innerW: number;
+      }>(inspectTable);
+      expect(phoneMetrics.broken).toEqual([]);
+      expect(phoneMetrics.tableScrollW).toBeGreaterThan(phoneMetrics.tableClientW);
+      expect(phoneMetrics.docScrollW).toBeLessThanOrEqual(phoneMetrics.innerW);
+
+      // 2. Desktop edit split preview at 1280px: zero broken words/numbers, zero page overflow.
+      await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await clickEdit();
+      expect(await waitUntil(() => evalInAppFrame<boolean>(`!!document.querySelector(".md-preview table")`))).toBe(true);
+      const desktopMetrics = await evalInAppFrame<{
+        broken: Array<{ text: string; lines: number }>;
+        tableScrollW: number;
+        tableClientW: number;
+        docScrollW: number;
+        innerW: number;
+      }>(inspectTable);
+      expect(desktopMetrics.broken).toEqual([]);
+      expect(desktopMetrics.docScrollW).toBeLessThanOrEqual(desktopMetrics.innerW);
+    } finally {
+      await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    }
+  }, 30_000);
 });

@@ -1413,6 +1413,57 @@ export class PostgresKernel implements Kernel {
     }
   }
 
+  /** FL15: atomically deletes a matching draft or rebases a newer same-base draft after save (OUTSIDE `STORE_WRITE_LOCK`). */
+  async reconcileDraftAfterSave(
+    userId: Id,
+    atomId: Id,
+    app: string,
+    savedText: string,
+    prevBase: string | null,
+    newRevision: number,
+    newBase: string | null,
+  ): Promise<"deleted" | "rebased" | "none"> {
+    if (this.#closed || this.#closing) throw new AtomError("store.closed");
+    const uid = text(userId, "user_id");
+    const aid = text(atomId, "atom_id");
+    const appClean = text(app, "app");
+    if (typeof savedText !== "string" || savedText.includes("\u0000") || !savedText.isWellFormed()) {
+      throw new AtomError("input.invalid", "text");
+    }
+    const prevBaseClean = validateDraftBase(prevBase);
+    const newBaseClean = validateDraftBase(newBase);
+    if (!Number.isInteger(newRevision) || newRevision < 1) throw new AtomError("input.invalid", "revision");
+    this.#activeTx++;
+    try {
+      return await this.#sql.begin(async pg => {
+        await this.#currentPg(pg);
+        await pg`SELECT pg_advisory_xact_lock(hashtext('draft:' || ${uid}))`;
+        const deleted = await pg<{ atom_id: string }[]>`
+          DELETE FROM draft
+          WHERE user_id = ${uid} AND atom_id = ${aid} AND app = ${appClean} AND text = ${savedText}
+          RETURNING atom_id
+        `;
+        if (deleted.length > 0) return "deleted";
+        if (prevBaseClean !== null && newBaseClean !== null) {
+          const updated = await pg<{ atom_id: string }[]>`
+            UPDATE draft
+            SET revision = ${newRevision}, base = ${newBaseClean}
+            WHERE user_id = ${uid} AND atom_id = ${aid} AND app = ${appClean} AND base = ${prevBaseClean} AND text <> ${savedText}
+            RETURNING atom_id
+          `;
+          if (updated.length > 0) return "rebased";
+        }
+        return "none";
+      });
+    } catch (error) {
+      if (error instanceof AtomError) throw error;
+      if (this.#closed || this.#closing) throw new AtomError("store.closed");
+      throw nameOf(error, "postgres");
+    } finally {
+      this.#activeTx--;
+    }
+  }
+
   /** #297: records recently opened atoms OUTSIDE `STORE_WRITE_LOCK`, pruning each user to the last 50 under a per-user advisory lock. */
   async recordOpened(entries: readonly OpenedEntry[]): Promise<void> {
     if (this.#closed || this.#closing) throw new AtomError("store.closed");

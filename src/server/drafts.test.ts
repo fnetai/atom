@@ -381,13 +381,13 @@ describe("FL15, FL18 (Threat 10): Drafts HTTP API, strict app token isolation, /
     ).toBe(200);
     expect((await req(atom, "GET", `/api/v1/atoms/${fileId}/draft`, { bearer: edOpen.body.token, headers: { origin: "null" } })).body.draft?.text).toBe("ed draft");
 
-    // 4. App edit token PATCH that DOES change `doc.text` -> removes `@avioos/editor`'s draft ONLY, leaving `@ext/folder-editor`'s draft intact!
+    // 4. App edit token PATCH that DOES change `doc.text` to match the draft -> removes `@avioos/editor`'s draft ONLY, leaving `@ext/folder-editor`'s draft intact!
     expect(
       (
         await req(atom, "PATCH", `/api/v1/atoms/${fileId}`, {
           bearer: edOpen.body.token,
           headers: { origin: "null" },
-          body: { doc: { name: "patch-rule-renamed.txt", type: "atom.file.text", text: "saved by editor" } },
+          body: { doc: { name: "patch-rule-renamed.txt", type: "atom.file.text", text: "ed draft" } },
         })
       ).status,
     ).toBe(200);
@@ -609,15 +609,15 @@ describe("FL15, FL18 (Threat 10): Drafts HTTP API, strict app token isolation, /
       expect(metas[0]).toMatchObject({ atomId: docId, app: "@avioos/editor", size: expectedBytes });
       expect("text" in (metas[0] as unknown as Record<string, unknown>)).toBe(false);
 
-      // Open edit token, make `kernel.deleteDraft` throw once, then PATCH -> MUST still answer 200 and log error!
+      // Open edit token, make `kernel.reconcileDraftAfterSave` throw once, then PATCH -> MUST still answer 200 and log error!
       const opened = await req(isolated, "POST", `/api/v1/apps/${isolatedEditorId}/open`, {
         session: isolatedAdmin,
         body: { atom: docId, mode: "edit" },
       });
       const editToken = opened.body.token as string;
-      const origDeleteDraft = isolated.kernel.deleteDraft.bind(isolated.kernel);
-      (isolated.kernel as unknown as { deleteDraft: typeof isolated.kernel.deleteDraft }).deleteDraft = () =>
-        Promise.reject(new Error("simulated post-commit deleteDraft failure"));
+      const origReconcile = isolated.kernel.reconcileDraftAfterSave.bind(isolated.kernel);
+      (isolated.kernel as unknown as { reconcileDraftAfterSave: typeof isolated.kernel.reconcileDraftAfterSave }).reconcileDraftAfterSave = () =>
+        Promise.reject(new Error("simulated post-commit reconcileDraftAfterSave failure"));
       try {
         const patched = await req(isolated, "PATCH", `/api/v1/atoms/${docId}`, {
           bearer: editToken,
@@ -628,8 +628,67 @@ describe("FL15, FL18 (Threat 10): Drafts HTTP API, strict app token isolation, /
         expect(patched.body.doc.text).toBe(unicodeText);
         expect(loggedErrors.some(line => line.includes("draft"))).toBe(true);
       } finally {
-        (isolated.kernel as unknown as { deleteDraft: typeof isolated.kernel.deleteDraft }).deleteDraft = origDeleteDraft;
+        (isolated.kernel as unknown as { reconcileDraftAfterSave: typeof isolated.kernel.reconcileDraftAfterSave }).reconcileDraftAfterSave = origReconcile;
       }
+
+      // Direct + HTTP tests for `reconcileDraftAfterSave`:
+      // (a) deletes when draft.text === savedText,
+      // (b) keeps & rebases (revision, base) when draft.text !== savedText && draft.base === prevBase,
+      // (c) leaves untouched when draft.base differs (conflict preserved!).
+      const base1 = (await isolated.kernel.get(docId))!.doc.sha256 as string;
+      const rev1 = (await isolated.kernel.get(docId))!.revision;
+      await isolated.kernel.putDraft({
+        userId: adminId,
+        atomId: docId,
+        app: "@avioos/editor",
+        revision: rev1,
+        base: base1,
+        text: "saved-v2-plus-extra",
+        at: Date.now(),
+      });
+      const saveV2 = await req(isolated, "PATCH", `/api/v1/atoms/${docId}`, {
+        bearer: editToken,
+        headers: { origin: "null", "if-match": `"${rev1}"` },
+        body: { doc: { name: "unicode.txt", type: "atom.file.text", text: "saved-v2" } },
+      });
+      expect(saveV2.status).toBe(200);
+      const base2 = saveV2.body.doc.sha256 as string;
+      const rev2 = saveV2.body.revision as number;
+      const rebasedDraft = await isolated.kernel.getDraft(adminId, docId, "@avioos/editor");
+      expect(rebasedDraft?.text).toBe("saved-v2-plus-extra");
+      expect(rebasedDraft?.revision).toBe(rev2);
+      expect(rebasedDraft?.base).toBe(base2);
+
+      // Different-base draft is NEVER rebased or deleted on PATCH (conflict stays intact!).
+      const staleBase = "a".repeat(64);
+      await isolated.kernel.putDraft({
+        userId: adminId,
+        atomId: docId,
+        app: "@avioos/editor",
+        revision: 1,
+        base: staleBase,
+        text: "conflicting-draft",
+        at: Date.now(),
+      });
+      const saveV3 = await req(isolated, "PATCH", `/api/v1/atoms/${docId}`, {
+        bearer: editToken,
+        headers: { origin: "null", "if-match": `"${rev2}"` },
+        body: { doc: { name: "unicode.txt", type: "atom.file.text", text: "saved-v3" } },
+      });
+      expect(saveV3.status).toBe(200);
+      const conflictDraft = await isolated.kernel.getDraft(adminId, docId, "@avioos/editor");
+      expect(conflictDraft?.text).toBe("conflicting-draft");
+      expect(conflictDraft?.revision).toBe(1);
+      expect(conflictDraft?.base).toBe(staleBase);
+
+      // Exact matching draft is deleted on reconcileDraftAfterSave.
+      expect(
+        await isolated.kernel.reconcileDraftAfterSave(adminId, docId, "@avioos/editor", "conflicting-draft", staleBase, saveV3.body.revision + 1, "c".repeat(64)),
+      ).toBe("deleted");
+      expect(await isolated.kernel.getDraft(adminId, docId, "@avioos/editor")).toBeNull();
+      expect(
+        await isolated.kernel.reconcileDraftAfterSave(adminId, docId, "@avioos/editor", "anything", base2, saveV3.body.revision + 1, "c".repeat(64)),
+      ).toBe("none");
     } finally {
       await isolated.stop();
     }

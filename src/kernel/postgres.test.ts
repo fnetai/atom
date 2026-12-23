@@ -1311,6 +1311,20 @@ try {
         expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: "", text: "ok", at: nowMs }))).toBe("input.invalid");
         expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: "x\u0000y", text: "ok", at: nowMs }))).toBe("input.invalid");
         expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: "x".repeat(129), text: "ok", at: nowMs }))).toBe("input.invalid");
+        // FL15: `reconcileDraftAfterSave` executes OUTSIDE `STORE_WRITE_LOCK` (rebase same-base, skip other-base, delete equal-text).
+        const nextBase = "c".repeat(64);
+        const otherBase = "d".repeat(64);
+        expect(await k2.reconcileDraftAfterSave(rootUser.id, child1.id, "@avioos/editor", "older-saved", otherBase, 2, nextBase)).toBe("none");
+        expect((await k2.getDraft(rootUser.id, child1.id, "@avioos/editor"))?.base).toBe(sampleBase);
+        expect(await k2.reconcileDraftAfterSave(rootUser.id, child1.id, "@avioos/editor", "older-saved", sampleBase, 2, nextBase)).toBe("rebased");
+        const rebased = await k2.getDraft(rootUser.id, child1.id, "@avioos/editor");
+        expect(rebased?.text).toBe(unicodeDraft);
+        expect(rebased?.revision).toBe(2);
+        expect(rebased?.base).toBe(nextBase);
+        expect(await k2.reconcileDraftAfterSave(rootUser.id, child1.id, "@avioos/editor", unicodeDraft, nextBase, 3, otherBase)).toBe("deleted");
+        expect(await k2.getDraft(rootUser.id, child1.id, "@avioos/editor")).toBeNull();
+        // Restore child1 draft for downstream purge checks.
+        await k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: sampleBase, text: unicodeDraft, at: nowMs });
         releaseLock();
         await txHolder;
 
@@ -1476,6 +1490,7 @@ try {
         }
         expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: null, text: "late", at: nowMs }))).toBe("store.too_new");
         expect(await catchCode(() => k2.deleteDraft(rootUser.id, child1.id))).toBe("store.too_new");
+        expect(await catchCode(() => k2.reconcileDraftAfterSave(rootUser.id, child1.id, "@avioos/editor", "x", null, 2, null))).toBe("store.too_new");
         expect(await catchCode(() => k2.recordOpened([{ userId: rootUser.id, atomId: child1.id, at: nowMs }]))).toBe("store.too_new");
       } finally {
         await k2.close();

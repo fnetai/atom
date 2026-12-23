@@ -140,22 +140,62 @@ export function changeRoutes(
           asker.agent === undefined &&
           asker.scope?.app?.mode === "edit" &&
           asker.scope.app.place === id;
-        let clearDraftApp: string | null = null;
+        let reconcileDraft: {
+          app: string;
+          savedText: string;
+          prevBase: string | null;
+          newRevision: number;
+          newBase: string | null;
+        } | null = null;
         const res = await changing(kernel, asker, async tx => {
-          const prevText = isAppEditOnAtom && body.doc !== undefined ? (await tx.get(id!))?.doc.text : undefined;
+          const prev = isAppEditOnAtom && body.doc !== undefined ? await tx.get(id!) : null;
+          const prevText = prev?.doc.text;
+          const prevBase = typeof prev?.doc.sha256 === "string" && prev.doc.sha256.length > 0 ? prev.doc.sha256 : null;
           const out = await updateAtom(tx, asker, gateway, id!, body, expected(req), held, trailOf(held));
           if (isHeldNotice(out)) return answer(out, 202);
           if (out.type === "trigger") updatedTrigger = out.id;
-          if (isAppEditOnAtom && body.doc !== undefined && out.doc.text !== prevText) {
-            clearDraftApp = await appCanonicalName(tx, asker.scope!.app!.id, manifestFor(kernel as Kernel));
+          if (isAppEditOnAtom && body.doc !== undefined && typeof out.doc.text === "string" && out.doc.text !== prevText) {
+            const app = await appCanonicalName(tx, asker.scope!.app!.id, manifestFor(kernel as Kernel));
+            if (app !== null) {
+              const newBase = typeof out.doc.sha256 === "string" && out.doc.sha256.length > 0 ? out.doc.sha256 : null;
+              reconcileDraft = {
+                app,
+                savedText: out.doc.text,
+                prevBase,
+                newRevision: out.revision,
+                newBase,
+              };
+            }
           }
           return shownTo(tx, asker, out);
         });
-        if (res.status < 400 && clearDraftApp !== null && "deleteDraft" in kernel && typeof kernel.deleteDraft === "function") {
+        const pendingReconcile = reconcileDraft as {
+          app: string;
+          savedText: string;
+          prevBase: string | null;
+          newRevision: number;
+          newBase: string | null;
+        } | null;
+        if (
+          res.status < 400 &&
+          pendingReconcile !== null &&
+          "reconcileDraftAfterSave" in kernel &&
+          typeof kernel.reconcileDraftAfterSave === "function"
+        ) {
           try {
-            await (kernel as Kernel).deleteDraft(asker.user, id!, clearDraftApp);
+            await (kernel as Kernel).reconcileDraftAfterSave(
+              asker.user,
+              id!,
+              pendingReconcile.app,
+              pendingReconcile.savedText,
+              pendingReconcile.prevBase,
+              pendingReconcile.newRevision,
+              pendingReconcile.newBase,
+            );
           } catch (err) {
-            log?.error(`draft cleanup failed after save: atom=${id} app=${clearDraftApp} err=${err instanceof Error ? err.message : String(err)}`);
+            log?.error(
+              `draft cleanup failed after save: atom=${id} app=${pendingReconcile.app} err=${JSON.stringify(err instanceof Error ? err.message : String(err))}`,
+            );
           }
         }
         if (res.status < 400 && updatedTrigger !== null) log?.info(`trigger updated: id=${updatedTrigger}`);
