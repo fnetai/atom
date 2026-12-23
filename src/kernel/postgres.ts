@@ -3768,7 +3768,7 @@ export class PostgresKernel implements Kernel {
     };
 
     // Resolve unindexed folder paths and `types` folder ONCE before looping (zero per-row RTTs inside STORE_WRITE_LOCK).
-    const unindexedUrns = [...this.#unindexed];
+    const unindexedUrns = [...(await this.#listedPg(pg, ws))];
     const unindexedUrnSet = new Set(unindexedUrns);
     const unindexedPaths: string[] = [];
     if (unindexedUrns.length > 0) {
@@ -3806,7 +3806,7 @@ export class PostgresKernel implements Kernel {
       await pg`
         INSERT INTO name_text (id, name, plain, name_trgm, plain_trgm)
         SELECT x.id, x.name, x.plain, x.name_trgm, x.plain_trgm
-        FROM jsonb_to_recordset(${JSON.stringify(nameTextBatch)}::jsonb)
+        FROM jsonb_to_recordset(CAST(${JSON.stringify(nameTextBatch)} AS text)::jsonb)
           AS x(id text, name text, plain text, name_trgm text[], plain_trgm text[])
         ON CONFLICT (id) DO UPDATE SET
           name = EXCLUDED.name,
@@ -3821,7 +3821,7 @@ export class PostgresKernel implements Kernel {
       await pg`
         INSERT INTO atom_text (id, seq, tsv)
         SELECT x.id, x.seq, array_to_tsvector(x.tokens)
-        FROM jsonb_to_recordset(${JSON.stringify(bodyTextBatch)}::jsonb)
+        FROM jsonb_to_recordset(CAST(${JSON.stringify(bodyTextBatch)} AS text)::jsonb)
           AS x(id text, seq bigint, tokens text[])
         ON CONFLICT (id) DO UPDATE SET seq = EXCLUDED.seq, tsv = EXCLUDED.tsv
       `;
