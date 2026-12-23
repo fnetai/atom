@@ -246,7 +246,7 @@ export const STEPS: Record<number, string[]> = {
        bytes          integer not null,
        share_count    integer not null
      ) strict`,
-    `create index bin_ix_owner_at on bin (coalesce(owner_id, ''), at desc, id)`,
+    `create index bin_ix_owner_at on bin (coalesce(owner_id, ''), at desc, id desc)`,
     `create index bin_ix_at on bin (at, id)`,
     `create table bin_atom (
        bin_id       text not null,

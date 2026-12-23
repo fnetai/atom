@@ -10,7 +10,7 @@ import { LOOK_AT_MOST, type AgentTrailLimits, type KernelReader, type KernelWrit
 import { askedBy, may, type Asker } from "./asker";
 import { administratorsGroup, endAllOf, forgetUser, isAdministrator, KEPT_OF_ADMINISTRATORS } from "./store/users";
 import { out, readable, shownTo, type AskerOf } from "./atoms";
-import { isReservedUrn, tryMoveAtomToBin } from "./bin";
+import { checkListedReadableForBin, isEligibleForBinOrCopy, isReservedUrn, tryMoveAtomToBin } from "./bin";
 import { copyAtom, openCopyGuard, withCopyGuard, type CopyGuard } from "./copy";
 import { answer, failure, STATUS, type Log, type Params, type Routes } from "./serve";
 import { typesOnCreate, typesOnMove, typesOnRemove, typesOnUpdate } from "./types/check";
@@ -629,15 +629,18 @@ export async function removeAtom(
   }
   // AG3, MC8: and nothing is removed with what an agent may never remove below it, asked after the permissions.
   if (asker.agent !== undefined) await assertNoProtectedDescendants(kernel, atom);
-  // #297: for an agent, Bin is ALWAYS required; pre-check size/eligibility before holding so invalid deletes fail immediately.
+  // #297: for an agent, Bin is ALWAYS required; pre-check eligibility, size, and inner-list readability before holding.
   const binMode: "auto" | "required" = asker.agent !== undefined ? "required" : (options?.binMode ?? "auto");
   if (asker.agent !== undefined && asker.agent.allowed_by === undefined) {
+    if (!(await isEligibleForBinOrCopy(kernel, atom))) throw new AtomError("bin.not_allowed");
     const stats = await kernel.subtreeBinStats(atom.id, BIN_MAX_ATOMS, BIN_MAX_BYTES);
     if (stats === null) throw new AtomError("atom.not_found");
     if (stats.exceeded) throw new AtomError("bin.too_large");
     if (stats.hasSystem || stats.hasUserDir || stats.urns.some(u => isReservedUrn(u))) {
       throw new AtomError("bin.not_allowed");
     }
+    const listedCheck = await checkListedReadableForBin(kernel, asker, atom.id);
+    if (!listedCheck.ok) throw new AtomError("bin.not_allowed");
   }
   // AG7, AG8, AG9: what an agent's hold rules match (the whole subtree it takes) is kept in this transaction and answered `202` waiting.
   if (asker.agent !== undefined && asker.agent.allowed_by === undefined) {

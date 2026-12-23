@@ -487,7 +487,7 @@ const PG_INDEX_DDL: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS draft_ix_atom ON draft (atom_id COLLATE "C")`,
   `CREATE INDEX IF NOT EXISTS opened_ix_user_at ON opened (user_id COLLATE "C", at DESC)`,
   `CREATE INDEX IF NOT EXISTS opened_ix_atom ON opened (atom_id COLLATE "C")`,
-  `CREATE INDEX IF NOT EXISTS bin_ix_owner_at ON bin ((coalesce(owner_id, '') COLLATE "C"), at DESC, id COLLATE "C")`,
+  `CREATE INDEX IF NOT EXISTS bin_ix_owner_at ON bin ((coalesce(owner_id, '') COLLATE "C"), at DESC, id COLLATE "C" DESC)`,
   `CREATE INDEX IF NOT EXISTS bin_ix_at ON bin (at, id COLLATE "C")`,
   `CREATE INDEX IF NOT EXISTS bin_atom_ix_path ON bin_atom (bin_id COLLATE "C", path COLLATE "C")`,
   `CREATE INDEX IF NOT EXISTS bin_grant_ix_bin_atom ON bin_grant (bin_id COLLATE "C", atom_id COLLATE "C")`,
@@ -1307,6 +1307,10 @@ export class PostgresKernel implements Kernel {
     return this.#writeOp(undefined, pg => this.#transferBinToAdminPg(pg, removedUserId));
   }
 
+  clearUserDraftsAndOpened(userId: Id): Promise<void> {
+    return this.#writeOp(undefined, pg => this.#clearUserDraftsAndOpenedPg(pg, userId));
+  }
+
   insertBulkSubtree(input: BulkSubtreeInsertInput): Promise<Atom> {
     return this.#writeOp(undefined, (pg, ws) => this.#insertBulkSubtreePg(pg, ws, input));
   }
@@ -1317,9 +1321,12 @@ export class PostgresKernel implements Kernel {
     const uid = text(entry.userId, "user_id");
     const aid = text(entry.atomId, "atom_id");
     const app = text(entry.app, "app");
-    if (typeof entry.text !== "string") throw new AtomError("input.invalid", "text");
+    if (typeof entry.text !== "string" || entry.text.includes("\u0000") || !entry.text.isWellFormed()) {
+      throw new AtomError("input.invalid", "text");
+    }
     if (Buffer.byteLength(entry.text, "utf8") > DRAFT_MAX_BYTES) throw new AtomError("file.too_large", "draft");
     if (!Number.isInteger(entry.revision) || entry.revision < 1) throw new AtomError("input.invalid", "revision");
+    if (!Number.isSafeInteger(entry.at)) throw new AtomError("input.invalid", "at");
     this.#activeTx++;
     try {
       await this.#sql.begin(async pg => {
@@ -1379,27 +1386,32 @@ export class PostgresKernel implements Kernel {
     }
   }
 
-  /** #297: records recently opened atoms OUTSIDE `STORE_WRITE_LOCK`, pruning each user to the last 50. */
+  /** #297: records recently opened atoms OUTSIDE `STORE_WRITE_LOCK`, pruning each user to the last 50 under a per-user advisory lock. */
   async recordOpened(entries: readonly OpenedEntry[]): Promise<void> {
     if (this.#closed || this.#closing) throw new AtomError("store.closed");
     if (entries.length === 0) return;
-    const ordered = [...entries].sort((a, b) =>
+    const clean = entries.map(e => {
+      if (!Number.isSafeInteger(e.at)) throw new AtomError("input.invalid", "at");
+      return { userId: text(e.userId, "user_id"), atomId: text(e.atomId, "atom_id"), at: e.at };
+    });
+    const ordered = clean.sort((a, b) =>
       a.userId !== b.userId ? (a.userId < b.userId ? -1 : 1) : a.atomId < b.atomId ? -1 : a.atomId > b.atomId ? 1 : 0,
     );
+    const touchedUsers = [...new Set(ordered.map(e => e.userId))];
     this.#activeTx++;
     try {
       await this.#sql.begin(async pg => {
         await this.#currentPg(pg);
-        const touchedUsers = new Set<Id>();
+        // Deterministic per-user lock order prevents 40P01 deadlocks and transient >50 counts under concurrent writes.
+        for (const uid of touchedUsers) {
+          await pg`SELECT pg_advisory_xact_lock(hashtext('opened:' || ${uid}))`;
+        }
         for (const e of ordered) {
-          const uid = text(e.userId, "user_id");
-          const aid = text(e.atomId, "atom_id");
           await pg`
             INSERT INTO opened (user_id, atom_id, at)
-            VALUES (${uid}, ${aid}, ${e.at})
+            VALUES (${e.userId}, ${e.atomId}, ${e.at})
             ON CONFLICT (user_id, atom_id) DO UPDATE SET at = GREATEST(opened.at, EXCLUDED.at)
           `;
-          touchedUsers.add(uid);
         }
         for (const uid of touchedUsers) {
           await pg`
@@ -2370,6 +2382,7 @@ export class PostgresKernel implements Kernel {
       deleteBinEntry: (binId, ownerId, nowMs) => this.#writeOp(ctx, pg => this.#deleteBinEntryPg(pg, binId, ownerId, nowMs)),
       emptyBinStep: (ownerId, nowMs, limits) => this.#writeOp(ctx, pg => this.#emptyBinStepPg(pg, ownerId, nowMs, limits)),
       transferBinToAdmin: removedUserId => this.#writeOp(ctx, pg => this.#transferBinToAdminPg(pg, removedUserId)),
+      clearUserDraftsAndOpened: userId => this.#writeOp(ctx, pg => this.#clearUserDraftsAndOpenedPg(pg, userId)),
       insertBulkSubtree: input => this.#writeOp(ctx, (pg, ws) => this.#insertBulkSubtreePg(pg, ws, input)),
       transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
       tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),
@@ -3425,6 +3438,7 @@ export class PostgresKernel implements Kernel {
       SELECT atom_id, kind, principal_id, role_id
       FROM bin_grant
       WHERE bin_id = ${text(binId, "bin_id")}
+      ORDER BY atom_id ASC
     `;
     return rows.map(r => ({
       atomId: r.atom_id,
@@ -3582,9 +3596,15 @@ export class PostgresKernel implements Kernel {
   async #transferBinToAdminPg(pg: TransactionSQL, removedUserId: Id): Promise<number> {
     const uid = text(removedUserId, "owner_id");
     const rows = await pg<{ id: string }[]>`
-      UPDATE bin SET owner_id = NULL, was_owner = ${uid} WHERE owner_id = ${uid} RETURNING id
+      UPDATE bin SET owner_id = NULL, was_owner = ${uid} WHERE coalesce(owner_id, '') = ${uid} RETURNING id
     `;
     return rows.length;
+  }
+
+  async #clearUserDraftsAndOpenedPg(pg: TransactionSQL, userId: Id): Promise<void> {
+    const uid = text(userId, "user_id");
+    await pg`DELETE FROM draft WHERE user_id = ${uid}`;
+    await pg`DELETE FROM opened WHERE user_id = ${uid}`;
   }
 
   async #insertBulkSubtreePg(pg: TransactionSQL, ws: PgWriteState, input: BulkSubtreeInsertInput): Promise<Atom> {
@@ -3747,9 +3767,72 @@ export class PostgresKernel implements Kernel {
       dIds = [];
     };
 
+    // Resolve unindexed folder paths and `types` folder ONCE before looping (zero per-row RTTs inside STORE_WRITE_LOCK).
+    const unindexedUrns = [...this.#unindexed];
+    const unindexedUrnSet = new Set(unindexedUrns);
+    const unindexedPaths: string[] = [];
+    if (unindexedUrns.length > 0) {
+      const foundUnindexed = await pg<{ path: string }[]>`
+        SELECT path FROM atom WHERE urn = ANY(${pg.array(unindexedUrns, "TEXT")})
+      `;
+      for (const f of foundUnindexed) unindexedPaths.push(f.path);
+    }
+    const isIndexedBulk = (path: string, urn: string | null): boolean => {
+      if (urn !== null && unindexedUrnSet.has(urn)) return false;
+      for (const p of unindexedPaths) {
+        if (path === p || path.startsWith(`${p}/`)) return false;
+      }
+      return true;
+    };
+    const [typesFolder] = await pg<{ id: string }[]>`SELECT id FROM atom WHERE urn = 'types'`;
+    const typesFolderId = typesFolder?.id ?? null;
+
+    const pathsByType = new Map<string, SearchPath[]>();
+    const pathsForType = async (typeName: string): Promise<SearchPath[]> => {
+      let cached = pathsByType.get(typeName);
+      if (cached === undefined) {
+        cached = await this.#searchPathsOfPg(pg, typeName);
+        pathsByType.set(typeName, cached);
+      }
+      return cached;
+    };
+
+    const BATCH_TEXT = 250;
+    let nameTextBatch: Array<{ id: string; name: string; plain: string; name_trgm: string[]; plain_trgm: string[] }> = [];
+    let bodyTextBatch: Array<{ id: string; seq: number; tokens: string[] }> = [];
+
+    const flushNameTexts = async () => {
+      if (nameTextBatch.length === 0) return;
+      await pg`
+        INSERT INTO name_text (id, name, plain, name_trgm, plain_trgm)
+        SELECT x.id, x.name, x.plain, x.name_trgm, x.plain_trgm
+        FROM jsonb_to_recordset(${JSON.stringify(nameTextBatch)}::jsonb)
+          AS x(id text, name text, plain text, name_trgm text[], plain_trgm text[])
+        ON CONFLICT (id) DO UPDATE SET
+          name = EXCLUDED.name,
+          plain = EXCLUDED.plain,
+          name_trgm = EXCLUDED.name_trgm,
+          plain_trgm = EXCLUDED.plain_trgm
+      `;
+      nameTextBatch = [];
+    };
+    const flushBodyTexts = async () => {
+      if (bodyTextBatch.length === 0) return;
+      await pg`
+        INSERT INTO atom_text (id, seq, tsv)
+        SELECT x.id, x.seq, array_to_tsvector(x.tokens)
+        FROM jsonb_to_recordset(${JSON.stringify(bodyTextBatch)}::jsonb)
+          AS x(id text, seq bigint, tokens text[])
+        ON CONFLICT (id) DO UPDATE SET seq = EXCLUDED.seq, tsv = EXCLUDED.tsv
+      `;
+      bodyTextBatch = [];
+    };
+
     for (const row of rowsToInsert) {
-      if (await this.#touchesTypesPg(pg, row.parent_id, row.type, row.urn)) ws.typesTouched = true;
-      if (await this.#indexedPg(pg, row.path, row.urn, ws)) {
+      if (row.urn === "types" || (typesFolderId !== null && row.parent_id === typesFolderId && row.type === "atom.type")) {
+        ws.typesTouched = true;
+      }
+      if (isIndexedBulk(row.path, row.urn)) {
         for (const [w, k] of this.#keysOf(row.name)) {
           kWords.push(w);
           kKeys.push(k);
@@ -3761,12 +3844,35 @@ export class PostgresKernel implements Kernel {
           dIds.push(row.id);
           if (dIds.length >= BATCH_TUPLES) await flushDels();
         }
-        ws.textOps.push(row.id);
-        ws.bodyOps.push(row.id);
+        const folded = fold(row.name);
+        const plain = strip(row.name);
+        nameTextBatch.push({
+          id: row.id,
+          name: folded,
+          plain,
+          name_trgm: trigramsOf(folded),
+          plain_trgm: trigramsOf(plain),
+        });
+        if (nameTextBatch.length >= BATCH_TEXT) await flushNameTexts();
+
+        const searchPaths = await pathsForType(row.type);
+        if (searchPaths.length > 0) {
+          const body = strip(extractText(JSON.parse(row.doc) as JsonObject, searchPaths));
+          if (body !== "") {
+            const tokens = pgTokensOf(body);
+            if (tokens.length > 0) {
+              const seq = await this.#nextTextSeqPg(pg, ws);
+              bodyTextBatch.push({ id: row.id, seq, tokens });
+              if (bodyTextBatch.length >= BATCH_TEXT) await flushBodyTexts();
+            }
+          }
+        }
       }
     }
     await flushKeys();
     await flushDels();
+    await flushNameTexts();
+    await flushBodyTexts();
 
     // C1, C2, C4: exactly ONE `created` change for the whole restore/undo/copy, with `atoms: n`.
     await this.#changedPg(pg, ws, "created", rootRow, maker, { atoms: input.atoms.length });
@@ -4751,7 +4857,7 @@ export class PostgresKernel implements Kernel {
     for (let at = 0; at < seen.length; at += WHOLE_AT_A_TIME) {
       const some = seen.slice(at, at + WHOLE_AT_A_TIME);
       const ids = some.map(one => one.place.id);
-      const rows = (await pg.unsafe(LIGHT_ATOM_SQL_PG, [JSON.stringify(ids)])) as Array<{
+      const rows = (await pg.unsafe(LIGHT_ATOM_SQL_PG, [ids])) as Array<{
         id: string;
         parent_id: string | null;
         path: string;

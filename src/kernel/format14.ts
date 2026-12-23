@@ -40,7 +40,7 @@ export const FORMER_SHARES_MAX = 1_000;
 export const LIGHT_ATOM_SQL_SQLITE =
   "select id, parent_id, path, name, type, system, updated_at, updated_by, updated_via from atom where id in (select value from json_each(?))";
 export const LIGHT_ATOM_SQL_PG =
-  "SELECT id, parent_id, path, name, type, system, updated_at, updated_by, updated_via FROM atom WHERE id IN (SELECT value FROM jsonb_array_elements_text($1::jsonb) AS value)";
+  "SELECT id, parent_id, path, name, type, system, updated_at, updated_by, updated_via FROM atom WHERE id = ANY($1::text[])";
 
 /** #297: lightweight atom metadata returned by `childrenAsLight` without reading `doc` or `config`. */
 export interface LightAtom {

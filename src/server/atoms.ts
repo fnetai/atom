@@ -7,7 +7,7 @@ import type { Kernel, KernelReader, LightAtom, LightPageAs, ReadTx } from "../ke
 import { may, within, type Asker } from "./asker";
 import { answer, failure, type Params, type Routes } from "./serve";
 import { type AgentReads } from "./agents/reads";
-import { isAdministrator } from "./store/users";
+import { isActiveAdministrator } from "./activity/access";
 import { type Seen, seenBy } from "./agents/seen";
 
 /** A35, W14: the folders whose content no request about atoms reaches, by their urns. */
@@ -142,7 +142,7 @@ async function listedLight(page: LightPageAs, kernel: KernelReader, asker: Asker
   };
   const atoms: unknown[] = [];
   let adminKnown: boolean | undefined;
-  const isAdmin = async (): Promise<boolean> => (adminKnown ??= await isAdministrator(kernel, asker));
+  const isAdmin = async (): Promise<boolean> => (adminKnown ??= await isActiveAdministrator(kernel, asker));
   const signIn = asker.agent === undefined ? null : await kernel.placeByUrn("settings/sign-in");
   for (let i = 0; i < page.atoms.length; i++) {
     const atom = page.atoms[i]!;
@@ -162,7 +162,9 @@ async function listedLight(page: LightPageAs, kernel: KernelReader, asker: Asker
       updated_by: atom.updated_by,
     };
     if (atom.updated_via !== undefined) {
-      const reveal = atom.updated_by === asker.user || (await isAdmin());
+      // AG12: reveal agent ID only to the non-agent owner or an active administrator; everyone else (agents included) sees `true`.
+      const own = asker.agent === undefined && asker.how !== "guest" && atom.updated_by === asker.user;
+      const reveal = own || (await isAdmin());
       outItem.updated_via = reveal ? atom.updated_via : true;
     }
     atoms.push(outItem);

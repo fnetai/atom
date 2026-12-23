@@ -1092,9 +1092,13 @@ describe("kernel: store", () => {
     const notes = (await upgraded.child(null, "notes"))!;
     await upgraded.putDraft({ userId: owner, atomId: notes.id, app: "@avioos/editor", revision: notes.revision, text: "draft text", at: Date.now() });
     expect((await upgraded.getDraft(owner, notes.id))?.text).toBe("draft text");
+    // CL2 parity: raw NUL in draft text is refused with input.invalid on both SQLite and PostgreSQL.
+    expect(await codeOf(() => upgraded.putDraft({ userId: owner, atomId: notes.id, app: "@avioos/editor", revision: 1, text: "bad\u0000text", at: Date.now() }))).toBe("input.invalid");
     await upgraded.recordOpened([{ userId: owner, atomId: notes.id, at: Date.now() }]);
     expect((await upgraded.listOpened(owner)).map(o => o.atomId)).toEqual([notes.id]);
     await upgraded.close();
+    // ST13 parity: recordOpened refuses on a closed kernel.
+    expect(await codeOf(() => upgraded.recordOpened([{ userId: owner, atomId: notes.id, at: Date.now() }]))).toBe("store.closed");
 
     const db = new Database(file);
     const counted = db.query("select count(*) as atoms, (select count(*) from change) as changes, (select count(*) from agent_trail) as trail from atom").get() as {
@@ -1134,7 +1138,7 @@ describe("kernel: store", () => {
       11: "7afc055251dae4e2a85bbf6c28f74005412e821e1ef93bbcc9712bbee64d0849",
       12: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       13: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-      14: "c7ec7f4f9407c03531863720c0b7fecc37831a136a26b538b3aa16de2cb5b130",
+      14: "e77960a3ddcdc55d27549e949de5e663d99730aed935a6e2853305f43b0dc64b",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);

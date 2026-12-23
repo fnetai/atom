@@ -376,7 +376,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       const stray = new SQL(parsePostgresUrl(url));
       try {
         await stray`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
-        await stray.unsafe("DROP TABLE IF EXISTS agent_trail, agent_reads");
+        await stray.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
         await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via");
         await stray.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
         expect(await catchCode(() => Kernel.open(url, { upgradeCopy: oldFormat }))).toBe("store.failed");
@@ -399,7 +399,7 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`UPDATE store SET value = '10' WHERE name = 'format'`;
-        await raw.unsafe("DROP TABLE IF EXISTS agent_trail, agent_reads");
+        await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
       } finally {
         await raw.close();
       }
@@ -1289,13 +1289,44 @@ try {
         await heldPromise;
         const nowMs = Date.now();
         await k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, text: "concurrent draft", at: nowMs });
+        await k2.putDraft({ userId: rootUser.id, atomId: child2.id, app: "@avioos/editor", revision: 1, text: "to delete", at: nowMs });
+        expect(await k2.deleteDraft(rootUser.id, child2.id)).toBe(true);
         await k2.recordOpened([{ userId: rootUser.id, atomId: child1.id, at: nowMs }]);
         expect((await k2.getDraft(rootUser.id, child1.id))?.text).toBe("concurrent draft");
+        expect(await k2.getDraft(rootUser.id, child2.id)).toBeNull();
         expect((await k2.listOpened(rootUser.id)).map(o => o.atomId)).toEqual([child1.id]);
+        // CL2 parity: raw NUL in draft text refused with input.invalid.
+        expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, text: "bad\u0000", at: nowMs }))).toBe("input.invalid");
         releaseLock();
         await txHolder;
 
-        // 4) Move subtree to Bin (`moveToBin`), list/read Bin, and restore via `insertBulkSubtree` (1 `created` change, `atoms: 3`).
+        // Verify LIGHT_ATOM_SQL_PG uses Index Scan on atom_pkey (no Seq Scan).
+        const rawPlan = new SQL(parsePostgresUrl(url));
+        const nodeTypesOf = (plan: Record<string, unknown>): string[] => {
+          const out: string[] = [];
+          if (typeof plan["Node Type"] === "string") out.push(plan["Node Type"]);
+          if (Array.isArray(plan.Plans)) {
+            for (const sub of plan.Plans) out.push(...nodeTypesOf(sub as Record<string, unknown>));
+          }
+          return out;
+        };
+        try {
+          const [pLight] = await rawPlan<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }[]>`
+            EXPLAIN (FORMAT JSON)
+            SELECT id, parent_id, path, name, type, system, updated_at, updated_by, updated_via
+            FROM atom
+            WHERE id = ANY(${rawPlan.array([child1.id, child2.id], "TEXT")}::text[])
+          `;
+          const lightNodes = nodeTypesOf(pLight!["QUERY PLAN"][0]!.Plan);
+          expect(lightNodes.some(t => t.includes("Index"))).toBe(true);
+          expect(lightNodes).not.toContain("Seq Scan");
+        } finally {
+          await rawPlan.close();
+        }
+
+        // 4) Move subtree to Bin (`moveToBin`) WITH non-empty `grants`, list/read Bin, and restore via `insertBulkSubtree` (1 `created` change, `atoms: 3`).
+        const adminsGroup = (await k.byUrn("group/administrators"))!.id;
+        const ownerRole = (await k.byUrn("role/owner"))!.id;
         const stats = await k.subtreeBinStats(folder.id, 5000, 32 * 1024 * 1024);
         expect(stats?.atoms).toBe(3);
         const moved = await k.moveToBin({
@@ -1312,12 +1343,17 @@ try {
           at: nowMs,
           atoms: stats!.atoms,
           bytes: stats!.bytes,
-          grants: [],
-          shareCount: 0,
+          grants: [
+            { atomId: folder.id, kind: "list", principalId: "", roleId: "" },
+            { atomId: folder.id, kind: "group", principalId: adminsGroup, roleId: ownerRole },
+            { atomId: folder.id, kind: "user", principalId: rootUser.id, roleId: ownerRole },
+          ],
+          shareCount: 1,
           asked: rootUser.id,
         });
         expect(moved.removed).toBe(3);
         expect((await k.listBin(rootUser.id, nowMs)).entries.map(e => e.id)).toEqual(["pg-bin-1"]);
+        expect((await k.binGrants("pg-bin-1")).length).toBe(3);
         // Draft & opened kept while in Bin!
         expect((await k.getDraft(rootUser.id, child1.id))?.text).toBe("concurrent draft");
 
@@ -1337,7 +1373,7 @@ try {
             config: r.config === null ? null : JSON.parse(r.config),
             configText: r.config,
             urn: r.urn,
-            revision: r.revision,
+            revision: r.id === folder.id ? r.revision + 1 : r.revision,
             created_at: r.created_at,
             updated_at: r.updated_at,
             created_by: r.created_by,
@@ -1345,7 +1381,15 @@ try {
             created_via: r.created_via,
             updated_via: r.updated_via,
           })),
-          grants: [],
+          grants: [
+            {
+              atomId: folder.id,
+              grants: [
+                { kind: "group", principalId: adminsGroup, roleId: ownerRole },
+                { kind: "user", principalId: rootUser.id, roleId: ownerRole },
+              ],
+            },
+          ],
           rootId: folder.id,
           by: rootUser.id,
           deleteBinId: "pg-bin-1",
@@ -1354,7 +1398,10 @@ try {
         expect(afterChanges.length).toBe(1);
         expect(afterChanges[0]!.kind).toBe("created");
         expect(afterChanges[0]!.atoms).toBe(3);
+        expect((await k.get(folder.id))?.revision).toBe(folder.revision + 1);
         expect((await k.get(child2.id))?.name).toBe("PgNote2");
+        const rbacFolder = (await k.byUrn("rbac"))!;
+        expect(await k.child(rbacFolder.id, folder.id)).not.toBeNull();
 
         // 5) Transfer Bin to admin + expired purge removes drafts/opened too.
         await k.moveToBin({
@@ -1382,6 +1429,17 @@ try {
         expect(purged.purgedEntries).toBe(1);
         expect(await k.getDraft(rootUser.id, child1.id)).toBeNull();
         expect(await k.listOpened(rootUser.id)).toEqual([]);
+
+        // 6) ST12: putDraft, deleteDraft, and recordOpened refuse with `store.too_new` if store format advances.
+        const bump = new SQL(parsePostgresUrl(url));
+        try {
+          await bump`UPDATE store SET value = ${String(FORMAT + 1)} WHERE name = 'format'`;
+        } finally {
+          await bump.close();
+        }
+        expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, text: "late", at: nowMs }))).toBe("store.too_new");
+        expect(await catchCode(() => k2.deleteDraft(rootUser.id, child1.id))).toBe("store.too_new");
+        expect(await catchCode(() => k2.recordOpened([{ userId: rootUser.id, atomId: child1.id, at: nowMs }]))).toBe("store.too_new");
       } finally {
         await k2.close();
         await k.close();

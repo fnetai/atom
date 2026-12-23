@@ -121,8 +121,10 @@ export async function forgetUser(kernel: KernelWriter, user: Id): Promise<void> 
     if (folder !== null) await kernel.remove(folder.id);
   }
   await forgetAgentsOf(kernel, user);
-  // #297, A50, A51: transfer the removed person's Bin entries to the administrators' Bin (`owner_id = NULL`, preserving `was_owner`).
+  // #297, A50, A51: transfer the removed person's Bin entries to the administrators' Bin (`owner_id = NULL`, preserving `was_owner`),
+  // and clear their operational `draft` and `opened` rows.
   await kernel.transferBinToAdmin(user);
+  await kernel.clearUserDraftsAndOpened(user);
 }
 
 /**

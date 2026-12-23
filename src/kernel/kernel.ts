@@ -396,6 +396,8 @@ export interface KernelWriter extends KernelReader {
   emptyBinStep(ownerId: Id | null, nowMs: number, limits?: BinPurgeLimits): Promise<{ removedEntries: number; more: boolean }>;
   /** #297, A50, A51: moves a removed user's Bin entries to the administrators' Bin (`owner_id = NULL`, preserving `was_owner`). */
   transferBinToAdmin(removedUserId: Id): Promise<number>;
+  /** #297, A50: clears a removed user's `draft` and `opened` rows inside the active write transaction. */
+  clearUserDraftsAndOpened(userId: Id): Promise<void>;
   /** #297: inserts a bulk subtree + optional grant lists, rebuilds search indexes, writes ONE `created` change (`atoms: n`), and optionally deletes `deleteBinId`. */
   insertBulkSubtree(input: BulkSubtreeInsertInput): Promise<Atom>;
   transaction<T>(work: (tx: WriteTx) => T | Promise<T>, by?: Asked): Promise<T>;
@@ -1285,6 +1287,10 @@ export class SqliteKernel implements Kernel {
     return this.#writeOp(undefined, () => this.#transferBinToAdminSync(removedUserId));
   }
 
+  clearUserDraftsAndOpened(userId: Id): Promise<void> {
+    return this.#writeOp(undefined, () => this.#clearUserDraftsAndOpenedSync(userId));
+  }
+
   insertBulkSubtree(input: BulkSubtreeInsertInput): Promise<Atom> {
     return this.#writeOp(undefined, ws => this.#insertBulkSubtreeSync(ws, input));
   }
@@ -1298,7 +1304,8 @@ export class SqliteKernel implements Kernel {
   }
 
   recordOpened(entries: readonly OpenedEntry[]): Promise<void> {
-    if (entries.length === 0 || this.#closed || this.#closing) return Promise.resolve();
+    if (this.#closed || this.#closing) return Promise.reject(new AtomError("store.closed"));
+    if (entries.length === 0) return Promise.resolve();
     return this.#writeOp(undefined, () => this.#recordOpenedSync(entries));
   }
 
@@ -2428,7 +2435,7 @@ export class SqliteKernel implements Kernel {
         `select atom_id, kind, principal_id, role_id
          from bin_grant
          where bin_id = ?
-         order by rowid asc`,
+         order by atom_id asc`,
       )
       .all(text(binId, "bin_id"));
     return rows.map(r => ({
@@ -2607,8 +2614,14 @@ export class SqliteKernel implements Kernel {
 
   #transferBinToAdminSync(removedUserId: Id): number {
     const uid = text(removedUserId, "owner_id");
-    const res = this.#db.query(`update bin set owner_id = null, was_owner = ?1 where owner_id = ?1`).run(uid);
+    const res = this.#db.query(`update bin set owner_id = null, was_owner = ?1 where coalesce(owner_id, '') = ?1`).run(uid);
     return res.changes;
+  }
+
+  #clearUserDraftsAndOpenedSync(userId: Id): void {
+    const uid = text(userId, "user_id");
+    this.#db.query(`delete from draft where user_id = ?`).run(uid);
+    this.#db.query(`delete from opened where user_id = ?`).run(uid);
   }
 
   #insertBulkSubtreeSync(ws: WriteState, input: BulkSubtreeInsertInput): Atom {
@@ -2765,9 +2778,12 @@ export class SqliteKernel implements Kernel {
     const uid = text(entry.userId, "user_id");
     const aid = text(entry.atomId, "atom_id");
     const app = text(entry.app, "app");
-    if (typeof entry.text !== "string") throw new AtomError("input.invalid", "text");
+    if (typeof entry.text !== "string" || entry.text.includes("\u0000") || !entry.text.isWellFormed()) {
+      throw new AtomError("input.invalid", "text");
+    }
     if (Buffer.byteLength(entry.text, "utf8") > DRAFT_MAX_BYTES) throw new AtomError("file.too_large", "draft");
     if (!Number.isInteger(entry.revision) || entry.revision < 1) throw new AtomError("input.invalid", "revision");
+    if (!Number.isSafeInteger(entry.at)) throw new AtomError("input.invalid", "at");
     const existing = this.#db
       .query<{ one: number }, [string, string, string]>(
         `select 1 as one from draft where user_id = ? and atom_id = ? and app = ?`,
@@ -2816,6 +2832,7 @@ export class SqliteKernel implements Kernel {
     for (const e of entries) {
       const uid = text(e.userId, "user_id");
       const aid = text(e.atomId, "atom_id");
+      if (!Number.isSafeInteger(e.at)) throw new AtomError("input.invalid", "at");
       upsert.run(uid, aid, e.at);
       touchedUsers.add(uid);
     }
@@ -4307,6 +4324,7 @@ export class SqliteKernel implements Kernel {
       deleteBinEntry: (binId, ownerId, nowMs) => this.#writeOp(ctx, () => this.#deleteBinEntrySync(binId, ownerId, nowMs)),
       emptyBinStep: (ownerId, nowMs, limits) => this.#writeOp(ctx, () => this.#emptyBinStepSync(ownerId, nowMs, limits)),
       transferBinToAdmin: removedUserId => this.#writeOp(ctx, () => this.#transferBinToAdminSync(removedUserId)),
+      clearUserDraftsAndOpened: userId => this.#writeOp(ctx, () => this.#clearUserDraftsAndOpenedSync(userId)),
       insertBulkSubtree: input => this.#writeOp(ctx, ws => this.#insertBulkSubtreeSync(ws, input)),
       transaction: (work, by) => this.#runTransaction(work, by, false, ctx),
       tryTransaction: (work, by) => this.#runTransaction(work, by, true, ctx),

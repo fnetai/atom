@@ -14,27 +14,14 @@ import { matchesHold } from "./agents/holds";
 import { recordAgentWrite, type TrailContext } from "./agents/trail";
 import { askedBy, type Asker } from "./asker";
 import { out } from "./atoms";
-import { isDisallowedBulkParent } from "./bin";
-import { listOf, mayDo, need, type HoldContext } from "./changes";
-import { DIRECTORY } from "./directory";
+import { isDisallowedBulkParent, isDisallowedBulkType, isEligibleForBinOrCopy, isReservedUrn, numberedSiblingName } from "./bin";
+import { mayDo, need, type HoldContext } from "./changes";
 import { addressAsLeft, type Gateway } from "./gateway/written";
 import { isBlockedTargetOnly, isForbiddenMcpType, isInBlockedSubtree, refuseCreate } from "./mcp/bans";
-import { iso, USER } from "./store/folders";
+import { iso } from "./store/folders";
 import { directoryOwnerOf, strictGrantListGrants } from "./store/users";
 import { triggerAsLeft } from "./triggers/written";
 import { validateBulkSubtree, type BulkTypeEntry } from "./types/check";
-
-const DISALLOWED_COPY_TYPES = new Set<string>([
-  DIRECTORY,
-  USER,
-  "atom.recovery",
-  "atom.agent",
-  "atom.held_call",
-  "atom.rbac",
-  "atom.rbac.user",
-  "atom.rbac.group",
-  "atom.type",
-]);
 
 /** #297: per-server in-flight copy guard enforcing 1 concurrent copy per person (`429 copy.busy`). */
 export type CopyGuard = Set<Id>;
@@ -54,6 +41,11 @@ export async function withCopyGuard<T>(guard: CopyGuard, userId: Id, work: () =>
   }
 }
 
+export interface CopyOptions {
+  /** MC8: true when called over MCP so personal tokens get the exact same MC8 descendant bans as agents. */
+  mcp?: boolean;
+}
+
 /**
  * #297: shared domain helper for REST `POST /api/v1/atoms/:id/copy`, MCP `atom_copy`, and held-call replay.
  */
@@ -65,6 +57,7 @@ export async function copyAtom(
   body: JsonObject,
   held?: HoldContext,
   trail?: TrailContext,
+  options?: CopyOptions,
 ): Promise<Atom | HeldCallNotice> {
   if (body.parent_id === undefined) throw new AtomError("input.invalid", "parent_id");
   const parent_id = body.parent_id;
@@ -79,11 +72,11 @@ export async function copyAtom(
   const source = await need(tx, asker, await tx.get(id));
   const to = parent_id === null ? null : await need(tx, asker, await tx.get(parent_id));
 
-  const targetName = requestedName ?? source.name;
+  const enforceMcpBans = asker.agent !== undefined || options?.mcp === true;
 
   // AG3, MC8: enforce agent/MCP bans on both source and destination.
-  if (asker.agent !== undefined) {
-    await refuseCreate(tx, to, { ...source.doc, name: targetName });
+  if (enforceMcpBans) {
+    await refuseCreate(tx, to, { ...source.doc, name: requestedName ?? source.name });
     if (
       (await isInBlockedSubtree(tx, source)) ||
       (await isBlockedTargetOnly(tx, source)) ||
@@ -93,21 +86,14 @@ export async function copyAtom(
     }
   }
 
-  // Disallow copying into or out of control-plane / secret / special subtrees.
+  // Disallow copying into or out of seed/control-plane/secret/reserved-URN subtrees (Draft 5 allowlist).
   if (await isDisallowedBulkParent(tx, to)) {
     throw new AtomError("atom.kept", "disallowed copy destination");
   }
-  const hidden = await out(tx);
-  const systemPlace = await tx.placeByUrn("system");
-  if (
-    source.system ||
-    DISALLOWED_COPY_TYPES.has(source.type) ||
-    (await hidden.ofReach(source)) ||
-    (await listOf(tx, source)) !== null ||
-    (systemPlace !== null && (source.id === systemPlace.id || source.path.includes(systemPlace.id)))
-  ) {
+  if (!(await isEligibleForBinOrCopy(tx, source))) {
     throw new AtomError("atom.kept", "cannot copy this atom");
   }
+  const hidden = await out(tx);
 
   // Destination permission check.
   if (to === null) {
@@ -132,11 +118,11 @@ export async function copyAtom(
       if (await hidden.ofReach(desc)) throw new AtomError("permission.denied", "atom.get");
       await mayDo(tx, asker, "atom.get", desc);
 
-      if (desc.system || DISALLOWED_COPY_TYPES.has(desc.type)) {
+      if (desc.system || (await isDisallowedBulkType(tx, desc.type)) || (desc.urn !== null && isReservedUrn(desc.urn))) {
         throw new AtomError("atom.kept", "cannot copy protected descendant");
       }
       if (
-        asker.agent !== undefined &&
+        enforceMcpBans &&
         ((await isInBlockedSubtree(tx, desc)) ||
           (await isBlockedTargetOnly(tx, desc)) ||
           (await isForbiddenMcpType(tx, desc.type)))
@@ -156,8 +142,12 @@ export async function copyAtom(
   const listedIds = new Set<Id>(await tx.listedBelow(source.id, COPY_MAX_ATOMS + 1));
 
   // Copier-readability pre-check BEFORE writing anything (#297):
-  // Every copied atom that had a grant list gets a strict list with ONLY (destination dir owner + administrators;
-  // outside every directory, copier + administrators). If copier would then not be able to read the copy, refuse whole!
+  // 1) Root-level copy (`to === null`) without a grant list on the root would have no governing list -> unreadable!
+  if (to === null && !listedIds.has(source.id)) {
+    throw new AtomError("permission.denied", "atom.get");
+  }
+  // 2) Every copied atom that had a grant list gets a strict list with ONLY (destination dir owner + administrators;
+  //    outside every directory, copier + administrators). If copier would then not be able to read the copy, refuse whole!
   const destDirOwner = to !== null ? await directoryOwnerOf(tx, to.path) : null;
   if (listedIds.size > 0 && destDirOwner !== null && destDirOwner !== asker.user) {
     const copierIsAdmin = await isActiveAdministrator(tx, asker);
@@ -167,9 +157,23 @@ export async function copyAtom(
     }
   }
 
-  // Root sibling name check at destination.
+  // Root sibling name resolution at destination (Draft 5):
+  // - With explicit `name`: refuse `409 atom.name_taken` if a sibling already has it.
+  // - Without `name`: take the next free sibling name (`"Name 2"`, `"Name 3"`, ...).
+  let targetName = requestedName ?? source.name;
   if ((await tx.child(to?.id ?? null, targetName)) !== null) {
-    throw new AtomError("atom.name_taken");
+    if (requestedName !== undefined) {
+      throw new AtomError("atom.name_taken");
+    }
+    let n = 2;
+    for (;;) {
+      const candidate = numberedSiblingName(source.name, n);
+      if ((await tx.child(to?.id ?? null, candidate)) === null) {
+        targetName = candidate;
+        break;
+      }
+      n++;
+    }
   }
 
   // Allocate fresh IDs and compute new paths, validating depth and docs/types/refs BEFORE writing or holding.

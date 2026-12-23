@@ -57,6 +57,7 @@ queries:
   - "What did format 11 of the store add?"
   - "What did format 12 of the store add?"
   - "What did format 13 of the store add?"
+  - "What did format 14 of the store add?"
   - "Can a write be lost when the power goes?"
   - "How long does Atom wait for a store that is locked?"
   - "What happens to an Atom that is running when the store is upgraded?"
@@ -224,7 +225,7 @@ Before anything is written, an upgrade asks the store whether it holds something
 Atom does not allow (ST16). The Atom of format 1 had no limit on names, docs, depth or
 grants, and this Atom relies on those limits: it would answer wrongly, or not at all, for
 what breaks them. Such a store is refused with `store.failed`. The failure says
-"the store cannot be brought to format 13: it holds ..." (the format of the Atom that asks), with what is in the way and one atom that is. Nothing
+"the store cannot be brought to format 14: it holds ..." (the format of the Atom that asks), with what is in the way and one atom that is. Nothing
 is changed and no copy is made. The atom is put right with the Atom of the older format,
 and the upgrade is tried again. No Atom of format 1 was ever released, and a store written
 through the Atom of this format cannot come to hold any of it.

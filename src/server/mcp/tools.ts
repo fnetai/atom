@@ -1007,7 +1007,7 @@ export async function callTool(
             parent_id: parentId,
             ...(requestedName !== undefined ? { name: requestedName } : {}),
           };
-          const copied = await copyAtom(tx, asker, gateway, id, body, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits });
+          const copied = await copyAtom(tx, asker, gateway, id, body, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits }, { mcp: true });
           return isHeldNotice(copied) ? copied : await seenBy(tx, asker, copied);
         }, askedBy(asker)),
       );

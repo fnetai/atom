@@ -373,10 +373,12 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
     expect(searchInBin.status).toBe(200);
     expect(searchInBin.body.atoms.some((a: any) => a.id === salId)).toBe(false);
 
-    // Undo within 10 minutes: Team comes back with Bob's share, Salaries stays restricted (Bob gets 404)!
+    // Undo within 10 minutes: Team comes back with Bob's share, Salaries stays restricted (Bob gets 404), and root revision goes up by +1!
+    const teamRevBeforeDel = (await env.kernel.get(teamId))?.revision ?? 1;
     const undo1 = await env.ask("POST", `/api/v1/bin/${bin1}/undo`, { session: env.alice });
     expect(undo1.status).toBe(200);
     expect(undo1.body.atom.id).toBe(teamId);
+    expect(undo1.body.atom.revision).toBe(teamRevBeforeDel + 1);
     expect(undo1.body.atoms).toBe(2);
     expect((await env.ask("GET", `/api/v1/atoms/${teamId}`, { session: env.bob })).status).toBe(200);
     expect((await env.ask("GET", `/api/v1/atoms/${salId}`, { session: env.bob })).status).toBe(404);
@@ -442,12 +444,14 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
     expect((await env.ask("GET", `/api/v1/atoms/${copiedSal.id}`, { session: env.bob })).status).toBe(404);
     expect((await env.ask("GET", `/api/v1/atoms/${copiedTeamId}`, { session: env.alice })).status).toBe(200);
 
-    // --- D) Delete + Restore -> strict lists on Team and Salaries + `former_shares` names Bob! ---
+    // --- D) Delete + Restore -> strict lists on Team and Salaries + `former_shares` names Bob + root revision goes up by +1! ---
+    const teamRevBeforeRestore = (await env.kernel.get(teamId))!.revision;
     const del3 = await env.ask("DELETE", `/api/v1/atoms/${teamId}`, { session: env.alice });
     expect(del3.status).toBe(200);
     const restoreRes = await env.ask("POST", `/api/v1/me/bin/${del3.body.bin}/restore`, { session: env.alice });
     expect(restoreRes.status).toBe(200);
     expect(restoreRes.body.atom.id).toBe(teamId);
+    expect(restoreRes.body.atom.revision).toBe(teamRevBeforeRestore + 1);
     expect(restoreRes.body.moved_to_my_atoms).toBe(false);
     expect(restoreRes.body.renamed).toBe(false);
     expect(restoreRes.body.former_shares.some((s: any) => s.atom_id === teamId && s.principal_id === env.bobId)).toBe(true);
@@ -760,11 +764,15 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
       expect(emptied.body.deleted_entries).toBe(2);
       expect((await small.ask("DELETE", `/api/v1/atoms/${a3.body.id}`, { session: small.alice })).status).toBe(200);
 
-      // Removed user (`forgetUser`): remaining Bin entries transfer to administrators' Bin with `was_owner`!
+      // Removed user (`forgetUser`): remaining Bin entries transfer to administrators' Bin with `was_owner`, and drafts/opened are cleared!
+      await small.kernel.putDraft({ userId: small.aliceId, atomId: a3.body.id, app: "@avioos/editor", revision: 1, text: "bye", at: clockMs });
+      await small.kernel.recordOpened([{ userId: small.aliceId, atomId: a3.body.id, at: clockMs }]);
       const delUser = await small.ask("DELETE", `/api/v1/atoms/${small.aliceId}`, { session: small.admin });
       expect(delUser.status).toBe(200);
       const adminBinAfter = await small.ask("GET", "/api/v1/bin", { session: small.admin });
       expect(adminBinAfter.body.entries.some((e: any) => e.owner_id === null && e.was_owner === small.aliceId && e.name === "q3")).toBe(true);
+      expect(await small.kernel.getDraft(small.aliceId, a3.body.id)).toBeNull();
+      expect(await small.kernel.listOpened(small.aliceId)).toEqual([]);
     } finally {
       await small.atom.stop();
     }
@@ -987,6 +995,13 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
     expect(lightBob.status).toBe(200);
     expect(lightBob.body.atoms[0].updated_via).toBe(true);
     expect("doc" in lightBob.body.atoms[0]).toBe(false);
+
+    // AG12: an agent (even owned by Alice!) MUST see `updated_via: true`, NEVER raw agent IDs!
+    const { token: otherAgentTok } = await env.makeAgentAndKey(env.alice);
+    const lightAgent = await env.ask("GET", `/api/v1/atoms/${folder.body.id}/children?fields=light`, { token: otherAgentTok });
+    expect(lightAgent.status).toBe(200);
+    expect(lightAgent.body.atoms[0].updated_via).toBe(true);
+    expect("doc" in lightAgent.body.atoms[0]).toBe(false);
 
     // Charlie (list-only on children, readable parent) — grant viewer on folder, list-only on child!
     await env.grantUser(folder.body.id, env.charlieId, env.viewerRole);
@@ -1354,5 +1369,89 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
     } finally {
       await qk.close().catch(() => {});
     }
+  });
+
+  test("Security & Draft 5 edge cases: Bin Threat #6 unreadable inner list, seed roots allowlist, Copy auto-naming, Undo redaction on lost read, and Restore cross-directory protection", async () => {
+    const rootUser = (await env.kernel.byUrn("user/root"))!;
+
+    // 1) Bin Threat #6: deleter holds `atom.delete` (WITHOUT `atom.get`) on an inner grant-listed atom inside their folder!
+    // Must refuse `?bin=required` with `409 bin.not_allowed`, and plain DELETE must permanently delete (`bin: null`) instead of putting into Bin!
+    const delOnlyRole = await env.kernel.create({ parent_id: (await env.kernel.byUrn("roles"))!.id, doc: { name: "delete-only-role", type: "atom.role" } }, rootUser.id);
+    await env.kernel.create({ parent_id: delOnlyRole.id, doc: { name: (await env.kernel.byUrn("permission/atom.delete"))!.id, type: "atom.role.permission" } }, rootUser.id);
+
+    const outer = await env.ask("POST", "/api/v1/atoms", { session: env.alice, body: { parent_id: env.aliceDir, doc: { name: "Threat6Outer", type: "atom.folder" } } });
+    const innerSecret = await env.ask("POST", "/api/v1/atoms", { session: env.alice, body: { parent_id: outer.body.id, doc: { name: "UnreadableInner", type: "atom", secret: "eyes-only" } } });
+    // Replace innerSecret's grant list so Alice has ONLY `atom.delete` (NO `atom.get`)!
+    await env.grantUser(innerSecret.body.id, env.aliceId, delOnlyRole.id);
+    expect((await env.ask("GET", `/api/v1/atoms/${innerSecret.body.id}`, { session: env.alice })).status).toBe(404);
+
+    const reqBinRefused = await env.ask("DELETE", `/api/v1/atoms/${outer.body.id}?bin=required`, { session: env.alice });
+    expect(reqBinRefused.status).toBe(409);
+    expect(reqBinRefused.body.error).toBe("bin.not_allowed");
+    // Plain DELETE deletes permanently (`bin: null`), never smuggling UnreadableInner into Alice's Bin!
+    const autoDelPerm = await env.ask("DELETE", `/api/v1/atoms/${outer.body.id}`, { session: env.alice });
+    expect(autoDelPerm.status).toBe(200);
+    expect(autoDelPerm.body).toEqual({ removed: outer.body.id, bin: null });
+
+    // 2) Seed roots allowlist (`gateway`, `triggers`, `registry`) & W18 reserved URNs: never enter Bin or Copy!
+    const gatewayRoot = (await env.kernel.byUrn("gateway"))!;
+    const hostAtom = await env.kernel.create({ parent_id: gatewayRoot.id, doc: { name: "site.example.test", type: "gateway.host" } }, rootUser.id);
+    const reqBinGateway = await env.ask("DELETE", `/api/v1/atoms/${hostAtom.id}?bin=required`, { session: env.admin });
+    expect(reqBinGateway.status).toBe(409);
+    expect(reqBinGateway.body.error).toBe("bin.not_allowed");
+    const copyGateway = await env.ask("POST", `/api/v1/atoms/${hostAtom.id}/copy`, { session: env.admin, body: { parent_id: env.adminDir } });
+    expect(copyGateway.status).toBe(409);
+    expect(copyGateway.body.error).toBe("atom.kept");
+    const delGatewayPerm = await env.ask("DELETE", `/api/v1/atoms/${hostAtom.id}`, { session: env.admin });
+    expect(delGatewayPerm.status).toBe(200);
+    expect(delGatewayPerm.body).toEqual({ removed: hostAtom.id, bin: null });
+
+    // 3) Copy WITHOUT `name` takes next free sibling name ("DupNote 2", "DupNote 3") on REST and MCP `atom_copy`!
+    const dupSrc = await env.ask("POST", "/api/v1/atoms", { session: env.alice, body: { parent_id: env.aliceDir, doc: { name: "DupNote", type: "atom" } } });
+    const dup1 = await env.ask("POST", `/api/v1/atoms/${dupSrc.body.id}/copy`, { session: env.alice, body: { parent_id: env.aliceDir } });
+    expect(dup1.status).toBe(201);
+    expect(dup1.body.name).toBe("DupNote 2");
+    const dup2 = await env.ask("POST", `/api/v1/atoms/${dupSrc.body.id}/copy`, { session: env.alice, body: { parent_id: env.aliceDir } });
+    expect(dup2.status).toBe(201);
+    expect(dup2.body.name).toBe("DupNote 3");
+    // Explicit colliding `name` still refuses 409 atom.name_taken!
+    const dupExplicitClash = await env.ask("POST", `/api/v1/atoms/${dupSrc.body.id}/copy`, { session: env.alice, body: { parent_id: env.aliceDir, name: "DupNote 2" } });
+    expect(dupExplicitClash.status).toBe(409);
+    expect(dupExplicitClash.body.error).toBe("atom.name_taken");
+
+    // 4) Undo redacts response `atom` when deleter lost read access to the root while it was in Bin!
+    const undoRoom = await env.ask("POST", "/api/v1/atoms", { session: env.alice, body: { parent_id: env.aliceDir, doc: { name: "UndoRedactRoom", type: "atom.folder" } } });
+    await env.grantUser(undoRoom.body.id, env.aliceId, env.ownerRole);
+    await env.grantUser(undoRoom.body.id, env.bobId, env.editorRole);
+    const bobGroup = await env.makeGroup("ephemeral-bob-access", [env.bobId]);
+    const restrictedNote = await env.ask("POST", "/api/v1/atoms", { session: env.alice, body: { parent_id: undoRoom.body.id, doc: { name: "SecretToBob", type: "atom", body: "classified" } } });
+    await env.grantGroup(restrictedNote.body.id, bobGroup, env.ownerRole);
+    // Bob deletes SecretToBob -> Bin (`by = bob`), then bobGroup is deleted while in Bin.
+    const bobDel = await env.ask("DELETE", `/api/v1/atoms/${restrictedNote.body.id}`, { session: env.bob });
+    expect(bobDel.status).toBe(200);
+    await env.kernel.remove(bobGroup);
+    // Bob undoes -> succeeds (Bob still has atom.create on UndoRedactRoom), but response atom MUST be redacted (no `doc`!) and GET returns 404!
+    const bobUndo = await env.ask("POST", `/api/v1/bin/${bobDel.body.bin}/undo`, { session: env.bob });
+    expect(bobUndo.status).toBe(200);
+    expect("doc" in bobUndo.body.atom).toBe(false);
+    expect(bobUndo.body.atom).toEqual({ id: restrictedNote.body.id, name: "SecretToBob", type: "atom" });
+    expect((await env.ask("GET", `/api/v1/atoms/${restrictedNote.body.id}`, { session: env.bob })).status).toBe(404);
+
+    // 5) Restore cross-directory protection: if `from_parent` was moved into Bob's directory, Alice's `/me/bin/:id/restore` MUST fall back to Alice's My Atoms (`moved_to_my_atoms: true`), NEVER transferring ownership to Bob!
+    const movableParent = await env.ask("POST", "/api/v1/atoms", { session: env.alice, body: { parent_id: env.aliceDir, doc: { name: "MovableParent", type: "atom.folder" } } });
+    await env.grantUser(movableParent.body.id, env.aliceId, env.ownerRole);
+    const alicePrivate = await env.ask("POST", "/api/v1/atoms", { session: env.alice, body: { parent_id: movableParent.body.id, doc: { name: "AlicePrivate", type: "atom", secret: "alice-only" } } });
+    await env.grantUser(alicePrivate.body.id, env.aliceId, env.ownerRole);
+    const delPriv = await env.ask("DELETE", `/api/v1/atoms/${alicePrivate.body.id}`, { session: env.alice });
+    expect(delPriv.status).toBe(200);
+    // Admin moves MovableParent into Bob's directory (Alice still has grant on MovableParent).
+    await env.kernel.move(movableParent.body.id, env.bobDir, rootUser.id);
+    // Alice restores from `/me/bin`: MUST land in Alice's My Atoms (`moved_to_my_atoms: true`), NOT Bob's directory!
+    const restPriv = await env.ask("POST", `/api/v1/me/bin/${delPriv.body.bin}/restore`, { session: env.alice });
+    expect(restPriv.status).toBe(200);
+    expect(restPriv.body.moved_to_my_atoms).toBe(true);
+    expect(restPriv.body.atom.parent_id).toBe(env.aliceDir);
+    expect((await env.ask("GET", `/api/v1/atoms/${alicePrivate.body.id}`, { session: env.bob })).status).toBe(404);
+    expect((await env.ask("GET", `/api/v1/atoms/${alicePrivate.body.id}`, { session: env.alice })).status).toBe(200);
   });
 });
