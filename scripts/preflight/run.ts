@@ -28,7 +28,8 @@ import {
   type PreflightReport,
 } from "./lib";
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+const REPO_ROOT = process.env.ATOM_PREFLIGHT_REPO_ROOT ? resolve(process.env.ATOM_PREFLIGHT_REPO_ROOT) : resolve(import.meta.dir, "..", "..");
+const CHANGELOG_SCRIPT = resolve(import.meta.dir, "..", "ci", "changelog.ts");
 const PREFLIGHT_DOCKERFILE = join(REPO_ROOT, "scripts", "preflight", "Dockerfile");
 
 function printHelp(bunVersion: string): void {
@@ -46,6 +47,7 @@ Options:
   --vm <name>           Parallels Windows VM name for the windows seam (default: Windows 11)
   --pg                  Also run gated PostgreSQL tests (postgres.test.ts + bin-copy.test.ts)
   --cluster             Also run full gated PostgreSQL + multi-replica cluster suite
+  --no-changelog        Opt out of RT10 changelog check for internal-only PRs ('Changelog: none' / 'no-changelog' label)
   --json                Print the full JSON report after the summary
   -h, --help            Show this help
 `);
@@ -397,6 +399,19 @@ async function main(): Promise<void> {
     console.error(`Bun version mismatch: local Bun is ${Bun.version}, but .bun-version pins ${bunVersion}.`);
     process.exit(1);
   }
+
+  // RT10: fail fast before Docker or suites start when user-visible files lack a changelog fragment.
+  const changelogArgs = [process.execPath, CHANGELOG_SCRIPT, "--local", "--repo-root", REPO_ROOT];
+  if (opts.noChangelog) changelogArgs.push("--label", "no-changelog");
+  const changelogRes = await runSimple(changelogArgs, { cwd: REPO_ROOT });
+  if (changelogRes.code !== 0) {
+    const detail = changelogRes.stderr.trim() || changelogRes.stdout.trim();
+    if (detail) console.error(detail);
+    console.error("Pass --no-changelog if this PR is internal-only and opted out via 'Changelog: none' or the 'no-changelog' label.");
+    process.exit(1);
+  }
+  const changelogLine = changelogRes.stdout.trim();
+  if (changelogLine) process.stderr.write(`${changelogLine}\n`);
 
   const t0 = performance.now();
   const activeContainers = new Set<string>();
