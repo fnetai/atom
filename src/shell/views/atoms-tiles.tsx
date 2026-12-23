@@ -13,7 +13,6 @@ import {
   foldersVersion,
   loadMoreFolder,
   openAtom,
-  pendingFocusChosen,
   selectAtom,
   showTooManySortNotice,
   switchAtomsView,
@@ -28,7 +27,7 @@ import { Banner, Button, Empty, Waiting } from "../ui/components";
 import { AtomKindIcon } from "../ui/icons";
 import { saidWhen } from "../when";
 import { said } from "../words";
-import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, useNewFolder } from "./atoms-chrome";
+import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 
 export function AtomsTiles() {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -108,6 +107,7 @@ export function AtomsTiles() {
     if (event.key === "ArrowRight") {
       event.preventDefault();
       if (idx + 1 < atoms.length) focusTile(idx + 1);
+      else if (activeId === null) focusTile(idx);
     } else if (event.key === "ArrowLeft") {
       event.preventDefault();
       if (idx > 0) focusTile(idx - 1);
@@ -139,30 +139,26 @@ export function AtomsTiles() {
     }
   };
 
-  // Restore keyboard focus to the chosen tile after view switch, Back from Open, or reload.
-  useEffect(() => {
-    if (!pendingFocusChosen.value || atoms.length === 0) return;
-    const target = atoms[activeIdx >= 0 ? activeIdx : 0];
-    if (target === undefined) return;
-    pendingFocusChosen.value = false;
-    const tryFocus = () => {
-      const el = scrollRef.current?.querySelector<HTMLElement>(`[data-tile-id="${CSS.escape(target.id)}"]`);
-      if (el !== null && el !== undefined) {
-        el.focus({ preventScroll: true });
-        el.scrollIntoView({ block: "nearest" });
-        return true;
-      }
-      return false;
-    };
-    if (!tryFocus()) requestAnimationFrame(() => tryFocus());
-  }, [pendingFocusChosen.value, activeId, activeIdx, atoms.length]);
-
   const title = folder !== null ? nameOf(folder) : "Atoms";
   const isWaiting =
     (folder === null && levels.value === null) ||
     (folder !== null && pApp === null && (entry === null || entry.loading || entry.loadingSort));
   const failed = entry?.failed ?? null;
   const underUserDirs = folder?.urn === "userdirs";
+
+  useAtomsPlaceFocus({
+    loading: isWaiting,
+    containerRef: scrollRef,
+    deps: [folder?.id, activeId, atoms.length, foldersVersion.value],
+    resolveTarget: () => {
+      if (atoms.length === 0) return null;
+      const chosenIdx = activeId !== null ? atoms.findIndex(a => a.id === activeId) : -1;
+      const target = atoms[chosenIdx >= 0 ? chosenIdx : 0];
+      if (target === undefined) return null;
+      const el = scrollRef.current?.querySelector<HTMLElement>(`[data-tile-id="${CSS.escape(target.id)}"]`);
+      return el !== null && el !== undefined ? { el } : null;
+    },
+  });
 
   return (
     <>
@@ -171,7 +167,19 @@ export function AtomsTiles() {
       {showTooManySortNotice(entry) ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
       {making.sheet}
       <div class="atoms-body-split">
-        <div class="atoms-tiles-pane" ref={scrollRef} data-main="" data-print="">
+        <div
+          class="atoms-tiles-pane"
+          ref={scrollRef}
+          tabIndex={-1}
+          data-main=""
+          data-print=""
+          onKeyDown={ev => {
+            if (ev.target === scrollRef.current && ev.key === "Backspace" && path.length > 0) {
+              ev.preventDefault();
+              up({ place: "atoms", id: above?.id ?? null });
+            }
+          }}
+        >
           {pApp !== null ? (
             <ProtectedChildren
               listed={protectedState.listed}

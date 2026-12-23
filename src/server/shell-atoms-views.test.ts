@@ -754,4 +754,92 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await page!.evaluate(`document.querySelector(".explorer-info-wrap .inspector-more-part button").click()`);
     expect(await page!.until(`document.querySelector(".explorer-info-wrap .inspector-more-part .source-part button")?.textContent === "Show source"`)).toBe(true);
   }, 60_000);
+
+  test("unified desktop place-focus rule (a–d): nested Explorer reload, folder-place reload, List/Tiles/Columns Enter & empty folder, and Back out of folder all keep arrow navigation working", async () => {
+    await setViewport(1280, 800);
+    // Create AA-Nest / Inner / { deep1.txt, deep2.txt }, AA-Nest / EmptySub, and sibling AB-Sibling under My Atoms.
+    const nestId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "AA-Nest", type: "atom.folder" } })).body.id as Id;
+    const siblingId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "AB-Sibling", type: "atom.folder" } })).body.id as Id;
+    const innerId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: nestId, doc: { name: "Inner", type: "atom.folder" } })).body.id as Id;
+    const emptySubId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: nestId, doc: { name: "EmptySub", type: "atom.folder" } })).body.id as Id;
+    const deep1Id = (await adminAsk("POST", "/api/v1/atoms", { parent_id: innerId, doc: { name: "deep1.txt", type: "atom.file.text", text: "one" } })).body.id as Id;
+    const deep2Id = (await adminAsk("POST", "/api/v1/atoms", { parent_id: innerId, doc: { name: "deep2.txt", type: "atom.file.text", text: "two" } })).body.id as Id;
+
+    try {
+      // (a) Explorer: choose nested file (AA-Nest / Inner / deep1.txt), reload -> focus waits for Inner to load,
+      //     lands on deep1.txt (NOT first tree row), and ArrowDown moves choice to deep2.txt!
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${innerId}`);
+      expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent?.trim() === "deep1.txt")`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "deep1.txt").click()`);
+      expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "deep1.txt"`)).toBe(true);
+      await page!.reload();
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(deep1Id)}`)).toBe(true);
+      await key("ArrowDown", "ArrowDown", 40);
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(deep2Id)} && document.querySelector(".explorer-title")?.textContent?.trim() === "deep2.txt"`)).toBe(true);
+
+      // (b) Explorer: folder (AA-Nest) is the place with nothing chosen, reload -> focus lands on AA-Nest's own row,
+      //     and ArrowDown moves choice into AA-Nest's first child (EmptySub)!
+      await page!.go(`${origin}/atoms/${nestId}`);
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(nestId)}`)).toBe(true);
+      await page!.reload();
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(nestId)}`)).toBe(true);
+      await key("ArrowDown", "ArrowDown", 40);
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(emptySubId)} && document.querySelector(".explorer-title")?.textContent?.trim() === "EmptySub"`)).toBe(true);
+
+      // (c) List: Enter on folder AA-Nest enters it and focuses first row (EmptySub); ArrowDown moves choice to Inner!
+      //     And (d) List: Back out of AA-Nest returns to My Atoms with focus on AA-Nest (NOT title), and ArrowDown moves choice to AB-Sibling!
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${rootDir}`);
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-list-id") === ${JSON.stringify(nestId)}`)).toBe(true);
+      // Select AA-Nest explicitly so it is recorded on My Atoms' history step, then press Enter to descend.
+      await page!.evaluate(`document.querySelector('[data-list-id="${nestId}"]').click()`);
+      expect(await page!.until(`document.querySelector('.atoms-list-row.selected[data-list-id="${nestId}"]') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('[data-list-id="${nestId}"]').focus()`);
+      await key("Enter", "Enter", 13);
+      expect(await page!.until(`location.pathname === "/atoms/${nestId}" && document.activeElement?.getAttribute?.("data-list-id") === ${JSON.stringify(emptySubId)}`)).toBe(true);
+      await key("ArrowDown", "ArrowDown", 40);
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-list-id") === ${JSON.stringify(innerId)} && document.querySelector('.atoms-list-row.selected[data-list-id="${innerId}"]') !== null`)).toBe(true);
+
+      // Empty folder in List: Enter on EmptySub focuses the list container itself (never body), and Back returns cleanly.
+      await key("ArrowUp", "ArrowUp", 38);
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-list-id") === ${JSON.stringify(emptySubId)}`)).toBe(true);
+      await key("Enter", "Enter", 13);
+      expect(await page!.until(`location.pathname === "/atoms/${emptySubId}" && document.activeElement?.classList?.contains("atoms-list-pane") === true`)).toBe(true);
+      await page!.evaluate(`history.back()`);
+      expect(await page!.until(`location.pathname === "/atoms/${nestId}" && document.activeElement?.getAttribute?.("data-list-id") === ${JSON.stringify(emptySubId)}`)).toBe(true);
+
+      // (d) Back out of AA-Nest to My Atoms: focus lands on AA-Nest (chosen row, NOT title "My Atoms"), ArrowDown moves choice to AB-Sibling!
+      await page!.evaluate(`history.back()`);
+      expect(await page!.until(`(location.pathname === "/atoms" || location.pathname === "/atoms/${rootDir}") && document.activeElement?.getAttribute?.("data-list-id") === ${JSON.stringify(nestId)}`)).toBe(true);
+      await key("ArrowDown", "ArrowDown", 40);
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-list-id") === ${JSON.stringify(siblingId)} && document.querySelector('.atoms-list-row.selected[data-list-id="${siblingId}"]') !== null`)).toBe(true);
+
+      // Focus is NEVER stolen if the user opened ⌘K search in the meantime.
+      await page!.evaluate(`document.querySelector(".side-search").click()`);
+      expect(await page!.until(`document.querySelector(".find-box input") !== null && document.activeElement?.closest?.(".find-box") !== null`)).toBe(true);
+      await key("Escape", "Escape", 27);
+      expect(await page!.until(`document.querySelector(".find-box") === null`)).toBe(true);
+
+      // (c-tiles) Tiles: Enter on AA-Nest focuses first tile (EmptySub), ArrowRight moves choice to Inner!
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "tiles", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${rootDir}`);
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-tile-id") === ${JSON.stringify(nestId)}`)).toBe(true);
+      await key("Enter", "Enter", 13);
+      expect(await page!.until(`location.pathname === "/atoms/${nestId}" && document.activeElement?.getAttribute?.("data-tile-id") === ${JSON.stringify(emptySubId)}`)).toBe(true);
+      await key("ArrowRight", "ArrowRight", 39);
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-tile-id") === ${JSON.stringify(innerId)} && document.querySelector('.atom-tile.selected[data-tile-id="${innerId}"]') !== null`)).toBe(true);
+
+      // (c-columns) Columns: reload at AA-Nest with no choice focuses first row in AA-Nest's column, ArrowDown moves choice to Inner!
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "columns", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/`);
+      await page!.go(`${origin}/atoms/${nestId}`);
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-col-id") === ${JSON.stringify(emptySubId)}`)).toBe(true);
+      await key("ArrowDown", "ArrowDown", 40);
+      expect(await page!.until(`document.activeElement?.getAttribute?.("data-col-id") === ${JSON.stringify(innerId)} && document.querySelector('.col-row.selected[data-col-id="${innerId}"]') !== null`)).toBe(true);
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${nestId}`);
+      await adminAsk("DELETE", `/api/v1/atoms/${siblingId}`);
+    }
+  }, 60_000);
 });

@@ -182,12 +182,6 @@
   }
 }
 
-@media (hover: none), (pointer: coarse) {
-  :root {
-    --rail-width: 4.5rem;
-  }
-}
-
 /* #297 Part 5 (UX2, UX3): fine-pointer desktop density (30px tree/column rows, 36px list rows,
    32px toolbar controls, 14px control text; read prose stays >= 15px, nothing anywhere < 13px). */
 @media (hover: hover) and (pointer: fine) {

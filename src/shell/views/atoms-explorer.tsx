@@ -14,7 +14,6 @@ import {
   getFolderEntry,
   loadMoreFolder,
   openAtom,
-  pendingFocusChosen,
   scheduleExplorerContent,
   selectAtom,
   showTooManySortNotice,
@@ -34,7 +33,7 @@ import { Banner, Button, Waiting } from "../ui/components";
 import { AtomKindIcon } from "../ui/icons";
 import { explorerCanSplit, finePointer } from "../ui/layout";
 import { VirtualList } from "../ui/virtual-list";
-import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, activeFolderPath, useNewFolder } from "./atoms-chrome";
+import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 import { AtomsContent } from "./atoms-content";
 
 interface TreeAtomNode {
@@ -69,6 +68,7 @@ interface TreeLoadingNode {
 type TreeNode = TreeAtomNode | TreeMoreNode | TreeLoadingNode;
 
 export function AtomsExplorer() {
+  const treePaneRef = useRef<HTMLElement>(null);
   const treeScrollRef = useRef<HTMLDivElement>(null);
   const pendingMoreAdvanceRef = useRef<{ folderId: string; afterAtomId: string } | null>(null);
   const [narrowTreeOpen, setNarrowTreeOpen] = useState(false);
@@ -201,12 +201,19 @@ export function AtomsExplorer() {
     return { nodes: out, tooManyFolder: tooMany };
   }, [lv, mineOnlyMode, showSys, order, expanded, drafts, foldersVersion.value]);
 
-  // Index of currently selected/focused atom in `nodes`.
+  // Index of currently selected/focused atom in `nodes` (preferring chosen atom, then current place folder, then first atom).
+  const placeEndId = path.at(-1)?.id ?? null;
   const activeIdx = useMemo(() => {
-    if (activeId === null) return nodes.length > 0 ? 0 : -1;
-    const hit = nodes.findIndex(n => n.kind === "atom" && n.atom.id === activeId);
-    return hit >= 0 ? hit : nodes.length > 0 ? 0 : -1;
-  }, [nodes, activeId]);
+    if (activeId !== null) {
+      const hit = nodes.findIndex(n => n.kind === "atom" && n.atom.id === activeId);
+      if (hit >= 0) return hit;
+    }
+    if (placeEndId !== null) {
+      const hit = nodes.findIndex(n => n.kind === "atom" && n.atom.id === placeEndId);
+      if (hit >= 0) return hit;
+    }
+    return nodes.findIndex(n => n.kind === "atom");
+  }, [nodes, activeId, placeEndId]);
 
   const activeNode = activeIdx >= 0 && nodes[activeIdx]?.kind === "atom" ? (nodes[activeIdx] as TreeAtomNode) : null;
   const displayAtom = chosen ?? activeNode?.atom ?? path.at(-1) ?? null;
@@ -363,7 +370,7 @@ export function AtomsExplorer() {
     }
   };
 
-  const folderPath = activeFolderPath(displayPath);
+  const folderPath = activeFolderPath(path);
   const making = useNewFolder(folderPath);
   const lastProtectedApp = displayAtom !== null ? protectedAppOf(displayAtom, displayPath.at(-2)) : null;
   const protectedAction =
@@ -402,32 +409,42 @@ export function AtomsExplorer() {
     focusNodeIndex(afterIdx + 1, false);
   }, [nodes]);
 
-  // Restore keyboard focus to the chosen tree row after view switch, Space from Columns/List/Tiles, Back from Open, or reload.
-  useEffect(() => {
-    if (!pendingFocusChosen.value || treeHidden || nodes.length === 0) return;
-    const targetIdx = activeIdx >= 0 ? activeIdx : nodes.findIndex(n => n.kind === "atom");
-    if (targetIdx < 0) return;
-    const node = nodes[targetIdx];
-    if (node === undefined || node.kind !== "atom") return;
-    pendingFocusChosen.value = false;
-    const scrollEl = treeScrollRef.current;
-    if (scrollEl !== null) {
+  // Wait while any folder along `way` (or My Atoms root) needed to render the place/chosen row is still loading.
+  const pathLoading =
+    (rootFolder !== null && (rootEntry === undefined || rootEntry.loading || rootEntry.loadingSort)) ||
+    path.some((a, i) => {
+      if (!isFolder(a) || isProtectedFolder(a, i > 0 ? path[i - 1] : undefined)) return false;
+      const e = getFolderEntry(a.id);
+      return e === undefined || e.loading || e.loadingSort;
+    });
+
+  useAtomsPlaceFocus({
+    hidden: treeHidden,
+    loading: pathLoading,
+    containerRef: treePaneRef,
+    scrollContainerRef: treeScrollRef,
+    deps: [activeId, placeEndId, nodes.length, foldersVersion.value],
+    resolveTarget: () => {
+      const findAtomIdx = (id: string | null) => (id === null ? -1 : nodes.findIndex(n => n.kind === "atom" && n.atom.id === id));
+      let targetIdx = findAtomIdx(activeId);
+      if (targetIdx < 0) targetIdx = findAtomIdx(placeEndId);
+      if (targetIdx < 0) targetIdx = nodes.findIndex(n => n.kind === "atom");
+      if (targetIdx < 0) return null;
+      const node = nodes[targetIdx];
+      if (node === undefined || node.kind !== "atom") return null;
+      const scroller = treeScrollRef.current;
       const top = targetIdx * rowHeight;
       const bottom = top + rowHeight;
-      if (top < scrollEl.scrollTop || bottom > scrollEl.scrollTop + scrollEl.clientHeight) {
-        scrollEl.scrollTop = Math.max(0, top - Math.floor(scrollEl.clientHeight / 3));
-      }
-    }
-    const tryFocus = () => {
-      const el = treeScrollRef.current?.querySelector<HTMLElement>(`[data-tree-id="${CSS.escape(node.atom.id)}"]`);
-      if (el !== null && el !== undefined) {
-        el.focus({ preventScroll: true });
-        return true;
-      }
-      return false;
-    };
-    if (!tryFocus()) requestAnimationFrame(() => tryFocus());
-  }, [pendingFocusChosen.value, activeId, activeIdx, nodes.length, treeHidden]);
+      const nextScrollTop =
+        scroller !== null && (top < scroller.scrollTop || bottom > scroller.scrollTop + scroller.clientHeight)
+          ? Math.max(0, top - Math.floor(scroller.clientHeight / 3))
+          : (scroller?.scrollTop ?? 0);
+      return {
+        scrollTop: nextScrollTop,
+        query: () => treeScrollRef.current?.querySelector<HTMLElement>(`[data-tree-id="${CSS.escape(node.atom.id)}"]`) ?? null,
+      };
+    },
+  });
 
   // Dismiss narrow overlay tree on Escape and restore focus to the tree toggle button.
   useEffect(() => {
@@ -476,7 +493,12 @@ export function AtomsExplorer() {
           <div class="explorer-tree-scrim" onClick={() => setNarrowTreeOpen(false)} aria-hidden="true" />
         ) : null}
         {!treeHidden ? (
-          <aside class={canSplit ? "explorer-tree-pane" : "explorer-tree-pane overlay"} aria-label="Folders and files">
+          <aside
+            ref={treePaneRef}
+            tabIndex={-1}
+            class={canSplit ? "explorer-tree-pane" : "explorer-tree-pane overlay"}
+            aria-label="Folders and files"
+          >
             {lv === null || (rootEntry?.loading === true && nodes.length === 0) ? (
               <Waiting />
             ) : isEmptyRoot ? (

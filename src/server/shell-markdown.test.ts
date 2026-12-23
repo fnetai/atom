@@ -910,7 +910,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     });
     expect(
       await waitFor(
-        `getComputedStyle(document.body).backgroundColor === 'rgb(28, 28, 30)' && document.querySelector('#md-pane-write').getBoundingClientRect().width === 0`,
+        `getComputedStyle(document.body).backgroundColor === 'rgb(28, 28, 30)' && document.querySelector('#md-pane-write').getBoundingClientRect().width === 0 && document.querySelector('#md-pane-fields').getBoundingClientRect().width > 200`,
       ),
     ).toBe(true);
     const phoneMetrics = await evalInAppFrame<{

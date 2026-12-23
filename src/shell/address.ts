@@ -11,6 +11,7 @@ import { nameOf } from "./names";
 import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
+import { atomsWide } from "./ui/layout";
 import { activity, activityTitle, asking, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, inspecting, looking, me, notice, opened, pendingFocusChosen, place, scrollTo, seeking, site, tries, vaultSecret, way, youAgent, youAgentTitle, type ActivityTab, type AtomSeen } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 
@@ -257,7 +258,7 @@ async function loadRoutes(now: number, who: string | null, first: boolean, finis
  * see, or under one they may not see, shows Atoms' first level, saying so, with the same words.
  * Where Atom cannot be reached, it says that instead, and keeps the address.
  */
-export async function show(view: View | null, step: Step = {}, focus = true): Promise<void> {
+export async function show(view: View | null, step: Step = {}, focus = true, fromPop = false): Promise<void> {
   const now = ++showing;
   const who = me.value?.id ?? null;
   const first = now === 1 || !focus;
@@ -275,13 +276,18 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
     changedWhileReading.value = null;
     pendingFocusChosen.value = false;
   } else if (
+    atomsWide.value &&
     step.open !== true &&
     step.about !== true &&
     step.inside !== true &&
-    (leavingOpen || (now === 1 && typeof step.chosen === "string"))
+    step.app === undefined &&
+    (now === 1 || fromPop || leavingOpen)
   ) {
-    // Restore keyboard focus to the chosen row after Back from Open or after a reload.
+    // Desktop/tablet reload, Back/Forward, or leaving Open: move keyboard focus into the active Atoms view.
     pendingFocusChosen.value = true;
+  } else if (focus) {
+    // Explicit title-focusing navigation (breadcrumb click, live step-up, sidebar Atoms): do not retain stale row focus.
+    pendingFocusChosen.value = false;
   }
   if (step.app === undefined || opened.value?.app.id !== step.app) {
     if (step.app === undefined) {
@@ -572,8 +578,9 @@ export function follow(): void {
     current = step;
     trail.set(position, { path: location.pathname, stepped: stepped(step) });
     if (me.value === null) return;
+    const isLiveStepUp = pendingLiveNotice !== null;
     const view = viewOf(location.pathname);
-    move(direction, () => show(view, step));
+    move(direction, () => show(view, step, true, !isLiveStepUp));
   });
 }
 

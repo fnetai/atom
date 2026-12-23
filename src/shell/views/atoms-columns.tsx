@@ -13,7 +13,6 @@ import {
   getFolderEntry,
   loadMoreFolder,
   openAtom,
-  pendingFocusChosen,
   selectAtom,
   showTooManySortNotice,
   sortAtoms,
@@ -34,7 +33,7 @@ import { finePointer } from "../ui/layout";
 import { VirtualList } from "../ui/virtual-list";
 import { UpdateSheet, useSystemUpdate } from "../update-data";
 import { said } from "../words";
-import { AtomsBanners, AtomsBar, EmptyOf, ProtectedChildren, activeFolderPath, useNewFolder } from "./atoms-chrome";
+import { AtomsBanners, AtomsBar, EmptyOf, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 import { Inspector } from "./inspector";
 
 function chooseInColumn(depth: number, atom: AtomSeen, parentPath: readonly AtomSeen[]): void {
@@ -535,21 +534,31 @@ export function AtomsColumns() {
         : [...path, chosen];
   const chosenParent = chosenPath.at(-2);
 
-  // Restore keyboard focus to the chosen row after view switch, Back from Open, or reload.
-  useEffect(() => {
-    if (!pendingFocusChosen.value) return;
-    const host = columnsRef.current;
-    if (host === null) return;
-    const targetId = chosen?.id ?? chosenId.value;
-    const el =
-      (targetId ? host.querySelector<HTMLElement>(`[data-col-id="${CSS.escape(targetId)}"]`) : null) ??
-      host.querySelector<HTMLElement>('.col-row.selected, .col-row[tabindex="0"]');
-    if (el !== null) {
-      pendingFocusChosen.value = false;
-      el.focus({ preventScroll: true });
-      el.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
-  }, [pendingFocusChosen.value, chosen?.id, foldersVersion.value]);
+  const pathLoading = path.some((a, i) => {
+    if (!isFolder(a) || isProtectedFolder(a, i > 0 ? path[i - 1] : undefined)) return false;
+    const e = getFolderEntry(a.id);
+    return e === undefined || e.loading || e.loadingSort;
+  });
+
+  useAtomsPlaceFocus({
+    loading: pathLoading,
+    containerRef: columnsRef,
+    deps: [path.map(a => a.id).join("/"), chosen?.id, chosenId.value, foldersVersion.value],
+    resolveTarget: () => {
+      const host = columnsRef.current;
+      if (host === null) return null;
+      const targetId = chosenId.value;
+      if (targetId !== null) {
+        const chosenEl = host.querySelector<HTMLElement>(`[data-col-id="${CSS.escape(targetId)}"]`);
+        if (chosenEl !== null) return { el: chosenEl };
+      }
+      const cols = host.querySelectorAll<HTMLElement>(".column");
+      const lastCol = cols[cols.length - 1] ?? null;
+      const firstInLast = lastCol?.querySelector<HTMLElement>("[data-col-id]") ?? null;
+      if (firstInLast !== null) return { el: firstInLast };
+      return null;
+    },
+  });
 
   const panelOpen = columnsInfoOpen.value;
   return (
@@ -566,7 +575,7 @@ export function AtomsColumns() {
       {anyTooMany ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
       {making.sheet}
       <div class="atoms-columns">
-        <div class={panelOpen ? "columns" : "columns full"} ref={columnsRef} data-main="last">
+        <div class={panelOpen ? "columns" : "columns full"} ref={columnsRef} tabIndex={-1} data-main="last">
           {top ? null : (
             <Pane id="column:top" label="Atoms" class="column">
               <FirstLevelColumn chosen={path[0]} />

@@ -15,7 +15,6 @@ import {
   foldersVersion,
   loadMoreFolder,
   openAtom,
-  pendingFocusChosen,
   selectAtom,
   showTooManySortNotice,
   switchAtomsView,
@@ -33,9 +32,10 @@ import { finePointer } from "../ui/layout";
 import { VirtualList } from "../ui/virtual-list";
 import { saidWhenFully } from "../when-fully";
 import { said } from "../words";
-import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, useNewFolder } from "./atoms-chrome";
+import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 
 export function AtomsList() {
+  const paneRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const path = way.value;
   const folder = path.at(-1) ?? null;
@@ -103,6 +103,7 @@ export function AtomsList() {
     if (event.key === "ArrowDown") {
       event.preventDefault();
       if (idx + 1 < atoms.length) focusIndex(idx + 1);
+      else if (activeId === null) focusIndex(idx);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       if (idx > 0) focusIndex(idx - 1);
@@ -133,31 +134,37 @@ export function AtomsList() {
     }
   };
 
-  // Restore keyboard focus to the chosen row after view switch, Back from Open, or reload.
-  useEffect(() => {
-    if (!pendingFocusChosen.value || atoms.length === 0) return;
-    const targetIdx = activeIdx >= 0 ? activeIdx : 0;
-    const target = atoms[targetIdx];
-    if (target === undefined) return;
-    pendingFocusChosen.value = false;
-    const scrollEl = scrollRef.current;
-    if (scrollEl !== null) {
+  const listTitle = folder !== null ? nameOf(folder) : "Atoms";
+  const isWaiting =
+    (folder === null && levels.value === null) ||
+    (folder !== null && pApp === null && (entry === null || entry.loading || entry.loadingSort));
+  const failed = entry?.failed ?? null;
+  const underUserDirs = folder?.urn === "userdirs";
+
+  useAtomsPlaceFocus({
+    loading: isWaiting,
+    containerRef: paneRef,
+    scrollContainerRef: scrollRef,
+    deps: [folder?.id, activeId, atoms.length, foldersVersion.value],
+    resolveTarget: () => {
+      if (atoms.length === 0) return null;
+      const chosenIdx = activeId !== null ? atoms.findIndex(a => a.id === activeId) : -1;
+      const targetIdx = chosenIdx >= 0 ? chosenIdx : 0;
+      const target = atoms[targetIdx];
+      if (target === undefined) return null;
+      const scroller = scrollRef.current;
       const top = targetIdx * rowHeight;
       const bottom = top + rowHeight;
-      if (top < scrollEl.scrollTop || bottom > scrollEl.scrollTop + scrollEl.clientHeight) {
-        scrollEl.scrollTop = Math.max(0, top - Math.floor(scrollEl.clientHeight / 3));
-      }
-    }
-    const tryFocus = () => {
-      const el = scrollRef.current?.querySelector<HTMLElement>(`[data-list-id="${CSS.escape(target.id)}"]`);
-      if (el !== null && el !== undefined) {
-        el.focus({ preventScroll: true });
-        return true;
-      }
-      return false;
-    };
-    if (!tryFocus()) requestAnimationFrame(() => tryFocus());
-  }, [pendingFocusChosen.value, activeId, activeIdx, atoms.length]);
+      const nextScrollTop =
+        scroller !== null && (top < scroller.scrollTop || bottom > scroller.scrollTop + scroller.clientHeight)
+          ? Math.max(0, top - Math.floor(scroller.clientHeight / 3))
+          : (scroller?.scrollTop ?? 0);
+      return {
+        scrollTop: nextScrollTop,
+        query: () => scrollRef.current?.querySelector<HTMLElement>(`[data-list-id="${CSS.escape(target.id)}"]`) ?? null,
+      };
+    },
+  });
 
   const sortArrow = (col: "name" | "changed" | "kind") => {
     if (entry?.tooManyForSort) return col === "name" ? " ↑" : "";
@@ -171,13 +178,6 @@ export function AtomsList() {
     return order.dir === "asc" ? "ascending" : "descending";
   };
 
-  const listTitle = folder !== null ? nameOf(folder) : "Atoms";
-  const isWaiting =
-    (folder === null && levels.value === null) ||
-    (folder !== null && pApp === null && (entry === null || entry.loading || entry.loadingSort));
-  const failed = entry?.failed ?? null;
-  const underUserDirs = folder?.urn === "userdirs";
-
   return (
     <>
       <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} protectedAction={protectedAction} />
@@ -185,7 +185,19 @@ export function AtomsList() {
       {showTooManySortNotice(entry, order) ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
       {making.sheet}
       <div class="atoms-body-split">
-        <div class="atoms-list-pane" data-main="" data-print="">
+        <div
+          class="atoms-list-pane"
+          ref={paneRef}
+          tabIndex={-1}
+          data-main=""
+          data-print=""
+          onKeyDown={ev => {
+            if (ev.target === paneRef.current && (ev.key === "Backspace" || ev.key === "ArrowLeft") && path.length > 0) {
+              ev.preventDefault();
+              up({ place: "atoms", id: above?.id ?? null });
+            }
+          }}
+        >
           {pApp !== null ? (
             <div class="atoms-protected-scroll" ref={scrollRef}>
               <ProtectedChildren

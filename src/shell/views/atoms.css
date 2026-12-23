@@ -38,10 +38,15 @@
 .view-switch {
   display: inline-flex;
   align-items: center;
-  padding: var(--space-1);
+  padding: 0;
   border-radius: var(--radius-small);
   background: var(--side);
   gap: var(--space-1);
+}
+@media (hover: hover) and (pointer: fine) {
+  .view-switch {
+    padding: var(--space-1);
+  }
 }
 .view-switch-btn {
   display: inline-flex;
@@ -138,6 +143,7 @@
 .vlist-body {
   display: flex;
   flex-direction: column;
+  overflow-anchor: none;
 }
 .vlist-spacer {
   flex: none;

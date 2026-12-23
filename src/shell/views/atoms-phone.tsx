@@ -440,7 +440,7 @@ export function AtomsPhone() {
           <VirtualList
             items={atoms}
             keyOf={a => a.id}
-            rowHeight={64}
+            rowHeight={66}
             role="list"
             ariaLabel={title}
             className="phone-vlist"

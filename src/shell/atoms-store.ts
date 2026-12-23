@@ -4,7 +4,7 @@
 // toggle, Explorer's 60 ms debounced opener, and live-watch synchronization that never disturbs
 // the user's choice or scroll (moving choice to its neighbour if the chosen atom disappears).
 
-import { signal } from "@preact/signals";
+import { batch, signal } from "@preact/signals";
 import { addressOf, closeStep, go, here, replacePath, replaceStepState, syncDocumentTitle } from "./address";
 import { onSignOutClean } from "./announce";
 import { api } from "./api";
@@ -637,18 +637,23 @@ export function enterFolder(folder: AtomSeen, parentPath?: readonly AtomSeen[], 
       : base.some(a => a.id === folder.id)
         ? base.slice(0, base.findIndex(a => a.id === folder.id) + 1)
         : [...base, folder];
-  expandWayFolders(nextWay);
-  void ensureFolderLoaded(folder.id);
-  chosenId.value = null;
-  chosenAtom.value = null;
-  atomsOpen.value = false;
-  if (opened.value?.embedded === true) {
-    notifyLeftEditFrame(opened.value.mode === "edit" ? opened.value.atom.id : null);
-    closeOpened();
-  }
-  contentState.value = { kind: "folder", atom: folder };
   go({ place: "atoms", id: folder.id }, { chosen: null, open: false }, focus, focus ? "down" : null, scrolled(), () => {
-    way.value = nextWay;
+    if (opened.value?.embedded === true) {
+      notifyLeftEditFrame(opened.value.mode === "edit" ? opened.value.atom.id : null);
+      closeOpened();
+    }
+    batch(() => {
+      expandWayFolders(nextWay);
+      chosenId.value = null;
+      chosenAtom.value = null;
+      atomsOpen.value = false;
+      contentState.value = { kind: "folder", atom: folder };
+      way.value = nextWay;
+      if (atomsWide.value && atomsView.value !== "columns") {
+        pendingFocusChosen.value = true;
+      }
+    });
+    void ensureFolderLoaded(folder.id);
   });
 }
 
@@ -1094,6 +1099,8 @@ onLiveNotice(ev => {
       if (recoverFocusId !== null) {
         const targetId = recoverFocusId;
         requestAnimationFrame(() => {
+          const active = document.activeElement;
+          if (active !== null && active !== document.body && active !== document.documentElement) return;
           const el = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(targetId)}"]`);
           if (el !== null) el.focus({ preventScroll: true });
           else focusViewTitle();

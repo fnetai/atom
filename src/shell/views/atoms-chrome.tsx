@@ -3,7 +3,7 @@
 // panel, empty folder state, and FL4 protected-folder list helper.
 
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { again, go } from "../address";
 import { onSignOutClean } from "../announce";
 import {
@@ -11,12 +11,13 @@ import {
   infoChoice,
   infoOpen,
   openAtom,
+  pendingFocusChosen,
   pendingFocusViewBtn,
   selectAtom,
   switchAtomsView,
 } from "../atoms-store";
 import { makeableIn, marked, plainShown, sheetOpen, focusRow, useHeld } from "../changing";
-import { mineOnly } from "../first-level";
+import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { MY_ATOMS, nameOf } from "../names";
 import { atomsOrder, atomsView, setShowSystemAtoms, showSystemAtoms, type AtomsOrder, type AtomsViewMode } from "../prefs";
@@ -28,7 +29,7 @@ import {
   protectedOpenLabel,
   type ProtectedListed,
 } from "../protected";
-import { atomsOpen, chosenAtom, me, notice, way, type AtomSeen } from "../state";
+import { asking, atomsOpen, chosenAtom, finding, me, notice, seeking, way, type AtomSeen } from "../state";
 import { Banner, Button, Empty, IconButton, InfoIcon, List, LiveBanner, Pane, Row, TopBar, Waiting } from "../ui/components";
 import { Crumbs, type Crumb } from "../ui/crumbs";
 import { EmptyView } from "../ui/empty-view";
@@ -41,7 +42,7 @@ import {
   TilesViewIcon,
   VaultIcon,
 } from "../ui/icons";
-import { columns, finePointer, listPanelDefault } from "../ui/layout";
+import { atomsWide, columns, finePointer, listPanelDefault } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { saidWhen } from "../when";
 import { said } from "../words";
@@ -93,6 +94,105 @@ export function AtomsBanners() {
       <LiveBanner />
     </>
   );
+}
+
+/**
+ * Returns true if keyboard focus may move into the active Atoms view without stealing it from
+ * somewhere the user deliberately placed focus in the meantime (⌘K search, consent/modal sheet,
+ * embedded iframe, sidebar, inspector, or another explicit toolbar control).
+ */
+function canMovePlaceFocus(container: HTMLElement | null): boolean {
+  if (finding.value || asking.value !== null || sheetOpen.value !== null) return false;
+  const active = document.activeElement as HTMLElement | null;
+  if (active === null || active === document.body || active === document.documentElement) return true;
+  if (container !== null && active === container) return true;
+  if (active.classList.contains("top-bar-title")) return true;
+  if (active.classList.contains("view-switch-btn")) return true;
+  if (active.classList.contains("explorer-back")) return true;
+  return false;
+}
+
+export interface PlaceFocusSpec {
+  /** True when this view's list surface is currently hidden (e.g. folded Explorer tree). */
+  hidden?: boolean;
+  /** True while the place, roots, or folder(s) holding the target row are still loading. */
+  loading: boolean;
+  /** Ref to the container hosting the view's list/tree/columns (focused directly when empty). */
+  containerRef: { readonly current: HTMLElement | null };
+  /** Optional ref to the scroll container adjusted before querying virtualized rows (defaults to `containerRef`). */
+  scrollContainerRef?: { readonly current: HTMLElement | null };
+  /**
+   * Resolves the target row to focus once loaded:
+   * - `{ el }` if already in the DOM,
+   * - `{ scrollTop, query }` if virtualized so we scroll first and then query,
+   * - `null` when the folder is empty (focuses `container` itself).
+   */
+  resolveTarget: () => { el: HTMLElement } | { scrollTop: number; query: () => HTMLElement | null } | null;
+  /** Reactive dependencies triggering re-evaluation while waiting for load or choice. */
+  deps: readonly unknown[];
+}
+
+/**
+ * UX4, UX1: single unified desktop/tablet place-focus rule across Explorer, List, Tiles, and Columns.
+ * When Atoms draws a place (reload, enter folder, Back, or mouse/Space view switch), focus goes to:
+ * - the chosen row,
+ * - with no choice (or missing after load): the place's own row in Explorer, or the first row in other views,
+ * - in an empty folder: the list/tree/column container itself.
+ * Waits while the folder holding the target is still loading, and never steals focus if the person
+ * moved focus elsewhere in the meantime.
+ */
+export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
+  const wantFocus = pendingFocusChosen.value;
+  const wide = atomsWide.value;
+  const isSeeking = seeking.value;
+  const hasLevels = levels.value !== null;
+  const awaitingWay = way.value.length === 0 && typeof location !== "undefined" && location.pathname.startsWith("/atoms/");
+  const specRef = useRef(spec);
+  specRef.current = spec;
+  useEffect(() => {
+    if (!wantFocus || !wide || !pendingFocusChosen.value) return;
+    const { hidden, loading, containerRef, scrollContainerRef, resolveTarget } = specRef.current;
+    if (hidden) return;
+    const container = containerRef.current;
+    if (!canMovePlaceFocus(container)) {
+      pendingFocusChosen.value = false;
+      return;
+    }
+    if (isSeeking || !hasLevels || awaitingWay || loading) return;
+    if (container === null) return;
+
+    const target = resolveTarget();
+    pendingFocusChosen.value = false;
+
+    if (target === null) {
+      container.focus({ preventScroll: true });
+      return;
+    }
+    if ("el" in target) {
+      target.el.focus({ preventScroll: true });
+      target.el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      return;
+    }
+    const scroller = scrollContainerRef?.current ?? container;
+    scroller.scrollTop = target.scrollTop;
+    const focusAfterScroll = () => {
+      if (!canMovePlaceFocus(container)) return;
+      const el = target.query();
+      if (el !== null) el.focus({ preventScroll: true });
+      else container.focus({ preventScroll: true });
+    };
+    const immediate = target.query();
+    if (immediate !== null) {
+      immediate.focus({ preventScroll: true });
+    } else {
+      requestAnimationFrame(() => {
+        if (!canMovePlaceFocus(container)) return;
+        const el = target.query();
+        if (el !== null) el.focus({ preventScroll: true });
+        else requestAnimationFrame(focusAfterScroll);
+      });
+    }
+  }, [wantFocus, wide, isSeeking, hasLevels, awaitingWay, spec.hidden, spec.loading, ...spec.deps]);
 }
 
 /** Per-folder cache of the last known `atom.create` answer so switching views never flickers `+ New` or shifts `ⓘ`. */

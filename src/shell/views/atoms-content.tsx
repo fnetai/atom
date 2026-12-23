@@ -313,13 +313,12 @@ export function AtomsOpenSurface() {
   const { atoms } = currentFolderAtoms();
   const fileSiblings = atoms.filter(a => !isFolder(a));
   const { prev, next } = siblingNavOf(fileSiblings.length > 0 ? fileSiblings : atoms);
-  const folderPath = activeFolderPath(path);
-  const making = useNewFolder(folderPath);
-  const targetPath = target !== null ? [...folderPath, target] : folderPath;
+  const making = useNewFolder(path);
+  const targetPath = target !== null ? (path.at(-1)?.id === target.id ? path : [...path, target]) : path;
 
   return (
     <>
-      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} />
+      <AtomsBar path={path} canMake={making.may} onMake={making.open} />
       <AtomsBanners />
       {making.sheet}
       <div class="atoms-explorer open-surface">
