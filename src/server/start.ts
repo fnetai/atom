@@ -329,6 +329,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     await tidy(kernel, archives.files, archives.now(), archives.uploadMs);
     // #297: purge expired Bin entries (>30 days) on start in separate size-bounded transactions (DI14: zero idle timers).
     const clock = options.flows?.now ?? (() => Date.now());
+    gate.now = clock;
     await purgeExpiredBinOnStart(kernel, clock, log);
     // PT1, PT2: in-memory process records and OS tree follower (0 timers at idle, DI14).
     const processLedger = openProcessLedger();
@@ -531,7 +532,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         passiveAskerOf: passiveAsking,
         guard: (req, asker) => guarded(gate, req, asker),
       }),
-      appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked }),
+      appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked, now: clock }),
       protectedRoutes({ kernel, key: key.key, askerOf: asking, now: options.flows?.now ?? clock }),
       searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker), options.flows?.now, searchRate, agentReads),
       options.routes ?? {},
@@ -589,8 +590,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       cookie: () => gate.cookie,
       gateway: hosting,
       // SH8, SH9: what lies under an app's frame; SH14: whether a request of no origin carries an app's token.
-      frames: (req, path) => framed({ kernel, unpacked, origin: () => gate.origin }, req, path),
-      byApp: req => byApp(kernel, req),
+      frames: (req, path) => framed({ kernel, unpacked, origin: () => gate.origin, now: clock }, req, path),
+      byApp: req => byApp(kernel, req, clock()),
       // SH1: what is not the API at Atom's own names is the shell.
       shell: (req, path) => answerOfShell(shell, req, path),
       watch,

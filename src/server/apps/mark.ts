@@ -116,7 +116,12 @@ async function looked(at: Letting, scope: string, digest: string | null, said: A
 }
 
 /** Retire every `app:*` mark under an entry via `SH16` `forgetApp`. */
-async function retireEntryAppMarks(kernel: KernelWriter, entryId: string, by?: ReturnType<typeof askedBy>): Promise<void> {
+async function retireEntryAppMarks(
+  kernel: KernelWriter,
+  entryId: string,
+  manifest: readonly BuiltinAppSpec[],
+  by?: ReturnType<typeof askedBy>,
+): Promise<void> {
   const marks: Atom[] = [];
   for (let from: string | undefined = "app:"; ; ) {
     const names = await kernel.namesOfChildren(entryId, 1000, from);
@@ -132,14 +137,14 @@ async function retireEntryAppMarks(kernel: KernelWriter, entryId: string, by?: R
     from = names.at(-1);
   }
   for (const m of marks) {
-    await forgetApp(kernel, m.id);
+    await forgetApp(kernel, m.id, manifest);
     await kernel.remove(m.id, by);
   }
 }
 
 /** FL14: disable a built-in app at the entry level so it stays disabled across restarts, upgrades, and rollbacks. */
-async function disableBuiltin(kernel: KernelWriter, asker: Asker, entry: Atom): Promise<void> {
-  await retireEntryAppMarks(kernel, entry.id, askedBy(asker));
+async function disableBuiltin(kernel: KernelWriter, asker: Asker, entry: Atom, manifest: readonly BuiltinAppSpec[]): Promise<void> {
+  await retireEntryAppMarks(kernel, entry.id, manifest, askedBy(asker));
   const there = await kernel.child(entry.id, BUILTIN_DISABLED_MARK);
   const doc = { name: BUILTIN_DISABLED_MARK, type: MARK, disabled: true };
   if (there === null) await kernel.create({ parent_id: entry.id, doc }, askedBy(asker));
@@ -190,7 +195,7 @@ async function enableBuiltin(
       if (otherName === name) continue;
       const other = await kernel.child(entry.id, otherName);
       if (other !== null) {
-        await forgetApp(kernel, other.id);
+        await forgetApp(kernel, other.id, manifest, { keepEntryChoices: true });
         await kernel.remove(other.id, askedBy(asker));
       }
     }
@@ -200,7 +205,7 @@ async function enableBuiltin(
   const there = await kernel.child(entry.id, name);
   const doc = { name, type: MARK, opens: [...let_.opens], grants: [...let_.grants], defaults: [...let_.defaults], builtin: true };
   if (there !== null && (there.created_by !== null || there.updated_by !== null)) {
-    await forgetApp(kernel, there.id);
+    await forgetApp(kernel, there.id, manifest, { keepEntryChoices: true });
     await kernel.remove(there.id, askedBy(asker));
     await kernel.create({ parent_id: entry.id, doc });
   } else if (there === null) {
@@ -216,7 +221,7 @@ async function enableBuiltin(
       // retire existing consents/tokens cleanly by recreating the mark atom under a fresh ID.
       const grantsNarrowed = before === null || before.grants.some(g => !let_.grants.includes(g));
       if (grantsNarrowed) {
-        await forgetApp(kernel, there.id);
+        await forgetApp(kernel, there.id, manifest, { keepEntryChoices: true });
         await kernel.remove(there.id, askedBy(asker));
         await kernel.create({ parent_id: entry.id, doc });
       } else {
@@ -240,7 +245,7 @@ async function mark(
   if (let_ === null) {
     if (there === null) return;
     // SH16: every user's choices of it and consents to it go, so that a mark said again is asked for again.
-    await forgetApp(kernel, there.id);
+    await forgetApp(kernel, there.id, manifest);
     await kernel.remove(there.id, askedBy(asker));
     return;
   }
@@ -283,7 +288,7 @@ export function letOpen(at: Letting): Handler {
         if (asker.how === "session") await at.proof(req, asker.user, body);
         return await changing(at.kernel, asker, async tx => {
           const { scope, entry, version } = await asked(tx, asker, params);
-          if (isSeedBuiltinScope(scope)) await disableBuiltin(tx, asker, entry);
+          if (isSeedBuiltinScope(scope)) await disableBuiltin(tx, asker, entry, manifest);
           else await mark(tx, asker, entry, version, null, manifest);
           return answer(await shownWhole(tx, asker, scope, entry, version));
         });

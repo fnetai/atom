@@ -90,6 +90,8 @@ export interface ServeOptions {
 
 /** SH8, SH11: the paths under an app's frame, and the frame page's own script, which a page of no origin reaches without a token. */
 const FRAME_PATH = /^\/api\/v1\/apps\/([^/]+\/frames\/|frame\.js$)/;
+/** SH10, #297: session-only app lifecycle routes (open, spare, leave) refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
+const APP_SESSION_PATH = /^\/api\/v1\/apps\/(leave|[^/]+\/(open|spare))$/;
 /** AS5, AS7: session-only ask routes that refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const ASK_PATH = /^\/api\/v1\/(me\/asks(\/[^/]+)?|runs\/[^/]+\/answer)$/;
 /** AC1 to AC5, AG13, PT6, PT7: Activity routes and manual cancel route refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
@@ -479,7 +481,8 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     const prefsPath = fromNowhere && PREFS_PATH.test(pathname);
     const protectedPath = fromNowhere && PROTECTED_PATH.test(pathname);
     const binPath = fromNowhere && BIN_PATH.test(pathname);
-    if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath || heldCallPath || prefsPath || protectedPath || binPath) return failure("request.forged", { Vary: "Origin" });
+    const appSessionPath = fromNowhere && APP_SESSION_PATH.test(pathname);
+    if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath || heldCallPath || prefsPath || protectedPath || binPath || appSessionPath) return failure("request.forged", { Vary: "Origin" });
     const byApp = fromNowhere && !framePath && !watchPath && req.method !== "OPTIONS" && ((await options.byApp?.(req)) ?? false);
     if (fromNowhere && !framePath && req.method !== "OPTIONS" && !byApp) return failure("request.forged", { Vary: "Origin" });
 

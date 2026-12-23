@@ -10,18 +10,20 @@ import { answer, type Handler } from "../serve";
 import { chainOf, typeNamed } from "../types/read";
 import { choices } from "./consent";
 import { manifestFor } from "./builtin";
-import { allApps, appById, type App } from "./marks";
+import { allApps, appById, compareVersionsDesc, type App } from "./marks";
 import { PACKAGE } from "./said";
 
-/** SH7: an app as it is listed. */
+/** SH7, #297: an app as it is listed (includes `entry` for per-app choices and `builtin` for verified shipped built-ins). */
 function shown(app: App): Record<string, unknown> {
   return {
     id: app.mark.id,
+    entry: app.entry.id,
     name: app.entry.name,
     scope: app.scope.name,
     version: app.version.name,
     opens: app.let.opens,
     grants: app.let.grants,
+    builtin: app.let.builtin === true,
     icon: app.said.icon === undefined ? null : `/api/v1/apps/${app.mark.id}/icon`,
   };
 }
@@ -33,21 +35,54 @@ async function typesOf(kernel: KernelReader, atom: Atom): Promise<string[]> {
 }
 
 /**
- * SH12, FL14: of the apps that open the atom's type or one it extends, the nearest type's first; among one type's, the
- * user's own choice (SH15), then the administrator's default, then the built-in default (FL14), then the one let first,
- * by the time of its mark and then by its id.
+ * SH12, FL14, #297: of the apps that open the atom's type or one it extends, the nearest type's first; among one type's, the
+ * user's own choice (SH15, per-app by entry ID or legacy mark ID), then the administrator's default, then the built-in default (FL14),
+ * then the one let first; when two versions of the same app are allowed at once, the newest version comes first.
  */
 export async function appsFor(kernel: KernelReader, apps: App[], atom: Atom, chosen: ReadonlyMap<string, string> = new Map()): Promise<App[]> {
   const ordered: App[] = [];
   for (const type of await typesOf(kernel, atom)) {
     const these = apps.filter(app => app.let.opens.includes(type) && !ordered.includes(app));
-    these.sort((a, b) => rank(a, type) - rank(b, type) || a.mark.created_at.localeCompare(b.mark.created_at) || Buffer.compare(Buffer.from(a.mark.id), Buffer.from(b.mark.id)));
+    // Compute per-entry earliest (created_at, id) within each rank so the comparator is a strict weak ordering
+    // (entries never split or form cycles when multiple versions of one app tie with another app).
+    const earliest = new Map<string, { at: string; id: string }>();
+    for (const app of these) {
+      const key = `${rank(app, type)}:${app.entry.id}`;
+      const cur = earliest.get(key);
+      if (
+        cur === undefined ||
+        app.mark.created_at < cur.at ||
+        (app.mark.created_at === cur.at && Buffer.compare(Buffer.from(app.mark.id), Buffer.from(cur.id)) < 0)
+      ) {
+        earliest.set(key, { at: app.mark.created_at, id: app.mark.id });
+      }
+    }
+    these.sort((a, b) => {
+      const ra = rank(a, type);
+      const rb = rank(b, type);
+      if (ra !== rb) return ra - rb;
+      if (a.entry.id !== b.entry.id) {
+        const ea = earliest.get(`${ra}:${a.entry.id}`)!;
+        const eb = earliest.get(`${rb}:${b.entry.id}`)!;
+        const atDiff = ea.at.localeCompare(eb.at);
+        if (atDiff !== 0) return atDiff;
+        const idDiff = Buffer.compare(Buffer.from(ea.id), Buffer.from(eb.id));
+        if (idDiff !== 0) return idDiff;
+        return Buffer.compare(Buffer.from(a.entry.id), Buffer.from(b.entry.id));
+      }
+      const vDiff = compareVersionsDesc(a.version.name, b.version.name);
+      if (vDiff !== 0) return vDiff;
+      const tDiff = b.mark.created_at.localeCompare(a.mark.created_at);
+      if (tDiff !== 0) return tDiff;
+      return Buffer.compare(Buffer.from(a.mark.id), Buffer.from(b.mark.id));
+    });
     ordered.push(...these);
   }
   return ordered;
 
   function rank(app: App, type: string): number {
-    if (chosen.get(type) === app.mark.id) return 0;
+    const pick = chosen.get(type);
+    if (pick === app.entry.id || pick === app.mark.id) return 0;
     if (app.let.defaults.includes(type)) return app.let.builtin === true ? 2 : 1;
     return 3;
   }

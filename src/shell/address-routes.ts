@@ -7,7 +7,7 @@ import { activeAsk, activeAskGone, asksList, loadAsks } from "./asks";
 import { clearAskDraftsForRun, fetchAskById } from "./asks-more";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { focusViewTitle } from "./live";
-import { activity, activityTitle, asking, gatewayId, inspecting, looking, me, notice, opened, seeking, site, way, type AtomSeen } from "./state";
+import { activity, activityTitle, asking, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, opened, seeking, site, way, type AtomSeen } from "./state";
 import { ASK_LINK_GONE, LINK_GONE, said } from "./words";
 
 /**
@@ -225,6 +225,7 @@ export function leaveRevokedApp(atom: AtomSeen, message: string): void {
   const now = _nav.stepOf(history.state);
   const nowPos = _nav.nowPos();
   const prev = _nav.trail.get(nowPos - 1);
+  closeShownFrameImmediate();
   opened.value = null;
   inspecting.value = false;
   looking.value = false;

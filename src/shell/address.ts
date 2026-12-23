@@ -11,7 +11,7 @@ import { nameOf } from "./names";
 import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
-import { activity, activityTitle, asking, chosenApp, finding, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, vaultSecret, way, youAgent, youAgentTitle, type ActivityTab, type AtomSeen } from "./state";
+import { activity, activityTitle, asking, cancelOpeningsIfLoaded, chosenApp, finding, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, vaultSecret, way, youAgent, youAgentTitle, type ActivityTab, type AtomSeen } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 
 /** A view an address says. */
@@ -207,6 +207,7 @@ export function up(view: View, slide?: boolean): void {
 /** Goes back a step where this one is of the history, else to the view with no such step. */
 export function closeStep(): void {
   settle();
+  cancelOpeningsIfLoaded();
   if (stepped(stepOf(history.state))) history.back();
   else void show(here(), {});
 }
@@ -250,7 +251,10 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
   finding.value = false;
   notice.value = null;
   if (view?.place !== "home") chosenApp.value = null;
-  if (step.app === undefined || opened.value?.app.id !== step.app) opened.value = null;
+  if (step.app === undefined || opened.value?.app.id !== step.app) {
+    if (step.app === undefined) cancelOpeningsIfLoaded();
+    opened.value = null;
+  }
   if (view === null) {
     history.replaceState({ pos: position }, "", "/");
     view = { place: "home" };
@@ -520,6 +524,7 @@ export function follow(): void {
 /** Clears the in-memory history trail and invalidates any in-flight `show`/`reopen` on sign-out (SC3). */
 export function forgetTrail(): void {
   showing++;
+  cancelOpeningsIfLoaded();
   trail.clear();
   pendingLiveNotice = null;
   suppressNextMove = false;

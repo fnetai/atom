@@ -44,7 +44,7 @@ Options:
   --image <tag>         Linux Docker image tag (default: atom-preflight:bun${bunVersion})
   --build-image         Rebuild the Linux preflight image from scripts/preflight/Dockerfile
   --vm <name>           Parallels Windows VM name for the windows seam (default: Windows 11)
-  --pg                  Also run gated PostgreSQL kernel tests (bun run test:cluster postgres.test.ts)
+  --pg                  Also run gated PostgreSQL tests (postgres.test.ts + bin-copy.test.ts)
   --cluster             Also run full gated PostgreSQL + multi-replica cluster suite
   --json                Print the full JSON report after the summary
   -h, --help            Show this help
@@ -360,7 +360,10 @@ async function runWindowsSeam(opts: PreflightOptions, cleanupHooks: Set<() => Pr
 }
 
 async function runGatedClusterLeg(mode: "pg" | "cluster"): Promise<GatedLegResult> {
-  const args = mode === "pg" ? ["run", "test:cluster", "src/kernel/postgres.test.ts"] : ["run", "test:cluster"];
+  const args =
+    mode === "pg"
+      ? ["run", "test:cluster", "src/kernel/postgres.test.ts", "src/server/bin-copy.test.ts"]
+      : ["run", "test:cluster"];
   process.stderr.write(`[${mode}] running bun ${args.join(" ")}...\n`);
   const res = await runSimple(["bun", ...args], { streamStderr: true, trackChild: true });
   const parsed = parseBunTestOutput(`${res.stdout}\n${res.stderr}`);

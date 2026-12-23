@@ -341,8 +341,9 @@ export async function syncBuiltinApps(
               toRetire.push({ id: mark.id, forged });
             }
           }
+          const willSyncEntry = genuineScope && !entryDisabled && manifest.some(s => s.name === entry.name);
           for (const item of toRetire) {
-            await forgetApp(tx, item.id);
+            await forgetApp(tx, item.id, manifest, { keepEntryChoices: willSyncEntry && !item.forged });
             await tx.remove(item.id);
             if (item.forged) purged++;
             else retired++;

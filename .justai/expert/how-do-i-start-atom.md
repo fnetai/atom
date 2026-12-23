@@ -824,11 +824,14 @@ curl -s -X PUT -H "$J" -H "cookie: $C" -H "x-atom-guard: $GU" -H "origin: $O" \
 rm h.txt s.json
 ```
 
-`GET /api/v1/apps` then lists it. In the shell, an empty folder chosen in Atoms has "Open in
-folders": it opens in a frame of its own, with a band above it naming the app, and `run` is
-given `{ atom, token, api }`; the token reads that folder with `Authorization: Bearer`, and
-nothing else. A folder that holds atoms asks first whether the app may read what lies below
-it. Tried so on 2026-12-13, in a browser with no window.
+`GET /api/v1/apps` then lists it. In the shell, a folder chosen in Atoms has "Open in
+folders": because the shell opens apps read-first (`mode: "read"`), an outside app asks for
+consent once for the folder or its parent (`SH13`), then opens in a frame of its own with a
+band above it naming the app, and `run` is given `{ atom, mode: "read", token, api }`; the
+token reads that folder with `Authorization: Bearer`, and nothing else (verified shipped
+built-in apps open with single-atom `exact: true` tokens without a consent prompt, and show an
+outer `Edit` button in the shell when writable, `SH10`). Tried so on 2026-12-13, in a browser
+with no window.
 
 ## Trying the record of changes
 

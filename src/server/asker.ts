@@ -4,12 +4,14 @@
 import { AtomError, type Asked, type Atom, type Id } from "../../contract/model";
 import type { KernelReader, KernelWriter, WriteTx } from "../kernel/kernel";
 
-/** A33: what a token may do: the permissions it names, and, when it names atoms, only on them and below them. */
+/** A33, #297: what a token may do: the permissions it names, and, when it names atoms, only on them (and below them unless `exact: true`). */
 export interface Scope {
   /** The token's atom, under `tokens`. */
   token: Id;
   permissions: readonly string[];
   atoms: readonly Id[] | null;
+  /** #297 (SH10): when true, `atoms` names those exact atoms alone — never their descendants. */
+  exact?: boolean;
 }
 
 export interface Asker {
@@ -113,7 +115,9 @@ export async function within(
   if (atom === null) return false;
   const asked = atom.system && permission.startsWith("atom.") ? `system.${permission.slice(5)}` : permission;
   if (!scope.permissions.includes(asked)) return false;
-  return scope.atoms === null || (await below(kernel, scope.atoms, atom, seen));
+  if (scope.atoms === null) return true;
+  if (scope.exact === true) return scope.atoms.includes(atom.id);
+  return await below(kernel, scope.atoms, atom, seen);
 }
 
 /** Whether the atom is one of these or lies below one of them; what was found on the way is kept in `seen`. */

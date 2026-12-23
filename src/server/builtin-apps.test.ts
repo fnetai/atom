@@ -1416,11 +1416,13 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
 
   /** Evaluates JS inside the currently mounted sandboxed `.app-frame` (OOPIF or same-process frame) via CDP. */
   async function evalInAppFrame<T>(expression: string): Promise<T> {
+    const shownSrc = await page.evaluate<string | null>(`document.querySelector("iframe.app-frame")?.src ?? null`);
+    if (!shownSrc) throw new Error("No shown sandboxed app iframe found");
     // Sandboxed `origin: null` iframes run as out-of-process iframe targets (OOPIFs) in Chrome.
     const { targetInfos } = (await page.send("Target.getTargets")) as {
       targetInfos: Array<{ targetId: string; type: string; url: string }>;
     };
-    const iframeTarget = targetInfos.find(t => t.type === "iframe" && t.url.includes("/api/v1/apps/"));
+    const iframeTarget = targetInfos.find(t => t.type === "iframe" && t.url === shownSrc);
     if (iframeTarget) {
       const { sessionId } = (await page.send("Target.attachToTarget", { targetId: iframeTarget.targetId, flatten: true })) as { sessionId: string };
       try {
@@ -1441,7 +1443,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     const tree = (await page.send("Page.getFrameTree")) as {
       frameTree: { childFrames?: Array<{ frame: { id: string; url: string } }> };
     };
-    const appFrame = (tree.frameTree.childFrames ?? []).find(f => f.frame.url.includes("/api/v1/apps/"));
+    const appFrame = (tree.frameTree.childFrames ?? []).find(f => f.frame.url === shownSrc);
     if (!appFrame) throw new Error("No sandboxed app iframe found");
     const world = (await page.send("Page.createIsolatedWorld", {
       frameId: appFrame.frame.id,
@@ -1471,15 +1473,21 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     return false;
   }
 
-  async function openAtomInShellApp(atomId: Id, buttonPrefix: string, expectConsent: boolean): Promise<void> {
+  async function openAtomInShellApp(atomId: Id, buttonPrefix: string, enterEdit: boolean): Promise<void> {
     await page.go(`${atom.origin}/atoms/${atomId}`);
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith(${JSON.stringify(buttonPrefix)}))`)).toBe(true);
     expect(await page.press(buttonPrefix)).toBe(true);
-    if (expectConsent) {
-      expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Allow"))`)).toBe(true);
-      expect(await page.press("Allow")).toBe(true);
-    }
+    // #297 (SH10, FL14): verified shipped built-in apps open in read mode with no consent sheet.
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
+    expect(await page.evaluate<boolean>(`!document.querySelector(".consent-actions")`)).toBe(true);
+    if (enterEdit) {
+      const readSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
+      expect(await page.until(`[...document.querySelectorAll(".top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+      expect(await page.press("Edit")).toBe(true);
+      expect(await page.until(`document.querySelector("iframe.app-frame")?.src && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(readSrc)}`)).toBe(true);
+    } else {
+      expect(await page.evaluate<boolean>(`![...document.querySelectorAll(".top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+    }
     expect(await untilInAppFrame(`document.querySelector("textarea") && document.querySelector("[data-role='save']")`)).toBe(true);
   }
 
@@ -1630,7 +1638,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
   test("FL15: read-only mode hides Save and locks textarea when caller lacks atom.edit, and load failure shows error + Try again (never Read only)", async () => {
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await signInBrowser("reader@atom.test", USER_PASS);
-    await openAtomInShellApp(readOnlyFileId, "Open in Text", true);
+    await openAtomInShellApp(readOnlyFileId, "Open in Text", false);
     expect(await untilInAppFrame(`document.querySelector("[data-role='readonly-badge']")?.hidden === false`)).toBe(true);
 
     const state = await evalInAppFrame<{ readOnly: boolean; saveHidden: boolean; text: string }>(`({

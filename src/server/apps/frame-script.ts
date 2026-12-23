@@ -24,9 +24,11 @@ export const FRAME_SCRIPT_TEXT = `// SH11: Atom's frame page's own script. It ru
     const run = typeof made === "function" ? made : made.run;
     ran = await run(props);
   };
-  // Closing the app: what it gave back to stop is called before the frame goes.
-  window.addEventListener("pagehide", () => {
-    if (ran && typeof ran.dispose === "function") ran.dispose();
+  // Closing the app: what it gave back to stop (a plain function or an object with dispose) is called when the page is really leaving (not bfcache persisted).
+  window.addEventListener("pagehide", event => {
+    if (event && event.persisted) return;
+    if (typeof ran === "function") ran();
+    else if (ran && typeof ran.dispose === "function") ran.dispose();
   });
   window.parent.postMessage({ atom: "frame" }, "*", [channel.port2]);
 })();

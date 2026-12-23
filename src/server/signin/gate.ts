@@ -50,6 +50,8 @@ export interface Gate {
   onOwnerSetup?: (userId: Id) => void;
   /** DI5: optional operational logger (metadata-only, never secrets/keys/user-authored names). */
   log?: Log;
+  /** Optional clock override for deterministic token expiry tests (defaults to `Date.now`). */
+  now?: () => number;
 }
 
 /** OW2: a waiting welcome link, good once for ten minutes. */

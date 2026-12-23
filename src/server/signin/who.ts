@@ -73,11 +73,12 @@ export async function recordTokenAsker(
     );
     await countAgentCall(kernel, asker);
   } else {
-    const { permissions, atoms } = found.token.doc;
+    const { permissions, atoms, exact } = found.token.doc;
     const scope: Scope = {
       token: found.token.id,
       permissions: Array.isArray(permissions) ? permissions.map(String) : [],
       atoms: Array.isArray(atoms) ? atoms.map(String) : null,
+      ...(exact === true ? { exact: true } : {}),
     };
     asker = recordAsker({ user: found.user.id, how: "token" as const, scope }, found.token);
   }
@@ -88,14 +89,15 @@ export async function recordTokenAsker(
 /** A31 to A33: the user of a token, with what the token may do. */
 async function bearer(gate: Gate, text: string, quiet = false): Promise<Asker> {
   const { kernel } = gate;
-  const found = await kernel.reading(tx => tokenOf(tx, text));
+  const now = (gate.now ?? Date.now)();
+  const found = await kernel.reading(tx => tokenOf(tx, text, now));
   if (found.state === "unknown") throw new AtomError("token.unknown");
   if (found.state === "ended") {
     await endFound(kernel, found);
     throw new AtomError("token.ended", found.agentStopped ? "agent.stopped" : undefined);
   }
   // SH10, SH16: an app's token stands while its session is on and its app is an app.
-  if (typeof found.token.doc.app === "string" && !(await kernel.reading(tx => appTokenStands(tx, found.token, manifestFor(kernel))))) {
+  if (typeof found.token.doc.app === "string" && !(await kernel.reading(tx => appTokenStands(tx, found.token, manifestFor(kernel), now)))) {
     // SH10: an app's token that ended is removed, with its frame; none is kept ended.
     const owner = found.user.id;
     await kernel.transaction(tx => forget(tx, owner, found.token));
@@ -145,7 +147,17 @@ export async function me(gate: Gate, asker: Asker, local = false, kernel: Kernel
         atoms.push(atom === null ? { id } : { id, name: atom.name });
       }
     }
-    return answer({ ...base, token: { id: token.id, name: token.doc.label, ends: token.doc.ends, permissions: scope.permissions, atoms } });
+    return answer({
+      ...base,
+      token: {
+        id: token.id,
+        name: token.doc.label,
+        ends: token.doc.ends,
+        permissions: scope.permissions,
+        atoms,
+        ...(scope.exact === true ? { exact: true } : {}),
+      },
+    });
   }
   if (asker.how !== "session") return answer(base);
   const session = await kernel.byUrn(`session/${asker.session}`);

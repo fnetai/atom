@@ -427,10 +427,12 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
   }
 
   async function evalInAppFrame<T>(expression: string): Promise<T> {
+    const shownSrc = await page.evaluate<string | null>(`document.querySelector("iframe.app-frame")?.src ?? null`);
+    if (!shownSrc) throw new Error("No shown sandboxed app iframe found");
     const { targetInfos } = (await page.send("Target.getTargets")) as {
       targetInfos: Array<{ targetId: string; type: string; url: string }>;
     };
-    const iframeTarget = targetInfos.find(t => t.type === "iframe" && t.url.includes("/api/v1/apps/"));
+    const iframeTarget = targetInfos.find(t => t.type === "iframe" && t.url === shownSrc);
     if (iframeTarget) {
       const { sessionId } = (await page.send("Target.attachToTarget", { targetId: iframeTarget.targetId, flatten: true })) as { sessionId: string };
       try {
@@ -450,7 +452,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     const tree = (await page.send("Page.getFrameTree")) as {
       frameTree: { childFrames?: Array<{ frame: { id: string; url: string } }> };
     };
-    const appFrame = (tree.frameTree.childFrames ?? []).find(f => f.frame.url.includes("/api/v1/apps/"));
+    const appFrame = (tree.frameTree.childFrames ?? []).find(f => f.frame.url === shownSrc);
     if (!appFrame) throw new Error("No sandboxed app iframe found");
     const world = (await page.send("Page.createIsolatedWorld", {
       frameId: appFrame.frame.id,
@@ -480,15 +482,21 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     return false;
   }
 
-  async function openMarkdownNote(atomId: Id, expectConsent: boolean): Promise<void> {
+  async function openMarkdownNote(atomId: Id, enterEdit: boolean): Promise<void> {
     await page.go(`${atom.origin}/atoms/${atomId}`);
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Markdown"))`)).toBe(true);
     expect(await page.press("Open in Markdown")).toBe(true);
-    if (expectConsent) {
-      expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Allow"))`)).toBe(true);
-      expect(await page.press("Allow")).toBe(true);
-    }
+    // #297 (SH10, FL14): verified shipped built-in apps open in read mode with no consent sheet.
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
+    expect(await page.evaluate<boolean>(`!document.querySelector(".consent-actions")`)).toBe(true);
+    if (enterEdit) {
+      const readSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
+      expect(await page.until(`[...document.querySelectorAll(".top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+      expect(await page.press("Edit")).toBe(true);
+      expect(await page.until(`document.querySelector("iframe.app-frame")?.src && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(readSrc)}`)).toBe(true);
+    } else {
+      expect(await page.evaluate<boolean>(`![...document.querySelectorAll(".top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+    }
     expect(await waitFor(`!!document.querySelector('.cm-editor') && !!document.querySelector('[data-role="preview-content"]')`, 8000)).toBe(true);
   }
 
@@ -953,7 +961,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
 
     // 3. Read-only user (`atom.get` only): Save hidden, Read only badge shown, Fields disabled.
     await signInBrowser("md-reader@atom.test", USER_PASS);
-    await openMarkdownNote(readOnlyNoteId, true);
+    await openMarkdownNote(readOnlyNoteId, false);
     expect(
       await waitFor(`!document.querySelector('[data-role="readonly-badge"]').hidden && document.querySelector('[data-role="save"]').hidden`),
     ).toBe(true);

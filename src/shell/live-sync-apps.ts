@@ -9,7 +9,7 @@ import { firstLevel, levels, mineOnly } from "./first-level";
 import { sameAtom, scheduleRefresh } from "./live";
 import { mergeWay, nearestSurviving, refreshWay } from "./live-sync";
 import { nameOf } from "./names";
-import { asking, me, notice, opened, place, way, type App, type AtomSeen } from "./state";
+import { asking, closeShownFrameImmediate, me, notice, opened, place, way, type App, type AtomSeen } from "./state";
 import { asWords } from "./wording";
 import { appGone, VIEW_GONE } from "./common-words";
 
@@ -48,6 +48,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean)
     const closeGoneAtom = async () => {
       // SH11, LV7: dispose the frame immediately once atom removal/revocation is confirmed.
       const prevAncestors = way.value.slice(0, -1);
+      closeShownFrameImmediate();
       opened.value = null;
       const res = await nearestSurviving(prevAncestors, who);
       if (me.value?.id !== who) return;
@@ -161,7 +162,7 @@ export function refreshConsent(who: string): void {
       else if (pRes.status === 404 || pRes.status === 403) freshParent = undefined;
     }
     if (!sameAtom(still.atom, freshAtom) || !sameAtom(still.app, match) || !sameAtom(still.parent, freshParent)) {
-      asking.value = { app: match, atom: freshAtom, parent: freshParent };
+      asking.value = { app: match, atom: freshAtom, parent: freshParent, mode: still.mode };
     }
   });
 }

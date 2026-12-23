@@ -26,13 +26,17 @@ export interface AtomSeen {
   revision?: number;
 }
 
+export type OpenMode = "read" | "edit";
+
 export interface App {
   id: string;
+  entry?: string;
   scope: string;
   name: string;
   version: string;
   icon?: string;
   grants: string[];
+  builtin?: boolean;
 }
 
 export interface Opened {
@@ -42,6 +46,8 @@ export interface Opened {
   back: string;
   frame: string;
   token: string;
+  mode?: OpenMode;
+  can_edit?: boolean;
 }
 
 export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "activity" | "vault" | "you";
@@ -97,8 +103,12 @@ export const tries = signal(0);
 export const scrollTo = signal<Scrolls | null>(null);
 /** The app an atom is open in. */
 export const opened = signal<Opened | null>(null);
+/** SH9: whether the permanent frame host currently holds a warm spare iframe (keeps `apps` live watch subscribed). */
+export const hasSpare = signal(false);
+/** SH8, SH11: frame URL of the active opening when a second load tore it down. */
+export const frameLeft = signal<string | null>(null);
 /** A consent the shell asks for, in a sheet (SH13). */
-export const asking = signal<{ app: App; atom: AtomSeen; parent: AtomSeen | undefined } | null>(null);
+export const asking = signal<{ app: App; atom: AtomSeen; parent: AtomSeen | undefined; mode?: OpenMode } | null>(null);
 /** The apps available to who signed in (SH7, SC7): shared by Home and ⌘K. */
 export const apps = signal<App[] | null>(null);
 /** Whether the ⌘K search box is open (SC6). */
@@ -135,8 +145,39 @@ export function closeFind(): void {
   finding.value = false;
 }
 
+/** SH4: zero-overhead lazy hook bridge for `frame-host.ts` and `opening.ts` so Home never pulls them in. */
+export interface FrameLifecycleHooks {
+  teardown?: () => void;
+  closeShownImmediate?: () => void;
+  syncSpare?: (listed: readonly App[]) => void;
+  cancelOpenings?: () => void;
+}
+const frameHooks: FrameLifecycleHooks = {};
+
+export function registerFrameHooks(hooks: FrameLifecycleHooks): void {
+  Object.assign(frameHooks, hooks);
+}
+
+export function teardownFramesIfLoaded(): void {
+  frameHooks.teardown?.();
+}
+
+export function closeShownFrameImmediate(): void {
+  frameHooks.closeShownImmediate?.();
+}
+
+export function syncSpareWithAppsIfLoaded(listed: readonly App[]): void {
+  frameHooks.syncSpare?.(listed);
+}
+
+export function cancelOpeningsIfLoaded(): void {
+  frameHooks.cancelOpenings?.();
+}
+
 /** Forgets all of who was signed in: nothing of one user is drawn for the next in the same tab. */
 export function forget(): void {
+  frameHooks.cancelOpenings?.();
+  frameHooks.teardown?.();
   me.value = null;
   place.value = "home";
   way.value = [];
@@ -151,6 +192,8 @@ export function forget(): void {
   inspecting.value = false;
   looking.value = false;
   opened.value = null;
+  hasSpare.value = false;
+  frameLeft.value = null;
   asking.value = null;
   apps.value = null;
   finding.value = false;
