@@ -204,7 +204,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
 
     const appsRes = await req(atom, "GET", "/api/v1/apps", { session: admin });
     const textApp = (appsRes.body.apps as Array<{ id: Id; scope: string; name: string; version: string }>).find(
-      a => a.scope === "@avioos" && a.name === "text",
+      a => a.scope === "@avioos" && a.name === "editor",
     )!;
     textAppId = textApp.id;
     textAppVersion = textApp.version;
@@ -414,11 +414,11 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
 
   test("SH8, SH9 + modulepreload + focus: load count === 1 through spare -> shown -> retiring, 1 network hit to entry, zero pre-prop execution, focus not stolen", async () => {
     await page.go(`${atom.origin}/atoms/${doc1}`);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
     await installProbes();
 
-    // 1. Open doc1 in built-in @avioos/text (read mode, no consent, focus NOT stolen into iframe).
-    expect(await page.press("Open in Text")).toBe(true);
+    // 1. Open doc1 in built-in @avioos/editor (read mode, no consent, focus NOT stolen into iframe).
+    expect(await page.press("Open in Editor")).toBe(true);
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
     // Focus stays outside the iframe on mode: "read"!
     expect(await page.evaluate<boolean>(`document.activeElement?.tagName !== "IFRAME"`)).toBe(true);
@@ -433,7 +433,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
       spareSrc,
       `({
         children: document.getElementById("atom-app")?.children.length ?? -1,
-        entryResources: performance.getEntriesByType("resource").filter(r => r.name.includes("/frames/") && r.name.endsWith(".js")).length,
+        entryResources: performance.getEntriesByType("resource").filter(r => r.name.includes("/frames/") && r.name.endsWith("/index.js")).length,
       })`,
     );
     expect(spareProbe.children).toBe(0);
@@ -444,18 +444,18 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
 
     // 2. Open doc2 -> adopts `__spare1` in place (`spare -> shown`) WITHOUT moving or reloading it!
     await goToAtom(doc2);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);
-    expect(await page.press("Open in Text")).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
+    expect(await page.press("Open in Editor")).toBe(true);
     expect(await page.until(`document.querySelector("iframe.app-frame") === window.__spare1`)).toBe(true);
     expect(await page.evaluate<string>(`window.__spare1.dataset.testLoads`)).toBe("1");
 
     // Verify modulepreload cache hit: after adoption and full app mount inside `__spare1`, entry JS resource count is STILL 1!
     expect(
-      await waitUntil(async () => (await evalInFrameBySrc<string>(spareSrc, `document.querySelector("textarea")?.value ?? ""`)) === "two"),
+      await waitUntil(async () => (await evalInFrameBySrc<string>(spareSrc, `document.querySelector('[data-role="read-text"]')?.textContent ?? ""`)) === "two"),
     ).toBe(true);
     const afterAdoptEntryCount = await evalInFrameBySrc<number>(
       spareSrc,
-      `performance.getEntriesByType("resource").filter(r => r.name.includes("/frames/") && r.name.endsWith(".js")).length`,
+      `performance.getEntriesByType("resource").filter(r => r.name.includes("/frames/") && r.name.endsWith("/index.js")).length`,
     );
     expect(afterAdoptEntryCount).toBe(1);
 
@@ -484,15 +484,15 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
 
   test("SH8, SH11: navigating away and back via bfcache (pageshow.persisted === true) keeps the same <iframe>, load count 1, visible text, and working Edit", async () => {
     await page.go(`${atom.origin}/atoms/${doc1}`);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
     await installProbes();
 
-    expect(await page.press("Open in Text")).toBe(true);
+    expect(await page.press("Open in Editor")).toBe(true);
     expect(await page.until(`document.querySelector("iframe.app-frame")?.dataset.testLoads === "1"`)).toBe(true);
     expect(await page.until(`document.querySelector("iframe.app-frame-spare")?.dataset.testLoads === "1"`)).toBe(true);
     const frameSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
     expect(
-      await waitUntil(async () => (await evalInFrameBySrc<string>(frameSrc, `document.querySelector("textarea")?.value ?? ""`)) === "one"),
+      await waitUntil(async () => (await evalInFrameBySrc<string>(frameSrc, `document.querySelector('[data-role="read-text"]')?.textContent ?? ""`)) === "one"),
     ).toBe(true);
 
     // Record the mounted iframe and hook `pageshow` before navigating away in the same tab.
@@ -516,13 +516,13 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     // Same <iframe> element, load count still 1, text still visible, and Edit still opens!
     expect(await page.evaluate<boolean>(`document.querySelector("iframe.app-frame") === window.__bfEl`)).toBe(true);
     expect(await page.evaluate<string>(`window.__bfEl.dataset.testLoads`)).toBe("1");
-    expect(await evalInFrameBySrc<string>(frameSrc, `document.querySelector("textarea")?.value ?? ""`)).toBe("one");
+    expect(await evalInFrameBySrc<string>(frameSrc, `document.querySelector('[data-role="read-text"]')?.textContent ?? ""`)).toBe("one");
 
     expect(await page.press("Edit")).toBe(true);
     expect(await page.until(`!!document.querySelector("iframe.app-frame") && document.querySelector("iframe.app-frame") !== window.__bfEl`)).toBe(true);
     const editSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
     expect(
-      await waitUntil(async () => (await evalInFrameBySrc<string>(editSrc, `document.querySelector("textarea")?.value ?? ""`)) === "one"),
+      await waitUntil(async () => (await evalInFrameBySrc<string>(editSrc, `document.querySelector(".cm-content")?.textContent ?? ""`)) === "one"),
     ).toBe(true);
   }, 30_000);
 
@@ -590,7 +590,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
 
   test("SH10 openSeq cancellation: holding back 1st of 3 openings lets 3rd win and leaves dropped 1st frame", async () => {
     await goToAtom(doc1);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
     await installProbes();
 
     // Wrap fetch to hold back /open for doc1 until after doc3 is shown.
@@ -621,23 +621,23 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     })()`);
 
     // 1. Trigger open of doc1 (its /open response is held back).
-    expect(await page.press("Open in Text")).toBe(true);
+    expect(await page.press("Open in Editor")).toBe(true);
     expect(await page.until(`!!window.__releaseFirst`)).toBe(true);
 
-    // 2. Navigate to doc2 and click Open in Text, then immediately to doc3 and click Open in Text.
+    // 2. Navigate to doc2 and click Open in Editor, then immediately to doc3 and click Open in Editor.
     await goToAtom(doc2);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);
-    expect(await page.press("Open in Text")).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
+    expect(await page.press("Open in Editor")).toBe(true);
 
     await goToAtom(doc3);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);
-    expect(await page.press("Open in Text")).toBe(true);
-    expect(await page.until(`document.querySelector(".band-note")?.textContent?.includes("doc3.txt")`)).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
+    expect(await page.press("Open in Editor")).toBe(true);
+    expect(await page.until(`document.querySelector(".band-title")?.textContent?.includes("doc3.txt")`)).toBe(true);
 
     // 3. Now release the held 1st /open response -> doc3 MUST remain shown AND leave MUST be called for doc1's frame!
     await page.evaluate(`window.__releaseFirst()`);
     expect(await page.until(`window.__leaves.includes(window.__heldFirstFrame)`)).toBe(true);
-    expect(await page.evaluate<boolean>(`document.querySelector(".band-note")?.textContent?.includes("doc3.txt") === true`)).toBe(true);
+    expect(await page.evaluate<boolean>(`document.querySelector(".band-title")?.textContent?.includes("doc3.txt") === true`)).toBe(true);
 
     // Restore original fetch.
     await page.evaluate(`window.fetch = window.__origFetch`);
@@ -696,7 +696,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(await waitUntil(() => atom.watch.watchCount > beforeWatch && atom.watch.openCount >= 1, 10_000)).toBe(true);
     // Open doc1 to warm a spare (stay in the same SPA session so live WS and fetch hooks stay intact).
     await goToAtom(doc1);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
     await page.evaluate(`(() => {
       window.__sparePosts = 0;
       const base = window.__origFetch ?? window.fetch.bind(window);
@@ -707,7 +707,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
         return base(input, init);
       };
     })()`);
-    expect(await page.press("Open in Text")).toBe(true);
+    expect(await page.press("Open in Editor")).toBe(true);
     expect(await page.until(`!!document.querySelector("iframe.app-frame-spare")`)).toBe(true);
 
     // Simulate document.hidden === true: existing spare MUST stay!
@@ -722,28 +722,28 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
 
     // Consume the existing spare while hidden -> NO new /spare request may be sent while hidden!
     await page.evaluate(`history.pushState(null, "", ${JSON.stringify(`/atoms/${doc2}`)}); dispatchEvent(new PopStateEvent("popstate"));`);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);
-    expect(await page.press("Open in Text")).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
+    expect(await page.press("Open in Editor")).toBe(true);
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
     // timer-wait: negative check confirming no /spare request fires while document.hidden is true
     await Bun.sleep(150);
     expect(await page.evaluate<number>(`window.__sparePosts`)).toBe(0);
     expect(await page.evaluate<boolean>(`!document.querySelector("iframe.app-frame-spare")`)).toBe(true);
 
-    // Restore visibility, open doc1 to warm a fresh spare, then disable @avioos/text -> live ev.apps discards the spare!
+    // Restore visibility, open doc1 to warm a fresh spare, then disable @avioos/editor -> live ev.apps discards the spare!
     await page.evaluate(`(() => {
       Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
       document.dispatchEvent(new Event("visibilitychange"));
     })()`);
     await page.evaluate(`history.pushState(null, "", ${JSON.stringify(`/atoms/${doc1}`)}); dispatchEvent(new PopStateEvent("popstate"));`);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);
-    expect(await page.press("Open in Text")).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
+    expect(await page.press("Open in Editor")).toBe(true);
     expect(await page.until(`!!document.querySelector("iframe.app-frame-spare")`)).toBe(true);
-    // Step back so only the spare remains, then disable @avioos/text on the server.
+    // Step back so only the spare remains, then disable @avioos/editor on the server.
     await page.evaluate(`document.querySelector(".top-bar .back")?.click()`);
     expect(await page.until(`!document.querySelector("iframe.app-frame") && !!document.querySelector("iframe.app-frame-spare")`)).toBe(true);
 
-    const disableRes = await req(atom, "PUT", `/api/v1/registry/@avioos/text/${textAppVersion}/app`, {
+    const disableRes = await req(atom, "PUT", `/api/v1/registry/@avioos/editor/${textAppVersion}/app`, {
       session: admin,
       body: { app: false, current: ADMIN_PASS },
     });

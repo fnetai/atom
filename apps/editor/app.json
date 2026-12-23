@@ -1,0 +1,24 @@
+{
+  "name": "editor",
+  "version": "1.0.0",
+  "entry": "index.js",
+  "icon": "icon.svg",
+  "opens": [
+    "atom.file",
+    "atom.file.text",
+    "atom.file.markdown",
+    "atom.file.json",
+    "atom.file.yaml"
+  ],
+  "asks": [
+    "atom.get",
+    "atom.edit"
+  ],
+  "defaults": [
+    "atom.file",
+    "atom.file.text",
+    "atom.file.markdown",
+    "atom.file.json",
+    "atom.file.yaml"
+  ]
+}

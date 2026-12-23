@@ -69,10 +69,19 @@ function syncGeometry(target: FrameEntry | null = shown): void {
   if (host === null) return;
   const boxRect = targetBox.getBoundingClientRect();
   const hostRect = host.getBoundingClientRect();
+  let height = boxRect.height;
+  // On mobile browsers where the software keyboard overlays the layout viewport without
+  // shrinking `100vh`, clamp the editing frame to the live visual viewport so the editor's
+  // scroll area ends above the keyboard and the active caret stays visible.
+  if (target.mode === "edit" && typeof window !== "undefined" && window.visualViewport != null) {
+    const vv = window.visualViewport;
+    const clamped = Math.max(0, Math.min(boxRect.bottom, vv.offsetTop + vv.height) - boxRect.top);
+    if (clamped < height) height = clamped;
+  }
   target.el.style.top = `${boxRect.top - hostRect.top}px`;
   target.el.style.left = `${boxRect.left - hostRect.left}px`;
   target.el.style.width = `${boxRect.width}px`;
-  target.el.style.height = `${boxRect.height}px`;
+  target.el.style.height = `${height}px`;
 }
 
 function applyState(entry: FrameEntry): void {
@@ -167,9 +176,11 @@ function wireListeners(): void {
   window.addEventListener("message", onWindowMessage);
   window.addEventListener("pagehide", event => {
     if (event.persisted) return;
-    teardownFramesSync();
+    onShellPageHide();
   });
   window.addEventListener("resize", () => syncGeometry());
+  window.visualViewport?.addEventListener("resize", () => syncGeometry());
+  window.visualViewport?.addEventListener("scroll", () => syncGeometry());
 }
 
 function createIframeEntry(
@@ -228,6 +239,8 @@ function retireOrRemoveShown(immediate: boolean): void {
       destroyEntry(old, true);
     }
     prev.state = "retiring";
+    // Blur the retiring edit frame explicitly so pending drafts flush immediately even when left via touch/shortcut.
+    prev.el.blur();
     applyState(prev);
     retiring = prev;
     prev.retireTimer = setTimeout(() => {
@@ -418,7 +431,49 @@ export function syncSpareWithApps(listed: readonly App[]): void {
   }
 }
 
-/** Immediately tears down every frame (shown, retiring, spare) on sign-out, user switch, or tab pagehide. */
+function detachEntryForPageHide(entry: FrameEntry): void {
+  if (entry.retireTimer !== null) {
+    clearTimeout(entry.retireTimer);
+    entry.retireTimer = null;
+  }
+  closePort(entry.readyPort);
+  entry.readyPort = null;
+  entry.pendingProps = null;
+  // SH8, FL15: keep editing iframes attached during tab pagehide so the browser dispatches
+  // each child iframe's own `pagehide` and its keepalive draft flush can go out before teardown.
+  if (entry.mode !== "edit") {
+    entry.el.remove();
+  }
+  leaveFrame(entry.frame);
+}
+
+/** Releases frames on real tab pagehide without cutting off an active edit frame's own pagehide draft flush. */
+function onShellPageHide(): void {
+  spareSeq++;
+  if (shown !== null) {
+    const s = shown;
+    shown = null;
+    detachEntryForPageHide(s);
+  }
+  if (retiring !== null) {
+    const r = retiring;
+    retiring = null;
+    detachEntryForPageHide(r);
+  }
+  if (spare !== null) {
+    const sp = spare;
+    setSpare(null);
+    destroyEntry(sp, true);
+  }
+  boxObserver?.disconnect();
+  boxObserver = null;
+  hostObserver?.disconnect();
+  hostObserver = null;
+  targetBox = null;
+  frameLeft.value = null;
+}
+
+/** Immediately tears down every frame (shown, retiring, spare) on sign-out or user switch. */
 export function teardownFramesSync(): void {
   spareSeq++;
   if (shown !== null) {

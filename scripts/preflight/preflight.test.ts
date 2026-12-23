@@ -296,4 +296,55 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("FL13, FL14: preflight stops immediately before suites when a built-in app pin already on main is removed or altered", () => {
+    const dir = mkdtempSync(join(tmpdir(), "atom-preflight-pins-"));
+    try {
+      const bunVersion = readFileSync(join(REPO_ROOT, ".bun-version"), "utf8").trim();
+      const git = (...args: string[]) => {
+        const res = Bun.spawnSync(["git", ...args], {
+          cwd: dir,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        if (res.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${res.stderr.toString()}`);
+      };
+      const shaA = `sha256-${"a".repeat(64)}`;
+      const shaB = `sha256-${"b".repeat(64)}`;
+      git("init", "-b", "main");
+      writeFileSync(join(dir, ".bun-version"), `${bunVersion}\n`);
+      mkdirSync(join(dir, "src", "server", "fixtures"), { recursive: true });
+      writeFileSync(
+        join(dir, "src", "server", "fixtures", "builtin-apps.json"),
+        JSON.stringify({ "text@1.0.0": { archive: shaA, manifest: shaB } }, null, 2),
+      );
+      git("add", ".");
+      git("commit", "-m", "init");
+
+      // Branch off main, add a valid changelog fragment, and illegally remove `text@1.0.0` from builtin-apps.json.
+      git("checkout", "-b", "feat/remove-pin");
+      mkdirSync(join(dir, "changes"), { recursive: true });
+      writeFileSync(join(dir, "changes", "999-test.md"), "- Removed a pin.\n");
+      writeFileSync(join(dir, "src", "server", "fixtures", "builtin-apps.json"), JSON.stringify({}, null, 2));
+
+      const runScript = join(REPO_ROOT, "scripts", "preflight", "run.ts");
+      const failed = Bun.spawnSync([process.execPath, runScript, "--os", "macos"], {
+        cwd: dir,
+        env: { ...process.env, ATOM_PREFLIGHT_REPO_ROOT: dir },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(failed.exitCode).toBe(1);
+      expect(failed.stderr.toString("utf8")).toContain("pin 'text@1.0.0' from main was removed");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

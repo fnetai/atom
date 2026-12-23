@@ -29,12 +29,20 @@ export async function openIn(app: App, atom: AtomSeen, consent?: string, mode: O
   const seq = ++openSeq;
   // Where the list it was pressed in was scrolled, before the app is drawn over it (UX5).
   const scroll = scrolled();
-  // The band's way back is named for where it goes: the list the atom was pressed in, else the atom (UX13).
+  // The band's way back is named for where `history.back()` actually goes:
+  // - pressed from a folder list (`list.id !== atom.id`) -> that folder's name;
+  // - opened from the atom's own inspector page (`list.id === atom.id`) -> "Info" for built-ins
+  //   (matching the inspector destination without repeating the file name beside the title),
+  //   or the atom's name for outside apps.
   const list = way.value.at(-1);
   const back =
     opened.value !== null && opened.value.atom.id === atom.id
       ? opened.value.back
-      : nameOf(list !== undefined && list.id !== atom.id ? list : atom);
+      : list !== undefined && list.id !== atom.id
+        ? nameOf(list)
+        : app.builtin === true
+          ? "Info"
+          : nameOf(atom);
   const failed = await open(app, atom, back, seq, consent, mode);
   if (seq !== openSeq || me.value?.id !== who) return null;
   // SC1: the app is a step of the history at the atom's address. An atom opened from the list
@@ -62,7 +70,10 @@ export async function reopen(id: string, atom: AtomSeen, still: () => boolean): 
   const listed = await api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`);
   if (seq !== openSeq || me.value?.id !== who || !still()) return;
   const app = listed.ok ? listed.data!.apps.find(each => each.id === id) : undefined;
-  if (app !== undefined) await open(app, atom, nameOf(list ?? atom), seq, undefined, "read");
+  if (app !== undefined) {
+    const back = list !== undefined ? nameOf(list) : app.builtin === true ? "Info" : nameOf(atom);
+    await open(app, atom, back, seq, undefined, "read");
+  }
 }
 
 async function open(app: App, atom: AtomSeen, back: string, seq: number, consent?: string, mode: OpenMode = "read"): Promise<string | null> {
@@ -97,6 +108,11 @@ async function open(app: App, atom: AtomSeen, back: string, seq: number, consent
       else leaveFrame(answer.data.frame);
       return null;
     }
+    const draftRaw = answer.data.draft;
+    const draft =
+      draftRaw !== null && typeof draftRaw === "object" && typeof (draftRaw as { at?: unknown }).at === "string"
+        ? { at: (draftRaw as { at: string }).at }
+        : null;
     frameLeft.value = null;
     opened.value = {
       app,
@@ -106,6 +122,8 @@ async function open(app: App, atom: AtomSeen, back: string, seq: number, consent
       token: answer.data.token,
       mode,
       can_edit: answer.data.can_edit === true,
+      builtin: answer.data.builtin === true,
+      draft,
     };
     return null;
   }

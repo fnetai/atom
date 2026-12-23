@@ -73,12 +73,21 @@ export async function recordTokenAsker(
     );
     await countAgentCall(kernel, asker);
   } else {
-    const { permissions, atoms, exact } = found.token.doc;
+    const { permissions, atoms, exact, app, place, mode } = found.token.doc;
     const scope: Scope = {
       token: found.token.id,
       permissions: Array.isArray(permissions) ? permissions.map(String) : [],
       atoms: Array.isArray(atoms) ? atoms.map(String) : null,
       ...(exact === true ? { exact: true } : {}),
+      ...(typeof app === "string" && typeof place === "string"
+        ? {
+            app: Object.freeze({
+              id: app as Id,
+              place: place as Id,
+              ...(mode === "read" || mode === "edit" ? { mode } : {}),
+            }),
+          }
+        : {}),
     };
     asker = recordAsker({ user: found.user.id, how: "token" as const, scope }, found.token);
   }

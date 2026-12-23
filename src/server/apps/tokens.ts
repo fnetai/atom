@@ -11,7 +11,7 @@ import { everyOne, folderOf, iso, SESSION, TOKEN } from "../store/folders";
 import { endedAt, sessionNumbers } from "../store/sessions";
 import { tokenEndedAt, tokenOf } from "../store/tokens";
 import { chance } from "../runs/places";
-import { BUILTIN_APPS, type BuiltinAppSpec } from "./builtin";
+import { BUILTIN_APPS, manifestFor, type BuiltinAppSpec } from "./builtin";
 import { appById } from "./marks";
 
 /** SH9, SH10: an opening lasts twelve hours at most. */
@@ -396,4 +396,23 @@ export async function byApp(kernel: Kernel, req: Request, now = Date.now()): Pro
   if (!/^bearer\s/i.test(authorization)) return false;
   const found = await kernel.reading(tx => tokenOf(tx, authorization.replace(/^bearer\s+/i, "").trim(), now));
   return found.state === "on" && typeof found.token.doc.app === "string";
+}
+
+/**
+ * #297 (SH10, SH14): whether a request carries an active app edit token (`mode: "edit"`,
+ * holding `atom.edit`) opened strictly on `atomId` (never a descendant, for outside apps too).
+ */
+export async function byAppDraft(kernel: Kernel, req: Request, atomId: Id, now = Date.now()): Promise<boolean> {
+  const authorization = req.headers.get("authorization") ?? "";
+  if (!/^bearer\s/i.test(authorization)) return false;
+  const raw = authorization.replace(/^bearer\s+/i, "").trim();
+  const manifest = manifestFor(kernel);
+  return await kernel.reading(async tx => {
+    const found = await tokenOf(tx, raw, now);
+    if (found.state !== "on") return false;
+    const doc = found.token.doc;
+    if (typeof doc.app !== "string" || doc.mode !== "edit" || doc.place !== atomId) return false;
+    if (!Array.isArray(doc.permissions) || !doc.permissions.includes("atom.edit")) return false;
+    return await appTokenStands(tx, found.token, manifest, now);
+  });
 }

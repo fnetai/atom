@@ -175,10 +175,10 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     const listId = existingList ? existingList.id : (await atom.kernel.create({ parent_id: rbac.id, doc: { name: adminDirId, type: "atom.rbac" } })).id;
     await atom.kernel.create({ parent_id: listId, doc: { name: viewerUserId, type: "atom.rbac.user", role_id: readerRole.id } });
 
-    // Find shipped built-in @avioos/text.
+    // Find shipped built-in @avioos/editor.
     const appsRes = await req(atom, "GET", "/api/v1/apps", { session: admin });
     const textApp = (appsRes.body.apps as Array<{ id: Id; entry: Id; scope: string; name: string; builtin: boolean }>).find(
-      a => a.scope === "@avioos" && a.name === "text",
+      a => a.scope === "@avioos" && a.name === "editor",
     )!;
     expect(textApp.builtin).toBe(true);
     expect(typeof textApp.entry).toBe("string");
@@ -619,9 +619,9 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
   });
 
   test("SH12, FL14: user choice of a built-in app survives a built-in version upgrade", async () => {
-    const baseText = BUILTIN_APPS.find(a => a.name === "text")!;
-    const v1Spec: BuiltinAppSpec = { ...baseText, version: "1.0.0" };
-    const v2Spec: BuiltinAppSpec = { ...baseText, version: "1.1.0" };
+    const baseEditor = BUILTIN_APPS.find(a => a.name === "editor")!;
+    const v1Spec: BuiltinAppSpec = { ...baseEditor, version: "1.0.0" };
+    const v2Spec: BuiltinAppSpec = { ...baseEditor, version: "1.1.0" };
     const up = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, {
       terminal: false,
       builtinApps: [v1Spec],
@@ -630,12 +630,12 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     try {
       const root = (await up.kernel.byUrn("user/root"))!;
       const scope = (await up.kernel.byUrn("registry/avioos"))!;
-      const entry = (await up.kernel.child(scope.id, "text"))!;
+      const entry = (await up.kernel.child(scope.id, "editor"))!;
       const { choose, choices } = await import("./apps/consent");
       await up.kernel.transaction(tx => choose(tx, root.id, entry.id, ["atom.file.text"]));
       expect((await choices(up.kernel, root.id)).get("atom.file.text")).toBe(entry.id);
 
-      // Upgrade built-in text 1.0.0 -> 1.1.0: old mark retired, new mark synced, user's per-app choice MUST survive!
+      // Upgrade built-in editor 1.0.0 -> 1.1.0: old mark retired, new mark synced, user's per-app choice MUST survive!
       registerBuiltinManifest(up.kernel, [v2Spec]);
       await syncBuiltinApps(up.kernel, files, silentLog, [v2Spec]);
       expect((await choices(up.kernel, root.id)).get("atom.file.text")).toBe(entry.id);
@@ -659,19 +659,19 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
           body: { parent_id: dir, doc: { name: "narrow.txt", type: "atom.file.text", text: "secret" } },
         })
       ).body.id as Id;
-      const textInfo = (
+      const editorInfo = (
         (await req(narrowAtom, "GET", "/api/v1/apps", { session: sess })).body.apps as Array<{ id: Id; scope: string; name: string; version: string }>
-      ).find(a => a.scope === "@avioos" && a.name === "text")!;
+      ).find(a => a.scope === "@avioos" && a.name === "editor")!;
 
-      // Admin narrows @avioos/text grants to ["atom.edit"] only (stripping "atom.get").
-      const narrowRes = await req(narrowAtom, "PUT", `/api/v1/registry/@avioos/text/${textInfo.version}/app`, {
+      // Admin narrows @avioos/editor grants to ["atom.edit"] only (stripping "atom.get").
+      const narrowRes = await req(narrowAtom, "PUT", `/api/v1/registry/@avioos/editor/${editorInfo.version}/app`, {
         session: sess,
         body: { app: true, opens: ["atom.file", "atom.file.text"], grants: ["atom.edit"], defaults: ["atom.file", "atom.file.text"], current: ADMIN_PASS },
       });
       expect(narrowRes.status).toBe(200);
       const refreshed = (
         (await req(narrowAtom, "GET", "/api/v1/apps", { session: sess })).body.apps as Array<{ id: Id; scope: string; name: string }>
-      ).find(a => a.scope === "@avioos" && a.name === "text")!;
+      ).find(a => a.scope === "@avioos" && a.name === "editor")!;
 
       // Opening with mode: "read" or mode: "edit" MUST refuse 403 (never re-granting stripped atom.get).
       expect((await req(narrowAtom, "POST", `/api/v1/apps/${refreshed.id}/open`, { session: sess, body: { atom: doc, mode: "read" } })).status).toBe(403);

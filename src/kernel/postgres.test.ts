@@ -1290,15 +1290,20 @@ try {
         await heldPromise;
         const nowMs = Date.now();
         const sampleBase = "b".repeat(64);
-        await k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: sampleBase, text: "concurrent draft", at: nowMs });
+        const unicodeDraft = "concurrent draft ğüşiöç 🚀";
+        await k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: sampleBase, text: unicodeDraft, at: nowMs });
         await k2.putDraft({ userId: rootUser.id, atomId: child2.id, app: "@avioos/editor", revision: 1, base: null, text: "to delete", at: nowMs });
         expect((await k2.getDraft(rootUser.id, child2.id))?.base).toBeNull();
         expect(await k2.deleteDraft(rootUser.id, child2.id)).toBe(true);
         await k2.recordOpened([{ userId: rootUser.id, atomId: child1.id, at: nowMs }]);
         const gotDraft = await k2.getDraft(rootUser.id, child1.id);
-        expect(gotDraft?.text).toBe("concurrent draft");
+        expect(gotDraft?.text).toBe(unicodeDraft);
         expect(gotDraft?.base).toBe(sampleBase);
         expect((await k2.listDrafts(rootUser.id))[0]?.base).toBe(sampleBase);
+        const draftMetas = await k2.listDraftMetas(rootUser.id);
+        expect(draftMetas.length).toBe(1);
+        expect(draftMetas[0]).toMatchObject({ atomId: child1.id, app: "@avioos/editor", base: sampleBase, size: Buffer.byteLength(unicodeDraft, "utf8") });
+        expect("text" in (draftMetas[0] as unknown as Record<string, unknown>)).toBe(false);
         expect(await k2.getDraft(rootUser.id, child2.id)).toBeNull();
         expect((await k2.listOpened(rootUser.id)).map(o => o.atomId)).toEqual([child1.id]);
         // CL2 parity: raw NUL in draft text and invalid `base` refused with input.invalid.
@@ -1306,6 +1311,20 @@ try {
         expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: "", text: "ok", at: nowMs }))).toBe("input.invalid");
         expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: "x\u0000y", text: "ok", at: nowMs }))).toBe("input.invalid");
         expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: "x".repeat(129), text: "ok", at: nowMs }))).toBe("input.invalid");
+        // FL15: `reconcileDraftAfterSave` executes OUTSIDE `STORE_WRITE_LOCK` (rebase same-base, skip other-base, delete equal-text).
+        const nextBase = "c".repeat(64);
+        const otherBase = "d".repeat(64);
+        expect(await k2.reconcileDraftAfterSave(rootUser.id, child1.id, "@avioos/editor", "older-saved", otherBase, 2, nextBase)).toBe("none");
+        expect((await k2.getDraft(rootUser.id, child1.id, "@avioos/editor"))?.base).toBe(sampleBase);
+        expect(await k2.reconcileDraftAfterSave(rootUser.id, child1.id, "@avioos/editor", "older-saved", sampleBase, 2, nextBase)).toBe("rebased");
+        const rebased = await k2.getDraft(rootUser.id, child1.id, "@avioos/editor");
+        expect(rebased?.text).toBe(unicodeDraft);
+        expect(rebased?.revision).toBe(2);
+        expect(rebased?.base).toBe(nextBase);
+        expect(await k2.reconcileDraftAfterSave(rootUser.id, child1.id, "@avioos/editor", unicodeDraft, nextBase, 3, otherBase)).toBe("deleted");
+        expect(await k2.getDraft(rootUser.id, child1.id, "@avioos/editor")).toBeNull();
+        // Restore child1 draft for downstream purge checks.
+        await k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: sampleBase, text: unicodeDraft, at: nowMs });
         releaseLock();
         await txHolder;
 
@@ -1364,7 +1383,12 @@ try {
         expect((await k.listBin(rootUser.id, nowMs)).entries.map(e => e.id)).toEqual(["pg-bin-1"]);
         expect((await k.binGrants("pg-bin-1")).length).toBe(3);
         // Draft & opened kept while in Bin!
-        expect((await k.getDraft(rootUser.id, child1.id))?.text).toBe("concurrent draft");
+        expect((await k.getDraft(rootUser.id, child1.id))?.text).toBe(unicodeDraft);
+        // CL2 parity: binAtomIds returns unexpired binned IDs for matching owner(s) alone.
+        expect([...(await k.binAtomIds([rootUser.id], [child1.id, "not-there"], nowMs))]).toEqual([child1.id]);
+        expect([...(await k.binAtomIds([rootUser.id, null], [child1.id, folder.id], nowMs))].sort()).toEqual([child1.id, folder.id].sort());
+        expect((await k.binAtomIds([null], [child1.id], nowMs)).size).toBe(0);
+        expect((await k.binAtomIds([rootUser.id], [child1.id], nowMs + 31 * 86_400_000)).size).toBe(0);
 
         const rows = await k.binAtoms("pg-bin-1");
         expect(rows.length).toBe(3);
@@ -1466,6 +1490,7 @@ try {
         }
         expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: null, text: "late", at: nowMs }))).toBe("store.too_new");
         expect(await catchCode(() => k2.deleteDraft(rootUser.id, child1.id))).toBe("store.too_new");
+        expect(await catchCode(() => k2.reconcileDraftAfterSave(rootUser.id, child1.id, "@avioos/editor", "x", null, 2, null))).toBe("store.too_new");
         expect(await catchCode(() => k2.recordOpened([{ userId: rootUser.id, atomId: child1.id, at: nowMs }]))).toBe("store.too_new");
       } finally {
         await k2.close();

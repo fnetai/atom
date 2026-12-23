@@ -48,6 +48,10 @@ export interface Opened {
   token: string;
   mode?: OpenMode;
   can_edit?: boolean;
+  /** FL14, SH17: server-verified shipped built-in status returned by `POST /api/v1/apps/:id/open`. */
+  builtin?: boolean;
+  /** FL15: whether this signed-in person has an unsaved draft of `atom` in `app`. */
+  draft?: { at: string } | null;
 }
 
 export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "activity" | "vault" | "you";

@@ -6,7 +6,9 @@
 
 import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type NewAtom } from "../../contract/model";
 import { BIN_MAX_ATOMS, BIN_MAX_BYTES, type BinLimits } from "../kernel/format14";
-import { LOOK_AT_MOST, type AgentTrailLimits, type KernelReader, type KernelWriter, type WriteTx } from "../kernel/kernel";
+import { LOOK_AT_MOST, type AgentTrailLimits, type Kernel, type KernelReader, type KernelWriter, type WriteTx } from "../kernel/kernel";
+import { manifestFor } from "./apps/builtin";
+import { appCanonicalName } from "./drafts";
 import { askedBy, may, within, type Asker } from "./asker";
 import { administratorsGroup, endAllOf, forgetUser, isAdministrator, KEPT_OF_ADMINISTRATORS } from "./store/users";
 import { out, readable, shownTo, type AskerOf } from "./atoms";
@@ -133,12 +135,69 @@ export function changeRoutes(
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
         const held = holdOf(asker, body, req);
         let updatedTrigger: Id | null = null;
+        const isAppEditOnAtom =
+          asker.how === "token" &&
+          asker.agent === undefined &&
+          asker.scope?.app?.mode === "edit" &&
+          asker.scope.app.place === id;
+        let reconcileDraft: {
+          app: string;
+          savedText: string;
+          prevBase: string | null;
+          newRevision: number;
+          newBase: string | null;
+        } | null = null;
         const res = await changing(kernel, asker, async tx => {
+          const prev = isAppEditOnAtom && body.doc !== undefined ? await tx.get(id!) : null;
+          const prevText = prev?.doc.text;
+          const prevBase = typeof prev?.doc.sha256 === "string" && prev.doc.sha256.length > 0 ? prev.doc.sha256 : null;
           const out = await updateAtom(tx, asker, gateway, id!, body, expected(req), held, trailOf(held));
           if (isHeldNotice(out)) return answer(out, 202);
           if (out.type === "trigger") updatedTrigger = out.id;
+          if (isAppEditOnAtom && body.doc !== undefined && typeof out.doc.text === "string" && out.doc.text !== prevText) {
+            const app = await appCanonicalName(tx, asker.scope!.app!.id, manifestFor(kernel as Kernel));
+            if (app !== null) {
+              const newBase = typeof out.doc.sha256 === "string" && out.doc.sha256.length > 0 ? out.doc.sha256 : null;
+              reconcileDraft = {
+                app,
+                savedText: out.doc.text,
+                prevBase,
+                newRevision: out.revision,
+                newBase,
+              };
+            }
+          }
           return shownTo(tx, asker, out);
         });
+        const pendingReconcile = reconcileDraft as {
+          app: string;
+          savedText: string;
+          prevBase: string | null;
+          newRevision: number;
+          newBase: string | null;
+        } | null;
+        if (
+          res.status < 400 &&
+          pendingReconcile !== null &&
+          "reconcileDraftAfterSave" in kernel &&
+          typeof kernel.reconcileDraftAfterSave === "function"
+        ) {
+          try {
+            await (kernel as Kernel).reconcileDraftAfterSave(
+              asker.user,
+              id!,
+              pendingReconcile.app,
+              pendingReconcile.savedText,
+              pendingReconcile.prevBase,
+              pendingReconcile.newRevision,
+              pendingReconcile.newBase,
+            );
+          } catch (err) {
+            log?.error(
+              `draft cleanup failed after save: atom=${id} app=${pendingReconcile.app} err=${JSON.stringify(err instanceof Error ? err.message : String(err))}`,
+            );
+          }
+        }
         if (res.status < 400 && updatedTrigger !== null) log?.info(`trigger updated: id=${updatedTrigger}`);
         return res;
       },

@@ -216,7 +216,7 @@ function tokenizeYaml(text: string): Token[] {
   return out;
 }
 
-function renderHighlight(pre: HTMLElement, text: string, lang: StructuredLanguage): void {
+export function renderHighlight(pre: HTMLElement, text: string, lang: StructuredLanguage): void {
   const doc = pre.ownerDocument;
   pre.textContent = "";
   if (text.length > MAX_HIGHLIGHT_CHARS) {
@@ -455,7 +455,7 @@ function parseForTree(text: string, lang: StructuredLanguage): { ok: true; value
 
 // ---- Collapsible read-only Tree renderer ----
 
-function renderTree(host: HTMLElement, text: string, lang: StructuredLanguage): void {
+export function renderTree(host: HTMLElement, text: string, lang: StructuredLanguage): void {
   const doc = host.ownerDocument;
   host.textContent = "";
 

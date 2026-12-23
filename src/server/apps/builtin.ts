@@ -9,7 +9,7 @@ import { BUILTIN_SCOPE, BUILTIN_SCOPE_URN } from "../registry/names";
 import { MARK, markName, marked, registryOf, SCOPE } from "../registry/places";
 import type { Log } from "../serve";
 import { buildBuiltinManifest, type BuiltinAppSpec } from "./builtin-macro" with { type: "macro" };
-import { forgetApp } from "./consent";
+import { forgetApp, migrateChoices } from "./consent";
 import { appSaid, ASKS, type Ask } from "./said";
 
 export type { BuiltinAppSpec };
@@ -18,6 +18,10 @@ export type { BuiltinAppSpec };
 export const BUILTIN_DISABLED_MARK = "builtin:disabled";
 /** FL14, SH6: entry-level mark name persisted when an active administrator narrows a built-in app's grants. */
 export const BUILTIN_GRANTS_MARK = "builtin:grants";
+/** FL14 (#297): entry-level mark persisted once retired built-in restrictions/choices have been inherited by `@avioos/editor`. */
+export const BUILTIN_MIGRATED_MARK = "builtin:migrated";
+/** FL13, FL14 (#297): retired built-in apps consolidated into `@avioos/editor`. */
+export const RETIRED_BUILTIN_NAMES = ["text", "json", "yaml", "markdown"] as const;
 
 const KIND = "fnet.flow";
 const VERSION_TYPE = "fnet.flow.version";
@@ -276,6 +280,7 @@ export async function syncBuiltinApps(
   let warnSquatted = false;
   let warnDigestMismatchCount = 0;
   let warnNoAuthRead = false;
+  let warnEditorDisabledVersion: string | null = null;
 
   // Step 2 (ST11, CL5, FL14): reconcile store state atomically under `kernel.withUpgradeLock`.
   const result = await kernel.withUpgradeLock(async () => {
@@ -283,6 +288,97 @@ export async function syncBuiltinApps(
       const registry = await tx.byUrn("registry");
       if (registry === null) {
         return { synced: 0, retired: 0, purged: 0, skippedSquatted: true };
+      }
+
+      // Pass 0 (FL14, #297): before Pass 1 retires `@avioos/{text,json,yaml,markdown}`, inherit any
+      // earlier administrator disable or grant narrowing onto `@avioos/editor` (never widening an
+      // earlier restriction) and migrate users' `app.choice` records when `@avioos/editor` is active.
+      const preScope = await tx.byUrn(BUILTIN_SCOPE_URN);
+      const editorSpec = manifest.find(s => s.name === "editor");
+      if (editorSpec !== undefined && isSeedBuiltinScope(preScope) && preScope.parent_id === registry.id) {
+        const oldEntries: Atom[] = [];
+        for (const oldName of RETIRED_BUILTIN_NAMES) {
+          const oldEntry = await tx.child(preScope.id, oldName);
+          if (oldEntry !== null && oldEntry.type === KIND) oldEntries.push(oldEntry);
+        }
+        if (oldEntries.length > 0) {
+          let editorEntry = await tx.child(preScope.id, editorSpec.name);
+          if (editorEntry === null) {
+            editorEntry = await tx.create({ parent_id: preScope.id, doc: { name: editorSpec.name, type: KIND } });
+          }
+          if (editorEntry.type === KIND && (await tx.child(editorEntry.id, BUILTIN_MIGRATED_MARK)) === null) {
+            let anyDisabled = false;
+            let allowed: Ask[] = [...editorSpec.asks];
+            const existingEditorNarrowed = await readBuiltinNarrowedGrants(tx, editorEntry.id);
+            if (existingEditorNarrowed !== null) {
+              allowed = allowed.filter(g => existingEditorNarrowed.includes(g));
+            }
+            const retiredChoiceIds = new Set<string>();
+            for (const oldEntry of oldEntries) {
+              retiredChoiceIds.add(oldEntry.id);
+              if (await isBuiltinDisabled(tx, oldEntry.id)) anyDisabled = true;
+              const oldNarrowed = await readBuiltinNarrowedGrants(tx, oldEntry.id);
+              if (oldNarrowed !== null) {
+                allowed = allowed.filter(g => oldNarrowed.includes(g));
+              }
+              for await (const markAtomName of namesUnder(tx, oldEntry.id, "app:")) {
+                if (!markAtomName.startsWith("app:")) break;
+                const oldMark = await tx.child(oldEntry.id, markAtomName);
+                if (oldMark === null) continue;
+                retiredChoiceIds.add(oldMark.id);
+                if (
+                  oldNarrowed === null &&
+                  oldMark.doc.builtin === true &&
+                  oldMark.created_by === null &&
+                  oldMark.updated_by === null &&
+                  Array.isArray(oldMark.doc.grants)
+                ) {
+                  const markGrants = oldMark.doc.grants.filter(
+                    (g): g is Ask => typeof g === "string" && (ASKS as readonly string[]).includes(g),
+                  );
+                  allowed = allowed.filter(g => markGrants.includes(g));
+                }
+              }
+            }
+
+            if (anyDisabled) {
+              const existingDisabled = await tx.child(editorEntry.id, BUILTIN_DISABLED_MARK);
+              const disabledDoc = { name: BUILTIN_DISABLED_MARK, type: MARK, disabled: true };
+              if (existingDisabled === null) {
+                await tx.create({ parent_id: editorEntry.id, doc: disabledDoc });
+              } else if (existingDisabled.type !== MARK) {
+                await tx.remove(existingDisabled.id);
+                await tx.create({ parent_id: editorEntry.id, doc: disabledDoc });
+              } else if (existingDisabled.doc.disabled !== true) {
+                await tx.update(existingDisabled.id, { doc: disabledDoc });
+              }
+              warnEditorDisabledVersion = editorSpec.version;
+            }
+
+            if (editorSpec.asks.some(g => !allowed.includes(g))) {
+              const existingGrants = await tx.child(editorEntry.id, BUILTIN_GRANTS_MARK);
+              const grantsDoc = { name: BUILTIN_GRANTS_MARK, type: MARK, grants: allowed };
+              if (existingGrants === null) {
+                await tx.create({ parent_id: editorEntry.id, doc: grantsDoc });
+              } else if (existingGrants.type !== MARK) {
+                await tx.remove(existingGrants.id);
+                await tx.create({ parent_id: editorEntry.id, doc: grantsDoc });
+              } else {
+                await tx.update(existingGrants.id, { doc: grantsDoc });
+              }
+            }
+
+            const editorDisabledNow = anyDisabled || (await isBuiltinDisabled(tx, editorEntry.id));
+            if (!editorDisabledNow) {
+              await migrateChoices(tx, retiredChoiceIds, editorEntry.id, editorSpec.opens);
+            }
+
+            await tx.create({
+              parent_id: editorEntry.id,
+              doc: { name: BUILTIN_MIGRATED_MARK, type: MARK, from: [...RETIRED_BUILTIN_NAMES] },
+            });
+          }
+        }
       }
 
       let retired = 0;
@@ -448,6 +544,11 @@ export async function syncBuiltinApps(
   if (warnNoAuthRead) {
     log.error(
       "builtin apps: warning — group/authenticated lacks atom.get and atom.list on registry/avioos; signed-in users will not see built-in apps until an administrator grants a read role in rbac/registry/avioos",
+    );
+  }
+  if (warnEditorDisabledVersion !== null) {
+    log.info(
+      `builtin apps: @avioos/editor started disabled because a retired built-in app was disabled; an administrator can switch it on with PUT /api/v1/registry/@avioos/editor/${warnEditorDisabledVersion}/app`,
     );
   }
   if (result.synced > 0 || result.retired > 0 || result.purged > 0) {

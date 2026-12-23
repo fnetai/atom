@@ -235,5 +235,5 @@ The same program serves all three.
 - `the-shell-and-its-apps.md`: SH21
 - `the-store-and-its-upgrades.md`: ST5, ST6, ST12
 - `the-seed-upgrades.md`: SU1 to SU9, what an update brings to the seed
-- `the-files.md`: FL9, FL10, FL13 to FL16 (built in Parts 3, 5, and 6: seed revision 17 / store format 13, `registry/avioos`, built-in `@avioos/{text,json,yaml,markdown}` archives `SH21`, and rollback reconciliation)
+- `the-files.md`: FL9, FL10, FL13 to FL16 (seed revision 17, store formats 12 to 15, `registry/avioos`, built-in `@avioos/editor` archive `SH21`, Drafts, and rollback reconciliation)
 - `who-is-asking.md`: A10, A23, A27, A33, A34, A37, A38, A40 to A43, A47, A55, A56

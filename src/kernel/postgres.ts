@@ -100,6 +100,7 @@ import {
   type BinPurgeResult,
   type BulkSubtreeInsertInput,
   type DraftEntry,
+  type DraftMeta,
   type LightAtom,
   type LightPageAs,
   type MoveToBinInput,
@@ -1292,12 +1293,20 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#binUsagePg(pg, ownerId, nowMs));
   }
 
+  binAtomIds(ownerIds: readonly (Id | null)[], atomIds: readonly Id[], nowMs: number): Promise<ReadonlySet<Id>> {
+    return this.#readOp(undefined, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs));
+  }
+
   getDraft(userId: Id, atomId: Id, app?: string): Promise<DraftEntry | null> {
     return this.#readOp(undefined, pg => this.#getDraftPg(pg, userId, atomId, app));
   }
 
   listDrafts(userId: Id, limit?: number): Promise<DraftEntry[]> {
     return this.#readOp(undefined, pg => this.#listDraftsPg(pg, userId, limit));
+  }
+
+  listDraftMetas(userId: Id, limit?: number): Promise<DraftMeta[]> {
+    return this.#readOp(undefined, pg => this.#listDraftMetasPg(pg, userId, limit));
   }
 
   listOpened(userId: Id, limit?: number): Promise<OpenedEntry[]> {
@@ -1394,6 +1403,57 @@ export class PostgresKernel implements Kernel {
                 DELETE FROM draft WHERE user_id = ${uid} AND atom_id = ${aid} RETURNING atom_id
               `;
         return rows.length > 0;
+      });
+    } catch (error) {
+      if (error instanceof AtomError) throw error;
+      if (this.#closed || this.#closing) throw new AtomError("store.closed");
+      throw nameOf(error, "postgres");
+    } finally {
+      this.#activeTx--;
+    }
+  }
+
+  /** FL15: atomically deletes a matching draft or rebases a newer same-base draft after save (OUTSIDE `STORE_WRITE_LOCK`). */
+  async reconcileDraftAfterSave(
+    userId: Id,
+    atomId: Id,
+    app: string,
+    savedText: string,
+    prevBase: string | null,
+    newRevision: number,
+    newBase: string | null,
+  ): Promise<"deleted" | "rebased" | "none"> {
+    if (this.#closed || this.#closing) throw new AtomError("store.closed");
+    const uid = text(userId, "user_id");
+    const aid = text(atomId, "atom_id");
+    const appClean = text(app, "app");
+    if (typeof savedText !== "string" || savedText.includes("\u0000") || !savedText.isWellFormed()) {
+      throw new AtomError("input.invalid", "text");
+    }
+    const prevBaseClean = validateDraftBase(prevBase);
+    const newBaseClean = validateDraftBase(newBase);
+    if (!Number.isInteger(newRevision) || newRevision < 1) throw new AtomError("input.invalid", "revision");
+    this.#activeTx++;
+    try {
+      return await this.#sql.begin(async pg => {
+        await this.#currentPg(pg);
+        await pg`SELECT pg_advisory_xact_lock(hashtext('draft:' || ${uid}))`;
+        const deleted = await pg<{ atom_id: string }[]>`
+          DELETE FROM draft
+          WHERE user_id = ${uid} AND atom_id = ${aid} AND app = ${appClean} AND text = ${savedText}
+          RETURNING atom_id
+        `;
+        if (deleted.length > 0) return "deleted";
+        if (prevBaseClean !== null && newBaseClean !== null) {
+          const updated = await pg<{ atom_id: string }[]>`
+            UPDATE draft
+            SET revision = ${newRevision}, base = ${newBaseClean}
+            WHERE user_id = ${uid} AND atom_id = ${aid} AND app = ${appClean} AND base = ${prevBaseClean} AND text <> ${savedText}
+            RETURNING atom_id
+          `;
+          if (updated.length > 0) return "rebased";
+        }
+        return "none";
       });
     } catch (error) {
       if (error instanceof AtomError) throw error;
@@ -2324,8 +2384,10 @@ export class PostgresKernel implements Kernel {
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, pg => this.#binGrantSnapshotPg(pg, listedAtomIds)),
       binIdsTaken: binId => this.#readOp(ctx, pg => this.#binIdsTakenPg(pg, binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#binUsagePg(pg, ownerId, nowMs)),
+      binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, pg => this.#getDraftPg(pg, userId, atomId, app)),
       listDrafts: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftsPg(pg, userId, limit)),
+      listDraftMetas: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftMetasPg(pg, userId, limit)),
       listOpened: (userId, limit) => this.#readOp(ctx, pg => this.#listOpenedPg(pg, userId, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, pg => this.#keyFingerprintPg(pg)),
@@ -2385,8 +2447,10 @@ export class PostgresKernel implements Kernel {
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, pg => this.#binGrantSnapshotPg(pg, listedAtomIds)),
       binIdsTaken: binId => this.#readOp(ctx, pg => this.#binIdsTakenPg(pg, binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#binUsagePg(pg, ownerId, nowMs)),
+      binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, pg => this.#getDraftPg(pg, userId, atomId, app)),
       listDrafts: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftsPg(pg, userId, limit)),
+      listDraftMetas: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftMetasPg(pg, userId, limit)),
       listOpened: (userId, limit) => this.#readOp(ctx, pg => this.#listOpenedPg(pg, userId, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, pg => this.#keyFingerprintPg(pg)),
@@ -4254,6 +4318,22 @@ export class PostgresKernel implements Kernel {
     return toAtom(rootRow);
   }
 
+  async #binAtomIdsPg(pg: TransactionSQL, ownerIds: readonly (Id | null)[], atomIds: readonly Id[], nowMs: number): Promise<ReadonlySet<Id>> {
+    if (ownerIds.length === 0 || atomIds.length === 0) return new Set();
+    const ownerKeys = [...new Set(ownerIds.map(o => (o === null ? "" : text(o, "owner_id"))))];
+    const aids = [...new Set(atomIds.map(a => text(a, "atom_id")))];
+    const cutoff = nowMs - BIN_RETENTION_MS;
+    const rows = await pg<{ id: string }[]>`
+      SELECT DISTINCT ba.id
+      FROM bin b
+      JOIN bin_atom ba ON ba.bin_id = b.id
+      WHERE coalesce(b.owner_id, '') = ANY(${pg.array(ownerKeys, "TEXT")})
+        AND b.at > ${cutoff}
+        AND ba.id = ANY(${pg.array(aids, "TEXT")})
+    `;
+    return new Set(rows.map(r => r.id));
+  }
+
   async #getDraftPg(pg: TransactionSQL, userId: Id, atomId: Id, app?: string): Promise<DraftEntry | null> {
     const uid = text(userId, "user_id");
     const aid = text(atomId, "atom_id");
@@ -4286,6 +4366,19 @@ export class PostgresKernel implements Kernel {
       LIMIT ${cap}
     `;
     return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: Number(r.revision), base: r.base ?? null, text: r.text, at: Number(r.at) }));
+  }
+
+  async #listDraftMetasPg(pg: TransactionSQL, userId: Id, limit = DRAFT_MAX_PER_USER): Promise<DraftMeta[]> {
+    const uid = text(userId, "user_id");
+    const cap = Math.max(1, Math.min(DRAFT_MAX_PER_USER, Math.floor(limit)));
+    const rows = await pg<{ user_id: string; atom_id: string; app: string; revision: number | string; base: string | null; size: number | string; at: number | string }[]>`
+      SELECT user_id, atom_id, app, revision, base, octet_length(text) AS size, at
+      FROM draft
+      WHERE user_id = ${uid}
+      ORDER BY at DESC
+      LIMIT ${cap}
+    `;
+    return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: Number(r.revision), base: r.base ?? null, size: Number(r.size), at: Number(r.at) }));
   }
 
   async #listOpenedPg(pg: TransactionSQL, userId: Id, limit = OPENED_MAX_PER_USER): Promise<OpenedEntry[]> {

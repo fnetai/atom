@@ -80,6 +80,7 @@ import {
   type BulkAtomInsert,
   type BulkSubtreeInsertInput,
   type DraftEntry,
+  type DraftMeta,
   type LightAtom,
   type LightPageAs,
   type MoveToBinInput,
@@ -367,10 +368,14 @@ export interface KernelReader {
   binIdsTaken(binId: Id): Promise<boolean>;
   /** #297: unexpired Bin usage (entry count and bytes) for an owner (`null` = administrators' bin). */
   binUsage(ownerId: Id | null, nowMs: number): Promise<{ entries: number; bytes: number }>;
+  /** #297: subset of `atomIds` currently held in unexpired Bin entries of any owner in `ownerIds` (`null` = administrators' bin). */
+  binAtomIds(ownerIds: readonly (Id | null)[], atomIds: readonly Id[], nowMs: number): Promise<ReadonlySet<Id>>;
   /** #297: reads a user's draft for `atomId` (and optional `app`; latest if omitted). */
   getDraft(userId: Id, atomId: Id, app?: string): Promise<DraftEntry | null>;
   /** #297: lists a user's drafts newest first (up to `limit`, default 50). */
   listDrafts(userId: Id, limit?: number): Promise<DraftEntry[]>;
+  /** #297: lists a user's draft metadata + UTF-8 byte size newest first without loading draft text. */
+  listDraftMetas(userId: Id, limit?: number): Promise<DraftMeta[]>;
   /** #297: lists a user's recently opened atoms newest first (up to `limit`, default 50). */
   listOpened(userId: Id, limit?: number): Promise<OpenedEntry[]>;
   isMember(user_id: Id, group_id: Id): Promise<boolean>;
@@ -435,6 +440,20 @@ export interface Kernel extends ReadTx, WriteTx {
   putDraft(entry: DraftEntry): Promise<void>;
   /** #297: deletes a draft for `(userId, atomId, app?)` (outside `STORE_WRITE_LOCK` on PostgreSQL). */
   deleteDraft(userId: Id, atomId: Id, app?: string): Promise<boolean>;
+  /**
+   * FL15: atomically reconciles a draft after its app commits a save (outside `STORE_WRITE_LOCK` on PostgreSQL):
+   * deletes the draft when its text equals `savedText`, else rebases `(revision, base)` to `(newRevision, newBase)`
+   * when `prevBase` and `newBase` are non-null and the draft's `base` matches `prevBase`, else leaves it untouched.
+   */
+  reconcileDraftAfterSave(
+    userId: Id,
+    atomId: Id,
+    app: string,
+    savedText: string,
+    prevBase: string | null,
+    newRevision: number,
+    newBase: string | null,
+  ): Promise<"deleted" | "rebased" | "none">;
   /** #297: records recently opened atoms (pruning to last 50/user; outside `STORE_WRITE_LOCK` on PostgreSQL). */
   recordOpened(entries: readonly OpenedEntry[]): Promise<void>;
   onCommit(listener: (paths: readonly string[]) => void): () => void;
@@ -1279,12 +1298,20 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#binUsageSync(ownerId, nowMs));
   }
 
+  binAtomIds(ownerIds: readonly (Id | null)[], atomIds: readonly Id[], nowMs: number): Promise<ReadonlySet<Id>> {
+    return this.#readOp(undefined, () => this.#binAtomIdsSync(ownerIds, atomIds, nowMs));
+  }
+
   getDraft(userId: Id, atomId: Id, app?: string): Promise<DraftEntry | null> {
     return this.#readOp(undefined, () => this.#getDraftSync(userId, atomId, app));
   }
 
   listDrafts(userId: Id, limit?: number): Promise<DraftEntry[]> {
     return this.#readOp(undefined, () => this.#listDraftsSync(userId, limit));
+  }
+
+  listDraftMetas(userId: Id, limit?: number): Promise<DraftMeta[]> {
+    return this.#readOp(undefined, () => this.#listDraftMetasSync(userId, limit));
   }
 
   listOpened(userId: Id, limit?: number): Promise<OpenedEntry[]> {
@@ -1325,6 +1352,20 @@ export class SqliteKernel implements Kernel {
 
   deleteDraft(userId: Id, atomId: Id, app?: string): Promise<boolean> {
     return this.#writeOp(undefined, () => this.#deleteDraftSync(userId, atomId, app));
+  }
+
+  reconcileDraftAfterSave(
+    userId: Id,
+    atomId: Id,
+    app: string,
+    savedText: string,
+    prevBase: string | null,
+    newRevision: number,
+    newBase: string | null,
+  ): Promise<"deleted" | "rebased" | "none"> {
+    return this.#writeOp(undefined, () =>
+      this.#reconcileDraftAfterSaveSync(userId, atomId, app, savedText, prevBase, newRevision, newBase),
+    );
   }
 
   recordOpened(entries: readonly OpenedEntry[]): Promise<void> {
@@ -2847,6 +2888,24 @@ export class SqliteKernel implements Kernel {
     return toAtom(rootRow);
   }
 
+  #binAtomIdsSync(ownerIds: readonly (Id | null)[], atomIds: readonly Id[], nowMs: number): ReadonlySet<Id> {
+    if (ownerIds.length === 0 || atomIds.length === 0) return new Set();
+    const ownerKeys = [...new Set(ownerIds.map(o => (o === null ? "" : text(o, "owner_id"))))];
+    const aids = [...new Set(atomIds.map(a => text(a, "atom_id")))];
+    const cutoff = nowMs - BIN_RETENTION_MS;
+    const oPh = ownerKeys.map(() => "?").join(", ");
+    const aPh = aids.map(() => "?").join(", ");
+    const rows = this.#db
+      .query<{ id: string }, (string | number)[]>(
+        `select distinct ba.id
+         from bin b
+         join bin_atom ba on ba.bin_id = b.id
+         where coalesce(b.owner_id, '') in (${oPh}) and b.at > ? and ba.id in (${aPh})`,
+      )
+      .all(...ownerKeys, cutoff, ...aids);
+    return new Set(rows.map(r => r.id));
+  }
+
   #getDraftSync(userId: Id, atomId: Id, app?: string): DraftEntry | null {
     const uid = text(userId, "user_id");
     const aid = text(atomId, "atom_id");
@@ -2875,6 +2934,17 @@ export class SqliteKernel implements Kernel {
       )
       .all(uid, cap);
     return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: r.revision, base: r.base ?? null, text: r.text, at: r.at }));
+  }
+
+  #listDraftMetasSync(userId: Id, limit = DRAFT_MAX_PER_USER): DraftMeta[] {
+    const uid = text(userId, "user_id");
+    const cap = Math.max(1, Math.min(DRAFT_MAX_PER_USER, Math.floor(limit)));
+    const rows = this.#db
+      .query<{ user_id: string; atom_id: string; app: string; revision: number; base: string | null; size: number; at: number }, [string, number]>(
+        `select user_id, atom_id, app, revision, base, length(cast(text as blob)) as size, at from draft where user_id = ? order by at desc limit ?`,
+      )
+      .all(uid, cap);
+    return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: r.revision, base: r.base ?? null, size: r.size, at: r.at }));
   }
 
   #putDraftSync(entry: DraftEntry): void {
@@ -2914,6 +2984,37 @@ export class SqliteKernel implements Kernel {
         ? this.#db.query(`delete from draft where user_id = ? and atom_id = ? and app = ?`).run(uid, aid, text(app, "app"))
         : this.#db.query(`delete from draft where user_id = ? and atom_id = ?`).run(uid, aid);
     return res.changes > 0;
+  }
+
+  #reconcileDraftAfterSaveSync(
+    userId: Id,
+    atomId: Id,
+    app: string,
+    savedText: string,
+    prevBase: string | null,
+    newRevision: number,
+    newBase: string | null,
+  ): "deleted" | "rebased" | "none" {
+    const uid = text(userId, "user_id");
+    const aid = text(atomId, "atom_id");
+    const appClean = text(app, "app");
+    if (typeof savedText !== "string" || savedText.includes("\u0000") || !savedText.isWellFormed()) {
+      throw new AtomError("input.invalid", "text");
+    }
+    const prevBaseClean = validateDraftBase(prevBase);
+    const newBaseClean = validateDraftBase(newBase);
+    if (!Number.isInteger(newRevision) || newRevision < 1) throw new AtomError("input.invalid", "revision");
+    const del = this.#db
+      .query(`delete from draft where user_id = ? and atom_id = ? and app = ? and text = ?`)
+      .run(uid, aid, appClean, savedText);
+    if (del.changes > 0) return "deleted";
+    if (prevBaseClean !== null && newBaseClean !== null) {
+      const upd = this.#db
+        .query(`update draft set revision = ?, base = ? where user_id = ? and atom_id = ? and app = ? and base = ? and text <> ?`)
+        .run(newRevision, newBaseClean, uid, aid, appClean, prevBaseClean, savedText);
+      if (upd.changes > 0) return "rebased";
+    }
+    return "none";
   }
 
   #listOpenedSync(userId: Id, limit = OPENED_MAX_PER_USER): OpenedEntry[] {
@@ -4352,8 +4453,10 @@ export class SqliteKernel implements Kernel {
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, () => this.#binGrantSnapshotSync(listedAtomIds)),
       binIdsTaken: binId => this.#readOp(ctx, () => this.#binIdsTakenSync(binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, () => this.#binUsageSync(ownerId, nowMs)),
+      binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, () => this.#binAtomIdsSync(ownerIds, atomIds, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, () => this.#getDraftSync(userId, atomId, app)),
       listDrafts: (userId, limit) => this.#readOp(ctx, () => this.#listDraftsSync(userId, limit)),
+      listDraftMetas: (userId, limit) => this.#readOp(ctx, () => this.#listDraftMetasSync(userId, limit)),
       listOpened: (userId, limit) => this.#readOp(ctx, () => this.#listOpenedSync(userId, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, () => this.#isMemberPublicSync(user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, () => this.#keyFingerprintSync()),
@@ -4413,8 +4516,10 @@ export class SqliteKernel implements Kernel {
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, () => this.#binGrantSnapshotSync(listedAtomIds)),
       binIdsTaken: binId => this.#readOp(ctx, () => this.#binIdsTakenSync(binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, () => this.#binUsageSync(ownerId, nowMs)),
+      binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, () => this.#binAtomIdsSync(ownerIds, atomIds, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, () => this.#getDraftSync(userId, atomId, app)),
       listDrafts: (userId, limit) => this.#readOp(ctx, () => this.#listDraftsSync(userId, limit)),
+      listDraftMetas: (userId, limit) => this.#readOp(ctx, () => this.#listDraftMetasSync(userId, limit)),
       listOpened: (userId, limit) => this.#readOp(ctx, () => this.#listOpenedSync(userId, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, () => this.#isMemberPublicSync(user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, () => this.#keyFingerprintSync()),

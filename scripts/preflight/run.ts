@@ -30,6 +30,7 @@ import {
 
 const REPO_ROOT = process.env.ATOM_PREFLIGHT_REPO_ROOT ? resolve(process.env.ATOM_PREFLIGHT_REPO_ROOT) : resolve(import.meta.dir, "..", "..");
 const CHANGELOG_SCRIPT = resolve(import.meta.dir, "..", "ci", "changelog.ts");
+const BUILTIN_PINS_SCRIPT = resolve(import.meta.dir, "..", "ci", "builtin-pins.ts");
 const PREFLIGHT_DOCKERFILE = join(REPO_ROOT, "scripts", "preflight", "Dockerfile");
 
 function printHelp(bunVersion: string): void {
@@ -412,6 +413,32 @@ async function main(): Promise<void> {
   }
   const changelogLine = changelogRes.stdout.trim();
   if (changelogLine) process.stderr.write(`${changelogLine}\n`);
+
+  // FL13, FL14: fail fast before Docker or suites start if built-in app pins already on main were edited or removed.
+  let pinBaseRef: string | null = null;
+  for (const candidate of ["origin/main", "main"]) {
+    const mb = await runSimple(["git", "merge-base", candidate, "HEAD"], { cwd: REPO_ROOT });
+    if (mb.code === 0 && mb.stdout.trim()) {
+      pinBaseRef = mb.stdout.trim();
+      break;
+    }
+  }
+  if (pinBaseRef === null) {
+    const parent = await runSimple(["git", "rev-parse", "--verify", "HEAD^1^{commit}"], { cwd: REPO_ROOT });
+    if (parent.code === 0 && parent.stdout.trim()) pinBaseRef = parent.stdout.trim();
+  }
+  if (pinBaseRef !== null) {
+    const pinsRes = await runSimple([process.execPath, BUILTIN_PINS_SCRIPT, "--repo-root", REPO_ROOT, "--base-ref", pinBaseRef], {
+      cwd: REPO_ROOT,
+    });
+    if (pinsRes.code !== 0) {
+      const detail = pinsRes.stderr.trim() || pinsRes.stdout.trim();
+      if (detail) console.error(detail);
+      process.exit(1);
+    }
+    const pinsLine = pinsRes.stdout.trim();
+    if (pinsLine) process.stderr.write(`${pinsLine}\n`);
+  }
 
   const t0 = performance.now();
   const activeContainers = new Set<string>();

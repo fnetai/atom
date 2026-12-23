@@ -292,7 +292,7 @@ export function Shell() {
           {view}
           <div class="frame-host" data-frame-host="1" />
         </main>
-        {wide ? null : <TabBar places={places} />}
+        {wide || opened.value?.mode === "edit" ? null : <TabBar places={places} />}
       </div>
       {asking.value !== null ? <Consent {...asking.value} /> : null}
       {finding.value ? <Find /> : null}

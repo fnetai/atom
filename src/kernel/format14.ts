@@ -88,6 +88,16 @@ export interface DraftEntry {
   at: number;
 }
 
+export interface DraftMeta {
+  userId: Id;
+  atomId: Id;
+  app: string;
+  revision: number;
+  base: string | null;
+  size: number;
+  at: number;
+}
+
 export interface OpenedEntry {
   userId: Id;
   atomId: Id;

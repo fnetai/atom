@@ -17,17 +17,6 @@ const MARKDOWN_CSS = `
   flex-direction: column;
 }
 
-.md-editor-host .cm-editor {
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-.md-editor-host .cm-editor.cm-focused,
-.md-editor-host .cm-editor:focus-within {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
 .md-preview {
   flex: 1 1 auto;
   min-height: 0;
@@ -43,6 +32,10 @@ const MARKDOWN_CSS = `
 
 .md-preview > :first-child {
   margin-top: 0;
+}
+
+.md-preview > :not(pre):not(table) {
+  max-width: 42.5rem;
 }
 
 .md-preview h1,
@@ -139,10 +132,13 @@ const MARKDOWN_CSS = `
 }
 
 .md-preview table {
-  width: 100%;
+  width: max-content;
+  max-width: 100%;
   border-collapse: collapse;
   display: block;
   overflow-x: auto;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .md-preview th,
@@ -150,6 +146,8 @@ const MARKDOWN_CSS = `
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--border);
   text-align: left;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .md-preview th {
@@ -345,7 +343,7 @@ const MARKDOWN_CSS = `
 }
 
 @media (min-width: 43.75em) {
-  .mode-tabs {
+  [data-file-kind="markdown"] .mode-tabs {
     display: inline-flex;
   }
 
@@ -368,10 +366,6 @@ const MARKDOWN_CSS = `
     display: none;
   }
 
-  .md-editor-host .cm-editor {
-    font-size: 0.9375rem;
-  }
-
   .md-preview,
   .md-empty,
   .md-link-prompt,
@@ -385,6 +379,14 @@ const MARKDOWN_CSS = `
 
   .md-tab-write {
     display: none;
+  }
+}
+
+@media (min-width: 43.75em) and (pointer: fine) {
+  .md-field-input,
+  .md-field-select,
+  .md-field-check-label {
+    min-height: 2rem;
   }
 }
 
