@@ -504,7 +504,21 @@ describe("FL15, FL18 (Threat 10): Drafts HTTP API, strict app token isolation, /
       const isolatedEditorId = apps.find(a => a.scope === "@avioos" && a.name === "editor")!.id;
 
       const atomIds: Id[] = [];
-      for (let i = 0; i < 51; i++) {
+      // Atom 0 lives at a non-directory root (`parent_id: null`) with an admin grant list so deleting it sends it to the administrators' Bin (`owner_id = null`).
+      const rbacRoot = (await isolated.kernel.byUrn("rbac"))!;
+      const adminsGroup = (await isolated.kernel.byUrn("group/administrators"))!;
+      const ownerRole = (await isolated.kernel.byUrn("role/owner"))!;
+      const rootDoc = await req(isolated, "POST", "/api/v1/atoms", {
+        session: isolatedAdmin,
+        body: { parent_id: null, doc: { name: "admin-root-doc.txt", type: "atom.file.text", text: "v-root" } },
+      });
+      expect(rootDoc.status).toBe(201);
+      const rootDocId = rootDoc.body.id as Id;
+      const rootList = await isolated.kernel.create({ parent_id: rbacRoot.id, doc: { name: rootDocId, type: "atom.rbac" } });
+      await isolated.kernel.create({ parent_id: rootList.id, doc: { name: adminsGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+      atomIds.push(rootDocId);
+
+      for (let i = 1; i < 51; i++) {
         const created = await req(isolated, "POST", "/api/v1/atoms", {
           session: isolatedAdmin,
           body: { parent_id: dirId, doc: { name: `admin-doc-${i}.txt`, type: "atom.file.text", text: `v-${i}` } },
@@ -521,7 +535,7 @@ describe("FL15, FL18 (Threat 10): Drafts HTTP API, strict app token isolation, /
         expect(put.status).toBe(200);
       }
 
-      // Move two drafted atoms into the administrator's Bin.
+      // Move atom 0 to the administrators' Bin (`owner_id = null`) and atom 1 to the admin's personal Bin (`owner_id = adminId`).
       expect((await req(isolated, "DELETE", `/api/v1/atoms/${atomIds[0]}`, { session: isolatedAdmin })).body.bin).toBeTruthy();
       expect((await req(isolated, "DELETE", `/api/v1/atoms/${atomIds[1]}`, { session: isolatedAdmin })).body.bin).toBeTruthy();
 

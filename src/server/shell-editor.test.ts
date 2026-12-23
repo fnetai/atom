@@ -669,4 +669,96 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     expect(band.note).toContain("@ext 1.0.0");
     expect(band.note).toContain("avioos never asks you to sign in inside an app");
   }, 30_000);
+
+  test("UX1, SH17: long folder & file names ellipsize cleanly at 390px and 360px, Back yields first, Edit/Done stays uncovered, and phone hides TabBar while editing", async () => {
+    const folderRes = await req(atom, "POST", "/api/v1/atoms", {
+      session: admin,
+      body: { parent_id: adminDirId, doc: { name: "Kitchen renovation 2027", type: "atom" } },
+    });
+    expect(folderRes.status).toBe(201);
+    const longFolderId = folderRes.body.id as Id;
+
+    const fileRes = await req(atom, "POST", "/api/v1/atoms", {
+      session: admin,
+      body: {
+        parent_id: longFolderId,
+        doc: {
+          name: "Quarterly budget and open questions.yaml",
+          type: "atom.file.yaml",
+          text: "quarter: Q3\nitems:\n  - cabinets\n  - lighting\n",
+        },
+      },
+    });
+    expect(fileRes.status).toBe(201);
+    const longFileId = fileRes.body.id as Id;
+
+    try {
+      for (const width of [390, 360] as const) {
+        await page.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: true });
+        await openRead(longFileId);
+        expect(await waitUntil(() => evalInAppFrame<boolean>(`(document.querySelector('[data-role="pane-tree"]')?.textContent ?? "").includes("cabinets")`))).toBe(true);
+
+        const inspectTopBar = async (actionLabel: "Edit" | "Done") =>
+          page.evaluate<{
+            overflowX: boolean;
+            backRect: { left: number; right: number; width: number; height: number };
+            backLabelDisplay: string;
+            titleRect: { left: number; right: number; width: number };
+            titleOverflow: string;
+            titleEllipsis: boolean;
+            endRect: { left: number; right: number };
+            actionRect: { left: number; right: number; width: number; height: number };
+            hasTabBar: boolean;
+          }>(`(() => {
+            const back = document.querySelector(".top-bar .back");
+            const backLabel = document.querySelector(".top-bar .back-label");
+            const title = document.querySelector(".top-bar .band-title");
+            const end = document.querySelector(".top-bar-end");
+            const action = [...document.querySelectorAll(".top-bar button")].find(b => b.textContent.trim() === ${JSON.stringify(actionLabel)});
+            const r = el => { const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, width: b.width, height: b.height }; };
+            return {
+              overflowX: document.documentElement.scrollWidth > window.innerWidth,
+              backRect: r(back),
+              backLabelDisplay: backLabel ? getComputedStyle(backLabel).display : "none",
+              titleRect: r(title),
+              titleOverflow: getComputedStyle(title).textOverflow,
+              titleEllipsis: title.scrollWidth > title.clientWidth,
+              endRect: r(end),
+              actionRect: r(action),
+              hasTabBar: !!document.querySelector(".tab-bar"),
+            };
+          })()`);
+
+        const readBar = await inspectTopBar("Edit");
+        expect(readBar.overflowX).toBe(false);
+        expect(readBar.backLabelDisplay).toBe("none");
+        expect(readBar.backRect.width).toBeGreaterThanOrEqual(44);
+        expect(readBar.backRect.height).toBeGreaterThanOrEqual(44);
+        expect(readBar.titleOverflow).toBe("ellipsis");
+        expect(readBar.titleEllipsis).toBe(true);
+        expect(readBar.titleRect.width).toBeGreaterThan(40);
+        expect(readBar.titleRect.left).toBeGreaterThanOrEqual(readBar.backRect.right - 1);
+        expect(readBar.titleRect.right).toBeLessThanOrEqual(readBar.endRect.left + 1);
+        expect(readBar.actionRect.left).toBeGreaterThanOrEqual(readBar.titleRect.right - 1);
+        expect(readBar.actionRect.right).toBeLessThanOrEqual(width);
+        expect(readBar.actionRect.height).toBeGreaterThanOrEqual(44);
+        expect(readBar.hasTabBar).toBe(true);
+
+        // Switch to Edit mode -> Done stays uncovered, title ellipsizes, and phone TabBar hides for full writing height!
+        await clickEdit();
+        const editBar = await inspectTopBar("Done");
+        expect(editBar.overflowX).toBe(false);
+        expect(editBar.backLabelDisplay).toBe("none");
+        expect(editBar.titleOverflow).toBe("ellipsis");
+        expect(editBar.titleEllipsis).toBe(true);
+        expect(editBar.titleRect.left).toBeGreaterThanOrEqual(editBar.backRect.right - 1);
+        expect(editBar.titleRect.right).toBeLessThanOrEqual(editBar.endRect.left + 1);
+        expect(editBar.actionRect.right).toBeLessThanOrEqual(width);
+        expect(editBar.actionRect.height).toBeGreaterThanOrEqual(44);
+        expect(editBar.hasTabBar).toBe(false);
+      }
+    } finally {
+      await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    }
+  }, 30_000);
 });

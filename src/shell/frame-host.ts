@@ -69,10 +69,19 @@ function syncGeometry(target: FrameEntry | null = shown): void {
   if (host === null) return;
   const boxRect = targetBox.getBoundingClientRect();
   const hostRect = host.getBoundingClientRect();
+  let height = boxRect.height;
+  // On mobile browsers where the software keyboard overlays the layout viewport without
+  // shrinking `100vh`, clamp the editing frame to the live visual viewport so the editor's
+  // scroll area ends above the keyboard and the active caret stays visible.
+  if (target.mode === "edit" && typeof window !== "undefined" && window.visualViewport != null) {
+    const vv = window.visualViewport;
+    const clamped = Math.max(0, Math.min(boxRect.bottom, vv.offsetTop + vv.height) - boxRect.top);
+    if (clamped < height) height = clamped;
+  }
   target.el.style.top = `${boxRect.top - hostRect.top}px`;
   target.el.style.left = `${boxRect.left - hostRect.left}px`;
   target.el.style.width = `${boxRect.width}px`;
-  target.el.style.height = `${boxRect.height}px`;
+  target.el.style.height = `${height}px`;
 }
 
 function applyState(entry: FrameEntry): void {
@@ -170,6 +179,8 @@ function wireListeners(): void {
     teardownFramesSync();
   });
   window.addEventListener("resize", () => syncGeometry());
+  window.visualViewport?.addEventListener("resize", () => syncGeometry());
+  window.visualViewport?.addEventListener("scroll", () => syncGeometry());
 }
 
 function createIframeEntry(

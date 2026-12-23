@@ -94,9 +94,9 @@ export function AppView({ opened: open }: { opened: Opened }) {
           isBuiltin ? (
             <span class="band-title">{nameOf(atom)}</span>
           ) : (
-            <span class="band-title">
+            <span class="band-title with-icon">
               {app.icon ? <img src={app.icon} alt="" class="band-icon" /> : null}
-              {asWords(app.name)}
+              <span class="band-title-text">{asWords(app.name)}</span>
             </span>
           )
         }
