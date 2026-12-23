@@ -10,10 +10,12 @@ import type { Server } from "bun";
 import { randomBytes } from "node:crypto";
 import { AtomError, PAGE, type Change, type ErrorCode, type Id } from "../../../contract/model";
 import { versionInfo } from "../../cli/version";
+import type { BinLimits } from "../../kernel/format14";
 import type { AgentTrailLimits, Kernel, KernelReader } from "../../kernel/kernel";
 import { MCP_PROTOCOL_VERSION } from "../../shared/mcp";
 import type { Asker, Scope } from "../asker";
 import { ATOM_BODY_LIMIT, OTHER_BODY_LIMIT } from "../changes";
+import type { CopyGuard } from "../copy";
 import type { Flows } from "../flows/pool";
 import type { Gateway } from "../gateway/written";
 import type { Runs } from "../runs/open";
@@ -118,6 +120,8 @@ export interface McpOptions {
   /** CL9: installation key (or pre-built EphemeralStore) for sealed PostgreSQL MCP session state. */
   key?: Uint8Array;
   ephemeral?: EphemeralStore | null;
+  copyGuard?: CopyGuard;
+  binLimits?: BinLimits;
   /** CL5, CL14: notified when `/mcp` observes `store.too_new` so `/health/ready` flips to 503 immediately. */
   onTooNew?: () => void;
   /** Test overrides (deterministic clocks and bounds). */
@@ -339,6 +343,8 @@ export function openMcp(options: McpOptions): McpHub {
     now,
     agentReads: options.agentReads,
     agentTrailLimits: options.agentTrailLimits,
+    copyGuard: options.copyGuard,
+    binLimits: options.binLimits,
   };
   const rate = new McpRate({ limit: options.rateLimit, windowMs: options.rateWindowMs, now });
   const maxSessionsPerUser = options.maxSessionsPerUser ?? MAX_SESSIONS_PER_USER;

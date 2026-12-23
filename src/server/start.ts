@@ -8,6 +8,7 @@ import { AtomError } from "../../contract/model";
 import { snapshotOf, type Snapshot } from "../../contract/snapshot";
 import seedText from "../../seed/system.yaml" with { type: "text" };
 import { Kernel, type AgentTrailLimits } from "../kernel/kernel";
+import type { BinLimits } from "../kernel/format14";
 import { isPostgresUrl } from "../kernel/pg-url";
 import { FORMAT, PLAN } from "../kernel/store";
 import { sweepCrashLeftovers } from "../process/crash";
@@ -41,7 +42,9 @@ import {
 import { tidy } from "./registry/files/waiting";
 import { registryRoutes } from "./registry/routes";
 import { atomRoutes } from "./atoms";
+import { binRoutes, purgeExpiredBinOnStart } from "./bin";
 import { changeRoutes } from "./changes";
+import { openCopyGuard } from "./copy";
 import { openStartingServer, prepareSocket, serve, type Log, type Routes, type ServeOptions, type Serving, type StartingServer } from "./serve";
 import { ownNames, type StartSettings } from "./settings";
 import { namesOf } from "./gateway/names";
@@ -158,6 +161,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   heldCalls?: { lookMs?: number; beforeStartRun?: (heldCallId: string) => void | Promise<void> };
   /** For tests: AG13 agent trail cap overrides and read-counter flush interval. */
   agentTrail?: { limits?: AgentTrailLimits; readsFlushMs?: number };
+  /** For tests: #297 Bin per-owner entry/byte quota overrides. */
+  binLimits?: BinLimits;
   /** For tests: a seed snapshot in place of `seed/system.yaml` (SU1 to SU9). */
   seed?: Snapshot;
   /** For tests: injectable keychain backend so tests never touch the host's login keychain (DI3). */
@@ -322,9 +327,9 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     // FL13, FL14, CL8: sync embedded `@avioos/*` apps (uploads archives outside DB lock, then reconciles under `withUpgradeLock`) BEFORE `tidy()` sweeps unreferenced files.
     await syncBuiltinApps(kernel, archives.files, log);
     await tidy(kernel, archives.files, archives.now(), archives.uploadMs);
-    // F5, F6, VT6 to VT8, CL8, CL11, CL12: run flows via remote `avioos runner` when `AVIOOS_FLOW_RUNNER` is set;
-    // otherwise run local flow processes under pod-local `AVIOOS_CACHE/running` (or beside local archives).
+    // #297: purge expired Bin entries (>30 days) on start in separate size-bounded transactions (DI14: zero idle timers).
     const clock = options.flows?.now ?? (() => Date.now());
+    await purgeExpiredBinOnStart(kernel, clock, log);
     // PT1, PT2: in-memory process records and OS tree follower (0 timers at idle, DI14).
     const processLedger = openProcessLedger();
     const treeFollower = openTreeFollower({ ledger: processLedger, log });
@@ -464,9 +469,12 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const passiveAsking = recordedBy(options.askedBy) ?? ((req: Request) => askerOf(gate, req, true));
     // SR11: shared per-user search rate limiter across `/api/v1/search` and MCP `atom_search`.
     const searchRate = new SearchRate(options.flows?.now);
+    // #297: shared 1-at-a-time per-user copy guard across REST `/api/v1/atoms/:id/copy` and MCP `atom_copy`.
+    const copyGuard = openCopyGuard();
     const routes = merged(
       atomRoutes(kernel, asking, agentReads),
-      changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker), clock, options.agentTrail?.limits, agentReads, log),
+      changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker), clock, options.agentTrail?.limits, agentReads, log, copyGuard, options.binLimits),
+      binRoutes({ kernel, askerOf: asking, gateway, guard: (req, asker) => guarded(gate, req, asker), now: clock }),
       signInRoutes(gate, asking),
       yourRoutes(gate, asking),
       agentRoutes(gate, clock, gateway, agentReads),
@@ -569,6 +577,8 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       now: options.mcp?.now ?? clock,
       agentReads,
       agentTrailLimits: options.agentTrail?.limits,
+      copyGuard,
+      binLimits: options.binLimits,
       ...options.mcp,
     });
     cleanup.push(() => mcp.stop());

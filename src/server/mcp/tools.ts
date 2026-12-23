@@ -17,12 +17,14 @@ import {
   type SearchIn,
 } from "../../../contract/model";
 import { strip, wordsOf } from "../../kernel/fold";
+import type { BinLimits } from "../../kernel/format14";
 import type { AgentTrailLimits, Kernel, KernelReader, Place } from "../../kernel/kernel";
 import { buildPassage, type SearchPath } from "../../kernel/text";
 import { AppRefusal } from "../apps/refusal";
 import { askedBy, may, within, writingAs, type Asker, type Scope } from "../asker";
 import { out, readable, SECRET_FOLDERS } from "../atoms";
 import { createAtom, mayDo, moveAtom, removeAtom, updateAtom, type HoldContext } from "../changes";
+import { copyAtom, openCopyGuard, withCopyGuard, type CopyGuard } from "../copy";
 import { directoryOf } from "../directory";
 import type { Flows } from "../flows/pool";
 import { BODY_BYTES, NAME_BYTES, NAMES_AT_MOST, PARTS_AT_MOST, VALUE_BYTES } from "../flows/request";
@@ -46,7 +48,7 @@ import { readHeldCallForAgent } from "../agents/held-answer";
 import { matchesHold } from "../agents/holds";
 import type { AgentReads } from "../agents/reads";
 import { type Seen, seenBy } from "../agents/seen";
-import { assertNoProtectedDescendants, isSignInSettingsAtom, refuseCreate, refuseMove, refuseRemove, refuseUpdate, SIGN_IN_SETTINGS_URN } from "./bans";
+import { assertNoProtectedDescendants, isBlockedTargetOnly, isForbiddenMcpType, isInBlockedSubtree, isSignInSettingsAtom, refuseCreate, refuseMove, refuseRemove, refuseUpdate, SIGN_IN_SETTINGS_URN } from "./bans";
 import { FILE_TOOLS, handleFileRead, handleFileWrite, handleGrep, handleTree } from "./files";
 import {
   frameAtomPayload,
@@ -232,8 +234,26 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: "atom_copy",
+    description: "Copy an existing non-system Atom and its subtree under another parent Atom.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", minLength: 1, maxLength: 255, description: "Atom ID to copy." },
+        parent_id: { type: "string", minLength: 1, maxLength: 255, description: "Destination parent Atom ID." },
+        name: { type: "string", minLength: 1, maxLength: NAME_LIMIT, description: "Optional name for the copied root Atom." },
+        reason: { type: "string", maxLength: 200, description: "Optional plain-text reason when an agent call may wait for approval." },
+        until: { type: "string", description: "Optional ISO-8601 wait deadline (5 minutes to 7 days) when an agent call is held." },
+      },
+      required: ["id", "parent_id"],
+      additionalProperties: false,
+    },
+    outputSchema: UNTRUSTED_ENVELOPE_OUTPUT_SCHEMA,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
     name: "atom_delete",
-    description: "Delete an existing non-system Atom and its non-protected descendants.",
+    description: "Delete an existing non-system Atom and its non-protected descendants. Eligible deletes move to the Bin for 30 days (always required for agents).",
     inputSchema: {
       type: "object",
       properties: {
@@ -324,6 +344,8 @@ export function toolsForScope(scope: Scope, isAgent = false): readonly McpToolDe
         return hasEdit;
       case "atom_move":
         return hasDelete && hasCreate;
+      case "atom_copy":
+        return hasGet && hasCreate;
       case "atom_delete":
         return hasDelete;
       case "flow_list":
@@ -517,7 +539,11 @@ export interface McpToolContext {
   now?: () => number;
   agentReads?: AgentReads;
   agentTrailLimits?: AgentTrailLimits;
+  copyGuard?: CopyGuard;
+  binLimits?: BinLimits;
 }
+
+const FALLBACK_COPY_GUARD = openCopyGuard();
 
 async function listRunnableFlows(
   kernel: KernelReader,
@@ -942,6 +968,60 @@ export async function callTool(
       );
     }
 
+    if (name === "atom_copy") {
+      assertOnlyKeys(args, ["id", "parent_id", "name", "reason", "until"]);
+      if (!validAtomId(args.id)) {
+        throw new JsonRpcError(-32602, "id must be a non-empty valid atom ID");
+      }
+      if (args.parent_id !== null && !validAtomId(args.parent_id)) {
+        throw new JsonRpcError(-32602, "parent_id must be a non-empty valid atom ID");
+      }
+      if (args.name !== undefined && typeof args.name !== "string") {
+        throw new JsonRpcError(-32602, "name must be a string");
+      }
+
+      const id = args.id as Id;
+      const parentId = args.parent_id as Id | null;
+      const requestedName = args.name as string | undefined;
+      const held = holdCtxOf();
+
+      const res = await withCopyGuard(ctx.copyGuard ?? FALLBACK_COPY_GUARD, asker.user, async () =>
+        await kernel.transaction(async tx => {
+          // MC8 exact refusal order: W14 + W3 + settings/sign-in FIRST on both `id` and `parent_id`.
+          const source = await readableForMcp(tx, asker, id);
+          if (source === null) throw new AtomError("atom.not_found");
+          if (parentId === null) throw new AtomError("permission.denied", "system.create");
+          const dest = await readableForMcp(tx, asker, parentId);
+          if (dest === null) throw new AtomError("atom.not_found");
+
+          await refuseCreate(tx, dest, { ...source.doc, name: requestedName ?? source.name });
+          if (
+            (await isInBlockedSubtree(tx, source)) ||
+            (await isBlockedTargetOnly(tx, source)) ||
+            (await isForbiddenMcpType(tx, source.type))
+          ) {
+            throw new AtomError("permission.denied", "atom.create");
+          }
+
+          const body: JsonObject = {
+            parent_id: parentId,
+            ...(requestedName !== undefined ? { name: requestedName } : {}),
+          };
+          const copied = await copyAtom(tx, asker, gateway, id, body, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits });
+          return isHeldNotice(copied) ? copied : await seenBy(tx, asker, copied);
+        }, askedBy(asker)),
+      );
+
+      if (isHeldNotice(res)) {
+        return untrustedToolResult({ tool: "atom_copy", status: "waiting", held_call: res.held_call }, {});
+      }
+      const untrusted = frameAtomPayload(res, READ_LIMIT_BYTES);
+      return untrustedToolResult(
+        { tool: "atom_copy", id: res.id, parent_id: res.parent_id, revision: res.revision, type: res.type },
+        untrusted,
+      );
+    }
+
     if (name === "atom_delete") {
       assertOnlyKeys(args, ["id", "reason", "until"]);
       if (!validAtomId(args.id)) {
@@ -958,13 +1038,32 @@ export async function callTool(
         // Check `atom.delete` on target BEFORE scanning descendants (no read-only scan DoS or size oracle).
         await mayDo(tx, asker, "atom.delete", target);
         await assertNoProtectedDescendants(tx, target);
-        return await removeAtom(tx, asker, id, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits });
+        return await removeAtom(tx, asker, id, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits }, {
+          binMode: asker.agent !== undefined ? "required" : "auto",
+          binLimits: ctx.binLimits,
+        });
       }, askedBy(asker));
 
       if (isHeldNotice(removed)) {
         return untrustedToolResult({ tool: "atom_delete", status: "waiting", held_call: removed.held_call }, {});
       }
-      return untrustedToolResult({ tool: "atom_delete", removed: removed.removed }, { removed: removed.removed });
+      if (removed.bin !== null) {
+        return untrustedToolResult(
+          {
+            tool: "atom_delete",
+            removed: removed.removed,
+            bin: removed.bin,
+            in_bin: true,
+            retention_days: 30,
+            note: "Moved to the Bin and kept for 30 days.",
+          },
+          { removed: removed.removed, bin: removed.bin },
+        );
+      }
+      return untrustedToolResult(
+        { tool: "atom_delete", removed: removed.removed, bin: null, in_bin: false },
+        { removed: removed.removed, bin: null },
+      );
     }
 
     if (name === "held_call_get") {

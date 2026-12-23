@@ -129,7 +129,7 @@ export interface Change {
   from?: { parent_id: Id | null; path: Id[] };
   /** Of an `updated` that left the atom with another name or another type: those it had. */
   was?: { name: string; type: string };
-  /** Of a `removed`: how many atoms went, itself and everything below it. */
+  /** Of a `removed`, or of a `created` from restore, undo, or copy: how many atoms went or came. */
   atoms?: number;
 }
 
@@ -320,6 +320,14 @@ export type ErrorCode =
   | "file.too_large"
   | "file.blob_unsupported"
   | "file.schema_invalid"
+  // Of the Bin, drafts, and copy (#297).
+  | "bin.full"
+  | "bin.too_large"
+  | "bin.not_allowed"
+  | "bin.id_taken"
+  | "draft.full"
+  | "copy.too_large"
+  | "copy.busy"
   | "address.refused"
   | "address.unknown"
   | "range.unsatisfiable"

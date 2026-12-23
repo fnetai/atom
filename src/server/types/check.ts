@@ -2,10 +2,10 @@
 // doc's name and type (R3, R13, R14), in the transaction that writes it, against the types as
 // they are before it.
 
-import type { Atom, JsonObject } from "../../../contract/model";
+import type { Atom, Id, JsonObject } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
 import { readDoc } from "../../kernel/rules";
-import { checkFields } from "./fields";
+import { checkFields, rewriteRefsInDoc } from "./fields";
 import { checkChildren, checkCount, checkPlace } from "./place";
 import { BASE, chainOf, readPaths, remembering, TYPE, type TypeDef, typeNamed } from "./read";
 import { unknown } from "./refusal";
@@ -113,4 +113,62 @@ export async function typesOnRemove(kernel: KernelReader, atom: Atom): Promise<v
 
 async function typesOnRemoveAsked(kernel: KernelReader, atom: Atom): Promise<void> {
   await checkTypeInUse(kernel, atom);
+}
+
+export interface BulkTypeEntry {
+  id: Id;
+  parent_id: Id | null;
+  doc: JsonObject;
+  config: JsonObject | null;
+}
+
+/**
+ * #297: validates a bulk subtree (Undo, Restore, or Copy) against live type definitions (T1, T3–T7),
+ * optionally rewriting internal `ref: true` references via `idMap` (Copy) and accounting for batch `T7` counts.
+ */
+export async function validateBulkSubtree(
+  kernel: KernelReader,
+  rootParent: Atom | null,
+  entries: readonly BulkTypeEntry[],
+  idMap?: ReadonlyMap<Id, Id>,
+): Promise<JsonObject[]> {
+  return await remembering(kernel, async () => {
+    const incomingTypes = new Map<Id, string>();
+    const incomingById = new Map<Id, { type: string; config: JsonObject | null }>();
+    for (const e of entries) {
+      const { type } = readDoc(e.doc);
+      incomingTypes.set(e.id, type);
+      incomingById.set(e.id, { type, config: e.config });
+    }
+
+    const addedPerCounted = new Map<string, { chain: TypeDef[]; count: number }>();
+    const rewrittenDocs: JsonObject[] = [];
+
+    for (const e of entries) {
+      const { type } = readDoc(e.doc);
+      const chain = await chainFor(kernel, type);
+      const rules = await pathsFor(chain, type, e.config);
+      const finalDoc = idMap !== undefined ? rewriteRefsInDoc(e.doc, rules, idMap) : e.doc;
+      await checkOwnConfig(kernel, e.config);
+      await checkFields(kernel, finalDoc, rules, new Set(), incomingTypes);
+      const parentShape =
+        e.parent_id === null
+          ? null
+          : incomingById.get(e.parent_id) ?? (rootParent !== null && rootParent.id === e.parent_id ? rootParent : await kernel.get(e.parent_id));
+      await checkPlace(kernel, type, chain, parentShape);
+      for (const link of chain) {
+        if (link.count !== null) {
+          const prev = addedPerCounted.get(link.name);
+          if (prev) prev.count++;
+          else addedPerCounted.set(link.name, { chain: [link], count: 1 });
+        }
+      }
+      rewrittenDocs.push(finalDoc);
+    }
+
+    for (const { chain, count } of addedPerCounted.values()) {
+      await checkCount(kernel, chain, null, count);
+    }
+    return rewrittenDocs;
+  });
 }

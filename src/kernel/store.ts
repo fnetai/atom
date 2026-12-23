@@ -10,7 +10,7 @@ import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 13;
+export const FORMAT = 14;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -206,6 +206,77 @@ export const STEPS: Record<number, string[]> = {
     // FL10, FL14, SU8, ST12, W17: `registry/avioos` joins W17's KEPT set and reserves `@avioos`
     // (and look-alikes) for Atom's built-in apps. An Atom of format 12 would let HTTP registry or
     // flow requests write under `@avioos`; ST12 stops it from opening a format-13 store.
+  ],
+  14: [
+    // #297: operational tables for drafts, recently opened atoms, and the Bin (non-atoms, excluded
+    // from ST8 exports/snapshots, included in upgrade copies). An Atom of format 13 would delete
+    // permanently without the Bin or ignore drafts/opened; ST12 stops it from opening format 14.
+    `create table draft (
+       user_id   text not null,
+       atom_id   text not null,
+       app       text not null,
+       revision  integer not null,
+       text      text not null,
+       at        integer not null,
+       primary key (user_id, atom_id, app)
+     ) strict, without rowid`,
+    `create index draft_ix_user_at on draft (user_id, at)`,
+    `create index draft_ix_atom on draft (atom_id)`,
+    `create table opened (
+       user_id   text not null,
+       atom_id   text not null,
+       at        integer not null,
+       primary key (user_id, atom_id)
+     ) strict, without rowid`,
+    `create index opened_ix_user_at on opened (user_id, at desc)`,
+    `create index opened_ix_atom on opened (atom_id)`,
+    `create table bin (
+       id             text primary key,
+       owner_id       text,
+       was_owner      text,
+       by             text,
+       by_via         text,
+       by_allowed_by  text,
+       from_parent    text,
+       name           text not null,
+       root_id        text not null,
+       root_type      text not null,
+       at             integer not null,
+       atoms          integer not null,
+       bytes          integer not null,
+       share_count    integer not null
+     ) strict`,
+    `create index bin_ix_owner_at on bin (coalesce(owner_id, ''), at desc, id)`,
+    `create index bin_ix_at on bin (at, id)`,
+    `create table bin_atom (
+       bin_id       text not null,
+       id           text not null,
+       parent_id    text,
+       path         text not null,
+       name         text not null,
+       type         text not null,
+       system       integer not null,
+       doc          text not null,
+       config       text,
+       urn          text,
+       revision     integer not null,
+       created_at   text not null,
+       updated_at   text not null,
+       created_by   text,
+       updated_by   text,
+       created_via  text,
+       updated_via  text,
+       primary key (bin_id, id)
+     ) strict, without rowid`,
+    `create index bin_atom_ix_path on bin_atom (bin_id, path)`,
+    `create table bin_grant (
+       bin_id        text not null,
+       atom_id       text not null,
+       kind          text not null,
+       principal_id  text not null,
+       role_id       text not null
+     ) strict`,
+    `create index bin_grant_ix_bin_atom on bin_grant (bin_id, atom_id)`,
   ],
 };
 
