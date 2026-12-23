@@ -115,7 +115,7 @@ export interface EditorClient {
     payload: { text: string; revision: number; base: string | null },
     opts?: { keepalive?: boolean },
   ): Promise<DraftSaveOutcome>;
-  deleteDraft(): Promise<boolean>;
+  deleteDraft(opts?: { keepalive?: boolean }): Promise<boolean>;
 }
 
 export function createEditorClient(props: EditorRunProps): EditorClient {
@@ -182,10 +182,28 @@ export function createEditorClient(props: EditorRunProps): EditorClient {
   }
 
   async function getDraft(): Promise<DraftRecord | null> {
-    const res = await fetch(draftUrl, { headers: authHeader }).catch(() => null);
-    if (res === null || !res.ok) return null;
-    const body = (await res.json().catch(() => null)) as { draft?: DraftRecord | null } | null;
-    return body?.draft ?? null;
+    let res: Response;
+    try {
+      res = await fetch(draftUrl, { headers: authHeader });
+    } catch {
+      throw new Error("Could not load your draft. Try again.");
+    }
+    if (!res.ok) {
+      if (res.status === 401) {
+        throw new Error("Your session expired. Close and reopen this file.");
+      }
+      throw new Error("Could not load your draft. Try again.");
+    }
+    const body = (await res.json().catch(() => null)) as { draft?: unknown } | null;
+    if (body === null || typeof body !== "object" || !("draft" in body)) {
+      throw new Error("Could not load your draft. Try again.");
+    }
+    if (body.draft === null) return null;
+    const d = body.draft as Partial<DraftRecord>;
+    if (typeof d !== "object" || d === null || typeof d.text !== "string" || typeof d.revision !== "number") {
+      throw new Error("Could not load your draft. Try again.");
+    }
+    return d as DraftRecord;
   }
 
   async function putDraft(
@@ -226,9 +244,13 @@ export function createEditorClient(props: EditorRunProps): EditorClient {
     }
   }
 
-  async function deleteDraft(): Promise<boolean> {
+  async function deleteDraft(opts?: { keepalive?: boolean }): Promise<boolean> {
     try {
-      const res = await fetch(draftUrl, { method: "DELETE", headers: authHeader });
+      const res = await fetch(draftUrl, {
+        method: "DELETE",
+        headers: authHeader,
+        ...(opts?.keepalive === true ? { keepalive: true } : {}),
+      });
       return res.ok;
     } catch {
       return false;

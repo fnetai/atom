@@ -564,4 +564,74 @@ describe("FL15, FL18 (Threat 10): Drafts HTTP API, strict app token isolation, /
       await isolated.stop();
     }
   });
+
+  test("FL15: post-commit deleteDraft failure on PATCH is caught & logged (save still answers 200), and listDraftMetas computes UTF-8 byte size in SQL", async () => {
+    const loggedErrors: string[] = [];
+    const isolated = await start(
+      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }),
+      { info() {}, error(msg) { loggedErrors.push(msg); } },
+      { terminal: false },
+    );
+    try {
+      const setupRes = await req(isolated, "POST", "/api/v1/setup", {
+        body: { code: isolated.gate.setup!.code, name: "admin3@atom.test", password: ADMIN_PASS },
+      });
+      expect(setupRes.status).toBe(201);
+      const adminId = setupRes.body.user.id as Id;
+      const isolatedAdmin = await makeUserSession(isolated, adminId);
+      const dirId = (await req(isolated, "GET", "/api/v1/me", { session: isolatedAdmin })).body.directory as Id;
+      const apps = (await req(isolated, "GET", "/api/v1/apps", { session: isolatedAdmin })).body.apps as Array<{ id: Id; scope: string; name: string }>;
+      const isolatedEditorId = apps.find(a => a.scope === "@avioos" && a.name === "editor")!.id;
+
+      const docId = (
+        await req(isolated, "POST", "/api/v1/atoms", {
+          session: isolatedAdmin,
+          body: { parent_id: dirId, doc: { name: "unicode.txt", type: "atom.file.text", text: "init" } },
+        })
+      ).body.id as Id;
+
+      // Multi-byte UTF-8 draft (`"Merhaba ğüşiöç 🚀"` = 17 UTF-16 code units, 26 UTF-8 bytes!)
+      const unicodeText = "Merhaba ğüşiöç 🚀";
+      const expectedBytes = Buffer.byteLength(unicodeText, "utf8");
+      expect(expectedBytes).toBeGreaterThan(unicodeText.length);
+      expect(
+        (
+          await req(isolated, "PUT", `/api/v1/atoms/${docId}/draft`, {
+            session: isolatedAdmin,
+            body: { text: unicodeText, revision: 1 },
+          })
+        ).status,
+      ).toBe(200);
+
+      // Verify store-level `listDraftMetas` returns exact UTF-8 byte `size` without transferring `text`!
+      const metas = await isolated.kernel.listDraftMetas(adminId);
+      expect(metas.length).toBe(1);
+      expect(metas[0]).toMatchObject({ atomId: docId, app: "@avioos/editor", size: expectedBytes });
+      expect("text" in (metas[0] as unknown as Record<string, unknown>)).toBe(false);
+
+      // Open edit token, make `kernel.deleteDraft` throw once, then PATCH -> MUST still answer 200 and log error!
+      const opened = await req(isolated, "POST", `/api/v1/apps/${isolatedEditorId}/open`, {
+        session: isolatedAdmin,
+        body: { atom: docId, mode: "edit" },
+      });
+      const editToken = opened.body.token as string;
+      const origDeleteDraft = isolated.kernel.deleteDraft.bind(isolated.kernel);
+      (isolated.kernel as unknown as { deleteDraft: typeof isolated.kernel.deleteDraft }).deleteDraft = () =>
+        Promise.reject(new Error("simulated post-commit deleteDraft failure"));
+      try {
+        const patched = await req(isolated, "PATCH", `/api/v1/atoms/${docId}`, {
+          bearer: editToken,
+          headers: { origin: "null", "if-match": '"1"' },
+          body: { doc: { name: "unicode.txt", type: "atom.file.text", text: unicodeText } },
+        });
+        expect(patched.status).toBe(200);
+        expect(patched.body.doc.text).toBe(unicodeText);
+        expect(loggedErrors.some(line => line.includes("draft"))).toBe(true);
+      } finally {
+        (isolated.kernel as unknown as { deleteDraft: typeof isolated.kernel.deleteDraft }).deleteDraft = origDeleteDraft;
+      }
+    } finally {
+      await isolated.stop();
+    }
+  });
 });

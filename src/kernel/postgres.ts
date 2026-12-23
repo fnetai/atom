@@ -100,6 +100,7 @@ import {
   type BinPurgeResult,
   type BulkSubtreeInsertInput,
   type DraftEntry,
+  type DraftMeta,
   type LightAtom,
   type LightPageAs,
   type MoveToBinInput,
@@ -1304,6 +1305,10 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#listDraftsPg(pg, userId, limit));
   }
 
+  listDraftMetas(userId: Id, limit?: number): Promise<DraftMeta[]> {
+    return this.#readOp(undefined, pg => this.#listDraftMetasPg(pg, userId, limit));
+  }
+
   listOpened(userId: Id, limit?: number): Promise<OpenedEntry[]> {
     return this.#readOp(undefined, pg => this.#listOpenedPg(pg, userId, limit));
   }
@@ -2331,6 +2336,7 @@ export class PostgresKernel implements Kernel {
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, pg => this.#getDraftPg(pg, userId, atomId, app)),
       listDrafts: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftsPg(pg, userId, limit)),
+      listDraftMetas: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftMetasPg(pg, userId, limit)),
       listOpened: (userId, limit) => this.#readOp(ctx, pg => this.#listOpenedPg(pg, userId, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, pg => this.#keyFingerprintPg(pg)),
@@ -2393,6 +2399,7 @@ export class PostgresKernel implements Kernel {
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, pg => this.#getDraftPg(pg, userId, atomId, app)),
       listDrafts: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftsPg(pg, userId, limit)),
+      listDraftMetas: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftMetasPg(pg, userId, limit)),
       listOpened: (userId, limit) => this.#readOp(ctx, pg => this.#listOpenedPg(pg, userId, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, pg => this.#keyFingerprintPg(pg)),
@@ -4308,6 +4315,19 @@ export class PostgresKernel implements Kernel {
       LIMIT ${cap}
     `;
     return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: Number(r.revision), base: r.base ?? null, text: r.text, at: Number(r.at) }));
+  }
+
+  async #listDraftMetasPg(pg: TransactionSQL, userId: Id, limit = DRAFT_MAX_PER_USER): Promise<DraftMeta[]> {
+    const uid = text(userId, "user_id");
+    const cap = Math.max(1, Math.min(DRAFT_MAX_PER_USER, Math.floor(limit)));
+    const rows = await pg<{ user_id: string; atom_id: string; app: string; revision: number | string; base: string | null; size: number | string; at: number | string }[]>`
+      SELECT user_id, atom_id, app, revision, base, octet_length(text) AS size, at
+      FROM draft
+      WHERE user_id = ${uid}
+      ORDER BY at DESC
+      LIMIT ${cap}
+    `;
+    return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: Number(r.revision), base: r.base ?? null, size: Number(r.size), at: Number(r.at) }));
   }
 
   async #listOpenedPg(pg: TransactionSQL, userId: Id, limit = OPENED_MAX_PER_USER): Promise<OpenedEntry[]> {

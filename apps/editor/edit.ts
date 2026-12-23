@@ -27,6 +27,7 @@ import {
 
 const DRAFT_DEBOUNCE_SMALL_MS = 300;
 const DRAFT_DEBOUNCE_LARGE_MS = 2_000;
+const DRAFT_RETRY_DELAYS_MS = [1_500, 4_000, 10_000, 15_000] as const;
 const DRAFT_LARGE_THRESHOLD_BYTES = 256 * 1024;
 const DRAFT_MAX_BYTES = 1024 * 1024;
 /** Safe margin under browsers' 64 KiB total `keepalive` request limit. */
@@ -170,8 +171,10 @@ export async function mountEditor(opts: {
   atom: AtomRecord;
   initialDraft: DraftRecord | null;
   canEdit: boolean;
+  draftsEnabled?: boolean;
 }): Promise<{ dispose(): void }> {
   const { container, client } = opts;
+  const draftsEnabled = opts.draftsEnabled !== false;
   const doc = container.ownerDocument;
   const win = doc.defaultView;
   ensureEditStyles(doc);
@@ -609,10 +612,16 @@ export async function mountEditor(opts: {
   let lastClickedLink: HTMLAnchorElement | null = null;
   let currentLinkUrl = "";
 
-  // FL15: serialized 1-at-a-time draft writer state.
+  // FL15: serialized 1-at-a-time draft writer state (supports both PUT and DELETE in order).
+  type PendingDraftOp =
+    | { kind: "put"; text: string; revision: number; base: string | null; keepalive?: boolean }
+    | { kind: "delete"; keepalive?: boolean };
   let draftTimer: ReturnType<typeof setTimeout> | null = null;
+  let draftRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let draftRetryAttempt = 0;
   let draftInFlight: Promise<void> | null = null;
-  let pendingDraft: { text: string; revision: number; base: string | null; keepalive?: boolean } | null = null;
+  let pendingDraftOp: PendingDraftOp | null = null;
+  let pendingFlushAfterSave: "blur" | "unload" | null = null;
   let draftEpoch = 0;
   let lastFlushedKey: string | null = null;
 
@@ -632,6 +641,16 @@ export async function mountEditor(opts: {
     return restoreWireText(currentDisplay, currentFormat, loadedText);
   }
 
+  function draftKeyFor(wire: string): string {
+    const rev = hasUnresolvedConflict ? draftRevision : loadedAtom.revision;
+    const base = hasUnresolvedConflict ? draftBase : baseSha;
+    return `${rev}:${base ?? ""}:${wire}`;
+  }
+
+  function isCurrentTextDrafted(): boolean {
+    return draftsEnabled && hasServerDraft && lastFlushedKey !== null && lastFlushedKey === draftKeyFor(currentWireText());
+  }
+
   function clearWaitTimer(): void {
     if (waitTimer !== null) {
       clearTimeout(waitTimer);
@@ -643,6 +662,13 @@ export async function mountEditor(opts: {
     if (draftTimer !== null) {
       clearTimeout(draftTimer);
       draftTimer = null;
+    }
+  }
+
+  function clearDraftRetryTimer(): void {
+    if (draftRetryTimer !== null) {
+      clearTimeout(draftRetryTimer);
+      draftRetryTimer = null;
     }
   }
 
@@ -687,18 +713,50 @@ export async function mountEditor(opts: {
 
   // ---- FL15 serialized draft queue ----
 
+  function scheduleDraftRetry(): void {
+    clearDraftRetryTimer();
+    if (disposed || !draftsEnabled || !canEdit || saving || discarding) return;
+    if (!isDirty() && !hasServerDraft) return;
+    const delay = DRAFT_RETRY_DELAYS_MS[Math.min(draftRetryAttempt, DRAFT_RETRY_DELAYS_MS.length - 1)]!;
+    draftRetryAttempt++;
+    draftRetryTimer = setTimeout(() => {
+      draftRetryTimer = null;
+      if (disposed || !canEdit || saving || discarding) return;
+      if (isDirty()) enqueueDraft(false);
+      else if (hasServerDraft) enqueueDraftDelete(false);
+    }, delay);
+  }
+
   function startDraftLoop(): void {
-    if (draftInFlight !== null || pendingDraft === null) return;
+    if (draftInFlight !== null || pendingDraftOp === null) return;
     const myEpoch = draftEpoch;
-    const item = pendingDraft;
-    pendingDraft = null;
+    const item = pendingDraftOp;
+    pendingDraftOp = null;
     const run = (async () => {
+      if (item.kind === "delete") {
+        const ok = await client.deleteDraft(item.keepalive ? { keepalive: true } : undefined);
+        if (disposed || myEpoch !== draftEpoch) return;
+        if (ok) {
+          draftRetryAttempt = 0;
+          clearDraftRetryTimer();
+          hasServerDraft = false;
+          lastFlushedKey = null;
+          setDraftNotice(null);
+          syncToolbar();
+        } else {
+          syncToolbar();
+          scheduleDraftRetry();
+        }
+        return;
+      }
       const outcome = await client.putDraft(
         { text: item.text, revision: item.revision, base: item.base },
         item.keepalive ? { keepalive: true } : undefined,
       );
       if (disposed || myEpoch !== draftEpoch) return;
       if (outcome.kind === "ok") {
+        draftRetryAttempt = 0;
+        clearDraftRetryTimer();
         hasServerDraft = true;
         lastFlushedKey = `${item.revision}:${item.base ?? ""}:${item.text}`;
         setDraftNotice(null);
@@ -709,20 +767,35 @@ export async function mountEditor(opts: {
         if (outcome.unreadable > 0) parts.push(`${outcome.unreadable} on files you can no longer read`);
         const extra = parts.length > 0 ? ` (${parts.join(", ")})` : "";
         setDraftNotice(`Draft limit reached (50 drafts${extra}). Save still works.`);
+        syncToolbar();
       } else if (outcome.kind === "too_large") {
         setDraftNotice("This file is too large to keep a draft. Save still works.");
+        syncToolbar();
+      } else if (outcome.kind === "error") {
+        // Transient failure: keep status truthful ("Unsaved changes") and retry automatically.
+        syncToolbar();
+        scheduleDraftRetry();
+      } else {
+        syncToolbar();
       }
     })().finally(() => {
       draftInFlight = null;
-      if (!disposed && pendingDraft !== null) {
+      if (!disposed && pendingDraftOp !== null) {
         startDraftLoop();
       }
     });
     draftInFlight = run;
   }
 
+  function enqueueDraftDelete(keepalive = false): void {
+    if (disposed || !draftsEnabled || !canEdit || saving || discarding) return;
+    clearDraftRetryTimer();
+    pendingDraftOp = { kind: "delete", keepalive };
+    startDraftLoop();
+  }
+
   function enqueueDraft(keepalive = false): void {
-    if (disposed || !canEdit || saving || discarding || !isDirty()) return;
+    if (disposed || !draftsEnabled || !canEdit || saving || discarding || !isDirty()) return;
     const wire = currentWireText();
     const bytes = utf8ByteLength(wire);
     if (bytes > DRAFT_MAX_BYTES) {
@@ -734,7 +807,7 @@ export async function mountEditor(opts: {
     const rev = hasUnresolvedConflict ? draftRevision : loadedAtom.revision;
     const base = hasUnresolvedConflict ? draftBase : baseSha;
     const key = `${rev}:${base ?? ""}:${wire}`;
-    if (lastFlushedKey === key && pendingDraft === null) return;
+    if (lastFlushedKey === key && pendingDraftOp === null) return;
     const payload = { text: wire, revision: rev, base };
     // FL15: use `keepalive` only on real pagehide and only when serialized JSON fits safely under 64 KiB.
     let useKeepalive = false;
@@ -742,21 +815,33 @@ export async function mountEditor(opts: {
       const bodyBytes = utf8ByteLength(JSON.stringify(payload));
       useKeepalive = bodyBytes <= KEEPALIVE_MAX_BODY_BYTES;
     }
-    pendingDraft = { ...payload, keepalive: useKeepalive };
+    clearDraftRetryTimer();
+    pendingDraftOp = { kind: "put", ...payload, keepalive: useKeepalive };
     startDraftLoop();
   }
 
   function scheduleDraft(): void {
     clearDraftTimer();
-    if (disposed || !canEdit || saving || discarding) return;
+    clearDraftRetryTimer();
+    draftRetryAttempt = 0;
+    if (disposed || !draftsEnabled || !canEdit || saving || discarding) return;
     if (!isDirty()) {
       setDraftNotice(null);
+      // FL15: undoing back to the exact saved text removes the server draft in the same serialized queue.
+      if (hasServerDraft || lastFlushedKey !== null) {
+        draftTimer = setTimeout(() => {
+          draftTimer = null;
+          if (!isDirty() && (hasServerDraft || lastFlushedKey !== null)) {
+            enqueueDraftDelete(false);
+          }
+        }, DRAFT_DEBOUNCE_SMALL_MS);
+      }
       return;
     }
     const wire = currentWireText();
     const bytes = utf8ByteLength(wire);
     if (bytes > DRAFT_MAX_BYTES) {
-      pendingDraft = null;
+      pendingDraftOp = null;
       setDraftNotice("This file is too large to keep a draft. Save still works.");
       return;
     }
@@ -771,14 +856,24 @@ export async function mountEditor(opts: {
 
   function flushDraftNow(mode: "blur" | "unload"): void {
     clearDraftTimer();
-    if (disposed || !canEdit || saving || discarding || !isDirty()) return;
-    enqueueDraft(mode === "unload");
+    clearDraftRetryTimer();
+    if (disposed || !draftsEnabled || !canEdit || discarding) return;
+    if (saving) {
+      pendingFlushAfterSave = mode;
+      return;
+    }
+    if (isDirty()) {
+      enqueueDraft(mode === "unload");
+    } else if (hasServerDraft || lastFlushedKey !== null) {
+      enqueueDraftDelete(mode === "unload");
+    }
   }
 
-  /** FL15: stops timers, drops coalesced drafts, and waits for any in-flight PUT to settle before Save/Discard/Reload. */
+  /** FL15: stops timers, drops coalesced draft ops, and waits for any in-flight draft op to settle before Save/Discard/Reload. */
   async function awaitDraftIdleForAction(): Promise<void> {
     clearDraftTimer();
-    pendingDraft = null;
+    clearDraftRetryTimer();
+    pendingDraftOp = null;
     draftEpoch++;
     while (draftInFlight !== null) {
       await draftInFlight;
@@ -1263,7 +1358,7 @@ export async function mountEditor(opts: {
       label = "Read only";
     } else if (dirty) {
       statusText.dataset.state = "dirty";
-      label = hasServerDraft ? "Draft kept, not saved yet" : "Unsaved changes";
+      label = isCurrentTextDrafted() ? "Draft kept, not saved yet" : "Unsaved changes";
     } else {
       statusText.dataset.state = "saved";
       label = "Saved";
@@ -1342,6 +1437,8 @@ export async function mountEditor(opts: {
   function applyAtom(atom: AtomRecord, editable: boolean, draft: DraftRecord | null): void {
     clearWaitTimer();
     clearDraftTimer();
+    clearDraftRetryTimer();
+    draftRetryAttempt = 0;
     lastFlushedKey = null;
     loadedAtom = atom;
     canEdit = editable;
@@ -1350,11 +1447,8 @@ export async function mountEditor(opts: {
     baseSha = shaOfAtom(atom);
 
     let showDraftConflict = false;
+    let cleanupEqualDraft = false;
     if (draft !== null) {
-      hasServerDraft = true;
-      const draftParsed = detectTextFormat(draft.text);
-      currentFormat = { ...draftParsed.format };
-      currentDisplay = draftParsed.display;
       // Format 15 `base` conflict rule:
       // - Same non-null `base` as atom's current `sha256` -> no conflict (rename/move/config-only change).
       // - Different `base`, or `base === null` (unknown) with differing revision -> FL15 conflict!
@@ -1364,14 +1458,31 @@ export async function mountEditor(opts: {
       } else if (draft.base !== null && baseSha !== null && draft.base !== baseSha) {
         showDraftConflict = true;
       }
-      if (showDraftConflict) {
-        hasUnresolvedConflict = true;
-        draftRevision = draft.revision;
-        draftBase = draft.base;
-      } else {
+
+      if (!showDraftConflict && draft.text === serverRaw) {
+        // Stale draft equal to the saved atom (e.g., after a post-commit cleanup failure): treat as clean and delete quietly.
+        hasServerDraft = true;
         hasUnresolvedConflict = false;
         draftRevision = atom.revision;
         draftBase = baseSha;
+        currentFormat = { ...loadedText.format };
+        currentDisplay = loadedText.display;
+        cleanupEqualDraft = true;
+      } else {
+        hasServerDraft = true;
+        const draftParsed = detectTextFormat(draft.text);
+        currentFormat = { ...draftParsed.format };
+        currentDisplay = draftParsed.display;
+        if (showDraftConflict) {
+          hasUnresolvedConflict = true;
+          draftRevision = draft.revision;
+          draftBase = draft.base;
+        } else {
+          hasUnresolvedConflict = false;
+          draftRevision = atom.revision;
+          draftBase = baseSha;
+        }
+        lastFlushedKey = draftKeyFor(draft.text);
       }
     } else {
       hasServerDraft = false;
@@ -1403,6 +1514,20 @@ export async function mountEditor(opts: {
     setDraftNotice(null);
     syncMdPanes();
     syncToolbar();
+    if (cleanupEqualDraft && draftsEnabled && canEdit) {
+      enqueueDraftDelete(false);
+    }
+  }
+
+  function resumeDraftingAfterSave(): void {
+    const deferredFlush = pendingFlushAfterSave;
+    pendingFlushAfterSave = null;
+    if (!canEdit || !draftsEnabled) return;
+    if (deferredFlush !== null) {
+      flushDraftNow(deferredFlush);
+    } else if (isDirty() || hasServerDraft) {
+      scheduleDraft();
+    }
   }
 
   async function performSave(forceLatest: boolean): Promise<void> {
@@ -1414,6 +1539,12 @@ export async function mountEditor(opts: {
       return;
     }
     if (!forceLatest && !isDirty()) return;
+
+    const savedDisplay = currentDisplay;
+    const savedFormat: TextFormat = { ...currentFormat };
+    const savedWire = currentWireText();
+    const prevLoadedOriginalRaw = loadedText.originalRaw;
+    pendingFlushAfterSave = null;
 
     saving = true;
     setError(null);
@@ -1428,17 +1559,32 @@ export async function mountEditor(opts: {
     }, 100);
 
     try {
-      // FL15: stop timer & wait for any in-flight PUT /draft before saving so no late PUT resurrects the draft.
+      // FL15: stop timers & wait for any in-flight draft op before saving so nothing races with PATCH.
       await awaitDraftIdleForAction();
       if (disposed) return;
+
+      // FL15: ensure the server draft holds `savedWire` BEFORE issuing PATCH so leaving during a slow
+      // or refused save never loses typed text (if the draft PUT fails, still proceed to PATCH).
+      if (draftsEnabled && utf8ByteLength(savedWire) <= DRAFT_MAX_BYTES) {
+        const rev = hasUnresolvedConflict ? draftRevision : loadedAtom.revision;
+        const base = hasUnresolvedConflict ? draftBase : baseSha;
+        const key = `${rev}:${base ?? ""}:${savedWire}`;
+        if (lastFlushedKey !== key) {
+          const prePut = await client.putDraft({ text: savedWire, revision: rev, base });
+          if (disposed) return;
+          if (prePut.kind === "ok") {
+            hasServerDraft = true;
+            lastFlushedKey = key;
+          }
+        }
+      }
 
       let targetAtom = loadedAtom;
       if (forceLatest) {
         targetAtom = await client.fetchAtom();
         if (disposed) return;
       }
-      const wireText = currentWireText();
-      let outcome = await client.save(targetAtom.doc, wireText, targetAtom.revision);
+      let outcome = await client.save(targetAtom.doc, savedWire, targetAtom.revision);
       if (disposed) return;
 
       // Format 15 smart 412 rule: if atom's text is still the exact one editing began on (e.g. renamed/moved/config-edited),
@@ -1450,7 +1596,7 @@ export async function mountEditor(opts: {
         if (latestSha !== null && latestSha === baseSha) {
           loadedAtom = latest;
           loadedText = detectTextFormat(typeof latest.doc.text === "string" ? latest.doc.text : "");
-          outcome = await client.save(latest.doc, wireText, latest.revision);
+          outcome = await client.save(latest.doc, savedWire, latest.revision);
           if (disposed) return;
         }
       }
@@ -1459,8 +1605,8 @@ export async function mountEditor(opts: {
       saving = false;
 
       if (outcome.kind === "ok") {
-        // If text happened to equal server text (so server PATCH didn't see text delta) yet a server draft existed, clear it cleanly.
-        if (hasServerDraft && wireText === loadedText.originalRaw) {
+        // If saved text equalled prior server text (so server PATCH saw no text delta) yet a draft existed, clear it cleanly.
+        if (draftsEnabled && hasServerDraft && savedWire === prevLoadedOriginalRaw) {
           await client.deleteDraft();
           if (disposed) return;
         }
@@ -1468,14 +1614,22 @@ export async function mountEditor(opts: {
         hasUnresolvedConflict = false;
         lastFlushedKey = null;
         loadedAtom = outcome.atom;
-        const savedRaw = typeof outcome.atom.doc.text === "string" ? outcome.atom.doc.text : wireText;
+        const savedRaw = typeof outcome.atom.doc.text === "string" ? outcome.atom.doc.text : savedWire;
         loadedText = detectTextFormat(savedRaw);
         baseSha = shaOfAtom(outcome.atom);
         draftRevision = outcome.atom.revision;
         draftBase = baseSha;
-        currentFormat = { ...loadedText.format };
-        currentDisplay = loadedText.display;
-        if (view.state.doc.toString() !== currentDisplay) setEditorText(currentDisplay);
+
+        // FL15: never overwrite newer text typed while PATCH was in flight!
+        const changedDuringSave =
+          currentDisplay !== savedDisplay ||
+          currentFormat.hasBom !== savedFormat.hasBom ||
+          currentFormat.lineEnding !== savedFormat.lineEnding;
+        if (!changedDuringSave) {
+          currentFormat = { ...loadedText.format };
+          currentDisplay = loadedText.display;
+          if (view.state.doc.toString() !== currentDisplay) setEditorText(currentDisplay);
+        }
         renderCompanions();
         if (kind === "json" || kind === "yaml") {
           const parseErr = typeof outcome.atom.doc.parse_error === "string" ? outcome.atom.doc.parse_error : null;
@@ -1486,6 +1640,11 @@ export async function mountEditor(opts: {
         setError(null);
         setDraftNotice(null);
         syncToolbar();
+        if (changedDuringSave) {
+          resumeDraftingAfterSave();
+        } else {
+          pendingFlushAfterSave = null;
+        }
         return;
       }
 
@@ -1494,12 +1653,14 @@ export async function mountEditor(opts: {
         hideConflictConfirm();
         conflictBanner.hidden = false;
         syncToolbar();
+        resumeDraftingAfterSave();
         return;
       }
 
       if (outcome.kind === "too_large") {
         setError("This file is too large to save (1 MiB maximum).");
         syncToolbar();
+        resumeDraftingAfterSave();
         return;
       }
 
@@ -1509,6 +1670,7 @@ export async function mountEditor(opts: {
         setError("You don't have permission to edit this file.");
         renderCompanions();
         syncToolbar();
+        pendingFlushAfterSave = null;
         return;
       }
 
@@ -1516,17 +1678,20 @@ export async function mountEditor(opts: {
         const where = outcome.path ? ` (${outcome.path})` : "";
         setError(`This file does not match its required format${where}.`);
         syncToolbar();
+        resumeDraftingAfterSave();
         return;
       }
 
       setError(outcome.message);
       syncToolbar();
+      resumeDraftingAfterSave();
     } catch (err) {
       if (disposed) return;
       clearWaitTimer();
       saving = false;
       setError(err instanceof Error ? err.message : "Could not save file.");
       syncToolbar();
+      resumeDraftingAfterSave();
     }
   }
 
@@ -1538,11 +1703,13 @@ export async function mountEditor(opts: {
     setError(null);
     syncToolbar();
     try {
-      // FL15: wait for any in-flight PUT /draft before deleting draft and reverting text.
+      // FL15: wait for any in-flight draft op before deleting draft and reverting text.
       await awaitDraftIdleForAction();
       if (disposed) return;
-      await client.deleteDraft();
-      if (disposed) return;
+      if (draftsEnabled) {
+        await client.deleteDraft();
+        if (disposed) return;
+      }
       discarding = false;
       applyAtom(loadedAtom, canEdit, null);
       view.focus();
@@ -1673,8 +1840,10 @@ export async function mountEditor(opts: {
     try {
       await awaitDraftIdleForAction();
       if (disposed) return;
-      await client.deleteDraft();
-      if (disposed) return;
+      if (draftsEnabled) {
+        await client.deleteDraft();
+        if (disposed) return;
+      }
       const latest = await client.fetchAtom();
       if (disposed) return;
       discarding = false;
@@ -1747,6 +1916,7 @@ export async function mountEditor(opts: {
       disposed = true;
       clearWaitTimer();
       clearDraftTimer();
+      clearDraftRetryTimer();
       doc.removeEventListener("pointerdown", onDocPointerDown);
       win?.removeEventListener("keydown", onKeyDown);
       win?.removeEventListener("blur", onBlur);

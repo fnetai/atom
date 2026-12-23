@@ -125,10 +125,11 @@ function createEditorApp(container: HTMLElement, props: EditorRunProps): { dispo
 
         if (props.mode === "edit") {
           // Edit path: load atom, draft, and lazy CodeMirror editor chunk in parallel.
+          // A failed draft read throws into `mountLoadError` so the editor never opens over an unread draft.
           const [atom, draft, editMod] = await Promise.all([client.fetchAtom(), client.getDraft(), import("./edit")]);
           if (disposed) return;
           clearWait();
-          activeHandle = await editMod.mountEditor({ container, client, atom, initialDraft: draft, canEdit: true });
+          activeHandle = await editMod.mountEditor({ container, client, atom, initialDraft: draft, canEdit: true, draftsEnabled: true });
           return;
         }
 
@@ -151,9 +152,10 @@ function createEditorApp(container: HTMLElement, props: EditorRunProps): { dispo
           }
           return;
         }
-        const [draft, editMod] = await Promise.all([client.getDraft(), import("./edit")]);
+        // Legacy omitted-mode tokens are not permitted on `/draft` (FL15); open without draft writes.
+        const editMod = await import("./edit");
         if (disposed) return;
-        activeHandle = await editMod.mountEditor({ container, client, atom, initialDraft: draft, canEdit: true });
+        activeHandle = await editMod.mountEditor({ container, client, atom, initialDraft: null, canEdit: true, draftsEnabled: false });
       } catch (err) {
         if (disposed) return;
         clearWait();

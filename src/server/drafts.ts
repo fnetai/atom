@@ -79,7 +79,7 @@ export async function listUserDraftSummaries(
   nowMs: number,
   limit = DRAFT_MAX_PER_USER,
 ): Promise<DraftSummary[]> {
-  const rows = await tx.listDrafts(asker.user, limit);
+  const rows = await tx.listDraftMetas(asker.user, limit);
   if (rows.length === 0) return [];
   // Evaluate live user-level readability (`W3`/`W14`) and admin Bin visibility (passing recorded `asker` for `AG3`).
   const userReadAsker: Asker = asker.how === "session" ? asker : { user: asker.user, how: "session" };
@@ -102,7 +102,7 @@ export async function listUserDraftSummaries(
     name: nameById.get(row.atomId) ?? null,
     app: row.app,
     at: new Date(row.at).toISOString(),
-    size: Buffer.byteLength(row.text, "utf8"),
+    size: row.size,
     in_bin: inBinIds.has(row.atomId),
   }));
 }

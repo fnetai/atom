@@ -29,17 +29,19 @@ export async function openIn(app: App, atom: AtomSeen, consent?: string, mode: O
   const seq = ++openSeq;
   // Where the list it was pressed in was scrolled, before the app is drawn over it (UX5).
   const scroll = scrolled();
-  // The band's way back is named for where it goes: the folder the atom lives in (or "Atoms"),
-  // never repeating the atom's own name beside the title when a shipped built-in shows the file name.
+  // The band's way back is named for where `history.back()` actually goes:
+  // - pressed from a folder list (`list.id !== atom.id`) -> that folder's name;
+  // - opened from the atom's own inspector page (`list.id === atom.id`) -> "Info" for built-ins
+  //   (matching the inspector destination without repeating the file name beside the title),
+  //   or the atom's name for outside apps.
   const list = way.value.at(-1);
-  const parent = list !== undefined && list.id === atom.id ? way.value.at(-2) : list;
   const back =
     opened.value !== null && opened.value.atom.id === atom.id
       ? opened.value.back
-      : parent !== undefined
-        ? nameOf(parent)
+      : list !== undefined && list.id !== atom.id
+        ? nameOf(list)
         : app.builtin === true
-          ? "Atoms"
+          ? "Info"
           : nameOf(atom);
   const failed = await open(app, atom, back, seq, consent, mode);
   if (seq !== openSeq || me.value?.id !== who) return null;
@@ -68,7 +70,10 @@ export async function reopen(id: string, atom: AtomSeen, still: () => boolean): 
   const listed = await api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`);
   if (seq !== openSeq || me.value?.id !== who || !still()) return;
   const app = listed.ok ? listed.data!.apps.find(each => each.id === id) : undefined;
-  if (app !== undefined) await open(app, atom, nameOf(list ?? atom), seq, undefined, "read");
+  if (app !== undefined) {
+    const back = list !== undefined ? nameOf(list) : app.builtin === true ? "Info" : nameOf(atom);
+    await open(app, atom, back, seq, undefined, "read");
+  }
 }
 
 async function open(app: App, atom: AtomSeen, back: string, seq: number, consent?: string, mode: OpenMode = "read"): Promise<string | null> {

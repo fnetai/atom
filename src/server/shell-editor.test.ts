@@ -673,7 +673,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
   test("UX1, SH17: long folder & file names ellipsize cleanly at 390px and 360px, Back yields first, Edit/Done stays uncovered, and phone hides TabBar while editing", async () => {
     const folderRes = await req(atom, "POST", "/api/v1/atoms", {
       session: admin,
-      body: { parent_id: adminDirId, doc: { name: "Kitchen renovation 2027", type: "atom" } },
+      body: { parent_id: adminDirId, doc: { name: "Kitchen renovation 2027", type: "atom.folder" } },
     });
     expect(folderRes.status).toBe(201);
     const longFolderId = folderRes.body.id as Id;
@@ -693,10 +693,24 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     const longFileId = fileRes.body.id as Id;
 
     try {
+      // First verify Back label matches destination when opened from the atom's inspector ("Info")
+      // vs pressed directly from the folder list ("Kitchen renovation 2027")!
+      await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+      await openRead(longFileId);
+      expect(await page.evaluate<string>(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") ?? ""`)).toBe("Back to Info");
+
       for (const width of [390, 360] as const) {
         await page.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: true });
-        await openRead(longFileId);
+        await page.go(`${atom.origin}/`);
+        expect(await page.until(`!!document.querySelector(".home-title")`)).toBe(true);
+        await page.go(`${atom.origin}/atoms/${longFolderId}`);
+        expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.includes("Quarterly budget and open questions.yaml"))`)).toBe(true);
+        await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.includes("Quarterly budget and open questions.yaml")).click()`);
+        expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
         expect(await waitUntil(() => evalInAppFrame<boolean>(`(document.querySelector('[data-role="pane-tree"]')?.textContent ?? "").includes("cabinets")`))).toBe(true);
+        expect(await page.evaluate<string>(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") ?? ""`)).toBe(
+          "Back to Kitchen renovation 2027",
+        );
 
         const inspectTopBar = async (actionLabel: "Edit" | "Done") =>
           page.evaluate<{
@@ -761,4 +775,228 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
       await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     }
   }, 30_000);
+
+  test("FL15: typing during slow Save keeps new text and schedules draft; Save then Done preserves text when PATCH fails or is slow", async () => {
+    const slowSaveId = (
+      await req(atom, "POST", "/api/v1/atoms", {
+        session: admin,
+        body: { parent_id: adminDirId, doc: { name: "slow-save.txt", type: "atom.file.text", text: "initial\n" } },
+      })
+    ).body.id as Id;
+
+    // Part A: typing while PATCH is in flight must NEVER be overwritten by the older saved response.
+    await openRead(slowSaveId);
+    await clickEdit();
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+
+    await evalInAppFrame(`(() => {
+      const origFetch = window.fetch.bind(window);
+      window.__patchStarted = false;
+      window.__releasePatch = null;
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (!url.endsWith("/draft") && init?.method === "PATCH" && !window.__patchStarted) {
+          window.__patchStarted = true;
+          await new Promise(resolve => { window.__releasePatch = resolve; });
+          return origFetch(input, init);
+        }
+        return origFetch(input, init);
+      };
+    })()`);
+
+    await replaceEditorText("first-save\n");
+    await evalInAppFrame(`document.querySelector("[data-role='save']").click()`);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`window.__patchStarted === true && typeof window.__releasePatch === "function"`))).toBe(true);
+
+    // Keep typing WHILE the PATCH is in flight!
+    await replaceEditorText("first-save\ntyped-during-save\n");
+    await evalInAppFrame(`window.__releasePatch()`);
+
+    // Server saved "first-save\n", editor MUST keep "typed-during-save" AND automatically draft it!
+    expect(
+      await waitUntil(async () => {
+        const d = await req(atom, "GET", `/api/v1/atoms/${slowSaveId}/draft`, { session: admin });
+        return d.status === 200 && d.body.draft?.text === "first-save\ntyped-during-save\n";
+      }, 5000),
+    ).toBe(true);
+    expect(await evalInAppFrame<string>(`document.querySelector(".cm-content").textContent`)).toContain("typed-during-save");
+    expect(await evalInAppFrame<boolean>(`document.querySelector("[data-role='save']").disabled === false`)).toBe(true);
+    expect((await atom.kernel.get(slowSaveId))!.doc.text).toBe("first-save\n");
+
+    // Part B: Save then Done immediately while PATCH is refused (412) -> pre-PATCH draft ensures zero text lost!
+    const leaveSaveId = (
+      await req(atom, "POST", "/api/v1/atoms", {
+        session: admin,
+        body: { parent_id: adminDirId, doc: { name: "leave-during-save.txt", type: "atom.file.text", text: "before\n" } },
+      })
+    ).body.id as Id;
+    await openRead(leaveSaveId);
+    await clickEdit();
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+
+    await evalInAppFrame(`(() => {
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (!url.endsWith("/draft") && init?.method === "PATCH") {
+          await new Promise(r => setTimeout(r, 250));
+          return new Response(JSON.stringify({ error: "atom.changed" }), { status: 412, headers: { "content-type": "application/json" } });
+        }
+        return origFetch(input, init);
+      };
+    })()`);
+
+    // Type and IMMEDIATELY click Save then Done before the 300ms debounce timer fires!
+    await replaceEditorText("must-survive-save-then-done\n");
+    await evalInAppFrame(`document.querySelector("[data-role='save']").click()`);
+    await clickDone();
+
+    expect(
+      await waitUntil(async () => {
+        const d = await req(atom, "GET", `/api/v1/atoms/${leaveSaveId}/draft`, { session: admin });
+        return d.status === 200 && d.body.draft?.text === "must-survive-save-then-done\n";
+      }, 5000),
+    ).toBe(true);
+  }, 30_000);
+
+  test("FL15: failed GET /draft shows Try again error instead of opening empty over unread draft", async () => {
+    const failDraftId = (
+      await req(atom, "POST", "/api/v1/atoms", {
+        session: admin,
+        body: { parent_id: adminDirId, doc: { name: "fail-draft-read.txt", type: "atom.file.text", text: "saved-on-disk\n" } },
+      })
+    ).body.id as Id;
+    expect(
+      (
+        await req(atom, "PUT", `/api/v1/atoms/${failDraftId}/draft`, {
+          session: admin,
+          body: { text: "IMPORTANT-UNREAD-DRAFT\n", revision: 1 },
+        })
+      ).status,
+    ).toBe(200);
+
+    await openRead(failDraftId);
+    // Inject a transient 500 on `tx.getDraft()` for `failDraftId` ONLY while opening Edit mode.
+    const origReading = atom.kernel.reading.bind(atom.kernel);
+    let failGetDraft = true;
+    (atom.kernel as unknown as { reading: typeof atom.kernel.reading }).reading = (work =>
+      origReading(tx => {
+        const wrapped = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === "getDraft") {
+              return (uid: Id, aid: Id, app?: string) => {
+                if (failGetDraft && aid === failDraftId) {
+                  return Promise.reject(new Error("simulated draft read outage"));
+                }
+                return target.getDraft(uid, aid, app);
+              };
+            }
+            const val = Reflect.get(target, prop, receiver);
+            return typeof val === "function" ? val.bind(target) : val;
+          },
+        });
+        return work(wrapped);
+      })) as typeof atom.kernel.reading;
+
+    try {
+      const before = await page.evaluate<string>(`document.querySelector("iframe.app-frame")?.src ?? ""`);
+      expect(await page.press("Edit")).toBe(true);
+      expect(await page.until(`document.querySelector("iframe.app-frame")?.src && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(before)}`)).toBe(true);
+
+      // Editor MUST refuse to open CodeMirror and MUST show error banner + Try again!
+      expect(
+        await waitUntil(() =>
+          evalInAppFrame<boolean>(`!document.querySelector(".cm-editor") && !!document.querySelector("[data-role='retry-load']")`),
+        ),
+      ).toBe(true);
+
+      // Clear outage and click Try again -> editor opens WITH the unread server draft intact!
+      failGetDraft = false;
+      await evalInAppFrame(`document.querySelector("[data-role='retry-load']").click()`);
+      expect(
+        await waitUntil(() =>
+          evalInAppFrame<boolean>(`(document.querySelector(".cm-content")?.textContent ?? "").includes("IMPORTANT-UNREAD-DRAFT")`),
+        ),
+      ).toBe(true);
+    } finally {
+      failGetDraft = false;
+      (atom.kernel as unknown as { reading: typeof atom.kernel.reading }).reading = origReading;
+    }
+  }, 30_000);
+
+  test("FL15: failed PUT /draft stays Unsaved changes and retries automatically; undo back to saved text deletes draft; equal-text draft auto-cleans", async () => {
+    const statusUndoId = (
+      await req(atom, "POST", "/api/v1/atoms", {
+        session: admin,
+        body: { parent_id: adminDirId, doc: { name: "status-undo.txt", type: "atom.file.text", text: "clean-saved\n" } },
+      })
+    ).body.id as Id;
+
+    await openRead(statusUndoId);
+    await clickEdit();
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+
+    // 1. First draft PUT succeeds -> "Draft kept, not saved yet".
+    await replaceEditorText("v1-draft\n");
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Draft kept, not saved yet"`))).toBe(true);
+
+    // 2. Make the NEXT PUT /draft fail with 503 ONCE, then succeed on automatic retry!
+    await evalInAppFrame(`(() => {
+      const origFetch = window.fetch.bind(window);
+      window.__putFailsLeft = 1;
+      window.__putFailedOnce = false;
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith("/draft") && init?.method === "PUT" && window.__putFailsLeft > 0) {
+          window.__putFailsLeft--;
+          window.__putFailedOnce = true;
+          return new Response(JSON.stringify({ error: "server.failed" }), { status: 503, headers: { "content-type": "application/json" } });
+        }
+        return origFetch(input, init);
+      };
+    })()`);
+
+    await replaceEditorText("v2-draft-after-503\n");
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`window.__putFailedOnce === true`))).toBe(true);
+    // Status MUST say "Unsaved changes" (NOT "Draft kept, not saved yet" from older v1 PUT!).
+    expect(await evalInAppFrame<string>(`document.querySelector(".status-text").textContent`)).toBe("Unsaved changes");
+
+    // Without typing another key, the automatic retry lands v2 and updates status to "Draft kept, not saved yet"!
+    expect(
+      await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Draft kept, not saved yet"`), 9000),
+    ).toBe(true);
+    expect((await req(atom, "GET", `/api/v1/atoms/${statusUndoId}/draft`, { session: admin })).body.draft?.text).toBe("v2-draft-after-503\n");
+
+    // 3. Revert / undo back to the exact saved text -> deletes the server draft in the same queue!
+    await replaceEditorText("clean-saved\n");
+    expect(
+      await waitUntil(async () => {
+        const d = await req(atom, "GET", `/api/v1/atoms/${statusUndoId}/draft`, { session: admin });
+        return d.status === 200 && d.body.draft === null;
+      }, 5000),
+    ).toBe(true);
+    expect(await evalInAppFrame<string>(`document.querySelector(".status-text").textContent`)).toBe("Saved");
+    await clickDone();
+    expect(await page.until(`!document.querySelector(".app-draft-note") && !document.querySelector(".app-draft-banner")`)).toBe(true);
+
+    // 4. Leftover draft whose text already equals the saved atom -> treated as no draft and auto-deleted on edit open!
+    const currentAtom = (await atom.kernel.get(statusUndoId))!;
+    expect(
+      (
+        await req(atom, "PUT", `/api/v1/atoms/${statusUndoId}/draft`, {
+          session: admin,
+          body: { text: "clean-saved\n", revision: currentAtom.revision, base: currentAtom.doc.sha256 },
+        })
+      ).status,
+    ).toBe(200);
+    await openRead(statusUndoId);
+    await clickEdit();
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved" && document.querySelector("[data-role='save']").disabled === true`))).toBe(true);
+    expect(
+      await waitUntil(async () => {
+        const d = await req(atom, "GET", `/api/v1/atoms/${statusUndoId}/draft`, { session: admin });
+        return d.status === 200 && d.body.draft === null;
+      }, 5000),
+    ).toBe(true);
+  }, 35_000);
 });

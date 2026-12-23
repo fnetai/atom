@@ -1290,15 +1290,20 @@ try {
         await heldPromise;
         const nowMs = Date.now();
         const sampleBase = "b".repeat(64);
-        await k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: sampleBase, text: "concurrent draft", at: nowMs });
+        const unicodeDraft = "concurrent draft ğüşiöç 🚀";
+        await k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: sampleBase, text: unicodeDraft, at: nowMs });
         await k2.putDraft({ userId: rootUser.id, atomId: child2.id, app: "@avioos/editor", revision: 1, base: null, text: "to delete", at: nowMs });
         expect((await k2.getDraft(rootUser.id, child2.id))?.base).toBeNull();
         expect(await k2.deleteDraft(rootUser.id, child2.id)).toBe(true);
         await k2.recordOpened([{ userId: rootUser.id, atomId: child1.id, at: nowMs }]);
         const gotDraft = await k2.getDraft(rootUser.id, child1.id);
-        expect(gotDraft?.text).toBe("concurrent draft");
+        expect(gotDraft?.text).toBe(unicodeDraft);
         expect(gotDraft?.base).toBe(sampleBase);
         expect((await k2.listDrafts(rootUser.id))[0]?.base).toBe(sampleBase);
+        const draftMetas = await k2.listDraftMetas(rootUser.id);
+        expect(draftMetas.length).toBe(1);
+        expect(draftMetas[0]).toMatchObject({ atomId: child1.id, app: "@avioos/editor", base: sampleBase, size: Buffer.byteLength(unicodeDraft, "utf8") });
+        expect("text" in (draftMetas[0] as unknown as Record<string, unknown>)).toBe(false);
         expect(await k2.getDraft(rootUser.id, child2.id)).toBeNull();
         expect((await k2.listOpened(rootUser.id)).map(o => o.atomId)).toEqual([child1.id]);
         // CL2 parity: raw NUL in draft text and invalid `base` refused with input.invalid.

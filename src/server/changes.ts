@@ -152,7 +152,11 @@ export function changeRoutes(
           return shownTo(tx, asker, out);
         });
         if (res.status < 400 && clearDraftApp !== null && "deleteDraft" in kernel && typeof kernel.deleteDraft === "function") {
-          await (kernel as Kernel).deleteDraft(asker.user, id!, clearDraftApp);
+          try {
+            await (kernel as Kernel).deleteDraft(asker.user, id!, clearDraftApp);
+          } catch (err) {
+            log?.error(`draft cleanup failed after save: atom=${id} app=${clearDraftApp} err=${err instanceof Error ? err.message : String(err)}`);
+          }
         }
         if (res.status < 400 && updatedTrigger !== null) log?.info(`trigger updated: id=${updatedTrigger}`);
         return res;

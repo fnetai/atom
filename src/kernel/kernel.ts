@@ -80,6 +80,7 @@ import {
   type BulkAtomInsert,
   type BulkSubtreeInsertInput,
   type DraftEntry,
+  type DraftMeta,
   type LightAtom,
   type LightPageAs,
   type MoveToBinInput,
@@ -373,6 +374,8 @@ export interface KernelReader {
   getDraft(userId: Id, atomId: Id, app?: string): Promise<DraftEntry | null>;
   /** #297: lists a user's drafts newest first (up to `limit`, default 50). */
   listDrafts(userId: Id, limit?: number): Promise<DraftEntry[]>;
+  /** #297: lists a user's draft metadata + UTF-8 byte size newest first without loading draft text. */
+  listDraftMetas(userId: Id, limit?: number): Promise<DraftMeta[]>;
   /** #297: lists a user's recently opened atoms newest first (up to `limit`, default 50). */
   listOpened(userId: Id, limit?: number): Promise<OpenedEntry[]>;
   isMember(user_id: Id, group_id: Id): Promise<boolean>;
@@ -1291,6 +1294,10 @@ export class SqliteKernel implements Kernel {
 
   listDrafts(userId: Id, limit?: number): Promise<DraftEntry[]> {
     return this.#readOp(undefined, () => this.#listDraftsSync(userId, limit));
+  }
+
+  listDraftMetas(userId: Id, limit?: number): Promise<DraftMeta[]> {
+    return this.#readOp(undefined, () => this.#listDraftMetasSync(userId, limit));
   }
 
   listOpened(userId: Id, limit?: number): Promise<OpenedEntry[]> {
@@ -2901,6 +2908,17 @@ export class SqliteKernel implements Kernel {
     return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: r.revision, base: r.base ?? null, text: r.text, at: r.at }));
   }
 
+  #listDraftMetasSync(userId: Id, limit = DRAFT_MAX_PER_USER): DraftMeta[] {
+    const uid = text(userId, "user_id");
+    const cap = Math.max(1, Math.min(DRAFT_MAX_PER_USER, Math.floor(limit)));
+    const rows = this.#db
+      .query<{ user_id: string; atom_id: string; app: string; revision: number; base: string | null; size: number; at: number }, [string, number]>(
+        `select user_id, atom_id, app, revision, base, length(cast(text as blob)) as size, at from draft where user_id = ? order by at desc limit ?`,
+      )
+      .all(uid, cap);
+    return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: r.revision, base: r.base ?? null, size: r.size, at: r.at }));
+  }
+
   #putDraftSync(entry: DraftEntry): void {
     const uid = text(entry.userId, "user_id");
     const aid = text(entry.atomId, "atom_id");
@@ -4379,6 +4397,7 @@ export class SqliteKernel implements Kernel {
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, () => this.#binAtomIdsSync(ownerIds, atomIds, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, () => this.#getDraftSync(userId, atomId, app)),
       listDrafts: (userId, limit) => this.#readOp(ctx, () => this.#listDraftsSync(userId, limit)),
+      listDraftMetas: (userId, limit) => this.#readOp(ctx, () => this.#listDraftMetasSync(userId, limit)),
       listOpened: (userId, limit) => this.#readOp(ctx, () => this.#listOpenedSync(userId, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, () => this.#isMemberPublicSync(user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, () => this.#keyFingerprintSync()),
@@ -4441,6 +4460,7 @@ export class SqliteKernel implements Kernel {
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, () => this.#binAtomIdsSync(ownerIds, atomIds, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, () => this.#getDraftSync(userId, atomId, app)),
       listDrafts: (userId, limit) => this.#readOp(ctx, () => this.#listDraftsSync(userId, limit)),
+      listDraftMetas: (userId, limit) => this.#readOp(ctx, () => this.#listDraftMetasSync(userId, limit)),
       listOpened: (userId, limit) => this.#readOp(ctx, () => this.#listOpenedSync(userId, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, () => this.#isMemberPublicSync(user_id, group_id)),
       keyFingerprint: () => this.#readOp(ctx, () => this.#keyFingerprintSync()),
