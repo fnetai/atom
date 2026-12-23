@@ -420,6 +420,7 @@
   border-right: var(--hairline) solid var(--line);
   background: var(--pane);
   overflow-y: auto;
+  overflow-anchor: none;
   scrollbar-gutter: stable;
   scroll-snap-align: start;
 }

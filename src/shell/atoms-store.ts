@@ -123,6 +123,7 @@ let readReloadTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingReadReloadAtom: AtomSeen | null = null;
 let lastReadSwap: { atomId: string; at: number } | null = null;
 let walkSeq = 0;
+let walkTargetId: string | null = null;
 let lastOpenedEditAtomId: string | null = null;
 
 function bumpFolders(): void {
@@ -198,6 +199,7 @@ function putFolderEntry(folderId: string, entry: FolderEntry): void {
 export function resetAtomsStore(): void {
   storeGen++;
   walkSeq++;
+  walkTargetId = null;
   clearWalkTimers();
   lastReadSwap = null;
   if (draftsTimer !== null) {
@@ -538,11 +540,16 @@ export function switchAtomsView(next: AtomsViewMode, opts?: { focusViewBtn?: boo
     atomsOpen.value = false;
     replaceStepState({ open: false, chosen: chosenId.value });
   }
-  if (next !== "explorer" && opened.value?.embedded === true) {
-    notifyLeftEditFrame(opened.value.mode === "edit" ? opened.value.atom.id : null);
-    closeOpened();
-    changedWhileReading.value = null;
-    contentState.value = { kind: "idle" };
+  if (next !== "explorer") {
+    clearWalkTimers();
+    walkSeq++;
+    walkTargetId = null;
+    if (opened.value?.embedded === true) {
+      notifyLeftEditFrame(opened.value.mode === "edit" ? opened.value.atom.id : null);
+      closeOpened();
+      changedWhileReading.value = null;
+      contentState.value = { kind: "idle" };
+    }
   }
   if (opts?.focusViewBtn === true) {
     pendingFocusChosen.value = false;
@@ -734,46 +741,51 @@ export async function openContentMode(atom: AtomSeen, mode: OpenMode, explicitAp
   clearWalkTimers();
   changedWhileReading.value = null;
   const myWalk = ++walkSeq;
+  walkTargetId = atom.id;
   const myStoreGen = storeGen;
-  if (mode === "read" && opened.value?.embedded === true && opened.value.mode === "edit") {
-    notifyLeftEditFrame(opened.value.atom.id);
-  }
-  const apps = explicitApp ? [explicitApp] : await resolveAppsForAtom(atom);
-  if (walkSeq !== myWalk || storeGen !== myStoreGen) return null;
-  const app = apps[0];
-  if (app === undefined) {
-    closeOpened();
-    contentState.value = { kind: "no-app", atom };
-    return null;
-  }
-  walkWaitTimer = setTimeout(() => {
-    walkWaitTimer = null;
-    if (walkSeq === myWalk && storeGen === myStoreGen && opened.value?.atom.id !== atom.id) {
-      contentState.value = { kind: "waiting", atomId: atom.id };
+  try {
+    if (mode === "read" && opened.value?.embedded === true && opened.value.mode === "edit") {
+      notifyLeftEditFrame(opened.value.atom.id);
     }
-  }, 100);
-  const res = await openEmbedded(app, atom, mode, consent, () => walkSeq === myWalk && storeGen === myStoreGen);
-  if (walkWaitTimer !== null) {
-    clearTimeout(walkWaitTimer);
-    walkWaitTimer = null;
-  }
-  if (walkSeq !== myWalk || storeGen !== myStoreGen || "stale" in res) return null;
-  if ("ok" in res) {
-    if (mode === "edit") lastOpenedEditAtomId = atom.id;
-    if (opened.value?.atom.id === atom.id) {
-      markDraftState(atom.id, opened.value.draft !== null && opened.value.draft !== undefined);
+    const apps = explicitApp ? [explicitApp] : await resolveAppsForAtom(atom);
+    if (walkSeq !== myWalk || storeGen !== myStoreGen) return null;
+    const app = apps[0];
+    if (app === undefined) {
+      closeOpened();
+      contentState.value = { kind: "no-app", atom };
+      return null;
     }
-    contentState.value = { kind: "app", atomId: atom.id, app };
-    return null;
-  }
-  if ("unconsented" in res) {
+    walkWaitTimer = setTimeout(() => {
+      walkWaitTimer = null;
+      if (walkSeq === myWalk && storeGen === myStoreGen && opened.value?.atom.id !== atom.id) {
+        contentState.value = { kind: "waiting", atomId: atom.id };
+      }
+    }, 100);
+    const res = await openEmbedded(app, atom, mode, consent, () => walkSeq === myWalk && storeGen === myStoreGen);
+    if (walkWaitTimer !== null) {
+      clearTimeout(walkWaitTimer);
+      walkWaitTimer = null;
+    }
+    if (walkSeq !== myWalk || storeGen !== myStoreGen || "stale" in res) return null;
+    if ("ok" in res) {
+      if (mode === "edit") lastOpenedEditAtomId = atom.id;
+      if (opened.value?.atom.id === atom.id) {
+        markDraftState(atom.id, opened.value.draft !== null && opened.value.draft !== undefined);
+      }
+      contentState.value = { kind: "app", atomId: atom.id, app };
+      return null;
+    }
+    if ("unconsented" in res) {
+      closeOpened();
+      contentState.value = { kind: "unconsented", atom, app };
+      return null;
+    }
     closeOpened();
-    contentState.value = { kind: "unconsented", atom, app };
-    return null;
+    contentState.value = { kind: "failed", atom, message: res.error };
+    return res.error;
+  } finally {
+    if (walkSeq === myWalk) walkTargetId = null;
   }
-  closeOpened();
-  contentState.value = { kind: "failed", atom, message: res.error };
-  return res.error;
 }
 
 /**
@@ -782,62 +794,80 @@ export async function openContentMode(atom: AtomSeen, mode: OpenMode, explicitAp
  */
 export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): void {
   wireFrameInteractionListener();
-  clearWalkTimers();
-  const myWalk = ++walkSeq;
-  const myStoreGen = storeGen;
 
   if (isFolder(atom) || isProtectedFolder(atom, way.value.at(-1))) {
+    clearWalkTimers();
+    walkSeq++;
+    walkTargetId = null;
     closeOpened();
     changedWhileReading.value = null;
     contentState.value = { kind: "folder", atom };
     return;
   }
   if (!readable(atom)) {
+    clearWalkTimers();
+    walkSeq++;
+    walkTargetId = null;
     closeOpened();
     changedWhileReading.value = null;
     contentState.value = { kind: "no-app", atom };
     return;
   }
-  if (opened.value?.embedded === true && opened.value.atom.id === atom.id) {
-    contentState.value = { kind: "app", atomId: atom.id, app: opened.value.app };
+  // Never let a post-render debounced mount/effect clobber an already in-flight or scheduled
+  // open/edit request for the exact same atom (prevents Edit clicks from being cancelled as stale).
+  if (!immediate && walkTargetId === atom.id) {
     return;
   }
+  if (opened.value?.embedded === true && opened.value.atom.id === atom.id) {
+    if (walkTargetId !== atom.id) {
+      contentState.value = { kind: "app", atomId: atom.id, app: opened.value.app };
+    }
+    return;
+  }
+  clearWalkTimers();
+  const myWalk = ++walkSeq;
+  walkTargetId = atom.id;
+  const myStoreGen = storeGen;
   changedWhileReading.value = null;
 
   const run = async () => {
-    if (walkSeq !== myWalk || storeGen !== myStoreGen) return;
-    if (chosenId.value !== atom.id) return;
-    const apps = await resolveAppsForAtom(atom);
-    if (walkSeq !== myWalk || storeGen !== myStoreGen || chosenId.value !== atom.id) return;
-    const first = apps[0];
-    if (first === undefined) {
-      closeOpened();
-      contentState.value = { kind: "no-app", atom };
-      return;
-    }
-    walkWaitTimer = setTimeout(() => {
-      walkWaitTimer = null;
-      if (walkSeq === myWalk && storeGen === myStoreGen && chosenId.value === atom.id && opened.value?.atom.id !== atom.id) {
-        contentState.value = { kind: "waiting", atomId: atom.id };
+    try {
+      if (walkSeq !== myWalk || storeGen !== myStoreGen) return;
+      if (chosenId.value !== atom.id) return;
+      const apps = await resolveAppsForAtom(atom);
+      if (walkSeq !== myWalk || storeGen !== myStoreGen || chosenId.value !== atom.id) return;
+      const first = apps[0];
+      if (first === undefined) {
+        closeOpened();
+        contentState.value = { kind: "no-app", atom };
+        return;
       }
-    }, 100);
-    const res = await openEmbedded(first, atom, "read", undefined, () => walkSeq === myWalk && storeGen === myStoreGen && chosenId.value === atom.id);
-    if (walkWaitTimer !== null) {
-      clearTimeout(walkWaitTimer);
-      walkWaitTimer = null;
-    }
-    if (walkSeq !== myWalk || storeGen !== myStoreGen || chosenId.value !== atom.id || "stale" in res) return;
-    if ("ok" in res) {
-      if (opened.value?.atom.id === atom.id) {
-        markDraftState(atom.id, opened.value.draft !== null && opened.value.draft !== undefined);
+      walkWaitTimer = setTimeout(() => {
+        walkWaitTimer = null;
+        if (walkSeq === myWalk && storeGen === myStoreGen && chosenId.value === atom.id && opened.value?.atom.id !== atom.id) {
+          contentState.value = { kind: "waiting", atomId: atom.id };
+        }
+      }, 100);
+      const res = await openEmbedded(first, atom, "read", undefined, () => walkSeq === myWalk && storeGen === myStoreGen && chosenId.value === atom.id);
+      if (walkWaitTimer !== null) {
+        clearTimeout(walkWaitTimer);
+        walkWaitTimer = null;
       }
-      contentState.value = { kind: "app", atomId: atom.id, app: first };
-    } else if ("unconsented" in res) {
-      closeOpened();
-      contentState.value = { kind: "unconsented", atom, app: first };
-    } else {
-      closeOpened();
-      contentState.value = { kind: "failed", atom, message: res.error };
+      if (walkSeq !== myWalk || storeGen !== myStoreGen || chosenId.value !== atom.id || "stale" in res) return;
+      if ("ok" in res) {
+        if (opened.value?.atom.id === atom.id) {
+          markDraftState(atom.id, opened.value.draft !== null && opened.value.draft !== undefined);
+        }
+        contentState.value = { kind: "app", atomId: atom.id, app: first };
+      } else if ("unconsented" in res) {
+        closeOpened();
+        contentState.value = { kind: "unconsented", atom, app: first };
+      } else {
+        closeOpened();
+        contentState.value = { kind: "failed", atom, message: res.error };
+      }
+    } finally {
+      if (walkSeq === myWalk) walkTargetId = null;
     }
   };
 
