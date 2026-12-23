@@ -22,10 +22,35 @@
   flex-direction: column;
 }
 .main {
+  position: relative;
   min-width: 0;
   flex: 1;
   display: flex;
   flex-direction: column;
+}
+/* SH8, SH9, #297: permanent iframe host outside Preact's children (Correction A: never move an iframe). */
+.frame-host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+.frame-host > iframe[data-frame-state="shown"] {
+  position: absolute;
+  border: 0;
+  background: var(--pane);
+  pointer-events: auto;
+}
+.frame-host > iframe[data-frame-state="spare"],
+.frame-host > iframe[data-frame-state="retiring"] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  border: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 .shell.wide .main {
   min-height: 0;

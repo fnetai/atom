@@ -16,12 +16,12 @@ const IN_WORDS: Record<string, string> = {
   "atom.delete": "remove things in it",
 };
 
-export function Consent({ app, atom, parent }: { app: App; atom: AtomSeen; parent: AtomSeen | undefined }) {
+export function Consent({ app, atom, parent, mode }: { app: App; atom: AtomSeen; parent: AtomSeen | undefined; mode?: "read" | "edit" }) {
   const [failure, setFailure] = useState("");
   const close = () => (asking.value = null);
   const allow = (place: string) => async () => {
     close();
-    const failed = await openIn(app, atom, place);
+    const failed = await openIn(app, atom, place, mode);
     if (failed) setFailure(failed);
   };
   return (

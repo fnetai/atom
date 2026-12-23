@@ -4,7 +4,8 @@
 import { type Atom, type Id } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { folderOf } from "../store/folders";
-import type { App } from "./marks";
+import { BUILTIN_APPS, type BuiltinAppSpec } from "./builtin";
+import { appsOfEntry, type App } from "./marks";
 
 export const CHOICE = "app.choice";
 export const CONSENT = "app.consent";
@@ -77,29 +78,88 @@ export async function records(kernel: KernelReader, user: Id): Promise<Atom[]> {
   return found;
 }
 
-/** SH15: the user's choices for these types, the app given; and every choice of it and consent to it taken back. */
-export async function choose(kernel: KernelWriter, user: Id, app: Id, types: string[]): Promise<void> {
+/**
+ * SH15 (#297): replaces the user's choices for this app (keyed by `entryId`, not version mark),
+ * removing any prior choice of this app (including legacy mark-ID choices of `markIds`) for types
+ * no longer in `types`, while NEVER touching any `app.consent` record.
+ */
+export async function choose(
+  kernel: KernelWriter,
+  user: Id,
+  entryId: Id,
+  types: string[],
+  legacyMarkIds: readonly Id[] = [],
+): Promise<void> {
   const apps = await appsFolder(kernel, user, true);
+  const matches = new Set<Id>([entryId, ...legacyMarkIds]);
+  const wanted = new Set<string>(types);
+  for (const atom of await records(kernel, user)) {
+    if (atom.type === CHOICE && typeof atom.doc.app === "string" && matches.has(atom.doc.app) && !wanted.has(atom.name)) {
+      await kernel.remove(atom.id);
+    }
+  }
   for (const type of types) {
     const there = await kernel.child(apps.id, type);
-    const doc = { name: type, type: CHOICE, app };
+    const doc = { name: type, type: CHOICE, app: entryId };
     if (there === null) await kernel.create({ parent_id: apps.id, doc });
     else await kernel.update(there.id, { doc });
   }
 }
 
-/** SH15, SH16: every choice of the app and consent to it, of this user, goes. */
-export async function takeBack(kernel: KernelWriter, user: Id, app: Id): Promise<void> {
-  for (const atom of await records(kernel, user)) if (atom.doc.app === app) await kernel.remove(atom.id);
+/** SH15, SH16 (#297): every choice of the app (by entry or mark ID) and consent to it, of this user, goes. */
+export async function takeBack(
+  kernel: KernelWriter,
+  user: Id,
+  entryId: Id,
+  markIds: readonly Id[],
+): Promise<void> {
+  const choiceIds = new Set<Id>([entryId, ...markIds]);
+  const consentIds = new Set<Id>(markIds);
+  for (const atom of await records(kernel, user)) {
+    const appRef = typeof atom.doc.app === "string" ? atom.doc.app : null;
+    if (appRef === null) continue;
+    if (atom.type === CHOICE && choiceIds.has(appRef)) await kernel.remove(atom.id);
+    else if (atom.type === CONSENT && consentIds.has(appRef)) await kernel.remove(atom.id);
+  }
 }
 
-/** SH16: an app taken back: every user's choices of it and consents to it go. One search a user who signed in. */
-export async function forgetApp(kernel: KernelWriter, app: Id): Promise<void> {
+/**
+ * SH16 (#297): a version mark taken back: every user's consents to `markId` go; per-app choices
+ * for its `entryId` stay when another allowed version of that app remains (or when `keepEntryChoices`
+ * is set during a built-in upgrade / grant narrowing that is about to write the replacement mark),
+ * and go when none does.
+ */
+export async function forgetApp(
+  kernel: KernelWriter,
+  markId: Id,
+  manifest: readonly BuiltinAppSpec[] = BUILTIN_APPS,
+  options?: { keepEntryChoices?: boolean },
+): Promise<void> {
+  const mark = await kernel.get(markId);
+  const entryId = mark?.parent_id ?? null;
+  let dropEntryChoices = false;
+  if (entryId !== null && options?.keepEntryChoices !== true) {
+    const remaining = (await appsOfEntry(kernel, entryId, manifest)).filter(a => a.mark.id !== markId);
+    dropEntryChoices = remaining.length === 0;
+  }
   const signIn = await kernel.byUrn("sign-in");
   if (signIn === null) return;
   for (let after: string | undefined; ; ) {
     const names = await kernel.namesOfChildren(signIn.id, 1000, after);
-    for (const user of names) for (const atom of await records(kernel, user)) if (atom.doc.app === app) await kernel.remove(atom.id);
+    for (const user of names) {
+      for (const atom of await records(kernel, user)) {
+        if (atom.doc.app === markId) {
+          if (atom.type === CHOICE && !dropEntryChoices && entryId !== null) {
+            // Migrate legacy per-mark choice to per-app `entryId` when another version stands or is replacing it.
+            await kernel.update(atom.id, { doc: { ...atom.doc, app: entryId } });
+          } else {
+            await kernel.remove(atom.id);
+          }
+        } else if (dropEntryChoices && entryId !== null && atom.type === CHOICE && atom.doc.app === entryId) {
+          await kernel.remove(atom.id);
+        }
+      }
+    }
     if (names.length < 1000) break;
     after = names.at(-1);
   }

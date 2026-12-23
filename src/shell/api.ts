@@ -23,7 +23,7 @@ export function currentGuard(): string | null {
 /** A request of the API: JSON in, JSON out; what is no JSON is null. */
 export async function api<T = any>(
   path: string,
-  { method = "GET", body, signal, passive, expecting }: { method?: string; body?: unknown; signal?: AbortSignal; passive?: boolean; expecting?: number } = {},
+  { method = "GET", body, signal, passive, expecting, keepalive }: { method?: string; body?: unknown; signal?: AbortSignal; passive?: boolean; expecting?: number; keepalive?: boolean } = {},
 ): Promise<Answer<T>> {
   const headers: Record<string, string> = {};
   // W8: a change that says the revision it read (MK5).
@@ -35,7 +35,7 @@ export async function api<T = any>(
   let answer: Response;
   let text: string;
   try {
-    answer = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: "same-origin", signal });
+    answer = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: "same-origin", signal, ...(keepalive ? { keepalive: true } : {}) });
     text = await answer.text();
   } catch (error) {
     if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) {

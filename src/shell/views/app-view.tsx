@@ -1,33 +1,60 @@
-// SH8, SH11, SH17: the app in a frame of no origin, under a band that says whose it is, with
-// the way back (UX1); the props go once, over the frame page's own port. Where Atoms is a
-// stack, the band's ⓘ shows the atom's inspector as a step of the history (UX13).
+// SH8, SH11, SH17, #297: the app in a frame of no origin inside the permanent `.frame-host`,
+// under a band that says whose it is, with the way back (UX1) and the shell's own Edit button
+// outside every frame. Where Atoms is a stack, the band's ⓘ shows the atom's inspector as a
+// step of the history (UX13).
 
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { closeStep, go } from "../address";
+import { detachBox, mountOpened } from "../frame-host";
 import { nameOf } from "../names";
-import { openFind, type Opened } from "../state";
-import { IconButton, InfoIcon, LiveBanner, TopBar } from "../ui/components";
+import { openIn } from "../opening";
+import { frameLeft, openFind, type Opened } from "../state";
+import { Banner, Button, IconButton, InfoIcon, LiveBanner, TopBar } from "../ui/components";
 import { columns } from "../ui/layout";
 import { asWords } from "../wording";
 
 export function AppView({ opened: open }: { opened: Opened }) {
-  const { app, atom, frame, token, back } = open;
-  const iframe = useRef<HTMLIFrameElement>(null);
+  const { app, atom, frame, back, mode, can_edit } = open;
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const left = frameLeft.value === frame;
+
   useEffect(() => {
-    const ready = (event: MessageEvent) => {
-      if (event.source !== iframe.current?.contentWindow || event.origin !== "null" || event.data?.atom !== "frame" || event.ports.length !== 1) return;
-      window.removeEventListener("message", ready);
-      const [port] = event.ports;
-      // The port is closed once the frame page says it took the props: closed at once, a browser may drop what was sent on it.
-      port!.onmessage = () => port!.close();
-      port!.postMessage({ atom: { id: atom.id, type: atom.type }, token, api: location.origin });
-    };
-    window.addEventListener("message", ready);
-    // The frame is given its address once the shell listens: it may say it is ready at once.
-    if (iframe.current) iframe.current.src = frame;
-    // However the view is left: Close, a place, signing out.
-    return () => window.removeEventListener("message", ready);
+    setFailure("");
+    setBusy(false);
   }, [frame]);
+
+  useLayoutEffect(() => {
+    if (left) return;
+    mountOpened(open, boxRef.current);
+  }, [frame, app.name, atom.name, mode, left]);
+
+  useEffect(() => {
+    const box = boxRef.current;
+    return () => {
+      if (box !== null) detachBox(box);
+    };
+  }, []);
+
+  const startEdit = async () => {
+    setBusy(true);
+    setFailure("");
+    const err = await openIn(app, atom, undefined, "edit");
+    setBusy(false);
+    if (err) setFailure(err);
+  };
+
+  const openAgain = async () => {
+    setBusy(true);
+    setFailure("");
+    const err = await openIn(app, atom, undefined, mode ?? "read");
+    setBusy(false);
+    if (err) setFailure(err);
+  };
+
+  const showEdit = mode === "read" && can_edit === true && !left;
+
   return (
     <div class="app-view">
       <TopBar
@@ -39,17 +66,34 @@ export function AppView({ opened: open }: { opened: Opened }) {
         }
         back={{ label: back, onClick: closeStep }}
         actions={
-          columns.value ? null : (
-            <IconButton label={`About ${nameOf(atom)}`} onClick={() => go({ place: "atoms", id: atom.id }, { about: true, over: asWords(app.name) })}>
-              <InfoIcon />
-            </IconButton>
-          )
+          <>
+            {showEdit ? (
+              <Button kind="plain" busy={busy} onClick={() => void startEdit()}>
+                Edit
+              </Button>
+            ) : null}
+            {columns.value ? null : (
+              <IconButton label={`About ${nameOf(atom)}`} onClick={() => go({ place: "atoms", id: atom.id }, { about: true, over: asWords(app.name) })}>
+                <InfoIcon />
+              </IconButton>
+            )}
+          </>
         }
         search={openFind}
       />
       <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · avioos never asks you to sign in inside an app`}</p>
       <LiveBanner />
-      <iframe ref={iframe} class="app-frame" sandbox="allow-scripts allow-downloads" title={`${asWords(app.name)}: ${atom.name}`} referrerpolicy="no-referrer" />
+      {failure ? <Banner tone="failure">{failure}</Banner> : null}
+      {left ? (
+        <div class="app-frame-left" role="status">
+          <p class="app-frame-left-text">The app left its page.</p>
+          <Button busy={busy} onClick={() => void openAgain()}>
+            Open again
+          </Button>
+        </div>
+      ) : (
+        <div ref={boxRef} class="app-frame-box" />
+      )}
     </div>
   );
 }

@@ -190,7 +190,7 @@ async function enableBuiltin(
       if (otherName === name) continue;
       const other = await kernel.child(entry.id, otherName);
       if (other !== null) {
-        await forgetApp(kernel, other.id);
+        await forgetApp(kernel, other.id, manifest, { keepEntryChoices: true });
         await kernel.remove(other.id, askedBy(asker));
       }
     }
@@ -200,7 +200,7 @@ async function enableBuiltin(
   const there = await kernel.child(entry.id, name);
   const doc = { name, type: MARK, opens: [...let_.opens], grants: [...let_.grants], defaults: [...let_.defaults], builtin: true };
   if (there !== null && (there.created_by !== null || there.updated_by !== null)) {
-    await forgetApp(kernel, there.id);
+    await forgetApp(kernel, there.id, manifest, { keepEntryChoices: true });
     await kernel.remove(there.id, askedBy(asker));
     await kernel.create({ parent_id: entry.id, doc });
   } else if (there === null) {
@@ -216,7 +216,7 @@ async function enableBuiltin(
       // retire existing consents/tokens cleanly by recreating the mark atom under a fresh ID.
       const grantsNarrowed = before === null || before.grants.some(g => !let_.grants.includes(g));
       if (grantsNarrowed) {
-        await forgetApp(kernel, there.id);
+        await forgetApp(kernel, there.id, manifest, { keepEntryChoices: true });
         await kernel.remove(there.id, askedBy(asker));
         await kernel.create({ parent_id: entry.id, doc });
       } else {
@@ -240,7 +240,7 @@ async function mark(
   if (let_ === null) {
     if (there === null) return;
     // SH16: every user's choices of it and consents to it go, so that a mark said again is asked for again.
-    await forgetApp(kernel, there.id);
+    await forgetApp(kernel, there.id, manifest);
     await kernel.remove(there.id, askedBy(asker));
     return;
   }

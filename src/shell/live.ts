@@ -8,7 +8,7 @@ import type { RefObject } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { api, currentGuard } from "./api";
 import { Coalescer, MIN_REFRESH_GAP_MS, nextSurvivingId, sameAtom } from "./coalesce";
-import { asking, gatewayId, me, opened, place, site, way } from "./state";
+import { asking, gatewayId, hasSpare, me, opened, place, site, way } from "./state";
 
 export { Coalescer, nextSurvivingId, sameAtom };
 
@@ -93,6 +93,7 @@ export function computeWatch(): WatchPayload {
     addAtom(ask.atom.id);
     apps = true;
   }
+  if (hasSpare.value) apps = true;
 
   const trimmedAtoms = atoms.length > MAX_ATOMS ? atoms.slice(atoms.length - MAX_ATOMS) : atoms;
   const trimmedSubtrees = subtrees.length > MAX_SUBTREES ? subtrees.slice(0, MAX_SUBTREES) : subtrees;

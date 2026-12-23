@@ -113,7 +113,7 @@ export type FoundToken =
  * anything is looked up; one that was ended, is past its end, or whose user is switched off
  * has ended.
  */
-export async function tokenOf(kernel: KernelReader, text: string): Promise<FoundToken> {
+export async function tokenOf(kernel: KernelReader, text: string, now = Date.now()): Promise<FoundToken> {
   if (!programTokenShape(text)) return { state: "unknown" };
   const token = await kernel.byUrn(`token/${digestOf(text)}`);
   if (token === null || token.type !== TOKEN) return { state: "unknown" };
@@ -124,10 +124,10 @@ export async function tokenOf(kernel: KernelReader, text: string): Promise<Found
   if (owner.doc.off === true && typeof token.doc.ended !== "string") {
     return { state: "ended", token, ...(typeof token.doc.agent === "string" ? { agentStopped: true } : {}) };
   }
-  if (tokenEndedAt(token) !== null) {
+  if (tokenEndedAt(token, now) !== null) {
     if (typeof token.doc.agent === "string") {
       const of = await agentOf(kernel, token.doc.agent);
-      if (of !== null && of.owner.id === owner.id && stoppedAt(of.agent) !== null) {
+      if (of !== null && of.owner.id === owner.id && stoppedAt(of.agent, now) !== null) {
         return { state: "ended", agentStopped: true };
       }
     }
@@ -137,7 +137,7 @@ export async function tokenOf(kernel: KernelReader, text: string): Promise<Found
   // AG5, AG11: an agent's key is its agent's: unknown without it, ended once it stopped.
   const of = await agentOf(kernel, token.doc.agent);
   if (of === null || of.owner.id !== owner.id) return { state: "unknown" };
-  if (stoppedAt(of.agent) !== null) {
+  if (stoppedAt(of.agent, now) !== null) {
     return typeof of.agent.doc.stopped === "object" && of.agent.doc.stopped !== null
       ? { state: "ended", token, agentStopped: true }
       : { state: "ended", token, lapsed: of.agent, agentStopped: true };

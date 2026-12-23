@@ -9,7 +9,7 @@ import { bodyOf, changing, type Guard, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
 import { CHOICE, CONSENT, choose, records, takeBack } from "./consent";
 import { manifestFor } from "./builtin";
-import { appById } from "./marks";
+import { appById, appByMarkOrEntry, appsOfEntry } from "./marks";
 import { AppRefusal } from "./refusal";
 
 export interface Mine {
@@ -48,7 +48,11 @@ export function myApps(at: Mine): Handler {
   };
 }
 
-/** `PUT /api/v1/me/apps/<id>` with `{ default_for: [types] }`: the app is the user's choice for those types, each one it opens. */
+/**
+ * `PUT /api/v1/me/apps/<id>` with `{ default_for: [types] }`: replaces the user's choices for the app
+ * (keyed by app entry ID, not version mark; `<id>` may be an active mark ID or entry ID).
+ * Passing `{ default_for: [] }` takes back every choice of the app without losing any consent (SH15).
+ */
 export function chooseApp(at: Mine): Handler {
   return async (req, params) => {
     const asker = await session(at, req, true);
@@ -56,24 +60,34 @@ export function chooseApp(at: Mine): Handler {
     if (Object.keys(body).some(key => key !== "default_for")) throw new AtomError("input.invalid", "{ default_for: [types] }");
     const manifest = manifestFor(at.kernel);
     return await changing(at.kernel, asker, async tx => {
-      const app = await appById(tx, params.id!, manifest);
+      const app = await appByMarkOrEntry(tx, params.id!, manifest);
       if (app === null) throw new AtomError("atom.not_found");
+      const versions = await appsOfEntry(tx, app.entry.id, manifest);
+      const allowedOpens = new Set<string>(versions.flatMap(v => v.let.opens));
       const types = body.default_for;
-      if (!Array.isArray(types) || !types.every(type => typeof type === "string" && app.let.opens.includes(type)) || new Set(types).size !== types.length) throw new AppRefusal("default_for");
-      await choose(tx, asker.user, app.mark.id, types as string[]);
-      return answer({ app: app.mark.id, default_for: types });
+      if (!Array.isArray(types) || !types.every(type => typeof type === "string" && allowedOpens.has(type)) || new Set(types).size !== types.length) {
+        throw new AppRefusal("default_for");
+      }
+      await choose(tx, asker.user, app.entry.id, types as string[], versions.map(v => v.mark.id));
+      return answer({ app: app.entry.id, default_for: types });
     });
   };
 }
 
-/** `DELETE /api/v1/me/apps/<id>`: the user's choices of the app and consents to it, taken back. */
+/** `DELETE /api/v1/me/apps/<id>`: the user's choices of the app and consents to it, taken back (SH15). */
 export function forgetMine(at: Mine): Handler {
   return async (req, params) => {
     const asker = await session(at, req, true);
     const manifest = manifestFor(at.kernel);
     return await changing(at.kernel, asker, async tx => {
-      if ((await appById(tx, params.id!, manifest)) === null) throw new AtomError("atom.not_found");
-      await takeBack(tx, asker.user, params.id!);
+      const byMark = await appById(tx, params.id!, manifest);
+      if (byMark !== null) {
+        await takeBack(tx, asker.user, byMark.entry.id, [byMark.mark.id]);
+        return answer({ app: params.id! });
+      }
+      const versions = await appsOfEntry(tx, params.id!, manifest);
+      if (versions.length === 0) throw new AtomError("atom.not_found");
+      await takeBack(tx, asker.user, versions[0]!.entry.id, versions.map(v => v.mark.id));
       return answer({ app: params.id! });
     });
   };

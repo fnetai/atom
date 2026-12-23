@@ -1,0 +1,432 @@
+// SH8, SH9, SH11, #297: permanent iframe host outside Preact's children.
+// Every opening gets its own `<iframe>`; no `<iframe>` element is ever moved in the DOM
+// (Correction A), `load` is attached and `src` set before `appendChild` (Correction B),
+// a second `load` tears the frame down and leaves it (Correction C), editing frames stay
+// hidden for 1 second when left so a last draft gets out, and at most one spare frame is
+// kept warm for a verified built-in app (never created while hidden, Correction G).
+
+import { api, currentGuard } from "./api";
+import { frameLeft, hasSpare, me, opened, registerFrameHooks, type App, type Opened, type OpenMode } from "./state";
+import { asWords } from "./wording";
+
+/** Hidden retiring grace window for editing frames so a last blur draft can flush. */
+export const RETIRE_MS = 1_000;
+
+interface FrameEntry {
+  frame: string;
+  appId: string;
+  appVersion: string;
+  entryId?: string;
+  mode?: OpenMode;
+  state: "spare" | "shown" | "retiring";
+  el: HTMLIFrameElement;
+  loads: number;
+  readyPort: MessagePort | null;
+  delivered: boolean;
+  pendingProps: Record<string, unknown> | null;
+  retireTimer: ReturnType<typeof setTimeout> | null;
+}
+
+let shown: FrameEntry | null = null;
+let spare: FrameEntry | null = null;
+let retiring: FrameEntry | null = null;
+let targetBox: HTMLElement | null = null;
+let boxObserver: ResizeObserver | null = null;
+let hostObserver: ResizeObserver | null = null;
+let spareSeq = 0;
+let listenersWired = false;
+
+function ensureHost(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  return document.querySelector<HTMLElement>(".main > .frame-host");
+}
+
+function closePort(port: MessagePort | null): void {
+  if (port === null) return;
+  try {
+    port.close();
+  } catch {}
+}
+
+/** Correction F: notifies the server that a frame was left so its token ends in 10 s (or unused spare is removed). */
+export function leaveFrame(frame: string): void {
+  if (currentGuard() === null) return;
+  void api("/api/v1/apps/leave", { method: "POST", body: { frame }, keepalive: true });
+}
+
+function deliverProps(entry: FrameEntry, port: MessagePort, props: Record<string, unknown>): void {
+  entry.delivered = true;
+  entry.readyPort = null;
+  entry.pendingProps = null;
+  // SH11: close the shell's end once the frame page confirms receipt.
+  port.onmessage = () => closePort(port);
+  port.postMessage(props);
+}
+
+function syncGeometry(): void {
+  if (shown === null || targetBox === null) return;
+  const host = ensureHost();
+  if (host === null) return;
+  const boxRect = targetBox.getBoundingClientRect();
+  const hostRect = host.getBoundingClientRect();
+  shown.el.style.top = `${boxRect.top - hostRect.top}px`;
+  shown.el.style.left = `${boxRect.left - hostRect.left}px`;
+  shown.el.style.width = `${boxRect.width}px`;
+  shown.el.style.height = `${boxRect.height}px`;
+}
+
+function applyState(entry: FrameEntry): void {
+  entry.el.dataset.frameState = entry.state;
+  if (entry.state === "shown") {
+    entry.el.className = "app-frame";
+    entry.el.inert = false;
+    entry.el.removeAttribute("aria-hidden");
+    entry.el.removeAttribute("tabindex");
+    syncGeometry();
+  } else {
+    entry.el.className = entry.state === "spare" ? "app-frame-spare" : "app-frame-retiring";
+    if (typeof document !== "undefined" && document.activeElement === entry.el) {
+      entry.el.blur();
+    }
+    entry.el.inert = true;
+    entry.el.setAttribute("aria-hidden", "true");
+    entry.el.tabIndex = -1;
+    entry.el.style.top = "";
+    entry.el.style.left = "";
+    entry.el.style.width = "";
+    entry.el.style.height = "";
+  }
+}
+
+function destroyEntry(entry: FrameEntry, sendLeave: boolean): void {
+  if (entry.retireTimer !== null) {
+    clearTimeout(entry.retireTimer);
+    entry.retireTimer = null;
+  }
+  closePort(entry.readyPort);
+  entry.readyPort = null;
+  entry.pendingProps = null;
+  entry.el.remove();
+  if (sendLeave) leaveFrame(entry.frame);
+}
+
+function setSpare(next: FrameEntry | null): void {
+  spare = next;
+  hasSpare.value = next !== null;
+}
+
+/** Correction C: second load inside a frame tears it down immediately, leaves its token, and notifies the shell. */
+function handleSecondLoad(entry: FrameEntry): void {
+  const wasShown = shown === entry;
+  if (shown === entry) shown = null;
+  if (spare === entry) setSpare(null);
+  if (retiring === entry) retiring = null;
+  destroyEntry(entry, true);
+  if (wasShown) {
+    frameLeft.value = entry.frame;
+  }
+}
+
+function findByWindow(source: MessageEventSource | null): FrameEntry | null {
+  if (source === null) return null;
+  if (shown !== null && shown.el.contentWindow === source) return shown;
+  if (spare !== null && spare.el.contentWindow === source) return spare;
+  if (retiring !== null && retiring.el.contentWindow === source) return retiring;
+  return null;
+}
+
+function onWindowMessage(event: MessageEvent): void {
+  if (event.origin !== "null" || event.data?.atom !== "frame" || event.ports.length !== 1) return;
+  const entry = findByWindow(event.source);
+  if (entry === null) return;
+  const port = event.ports[0]!;
+  if (entry.state === "retiring") {
+    closePort(port);
+    return;
+  }
+  if (entry.delivered || entry.readyPort !== null) {
+    // SH11, Correction C: a second ready handshake from the same frame never receives props.
+    closePort(port);
+    if (entry.loads >= 1) handleSecondLoad(entry);
+    return;
+  }
+  if (entry.pendingProps !== null) {
+    deliverProps(entry, port, entry.pendingProps);
+  } else {
+    // Spare frame finished loading before adoption; hold the port until `open` adopts this exact URL.
+    entry.readyPort = port;
+  }
+}
+
+function wireListeners(): void {
+  if (listenersWired || typeof window === "undefined") return;
+  listenersWired = true;
+  window.addEventListener("message", onWindowMessage);
+  window.addEventListener("pagehide", () => teardownFramesSync());
+  window.addEventListener("resize", () => syncGeometry());
+}
+
+function createIframeEntry(
+  host: HTMLElement,
+  init: {
+    frame: string;
+    appId: string;
+    appVersion: string;
+    entryId?: string;
+    mode?: OpenMode;
+    state: "spare" | "shown";
+    title: string;
+    pendingProps: Record<string, unknown> | null;
+  },
+): FrameEntry {
+  const el = document.createElement("iframe");
+  el.setAttribute("sandbox", "allow-scripts allow-downloads");
+  el.referrerPolicy = "no-referrer";
+  el.title = init.title;
+  const entry: FrameEntry = {
+    frame: init.frame,
+    appId: init.appId,
+    appVersion: init.appVersion,
+    entryId: init.entryId,
+    mode: init.mode,
+    state: init.state,
+    el,
+    loads: 0,
+    readyPort: null,
+    delivered: false,
+    pendingProps: init.pendingProps,
+    retireTimer: null,
+  };
+  applyState(entry);
+  // Correction B: attach load listener, set src, THEN appendChild (no spurious about:blank load).
+  el.addEventListener("load", () => {
+    entry.loads++;
+    if (entry.loads > 1) {
+      handleSecondLoad(entry);
+    }
+  });
+  el.src = init.frame;
+  host.appendChild(el);
+  return entry;
+}
+
+function retireOrRemoveShown(immediate: boolean): void {
+  if (shown === null) return;
+  const prev = shown;
+  shown = null;
+  if (!immediate && prev.mode === "edit") {
+    // At most one retiring frame at a time: finish any earlier retiring frame first.
+    if (retiring !== null) {
+      const old = retiring;
+      retiring = null;
+      destroyEntry(old, true);
+    }
+    prev.state = "retiring";
+    applyState(prev);
+    retiring = prev;
+    prev.retireTimer = setTimeout(() => {
+      if (retiring === prev) retiring = null;
+      destroyEntry(prev, true);
+    }, RETIRE_MS);
+  } else {
+    destroyEntry(prev, true);
+  }
+}
+
+/** Returns the ready spare frame URL for `appId`, if one stands and has not navigated. */
+export function spareUrlFor(appId: string): string | null {
+  if (spare === null || spare.state !== "spare" || spare.appId !== appId || spare.loads > 1) return null;
+  return spare.frame;
+}
+
+/** Discards the held spare frame (closing any held port, removing the iframe, and notifying `leave`). */
+export function discardSpare(): void {
+  spareSeq++;
+  if (spare === null) return;
+  const old = spare;
+  setSpare(null);
+  destroyEntry(old, true);
+}
+
+/**
+ * Warms at most one spare frame for a verified built-in app.
+ * Correction G: never makes a new spare while `document.hidden === true`, and never discards an existing spare on hide.
+ */
+export async function warmSpare(app: App): Promise<void> {
+  if (app.builtin !== true) return;
+  if (typeof document !== "undefined" && document.hidden) return;
+  if (spare !== null && spare.appId === app.id && spare.appVersion === app.version && spare.loads <= 1) return;
+  const who = me.value?.id ?? null;
+  if (who === null) return;
+  const host = ensureHost();
+  if (host === null) return;
+  wireListeners();
+  const seq = ++spareSeq;
+  const res = await api<{ frame: string; ends: string }>(`/api/v1/apps/${encodeURIComponent(app.id)}/spare`, { method: "POST" });
+  if (!res.ok || res.data === null || typeof res.data.frame !== "string") return;
+  if (seq !== spareSeq || me.value?.id !== who) {
+    leaveFrame(res.data.frame);
+    return;
+  }
+  const currentHost = ensureHost();
+  if (currentHost === null) {
+    leaveFrame(res.data.frame);
+    return;
+  }
+  if (spare !== null) {
+    const old = spare;
+    setSpare(null);
+    destroyEntry(old, true);
+  }
+  setSpare(
+    createIframeEntry(currentHost, {
+      frame: res.data.frame,
+      appId: app.id,
+      appVersion: app.version,
+      entryId: app.entry,
+      state: "spare",
+      title: asWords(app.name),
+      pendingProps: null,
+    }),
+  );
+}
+
+/** Mounts or updates the currently opened app inside the permanent `.frame-host` (never moving any `<iframe>`). */
+export function mountOpened(open: Opened, box: HTMLElement | null): void {
+  wireListeners();
+  const host = ensureHost();
+  if (host === null) return;
+
+  if (targetBox !== box) {
+    boxObserver?.disconnect();
+    boxObserver = null;
+    targetBox = box;
+    if (box !== null && typeof ResizeObserver !== "undefined") {
+      boxObserver = new ResizeObserver(() => syncGeometry());
+      boxObserver.observe(box);
+    }
+  }
+  if (hostObserver === null && typeof ResizeObserver !== "undefined") {
+    hostObserver = new ResizeObserver(() => syncGeometry());
+    hostObserver.observe(host);
+  }
+
+  const title = `${asWords(open.app.name)}: ${open.atom.name}`;
+  if (shown !== null && shown.frame === open.frame) {
+    // LV7: live metadata update (e.g. atom renamed) keeps the exact same frame without reloading.
+    shown.el.title = title;
+    syncGeometry();
+    return;
+  }
+
+  frameLeft.value = null;
+  retireOrRemoveShown(false);
+
+  const props: Record<string, unknown> = {
+    atom: { id: open.atom.id, type: open.atom.type },
+    ...(open.mode !== undefined ? { mode: open.mode } : {}),
+    token: open.token,
+    api: location.origin,
+  };
+
+  // Correction A: adopt the spare in place (zero DOM move) ONLY when answered `frame === spare.frame`.
+  if (spare !== null && spare.frame === open.frame && spare.loads <= 1) {
+    const adopted = spare;
+    setSpare(null);
+    adopted.state = "shown";
+    adopted.mode = open.mode;
+    adopted.el.title = title;
+    shown = adopted;
+    applyState(adopted);
+    if (adopted.readyPort !== null) {
+      deliverProps(adopted, adopted.readyPort, props);
+    } else {
+      adopted.pendingProps = props;
+    }
+  } else {
+    // If we held a spare for this app that the server did not adopt (stale/evicted), discard it.
+    if (spare !== null && spare.appId === open.app.id) {
+      discardSpare();
+    }
+    shown = createIframeEntry(host, {
+      frame: open.frame,
+      appId: open.app.id,
+      appVersion: open.app.version,
+      entryId: open.app.entry,
+      mode: open.mode,
+      state: "shown",
+      title,
+      pendingProps: props,
+    });
+  }
+
+  // Warm the next spare for verified built-in apps so the next open is instant.
+  if (open.app.builtin === true) {
+    void warmSpare(open.app);
+  }
+}
+
+/** Detaches an unmounting `AppView` box; if no opening remains, retires or removes the shown frame. */
+export function detachBox(box: HTMLElement): void {
+  if (targetBox === box) {
+    boxObserver?.disconnect();
+    boxObserver = null;
+    targetBox = null;
+  }
+  if (opened.value === null) {
+    retireOrRemoveShown(false);
+  }
+}
+
+/** Immediately removes the shown frame (no 1-second retiring grace) on SH16 revocation or LV7 atom removal. */
+export function closeShownImmediate(): void {
+  if (shown !== null) {
+    const appId = shown.appId;
+    retireOrRemoveShown(true);
+    if (spare !== null && spare.appId === appId) {
+      discardSpare();
+    }
+  }
+}
+
+/** Discards the held spare if its app was revoked, version-changed, or superseded by a newer allowed version. */
+export function syncSpareWithApps(listed: readonly App[]): void {
+  if (spare === null) return;
+  const match = listed.find(a => a.id === spare!.appId);
+  const superseded = spare.entryId !== undefined && listed.some(a => a.entry === spare!.entryId && a.id !== spare!.appId);
+  if (match === undefined || match.version !== spare.appVersion || superseded) {
+    discardSpare();
+  }
+}
+
+/** Immediately tears down every frame (shown, retiring, spare) on sign-out, user switch, or tab pagehide. */
+export function teardownFramesSync(): void {
+  spareSeq++;
+  if (shown !== null) {
+    const s = shown;
+    shown = null;
+    destroyEntry(s, true);
+  }
+  if (retiring !== null) {
+    const r = retiring;
+    retiring = null;
+    destroyEntry(r, true);
+  }
+  if (spare !== null) {
+    const sp = spare;
+    setSpare(null);
+    destroyEntry(sp, true);
+  }
+  boxObserver?.disconnect();
+  boxObserver = null;
+  hostObserver?.disconnect();
+  hostObserver = null;
+  targetBox = null;
+  frameLeft.value = null;
+}
+
+registerFrameHooks({
+  teardown: teardownFramesSync,
+  closeShownImmediate,
+  syncSpare: syncSpareWithApps,
+});

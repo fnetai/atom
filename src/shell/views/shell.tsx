@@ -288,7 +288,10 @@ export function Shell() {
             }
           />
         ) : null}
-        <main class="main">{view}</main>
+        <main class="main">
+          {view}
+          <div class="frame-host" data-frame-host="1" />
+        </main>
         {wide ? null : <TabBar places={places} />}
       </div>
       {asking.value !== null ? <Consent {...asking.value} /> : null}

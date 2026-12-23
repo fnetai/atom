@@ -7,7 +7,7 @@ import { api, keepGuard } from "./api";
 import { clearApproveId, clearWelcomeToken, isDoorRoute } from "./door-token";
 import { onLiveReconnect, startLive, stopLive } from "./live";
 import { forgetNames } from "./names";
-import { doorRoute, expiredWelcome, forget as forgetState, guestSetup, me, signedOutNotice, told, unreached } from "./state";
+import { cancelOpeningsIfLoaded, doorRoute, expiredWelcome, forget as forgetState, guestSetup, me, signedOutNotice, teardownFramesIfLoaded, told, unreached } from "./state";
 import { SESSION_ENDED } from "./common-words";
 
 let liveSyncMod: typeof import("./live-sync") | null = null;
@@ -174,6 +174,8 @@ export async function start(): Promise<void> {
 export async function signOut(): Promise<void> {
   stopLive();
   endLiveSync();
+  cancelOpeningsIfLoaded();
+  teardownFramesIfLoaded();
   await api("/api/v1/sign-out", { method: "POST" });
   forget();
   signedOutNotice.value = null;

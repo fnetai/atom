@@ -108,6 +108,55 @@ export async function appOf(
   return said === null ? null : { mark, scope, entry, version, said, let: let_ };
 }
 
+/**
+ * #297 (SH10, SH13, FL14): returns true ONLY when `app` is a verified shipped built-in `@avioos` app
+ * (mark `builtin: true`, genuine seed `registry/avioos` scope, written by Atom itself, not disabled,
+ * and archive SHA-256 digest + `doc.app` + mark all match the running binary's compiled-in manifest).
+ * An app from outside with the same name ALWAYS returns `false`.
+ */
+export async function isShippedBuiltin(
+  kernel: KernelReader,
+  app: App,
+  manifest: readonly BuiltinAppSpec[] = BUILTIN_APPS,
+): Promise<boolean> {
+  if (
+    app.let.builtin !== true ||
+    !isSeedBuiltinScope(app.scope) ||
+    app.mark.created_by !== null ||
+    app.mark.updated_by !== null ||
+    (await isBuiltinDisabled(kernel, app.entry.id))
+  ) {
+    return false;
+  }
+  const spec = findBuiltinManifest(app.entry.name, app.version.name, versionArchiveDigest(app.version), manifest);
+  if (spec === null) return false;
+  const narrowed = await readBuiltinNarrowedGrants(kernel, app.entry.id);
+  return versionMatchesBuiltinManifest(app.version, spec) && markMatchesBuiltinManifest(app.let, spec, narrowed);
+}
+
+/** #297 (SH12): compares two version strings newest-first (semver numeric major.minor.patch desc, prerelease/lexicographic tie-break). */
+export function compareVersionsDesc(a: string, b: string): number {
+  const parse = (v: string) => {
+    const [core, pre = ""] = v.split("-", 2);
+    const nums = core!.split(".").map(part => (/^\d+$/.test(part) ? Number(part) : Number.NaN));
+    return { nums, pre, valid: nums.length >= 1 && nums.every(n => Number.isFinite(n)) };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  if (pa.valid && pb.valid) {
+    const len = Math.max(pa.nums.length, pb.nums.length);
+    for (let i = 0; i < len; i++) {
+      const diff = (pb.nums[i] ?? 0) - (pa.nums[i] ?? 0);
+      if (diff !== 0) return diff;
+    }
+    // Release (no prerelease) beats prerelease.
+    if (pa.pre === "" && pb.pre !== "") return -1;
+    if (pa.pre !== "" && pb.pre === "") return 1;
+    if (pa.pre !== pb.pre) return pb.pre.localeCompare(pa.pre);
+  }
+  return b.localeCompare(a);
+}
+
 /** The app whose mark has this id, where it is one. */
 export async function appById(kernel: KernelReader, id: Id, manifest: readonly BuiltinAppSpec[] = BUILTIN_APPS): Promise<App | null> {
   const mark = await kernel.get(id);
@@ -118,6 +167,45 @@ export async function appById(kernel: KernelReader, id: Id, manifest: readonly B
   if (entry === null || scope === null || scope.parent_id !== registry.id) return null;
   const version = await kernel.child(entry.id, mark.name.slice("app:".length));
   return version === null ? null : await appOf(kernel, scope, entry, version, manifest);
+}
+
+/** #297 (SH12, SH15): all active allowed versions of a registry entry, newest version first. */
+export async function appsOfEntry(
+  kernel: KernelReader,
+  entryId: Id,
+  manifest: readonly BuiltinAppSpec[] = BUILTIN_APPS,
+): Promise<App[]> {
+  const entry = await kernel.get(entryId);
+  if (entry === null || entry.parent_id === null) return [];
+  const scope = await kernel.get(entry.parent_id);
+  const registry = await registryOf(kernel);
+  if (scope === null || scope.parent_id !== registry.id) return [];
+  const apps: App[] = [];
+  for await (const name of namesUnder(kernel, entry.id, "app:")) {
+    if (!name.startsWith("app:")) break;
+    const version = await kernel.child(entry.id, name.slice("app:".length));
+    const app = version === null ? null : await appOf(kernel, scope, entry, version, manifest);
+    if (app !== null) apps.push(app);
+  }
+  apps.sort(
+    (a, b) =>
+      compareVersionsDesc(a.version.name, b.version.name) ||
+      b.mark.created_at.localeCompare(a.mark.created_at) ||
+      Buffer.compare(Buffer.from(a.mark.id), Buffer.from(b.mark.id)),
+  );
+  return apps;
+}
+
+/** #297 (SH15): resolves either an active app mark ID or a registry entry ID to its active app (newest version if by entry ID). */
+export async function appByMarkOrEntry(
+  kernel: KernelReader,
+  id: Id,
+  manifest: readonly BuiltinAppSpec[] = BUILTIN_APPS,
+): Promise<App | null> {
+  const byMark = await appById(kernel, id, manifest);
+  if (byMark !== null) return byMark;
+  const byEntry = await appsOfEntry(kernel, id, manifest);
+  return byEntry[0] ?? null;
 }
 
 const PAGE = 1000;

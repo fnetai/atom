@@ -273,6 +273,8 @@ export async function createAtom(kernel: KernelWriter, asker: Asker, gateway: Ga
   // A48, A49: a user's directory is made with the user, by Atom, and by no request, anywhere.
   if (doc.type === DIRECTORY) throw new AtomError("atom.kept", "a user's directory is made with the user");
   for (const [permission, on] of asks) await mayDo(kernel, asker, permission, on);
+  // #297 (SH10): an exact single-atom token can never create children below its atom.
+  if (asker.scope?.exact === true) throw new AtomError("permission.denied", "atom.create");
   // T12, FL6–FL8: file normalization/validation runs after W3/W4 and before types/kernel commit.
   readConfig(body.config);
   const effectiveConfig = configOf(body.config);

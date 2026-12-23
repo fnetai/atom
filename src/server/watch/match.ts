@@ -142,7 +142,7 @@ function inSecrets(path: readonly Id[], secrets: Set<Id>): boolean {
 }
 
 /** Whether a token's scope allows `permission` on `place` (A33, P18, MC7: enforces `scope.atoms` ancestry). */
-function scopeAllows(scope: Scope | undefined, place: Place, permission: "atom.get" | "atom.list" | "system.list"): boolean {
+export function scopeAllows(scope: Scope | undefined, place: Place, permission: "atom.get" | "atom.list" | "system.list"): boolean {
   if (scope === undefined) return true;
   if (permission === "system.list") {
     if (!scope.permissions.includes("system.list")) return false;
@@ -151,8 +151,12 @@ function scopeAllows(scope: Scope | undefined, place: Place, permission: "atom.g
     if (!scope.permissions.includes(needed)) return false;
   }
   if (scope.atoms !== null) {
-    const path = splitPath(place.path);
-    if (!path.some(id => scope.atoms!.includes(id))) return false;
+    if (scope.exact === true) {
+      if (!scope.atoms.includes(place.id)) return false;
+    } else {
+      const path = splitPath(place.path);
+      if (!path.some(id => scope.atoms!.includes(id))) return false;
+    }
   }
   return true;
 }

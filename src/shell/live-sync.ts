@@ -8,7 +8,7 @@ import { api } from "./api";
 import { refreshAsksPassive } from "./asks-more";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, sameAtom, scheduleRefresh, type LiveNotice } from "./live";
-import { apps, asking, me, notice, opened, place, way, type App, type AtomSeen } from "./state";
+import { apps, asking, me, notice, opened, place, syncSpareWithAppsIfLoaded, way, type App, type AtomSeen } from "./state";
 import { VIEW_GONE } from "./common-words";
 
 let unsubscribe: (() => void) | null = null;
@@ -54,6 +54,7 @@ function refreshApps(who: string): void {
     const listed = await api<{ apps: App[] }>("/api/v1/apps", { passive: true });
     if (me.value?.id !== who || !listed.ok || listed.data === null) return;
     const next = listed.data.apps;
+    syncSpareWithAppsIfLoaded(next);
     if (apps.value !== null && JSON.stringify(apps.value) === JSON.stringify(next)) return;
     apps.value = next;
   });

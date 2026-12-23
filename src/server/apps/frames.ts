@@ -10,7 +10,7 @@ import { typeOf } from "../gateway/media";
 import { partsOf } from "../registry/files/paths";
 import { waitSeconds } from "../serve";
 import { manifestFor } from "./builtin";
-import { appById } from "./marks";
+import { appById, isShippedBuiltin } from "./marks";
 import { PACKAGE } from "./said";
 import { frameOf } from "./tokens";
 import { FRAME_SCRIPT_TEXT as script } from "./frame-script";
@@ -24,6 +24,7 @@ export interface Framing {
   unpacked: Unpacked;
   /** Atom's own origin (A42). */
   origin(): string;
+  now?: () => number;
 }
 
 /** SH8: the frame's policy, and what every answer under its address says. */
@@ -42,9 +43,12 @@ function headers(origin: string, address: string, type: string | null): Record<s
 const escaped = (text: string): string => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
 /** The frame page: Atom's script, told the app's entry, and the element the app draws in. */
-function page(entry: string): string {
+function page(entry: string, preload: boolean): string {
+  // #297 (SH8, SH11): for verified shipped built-ins, `modulepreload` fetches and parses `entry`
+  // into the iframe's module map without executing a single line of app code until props arrive.
+  const headPreload = preload ? `<link rel="modulepreload" href="${escaped(entry)}" crossorigin="anonymous">` : "";
   // The script after the element it draws in: run where it is, it finds it there.
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"></head><body style="margin:0"><div id="atom-app"></div><script src="${FRAME_SCRIPT}" data-entry="${escaped(entry)}"></script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">${headPreload}</head><body style="margin:0"><div id="atom-app"></div><script src="${FRAME_SCRIPT}" data-entry="${escaped(entry)}"></script></body></html>`;
 }
 
 /** SH11: `GET /api/v1/apps/frame.js`: Atom's own script for the frame, the same for every app. */
@@ -62,15 +66,21 @@ export async function framed(at: Framing, req: Request, path: string): Promise<R
     new Response(JSON.stringify({ error, ...extra }), { status, headers: { "Content-Type": "application/json", "Content-Security-Policy": "sandbox; default-src 'none'; frame-ancestors 'none'", "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
   if (req.method !== "GET" && req.method !== "HEAD") return refused("method.unknown", 405);
   const manifest = manifestFor(at.kernel);
-  const found = await at.kernel.reading(async tx => {
-    const frame = await frameOf(tx, key, Date.now(), manifest);
-    return frame === null || frame.app !== id ? null : await appById(tx, id, manifest);
+  const now = (at.now ?? (() => Date.now()))();
+  const resolved = await at.kernel.reading(async tx => {
+    const frame = await frameOf(tx, key, now, manifest);
+    if (frame === null || frame.app !== id) return null;
+    const app = await appById(tx, id, manifest);
+    if (app === null) return null;
+    const builtin = await isShippedBuiltin(tx, app, manifest);
+    return { app, builtin };
   });
-  if (found === null) return refused("address.unknown", 404);
+  if (resolved === null) return refused("address.unknown", 404);
+  const { app: found, builtin } = resolved;
   // Made of what was found: the app's id and a key that is one.
   const address = `/api/v1/apps/${found.mark.id}/frames/${key}/`;
   const answer = (body: ConstructorParameters<typeof Response>[0], status: number, type: string | null) => new Response(body, { status, headers: headers(at.origin(), address, type) });
-  if (rest === "") return answer(page(found.said.entry), 200, "text/html; charset=utf-8");
+  if (rest === "") return answer(page(found.said.entry, builtin), 200, "text/html; charset=utf-8");
   const parts = partsOf(rest, false);
   if (parts === null) return refused("address.unknown", 404);
   const digest = ((found.version.doc.files ?? {}) as Record<string, { digest?: unknown }>).build?.digest;

@@ -20,14 +20,28 @@
   color: var(--soft);
   font-size: var(--text-caption);
 }
-.app-frame {
+.app-frame-box {
   flex: 1;
   width: 100%;
   min-height: 60vh;
-  border: 0;
   background: var(--pane);
 }
 /* UX20: on a wide screen an app's frame fills its pane under a band that stays. */
-.shell.wide .app-frame {
+.shell.wide .app-frame-box {
   min-height: 0;
+}
+.app-frame-left {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-6);
+  background: var(--pane);
+  text-align: center;
+}
+.app-frame-left-text {
+  margin: 0;
+  color: var(--soft);
 }
