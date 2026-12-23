@@ -1,4 +1,4 @@
-// SH8, SH11, SH17, #297: the app in a frame of no origin inside the permanent `.frame-host`,
+// SH8, SH11, SH17: the app in a frame of no origin inside the permanent `.frame-host`,
 // under a band that says whose it is, with the way back (UX1) and the shell's own Edit button
 // outside every frame. Where Atoms is a stack, the band's ⓘ shows the atom's inspector as a
 // step of the history (UX13).

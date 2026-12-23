@@ -1,4 +1,4 @@
-// SH8, SH9, SH11, #297: permanent iframe host outside Preact's children.
+// SH8, SH9, SH11: permanent iframe host outside Preact's children.
 // Every opening gets its own `<iframe>`; no `<iframe>` element is ever moved in the DOM,
 // `load` is attached and `src` set before `appendChild`, a second `load` tears the frame
 // down and leaves it, editing frames stay hidden for 1 second when left so a last draft

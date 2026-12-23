@@ -103,7 +103,7 @@ export const tries = signal(0);
 export const scrollTo = signal<Scrolls | null>(null);
 /** The app an atom is open in. */
 export const opened = signal<Opened | null>(null);
-/** #297: whether the permanent frame host currently holds a warm spare iframe (keeps `apps` live watch subscribed). */
+/** SH9: whether the permanent frame host currently holds a warm spare iframe (keeps `apps` live watch subscribed). */
 export const hasSpare = signal(false);
 /** SH8, SH11: frame URL of the active opening when a second load tore it down. */
 export const frameLeft = signal<string | null>(null);

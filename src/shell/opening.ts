@@ -1,4 +1,4 @@
-// SH10, SH13, #297: opening an atom in an app. Where consent is needed, the shell asks it in a
+// SH10, SH13: opening an atom in an app. Where consent is needed, the shell asks it in a
 // sheet of its own (views/consent.tsx), never in the app's frame. An app open is a step of the
 // history at the atom's address (SC1): back closes it, and forward or a reload opens it again,
 // asked anew. Monotonic `openSeq` ensures the last opening requested wins and any late `/open`

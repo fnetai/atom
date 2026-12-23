@@ -125,6 +125,16 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
   let cleanupAppId: Id;
   let retireAppId: Id;
 
+  async function waitUntil(check: () => Promise<boolean> | boolean, timeoutMs = 5000): Promise<boolean> {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      if (await check()) return true;
+      // timer-wait: polling interval inside waitUntil helper for CDP/server state convergence
+      await Bun.sleep(25);
+    }
+    return false;
+  }
+
   async function evalInFrameBySrc<T>(src: string, expression: string): Promise<T> {
     const { targetInfos } = (await page.send("Target.getTargets")) as {
       targetInfos: Array<{ targetId: string; type: string; url: string }>;
@@ -362,7 +372,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     page = await openChrome(chrome!);
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await signIn();
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await page?.close();
@@ -441,15 +451,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
 
     // Verify modulepreload cache hit: after adoption and full app mount inside `__spare1`, entry JS resource count is STILL 1!
     expect(
-      await (async () => {
-        const end = Date.now() + 5000;
-        while (Date.now() < end) {
-          const val = await evalInFrameBySrc<string>(spareSrc, `document.querySelector("textarea")?.value ?? ""`);
-          if (val === "two") return true;
-          await Bun.sleep(30);
-        }
-        return false;
-      })(),
+      await waitUntil(async () => (await evalInFrameBySrc<string>(spareSrc, `document.querySelector("textarea")?.value ?? ""`)) === "two"),
     ).toBe(true);
     const afterAdoptEntryCount = await evalInFrameBySrc<number>(
       spareSrc,
@@ -527,7 +529,8 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(await page.until(`window.__probes.some(p => p.__probe === "hostile-mounted")`)).toBe(true);
     await page.evaluate(`window.__hostileEl = document.querySelector("iframe.app-frame")`);
 
-    // Let hostile app fire several unsolicited `{ atom: "frame" }` handshakes, then transition straight to Victim on customDocB.
+    // Let hostile app fire several unsolicited `{ atom: "frame" }` handshakes (15 ms interval), then transition straight to Victim on customDocB.
+    // timer-wait: allow >=3 unsolicited 15ms interval handshakes from mounted frame before switching
     await Bun.sleep(60);
     await goToAtom(customDocB);
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Victim"))`)).toBe(true);
@@ -625,12 +628,9 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     // Frame stays hidden as `retiring` while the 200 ms write flushes!
     expect(await page.until(`!!document.querySelector("iframe.app-frame-retiring")`)).toBe(true);
     // Wait for the server atom to receive "flushed-during-retire", and for the retiring iframe to be removed after 1 s!
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
-      const latest = await req(atom, "GET", `/api/v1/atoms/${retireDoc}`, { session: admin });
-      if (latest.body.doc.text === "flushed-during-retire") break;
-      await Bun.sleep(40);
-    }
+    expect(
+      await waitUntil(async () => (await req(atom, "GET", `/api/v1/atoms/${retireDoc}`, { session: admin })).body.doc.text === "flushed-during-retire", 3000),
+    ).toBe(true);
     expect((await req(atom, "GET", `/api/v1/atoms/${retireDoc}`, { session: admin })).body.doc.text).toBe("flushed-during-retire");
     expect(await page.until(`!document.querySelector("iframe.app-frame-retiring")`)).toBe(true);
 
@@ -648,9 +648,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     watchNow += 15_000;
     const beforeWatch = atom.watch.watchCount;
     await signIn();
-    const watchDeadline = Date.now() + 5000;
-    while (atom.watch.watchCount <= beforeWatch && Date.now() < watchDeadline) await Bun.sleep(20);
-    expect(atom.watch.watchCount).toBeGreaterThan(beforeWatch);
+    expect(await waitUntil(() => atom.watch.watchCount > beforeWatch)).toBe(true);
     // Open doc1 to warm a spare (stay in the same SPA session so live WS and fetch hooks stay intact).
     await goToAtom(doc1);
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);
@@ -673,6 +671,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
       Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
       document.dispatchEvent(new Event("visibilitychange"));
     })()`);
+    // timer-wait: confirm existing spare stays mounted after visibilitychange=hidden
     await Bun.sleep(100);
     expect(await page.evaluate<boolean>(`!!document.querySelector("iframe.app-frame-spare")`)).toBe(true);
 
@@ -681,6 +680,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);
     expect(await page.press("Open in Text")).toBe(true);
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
+    // timer-wait: negative check confirming no /spare request fires while document.hidden is true
     await Bun.sleep(150);
     expect(await page.evaluate<number>(`window.__sparePosts`)).toBe(0);
     expect(await page.evaluate<boolean>(`!document.querySelector("iframe.app-frame-spare")`)).toBe(true);
