@@ -46,6 +46,80 @@ function safeJsonLine(value: unknown): string {
   return escapeWireJson(JSON.stringify(value));
 }
 
+const HTTP_ERROR_CODE_RE = /^[a-z0-9._-]{1,64}$/;
+const RETRY_AFTER_RE = /^\d{1,9}$/;
+const MAX_WAIT_SECONDS = 86_400;
+
+interface ParsedHttpError {
+  readonly status: number;
+  readonly error?: string;
+  readonly wait?: number;
+  readonly retryAfter?: number;
+  readonly message: string;
+  readonly data?: Record<string, unknown>;
+}
+
+type ReinitOutcome = "ok" | "auth_failed" | "agent_stopped" | "failed" | { kind: "http_error"; error: ParsedHttpError };
+
+/**
+ * MC3: extracts safe rate-limit/error metadata (`error`, `wait`, `Retry-After`) from an HTTP error
+ * response so `avioos mcp` hands wait times on to the MCP client instead of bare `"HTTP 429"`.
+ */
+function parseHttpError(res: Response, bodyText: string): ParsedHttpError {
+  const rawRetry = res.headers.get("retry-after")?.trim();
+  let retryAfter: number | undefined;
+  if (rawRetry !== undefined && RETRY_AFTER_RE.test(rawRetry)) {
+    const n = Number(rawRetry);
+    if (Number.isSafeInteger(n) && n >= 1) retryAfter = Math.min(n, MAX_WAIT_SECONDS);
+  }
+  let errorCode: string | undefined;
+  let wait: number | undefined;
+  try {
+    const parsed = JSON.parse(bodyText);
+    if (isPlainObject(parsed)) {
+      if (typeof parsed.error === "string" && HTTP_ERROR_CODE_RE.test(parsed.error)) {
+        errorCode = parsed.error;
+      }
+      if (typeof parsed.wait === "number" && Number.isInteger(parsed.wait) && parsed.wait >= 1) {
+        wait = Math.min(parsed.wait, MAX_WAIT_SECONDS);
+      }
+    }
+  } catch {
+    // Non-JSON error body; keep header metadata only.
+  }
+  if (wait === undefined && retryAfter !== undefined) wait = retryAfter;
+  const message =
+    errorCode !== undefined && wait !== undefined
+      ? `HTTP ${res.status} ${errorCode}: wait ${wait}s`
+      : wait !== undefined
+        ? `HTTP ${res.status}: wait ${wait}s`
+        : errorCode !== undefined
+          ? `HTTP ${res.status} ${errorCode}`
+          : `HTTP ${res.status}`;
+  const data: Record<string, unknown> | undefined =
+    errorCode !== undefined || wait !== undefined || retryAfter !== undefined
+      ? {
+          status: res.status,
+          ...(errorCode !== undefined ? { error: errorCode } : {}),
+          ...(wait !== undefined ? { wait } : {}),
+          ...(retryAfter !== undefined ? { retry_after: retryAfter } : {}),
+        }
+      : undefined;
+  return { status: res.status, error: errorCode, wait, retryAfter, message, data };
+}
+
+function formatJsonRpcHttpError(rpcId: unknown, err: ParsedHttpError): string {
+  return safeJsonLine({
+    jsonrpc: "2.0",
+    id: rpcId,
+    error: {
+      code: -32000,
+      message: err.message,
+      ...(err.data !== undefined ? { data: err.data } : {}),
+    },
+  });
+}
+
 /**
  * MC3: bridges `stdin`/`stdout` JSON-RPC 2.0 frames to `profile`'s `/mcp` endpoint.
  * Eagerly checks profile token and Unix socket ownership BEFORE reading `stdin`.
@@ -76,7 +150,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
   let protocolVersion = MCP_PROTOCOL_VERSION;
   let lastInitLine: string | null = null;
   let lastInitializedLine: string | null = null;
-  let reinitPromise: Promise<"ok" | "auth_failed" | "agent_stopped" | "failed"> | null = null;
+  let reinitPromise: Promise<ReinitOutcome> | null = null;
   let reinitSubSeq = 0;
   let sseConsecutive404 = 0;
   const shutdownAbort = new AbortController();
@@ -237,6 +311,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
       let backoffMs = SSE_RECONNECT_MIN_MS;
       while (!shuttingDown && !ac.signal.aborted && sessionId !== null && activeSubscriptions.size > 0) {
         const sentSessionId = sessionId;
+        let sseRetryDelayMs: number | null = null;
         try {
           const res = await client.stream({
             method: "GET",
@@ -279,9 +354,18 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
             return;
           }
           if (!res.ok || res.body === null) {
+            const rawRetry = res.headers.get("retry-after")?.trim();
+            if (res.status === 429 && rawRetry !== undefined && RETRY_AFTER_RE.test(rawRetry)) {
+              const sec = Math.min(Math.max(1, Number(rawRetry)), 60);
+              sseRetryDelayMs = sec * 1000;
+            }
             await res.body?.cancel().catch(() => {});
             markHeadersReady();
-            writeStderr(`SSE stream refused (HTTP ${res.status})`);
+            writeStderr(
+              sseRetryDelayMs !== null
+                ? `SSE stream refused (HTTP ${res.status}, Retry-After: ${sseRetryDelayMs / 1000}s)`
+                : `SSE stream refused (HTTP ${res.status})`,
+            );
           } else {
             sseConsecutive404 = 0;
             backoffMs = SSE_RECONNECT_MIN_MS;
@@ -355,10 +439,11 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
             clearTimeout(t);
             resolve();
           };
+          const waitMs = sseRetryDelayMs !== null ? Math.max(backoffMs, sseRetryDelayMs) : backoffMs;
           const t = setTimeout(() => {
             ac.signal.removeEventListener("abort", onAbort);
             resolve();
-          }, backoffMs);
+          }, waitMs);
           t.unref();
           ac.signal.addEventListener("abort", onAbort, { once: true });
         });
@@ -407,7 +492,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
    * (single-flight across concurrent in-flight requests), replaying the host's original
    * `initialize` + `notifications/initialized` and re-creating any active resource subscriptions.
    */
-  async function reinitializeSession(staleSessionId: string | null): Promise<"ok" | "auth_failed" | "agent_stopped" | "failed"> {
+  async function reinitializeSession(staleSessionId: string | null): Promise<ReinitOutcome> {
     if (shuttingDown || pipeBroken || lastInitLine === null) return "failed";
     // Always await an in-flight re-init BEFORE checking `sessionId !== staleSessionId` so concurrent
     // callers never race ahead of `notifications/initialized` and subscription restoration.
@@ -444,7 +529,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
       }
     };
 
-    const run = (async (): Promise<"ok" | "auth_failed" | "agent_stopped" | "failed"> => {
+    const run = (async (): Promise<ReinitOutcome> => {
       const subsToRestore = [...activeSubscriptions];
       sessionId = null;
       stopSse();
@@ -471,9 +556,12 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
           return "failed";
         }
         if (!initRes.ok || newSid === "") {
-          writeStderr(`MCP session re-init failed (HTTP ${initRes.status}): ${safeSnippet(initBody) || initRes.statusText}`);
+          const parsedErr = parseHttpError(initRes, initBody);
+          writeStderr(
+            `MCP session re-init failed (${parsedErr.message}${parsedErr.retryAfter !== undefined ? `, Retry-After: ${parsedErr.retryAfter}s` : ""}): ${safeSnippet(initBody) || initRes.statusText}`,
+          );
           activeSubscriptions.clear();
-          return "failed";
+          return !initRes.ok ? { kind: "http_error", error: parsedErr } : "failed";
         }
 
         sessionId = newSid;
@@ -626,6 +714,12 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
           return;
         }
         if (shuttingDown || pipeBroken) return;
+        if (typeof preReinit === "object" && preReinit.kind === "http_error") {
+          if (rpcId !== undefined) {
+            await writeStdoutLine(formatJsonRpcHttpError(rpcId, preReinit.error));
+          }
+          return;
+        }
         if (preReinit === "failed") {
           writeStderr("HTTP 404: MCP session expired and re-initialization failed");
           if (rpcId !== undefined) {
@@ -681,6 +775,11 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
           }
           beginShutdown(EXIT_FAIL);
           return;
+        } else if (typeof reinit === "object" && reinit.kind === "http_error") {
+          if (rpcId !== undefined && !shuttingDown && !pipeBroken) {
+            await writeStdoutLine(formatJsonRpcHttpError(rpcId, reinit.error));
+          }
+          return;
         } else {
           writeStderr("HTTP 404: MCP session expired and re-initialization failed");
           if (rpcId !== undefined && !shuttingDown && !pipeBroken) {
@@ -730,15 +829,12 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
       }
 
       if (!res.ok) {
-        writeStderr(`HTTP ${res.status}: ${safeSnippet(bodyText) || res.statusText}`);
+        const parsedErr = parseHttpError(res, bodyText);
+        writeStderr(
+          `${parsedErr.message}${parsedErr.retryAfter !== undefined ? ` (Retry-After: ${parsedErr.retryAfter}s)` : ""}: ${safeSnippet(bodyText) || res.statusText}`,
+        );
         if (rpcId !== undefined) {
-          await writeStdoutLine(
-            safeJsonLine({
-              jsonrpc: "2.0",
-              id: rpcId,
-              error: { code: -32000, message: `HTTP ${res.status}` },
-            }),
-          );
+          await writeStdoutLine(formatJsonRpcHttpError(rpcId, parsedErr));
         }
         return;
       }

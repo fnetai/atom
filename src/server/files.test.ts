@@ -199,11 +199,13 @@ describe("server: the files of a version", () => {
     // And so is an archive that says it is longer than one may be (G19), and one more while eight are on their way (G17).
     expect(await owed("alice", 11 * 1024 * 1024)).toContain('{"error":"files.too_large"}');
     atom.archives.uploading.set(users.alice!, WAITING_AT_MOST);
-    expect(await owed("alice", 1000)).toContain('{"error":"files.busy"}');
+    const busyHead = await owed("alice", 1000);
+    expect(busyHead).toContain('{"error":"files.busy","wait":1}');
+    expect(busyHead.toLowerCase()).toContain("retry-after: 1");
     // G7: its length is asked only of who may send one, and after whether it may come now.
     expect(await owed("bob", 11 * 1024 * 1024)).toContain('{"error":"atom.not_found"}');
     expect(await owed("dave", 11 * 1024 * 1024)).toContain('"error":"permission.denied"');
-    expect(await owed("alice", 11 * 1024 * 1024)).toContain('{"error":"files.busy"}');
+    expect(await owed("alice", 11 * 1024 * 1024)).toContain('{"error":"files.busy","wait":1}');
     atom.archives.uploading.delete(users.alice!);
     // G19: a token that is unknown closes the connection too; a session that is unknown is answered as for any request.
     const unknown = async (as: string) => (await head([`PUT ${R}/@g16/pkg/files/${sent.digest} HTTP/1.1`, `x-test-as: ${as}`, "Content-Length: 1000"])).toLowerCase();
@@ -275,7 +277,9 @@ describe("server: the files of a version", () => {
     const open = await Promise.all(Array.from({ length: WAITING_AT_MOST }, (_, i) => owing(put(`open${i}`))));
     await Bun.sleep(100);
     expect(atom.archives.uploading.get(users.alice!)).toBe(WAITING_AT_MOST);
-    expect(await head(put("ninth"))).toContain('{"error":"files.busy"}');
+    const ninthHead = await head(put("ninth"));
+    expect(ninthHead).toContain('{"error":"files.busy","wait":1}');
+    expect(ninthHead.toLowerCase()).toContain("retry-after: 1");
     // Another user's are counted apart; and when they end, cut off as these are, none is left on its way.
     expect(await head([`PUT ${R}/@g17b/ninth/files/${sent[0]!.digest} HTTP/1.1`, `x-test-as: ${users.carol}`, "Content-Length: 1000"])).toBe("");
     for (const socket of open) socket.destroy();
@@ -283,7 +287,7 @@ describe("server: the files of a version", () => {
     expect([...atom.archives.uploading.entries()]).toEqual([]);
     // While eight are on their way, one more is refused, before it is read.
     atom.archives.uploading.set(users.alice!, WAITING_AT_MOST);
-    expect(await send("@g17b/p0", sent[0]!, "alice").then(answer => ({ status: answer.status, body: answer.body }))).toEqual({ status: 429, body: { error: "files.busy" } });
+    expect(await send("@g17b/p0", sent[0]!, "alice").then(answer => ({ status: answer.status, body: answer.body, retry: answer.headers.get("retry-after") }))).toEqual({ status: 429, body: { error: "files.busy", wait: 1 }, retry: "1" });
     atom.archives.uploading.set(users.alice!, WAITING_AT_MOST - 1);
     expect((await send("@g17b/p0", sent[0]!, "alice")).status).toBe(200);
     expect(atom.archives.uploading.get(users.alice!)).toBe(WAITING_AT_MOST - 1);

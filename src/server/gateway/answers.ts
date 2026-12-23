@@ -16,7 +16,7 @@ import { unkept, waiting } from "../runs/answer";
 import type { Runs, Unkept } from "../runs/open";
 import { askConfigOf } from "../runs/roles";
 import { paramsOf, pathOf, queryOf } from "../flows/request";
-import { answer, failure, type Hosting } from "../serve";
+import { answer, failure, waitSeconds, type Hosting } from "../serve";
 import { givenBy, namedBy, type Given } from "./files";
 import { ranBy, type Ran } from "./flow";
 import { isHostName, type Names } from "./names";
@@ -350,7 +350,10 @@ async function file(at: Answering, asker: Asker, req: Request, url: URL, giving:
     opened = await at.unpacked.of(giving.given.digest, giving.serves.scope);
   } catch (error) {
     // GW12: no more can be unpacked now, or the disk has not the room: each an answer, and not a fault of Atom's to log.
-    if (error instanceof AtomError && error.code === "files.busy") return failure("files.busy", { "Retry-After": error.about ?? "1" });
+    if (error instanceof AtomError && error.code === "files.busy") {
+      const wait = waitSeconds(error.about);
+      return failure("files.busy", { "Retry-After": String(wait) }, { wait });
+    }
     if (error instanceof AtomError && error.code === "files.no_space") return failure("files.no_space");
     throw error;
   }

@@ -1,7 +1,7 @@
 // F9 to F11, F13: what a run came to, as the answer to its request. None of it is a failure
 // of Atom's own, and none is logged (F14): asking often does not fill the log.
 
-import { failure } from "../serve";
+import { failure, waitSeconds } from "../serve";
 import type { Outcome } from "./pool";
 
 /** F9: as the API answers what nothing keeps (W22). */
@@ -29,10 +29,12 @@ export function answerTo(outcome: Outcome): Response {
       return failure("flow.timeout");
     // F6, F11: one more run than a process has places, or one more process than Atom keeps.
     case "busy":
-      return failure("flow.busy", { "Retry-After": "1" });
+      return failure("flow.busy", { "Retry-After": "1" }, { wait: 1 });
     // GW12: what unpacking answers.
-    case "files.busy":
-      return failure("files.busy", { "Retry-After": outcome.retry });
+    case "files.busy": {
+      const wait = waitSeconds(outcome.retry);
+      return failure("files.busy", { "Retry-After": String(wait) }, { wait });
+    }
     case "files.no_space":
       return failure("files.no_space");
     // F4, F6: its version may run no more: the address gives nothing.

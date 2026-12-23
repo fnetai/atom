@@ -297,7 +297,7 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     const again = typeof error === "object" && error !== null && logged.has(error);
     if (typeof error === "object" && error !== null) logged.add(error);
     if ((STATUS[name as ErrorCode] ?? 500) >= 500 && !again) log.error(`a request failed: ${JSON.stringify(error instanceof AtomError ? error.message : String(error))}`, error);
-    // A15, LV1, SR11, VT16, MC10, OW13, AG9, AG17: a request that has to wait is told how long, in seconds.
+    // A15, LV1, SR11, VT16, MC10, OW13, AG9, AG17, F6, F11, G17, GW12: a request that has to wait is told how long, in seconds.
     if (
       (name === "sign_in.too_many" ||
         name === "approval.slow_down" ||
@@ -306,11 +306,14 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
         name === "vault.too_many" ||
         name === "mcp.too_many" ||
         name === "agent.too_fast" ||
-        name === "held_call.too_fast") &&
+        name === "held_call.too_fast" ||
+        name === "flow.busy" ||
+        name === "files.busy") &&
       error instanceof AtomError &&
-      /^\d+$/.test(error.about ?? "")
+      /^\d{1,9}$/.test(error.about ?? "")
     ) {
-      return answer({ error: name, wait: Number(error.about) }, 429, { "Retry-After": error.about! });
+      const wait = waitSeconds(error.about);
+      return answer({ error: name, wait }, 429, { "Retry-After": String(wait) });
     }
     // AG11, AG16: mark ended agent keys belonging to a stopped agent via header while preserving `401 { error: "token.ended" }`.
     if (name === "token.ended" && error instanceof AtomError && error.about === "agent.stopped") {
@@ -981,11 +984,20 @@ export const STATUS: Partial<Record<ErrorCode, number>> = {
   "store.closed": 503,
 };
 
+/** Parses a positive integer wait time in seconds from an AtomError `about` / `Retry-After` string (minimum 1 s). */
+export function waitSeconds(raw: string | undefined, fallback = 1): number {
+  if (raw !== undefined && /^\d{1,9}$/.test(raw)) {
+    const n = Number(raw);
+    if (Number.isSafeInteger(n) && n >= 1) return n;
+  }
+  return fallback;
+}
+
 /**
  * W5: a failure is answered with its name and the status that goes with it; what it was
  * about only where it is something the request itself said (`with`).
  */
-export function failure(name: ErrorCode, headers: Record<string, string> = {}, with_: Record<string, string> = {}): Response {
+export function failure(name: ErrorCode, headers: Record<string, string> = {}, with_: Record<string, unknown> = {}): Response {
   return answer({ error: name, ...with_ }, STATUS[name] ?? 500, headers);
 }
 

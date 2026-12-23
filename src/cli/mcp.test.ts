@@ -546,11 +546,12 @@ describe("cli: avioos mcp (MC3)", () => {
             await outM.waitFor(1);
             stdinM.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "atom_list_roots", arguments: {} } })}\n`);
             const linesM = await outM.waitFor(2);
-            const errReply = JSON.parse(linesM[1]!) as { id: number; error?: { code: number; message: string } };
+            const errReply = JSON.parse(linesM[1]!) as { id: number; error?: { code: number; message: string; data?: Record<string, unknown> } };
             expect(errReply.id).toBe(2);
             if (mode === "double-404") {
               expect(errReply.error?.code).toBe(-32000);
-              expect(errReply.error?.message).toBe("HTTP 404");
+              expect(errReply.error?.message).toBe("HTTP 404 mcp.session_unknown");
+              expect(errReply.error?.data).toEqual({ status: 404, error: "mcp.session_unknown" });
               expect(initCalls).toBe(2); // initial + 1 re-init, never loops!
               expect(toolCalls).toBe(2); // original + 1 retry, never loops!
             } else {
@@ -568,6 +569,105 @@ describe("cli: avioos mcp (MC3)", () => {
       }
     } finally {
       await expAtom.stop().catch(() => {});
+    }
+  });
+
+  test("MC3 (#297): hands on error, wait, and Retry-After on HTTP 429 (direct POST, header-only, and during session re-init)", async () => {
+    const mockSock = join(rootDir, "mock-429.sock");
+    let initCalls = 0;
+    const mockSrv = Bun.serve({
+      unix: mockSock,
+      async fetch(req) {
+        if (req.method === "DELETE") return new Response(null, { status: 204 });
+        const body = (await req.json()) as { id?: number; method?: string };
+        if (body.method === "initialize") {
+          initCalls++;
+          if (initCalls === 2) {
+            return new Response(JSON.stringify({ error: "agent.too_fast", wait: 42 }), {
+              status: 429,
+              headers: { "content-type": "application/json", "retry-after": "42" },
+            });
+          }
+          return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-11-25" } }), {
+            status: 200,
+            headers: { "content-type": "application/json", "mcp-session-id": "sid-429-test" },
+          });
+        }
+        if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+        if (body.id === 2) {
+          return new Response(JSON.stringify({ error: "mcp.too_many", wait: 17 }), {
+            status: 429,
+            headers: { "content-type": "application/json", "retry-after": "17" },
+          });
+        }
+        if (body.id === 3) {
+          return new Response("slow down", {
+            status: 429,
+            headers: { "content-type": "text/plain", "retry-after": "9" },
+          });
+        }
+        // id === 4: 404 triggers re-init, which hits 429 agent.too_fast wait 42 — must NOT be masked as HTTP 404!
+        return new Response(JSON.stringify({ error: "mcp.session_unknown" }), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    try {
+      const mockProf = addRemoteProfile(profileEnv, "mock-429", `unix:${mockSock}`, token);
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      let stderrText = "";
+      stderr.on("data", chunk => {
+        stderrText += chunk.toString("utf8");
+      });
+      const out = collectLines(stdout);
+      const bridge = runMcpBridge(loadProfile(profileEnv, mockProf.name), { stdin, stdout, stderr, signals: false });
+      try {
+        stdin.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "rate-test", version: "1" } } })}\n` +
+            `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+        );
+        await out.waitFor(1);
+
+        // 1. Direct 429 with JSON { error, wait } + Retry-After:
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" })}\n`);
+        // 2. Direct 429 with Retry-After header only (non-JSON body):
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "ping" })}\n`);
+        // 3. 404 -> re-init -> 429 agent.too_fast wait 42:
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 4, method: "ping" })}\n`);
+
+        const lines = await out.waitFor(4);
+        const byId = new Map<number, { id: number; error?: { code: number; message: string; data?: Record<string, unknown> } }>();
+        for (const line of lines.slice(1)) {
+          const parsed = JSON.parse(line) as { id: number; error?: { code: number; message: string; data?: Record<string, unknown> } };
+          byId.set(parsed.id, parsed);
+        }
+
+        expect(byId.get(2)?.error).toEqual({
+          code: -32000,
+          message: "HTTP 429 mcp.too_many: wait 17s",
+          data: { status: 429, error: "mcp.too_many", wait: 17, retry_after: 17 },
+        });
+        expect(byId.get(3)?.error).toEqual({
+          code: -32000,
+          message: "HTTP 429: wait 9s",
+          data: { status: 429, wait: 9, retry_after: 9 },
+        });
+        expect(byId.get(4)?.error).toEqual({
+          code: -32000,
+          message: "HTTP 429 agent.too_fast: wait 42s",
+          data: { status: 429, error: "agent.too_fast", wait: 42, retry_after: 42 },
+        });
+        expect(stderrText).toContain("HTTP 429 mcp.too_many: wait 17s");
+        expect(stderrText).toContain("HTTP 429 agent.too_fast: wait 42s");
+      } finally {
+        stdin.end();
+      }
+      expect(await bridge).toBe(0);
+    } finally {
+      mockSrv.stop(true);
     }
   });
 });

@@ -431,7 +431,7 @@ describe("flows: what is let run is looked at first (F3)", () => {
     const logged = lines.length;
     try {
       for (const [thrown, status, body, retry] of [
-        [new AtomError("files.busy", "7"), 429, { error: "files.busy" }, "7"],
+        [new AtomError("files.busy", "7"), 429, { error: "files.busy", wait: 7 }, "7"],
         [new AtomError("files.no_space"), 507, { error: "files.no_space" }, null],
       ] as const) {
         atom.unpacked.of = () => Promise.reject(thrown);

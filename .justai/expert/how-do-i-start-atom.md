@@ -593,9 +593,9 @@ the archive, and it says so, `"nothing":"folder"`, once a path was asked (`tar t
 `unpacked/` in the folder of the archives, one file for an archive, named by the archive's
 digest and the sum of its own bytes; it can be removed at any time, and is made again when a
 file is next asked for. A page that answers `429`
-`{"error":"files.busy"}` is of an archive that cannot be unpacked now: too much was unpacked
+`{"error":"files.busy","wait":...}` is of an archive that cannot be unpacked now: too much was unpacked
 within the last ten minutes for the limit (`AVIOOS_GATEWAY_UNPACKED_LIMIT`), or two archives are
-being unpacked; `Retry-After` says when to ask again.
+being unpacked; `wait` and `Retry-After` say how many seconds to wait.
 
 What is under `gateway` is public unless a grant list says otherwise. An address
 is made private by a grant list of its own (an `atom.rbac` named by the address's id, under

@@ -8,6 +8,7 @@ import type { Kernel } from "../../kernel/kernel";
 import type { Unpacked } from "../gateway/unpacked";
 import { typeOf } from "../gateway/media";
 import { partsOf } from "../registry/files/paths";
+import { waitSeconds } from "../serve";
 import { manifestFor } from "./builtin";
 import { appById } from "./marks";
 import { PACKAGE } from "./said";
@@ -57,8 +58,8 @@ export async function framed(at: Framing, req: Request, path: string): Promise<R
   if (matched === null) return null;
   const [, id, key, rest] = matched as unknown as [string, string, string, string];
   // A refusal says a policy of its own, fixed: nothing of what the path said goes into it.
-  const refused = (error: string, status: number) =>
-    new Response(JSON.stringify({ error }), { status, headers: { "Content-Type": "application/json", "Content-Security-Policy": "sandbox; default-src 'none'; frame-ancestors 'none'", "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
+  const refused = (error: string, status: number, extra: Record<string, unknown> = {}) =>
+    new Response(JSON.stringify({ error, ...extra }), { status, headers: { "Content-Type": "application/json", "Content-Security-Policy": "sandbox; default-src 'none'; frame-ancestors 'none'", "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
   if (req.method !== "GET" && req.method !== "HEAD") return refused("method.unknown", 405);
   const manifest = manifestFor(at.kernel);
   const found = await at.kernel.reading(async tx => {
@@ -79,8 +80,9 @@ export async function framed(at: Framing, req: Request, path: string): Promise<R
     opened = await at.unpacked.of(digest, found.scope.name);
   } catch (error) {
     if (error instanceof AtomError && error.code === "files.busy") {
-      const busy = refused("files.busy", 429);
-      busy.headers.set("Retry-After", error.about ?? "1");
+      const wait = waitSeconds(error.about);
+      const busy = refused("files.busy", 429, { wait });
+      busy.headers.set("Retry-After", String(wait));
       return busy;
     }
     if (error instanceof AtomError && error.code === "files.no_space") return refused("files.no_space", 507);

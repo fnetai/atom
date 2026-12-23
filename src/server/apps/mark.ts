@@ -14,7 +14,7 @@ import { isBuiltinScope } from "../registry/names";
 import { MARK, markName, marked } from "../registry/places";
 import { shownWhole } from "../registry/shown";
 import { named } from "../registry/taken";
-import { answer, failure, type Handler, type Params } from "../serve";
+import { answer, failure, waitSeconds, type Handler, type Params } from "../serve";
 import { typeNamed } from "../types/read";
 import {
   BUILTIN_DISABLED_MARK,
@@ -106,7 +106,10 @@ async function looked(at: Letting, scope: string, digest: string | null, said: A
     }
     return null;
   } catch (error) {
-    if (error instanceof AtomError && error.code === "files.busy") return failure("files.busy", { "Retry-After": error.about ?? "1" });
+    if (error instanceof AtomError && error.code === "files.busy") {
+      const wait = waitSeconds(error.about);
+      return failure("files.busy", { "Retry-After": String(wait) }, { wait });
+    }
     if (error instanceof AtomError && error.code === "files.no_space") return failure("files.no_space");
     throw error;
   }

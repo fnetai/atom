@@ -17,7 +17,7 @@ import { MARK, markName, marked } from "../registry/places";
 import { FLOWS_AT_MOST, isFlowName, runsOf, type Runs } from "../registry/runs";
 import { shownWhole } from "../registry/shown";
 import { named } from "../registry/taken";
-import { answer, failure, type Handler, type Params } from "../serve";
+import { answer, failure, waitSeconds, type Handler, type Params } from "../serve";
 import { isAdministrator } from "../store/users";
 import { parseRolesInput, resolveRolesInput, writeRunRoles, type RunRoles } from "../runs/roles";
 import {
@@ -100,7 +100,10 @@ async function looked(at: Letting, scope: string, digest: string | null, file: s
   } catch (error) {
     if (error instanceof Unfit) return failure("flow.unfit", {}, error.said);
     // GW12: no more can be unpacked now, or the disk has not the room: each an answer, and not a fault of Atom's to log.
-    if (error instanceof AtomError && error.code === "files.busy") return failure("files.busy", { "Retry-After": error.about ?? "1" });
+    if (error instanceof AtomError && error.code === "files.busy") {
+      const wait = waitSeconds(error.about);
+      return failure("files.busy", { "Retry-After": String(wait) }, { wait });
+    }
     if (error instanceof AtomError && error.code === "files.no_space") return failure("files.no_space");
     // The archive went while it was read (GW12).
     if (error instanceof AtomError && error.code === "address.unknown") await gone();

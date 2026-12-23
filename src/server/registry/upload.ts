@@ -8,7 +8,7 @@ import { AtomError, type ErrorCode } from "../../../contract/model";
 import type { KernelReader } from "../../kernel/kernel";
 import { askedBy, type Asker } from "../asker";
 import { mayDo, need } from "../changes";
-import { answer, failure, STATUS, type Handler } from "../serve";
+import { answer, failure, STATUS, waitSeconds, type Handler } from "../serve";
 import { changedBy, DIGEST, intoOf, namedBy, signedIn, type Archives, type Registry } from "./asked";
 import type { Incoming } from "./files/folder";
 import { TarReader, type Read } from "./files/tar";
@@ -28,7 +28,7 @@ async function maySend(kernel: KernelReader, asker: Asker, scope: string, name: 
 /** G17: one more upload of this user is on its way; while eight are, a ninth is `files.busy`. */
 function begun(archives: Archives, user: string): () => void {
   const now = archives.uploading.get(user) ?? 0;
-  if (now >= WAITING_AT_MOST) throw new AtomError("files.busy");
+  if (now >= WAITING_AT_MOST) throw new AtomError("files.busy", "1");
   archives.uploading.set(user, now + 1);
   return () => {
     const left = (archives.uploading.get(user) ?? 1) - 1;
@@ -109,6 +109,10 @@ function refused(error: unknown): Response {
   if (error.code === "session.ended" || error.code === "session.unknown") throw error;
   const closing = { Connection: "close" };
   if (error.code === "permission.denied") return failure(error.code, closing, { permission: error.about! });
+  if (error.code === "files.busy") {
+    const wait = waitSeconds(error.about);
+    return failure("files.busy", { ...closing, "Retry-After": String(wait) }, { wait });
+  }
   return failure(error.code as ErrorCode, closing);
 }
 

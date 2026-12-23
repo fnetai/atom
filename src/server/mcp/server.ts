@@ -1549,7 +1549,7 @@ export function openMcp(options: McpOptions): McpHub {
         return httpErrorResponse("input.invalid", 400);
       }
 
-      // MC4 step 7, AG17: per-principal sliding-window rate limit (60 req/min; each agent counted apart from its owner).
+      // MC4 step 7, MC10, AG17: per-principal sliding-window rate limit (120 req/min; each agent counted apart from its owner).
       rate.take(principalOf(auth.asker));
 
       // MC4 step 8–9: method-specific validation, session verification, and dispatch.
