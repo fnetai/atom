@@ -621,6 +621,13 @@ describe("cli: avioos mcp (MC3)", () => {
             headers: { "retry-after": "3" },
           });
         }
+        if (body.id === 7) {
+          // 200 OK answer larger than 2.5 MiB (3 MiB payload) must arrive whole on stdout, never truncated!
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: 7, result: { blob: "a".repeat(3 * 1024 * 1024) } }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
         // id === 4: 404 triggers re-init, which hits 429 agent.too_fast wait 42 — must NOT be masked as HTTP 404!
         return new Response(JSON.stringify({ error: "mcp.session_unknown" }), {
           status: 404,
@@ -655,11 +662,13 @@ describe("cli: avioos mcp (MC3)", () => {
         // 4. Oversized error body (> 16 KiB) and C1/BiDi statusText sanitization:
         stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 5, method: "ping" })}\n`);
         stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 6, method: "ping" })}\n`);
+        // 5. Large 200 OK response (> 3 MiB) arrives whole as valid JSON (never cut):
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 7, method: "ping" })}\n`);
 
-        const lines = await out.waitFor(6);
-        const byId = new Map<number, { id: number; error?: { code: number; message: string; data?: Record<string, unknown> } }>();
+        const lines = await out.waitFor(7);
+        const byId = new Map<number, { id: number; result?: { blob?: string }; error?: { code: number; message: string; data?: Record<string, unknown> } }>();
         for (const line of lines.slice(1)) {
-          const parsed = JSON.parse(line) as { id: number; error?: { code: number; message: string; data?: Record<string, unknown> } };
+          const parsed = JSON.parse(line) as { id: number; result?: { blob?: string }; error?: { code: number; message: string; data?: Record<string, unknown> } };
           byId.set(parsed.id, parsed);
         }
 
@@ -688,6 +697,7 @@ describe("cli: avioos mcp (MC3)", () => {
           message: "HTTP 429: wait 3s",
           data: { status: 429, wait: 3, retry_after: 3 },
         });
+        expect(byId.get(7)?.result?.blob?.length).toBe(3 * 1024 * 1024);
         expect(stderrText).toContain("HTTP 429 mcp.too_many: wait 17s");
         expect(stderrText).toContain("HTTP 429 agent.too_fast: wait 42s");
         expect(stderrText).not.toContain("\u009b");

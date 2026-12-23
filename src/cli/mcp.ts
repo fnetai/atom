@@ -584,7 +584,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
           },
           signal: shutdownAbort.signal,
         });
-        const initBody = await readBoundedText(initRes, initRes.ok ? MAX_STDIO_LINE_BYTES : MAX_ERROR_BODY_BYTES);
+        const initBody = initRes.ok ? await initRes.text() : await readBoundedText(initRes, MAX_ERROR_BODY_BYTES);
         if (initRes.status === 401) {
           return handleReinit401(initRes, initBody, "initialize");
         }
@@ -654,7 +654,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
                 },
                 signal: shutdownAbort.signal,
               });
-              const subBody = await readBoundedText(subRes, subRes.ok ? MAX_STDIO_LINE_BYTES : MAX_ERROR_BODY_BYTES);
+              const subBody = subRes.ok ? await subRes.text() : await readBoundedText(subRes, MAX_ERROR_BODY_BYTES);
               if (subRes.status === 401) {
                 return handleReinit401(subRes, subBody, "subscribe");
               }
@@ -838,7 +838,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
         return;
       }
 
-      const bodyText = await readBoundedText(res, res.ok ? MAX_STDIO_LINE_BYTES : MAX_ERROR_BODY_BYTES);
+      const bodyText = res.ok ? await res.text() : await readBoundedText(res, MAX_ERROR_BODY_BYTES);
 
       if (res.status === 401) {
         const agentStopped = agentName !== null && res.headers.get("x-atom-agent") === "stopped";
