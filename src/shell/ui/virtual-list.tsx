@@ -52,8 +52,13 @@ export function VirtualList<T>({
   const hostRef = scrollRef ?? internalRef;
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(600);
+  const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
   const [printing, setPrinting] = useState(() => (typeof matchMedia === "function" ? matchMedia("print").matches : false));
   const nearEndFiredForLen = useRef(-1);
+
+  useEffect(() => {
+    setMeasuredHeight(null);
+  }, [rowHeight]);
 
   useEffect(() => {
     if (typeof matchMedia !== "function") return;
@@ -104,13 +109,46 @@ export function VirtualList<T>({
     };
   }, [hostRef, scrollContainerRef, windowScroll]);
 
+  const count = items.length;
+
+  // Measure one drawn row directly so spacer math always matches actual rendered row height
+  // regardless of font metrics, text size, or platform density (`rowHeight` is only the first guess).
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    if (host === null || count === 0) return;
+    const sampleRow = (): HTMLElement | null => {
+      const els = host.querySelectorAll<HTMLElement>(".vlist-body > .vlist-item");
+      for (const el of els) {
+        const child = el.firstElementChild as HTMLElement | null;
+        if (child !== null && (child.classList.contains("tree-loading-row") || child.classList.contains("tree-more-row"))) {
+          continue;
+        }
+        return el;
+      }
+      return els[0] ?? null;
+    };
+    const updateHeight = () => {
+      const sample = sampleRow();
+      if (sample === null) return;
+      const h = sample.getBoundingClientRect().height;
+      if (h >= 16) {
+        setMeasuredHeight(prev => (prev !== null && Math.abs(prev - h) <= 0.1 ? prev : h));
+      }
+    };
+    updateHeight();
+    const sample = sampleRow();
+    if (sample === null || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateHeight);
+    ro.observe(sample);
+    return () => ro.disconnect();
+  }, [count, rowHeight, viewportH, printing]);
+
   const visibleRangeRef = useRef(onVisibleRangeChange);
   visibleRangeRef.current = onVisibleRangeChange;
   const nearEndRef = useRef(onNearEnd);
   nearEndRef.current = onNearEnd;
 
-  const count = items.length;
-  const safeHeight = Math.max(1, rowHeight);
+  const safeHeight = Math.max(1, measuredHeight ?? rowHeight);
   const visibleStart = printing ? 0 : Math.max(0, Math.floor(scrollTop / safeHeight) - OVERSCAN);
   const visibleEnd = printing ? count - 1 : Math.min(count - 1, Math.ceil((scrollTop + viewportH) / safeHeight) + OVERSCAN);
 
@@ -142,6 +180,8 @@ export function VirtualList<T>({
 
   const topPad = visibleStart * safeHeight - (hasFocusBefore ? safeHeight : 0);
   const bottomPad = Math.max(0, (count - 1 - visibleEnd) * safeHeight - (hasFocusAfter ? safeHeight : 0));
+  const rootFont =
+    typeof document !== "undefined" ? parseFloat(getComputedStyle(document.documentElement).fontSize) || 16 : 16;
   const baseClass = windowScroll || scrollContainerRef !== undefined ? "vlist-inline" : "vlist";
 
   return (
@@ -151,18 +191,19 @@ export function VirtualList<T>({
       role={role}
       aria-label={ariaLabel}
       aria-rowcount={role === "grid" ? ariaRowCount : undefined}
+      data-row-height={safeHeight.toFixed(2)}
       onKeyDown={onKeyDown}
     >
       {header}
       {count > 0 ? (
         <div class="vlist-body" role="presentation">
-          {topPad > 0 ? <div class="vlist-spacer" style={{ height: `${topPad / 16}rem` }} aria-hidden="true" /> : null}
+          {topPad > 0 ? <div class="vlist-spacer" style={{ height: `${topPad / rootFont}rem` }} aria-hidden="true" /> : null}
           {indices.map(idx => (
             <div key={keyOf(items[idx]!, idx)} class="vlist-item" role="presentation">
               {renderRow(items[idx]!, idx)}
             </div>
           ))}
-          {bottomPad > 0 ? <div class="vlist-spacer" style={{ height: `${bottomPad / 16}rem` }} aria-hidden="true" /> : null}
+          {bottomPad > 0 ? <div class="vlist-spacer" style={{ height: `${bottomPad / rootFont}rem` }} aria-hidden="true" /> : null}
         </div>
       ) : null}
       {footer}

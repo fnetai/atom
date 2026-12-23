@@ -842,4 +842,108 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
       await adminAsk("DELETE", `/api/v1/atoms/${siblingId}`);
     }
   }, 60_000);
+
+  test("tablet touch rail labels never clip at 1112x834 / 834x1112, VirtualList row height matches drawn rows across desktop/tablet/phone, and 10 px phone scroll steps move rows by 10 px", async () => {
+    // 1. Tablet rail at 1112x834 and 834x1112 with touch: no rail label has scrollWidth > clientWidth.
+    await page!.go(`${origin}/atoms/${ids.walk}`);
+    for (const [w, h] of [
+      [1112, 834],
+      [834, 1112],
+    ] as const) {
+      await setViewport(w, h, { touch: true });
+      await page!.evaluate(`(() => { const b = document.querySelector(".side-bar"); if (b && !b.classList.contains("rail")) document.querySelector(".side-toggle")?.click(); })()`);
+      expect(await page!.until(`document.querySelector(".side-bar.rail") !== null`)).toBe(true);
+      await nextFrames(page!, 2);
+      const railCheck = await page!.evaluate<{ count: number; clipped: Array<{ text: string; sw: number; cw: number }> }>(`(() => {
+        const labels = [...document.querySelectorAll(".side-bar.rail .side-place-label")];
+        const clipped = labels
+          .map(el => ({ text: el.textContent?.trim() ?? "", sw: Math.round(el.scrollWidth), cw: Math.round(el.clientWidth) }))
+          .filter(x => x.sw > x.cw);
+        return { count: labels.length, clipped };
+      })()`);
+      expect(railCheck.count).toBeGreaterThanOrEqual(4);
+      expect(railCheck.clipped).toEqual([]);
+    }
+    // Restore expanded sidebar for subsequent checks.
+    await page!.evaluate(`(() => { const b = document.querySelector(".side-bar.rail"); if (b) document.querySelector(".side-toggle")?.click(); })()`);
+
+    // Helper: assert drawn row height matches VirtualList's calculated data-row-height within ±0.5 px.
+    const checkRowHeightParity = async (vlistSel: string, rowSel: string) => {
+      expect(await page!.until(`document.querySelector(${JSON.stringify(vlistSel)})?.dataset?.rowHeight !== undefined && document.querySelector(${JSON.stringify(rowSel)}) !== null`)).toBe(true);
+      await nextFrames(page!, 2);
+      const res = await page!.evaluate<{ calc: number; drawn: number }>(`(() => {
+        const vl = document.querySelector(${JSON.stringify(vlistSel)});
+        const row = vl.querySelector(${JSON.stringify(rowSel)});
+        return { calc: parseFloat(vl.dataset.rowHeight), drawn: row.getBoundingClientRect().height };
+      })()`);
+      expect(Math.abs(res.calc - res.drawn)).toBeLessThanOrEqual(0.5);
+      return res;
+    };
+
+    // 2. Desktop (1280x800): Explorer, List, and Columns row-height parity.
+    await setViewport(1280, 800, { touch: false });
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/atoms/${ids.walk}`);
+    await checkRowHeightParity(".explorer-tree", ".vlist-item");
+
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]').click()`);
+    await checkRowHeightParity(".atoms-list-grid", ".vlist-item");
+
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="columns"]').click()`);
+    await checkRowHeightParity(".column:last-child .col-vlist", ".vlist-item");
+
+    // 3. Tablet (1112x834 touch): Explorer and List row-height parity.
+    await setViewport(1112, 834, { touch: true });
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="explorer"]').click()`);
+    await checkRowHeightParity(".explorer-tree", ".vlist-item");
+
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]').click()`);
+    await checkRowHeightParity(".atoms-list-grid", ".vlist-item");
+
+    // 4. Phone (390x844 touch): row-height parity AND 10 px scroll steps through 30 rows move a visible row by exactly 10 px each time.
+    await setViewport(390, 844, { touch: true });
+    await page!.go(`${origin}/atoms/${ids.walk}`);
+    const phoneHeights = await checkRowHeightParity(".phone-vlist", ".vlist-item");
+    const steps = Math.ceil((30 * phoneHeights.drawn) / 10);
+    const scrollAudit = await page!.evaluate<{ checked: number; maxDrift: number; worstStep: number; worstDelta: number }>(`(async () => {
+      window.scrollTo(0, 0);
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      let checked = 0;
+      let maxDrift = 0;
+      let worstStep = -1;
+      let worstDelta = 0;
+      for (let step = 1; step <= ${steps}; step++) {
+        // Pick a currently mid-screen row before scrolling by 10 px.
+        const beforeRows = [...document.querySelectorAll(".phone-vlist .phone-atom-row[data-live-id]")];
+        const anchor = beforeRows.find(el => {
+          const r = el.getBoundingClientRect();
+          return r.top >= 180 && r.bottom <= window.innerHeight - 100;
+        });
+        const anchorId = anchor?.getAttribute("data-live-id") ?? null;
+        const topBefore = anchor ? anchor.getBoundingClientRect().top : 0;
+        const yBefore = window.scrollY;
+        window.scrollTo(0, yBefore + 10);
+        await new Promise(r => requestAnimationFrame(r));
+        const yAfter = window.scrollY;
+        const expectedMove = yAfter - yBefore;
+        if (anchorId && expectedMove === 10) {
+          const afterEl = document.querySelector('.phone-vlist .phone-atom-row[data-live-id="' + CSS.escape(anchorId) + '"]');
+          if (afterEl) {
+            const topAfter = afterEl.getBoundingClientRect().top;
+            const actualMove = topBefore - topAfter;
+            const drift = Math.abs(actualMove - 10);
+            checked++;
+            if (drift > maxDrift) {
+              maxDrift = drift;
+              worstStep = step;
+              worstDelta = actualMove;
+            }
+          }
+        }
+      }
+      return { checked, maxDrift, worstStep, worstDelta };
+    })()`);
+    expect(scrollAudit.checked).toBeGreaterThanOrEqual(steps - 5);
+    expect(scrollAudit.maxDrift).toBeLessThanOrEqual(0.5);
+  }, 60_000);
 });
