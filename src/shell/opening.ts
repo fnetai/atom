@@ -7,7 +7,7 @@
 import { go, here } from "./address";
 import { onSignOutClean } from "./announce";
 import { api } from "./api";
-import { discardSpare, leaveFrame, spareUrlFor } from "./frame-host";
+import { discardSpare, leaveFrame, retireShown, spareUrlFor } from "./frame-host";
 import { readable } from "./kinds";
 import { onLiveNotice } from "./live";
 import { nameOf } from "./names";
@@ -60,6 +60,7 @@ export function cancelOpenings(): void {
 export function closeOpened(): void {
   openSeq++;
   opened.value = null;
+  retireShown();
 }
 
 registerFrameHooks({ cancelOpenings });

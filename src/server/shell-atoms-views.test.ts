@@ -590,10 +590,11 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "Alpha200").click()`);
     expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "n000.txt")`)).toBe(true);
 
-    // Jump to n098.txt via scroll + click, then press ArrowDown twice across the page-1 boundary ("more" row).
+    // Jump to n098.txt via scroll + click (using live row height for macOS 30px and Linux 44px), then press ArrowDown twice across the page-1 boundary ("more" row).
+    const treeRowH = await page!.evaluate<number>(`document.querySelector('[role="treeitem"]')?.getBoundingClientRect().height || 44`);
     await page!.evaluate(`(() => {
       const t = document.querySelector(".explorer-tree");
-      t.scrollTop = 92 * 30;
+      t.scrollTop = ${Math.round(92 * treeRowH)};
     })()`);
     expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "n098.txt")`)).toBe(true);
     await page!.evaluate(`(() => {

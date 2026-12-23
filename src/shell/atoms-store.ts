@@ -184,6 +184,7 @@ function pruneFolderCache(): void {
     if (active.has(key)) continue;
     folderMap.delete(key);
     folderGen.delete(key);
+    listedOf.delete(key);
   }
 }
 
@@ -999,6 +1000,7 @@ onLiveNotice(ev => {
       } else {
         folderMap.delete(id);
         folderGen.delete(id);
+        listedOf.delete(id);
       }
     }
   } else if (ev.atoms && ev.atoms.length > 0) {

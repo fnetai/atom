@@ -452,7 +452,7 @@ export function AtomsExplorer() {
   const onTreeVisibleRangeChange = (start: number, end: number) => {
     for (let i = start; i <= end && i < nodes.length; i++) {
       const n = nodes[i];
-      if (n?.kind === "more" && !n.loadingMore) {
+      if (n?.kind === "more" && !n.loadingMore && getFolderEntry(n.folderId)?.moreError === null) {
         void loadMoreFolder(n.folderId);
       }
     }
@@ -460,7 +460,7 @@ export function AtomsExplorer() {
 
   const onTreeNearEnd = () => {
     const last = nodes.at(-1);
-    if (last?.kind === "more" && !last.loadingMore) {
+    if (last?.kind === "more" && !last.loadingMore && getFolderEntry(last.folderId)?.moreError === null) {
       void loadMoreFolder(last.folderId);
     }
   };

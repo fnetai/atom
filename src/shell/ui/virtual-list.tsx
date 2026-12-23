@@ -104,24 +104,29 @@ export function VirtualList<T>({
     };
   }, [hostRef, scrollContainerRef, windowScroll]);
 
+  const visibleRangeRef = useRef(onVisibleRangeChange);
+  visibleRangeRef.current = onVisibleRangeChange;
+  const nearEndRef = useRef(onNearEnd);
+  nearEndRef.current = onNearEnd;
+
   const count = items.length;
   const safeHeight = Math.max(1, rowHeight);
   const visibleStart = printing ? 0 : Math.max(0, Math.floor(scrollTop / safeHeight) - OVERSCAN);
   const visibleEnd = printing ? count - 1 : Math.min(count - 1, Math.ceil((scrollTop + viewportH) / safeHeight) + OVERSCAN);
 
   useEffect(() => {
-    if (onVisibleRangeChange !== undefined && count > 0 && visibleEnd >= visibleStart) {
-      onVisibleRangeChange(visibleStart, visibleEnd);
+    if (visibleRangeRef.current !== undefined && count > 0 && visibleEnd >= visibleStart) {
+      visibleRangeRef.current(visibleStart, visibleEnd);
     }
-  }, [visibleStart, visibleEnd, count, onVisibleRangeChange]);
+  }, [visibleStart, visibleEnd, count]);
 
   useEffect(() => {
-    if (onNearEnd === undefined || count === 0) return;
+    if (nearEndRef.current === undefined || count === 0) return;
     if (visibleEnd >= count - 12 && nearEndFiredForLen.current !== count) {
       nearEndFiredForLen.current = count;
-      onNearEnd();
+      nearEndRef.current();
     }
-  }, [visibleEnd, count, onNearEnd]);
+  }, [visibleEnd, count]);
 
   useEffect(() => {
     if (count < nearEndFiredForLen.current) nearEndFiredForLen.current = -1;
