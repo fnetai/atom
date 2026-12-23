@@ -209,7 +209,7 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
           lookMs: 50,
           batchMs: 15,
           keepaliveMs: 250,
-          rateLimit: 200, // Dedicated rate-limit test uses its own Atom with 60/min.
+          rateLimit: 200, // Dedicated rate-limit test uses its own Atom with 120/min.
         },
       },
     );

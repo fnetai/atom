@@ -309,8 +309,7 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
         name === "held_call.too_fast" ||
         name === "flow.busy" ||
         name === "files.busy") &&
-      error instanceof AtomError &&
-      /^\d{1,9}$/.test(error.about ?? "")
+      error instanceof AtomError
     ) {
       const wait = waitSeconds(error.about);
       return answer({ error: name, wait }, 429, { "Retry-After": String(wait) });
@@ -997,7 +996,7 @@ export function waitSeconds(raw: string | undefined, fallback = 1): number {
  * W5: a failure is answered with its name and the status that goes with it; what it was
  * about only where it is something the request itself said (`with`).
  */
-export function failure(name: ErrorCode, headers: Record<string, string> = {}, with_: Record<string, unknown> = {}): Response {
+export function failure(name: ErrorCode, headers: Record<string, string> = {}, with_: Record<string, string | number> = {}): Response {
   return answer({ error: name, ...with_ }, STATUS[name] ?? 500, headers);
 }
 

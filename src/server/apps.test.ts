@@ -3,7 +3,7 @@
 // which an atom opens in them, and an app's icon.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { Id } from "../../contract/model";
+import { AtomError, type Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import type { Asker, Scope } from "./asker";
 import { archive } from "./registry/files/testing";
@@ -260,6 +260,19 @@ describe("apps: opening an atom in an app (SH8 to SH11, SH13, SH14)", () => {
     const script = await fetch(`http://127.0.0.1:${atom.port}/api/v1/apps/frame.js`, { headers: { host: `localhost:${atom.port}`, origin: "null" } });
     expect([script.status, script.headers.get("content-type")]).toEqual([200, "text/javascript; charset=utf-8"]);
     expect(await script.text()).toContain("new MessageChannel()");
+
+    // SH6 / SH8 / GW12 (#297): files.busy says its wait and Retry-After on both app marking and frame file serving.
+    const origUnpack = atom.unpacked.of;
+    try {
+      atom.unpacked.of = () => Promise.reject(new AtomError("files.busy", "14"));
+      const busyMark = await letOpen("@sh8/frame", "1.0.0", { app: true, opens: ["order"], grants: ["atom.get"], defaults: [] });
+      expect([busyMark.status, busyMark.body, busyMark.headers.get("retry-after")]).toEqual([429, { error: "files.busy", wait: 14 }, "14"]);
+
+      const busyFrame = await fetch(`http://127.0.0.1:${atom.port}${frame}${ENTRY}`, { headers: { host: `localhost:${atom.port}`, origin: "null" } });
+      expect([busyFrame.status, await busyFrame.json(), busyFrame.headers.get("retry-after")]).toEqual([429, { error: "files.busy", wait: 14 }, "14"]);
+    } finally {
+      atom.unpacked.of = origUnpack;
+    }
   });
 
   test("SH14 a page of no origin is answered for an app's token alone, and never with the cookie", async () => {

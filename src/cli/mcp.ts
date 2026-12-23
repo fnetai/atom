@@ -49,6 +49,42 @@ function safeJsonLine(value: unknown): string {
 const HTTP_ERROR_CODE_RE = /^[a-z0-9._-]{1,64}$/;
 const RETRY_AFTER_RE = /^\d{1,9}$/;
 const MAX_WAIT_SECONDS = 86_400;
+const MAX_ERROR_BODY_BYTES = 16 * 1024;
+
+/** Reads an HTTP response body up to `limitBytes`, cancelling the stream immediately past the cap. */
+async function readBoundedText(res: Response, limitBytes: number): Promise<string> {
+  if (res.body === null) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = limitBytes - total;
+      if (value.byteLength <= remaining) {
+        chunks.push(value);
+        total += value.byteLength;
+      } else {
+        if (remaining > 0) {
+          chunks.push(value.subarray(0, remaining));
+          total += remaining;
+        }
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8").decode(out);
+}
 
 interface ParsedHttpError {
   readonly status: number;
@@ -74,18 +110,20 @@ function parseHttpError(res: Response, bodyText: string): ParsedHttpError {
   }
   let errorCode: string | undefined;
   let wait: number | undefined;
-  try {
-    const parsed = JSON.parse(bodyText);
-    if (isPlainObject(parsed)) {
-      if (typeof parsed.error === "string" && HTTP_ERROR_CODE_RE.test(parsed.error)) {
-        errorCode = parsed.error;
+  if (bodyText.length <= MAX_ERROR_BODY_BYTES) {
+    try {
+      const parsed = JSON.parse(bodyText);
+      if (isPlainObject(parsed)) {
+        if (typeof parsed.error === "string" && HTTP_ERROR_CODE_RE.test(parsed.error)) {
+          errorCode = parsed.error;
+        }
+        if (typeof parsed.wait === "number" && Number.isInteger(parsed.wait) && parsed.wait >= 1) {
+          wait = Math.min(parsed.wait, MAX_WAIT_SECONDS);
+        }
       }
-      if (typeof parsed.wait === "number" && Number.isInteger(parsed.wait) && parsed.wait >= 1) {
-        wait = Math.min(parsed.wait, MAX_WAIT_SECONDS);
-      }
+    } catch {
+      // Non-JSON error body; keep header metadata only.
     }
-  } catch {
-    // Non-JSON error body; keep header metadata only.
   }
   if (wait === undefined && retryAfter !== undefined) wait = retryAfter;
   const message =
@@ -546,7 +584,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
           },
           signal: shutdownAbort.signal,
         });
-        const initBody = await initRes.text();
+        const initBody = await readBoundedText(initRes, initRes.ok ? MAX_STDIO_LINE_BYTES : MAX_ERROR_BODY_BYTES);
         if (initRes.status === 401) {
           return handleReinit401(initRes, initBody, "initialize");
         }
@@ -558,7 +596,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
         if (!initRes.ok || newSid === "") {
           const parsedErr = parseHttpError(initRes, initBody);
           writeStderr(
-            `MCP session re-init failed (${parsedErr.message}${parsedErr.retryAfter !== undefined ? `, Retry-After: ${parsedErr.retryAfter}s` : ""}): ${safeSnippet(initBody) || initRes.statusText}`,
+            `MCP session re-init failed (${parsedErr.message}${parsedErr.retryAfter !== undefined ? `, Retry-After: ${parsedErr.retryAfter}s` : ""}): ${safeSnippet(initBody) || safeSnippet(initRes.statusText)}`,
           );
           activeSubscriptions.clear();
           return !initRes.ok ? { kind: "http_error", error: parsedErr } : "failed";
@@ -588,7 +626,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
             signal: shutdownAbort.signal,
           });
           if (notifRes.status === 401) {
-            const notifBody = await notifRes.text();
+            const notifBody = await readBoundedText(notifRes, MAX_ERROR_BODY_BYTES);
             return handleReinit401(notifRes, notifBody, "initialized");
           }
           await notifRes.body?.cancel().catch(() => {});
@@ -616,7 +654,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
                 },
                 signal: shutdownAbort.signal,
               });
-              const subBody = await subRes.text();
+              const subBody = await readBoundedText(subRes, subRes.ok ? MAX_STDIO_LINE_BYTES : MAX_ERROR_BODY_BYTES);
               if (subRes.status === 401) {
                 return handleReinit401(subRes, subBody, "subscribe");
               }
@@ -800,7 +838,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
         return;
       }
 
-      const bodyText = await res.text();
+      const bodyText = await readBoundedText(res, res.ok ? MAX_STDIO_LINE_BYTES : MAX_ERROR_BODY_BYTES);
 
       if (res.status === 401) {
         const agentStopped = agentName !== null && res.headers.get("x-atom-agent") === "stopped";
@@ -831,7 +869,7 @@ export async function runMcpBridge(profile: Profile, options: McpBridgeOptions =
       if (!res.ok) {
         const parsedErr = parseHttpError(res, bodyText);
         writeStderr(
-          `${parsedErr.message}${parsedErr.retryAfter !== undefined ? ` (Retry-After: ${parsedErr.retryAfter}s)` : ""}: ${safeSnippet(bodyText) || res.statusText}`,
+          `${parsedErr.message}${parsedErr.retryAfter !== undefined ? ` (Retry-After: ${parsedErr.retryAfter}s)` : ""}: ${safeSnippet(bodyText) || safeSnippet(res.statusText)}`,
         );
         if (rpcId !== undefined) {
           await writeStdoutLine(formatJsonRpcHttpError(rpcId, parsedErr));
