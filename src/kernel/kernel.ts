@@ -68,6 +68,7 @@ import {
   BIN_RETENTION_MS,
   DRAFT_MAX_BYTES,
   DRAFT_MAX_PER_USER,
+  validateDraftBase,
   LIGHT_ATOM_SQL_SQLITE,
   OPENED_MAX_PER_USER,
   type BinAtomRow,
@@ -2852,34 +2853,35 @@ export class SqliteKernel implements Kernel {
     const row =
       app !== undefined
         ? this.#db
-            .query<{ user_id: string; atom_id: string; app: string; revision: number; text: string; at: number }, [string, string, string]>(
-              `select user_id, atom_id, app, revision, text, at from draft where user_id = ? and atom_id = ? and app = ?`,
+            .query<{ user_id: string; atom_id: string; app: string; revision: number; base: string | null; text: string; at: number }, [string, string, string]>(
+              `select user_id, atom_id, app, revision, base, text, at from draft where user_id = ? and atom_id = ? and app = ?`,
             )
             .get(uid, aid, text(app, "app"))
         : this.#db
-            .query<{ user_id: string; atom_id: string; app: string; revision: number; text: string; at: number }, [string, string]>(
-              `select user_id, atom_id, app, revision, text, at from draft where user_id = ? and atom_id = ? order by at desc limit 1`,
+            .query<{ user_id: string; atom_id: string; app: string; revision: number; base: string | null; text: string; at: number }, [string, string]>(
+              `select user_id, atom_id, app, revision, base, text, at from draft where user_id = ? and atom_id = ? order by at desc limit 1`,
             )
             .get(uid, aid);
     if (!row) return null;
-    return { userId: row.user_id, atomId: row.atom_id, app: row.app, revision: row.revision, text: row.text, at: row.at };
+    return { userId: row.user_id, atomId: row.atom_id, app: row.app, revision: row.revision, base: row.base ?? null, text: row.text, at: row.at };
   }
 
   #listDraftsSync(userId: Id, limit = DRAFT_MAX_PER_USER): DraftEntry[] {
     const uid = text(userId, "user_id");
     const cap = Math.max(1, Math.min(DRAFT_MAX_PER_USER, Math.floor(limit)));
     const rows = this.#db
-      .query<{ user_id: string; atom_id: string; app: string; revision: number; text: string; at: number }, [string, number]>(
-        `select user_id, atom_id, app, revision, text, at from draft where user_id = ? order by at desc limit ?`,
+      .query<{ user_id: string; atom_id: string; app: string; revision: number; base: string | null; text: string; at: number }, [string, number]>(
+        `select user_id, atom_id, app, revision, base, text, at from draft where user_id = ? order by at desc limit ?`,
       )
       .all(uid, cap);
-    return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: r.revision, text: r.text, at: r.at }));
+    return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: r.revision, base: r.base ?? null, text: r.text, at: r.at }));
   }
 
   #putDraftSync(entry: DraftEntry): void {
     const uid = text(entry.userId, "user_id");
     const aid = text(entry.atomId, "atom_id");
     const app = text(entry.app, "app");
+    const base = validateDraftBase(entry.base);
     if (typeof entry.text !== "string" || entry.text.includes("\u0000") || !entry.text.isWellFormed()) {
       throw new AtomError("input.invalid", "text");
     }
@@ -2897,11 +2899,11 @@ export class SqliteKernel implements Kernel {
     }
     this.#db
       .query(
-        `insert into draft (user_id, atom_id, app, revision, text, at)
-         values (?, ?, ?, ?, ?, ?)
-         on conflict (user_id, atom_id, app) do update set revision = excluded.revision, text = excluded.text, at = excluded.at`,
+        `insert into draft (user_id, atom_id, app, revision, base, text, at)
+         values (?, ?, ?, ?, ?, ?, ?)
+         on conflict (user_id, atom_id, app) do update set revision = excluded.revision, base = excluded.base, text = excluded.text, at = excluded.at`,
       )
-      .run(uid, aid, app, entry.revision, entry.text, entry.at);
+      .run(uid, aid, app, entry.revision, base, entry.text, entry.at);
   }
 
   #deleteDraftSync(userId: Id, atomId: Id, app?: string): boolean {

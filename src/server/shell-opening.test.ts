@@ -686,13 +686,14 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(await page.until(`window.__probes.some(p => p.__probe === "retire-ready" && p.mode === "edit")`)).toBe(true);
     expect(await page.press("Sign out")).toBe(true);
     expect(await page.until(`document.querySelectorAll("iframe").length === 0 && !!document.querySelector(".sign-in")`)).toBe(true);
+    expect(await waitUntil(() => atom.watch.openCount === 0)).toBe(true);
   }, 25_000);
 
   test("SH9, SH16: hidden page keeps existing spare, makes no new spare while hidden, and app revocation discards spare", async () => {
     watchNow += 15_000;
     const beforeWatch = atom.watch.watchCount;
     await signIn();
-    expect(await waitUntil(() => atom.watch.watchCount > beforeWatch)).toBe(true);
+    expect(await waitUntil(() => atom.watch.watchCount > beforeWatch && atom.watch.openCount >= 1, 10_000)).toBe(true);
     // Open doc1 to warm a spare (stay in the same SPA session so live WS and fetch hooks stay intact).
     await goToAtom(doc1);
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Text"))`)).toBe(true);

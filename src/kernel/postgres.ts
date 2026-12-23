@@ -89,6 +89,7 @@ import {
   BIN_RETENTION_MS,
   DRAFT_MAX_BYTES,
   DRAFT_MAX_PER_USER,
+  validateDraftBase,
   LIGHT_ATOM_SQL_PG,
   OPENED_MAX_PER_USER,
   type BinAtomRow,
@@ -268,6 +269,7 @@ const PG_CORE_DDL: readonly string[] = [
     atom_id  text COLLATE "C" NOT NULL,
     app      text COLLATE "C" NOT NULL,
     revision integer NOT NULL,
+    base     text COLLATE "C",
     text     text NOT NULL,
     at       bigint NOT NULL,
     PRIMARY KEY (user_id, atom_id, app)
@@ -431,6 +433,9 @@ const PG_STEPS: Record<number, readonly string[]> = {
       principal_id text COLLATE "C" NOT NULL,
       role_id      text COLLATE "C" NOT NULL
     )`,
+  ],
+  15: [
+    `ALTER TABLE draft ADD COLUMN base text COLLATE "C"`,
   ],
 };
 
@@ -1333,6 +1338,7 @@ export class PostgresKernel implements Kernel {
     const uid = text(entry.userId, "user_id");
     const aid = text(entry.atomId, "atom_id");
     const app = text(entry.app, "app");
+    const base = validateDraftBase(entry.base);
     if (typeof entry.text !== "string" || entry.text.includes("\u0000") || !entry.text.isWellFormed()) {
       throw new AtomError("input.invalid", "text");
     }
@@ -1354,10 +1360,10 @@ export class PostgresKernel implements Kernel {
           if (Number(cnt?.n ?? 0) >= DRAFT_MAX_PER_USER) throw new AtomError("draft.full");
         }
         await pg`
-          INSERT INTO draft (user_id, atom_id, app, revision, text, at)
-          VALUES (${uid}, ${aid}, ${app}, ${entry.revision}, ${entry.text}, ${entry.at})
+          INSERT INTO draft (user_id, atom_id, app, revision, base, text, at)
+          VALUES (${uid}, ${aid}, ${app}, ${entry.revision}, ${base}, ${entry.text}, ${entry.at})
           ON CONFLICT (user_id, atom_id, app) DO UPDATE
-          SET revision = EXCLUDED.revision, text = EXCLUDED.text, at = EXCLUDED.at
+          SET revision = EXCLUDED.revision, base = EXCLUDED.base, text = EXCLUDED.text, at = EXCLUDED.at
         `;
       });
     } catch (error) {
@@ -4253,33 +4259,33 @@ export class PostgresKernel implements Kernel {
     const aid = text(atomId, "atom_id");
     const [row] =
       app !== undefined
-        ? await pg<{ user_id: string; atom_id: string; app: string; revision: number | string; text: string; at: number | string }[]>`
-            SELECT user_id, atom_id, app, revision, text, at
+        ? await pg<{ user_id: string; atom_id: string; app: string; revision: number | string; base: string | null; text: string; at: number | string }[]>`
+            SELECT user_id, atom_id, app, revision, base, text, at
             FROM draft
             WHERE user_id = ${uid} AND atom_id = ${aid} AND app = ${text(app, "app")}
           `
-        : await pg<{ user_id: string; atom_id: string; app: string; revision: number | string; text: string; at: number | string }[]>`
-            SELECT user_id, atom_id, app, revision, text, at
+        : await pg<{ user_id: string; atom_id: string; app: string; revision: number | string; base: string | null; text: string; at: number | string }[]>`
+            SELECT user_id, atom_id, app, revision, base, text, at
             FROM draft
             WHERE user_id = ${uid} AND atom_id = ${aid}
             ORDER BY at DESC
             LIMIT 1
           `;
     if (!row) return null;
-    return { userId: row.user_id, atomId: row.atom_id, app: row.app, revision: Number(row.revision), text: row.text, at: Number(row.at) };
+    return { userId: row.user_id, atomId: row.atom_id, app: row.app, revision: Number(row.revision), base: row.base ?? null, text: row.text, at: Number(row.at) };
   }
 
   async #listDraftsPg(pg: TransactionSQL, userId: Id, limit = DRAFT_MAX_PER_USER): Promise<DraftEntry[]> {
     const uid = text(userId, "user_id");
     const cap = Math.max(1, Math.min(DRAFT_MAX_PER_USER, Math.floor(limit)));
-    const rows = await pg<{ user_id: string; atom_id: string; app: string; revision: number | string; text: string; at: number | string }[]>`
-      SELECT user_id, atom_id, app, revision, text, at
+    const rows = await pg<{ user_id: string; atom_id: string; app: string; revision: number | string; base: string | null; text: string; at: number | string }[]>`
+      SELECT user_id, atom_id, app, revision, base, text, at
       FROM draft
       WHERE user_id = ${uid}
       ORDER BY at DESC
       LIMIT ${cap}
     `;
-    return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: Number(r.revision), text: r.text, at: Number(r.at) }));
+    return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: Number(r.revision), base: r.base ?? null, text: r.text, at: Number(r.at) }));
   }
 
   async #listOpenedPg(pg: TransactionSQL, userId: Id, limit = OPENED_MAX_PER_USER): Promise<OpenedEntry[]> {

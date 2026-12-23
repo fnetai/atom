@@ -22,6 +22,7 @@ export interface PreflightOptions {
   vmName: string;
   pg: boolean;
   cluster: boolean;
+  noChangelog: boolean;
   json: boolean;
   help: boolean;
 }
@@ -102,6 +103,7 @@ export function parsePreflightArgs(argv: readonly string[], bunVersion: string):
     vmName: "Windows 11",
     pg: false,
     cluster: false,
+    noChangelog: false,
     json: false,
     help: false,
   };
@@ -122,6 +124,10 @@ export function parsePreflightArgs(argv: readonly string[], bunVersion: string):
     }
     if (arg === "--cluster") {
       opts.cluster = true;
+      continue;
+    }
+    if (arg === "--no-changelog") {
+      opts.noChangelog = true;
       continue;
     }
     if (arg === "--json") {

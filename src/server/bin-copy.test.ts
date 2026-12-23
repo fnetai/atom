@@ -701,7 +701,7 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
       session: env.alice,
       body: { parent_id: env.aliceDir, doc: { name: "DraftedNote", type: "atom" } },
     });
-    await env.kernel.putDraft({ userId: env.aliceId, atomId: note.body.id, app: "@avioos/editor", revision: 1, text: "unsaved text", at: clockMs });
+    await env.kernel.putDraft({ userId: env.aliceId, atomId: note.body.id, app: "@avioos/editor", revision: 1, base: null, text: "unsaved text", at: clockMs });
     await env.kernel.recordOpened([{ userId: env.aliceId, atomId: note.body.id, at: clockMs }]);
 
     const delToBin = await env.ask("DELETE", `/api/v1/atoms/${note.body.id}`, { session: env.alice });
@@ -724,25 +724,26 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
     // Draft bounds: > 1 MiB refused `atom.too_large`, 51st draft refused `draft.full`, opened pruned to 50.
     let errTooLarge = "";
     try {
-      await env.kernel.putDraft({ userId: env.charlieId, atomId: "a1", app: "@avioos/editor", revision: 1, text: "x".repeat(DRAFT_MAX_BYTES + 1), at: clockMs });
+      await env.kernel.putDraft({ userId: env.charlieId, atomId: "a1", app: "@avioos/editor", revision: 1, base: null, text: "x".repeat(DRAFT_MAX_BYTES + 1), at: clockMs });
     } catch (e: any) {
       errTooLarge = e.code;
     }
     expect(errTooLarge).toBe("file.too_large");
 
     for (let i = 0; i < DRAFT_MAX_PER_USER; i++) {
-      await env.kernel.putDraft({ userId: env.charlieId, atomId: `draft-atom-${i}`, app: "@avioos/editor", revision: 1, text: `d${i}`, at: clockMs + i });
+      await env.kernel.putDraft({ userId: env.charlieId, atomId: `draft-atom-${i}`, app: "@avioos/editor", revision: 1, base: null, text: `d${i}`, at: clockMs + i });
     }
     let errFull = "";
     try {
-      await env.kernel.putDraft({ userId: env.charlieId, atomId: "draft-atom-50", app: "@avioos/editor", revision: 1, text: "51st", at: clockMs + 99 });
+      await env.kernel.putDraft({ userId: env.charlieId, atomId: "draft-atom-50", app: "@avioos/editor", revision: 1, base: null, text: "51st", at: clockMs + 99 });
     } catch (e: any) {
       errFull = e.code;
     }
     expect(errFull).toBe("draft.full");
     // Updating existing draft still succeeds when at 50!
-    await env.kernel.putDraft({ userId: env.charlieId, atomId: "draft-atom-0", app: "@avioos/editor", revision: 2, text: "updated", at: clockMs + 100 });
+    await env.kernel.putDraft({ userId: env.charlieId, atomId: "draft-atom-0", app: "@avioos/editor", revision: 2, base: "c".repeat(64), text: "updated", at: clockMs + 100 });
     expect((await env.kernel.getDraft(env.charlieId, "draft-atom-0"))?.text).toBe("updated");
+    expect((await env.kernel.getDraft(env.charlieId, "draft-atom-0"))?.base).toBe("c".repeat(64));
 
     for (let i = 0; i < OPENED_MAX_PER_USER + 10; i++) {
       await env.kernel.recordOpened([{ userId: env.charlieId, atomId: `opened-${i}`, at: clockMs + i * 1000 }]);
@@ -789,7 +790,7 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
       expect((await small.ask("DELETE", `/api/v1/atoms/${a3.body.id}`, { session: small.alice })).status).toBe(200);
 
       // Removed user (`forgetUser`): remaining Bin entries transfer to administrators' Bin with `was_owner`, and drafts/opened are cleared!
-      await small.kernel.putDraft({ userId: small.aliceId, atomId: a3.body.id, app: "@avioos/editor", revision: 1, text: "bye", at: clockMs });
+      await small.kernel.putDraft({ userId: small.aliceId, atomId: a3.body.id, app: "@avioos/editor", revision: 1, base: null, text: "bye", at: clockMs });
       await small.kernel.recordOpened([{ userId: small.aliceId, atomId: a3.body.id, at: clockMs }]);
       const delUser = await small.ask("DELETE", `/api/v1/atoms/${small.aliceId}`, { session: small.admin });
       expect(delUser.status).toBe(200);
@@ -1054,7 +1055,7 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
       const a1 = await srv.ask("POST", "/api/v1/atoms", { session: srv.alice, body: { parent_id: srv.aliceDir, doc: { name: "Old1", type: "atom" } } });
       const a2 = await srv.ask("POST", "/api/v1/atoms", { session: srv.alice, body: { parent_id: srv.aliceDir, doc: { name: "Old2", type: "atom" } } });
       const a3 = await srv.ask("POST", "/api/v1/atoms", { session: srv.alice, body: { parent_id: srv.aliceDir, doc: { name: "UndoMe", type: "atom" } } });
-      await srv.kernel.putDraft({ userId: srv.aliceId, atomId: a1.body.id, app: "@avioos/editor", revision: 1, text: "expired draft", at: clockMs });
+      await srv.kernel.putDraft({ userId: srv.aliceId, atomId: a1.body.id, app: "@avioos/editor", revision: 1, base: null, text: "expired draft", at: clockMs });
 
       const d1 = await srv.ask("DELETE", `/api/v1/atoms/${a1.body.id}`, { session: srv.alice });
       clockMs += 1_000;

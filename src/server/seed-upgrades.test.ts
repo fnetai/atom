@@ -1292,7 +1292,7 @@ describe("seed upgrades (SU1 to SU9)", () => {
       );
       try {
         expect(await atom.kernel.seedRevision()).toBe(17);
-        expect(FORMAT).toBe(14);
+        expect(FORMAT).toBe(15);
         const prefsType = await atom.kernel.byUrn("type/user.prefs");
         expect(prefsType).not.toBeNull();
         expect(prefsType!.name).toBe("user.prefs");
