@@ -136,9 +136,11 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
+  overflow-anchor: none;
 }
 .vlist-inline {
   flex: none;
+  overflow-anchor: none;
 }
 .vlist-body {
   display: flex;

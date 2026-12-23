@@ -447,7 +447,8 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.until(`document.querySelector(".side-bar.rail")`)).toBe(true);
     expect(await page!.evaluate<string>(`document.activeElement.getAttribute("aria-label")`)).toBe("Show side bar");
     expect(await box(".side-toggle")).toEqual(where);
-    expect((await box(".side-bar"))!.width).toBeCloseTo(44 + 2 * 12, 0);
+    const expectedRailWidth = await page!.evaluate<number>(`matchMedia("(hover: none), (pointer: coarse)").matches ? 76 : 44 + 2 * 12`);
+    expect((await box(".side-bar"))!.width).toBeCloseTo(expectedRailWidth, 0);
     // The Waiting badge is read on its own (passively) after the frame is drawn: wait for it, not for time.
     expect(await page!.until(`[...document.querySelectorAll(".side-bar.rail button")].some(b => b.getAttribute("aria-label") === "Waiting, 1")`)).toBe(true);
     const controls = await page!.evaluate<{ name: string; width: number; height: number }[]>(`[...document.querySelectorAll(".side-bar.rail button")].filter(b => !b.closest("[inert]")).map(b => ({ name: b.getAttribute("aria-label") || b.textContent.trim(), width: b.getBoundingClientRect().width, height: b.getBoundingClientRect().height }))`);

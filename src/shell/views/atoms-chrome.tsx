@@ -29,7 +29,7 @@ import {
   protectedOpenLabel,
   type ProtectedListed,
 } from "../protected";
-import { asking, atomsOpen, chosenAtom, finding, me, notice, seeking, way, type AtomSeen } from "../state";
+import { asking, atomsOpen, chosenAtom, chosenId, finding, me, notice, seeking, way, type AtomSeen } from "../state";
 import { Banner, Button, Empty, IconButton, InfoIcon, List, LiveBanner, Pane, Row, TopBar, Waiting } from "../ui/components";
 import { Crumbs, type Crumb } from "../ui/crumbs";
 import { EmptyView } from "../ui/empty-view";
@@ -106,7 +106,6 @@ function canMovePlaceFocus(container: HTMLElement | null): boolean {
   const active = document.activeElement as HTMLElement | null;
   if (active === null || active === document.body || active === document.documentElement) return true;
   if (container !== null && active === container) return true;
-  if (active.classList.contains("top-bar-title")) return true;
   if (active.classList.contains("view-switch-btn")) return true;
   if (active.classList.contains("explorer-back")) return true;
   return false;
@@ -170,7 +169,9 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
     }
     if ("el" in target) {
       target.el.focus({ preventScroll: true });
-      target.el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (chosenId.value !== null) {
+        target.el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
       return;
     }
     const scroller = scrollContainerRef?.current ?? container;
