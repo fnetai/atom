@@ -1,5 +1,5 @@
-// FL2: per-user shell preferences (`GET` / `PUT /api/v1/me/prefs`), fetched lazily on Atoms and
-// You (outside SH4's 4-request Home cap) and synced with `⌘⇧.` on Apple platforms.
+// FL2, UX1: per-user shell preferences (`GET` / `PUT /api/v1/me/prefs`), fetched lazily
+// on Atoms and You (outside SH4's 4-request Home cap) and synced with `⌘⇧.` on Apple platforms.
 
 import { signal } from "@preact/signals";
 import { addressOf, replacePath, show } from "./address";
@@ -7,10 +7,50 @@ import { announce, onSignOutClean } from "./announce";
 import { api } from "./api";
 import { SEED_ROOTS } from "./kinds";
 import { me, notice, place, way } from "./state";
+import { sideBar } from "./ui/layout";
 import { said } from "./words";
+
+export type AtomsViewMode = "columns" | "list" | "tiles" | "explorer";
+export type AtomsOrderBy = "name" | "changed" | "kind";
+export type AtomsOrderDir = "asc" | "desc";
+export interface AtomsOrder {
+  by: AtomsOrderBy;
+  dir: AtomsOrderDir;
+}
+
+const VALID_VIEWS = new Set<string>(["columns", "list", "tiles", "explorer"]);
+const VALID_ORDER_BY = new Set<string>(["name", "changed", "kind"]);
+const VALID_ORDER_DIR = new Set<string>(["asc", "desc"]);
+
+export const DEFAULT_ATOMS_VIEW: AtomsViewMode = "explorer";
+export const DEFAULT_ATOMS_ORDER: AtomsOrder = { by: "name", dir: "asc" };
+
+function parseView(v: unknown): AtomsViewMode {
+  return typeof v === "string" && VALID_VIEWS.has(v) ? (v as AtomsViewMode) : DEFAULT_ATOMS_VIEW;
+}
+
+function parseOrder(v: unknown): AtomsOrder {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return { ...DEFAULT_ATOMS_ORDER };
+  const obj = v as { by?: unknown; dir?: unknown };
+  if (typeof obj.by === "string" && VALID_ORDER_BY.has(obj.by) && typeof obj.dir === "string" && VALID_ORDER_DIR.has(obj.dir)) {
+    return { by: obj.by as AtomsOrderBy, dir: obj.dir as AtomsOrderDir };
+  }
+  return { ...DEFAULT_ATOMS_ORDER };
+}
+
+interface PrefsPayload {
+  show_system_atoms?: boolean;
+  atoms_view?: AtomsViewMode;
+  atoms_order?: AtomsOrder;
+  error?: string;
+}
 
 /** FL2: whether the `System` section is shown in Atoms (default false). */
 export const showSystemAtoms = signal(false);
+/** UX1: persisted Atoms view on wide/tablet screens (default Explorer; never written from phone). */
+export const atomsView = signal<AtomsViewMode>(DEFAULT_ATOMS_VIEW);
+/** UX10: persisted Atoms sort order across folders (default Name ascending). */
+export const atomsOrder = signal<AtomsOrder>({ ...DEFAULT_ATOMS_ORDER });
 /** Whether `/api/v1/me/prefs` has been loaded at least once for the current session. */
 export const prefsLoaded = signal(false);
 /** Whether a `PUT /api/v1/me/prefs` write is currently in flight. */
@@ -25,6 +65,8 @@ onSignOutClean(() => {
   gen++;
   inFlight = null;
   showSystemAtoms.value = false;
+  atomsView.value = DEFAULT_ATOMS_VIEW;
+  atomsOrder.value = { ...DEFAULT_ATOMS_ORDER };
   prefsLoaded.value = false;
   prefsBusy.value = false;
   prefsError.value = "";
@@ -40,6 +82,14 @@ export function isSeedRoot(atom: { urn?: string | null } | undefined): boolean {
   return atom?.urn !== undefined && atom.urn !== null && SEED_ROOTS.includes(atom.urn);
 }
 
+function applyPrefsData(data: PrefsPayload): void {
+  showSystemAtoms.value = data.show_system_atoms === true;
+  atomsView.value = parseView(data.atoms_view);
+  atomsOrder.value = parseOrder(data.atoms_order);
+  prefsLoaded.value = true;
+  prefsError.value = "";
+}
+
 /** Lazily loads `GET /api/v1/me/prefs` once (or refreshes on passive sync). Never called on Home load (SH4). */
 export async function ensurePrefs(passive = false): Promise<boolean> {
   if (me.value === null) return false;
@@ -47,12 +97,10 @@ export async function ensurePrefs(passive = false): Promise<boolean> {
   if (inFlight !== null) return inFlight;
   const now = gen;
   const task = (async () => {
-    const res = await api<{ show_system_atoms: boolean }>("/api/v1/me/prefs", { passive: true });
+    const res = await api<PrefsPayload>("/api/v1/me/prefs", { passive: true });
     if (gen !== now) return false;
     if (res.ok && res.data !== null) {
-      showSystemAtoms.value = res.data.show_system_atoms === true;
-      prefsLoaded.value = true;
-      prefsError.value = "";
+      applyPrefsData(res.data);
     }
     return showSystemAtoms.value;
   })();
@@ -64,6 +112,43 @@ export async function ensurePrefs(passive = false): Promise<boolean> {
   }
 }
 
+/** Persists `atoms_view` via partial `PUT /api/v1/me/prefs`. Never writes from a phone (`!sideBar.value`). */
+export async function setAtomsView(next: AtomsViewMode): Promise<boolean> {
+  if (me.value === null || !sideBar.value) return false;
+  if (atomsView.value === next) return true;
+  const now = gen;
+  atomsView.value = next;
+  const res = await api<PrefsPayload>("/api/v1/me/prefs", {
+    method: "PUT",
+    body: { atoms_view: next },
+  });
+  if (gen !== now) return false;
+  if (res.ok && res.data !== null) {
+    atomsView.value = parseView(res.data.atoms_view);
+    prefsLoaded.value = true;
+    return true;
+  }
+  return false;
+}
+
+/** Persists `atoms_order` via partial `PUT /api/v1/me/prefs` across all folders. */
+export async function setAtomsOrder(next: AtomsOrder): Promise<boolean> {
+  if (me.value === null) return false;
+  const now = gen;
+  atomsOrder.value = { by: next.by, dir: next.dir };
+  const res = await api<PrefsPayload>("/api/v1/me/prefs", {
+    method: "PUT",
+    body: { atoms_order: { by: next.by, dir: next.dir } },
+  });
+  if (gen !== now) return false;
+  if (res.ok && res.data !== null) {
+    atomsOrder.value = parseOrder(res.data.atoms_order);
+    prefsLoaded.value = true;
+    return true;
+  }
+  return false;
+}
+
 /** Persists `show_system_atoms` via `PUT /api/v1/me/prefs`, announces the change, and navigates calmly out of hidden system views. */
 export async function setShowSystemAtoms(next: boolean): Promise<boolean> {
   if (me.value === null || prefsBusy.value) return false;
@@ -71,7 +156,7 @@ export async function setShowSystemAtoms(next: boolean): Promise<boolean> {
   prefsBusy.value = true;
   prefsError.value = "";
   try {
-    const res = await api<{ show_system_atoms: boolean; error?: string }>("/api/v1/me/prefs", {
+    const res = await api<PrefsPayload>("/api/v1/me/prefs", {
       method: "PUT",
       body: { show_system_atoms: next },
     });
@@ -87,8 +172,7 @@ export async function setShowSystemAtoms(next: boolean): Promise<boolean> {
       return false;
     }
     const saved = res.data.show_system_atoms === true;
-    showSystemAtoms.value = saved;
-    prefsLoaded.value = true;
+    applyPrefsData(res.data);
     announce(saved ? "System atoms shown." : "System atoms hidden.");
     // FL2: toggling OFF while viewing a system atom navigates calmly to `/atoms` without stranding an orphan history entry or stale overlay step.
     if (place.value === "atoms") {

@@ -40,6 +40,8 @@ const TEST_KEY = "33".repeat(32);
 const ADMIN_PASS = "admin-builtin-test-password-2026";
 const USER_PASS = "user-builtin-test-password-2026";
 const actualSeed = snapshotOf(readFileSync(SEED, "utf8"), "seed/system.yaml");
+const EDITOR_VER = BUILTIN_APPS.find(a => a.name === "editor")!.version;
+const EDITOR_NEXT_VER = "9.9.0";
 
 let seq = 0;
 const tmpStore = (label: string) => join(tempRoot, `${label}-${++seq}.sqlite`);
@@ -447,7 +449,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       });
       expect([forgeTrue.status, forgeTrue.body]).toEqual([400, { error: "app.refused", field: "builtin" }]);
 
-      const forgeFalse = await apiReq(atom, "PUT", "/api/v1/registry/@avioos/editor/1.0.0/app", {
+      const forgeFalse = await apiReq(atom, "PUT", `/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`, {
         session: admin,
         body: { app: false, builtin: false, current: ADMIN_PASS },
       });
@@ -508,8 +510,8 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       expect(await atom.kernel.get(nonBuiltinMark.id)).toBeNull();
 
       // 4. ST8 snapshot attack #2: tampered `mark.doc.grants` widening OR tampered `version.doc.app.entry` on a genuine built-in version is rejected by `appOf()` and healed by `syncBuiltinApps()`.
-      const realTextVer = (await atom.kernel.child(textEntry.id, "1.0.0"))!;
-      const realTextMark = (await atom.kernel.child(textEntry.id, "app:1.0.0"))!;
+      const realTextVer = (await atom.kernel.child(textEntry.id, EDITOR_VER))!;
+      const realTextMark = (await atom.kernel.child(textEntry.id, `app:${EDITOR_VER}`))!;
       await atom.kernel.update(realTextMark.id, {
         doc: { ...realTextMark.doc, grants: ["atom.get", "atom.edit", "atom.delete"] },
       });
@@ -526,7 +528,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       expect(await appOf(atom.kernel, avioosScope, textEntry, (await atom.kernel.get(realTextVer.id))!)).toBeNull();
       const tamperedSync = await syncBuiltinApps(atom.kernel, atom.archives.files, cap.log);
       expect(tamperedSync.purged).toBe(1);
-      expect(await atom.kernel.child(textEntry.id, "app:1.0.0")).toBeNull();
+      expect(await atom.kernel.child(textEntry.id, `app:${EDITOR_VER}`)).toBeNull();
       expect(await appOf(atom.kernel, avioosScope, textEntry, (await atom.kernel.get(realTextVer.id))!)).toBeNull();
       expect(cap.errors.some(e => e.includes("mismatched store record"))).toBe(true);
     } finally {
@@ -602,7 +604,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     ]);
     const editorV2Spec: BuiltinAppSpec = {
       ...editorV1,
-      version: "1.1.0",
+      version: EDITOR_NEXT_VER,
       digest: editorV2Archive.digest,
       size: editorV2Archive.size,
       count: editorV2Archive.count,
@@ -670,19 +672,19 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       const list2 = (await apiReq(a2, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ id: Id; scope: string; name: string; version: string }>;
       const editorApp = list2.find(a => a.scope === "@avioos" && a.name === "editor")!;
       const companionApp = list2.find(a => a.scope === "@avioos" && a.name === "companion")!;
-      expect(editorApp.version).toBe("1.1.0");
+      expect(editorApp.version).toBe(EDITOR_NEXT_VER);
       expect(list2.filter(a => a.scope === "@avioos" && a.name === "editor").length).toBe(1);
       editorV2MarkId = editorApp.id;
 
-      // Old `@avioos/editor@1.0.0` version atom stays in registry (never withdrawn under G15),
+      // Old `@avioos/editor` version atom stays in registry (never withdrawn under G15),
       // while its mark is gone, its old token/frame/consent are revoked, and it cannot be opened or re-enabled.
-      const ver100 = await apiReq(a2, "GET", "/api/v1/registry/@avioos/editor/1.0.0", { session: admin });
+      const ver100 = await apiReq(a2, "GET", `/api/v1/registry/@avioos/editor/${EDITOR_VER}`, { session: admin });
       expect(ver100.status).toBe(200);
       expect(ver100.body.version.withdrawn).toBe(false);
       expect((await apiReq(a2, "POST", `/api/v1/apps/${editorV1MarkId!}/open`, { session: admin, body: { atom: textFileId!, consent: textFileId! } })).status).toBe(404);
       expect((await apiReq(a2, "GET", `/api/v1/atoms/${textFileId!}`, { token: oldEditorToken! })).status).toBe(401);
       expect((await fetch(`http://127.0.0.1:${a2.port}${oldEditorFrame!}`, { headers: { host: `localhost:${a2.port}` } })).status).toBe(404);
-      const reEnableOld = await apiReq(a2, "PUT", "/api/v1/registry/@avioos/editor/1.0.0/app", {
+      const reEnableOld = await apiReq(a2, "PUT", `/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`, {
         session: admin,
         body: { app: true, opens: ["atom.file"], grants: ["atom.get"], current: ADMIN_PASS },
       });
@@ -696,7 +698,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       await a2.stop();
     }
 
-    // 3. Rollback (`DI10` `avioos rollback` back to v1Manifest): retires `1.1.0` mark and restores `1.0.0` mark without withdrawing `1.1.0`.
+    // 3. Rollback (`DI10` `avioos rollback` back to v1Manifest): retires next mark and restores current mark without withdrawing.
     const cap3 = captureLog();
     const a3 = await start(
       readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
@@ -708,9 +710,9 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       const list3 = (await apiReq(a3, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ id: Id; scope: string; name: string; version: string }>;
       const editorApps = list3.filter(a => a.scope === "@avioos" && a.name === "editor");
       expect(editorApps.length).toBe(1);
-      expect(editorApps[0]!.version).toBe("1.0.0");
+      expect(editorApps[0]!.version).toBe(EDITOR_VER);
       expect((await apiReq(a3, "POST", `/api/v1/apps/${editorV2MarkId!}/open`, { session: admin, body: { atom: textFileId!, consent: textFileId! } })).status).toBe(404);
-      const ver110 = await apiReq(a3, "GET", "/api/v1/registry/@avioos/editor/1.1.0", { session: admin });
+      const ver110 = await apiReq(a3, "GET", `/api/v1/registry/@avioos/editor/${EDITOR_NEXT_VER}`, { session: admin });
       expect(ver110.status).toBe(200);
       expect(ver110.body.version.withdrawn).toBe(false);
     } finally {
@@ -728,7 +730,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     ]);
     const v2Manifest: readonly BuiltinAppSpec[] = BUILTIN_APPS.map(a =>
       a.name === "editor"
-        ? { ...a, version: "1.1.0", digest: editorV2Archive.digest, size: editorV2Archive.size, count: editorV2Archive.count, archiveBase64: Buffer.from(editorV2Archive.bytes).toString("base64") }
+        ? { ...a, version: EDITOR_NEXT_VER, digest: editorV2Archive.digest, size: editorV2Archive.size, count: editorV2Archive.count, archiveBase64: Buffer.from(editorV2Archive.bytes).toString("base64") }
         : a,
     );
 
@@ -743,11 +745,11 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       const alice = await createUser(a1, admin, "alice@atom.test");
 
       // Non-admin refused with 403 before proof.
-      expect((await apiReq(a1, "PUT", "/api/v1/registry/@avioos/editor/1.0.0/app", { session: alice, body: { app: false } })).status).toBe(403);
+      expect((await apiReq(a1, "PUT", `/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`, { session: alice, body: { app: false } })).status).toBe(403);
       // Admin without A27 proof on session refused with exact `401 sign_in.again` for BOTH `{ app: false }` and `{ app: true, ... }`.
-      const noProofOff = await apiReq(a1, "PUT", "/api/v1/registry/@avioos/editor/1.0.0/app", { session: admin, body: { app: false } });
+      const noProofOff = await apiReq(a1, "PUT", `/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`, { session: admin, body: { app: false } });
       expect([noProofOff.status, noProofOff.body]).toEqual([401, { error: "sign_in.again" }]);
-      const noProofOn = await apiReq(a1, "PUT", "/api/v1/registry/@avioos/editor/1.0.0/app", {
+      const noProofOn = await apiReq(a1, "PUT", `/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`, {
         session: admin,
         body: { app: true, opens: ["atom.file", "atom.file.text"], grants: ["atom.get"], defaults: ["atom.file"] },
       });
@@ -761,7 +763,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       expect(opened.status).toBe(200);
 
       // Admin disables `@avioos/editor` with A27 proof -> immediate revocation + entry-level `builtin:disabled`.
-      const disabled = await apiReq(a1, "PUT", "/api/v1/registry/@avioos/editor/1.0.0/app", {
+      const disabled = await apiReq(a1, "PUT", `/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`, {
         session: admin,
         body: { app: false, current: ADMIN_PASS },
       });
@@ -804,7 +806,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       const admin = await signInAs(a3, "admin@atom.test", ADMIN_PASS);
       expect(((await apiReq(a3, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ name: string }>).some(a => a.name === "editor")).toBe(false);
 
-      const reEnabled = await apiReq(a3, "PUT", "/api/v1/registry/@avioos/editor/1.0.0/app", {
+      const reEnabled = await apiReq(a3, "PUT", `/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`, {
         session: admin,
         body: {
           app: true,
@@ -819,7 +821,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       const scope = (await a3.kernel.byUrn(BUILTIN_SCOPE_URN))!;
       const editorEntry = (await a3.kernel.child(scope.id, "editor"))!;
       expect(await a3.kernel.child(editorEntry.id, BUILTIN_DISABLED_MARK)).toBeNull();
-      const markAtom = (await a3.kernel.child(editorEntry.id, "app:1.0.0"))!;
+      const markAtom = (await a3.kernel.child(editorEntry.id, `app:${EDITOR_VER}`))!;
       expect(markAtom.doc.builtin).toBe(true);
       expect(markAtom.updated_by).toBeNull();
     } finally {
@@ -894,7 +896,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       expect(order2.slice(0, 3).map(a => `${a.scope}/${a.name}`)).toEqual(["@third/adminchoice", "@avioos/editor", "@third/plain"]);
       // Verify `@avioos/editor` mark still has `builtin: true` and `updated_by === null`!
       const editorEntry = (await atom.kernel.child((await atom.kernel.byUrn(BUILTIN_SCOPE_URN))!.id, "editor"))!;
-      const editorMark = (await atom.kernel.child(editorEntry.id, "app:1.0.0"))!;
+      const editorMark = (await atom.kernel.child(editorEntry.id, `app:${EDITOR_VER}`))!;
       expect(editorMark.doc.builtin).toBe(true);
       expect(editorMark.updated_by).toBeNull();
 
@@ -933,7 +935,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
           })
         ).status,
       ).toBe(201);
-      const markBefore = (await atom.kernel.child(editorEntry.id, "app:1.0.0"))!.id;
+      const markBefore = (await atom.kernel.child(editorEntry.id, `app:${EDITOR_VER}`))!.id;
       const openedBefore = await apiReq(atom, "POST", `/api/v1/apps/${markBefore}/open`, {
         session: alice,
         body: { atom: parentTextFile, consent: parentTextFile },
@@ -947,13 +949,13 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
       expect(
         (
-          await apiReq(atom, "PUT", "/api/v1/registry/@avioos/editor/1.0.0/app", {
+          await apiReq(atom, "PUT", `/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`, {
             session: admin,
             body: { app: true, opens: ["atom.file", "atom.file.text"], grants: ["atom.get"], defaults: ["atom.file"], current: ADMIN_PASS },
           })
         ).status,
       ).toBe(200);
-      const narrowedMark = (await atom.kernel.child(editorEntry.id, "app:1.0.0"))!;
+      const narrowedMark = (await atom.kernel.child(editorEntry.id, `app:${EDITOR_VER}`))!;
       expect(narrowedMark.id).not.toBe(markBefore);
       expect(narrowedMark.doc.grants).toEqual(["atom.get"]);
       expect(narrowedMark.doc.builtin).toBe(true);
@@ -1010,10 +1012,10 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       { path: "package/index.js", content: new TextEncoder().encode("export function createApp(){return{run(){return{dispose(){}};}};}\n// c2\n") },
       { path: "package/icon.svg", content: new TextEncoder().encode("<svg xmlns='http://www.w3.org/2000/svg'/>") },
     ]);
-    // Both editor@1.1.0 and companion@1.1.0 declare an additional `atom.create` permission in `asks`.
+    // Both editor@next and companion@1.1.0 declare an additional `atom.create` permission in `asks`.
     const v2Manifest: readonly BuiltinAppSpec[] = [
       (() => {
-        const next = { ...editorV1, version: "1.1.0", asks: ["atom.get", "atom.edit", "atom.create"] as const, digest: editorV2Archive.digest };
+        const next = { ...editorV1, version: EDITOR_NEXT_VER, asks: ["atom.get", "atom.edit", "atom.create"] as const, digest: editorV2Archive.digest };
         return { ...next, manifestDigest: builtinPinDigest(next), size: editorV2Archive.size, count: editorV2Archive.count, archiveBase64: Buffer.from(editorV2Archive.bytes).toString("base64") };
       })(),
       (() => {
@@ -1031,7 +1033,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     );
     try {
       const admin = await setupWithLog(a1, cap1.lines);
-      const res = await apiReq(a1, "PUT", "/api/v1/registry/@avioos/editor/1.0.0/app", {
+      const res = await apiReq(a1, "PUT", `/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`, {
         session: admin,
         body: { app: true, opens: [...editorV1.opens], grants: ["atom.get"], defaults: [...editorV1.defaults], current: ADMIN_PASS },
       });
@@ -1044,7 +1046,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       await a1.stop();
     }
 
-    // 2. Upgrade to v2Manifest: `@avioos/editor@1.1.0` keeps ONLY `["atom.get"]` (newly added `atom.create` stays out!),
+    // 2. Upgrade to v2Manifest: `@avioos/editor` keeps ONLY `["atom.get"]` (newly added `atom.create` stays out!),
     // while un-narrowed `@avioos/companion@1.1.0` gets the full manifest asks `["atom.get", "atom.edit", "atom.create"]`.
     const a2 = await start(
       readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
@@ -1054,14 +1056,14 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     try {
       const admin = await signInAs(a2, "admin@atom.test", ADMIN_PASS);
       const apps2 = (await apiReq(a2, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ name: string; version: string; grants: string[] }>;
-      expect(apps2.find(a => a.name === "editor")).toMatchObject({ version: "1.1.0", grants: ["atom.get"] });
+      expect(apps2.find(a => a.name === "editor")).toMatchObject({ version: EDITOR_NEXT_VER, grants: ["atom.get"] });
       expect(apps2.find(a => a.name === "companion")).toMatchObject({ version: "1.1.0", grants: ["atom.get", "atom.edit", "atom.create"] });
     } finally {
       await a2.stop();
     }
 
-    // 3. Roll back to v1: `@avioos/editor@1.0.0` STILL has ONLY `["atom.get"]`!
-    // Also verify ST8 snapshot tampering widening `app:1.0.0` past `builtin:grants` is rejected by `appOf` and repaired on sync.
+    // 3. Roll back to v1: `@avioos/editor` STILL has ONLY `["atom.get"]`!
+    // Also verify ST8 snapshot tampering widening its mark past `builtin:grants` is rejected by `appOf` and repaired on sync.
     const a3 = await start(
       readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       captureLog().log,
@@ -1070,13 +1072,13 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     try {
       const admin = await signInAs(a3, "admin@atom.test", ADMIN_PASS);
       const apps3 = (await apiReq(a3, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ name: string; version: string; grants: string[] }>;
-      expect(apps3.find(a => a.name === "editor")).toMatchObject({ version: "1.0.0", grants: ["atom.get"] });
+      expect(apps3.find(a => a.name === "editor")).toMatchObject({ version: EDITOR_VER, grants: ["atom.get"] });
 
-      // Simulate ST8 snapshot widening `app:1.0.0` grants past `builtin:grants`: `appOf` immediately refuses it.
+      // Simulate ST8 snapshot widening grants past `builtin:grants`: `appOf` immediately refuses it.
       const scope = (await a3.kernel.byUrn(BUILTIN_SCOPE_URN))!;
       const editorEntry = (await a3.kernel.child(scope.id, "editor"))!;
-      const editorVer = (await a3.kernel.child(editorEntry.id, "1.0.0"))!;
-      const editorMark = (await a3.kernel.child(editorEntry.id, "app:1.0.0"))!;
+      const editorVer = (await a3.kernel.child(editorEntry.id, EDITOR_VER))!;
+      const editorMark = (await a3.kernel.child(editorEntry.id, `app:${EDITOR_VER}`))!;
       await a3.kernel.update(editorMark.id, { doc: { ...editorMark.doc, grants: ["atom.get", "atom.edit"] } });
       expect(await appOf(a3.kernel, scope, editorEntry, editorVer, v1Manifest)).toBeNull();
       // Re-sync purges the tampered mark and restores narrowed `["atom.get"]`.
@@ -1085,7 +1087,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       expect(repaired?.let.grants).toEqual(["atom.get"]);
 
       // Explicit admin restore of all manifest asks clears `builtin:grants`.
-      const restored = await apiReq(a3, "PUT", "/api/v1/registry/@avioos/editor/1.0.0/app", {
+      const restored = await apiReq(a3, "PUT", `/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`, {
         session: admin,
         body: { app: true, opens: [...editorV1.opens], grants: ["atom.get", "atom.edit"], defaults: [...editorV1.defaults], current: ADMIN_PASS },
       });
@@ -1104,7 +1106,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     try {
       const admin = await signInAs(a4, "admin@atom.test", ADMIN_PASS);
       const apps4 = (await apiReq(a4, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ name: string; version: string; grants: string[] }>;
-      expect(apps4.find(a => a.name === "editor")).toMatchObject({ version: "1.1.0", grants: ["atom.get", "atom.edit", "atom.create"] });
+      expect(apps4.find(a => a.name === "editor")).toMatchObject({ version: EDITOR_NEXT_VER, grants: ["atom.get", "atom.edit", "atom.create"] });
     } finally {
       await a4.stop();
     }
@@ -1196,7 +1198,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       // Admin can explicitly restore full grants, and a 3rd start MUST NOT re-narrow from retired entries!
       expect(
         (
-          await apiReq(n3, "PUT", "/api/v1/registry/@avioos/editor/1.0.0/app", {
+          await apiReq(n3, "PUT", `/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`, {
             session: admin,
             body: {
               app: true,
@@ -1261,7 +1263,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       const apps = (await apiReq(d2, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ scope: string }>;
       expect(apps.filter(a => a.scope === "@avioos")).toEqual([]);
       expect(
-        capD2.lines.some(l => l.includes("@avioos/editor started disabled") && l.includes("/api/v1/registry/@avioos/editor/1.0.0/app")),
+        capD2.lines.some(l => l.includes("@avioos/editor started disabled") && l.includes(`/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`)),
       ).toBe(true);
     } finally {
       await d2.stop();
@@ -1278,7 +1280,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       expect(((await apiReq(d3, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ scope: string }>).filter(a => a.scope === "@avioos")).toEqual([]);
       expect(
         (
-          await apiReq(d3, "PUT", "/api/v1/registry/@avioos/editor/1.0.0/app", {
+          await apiReq(d3, "PUT", `/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`, {
             session: admin,
             body: {
               app: true,
@@ -1437,7 +1439,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       );
 
       // Admin narrows `@avioos/editor` to `["atom.get"]`: must replace the corrupted atom with a proper `registry.mark`.
-      const res = await apiReq(atom, "PUT", "/api/v1/registry/@avioos/editor/1.0.0/app", {
+      const res = await apiReq(atom, "PUT", `/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`, {
         session: admin,
         body: { app: true, opens: ["atom.file.yaml"], grants: ["atom.get"], defaults: ["atom.file.yaml"], current: ADMIN_PASS },
       });
@@ -1720,19 +1722,17 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
 
   async function openAtomInShellApp(atomId: Id, enterEdit: boolean): Promise<void> {
     await page.go(`${atom.origin}/atoms/${atomId}`);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
-    expect(await page.press("Open in Editor")).toBe(true);
-    // #297 (SH10, FL14): verified shipped built-in apps open in read mode with no consent sheet.
+    // #297 (SH10, FL14): direct file link opens straight into the Open reading surface with verified built-in editor (no consent sheet).
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
     expect(await page.evaluate<boolean>(`!document.querySelector(".consent-actions")`)).toBe(true);
     if (enterEdit) {
       const readSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
-      expect(await page.until(`[...document.querySelectorAll(".top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+      expect(await page.until(`[...document.querySelectorAll(".explorer-action-btn, .top-bar button, .phone-edit-pill")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
       expect(await page.press("Edit")).toBe(true);
       expect(await page.until(`document.querySelector("iframe.app-frame")?.src && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(readSrc)}`)).toBe(true);
       expect(await untilInAppFrame(`!!document.querySelector(".cm-content") && !!document.querySelector("[data-role='save']")`)).toBe(true);
     } else {
-      expect(await page.evaluate<boolean>(`![...document.querySelectorAll(".top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+      expect(await page.evaluate<boolean>(`![...document.querySelectorAll(".explorer-action-btn, .top-bar button, .phone-edit-pill")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
       expect(await untilInAppFrame(`!!document.querySelector("[data-role='read-text']")`)).toBe(true);
     }
   }

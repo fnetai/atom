@@ -52,6 +52,8 @@ export interface Opened {
   builtin?: boolean;
   /** FL15: whether this signed-in person has an unsaved draft of `atom` in `app`. */
   draft?: { at: string } | null;
+  /** UX1: true when mounted inside Atoms' Explorer/Open/PhoneRead pane rather than standalone AppView. */
+  embedded?: boolean;
 }
 
 export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "activity" | "vault" | "you";
@@ -65,8 +67,18 @@ export const unreached = signal(false);
 export const me = signal<{ id: string; name: string; directory: string | null; recoveries?: boolean } | null>(null);
 /** The place shown. */
 export const place = signal<PlaceId>("home");
-/** The way through Atoms: each atom chosen from the roots down. */
+/** The way through Atoms: each folder chosen from the roots down. */
 export const way = signal<AtomSeen[]>([]);
+/** UX1, SC1: the atom currently chosen in Atoms (persisted in history.state, survives view switches & reload). */
+export const chosenId = signal<string | null>(null);
+/** UX1: resolved AtomSeen for `chosenId` when known. */
+export const chosenAtom = signal<AtomSeen | null>(null);
+/** UX1, SC1: true when Atoms is showing the Open reading/editing surface (tree hidden / phone reading). */
+export const atomsOpen = signal(false);
+/** Atom ID deleted remotely while actively editing in an embedded frame (keep frame open with warning banner). */
+export const deletedWhileEditing = signal<string | null>(null);
+/** LV3, UX1: folder IDs currently expanded in Explorer so live watch covers visible tree folders. */
+export const watchedFolderIds = signal<string[]>([]);
 /** The host open in Sites (SC4, SC5): null when none is open. */
 export const site = signal<AtomSeen | null>(null);
 /** The id of the `gateway` root once known by Sites, for live watching (LV7). */
@@ -185,6 +197,11 @@ export function forget(): void {
   me.value = null;
   place.value = "home";
   way.value = [];
+  chosenId.value = null;
+  chosenAtom.value = null;
+  atomsOpen.value = false;
+  deletedWhileEditing.value = null;
+  watchedFolderIds.value = [];
   site.value = null;
   gatewayId.value = null;
   activity.value = { tab: "runs", id: null };

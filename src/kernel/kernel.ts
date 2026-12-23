@@ -814,6 +814,7 @@ export class SqliteKernel implements Kernel {
       name: string;
       type: string;
       system: number;
+      urn: string | null;
       updated_at: string;
       updated_by: string | null;
       updated_via: string | null;
@@ -4657,6 +4658,7 @@ export class SqliteKernel implements Kernel {
           name: row.name,
           type: row.type,
           system: row.system === 1,
+          urn: row.urn ?? null,
           updated_at: row.updated_at,
           updated_by: row.updated_by,
           ...(row.updated_via !== null ? { updated_via: row.updated_via } : {}),

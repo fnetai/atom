@@ -58,7 +58,16 @@ export function mainPane(): HTMLElement | null {
  */
 export function putBackPane(pane: HTMLElement | null): void {
   const kept = scrollTo.value;
-  if (pane === null || kept === null || !sideBar.value) return;
+  if (kept === null) return;
+  if (!sideBar.value) {
+    if (kept[PAGE] === undefined) return;
+    window.scrollTo(0, kept[PAGE]!);
+    const rest = { ...kept };
+    delete rest[PAGE];
+    scrollTo.value = rest;
+    return;
+  }
+  if (pane === null) return;
   const name = pane.dataset.pane!;
   if (kept[name] === undefined) return;
   pane.scrollTop = kept[name]!;

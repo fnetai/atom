@@ -76,16 +76,6 @@ export function AppView({ opened: open }: { opened: Opened }) {
   const showEdit = mode === "read" && can_edit === true && !left;
   const showDone = mode === "edit" && app.grants.includes("atom.get") && !left;
   const showDraftNotice = mode === "read" && draft !== null && draft !== undefined && !left;
-  const draftNotice = (cls: string) =>
-    can_edit === true ? (
-      <button type="button" class={cls} disabled={busy} onClick={() => void startEdit()}>
-        You have a draft that is not saved
-      </button>
-    ) : (
-      <span class={cls} role="status">
-        You have a draft that is not saved
-      </span>
-    );
 
   return (
     <div class="app-view">
@@ -103,7 +93,6 @@ export function AppView({ opened: open }: { opened: Opened }) {
         back={{ label: back, onClick: closeStep }}
         actions={
           <>
-            {showDraftNotice && columns.value ? draftNotice("app-draft-note") : null}
             {showEdit ? (
               <Button kind="plain" busy={busy} onClick={() => void startEdit()}>
                 Edit
@@ -123,7 +112,16 @@ export function AppView({ opened: open }: { opened: Opened }) {
         }
         search={openFind}
       />
-      {showDraftNotice && !columns.value ? draftNotice("app-draft-banner") : null}
+      {showDraftNotice ? (
+        <div class="draft-bar" role="status">
+          <span class="draft-bar-text">You have a draft that is not saved</span>
+          {can_edit === true ? (
+            <button type="button" class="draft-bar-action" disabled={busy} onClick={() => void startEdit()}>
+              Continue
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {isBuiltin ? null : (
         <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · avioos never asks you to sign in inside an app`}</p>
       )}

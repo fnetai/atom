@@ -1001,7 +1001,7 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
     });
     expect(big.status).toBe(201);
 
-    // Owner sees exact agent ID in `updated_via`, NO `doc`, NO `config`, NO `urn`, NO `revision`.
+    // Owner sees exact agent ID in `updated_via` and `urn: null`, NO `doc`, NO `config`, NO `revision`.
     const lightAlice = await env.ask("GET", `/api/v1/atoms/${folder.body.id}/children?fields=light`, { session: env.alice });
     expect(lightAlice.status).toBe(200);
     expect(lightAlice.body.atoms.length).toBe(1);
@@ -1009,10 +1009,10 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
     expect(itemAlice.id).toBe(big.body.id);
     expect(itemAlice.name).toBe("BigDoc");
     expect(itemAlice.type).toBe("atom");
+    expect(itemAlice.urn).toBeNull();
     expect(itemAlice.updated_via).toBe(agentId);
     expect("doc" in itemAlice).toBe(false);
     expect("config" in itemAlice).toBe(false);
-    expect("urn" in itemAlice).toBe(false);
     expect("revision" in itemAlice).toBe(false);
 
     // Bob (viewer, non-owner, non-admin) sees `updated_via: true` (AG12)!
@@ -1028,18 +1028,19 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
     expect(lightAgent.body.atoms[0].updated_via).toBe(true);
     expect("doc" in lightAgent.body.atoms[0]).toBe(false);
 
-    // Charlie (list-only on children, readable parent) — grant viewer on folder, list-only on child!
+    // Charlie (list-only on children, readable parent) — W7 listed-not-got MUST NOT include `urn` or `updated_at`!
     await env.grantUser(folder.body.id, env.charlieId, env.viewerRole);
     await env.grantUser(big.body.id, env.charlieId, env.listOnlyRole);
     const lightCharlie = await env.ask("GET", `/api/v1/atoms/${folder.body.id}/children?fields=light`, { session: env.charlie });
     expect(lightCharlie.status).toBe(200);
     expect(lightCharlie.body.atoms).toEqual([{ id: big.body.id, name: "BigDoc", type: "atom" }]);
 
-    // Roots `?fields=light` works too, and unknown `?fields=invalid` returns 400 input.invalid!
+    // Roots `?fields=light` returns `urn` for readable seed roots (no second request needed!) and zero `doc`.
     const lightRoots = await env.ask("GET", "/api/v1/roots?fields=light", { session: env.admin });
     expect(lightRoots.status).toBe(200);
     expect(lightRoots.body.atoms.length).toBeGreaterThan(0);
     expect("doc" in lightRoots.body.atoms[0]).toBe(false);
+    expect(lightRoots.body.atoms.some((a: { urn?: string | null }) => a.urn === "system")).toBe(true);
 
     const badFields = await env.ask("GET", `/api/v1/atoms/${folder.body.id}/children?fields=wrong`, { session: env.alice });
     expect(badFields.status).toBe(400);

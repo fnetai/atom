@@ -122,20 +122,52 @@ describe("FL2, FL10: /api/v1/me/prefs and user.prefs", () => {
 
     const def = await raw("GET", "/api/v1/me/prefs", { session: alice });
     expect(def.status).toBe(200);
-    expect(def.body).toEqual({ show_system_atoms: false });
+    expect(def.body).toEqual({
+      show_system_atoms: false,
+      atoms_view: "explorer",
+      atoms_order: { by: "name", dir: "asc" },
+    });
     expect(def.headers.get("cache-control")).toBe("no-store");
     expect(def.headers.get("x-content-type-options")).toBe("nosniff");
 
-    // Flip alice to true.
+    // Flip alice to true via partial PUT (keeps default atoms_view & atoms_order).
     const on = await raw("PUT", "/api/v1/me/prefs", { session: alice, body: { show_system_atoms: true } });
     expect(on.status).toBe(200);
-    expect(on.body).toEqual({ show_system_atoms: true });
+    expect(on.body).toEqual({
+      show_system_atoms: true,
+      atoms_view: "explorer",
+      atoms_order: { by: "name", dir: "asc" },
+    });
     expect(on.headers.get("cache-control")).toBe("no-store");
     expect(on.headers.get("x-content-type-options")).toBe("nosniff");
 
-    // Persisted on subsequent GET for alice, while bob stays false.
-    expect((await raw("GET", "/api/v1/me/prefs", { session: alice })).body).toEqual({ show_system_atoms: true });
-    expect((await raw("GET", "/api/v1/me/prefs", { session: bob })).body).toEqual({ show_system_atoms: false });
+    // Partial PUT of atoms_view and atoms_order preserves show_system_atoms!
+    const viewPut = await raw("PUT", "/api/v1/me/prefs", { session: alice, body: { atoms_view: "list" } });
+    expect(viewPut.status).toBe(200);
+    expect(viewPut.body).toEqual({
+      show_system_atoms: true,
+      atoms_view: "list",
+      atoms_order: { by: "name", dir: "asc" },
+    });
+    const orderPut = await raw("PUT", "/api/v1/me/prefs", { session: alice, body: { atoms_order: { by: "changed", dir: "desc" } } });
+    expect(orderPut.status).toBe(200);
+    expect(orderPut.body).toEqual({
+      show_system_atoms: true,
+      atoms_view: "list",
+      atoms_order: { by: "changed", dir: "desc" },
+    });
+
+    // Persisted on subsequent GET for alice, while bob stays at defaults.
+    expect((await raw("GET", "/api/v1/me/prefs", { session: alice })).body).toEqual({
+      show_system_atoms: true,
+      atoms_view: "list",
+      atoms_order: { by: "changed", dir: "desc" },
+    });
+    expect((await raw("GET", "/api/v1/me/prefs", { session: bob })).body).toEqual({
+      show_system_atoms: false,
+      atoms_view: "explorer",
+      atoms_order: { by: "name", dir: "asc" },
+    });
 
     // Stored under sign-in/<alice>/prefs of type user.prefs and unreachable via /api/v1/atoms/* (W14).
     const folder = await folderOf(atom.kernel, "sign-in", ids["alice@atom.test"]!, false);
@@ -144,6 +176,18 @@ describe("FL2, FL10: /api/v1/me/prefs and user.prefs", () => {
     expect(prefsAtom).not.toBeNull();
     expect(prefsAtom!.type).toBe(PREFS);
     expect(prefsAtom!.doc.show_system_atoms).toBe(true);
+    expect(prefsAtom!.doc.atoms_view).toBe("list");
+    expect(prefsAtom!.doc.atoms_order).toEqual({ by: "changed", dir: "desc" });
+
+    // Unknown stored values in sign-in/<alice>/prefs fall back cleanly to defaults, never an error!
+    await atom.kernel.update(prefsAtom!.id, {
+      doc: { name: "prefs", type: PREFS, show_system_atoms: true, atoms_view: "future-view", atoms_order: { by: "size", dir: "up" } },
+    });
+    expect((await raw("GET", "/api/v1/me/prefs", { session: alice })).body).toEqual({
+      show_system_atoms: true,
+      atoms_view: "explorer",
+      atoms_order: { by: "name", dir: "asc" },
+    });
 
     const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
     const viaAtoms = await raw("GET", `/api/v1/atoms/${prefsAtom!.id}`, { session: admin });
@@ -153,8 +197,16 @@ describe("FL2, FL10: /api/v1/me/prefs and user.prefs", () => {
     // Flip alice back to false.
     const off = await raw("PUT", "/api/v1/me/prefs", { session: alice, body: { show_system_atoms: false } });
     expect(off.status).toBe(200);
-    expect(off.body).toEqual({ show_system_atoms: false });
-    expect((await raw("GET", "/api/v1/me/prefs", { session: alice })).body).toEqual({ show_system_atoms: false });
+    expect(off.body).toEqual({
+      show_system_atoms: false,
+      atoms_view: "explorer",
+      atoms_order: { by: "name", dir: "asc" },
+    });
+    expect((await raw("GET", "/api/v1/me/prefs", { session: alice })).body).toEqual({
+      show_system_atoms: false,
+      atoms_view: "explorer",
+      atoms_order: { by: "name", dir: "asc" },
+    });
   });
 
   test("prefs atom is ignored by /api/v1/me/ways, /api/v1/users/:id/sign-in, DELETE /me/ways/:id, and hasWay()", async () => {
@@ -334,6 +386,12 @@ describe("FL2, FL10: /api/v1/me/prefs and user.prefs", () => {
       { show_system_atoms: 1 },
       { show_system_atoms: null },
       { show_system_atoms: true, extra: false },
+      { atoms_view: "grid" },
+      { atoms_view: 42 },
+      { atoms_order: "name" },
+      { atoms_order: { by: "size", dir: "asc" } },
+      { atoms_order: { by: "name", dir: "up" } },
+      { atoms_order: { by: "name", dir: "asc", extra: true } },
     ]) {
       const res = await raw("PUT", "/api/v1/me/prefs", { session: alice, body: bad });
       expect([JSON.stringify(bad), res.status, res.body?.error]).toEqual([JSON.stringify(bad), 400, "input.invalid"]);

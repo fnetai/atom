@@ -10,7 +10,7 @@ import mark from "../../../assets/atom-mark.svg";
 import { go as goTo, refocusPending } from "../address";
 import { askBadge } from "../asks";
 import { signOut, start } from "../session";
-import { asking, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, stopAllOpen, takeBeforeFind, told, unreached, type PlaceId } from "../state";
+import { asking, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, stopAllOpen, takeBeforeFind, told, unreached, type PlaceId } from "../state";
 import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { ensureCss } from "../ui/css";
 import { NETWORK_FAILED } from "../common-words";
@@ -24,6 +24,7 @@ import activityCss from "./activity.css" with { type: "file" };
 import agentsCss from "./agents.css" with { type: "file" };
 import appViewCss from "./app-view.css" with { type: "file" };
 import atomsCss from "./atoms.css" with { type: "file" };
+import atomsViewsCss from "./atoms-views.css" with { type: "file" };
 import changesCss from "./changes.css" with { type: "file" };
 import consentCss from "./consent.css" with { type: "file" };
 import findCss from "./find.css" with { type: "file" };
@@ -109,7 +110,7 @@ const SignIn = lazyView<ComponentProps<typeof import("./sign-in").SignIn>>(() =>
 const Welcome = lazyView<ComponentProps<typeof import("./welcome").Welcome>>(() => import("./welcome").then(m => m.Welcome), [doorCss], "unreached");
 const Approve = lazyView(() => import("./approve").then(m => m.Approve), [doorCss, proofFieldsCss], "unreached");
 const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [waitingCss]);
-const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [atomsCss, inspectorCss, changesCss, proofFieldsCss]);
+const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [atomsCss, atomsViewsCss, appViewCss, inspectorCss, changesCss, proofFieldsCss]);
 const Sites = lazyView(() => import("./sites").then(m => m.Sites), [sitesCss]);
 const ActivityView = lazyView(() => import("./activity").then(m => m.default), [activityCss, inspectorCss, agentsCss]);
 const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [vaultCss, proofFieldsCss]);
@@ -243,9 +244,10 @@ export function Shell() {
     { id: "activity", label: "Activity", icon: <ActivityIcon />, current: place.value === "activity" && opened.value === null, onClick: go("activity") },
   ];
   const railed = rail.value;
+  const standaloneApp = opened.value !== null && opened.value.embedded !== true;
   const view =
-    opened.value !== null ? (
-      <AppView opened={opened.value} />
+    standaloneApp ? (
+      <AppView opened={opened.value!} />
     ) : place.value === "waiting" ? (
       <WaitingView />
     ) : place.value === "atoms" ? (
@@ -292,7 +294,7 @@ export function Shell() {
           {view}
           <div class="frame-host" data-frame-host="1" />
         </main>
-        {wide || opened.value?.mode === "edit" ? null : <TabBar places={places} />}
+        {wide || opened.value?.mode === "edit" || (place.value === "atoms" && atomsOpen.value) ? null : <TabBar places={places} />}
       </div>
       {asking.value !== null ? <Consent {...asking.value} /> : null}
       {finding.value ? <Find /> : null}

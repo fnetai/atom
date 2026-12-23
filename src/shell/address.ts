@@ -11,7 +11,7 @@ import { nameOf } from "./names";
 import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
-import { activity, activityTitle, asking, cancelOpeningsIfLoaded, chosenApp, finding, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, vaultSecret, way, youAgent, youAgentTitle, type ActivityTab, type AtomSeen } from "./state";
+import { activity, activityTitle, asking, atomsOpen, cancelOpeningsIfLoaded, chosenApp, chosenAtom, chosenId, finding, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, vaultSecret, way, youAgent, youAgentTitle, type ActivityTab, type AtomSeen } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 
 /** A view an address says. */
@@ -34,6 +34,10 @@ export interface Step {
   over?: string;
   /** The atom is open in this app (its id). */
   app?: string;
+  /** SC1: the chosen atom id in the current Atoms folder (lives in history entry). */
+  chosen?: string | null;
+  /** UX1, SC1: Open reading/editing surface (tree hidden on desktop/tablet, reading screen on phone). */
+  open?: boolean;
   /** The address of the step this one was gone to from, by the shell. */
   from?: string;
   /** Where each pane was scrolled when it was left, the page on a phone (UX5, UX20). */
@@ -123,7 +127,11 @@ export function here(): View {
 }
 
 const stepOf = (state: unknown): Step => (state !== null && typeof state === "object" ? (state as Step) : {});
-const same = (a: Step, b: Step) => (a.about === true) === (b.about === true) && (a.inside === true) === (b.inside === true) && a.app === b.app;
+const same = (a: Step, b: Step) =>
+  (a.about === true) === (b.about === true) &&
+  (a.inside === true) === (b.inside === true) &&
+  (a.open === true) === (b.open === true) &&
+  a.app === b.app;
 /** How far into the history the step shown is (UX18). */
 let position = 0;
 /** The step shown: how far into the history, and whether it was come to by going down a stack. */
@@ -156,7 +164,15 @@ function moveOf(to: Step): Move | null {
 }
 
 /** Whether a step is over the view its address says: back closes it. */
-const stepped = (step: Step) => step.about === true || step.inside === true || step.app !== undefined;
+const stepped = (step: Step) => step.about === true || step.inside === true || step.open === true || step.app !== undefined;
+
+/** SC1: updates fields (such as `chosen` or `scroll`) in the current history entry without pushing a new step. */
+export function replaceStepState(patch: Partial<Step>): void {
+  const now = stepOf(history.state);
+  const next: Step = { ...now, ...patch };
+  history.replaceState(next, "", location.pathname + location.search + location.hash);
+  current = stepOf(history.state);
+}
 
 /**
  * Goes to a view: its address is written into the history, unless it is the one shown now.
@@ -251,9 +267,21 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
   finding.value = false;
   notice.value = null;
   if (view?.place !== "home") chosenApp.value = null;
+  if (view?.place !== "atoms") {
+    chosenId.value = null;
+    chosenAtom.value = null;
+    atomsOpen.value = false;
+  }
   if (step.app === undefined || opened.value?.app.id !== step.app) {
-    if (step.app === undefined) cancelOpeningsIfLoaded();
-    opened.value = null;
+    if (step.app === undefined) {
+      const keepEmbedded = view?.place === "atoms" && (opened.value?.embedded === true || (opened.value === null && step.open === true));
+      if (!keepEmbedded) {
+        cancelOpeningsIfLoaded();
+        opened.value = null;
+      }
+    } else {
+      opened.value = null;
+    }
   }
   if (view === null) {
     history.replaceState({ pos: position }, "", "/");
@@ -394,9 +422,11 @@ export function syncDocumentTitle(): void {
                 : "You"
             : place.value === "sites"
               ? (site.value?.name ?? "Sites")
-              : last === undefined
-                ? "Atoms"
-                : nameOf(last);
+              : atomsOpen.value && chosenAtom.value !== null
+                ? nameOf(chosenAtom.value)
+                : last === undefined
+                  ? "Atoms"
+                  : nameOf(last);
   document.title = `${name} – avioos`;
 }
 
@@ -406,7 +436,7 @@ let pendingFocus = false;
 export function refocusPending(): void {
   if (!pendingFocus) return;
   const target =
-    document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title") ??
+    document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title") ??
     document.querySelector<HTMLElement>(".main h1.top-bar-title");
   if (target) {
     pendingFocus = false;

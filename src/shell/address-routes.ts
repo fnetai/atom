@@ -6,8 +6,9 @@ import { api } from "./api";
 import { activeAsk, activeAskGone, asksList, loadAsks } from "./asks";
 import { clearAskDraftsForRun, fetchAskById } from "./asks-more";
 import { firstLevel, levels, mineOnly } from "./first-level";
+import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
-import { activity, activityTitle, asking, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, opened, seeking, site, way, type AtomSeen } from "./state";
+import { activity, activityTitle, asking, atomsOpen, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, opened, seeking, site, way, type AtomSeen } from "./state";
 import { ASK_LINK_GONE, LINK_GONE, said } from "./words";
 
 /**
@@ -118,30 +119,59 @@ export async function showAtoms(view: { place: "atoms"; id: string | null }, ste
   if (view.id === null) {
     // My Atoms alone: `/atoms` is what is in it.
     way.value = mineOnly.value ? [levels.value!.mine!] : [];
+    const nextChosen = typeof step.chosen === "string" ? step.chosen : null;
+    chosenId.value = nextChosen;
+    if (chosenAtom.value?.id !== nextChosen) chosenAtom.value = null;
+    atomsOpen.value = step.open === true;
     finish(first);
     return;
   }
   const id = view.id;
+  let found: AtomSeen[] | null = null;
   const known = way.value.findIndex(atom => atom.id === id);
-  if (known !== -1) way.value = way.value.slice(0, known + 1);
+  if (known !== -1) found = way.value.slice(0, known + 1);
   else {
     seeking.value = true;
-    const found = await (early ?? wayTo(id));
+    const loaded = await (early ?? wayTo(id));
     // A later showing (another click, back again), or another who signed in, is the one drawn.
     if (!_nav.isCurrent(now) || me.value?.id !== who) return;
     _nav.clearPendingFocus();
     seeking.value = false;
-    if (found === "unreachable" || found === null) {
+    if (loaded === "unreachable" || loaded === null) {
       // The first level, saying so: where it is My Atoms alone, what is in it (UX9).
-      way.value = found === null && mineOnly.value ? [levels.value!.mine!] : [];
+      way.value = loaded === null && mineOnly.value ? [levels.value!.mine!] : [];
+      chosenId.value = null;
+      chosenAtom.value = null;
+      atomsOpen.value = false;
       inspecting.value = false;
       looking.value = false;
-      if (found === null) history.replaceState({ pos: _nav.position() }, "", "/atoms");
-      notice.value = found === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
+      if (loaded === null) history.replaceState({ pos: _nav.position() }, "", "/atoms");
+      notice.value = loaded === null ? { text: LINK_GONE, tone: "info" } : { text: said("network.failed"), tone: "failure" };
       finish(first);
       return;
     }
+    found = loaded;
+  }
+  const target = found.at(-1)!;
+  const targetParent = found.at(-2);
+  const directFileLink =
+    !isFolder(target) &&
+    !isProtectedFolder(target, targetParent) &&
+    step.about !== true &&
+    step.inside !== true &&
+    step.app === undefined;
+  if (directFileLink) {
+    // SC1: a direct link to a file opens it for reading with its parent folder as the place, so Back leads to the folder.
+    way.value = found.length > 1 ? found.slice(0, -1) : found;
+    chosenId.value = target.id;
+    chosenAtom.value = target;
+    atomsOpen.value = true;
+  } else {
     way.value = found;
+    const nextChosen = typeof step.chosen === "string" ? step.chosen : null;
+    chosenId.value = nextChosen;
+    if (chosenAtom.value?.id !== nextChosen) chosenAtom.value = null;
+    atomsOpen.value = step.open === true;
   }
   seeking.value = false;
   finish(first);

@@ -41,7 +41,7 @@ export async function firstLevel(passive = false): Promise<Levels | "unreachable
   const directory = me.value?.directory ?? null;
   const opts = passive ? { passive: true } : {};
   const [roots, mine, vault] = await Promise.all([
-    api<{ atoms: AtomSeen[] }>("/api/v1/roots", opts),
+    api<{ atoms: AtomSeen[] }>("/api/v1/roots?fields=light", opts),
     directory === null ? null : api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(directory)}`, opts),
     api("/api/v1/vault?limit=1", { passive: true }),
     ensurePrefs(passive),

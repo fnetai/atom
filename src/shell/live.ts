@@ -8,7 +8,7 @@ import type { RefObject } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { api, currentGuard } from "./api";
 import { Coalescer, MIN_REFRESH_GAP_MS, nextSurvivingId, sameAtom } from "./coalesce";
-import { asking, gatewayId, hasSpare, me, opened, place, site, way } from "./state";
+import { asking, chosenId, gatewayId, hasSpare, me, opened, place, site, watchedFolderIds, way } from "./state";
 
 export { Coalescer, nextSurvivingId, sameAtom };
 
@@ -31,6 +31,7 @@ export const livePaused = signal(false);
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000] as const;
 const HIDDEN_CLOSE_MS = 30_000;
 const PAUSED_BANNER_MS = 30_000;
+const WATCH_UPDATE_DEBOUNCE_MS = 150;
 const MAX_ATOMS = 32;
 const MAX_SUBTREES = 4;
 
@@ -71,7 +72,7 @@ export function computeWatch(): WatchPayload {
   const ask = asking.value;
   const view = place.value;
 
-  if (open !== null) {
+  if (open !== null && open.embedded !== true) {
     for (const a of way.value) addAtom(a.id);
     addAtom(open.atom.id);
     apps = true;
@@ -81,7 +82,10 @@ export function computeWatch(): WatchPayload {
   } else if (view === "atoms") {
     roots = true;
     for (const a of way.value) addAtom(a.id);
-    if (way.value.length > 0) apps = true;
+    addAtom(chosenId.value);
+    if (open !== null) addAtom(open.atom.id);
+    for (const id of watchedFolderIds.value) addAtom(id);
+    if (way.value.length > 0 || chosenId.value !== null || open !== null) apps = true;
   } else if (view === "sites") {
     if (gatewayId.value !== null) addAtom(gatewayId.value);
     else roots = true;
@@ -114,6 +118,15 @@ function watchSignature(w: WatchPayload): string {
   return `${a}|${s}|${w.roots ? 1 : 0}|${w.apps ? 1 : 0}|${w.asks ? 1 : 0}|${w.activity ? 1 : 0}`;
 }
 
+function structuralSignature(): string {
+  const open = opened.value;
+  const ask = asking.value;
+  const view = place.value;
+  const wayIds = way.value.map(a => a.id).join(",");
+  const standaloneOpen = open !== null && open.embedded !== true ? open.atom.id : "";
+  return `${view}|${wayIds}|${gatewayId.value ?? ""}|${site.value?.id ?? ""}|${standaloneOpen}|${ask?.atom.id ?? ""}`;
+}
+
 let active = false;
 let gen = 0;
 let hasConnectedOnce = false;
@@ -121,6 +134,7 @@ let awaitingReconnectAck = false;
 let currentWs: WebSocket | null = null;
 let firstFrameSent = false;
 let lastSentSig = "";
+let lastSentStructSig = "";
 let lastCursor: string | null = null;
 let backoffIndex = 0;
 let permanentStop = false;
@@ -130,10 +144,12 @@ let disconnectedAt: number | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let hiddenTimer: ReturnType<typeof setTimeout> | null = null;
 let pausedTimer: ReturnType<typeof setTimeout> | null = null;
+let watchUpdateTimer: ReturnType<typeof setTimeout> | null = null;
 let disposeWatchEffect: (() => void) | null = null;
 let onRemoteSignOut: (() => void) | null = null;
 let latestWatch: WatchPayload = {};
 let latestSig = "";
+let latestStructSig = "";
 
 function clearTimers(): void {
   if (reconnectTimer !== null) {
@@ -148,13 +164,22 @@ function clearTimers(): void {
     clearTimeout(pausedTimer);
     pausedTimer = null;
   }
+  if (watchUpdateTimer !== null) {
+    clearTimeout(watchUpdateTimer);
+    watchUpdateTimer = null;
+  }
 }
 
 function closeSocket(code = 1000): void {
+  if (watchUpdateTimer !== null) {
+    clearTimeout(watchUpdateTimer);
+    watchUpdateTimer = null;
+  }
   const ws = currentWs;
   currentWs = null;
   firstFrameSent = false;
   lastSentSig = "";
+  lastSentStructSig = "";
   awaitingReconnectAck = hasConnectedOnce;
   if (ws !== null) {
     try {
@@ -219,6 +244,7 @@ function connect(): void {
   currentWs = ws;
   firstFrameSent = false;
   lastSentSig = "";
+  lastSentStructSig = "";
   awaitingReconnectAck = hasConnectedOnce;
 
   ws.onopen = () => {
@@ -241,6 +267,7 @@ function connect(): void {
       ws.send(JSON.stringify(frame));
       firstFrameSent = true;
       lastSentSig = latestSig;
+      lastSentStructSig = latestStructSig;
     } catch {
       closeSocket(1000);
       handleTransientDisconnect();
@@ -453,16 +480,46 @@ export function startLive(remoteSignOut: () => void): void {
   disposeWatchEffect = effect(() => {
     const next = computeWatch();
     const sig = watchSignature(next);
+    const structSig = structuralSignature();
     latestWatch = next;
     latestSig = sig;
+    latestStructSig = structSig;
     if (!active || currentWs === null || currentWs.readyState !== WebSocket.OPEN || !firstFrameSent) return;
-    if (sig === lastSentSig) return;
-    try {
-      currentWs.send(JSON.stringify({ watch: next }));
-      lastSentSig = sig;
-    } catch {
-      // Close handler will reconnect.
+    if (sig === lastSentSig) {
+      if (watchUpdateTimer !== null) {
+        clearTimeout(watchUpdateTimer);
+        watchUpdateTimer = null;
+      }
+      return;
     }
+    const sendNow = () => {
+      if (watchUpdateTimer !== null) {
+        clearTimeout(watchUpdateTimer);
+        watchUpdateTimer = null;
+      }
+      if (!active || currentWs === null || currentWs.readyState !== WebSocket.OPEN || !firstFrameSent) return;
+      if (latestSig === lastSentSig) return;
+      try {
+        currentWs.send(JSON.stringify({ watch: latestWatch }));
+        lastSentSig = latestSig;
+        lastSentStructSig = latestStructSig;
+      } catch {
+        // Close handler will reconnect.
+      }
+    };
+    // Structural navigation (view, folder path, site, standalone app, consent sheet) updates immediately;
+    // rapid in-view selection, embedded frame, spare, and expanded-folder churn coalesces (LV10).
+    if (structSig !== lastSentStructSig || place.value !== "atoms") {
+      sendNow();
+      return;
+    }
+    if (watchUpdateTimer !== null) clearTimeout(watchUpdateTimer);
+    const myGen = gen;
+    watchUpdateTimer = setTimeout(() => {
+      watchUpdateTimer = null;
+      if (gen !== myGen) return;
+      sendNow();
+    }, WATCH_UPDATE_DEBOUNCE_MS);
   });
 
   if (typeof document === "undefined" || document.visibilityState !== "hidden") {
@@ -497,6 +554,7 @@ export function stopLive(): void {
   disconnectedAt = null;
   latestWatch = {};
   latestSig = "";
+  latestStructSig = "";
   livePaused.value = false;
 }
 
@@ -520,7 +578,7 @@ export function retryLive(): void {
 export function focusViewTitle(): void {
   setTimeout(() => {
     const target =
-      document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title") ??
+      document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title") ??
       document.querySelector<HTMLElement>(".main h1.top-bar-title");
     target?.focus({ preventScroll: true });
   });

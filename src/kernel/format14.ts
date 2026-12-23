@@ -54,9 +54,9 @@ export const FORMER_SHARES_MAX = 1_000;
  * Exported so tests assert the exact query statement in addition to the response shape.
  */
 export const LIGHT_ATOM_SQL_SQLITE =
-  "select id, parent_id, path, name, type, system, updated_at, updated_by, updated_via from atom where id in (select value from json_each(?))";
+  "select id, parent_id, path, name, type, system, urn, updated_at, updated_by, updated_via from atom where id in (select value from json_each(?))";
 export const LIGHT_ATOM_SQL_PG =
-  "SELECT id, parent_id, path, name, type, system, updated_at, updated_by, updated_via FROM atom WHERE id = ANY($1::text[])";
+  "SELECT id, parent_id, path, name, type, system, urn, updated_at, updated_by, updated_via FROM atom WHERE id = ANY($1::text[])";
 
 /** #297: lightweight atom metadata returned by `childrenAsLight` without reading `doc` or `config`. */
 export interface LightAtom {
@@ -66,6 +66,7 @@ export interface LightAtom {
   name: string;
   type: string;
   system: boolean;
+  urn: string | null;
   updated_at: string;
   updated_by: Id | null;
   updated_via?: Id;

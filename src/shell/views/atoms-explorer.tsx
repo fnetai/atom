@@ -1,0 +1,484 @@
+// UX1, UX4, UX10, UX13, UX20: Explorer view — virtualized tree beside the shared reading/editing
+// content pane. Supports 1,000+ rows with exact WAI-ARIA tree semantics, 60 ms debounced keyboard
+// walking, Draft marks from `/api/v1/me/drafts`, and automatic tree folding when content would
+// narrow below 26.25 rem (420 CSS px).
+
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  TOO_MANY_SORT_SENTENCE,
+  draftIds,
+  ensureFolderLoaded,
+  enterFolder,
+  expandedIds,
+  foldersVersion,
+  getFolderEntry,
+  loadMoreFolder,
+  openAtom,
+  scheduleExplorerContent,
+  selectAtom,
+  showTooManySortNotice,
+  siblingNavOf,
+  sortAtoms,
+  toggleFolderExpanded,
+  treeFolded,
+} from "../atoms-store";
+import { plainShown } from "../changing";
+import { levels, mineOnly } from "../first-level";
+import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
+import { nameOf } from "../names";
+import { atomsOrder, showSystemAtoms } from "../prefs";
+import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../protected";
+import { chosenAtom, chosenId, way, type AtomSeen } from "../state";
+import { Banner, Button, Waiting } from "../ui/components";
+import { AtomKindIcon } from "../ui/icons";
+import { explorerCanSplit, finePointer } from "../ui/layout";
+import { VirtualList } from "../ui/virtual-list";
+import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, activeFolderPath, useNewFolder } from "./atoms-chrome";
+import { AtomsContent } from "./atoms-content";
+
+interface TreeAtomNode {
+  kind: "atom";
+  key: string;
+  atom: AtomSeen;
+  parent: AtomSeen | undefined;
+  path: AtomSeen[];
+  level: number;
+  posInSet: number;
+  setSize: number;
+  canExpand: boolean;
+  expanded: boolean;
+  isDraft: boolean;
+}
+
+interface TreeMoreNode {
+  kind: "more";
+  key: string;
+  folderId: string;
+  level: number;
+  loadingMore: boolean;
+  count: number;
+}
+
+interface TreeLoadingNode {
+  kind: "loading";
+  key: string;
+  level: number;
+}
+
+type TreeNode = TreeAtomNode | TreeMoreNode | TreeLoadingNode;
+
+export function AtomsExplorer() {
+  const treeScrollRef = useRef<HTMLDivElement>(null);
+  const [narrowTreeOpen, setNarrowTreeOpen] = useState(false);
+
+  const lv = levels.value;
+  const order = atomsOrder.value;
+  const expanded = expandedIds.value;
+  const drafts = draftIds.value;
+  const showSys = showSystemAtoms.value;
+  const mineOnlyMode = mineOnly.value;
+  const path = way.value;
+  const chosen = chosenAtom.value;
+  const activeId = chosenId.value ?? path.at(-1)?.id ?? null;
+  const canSplit = explorerCanSplit.value;
+  const treeHidden = canSplit ? treeFolded.value : !narrowTreeOpen;
+
+  // Subscribe to folder updates.
+  void foldersVersion.value;
+
+  // Ensure root folder (My Atoms when mineOnly) and all expanded folders are loaded.
+  useEffect(() => {
+    if (lv === null) return;
+    if (mineOnlyMode && lv.mine !== null) {
+      void ensureFolderLoaded(lv.mine.id);
+    } else if (!mineOnlyMode && lv.mine !== null && expanded.size === 0 && path.length === 0) {
+      toggleFolderExpanded(lv.mine.id, true);
+    }
+    for (const id of expanded) {
+      void ensureFolderLoaded(id);
+    }
+  }, [lv, mineOnlyMode, expanded]);
+
+  // Build flattened visible tree nodes + collect any folder hitting the 1,000-item sort cap when non-name-asc ordered.
+  const { nodes, tooManyFolder } = useMemo(() => {
+    const out: TreeNode[] = [];
+    let tooMany = false;
+
+    const pushChildren = (parent: AtomSeen, parentPath: AtomSeen[], level: number) => {
+      const entry = getFolderEntry(parent.id);
+      if (entry === undefined || ((entry.loading || entry.loadingSort) && entry.atoms.length === 0)) {
+        out.push({ kind: "loading", key: `loading:${parent.id}`, level });
+        return;
+      }
+      if (showTooManySortNotice(entry, order)) tooMany = true;
+      const sorted = sortAtoms(entry.atoms, order, entry.tooManyForSort, parent);
+      const setSize = entry.next !== null ? -1 : sorted.length;
+      for (let i = 0; i < sorted.length; i++) {
+        const atom = sorted[i]!;
+        const nodePath = [...parentPath, atom];
+        const locked = isProtectedFolder(atom, parent);
+        const canExpand = isFolder(atom) && !locked;
+        const isExp = canExpand && expanded.has(atom.id);
+        out.push({
+          kind: "atom",
+          key: atom.id,
+          atom,
+          parent,
+          path: nodePath,
+          level,
+          posInSet: i + 1,
+          setSize,
+          canExpand,
+          expanded: isExp,
+          isDraft: drafts.has(atom.id),
+        });
+        if (isExp) {
+          pushChildren(atom, nodePath, level + 1);
+        }
+      }
+      if (entry.loadingSort && entry.atoms.length > 0) {
+        out.push({ kind: "loading", key: `loading:${parent.id}`, level });
+      }
+      if (entry.next !== null) {
+        out.push({
+          kind: "more",
+          key: `more:${parent.id}`,
+          folderId: parent.id,
+          level,
+          loadingMore: entry.loadingMore,
+          count: entry.atoms.length,
+        });
+      }
+    };
+
+    if (lv !== null) {
+      if (mineOnlyMode && lv.mine !== null) {
+        const rootEntry = getFolderEntry(lv.mine.id);
+        if (rootEntry !== undefined && !(rootEntry.loading && rootEntry.atoms.length === 0)) {
+          pushChildren(lv.mine, [lv.mine], 1);
+        }
+      } else {
+        const roots: AtomSeen[] = [
+          ...(lv.mine ? [lv.mine] : []),
+          ...lv.others,
+          ...(showSys ? lv.system : []),
+        ];
+        const setSize = roots.length;
+        for (let i = 0; i < roots.length; i++) {
+          const root = roots[i]!;
+          const locked = isProtectedFolder(root, undefined);
+          const canExpand = isFolder(root) && !locked;
+          const isExp = canExpand && expanded.has(root.id);
+          out.push({
+            kind: "atom",
+            key: root.id,
+            atom: root,
+            parent: undefined,
+            path: [root],
+            level: 1,
+            posInSet: i + 1,
+            setSize,
+            canExpand,
+            expanded: isExp,
+            isDraft: drafts.has(root.id),
+          });
+          if (isExp) {
+            pushChildren(root, [root], 2);
+          }
+        }
+      }
+    }
+    return { nodes: out, tooManyFolder: tooMany };
+  }, [lv, mineOnlyMode, showSys, order, expanded, drafts, foldersVersion.value]);
+
+  // Index of currently selected/focused atom in `nodes`.
+  const activeIdx = useMemo(() => {
+    if (activeId === null) return nodes.length > 0 ? 0 : -1;
+    const hit = nodes.findIndex(n => n.kind === "atom" && n.atom.id === activeId);
+    return hit >= 0 ? hit : nodes.length > 0 ? 0 : -1;
+  }, [nodes, activeId]);
+
+  const activeNode = activeIdx >= 0 && nodes[activeIdx]?.kind === "atom" ? (nodes[activeIdx] as TreeAtomNode) : null;
+  const displayAtom = chosen ?? activeNode?.atom ?? path.at(-1) ?? null;
+  const displayPath =
+    activeNode !== null && displayAtom !== null && activeNode.atom.id === displayAtom.id
+      ? activeNode.path
+      : displayAtom !== null && path.at(-1)?.id === displayAtom.id
+        ? path
+        : displayAtom !== null
+          ? [...path, displayAtom]
+          : path;
+
+  // Ensure content pane loads the chosen atom when entering Explorer or switching back to it.
+  useEffect(() => {
+    if (displayAtom !== null) {
+      scheduleExplorerContent(displayAtom, false);
+    }
+  }, [displayAtom?.id]);
+
+  // Sibling Previous/Next list: flat list of atoms visible in the tree; stepping preserves parentPath & crumbs.
+  const atomEntries = useMemo(() => nodes.filter((n): n is TreeAtomNode => n.kind === "atom"), [nodes]);
+  const { prev, next } = siblingNavOf(atomEntries.map(n => n.atom));
+  const stepToTreeAtom = (target: AtomSeen) => {
+    const hit = atomEntries.find(n => n.atom.id === target.id);
+    if (hit !== undefined) {
+      selectAtom(hit.atom, { immediate: true, parentPath: hit.path.slice(0, -1) });
+    } else {
+      selectAtom(target, { immediate: true });
+    }
+  };
+
+  const rowHeight = finePointer.value ? 30 : 44;
+
+  const focusNodeIndex = (targetIdx: number, immediate: boolean) => {
+    const node = nodes[targetIdx];
+    if (node === undefined || node.kind !== "atom") return;
+    const scrollEl = treeScrollRef.current;
+    if (scrollEl !== null) {
+      const top = targetIdx * rowHeight;
+      const bottom = top + rowHeight;
+      if (top < scrollEl.scrollTop) scrollEl.scrollTop = top;
+      else if (bottom > scrollEl.scrollTop + scrollEl.clientHeight) scrollEl.scrollTop = bottom - scrollEl.clientHeight;
+    }
+    selectAtom(node.atom, { immediate, parentPath: node.path.slice(0, -1) });
+    const immediateEl = treeScrollRef.current?.querySelector<HTMLElement>(`[data-tree-id="${CSS.escape(node.atom.id)}"]`);
+    if (immediateEl !== null && immediateEl !== undefined) {
+      immediateEl.focus({ preventScroll: true });
+      immediateEl.scrollIntoView({ block: "nearest" });
+    } else {
+      requestAnimationFrame(() => {
+        const el = treeScrollRef.current?.querySelector<HTMLElement>(`[data-tree-id="${CSS.escape(node.atom.id)}"]`);
+        if (el !== null && el !== undefined) {
+          el.focus({ preventScroll: true });
+          el.scrollIntoView({ block: "nearest" });
+        }
+      });
+    }
+  };
+
+  const onTreeKeyDown = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    const target = event.target as HTMLElement | null;
+    const item = target?.closest<HTMLElement>("[data-tree-id]");
+    if (item === null || item === undefined) return;
+    const id = item.dataset.treeId;
+    const idx = nodes.findIndex(n => n.kind === "atom" && n.atom.id === id);
+    if (idx === -1) return;
+    const cur = nodes[idx] as TreeAtomNode;
+
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      for (let i = idx + 1; i < nodes.length; i++) {
+        if (nodes[i]!.kind === "atom") {
+          focusNodeIndex(i, false);
+          return;
+        }
+      }
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      for (let i = idx - 1; i >= 0; i--) {
+        if (nodes[i]!.kind === "atom") {
+          focusNodeIndex(i, false);
+          return;
+        }
+      }
+      return;
+    }
+    if (event.key === "Home") {
+      event.preventDefault();
+      const first = nodes.findIndex(n => n.kind === "atom");
+      if (first >= 0) focusNodeIndex(first, false);
+      return;
+    }
+    if (event.key === "End") {
+      event.preventDefault();
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        if (nodes[i]!.kind === "atom") {
+          focusNodeIndex(i, false);
+          return;
+        }
+      }
+      return;
+    }
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      if (cur.canExpand) {
+        if (!cur.expanded) {
+          toggleFolderExpanded(cur.atom.id, true);
+        } else if (idx + 1 < nodes.length && nodes[idx + 1]!.kind === "atom" && (nodes[idx + 1] as TreeAtomNode).level > cur.level) {
+          focusNodeIndex(idx + 1, false);
+        }
+      }
+      return;
+    }
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      if (cur.canExpand && cur.expanded) {
+        toggleFolderExpanded(cur.atom.id, false);
+        return;
+      }
+      if (cur.parent !== undefined) {
+        const parentIdx = nodes.findIndex(n => n.kind === "atom" && n.atom.id === cur.parent!.id);
+        if (parentIdx >= 0) focusNodeIndex(parentIdx, false);
+      }
+      return;
+    }
+    if (event.key === " ") {
+      event.preventDefault();
+      selectAtom(cur.atom, { immediate: true, parentPath: cur.path.slice(0, -1) });
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (cur.canExpand) {
+        enterFolder(cur.atom, cur.path.slice(0, -1));
+      } else if (!isProtectedFolder(cur.atom, cur.parent)) {
+        openAtom(cur.atom, cur.path.slice(0, -1));
+      }
+    }
+  };
+
+  const folderPath = activeFolderPath(displayPath);
+  const making = useNewFolder(folderPath);
+  const lastProtectedApp = displayAtom !== null ? protectedAppOf(displayAtom, displayPath.at(-2)) : null;
+  const protectedAction =
+    lastProtectedApp !== null && canOpenProtectedApp(lastProtectedApp)
+      ? { label: protectedOpenLabel(lastProtectedApp), onClick: () => openProtectedApp(lastProtectedApp, false) }
+      : undefined;
+
+  const rootFolder = mineOnlyMode && lv?.mine ? lv.mine : null;
+  const rootEntry = rootFolder ? getFolderEntry(rootFolder.id) : undefined;
+  const isEmptyRoot =
+    rootFolder !== null &&
+    rootEntry !== undefined &&
+    !rootEntry.loading &&
+    rootEntry.failed === null &&
+    rootEntry.atoms.length === 0 &&
+    rootEntry.next === null;
+
+  const handleToggleTree = () => {
+    if (canSplit) treeFolded.value = !treeFolded.value;
+    else setNarrowTreeOpen(v => !v);
+  };
+
+  const onTreeNearEnd = () => {
+    const last = nodes.at(-1);
+    if (last?.kind === "more" && !last.loadingMore) {
+      void loadMoreFolder(last.folderId);
+    }
+  };
+
+  return (
+    <>
+      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} protectedAction={protectedAction} />
+      <AtomsBanners />
+      {tooManyFolder ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
+      {making.sheet}
+      <div class={canSplit ? "atoms-explorer" : "atoms-explorer narrow-split"}>
+        {!treeHidden ? (
+          <aside class={canSplit ? "explorer-tree-pane" : "explorer-tree-pane overlay"} aria-label="Folders and files">
+            {lv === null || (rootEntry?.loading === true && nodes.length === 0) ? (
+              <Waiting />
+            ) : isEmptyRoot ? (
+              <EmptyOf atom={rootFolder} whole={false} make={making.may ? making.open : undefined} />
+            ) : (
+              <VirtualList
+                items={nodes}
+                keyOf={n => n.key}
+                rowHeight={rowHeight}
+                role="tree"
+                ariaLabel="Atoms"
+                className="explorer-tree"
+                scrollRef={treeScrollRef}
+                focusedIndex={activeIdx >= 0 ? activeIdx : undefined}
+                onNearEnd={onTreeNearEnd}
+                onKeyDown={onTreeKeyDown}
+                renderRow={(node, idx) => {
+                  if (node.kind === "loading") {
+                    return (
+                      <div
+                        class="tree-loading-row"
+                        role="status"
+                        style={{ paddingInlineStart: `calc(var(--space-3) + ${node.level - 1} * var(--space-4))` }}
+                      >
+                        Loading…
+                      </div>
+                    );
+                  }
+                  if (node.kind === "more") {
+                    return (
+                      <div
+                        class="tree-more-row"
+                        style={{ paddingInlineStart: `calc(var(--space-3) + ${node.level - 1} * var(--space-4))` }}
+                      >
+                        <Button kind="quiet" busy={node.loadingMore} onClick={() => void loadMoreFolder(node.folderId)}>
+                          Load more
+                        </Button>
+                      </div>
+                    );
+                  }
+                  const selected = activeId === node.atom.id;
+                  const roving = idx === activeIdx || (activeIdx === -1 && idx === 0);
+                  const underUserDirs = node.parent?.urn === "userdirs";
+                  return (
+                    <div
+                      class={selected ? "tree-row selected" : "tree-row"}
+                      role="treeitem"
+                      tabIndex={roving ? 0 : -1}
+                      aria-level={node.level}
+                      aria-posinset={node.posInSet}
+                      aria-setsize={node.setSize}
+                      aria-expanded={node.canExpand ? (node.expanded ? "true" : "false") : undefined}
+                      aria-selected={selected ? "true" : "false"}
+                      data-tree-id={node.atom.id}
+                      data-live-id={node.atom.id}
+                      style={{ paddingInlineStart: `calc(var(--space-2) + ${node.level - 1} * var(--space-4))` }}
+                      onClick={() => {
+                        selectAtom(node.atom, { immediate: true, parentPath: node.path.slice(0, -1) });
+                        if (node.canExpand) toggleFolderExpanded(node.atom.id);
+                        if (!canSplit && !isFolder(node.atom)) setNarrowTreeOpen(false);
+                      }}
+                      onDblClick={() => {
+                        if (!node.canExpand && !isProtectedFolder(node.atom, node.parent)) {
+                          openAtom(node.atom, node.path.slice(0, -1));
+                        }
+                      }}
+                    >
+                      {node.canExpand ? (
+                        <span role="presentation" class={node.expanded ? "tree-twisty open" : "tree-twisty"} aria-hidden="true">
+                          <svg class="icon small" viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                          </svg>
+                        </span>
+                      ) : (
+                        <span class="tree-twisty-spacer" aria-hidden="true" />
+                      )}
+                      <AtomKindIcon kind={iconKindOf(node.atom, node.parent)} />
+                      <span class="tree-name">
+                        <bdi dir="auto">{plainShown(nameOf(node.atom, underUserDirs))}</bdi>
+                      </span>
+                      {node.isDraft ? <span class="tree-draft">Draft</span> : null}
+                    </div>
+                  );
+                }}
+              />
+            )}
+          </aside>
+        ) : null}
+        <AtomsContent
+          atom={displayAtom}
+          atomPath={displayPath}
+          prev={prev}
+          next={next}
+          onStep={stepToTreeAtom}
+          openSurface={false}
+          treeHidden={treeHidden}
+          onToggleTree={handleToggleTree}
+        />
+        <AtomsInfoPanel hideOpen />
+      </div>
+    </>
+  );
+}

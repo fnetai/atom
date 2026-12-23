@@ -1,100 +1,485 @@
-.atoms-stack {
-  flex: 1;
+/* UX1, UX2, UX3, UX7, UX10, UX20: styles for all four desktop/tablet Atoms views
+   (Columns, List, Tiles, Explorer), Open reading/editing surface, and Phone List/Read. */
+
+/* ---- Kind icons ---- */
+.atom-kind-icon {
+  flex: none;
+  width: var(--icon-small);
+  height: var(--icon-small);
+  color: var(--soft);
 }
+.atom-kind-icon.large {
+  width: var(--space-6);
+  height: var(--space-6);
+}
+.atom-kind-folder {
+  color: var(--icon-folder);
+}
+.atom-kind-data {
+  color: var(--icon-data);
+}
+.atom-kind-text {
+  color: var(--icon-text);
+}
+.atom-kind-markdown,
+.atom-kind-document {
+  color: var(--icon-md);
+}
+.atom-kind-protected {
+  color: var(--soft);
+}
+
+/* ---- Desktop & Tablet top bar controls ---- */
+.atoms-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.view-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1);
+  border-radius: var(--radius-small);
+  background: var(--side);
+  gap: var(--space-1);
+}
+.view-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: var(--toolbar-control);
+  height: var(--toolbar-control);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--soft);
+  font: inherit;
+  font-size: var(--text-control);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.view-switch-btn:hover {
+  color: var(--ink);
+}
+.view-switch-btn.active {
+  background: var(--pane);
+  color: var(--ink);
+  box-shadow: 0 var(--hairline) var(--space-1) var(--scrim);
+}
+.view-switch-btn:focus-visible,
+.atoms-tool-btn:focus-visible,
+.atoms-new-btn:focus-visible,
+.explorer-back:focus-visible,
+.explorer-action-btn:focus-visible,
+.explorer-draft-note:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.atoms-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--toolbar-control);
+  height: var(--toolbar-control);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-control);
+  cursor: pointer;
+}
+.atoms-tool-btn:hover:not(:disabled) {
+  background: var(--selected);
+}
+.atoms-tool-btn.active {
+  background: var(--selected-row);
+  color: var(--accent-ink);
+}
+.atoms-tool-btn:disabled {
+  opacity: var(--disabled);
+  cursor: default;
+}
+.atoms-new-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  height: var(--toolbar-control);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-small);
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-size: var(--text-control);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.atoms-new-icon {
+  color: var(--accent-ink);
+}
+
+/* ---- Shared virtual list container ---- */
+.vlist {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.vlist-inline {
+  flex: none;
+}
+.vlist-body {
+  display: flex;
+  flex-direction: column;
+}
+.vlist-spacer {
+  flex: none;
+  pointer-events: none;
+}
+
+/* ---- Split body with optional trailing About pane ---- */
+.atoms-body-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--pane);
+}
+.atoms-info-pane {
+  flex: 0 0 var(--info-width);
+  border-left: var(--hairline) solid var(--line);
+  background: var(--pane);
+  overflow-y: auto;
+}
+
+/* ---- Explorer & Open surface ---- */
+.atoms-explorer {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--pane);
+}
+.explorer-tree-pane {
+  flex: 0 0 var(--tree-width);
+  min-width: var(--tree-width);
+  display: flex;
+  flex-direction: column;
+  border-right: var(--hairline) solid var(--line);
+  background: var(--tree-bg);
+  min-height: 0;
+}
+.explorer-tree-pane.overlay {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 4;
+  box-shadow: var(--shadow);
+}
+.explorer-tree {
+  padding: var(--space-2) var(--space-1);
+}
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--row-tree);
+  height: var(--row-tree);
+  padding-inline-end: var(--space-2);
+  border-radius: var(--radius-small);
+  color: var(--ink);
+  font-size: var(--text-control);
+  cursor: pointer;
+  user-select: none;
+}
+.tree-row:hover {
+  background: var(--selected);
+}
+.tree-row.selected {
+  background: var(--selected-row);
+}
+.tree-row:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.tree-twisty {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-4);
+  height: var(--space-4);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--soft);
+  cursor: pointer;
+  transition: transform var(--quick) var(--ease);
+}
+.tree-twisty.open {
+  transform: rotate(90deg);
+}
+.tree-twisty-spacer {
+  flex: none;
+  width: var(--space-4);
+}
+.tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-draft {
+  flex: none;
+  margin-inline-start: var(--space-2);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--draft-ink);
+  white-space: nowrap;
+}
+.tree-more-row,
+.tree-loading-row {
+  display: flex;
+  align-items: center;
+  min-height: var(--row-tree);
+}
+.tree-loading-row {
+  color: var(--soft);
+  font-size: var(--text-caption);
+}
+
+.explorer-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--pane);
+}
+.explorer-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--explorer-bar);
+  padding: 0 var(--space-4);
+  border-bottom: var(--hairline) solid var(--line);
+  background: var(--pane);
+}
+.explorer-bar-start {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.explorer-bar-end {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.explorer-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--toolbar-control);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--accent-ink);
+  font: inherit;
+  font-size: var(--text-control);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.explorer-back:hover {
+  background: var(--selected);
+}
+.explorer-title {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
+}
+.explorer-meta {
+  flex: none;
+  font-size: var(--text-caption);
+  color: var(--soft);
+  white-space: nowrap;
+}
+.explorer-draft-note {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--toolbar-control);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--notice);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-caption);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.explorer-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--toolbar-control);
+  padding: 0 var(--space-3);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--pane);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-control);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.explorer-action-btn:hover:not(:disabled) {
+  background: var(--selected);
+}
+.explorer-action-btn:disabled {
+  opacity: var(--disabled);
+  cursor: default;
+}
+.explorer-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.explorer-info-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--pane);
+}
+.explorer-unconsented {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-6);
+  text-align: center;
+}
+.explorer-unconsented-text {
+  margin: 0;
+  color: var(--soft);
+  font-size: var(--text-body);
+}
+
+/* ---- Columns view ---- */
 .atoms-columns {
   flex: 1;
   display: flex;
   min-height: 0;
+  background: var(--pane);
 }
-/* UX1, UX20: the columns, each scrolling on its own, a gutter kept for its scroll bar so that its
-   rows do not move as it grows long; what they do not fill is the ground, with no line after the
-   last; the inspector keeps the trailing edge however short the way. */
-/* A whole number of columns wide, the inspector taking what is left: the end of its scroll is
-   always a column's start, and nothing scrolls where all the columns fit. */
 .columns {
-  flex: none;
-  width: calc(100% - var(--inspector-width));
-  width: round(down, calc(100% - var(--inspector-width)), var(--column-width));
+  flex: 0 1 auto;
+  max-width: calc(100% - var(--inspector-width));
+  max-width: round(down, calc(100% - var(--inspector-width)), var(--column-width));
   min-width: 0;
   display: flex;
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
-  background: var(--ground);
+  background: var(--pane);
+  scroll-snap-type: x proximity;
+}
+.columns.full {
+  flex: 1 1 auto;
+  max-width: 100%;
 }
 .column {
   flex: 0 0 var(--column-width);
+  display: flex;
+  flex-direction: column;
   border-right: var(--hairline) solid var(--line);
   background: var(--pane);
   overflow-y: auto;
   scrollbar-gutter: stable;
+  scroll-snap-align: start;
 }
 .column:last-child {
   border-right: 0;
-}
-/* UX20: scrolled sideways, the columns come to rest with a whole column at the leading edge */
-.columns {
-  scroll-snap-type: x proximity;
-}
-.column {
-  scroll-snap-align: start;
-}
-
-/* The inspector takes the room the whole columns leave, at the trailing edge */
-.inspector-pane {
-  flex: 1 0 var(--inspector-width);
-  border-left: var(--hairline) solid var(--line);
-  background: var(--ground);
-  overflow-y: auto;
-}
-.first-level {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  padding-bottom: var(--space-4);
 }
 .column.whole {
   flex: 1;
   display: flex;
 }
-.atoms-more {
-  padding: var(--space-4);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-2);
+.col-list,
+.col-vlist {
+  padding: var(--space-2) var(--space-1);
 }
-.atoms-more .banner {
-  margin: 0;
-  align-self: stretch;
-}
-.atoms-more-note {
-  margin: 0;
-  font-size: var(--text-small);
-  color: var(--soft);
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-.shell.narrow .atoms-stack .row {
-  scroll-margin-block: calc(var(--touch) + var(--space-3));
-}
-.protected-head {
+.col-row {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
-  padding: var(--space-3) var(--space-4);
-  border-bottom: var(--hairline) solid var(--line);
-}
-/* UX15, FL4: compact top-aligned locked state inside a desktop Finder column (no 50vh drift). */
-.protected-empty {
-  display: flex;
-  align-items: flex-start;
   gap: var(--space-2);
-  padding: var(--space-4);
-  color: var(--soft);
-  font-size: var(--text-body);
+  width: 100%;
+  min-height: var(--row-tree);
+  height: var(--row-tree);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-control);
+  text-align: start;
+  cursor: pointer;
+  user-select: none;
 }
-.protected-empty .icon {
+.col-row:hover {
+  background: var(--selected);
+}
+.col-row.ancestor {
+  background: var(--selected);
+}
+.col-row.selected {
+  background: var(--selected-row);
+}
+.col-row:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.col-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.col-row-tag {
   flex: none;
-  margin-top: var(--space-1);
+  font-size: var(--text-caption);
+  color: var(--soft);
+  white-space: nowrap;
+}
+.inspector-pane {
+  flex: 1 1 var(--inspector-width);
+  min-width: var(--inspector-width);
+  border-left: var(--hairline) solid var(--line);
+  background: var(--pane);
+  overflow-y: auto;
 }

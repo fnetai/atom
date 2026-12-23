@@ -403,8 +403,8 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     await key("ArrowDown"); // 1 = Waiting
     await key("ArrowDown"); // 2 = My Atoms
     await key("Enter");
-    // FL2: with show_system_atoms off by default, My Atoms is the sole visible root so /atoms opens ids.mine directly.
-    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/atoms" && document.querySelector('[data-pane="column:${ids.mine}"]') !== null && document.title === "My Atoms \\u2013 avioos"`)).toBe(true);
+    // FL2: with show_system_atoms off by default, My Atoms is the sole visible root so /atoms opens ids.mine directly in Explorer.
+    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/atoms" && document.querySelector(".atoms-explorer") !== null && document.title === "My Atoms \\u2013 avioos"`)).toBe(true);
 
     // Enter on an app opens Home with that app focused and highlighted; selecting the same app again while already on Home refocuses it.
     await page!.evaluate(`document.querySelector(".side-search").click()`);

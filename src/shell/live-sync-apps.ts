@@ -9,7 +9,7 @@ import { firstLevel, levels, mineOnly } from "./first-level";
 import { sameAtom, scheduleRefresh } from "./live";
 import { mergeWay, nearestSurviving, refreshWay } from "./live-sync";
 import { nameOf } from "./names";
-import { asking, closeShownFrameImmediate, me, notice, opened, place, way, type App, type AtomSeen } from "./state";
+import { asking, closeShownFrameImmediate, deletedWhileEditing, me, notice, opened, place, way, type App, type AtomSeen } from "./state";
 import { asWords } from "./wording";
 import { appGone, VIEW_GONE } from "./common-words";
 
@@ -46,7 +46,16 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean)
     if (me.value?.id !== who || still === null || still.atom.id !== atomId || still.app.id !== appId) return;
 
     const closeGoneAtom = async () => {
-      // SH11, LV7: dispose the frame immediately once atom removal/revocation is confirmed.
+      // Embedded frame inside Explorer / Open / PhoneRead:
+      // - While actively editing, NEVER tear down the editor frame or discard typed text; raise warning banner.
+      // - While reading, `atoms-store.ts` moves choice to the surviving neighbour without stepping out of the folder.
+      if (still.embedded === true) {
+        if (still.mode === "edit") {
+          deletedWhileEditing.value = atomId;
+        }
+        return;
+      }
+      // SH11, LV7: dispose the standalone frame immediately once atom removal/revocation is confirmed.
       const prevAncestors = way.value.slice(0, -1);
       closeShownFrameImmediate();
       opened.value = null;
@@ -76,8 +85,10 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean)
         return;
       }
       freshAtom = atomWay.at(-1)!;
-      const merged = mergeWay(way.value, atomWay);
-      if (merged !== way.value) way.value = merged;
+      if (still.embedded !== true) {
+        const merged = mergeWay(way.value, atomWay);
+        if (merged !== way.value) way.value = merged;
+      }
     }
 
     let freshApp = still.app;

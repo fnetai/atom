@@ -1,0 +1,477 @@
+// UX1, UX3, UX10, UX13, SH8, SH17: Phone Atoms experience — always List (never writing
+// `atoms_view`), plus PhoneRead with Previous / Edit / Next at the bottom and About via ⓘ.
+
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { again, closeStep, go, up } from "../address";
+import {
+  TOO_MANY_SORT_SENTENCE,
+  contentState,
+  currentFolderAtoms,
+  deletedWhileEditing,
+  draftIds,
+  ensureFolderLoaded,
+  enterFolder,
+  foldersVersion,
+  leaveOpenSurface,
+  loadMoreFolder,
+  openAtom,
+  openContentMode,
+  scheduleExplorerContent,
+  selectAtom,
+  showTooManySortNotice,
+  siblingNavOf,
+} from "../atoms-store";
+import { plainShown } from "../changing";
+import { detachBox, mountOpened } from "../frame-host";
+import { levels, mineOnly } from "../first-level";
+import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
+import { MY_ATOMS, nameOf, rowByOf } from "../names";
+import { openIn } from "../opening";
+import { putBackPane } from "../panes";
+import { showSystemAtoms } from "../prefs";
+import { useProtectedChildren } from "../protected";
+import { atomsOpen, chosenAtom, chosenId, frameLeft, inspecting, me, notice, openFind, opened, way, type AtomSeen } from "../state";
+import { Banner, Button, Chevron, Empty, IconButton, InfoIcon, Pane, Section, TopBar, Waiting } from "../ui/components";
+import { AtomKindIcon, DotsIcon, PlusIcon } from "../ui/icons";
+import { VirtualList } from "../ui/virtual-list";
+import { saidWhen } from "../when";
+import { asWords } from "../wording";
+import { said } from "../words";
+import { AtomsBanners, AtomsOptionsSheet, EmptyOf, ProtectedChildren, activeFolderPath, useNewFolder } from "./atoms-chrome";
+import { Inspector } from "./inspector";
+
+function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: readonly AtomSeen[]; siblings: readonly AtomSeen[] }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const mountedBoxRef = useRef<HTMLDivElement | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+
+  const state = contentState.value;
+  const open = opened.value !== null && opened.value.embedded === true && opened.value.atom.id === atom.id ? opened.value : null;
+  const left = open !== null && frameLeft.value === open.frame;
+  const isBuiltin = open?.builtin === true;
+  const { prev, next } = siblingNavOf(siblings);
+
+  useEffect(() => {
+    setFailure("");
+    setBusy(false);
+    scheduleExplorerContent(atom, true);
+  }, [atom.id]);
+
+  useLayoutEffect(() => {
+    if (open === null || left || boxRef.current === null) {
+      if (mountedBoxRef.current !== null) {
+        detachBox(mountedBoxRef.current);
+        mountedBoxRef.current = null;
+      }
+      return;
+    }
+    mountedBoxRef.current = boxRef.current;
+    mountOpened(open, boxRef.current);
+  }, [open?.frame, open?.mode, left, open !== null]);
+
+  useEffect(() => {
+    return () => {
+      if (mountedBoxRef.current !== null) {
+        detachBox(mountedBoxRef.current);
+        mountedBoxRef.current = null;
+      }
+    };
+  }, []);
+
+  const startEdit = async () => {
+    if (open === null) return;
+    setBusy(true);
+    setFailure("");
+    const err = await openContentMode(atom, "edit", open.app);
+    setBusy(false);
+    if (err) setFailure(err);
+  };
+
+  const finishEdit = async () => {
+    if (open === null) return;
+    setBusy(true);
+    setFailure("");
+    const err = await openContentMode(atom, "read", open.app);
+    setBusy(false);
+    if (err) setFailure(err);
+  };
+
+  const openAgain = async () => {
+    if (open === null) return;
+    setBusy(true);
+    setFailure("");
+    const err = await openContentMode(atom, open.mode ?? "read", open.app);
+    setBusy(false);
+    if (err) setFailure(err);
+  };
+
+  const openUnconsented = async () => {
+    if (state.kind !== "unconsented") return;
+    setBusy(true);
+    setFailure("");
+    const err = await openIn(state.app, state.atom, undefined, "read");
+    setBusy(false);
+    if (err) setFailure(err);
+  };
+
+  const stepTo = (target: AtomSeen | null) => {
+    if (target === null) return;
+    selectAtom(target, { immediate: true });
+  };
+
+  const parentName = way.value.at(-1) ? nameOf(way.value.at(-1)!) : "Atoms";
+  const editing = open?.mode === "edit" && !left;
+  const showEdit = open !== null && open.mode === "read" && open.can_edit === true && !left;
+  const showDone = editing && open.app.grants.includes("atom.get");
+  const showDraftBanner = open !== null && open.mode === "read" && open.draft !== null && open.draft !== undefined && !left;
+
+  return (
+    <div class="phone-read">
+      <TopBar
+        title={plainShown(nameOf(atom))}
+        back={{ label: parentName, onClick: leaveOpenSurface }}
+        actions={
+          showDone ? (
+            <Button kind="plain" busy={busy} onClick={() => void finishEdit()}>
+              Done
+            </Button>
+          ) : (
+            <IconButton
+              label={`About ${nameOf(atom)}`}
+              onClick={() => go({ place: "atoms", id: way.value.at(-1)?.id ?? atom.id }, { about: true, chosen: atom.id, open: false, over: nameOf(atom) })}
+            >
+              <InfoIcon />
+            </IconButton>
+          )
+        }
+      />
+      {showDraftBanner ? (
+        <div class="draft-bar" role="status">
+          <span class="draft-bar-text">You have a draft that is not saved</span>
+          {open?.can_edit === true ? (
+            <button type="button" class="draft-bar-action" disabled={busy} onClick={() => void startEdit()}>
+              Continue
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {open !== null && !isBuiltin ? (
+        <p class="band-note">{`${open.app.scope} ${open.app.version} · in “${open.atom.name}” · avioos never asks you to sign in inside an app`}</p>
+      ) : null}
+      <AtomsBanners />
+      {deletedWhileEditing.value === atom.id ? (
+        <Banner tone="failure">This file was deleted. Copy your text before leaving.</Banner>
+      ) : null}
+      {failure ? <Banner tone="failure">{failure}</Banner> : null}
+      <div class="phone-read-body">
+        {open !== null ? (
+          left ? (
+            <div class="app-frame-left" role="status">
+              <p class="app-frame-left-text">The app left its page.</p>
+              <Button busy={busy} onClick={() => void openAgain()}>
+                Open again
+              </Button>
+            </div>
+          ) : (
+            <div ref={boxRef} class="app-frame-box" />
+          )
+        ) : state.kind === "waiting" ? (
+          <Waiting />
+        ) : state.kind === "unconsented" && state.atom.id === atom.id ? (
+          <div class="explorer-unconsented" role="status">
+            <p class="explorer-unconsented-text">{`${asWords(state.app.name)} opens “${plainShown(nameOf(state.atom))}”.`}</p>
+            <Button busy={busy} onClick={() => void openUnconsented()}>
+              {`Open with ${asWords(state.app.name)}`}
+            </Button>
+          </div>
+        ) : state.kind === "failed" && state.atom.id === atom.id ? (
+          <Pane id={`phone:failed:${atom.id}`} label={nameOf(atom)} main print class="atoms-stack">
+            <Banner tone="failure" action={{ label: "Try again", onClick: () => scheduleExplorerContent(atom, true) }}>
+              {state.message}
+            </Banner>
+            <Inspector key={atom.id} atom={atom} path={atomPath} stacked hideOpen />
+          </Pane>
+        ) : state.kind === "no-app" && state.atom.id === atom.id ? (
+          <Pane id={`phone:info:${atom.id}`} label={nameOf(atom)} main print class="atoms-stack">
+            <Inspector key={atom.id} atom={atom} path={atomPath} stacked note="No app opens this type." hideOpen />
+          </Pane>
+        ) : (
+          <Waiting />
+        )}
+      </div>
+      {!editing ? (
+        <nav class="phone-read-bar" aria-label="Adjacent items">
+          <button
+            type="button"
+            class="phone-nav-btn prev"
+            disabled={prev === null}
+            aria-label={prev !== null ? `Previous, ${nameOf(prev)}` : "Previous"}
+            onClick={() => stepTo(prev)}
+          >
+            <Chevron left />
+            <span class="phone-nav-label">{prev !== null ? plainShown(nameOf(prev)) : ""}</span>
+          </button>
+          {showEdit ? (
+            <button type="button" class="phone-edit-pill" disabled={busy} onClick={() => void startEdit()}>
+              Edit
+            </button>
+          ) : (
+            <span class="phone-edit-spacer" aria-hidden="true" />
+          )}
+          <button
+            type="button"
+            class="phone-nav-btn next"
+            disabled={next === null}
+            aria-label={next !== null ? `Next, ${nameOf(next)}` : "Next"}
+            onClick={() => stepTo(next)}
+          >
+            <span class="phone-nav-label">{next !== null ? plainShown(nameOf(next)) : ""}</span>
+            <Chevron />
+          </button>
+        </nav>
+      ) : null}
+    </div>
+  );
+}
+
+export function AtomsPhone() {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+
+  const path = way.value;
+  const folder = path.at(-1) ?? null;
+  const above = path.at(-2);
+  const top = mineOnly.value;
+  const pApp = folder !== null ? protectedAppOf(folder, above) : null;
+  const protectedState = useProtectedChildren(pApp !== null ? folder!.id : null, pApp, scrollRef);
+
+  const drafts = draftIds.value;
+  void foldersVersion.value;
+
+  useEffect(() => {
+    if (folder !== null && pApp === null && !isProtectedFolder(folder, above)) {
+      void ensureFolderLoaded(folder.id);
+    }
+  }, [folder?.id, pApp]);
+
+  const { atoms, entry } = currentFolderAtoms();
+  const folderPath = activeFolderPath(path);
+  const making = useNewFolder(folderPath);
+  const showingList = !inspecting.value && !(atomsOpen.value && chosenId.value !== null) && atoms.length > 0;
+
+  useLayoutEffect(() => {
+    if (showingList) putBackPane(scrollRef.current);
+  }, [showingList, folder?.id]);
+
+  // About / Inspector view on Phone when requested via ⓘ or More -> About.
+  if (inspecting.value) {
+    const target = chosenAtom.value ?? folder;
+    if (target !== null) {
+      const targetPath = path.some(a => a.id === target.id) ? path.slice(0, path.findIndex(a => a.id === target.id) + 1) : [...path, target];
+      const step = history.state as { over?: string } | null;
+      return (
+        <>
+          <TopBar title={plainShown(nameOf(target))} back={{ label: step?.over ?? (folder ? nameOf(folder) : "Atoms"), onClick: closeStep }} />
+          <AtomsBanners />
+          <Pane id={`phone:about:${target.id}`} label={nameOf(target)} main print class="atoms-stack">
+            <Inspector key={target.id} atom={target} path={targetPath} stacked />
+          </Pane>
+        </>
+      );
+    }
+  }
+
+  // PhoneRead when an atom is opened (or hydrating chosenAtom after forward/reload).
+  if (atomsOpen.value && chosenId.value !== null) {
+    const target = chosenAtom.value ?? atoms.find(a => a.id === chosenId.value) ?? null;
+    if (target === null) return <Waiting />;
+    if (!isFolder(target)) {
+      const targetPath = [...path, target];
+      const fileSiblings = atoms.filter(a => !isFolder(a));
+      return <PhoneRead atom={target} atomPath={targetPath} siblings={fileSiblings.length > 0 ? fileSiblings : atoms} />;
+    }
+  }
+
+  // Protected non-app folder (e.g. system/sign-in) on Phone: show locked Inspector directly (never "This folder is empty").
+  if (folder !== null && isProtectedFolder(folder, above) && pApp === null) {
+    return (
+      <>
+        <TopBar
+          title={plainShown(nameOf(folder))}
+          back={
+            above !== undefined
+              ? { label: nameOf(above), onClick: () => up({ place: "atoms", id: above.id }) }
+              : { label: top ? MY_ATOMS : "Atoms", onClick: () => up({ place: "atoms", id: null }) }
+          }
+          search={openFind}
+        />
+        <AtomsBanners />
+        <Pane id={`phone:protected:${folder.id}`} label={nameOf(folder)} main print class="atoms-stack">
+          <Inspector key={folder.id} atom={folder} path={path} stacked />
+        </Pane>
+      </>
+    );
+  }
+
+  const isMinePath = path.length > 0 && me.value?.directory !== null && me.value?.directory !== undefined && path[0]!.id === me.value.directory;
+  const back =
+    folder === null || (top && isMinePath && path.length === 1)
+      ? undefined
+      : {
+          label: above === undefined ? (top ? MY_ATOMS : "Atoms") : nameOf(above),
+          onClick: () => up({ place: "atoms", id: above?.id ?? null }),
+        };
+
+  const title = folder === null ? "Atoms" : nameOf(folder);
+  const isWaiting =
+    (folder === null && levels.value === null) ||
+    (folder !== null && pApp === null && (entry === null || entry.loading || entry.loadingSort));
+  const failed = entry?.failed ?? null;
+  const underUserDirs = folder?.urn === "userdirs";
+
+  return (
+    <>
+      <TopBar
+        title=""
+        heading={false}
+        back={back}
+        search={openFind}
+        actions={
+          <>
+            {making.may ? (
+              <IconButton label="New folder" onClick={making.open}>
+                <PlusIcon />
+              </IconButton>
+            ) : null}
+            <IconButton label="More" onClick={() => setOptionsOpen(true)}>
+              <DotsIcon />
+            </IconButton>
+          </>
+        }
+      />
+      <AtomsBanners />
+      {showTooManySortNotice(entry) ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
+      {making.sheet}
+      {optionsOpen ? (
+        <AtomsOptionsSheet
+          onClose={() => setOptionsOpen(false)}
+          showAbout={folder !== null}
+          onAbout={folder !== null ? () => go({ place: "atoms", id: folder.id }, { about: true, chosen: null, open: false, over: nameOf(folder) }) : undefined}
+        />
+      ) : null}
+      <Pane id={`phone:list:${folder?.id ?? "root"}`} label={title} main print class="atoms-phone-list" paneRef={scrollRef}>
+        <h1 class="phone-folder-title" tabindex={-1}>
+          <bdi dir="auto">{plainShown(title)}</bdi>
+        </h1>
+        {pApp !== null ? (
+          <ProtectedChildren
+            listed={protectedState.listed}
+            label={title}
+            whole
+            showHeaderOpen
+            onMore={() => void protectedState.loadMore()}
+          />
+        ) : isWaiting ? (
+          <Waiting />
+        ) : failed !== null ? (
+          notice.value?.tone === "failure" ? null : failed === said("network.failed") ? (
+            <Banner tone="failure" action={{ label: "Try again", onClick: () => void again() }}>
+              {failed}
+            </Banner>
+          ) : (
+            <Empty>{failed}</Empty>
+          )
+        ) : atoms.length === 0 ? (
+          <EmptyOf atom={folder ?? undefined} whole make={making.may ? making.open : undefined} />
+        ) : folder === null && levels.value !== null && showSystemAtoms.value && levels.value.system.length > 0 ? (
+          <div class="first-level">
+            {[...(levels.value.mine ? [levels.value.mine] : []), ...levels.value.others].map(atom => (
+              <button key={atom.id} type="button" class="phone-atom-row" data-live-id={atom.id} onClick={() => enterFolder(atom, path, true)}>
+                <AtomKindIcon kind={iconKindOf(atom)} />
+                <span class="phone-atom-text">
+                  <span class="phone-atom-title">
+                    <span class="phone-atom-name">
+                      <bdi dir="auto">{plainShown(nameOf(atom))}</bdi>
+                    </span>
+                  </span>
+                </span>
+                {isFolder(atom) ? <Chevron /> : null}
+              </button>
+            ))}
+            <Section id="atoms-system" title="System">
+              <div>
+                {levels.value.system.map(atom => (
+                  <button key={atom.id} type="button" class="phone-atom-row" data-live-id={atom.id} onClick={() => enterFolder(atom, path, true)}>
+                    <AtomKindIcon kind={iconKindOf(atom)} />
+                    <span class="phone-atom-text">
+                      <span class="phone-atom-title">
+                        <span class="phone-atom-name">
+                          <bdi dir="auto">{plainShown(nameOf(atom))}</bdi>
+                        </span>
+                      </span>
+                    </span>
+                    {isFolder(atom) ? <Chevron /> : null}
+                  </button>
+                ))}
+              </div>
+            </Section>
+          </div>
+        ) : (
+          <VirtualList
+            items={atoms}
+            keyOf={a => a.id}
+            rowHeight={64}
+            role="list"
+            ariaLabel={title}
+            className="phone-vlist"
+            windowScroll
+            onNearEnd={folder !== null && entry !== null && entry.next !== null ? () => void loadMoreFolder(folder.id) : undefined}
+            footer={
+              entry !== null && entry.next !== null && folder !== null ? (
+                <div class="atoms-more">
+                  {entry.moreError ? <Banner tone="failure">{entry.moreError}</Banner> : null}
+                  <Button kind="plain" busy={entry.loadingMore} onClick={() => void loadMoreFolder(folder.id)}>
+                    Load more
+                  </Button>
+                </div>
+              ) : null
+            }
+            renderRow={(atom: AtomSeen) => {
+              const dir = isFolder(atom);
+              const when = atom.updated_at ? saidWhen(atom.updated_at) : "";
+              const by = rowByOf(atom.updated_by, atom.updated_via);
+              const detail = when && by ? `${when}, ${by}` : when;
+              const isDraft = drafts.has(atom.id);
+              return (
+                <div role="listitem">
+                  <button
+                    type="button"
+                    class="phone-atom-row"
+                    data-live-id={atom.id}
+                    onClick={() => {
+                      if (dir) enterFolder(atom, path, true);
+                      else openAtom(atom, path);
+                    }}
+                  >
+                    <AtomKindIcon kind={iconKindOf(atom, folder ?? undefined)} />
+                    <span class="phone-atom-text">
+                      <span class="phone-atom-title">
+                        <span class="phone-atom-name">
+                          <bdi dir="auto">{plainShown(nameOf(atom, underUserDirs))}</bdi>
+                        </span>
+                        {isDraft ? <span class="tree-draft">Draft</span> : null}
+                      </span>
+                      {detail ? <span class="phone-atom-detail">{detail}</span> : null}
+                    </span>
+                    {dir ? <Chevron /> : null}
+                  </button>
+                </div>
+              );
+            }}
+          />
+        )}
+      </Pane>
+    </>
+  );
+}

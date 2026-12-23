@@ -1,0 +1,371 @@
+/* UX1, UX2, UX3, UX7, UX10, UX20: styles for List, Tiles, Phone List/Read, and pagination. */
+
+/* ---- List view (leading-edge sortable grid) ---- */
+.atoms-list-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--pane);
+}
+.atoms-list-grid {
+  padding: 0 var(--space-3) var(--space-4);
+}
+.atoms-list-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 40rem) 12.5rem 9rem 7rem;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--row-list);
+  padding: 0 var(--space-3);
+  border-bottom: var(--hairline) solid var(--line);
+  background: var(--pane);
+}
+.list-col-btn,
+.list-col-label {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--toolbar-control);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--soft);
+  font: inherit;
+  font-size: var(--text-caption);
+  font-weight: 600;
+  text-align: start;
+}
+.list-col-btn {
+  cursor: pointer;
+}
+.list-col-btn:hover {
+  color: var(--ink);
+}
+.list-col-btn:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  border-radius: var(--radius-small);
+}
+.atoms-list-row {
+  display: grid;
+  grid-template-columns: minmax(0, 40rem) 12.5rem 9rem 7rem;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--row-list);
+  height: var(--row-list);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-small);
+  color: var(--ink);
+  font-size: var(--text-control);
+  cursor: pointer;
+  user-select: none;
+}
+.atoms-list-row:hover {
+  background: var(--selected);
+}
+.atoms-list-row.selected {
+  background: var(--selected-row);
+}
+.atoms-list-row:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.list-cell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.list-cell.col-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.list-name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.list-cell.col-changed,
+.list-cell.col-by,
+.list-cell.col-kind {
+  color: var(--soft);
+  font-size: var(--text-control);
+}
+
+/* ---- Tiles view (leading-edge grid) ---- */
+.atoms-tiles-pane {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: var(--space-4);
+  background: var(--pane);
+}
+.atoms-tiles-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--tile-width), var(--tile-width)));
+  gap: var(--space-4);
+  align-items: start;
+  justify-content: start;
+}
+.atom-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  user-select: none;
+}
+.atom-tile:hover {
+  background: var(--selected);
+}
+.atom-tile.selected {
+  background: var(--selected-row);
+}
+.atom-tile:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.atom-tile-well {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--tile-card-height);
+  border-radius: var(--radius-small);
+  background: var(--tile-bg);
+}
+.tile-draft {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--draft-ink);
+}
+.atom-tile-name {
+  margin-top: var(--space-1);
+  font-size: var(--text-control);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.atom-tile-meta {
+  font-size: var(--text-caption);
+  color: var(--soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- Phone List & Phone Read ---- */
+.atoms-stack,
+.atoms-phone-list {
+  flex: 1;
+  background: var(--pane);
+}
+.phone-folder-title {
+  margin: 0;
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  font-size: var(--text-large);
+  font-weight: 700;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.phone-vlist {
+  padding-bottom: var(--space-6);
+}
+.phone-atom-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--row);
+  padding: var(--space-3) var(--space-4);
+  border: 0;
+  background: var(--pane);
+  color: var(--ink);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.phone-atom-row::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(var(--space-4) + var(--icon-small) + var(--space-3));
+  inset-inline-end: 0;
+  bottom: 0;
+  height: var(--hairline);
+  background: var(--line);
+  pointer-events: none;
+}
+.phone-atom-row:active {
+  background: var(--selected);
+}
+.phone-atom-row:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.phone-atom-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.phone-atom-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-body);
+  font-weight: 500;
+}
+.phone-atom-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.phone-atom-detail {
+  font-size: var(--text-small);
+  color: var(--soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phone-read {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--pane);
+}
+.phone-read-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.phone-read-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--phone-read-bar);
+  padding: var(--space-2) var(--space-3) max(var(--space-2), env(safe-area-inset-bottom));
+  border-top: var(--hairline) solid var(--line);
+  background: var(--pane);
+}
+.phone-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--touch);
+  min-width: 0;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--accent-ink);
+  font: inherit;
+  font-size: var(--text-small);
+  font-weight: 500;
+  cursor: pointer;
+}
+.phone-nav-btn.next {
+  justify-content: flex-end;
+}
+.phone-nav-btn:disabled {
+  opacity: var(--disabled);
+  cursor: default;
+}
+.phone-nav-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.phone-edit-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--touch);
+  padding: 0 var(--space-5);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-size: var(--text-body);
+  font-weight: 600;
+  cursor: pointer;
+}
+.phone-edit-pill:disabled {
+  opacity: var(--disabled);
+}
+.phone-edit-spacer {
+  width: var(--touch);
+}
+
+/* ---- Pagination & protected helpers ---- */
+.atoms-more {
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+}
+.atoms-more .banner {
+  margin: 0;
+  align-self: stretch;
+}
+.atoms-more-note {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.atoms-protected-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.protected-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: var(--hairline) solid var(--line);
+}
+.protected-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  color: var(--soft);
+  font-size: var(--text-body);
+}
+.protected-empty .icon {
+  flex: none;
+  margin-top: var(--space-1);
+}

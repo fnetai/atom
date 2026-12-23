@@ -59,3 +59,34 @@ export function protectedAppOf(atom: AtomSeen, parent?: AtomSeen): ProtectedApp 
 export function isFolder(atom: AtomSeen): boolean {
   return FOLDERS.has(atom.type) || atom.type.endsWith(".folder") || (atom.urn !== undefined && atom.urn !== null && SEED_ROOTS.includes(atom.urn));
 }
+
+/**
+ * W7, UX10: single canonical check distinguishing a readable atom (full or `?fields=light`)
+ * from a W7 listed-not-got atom (`{ id, name, type }` alone).
+ */
+export function readable(atom: AtomSeen | undefined): boolean {
+  return atom !== undefined && (atom.doc !== undefined || atom.updated_at !== undefined || atom.system !== undefined);
+}
+
+/** UX10: plain-word kind label for List's Kind column, Kind sorting, and Info panel. */
+export function kindLabelOf(atom: AtomSeen, parent?: AtomSeen): string {
+  if (isProtectedFolder(atom, parent)) return "Protected";
+  if (isFolder(atom)) return "Folder";
+  if (atom.type === "atom.file.markdown") return "Markdown";
+  if (atom.type === "atom.file.json") return "JSON";
+  if (atom.type === "atom.file.yaml") return "YAML";
+  if (atom.type === "atom.file.text" || atom.type === "atom.file") return "Text";
+  return "Document";
+}
+
+export type AtomIconKind = "protected" | "folder" | "markdown" | "data" | "text" | "document";
+
+/** UX10: visual icon category shared across Columns, List, Tiles, Explorer, and Phone. */
+export function iconKindOf(atom: AtomSeen, parent?: AtomSeen): AtomIconKind {
+  if (isProtectedFolder(atom, parent)) return "protected";
+  if (isFolder(atom)) return "folder";
+  if (atom.type === "atom.file.markdown") return "markdown";
+  if (atom.type === "atom.file.json" || atom.type === "atom.file.yaml") return "data";
+  if (atom.type === "atom.file.text" || atom.type === "atom.file") return "text";
+  return "document";
+}

@@ -1,0 +1,230 @@
+// UX1, UX4, UX10, UX20: Tiles view — leading-edge responsive card grid showing kind icon,
+// truncated name, and Changed time for files (no Size, no folder child counts), sharing place,
+// choice, order, and light-list pagination with the other views.
+
+import { useEffect, useMemo, useRef } from "preact/hooks";
+import { again, up } from "../address";
+import {
+  TOO_MANY_SORT_SENTENCE,
+  currentFolderAtoms,
+  draftIds,
+  ensureFolderLoaded,
+  enterFolder,
+  foldersVersion,
+  loadMoreFolder,
+  openAtom,
+  selectAtom,
+  showTooManySortNotice,
+  switchAtomsView,
+} from "../atoms-store";
+import { plainShown } from "../changing";
+import { levels } from "../first-level";
+import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
+import { nameOf } from "../names";
+import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel, useProtectedChildren } from "../protected";
+import { chosenId, notice, way, type AtomSeen } from "../state";
+import { Banner, Button, Empty, Waiting } from "../ui/components";
+import { AtomKindIcon } from "../ui/icons";
+import { saidWhen } from "../when";
+import { said } from "../words";
+import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, useNewFolder } from "./atoms-chrome";
+
+export function AtomsTiles() {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const path = way.value;
+  const folder = path.at(-1) ?? null;
+  const above = path.at(-2);
+  const pApp = folder !== null ? protectedAppOf(folder, above) : null;
+  const protectedState = useProtectedChildren(pApp !== null ? folder!.id : null, pApp, scrollRef);
+
+  const drafts = draftIds.value;
+  const activeId = chosenId.value;
+  void foldersVersion.value;
+
+  useEffect(() => {
+    if (folder !== null && pApp === null && !isProtectedFolder(folder, above)) {
+      void ensureFolderLoaded(folder.id);
+    }
+  }, [folder?.id, pApp]);
+
+  const { atoms, entry } = currentFolderAtoms();
+  const folderPath = activeFolderPath(path);
+  const making = useNewFolder(folderPath);
+  const protectedAction =
+    pApp !== null && canOpenProtectedApp(pApp)
+      ? { label: protectedOpenLabel(pApp), onClick: () => openProtectedApp(pApp, false) }
+      : undefined;
+
+  const activeIdx = useMemo(() => {
+    if (activeId === null) return atoms.length > 0 ? 0 : -1;
+    const hit = atoms.findIndex(a => a.id === activeId);
+    return hit >= 0 ? hit : atoms.length > 0 ? 0 : -1;
+  }, [atoms, activeId]);
+
+  // Automatic scroll pagination near the bottom of the tile pane.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el === null || folder === null || entry?.next === null) return;
+    const onScroll = () => {
+      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
+        void loadMoreFolder(folder.id);
+      }
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [folder?.id, entry?.next, atoms.length]);
+
+  const focusTile = (idx: number) => {
+    const atom = atoms[idx];
+    if (atom === undefined) return;
+    selectAtom(atom, { parentPath: path });
+    requestAnimationFrame(() => {
+      const el = scrollRef.current?.querySelector<HTMLElement>(`[data-tile-id="${CSS.escape(atom.id)}"]`);
+      if (el !== null && el !== undefined) {
+        el.focus({ preventScroll: true });
+        el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    });
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    const target = event.target as HTMLElement | null;
+    const tile = target?.closest<HTMLElement>("[data-tile-id]");
+    if (tile === null || tile === undefined) return;
+    const id = tile.dataset.tileId;
+    const idx = atoms.findIndex(a => a.id === id);
+    if (idx === -1) return;
+    const cur = atoms[idx]!;
+
+    // Estimate columns per row from current tile layout for Up/Down arrow stepping.
+    const grid = tile.parentElement;
+    const cards = grid ? [...grid.querySelectorAll<HTMLElement>("[data-tile-id]")] : [];
+    const firstTop = cards[0]?.offsetTop ?? 0;
+    let cols = cards.findIndex(c => c.offsetTop > firstTop);
+    if (cols <= 0) cols = Math.max(1, cards.length);
+
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      if (idx + 1 < atoms.length) focusTile(idx + 1);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      if (idx > 0) focusTile(idx - 1);
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      focusTile(Math.min(atoms.length - 1, idx + cols));
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      focusTile(Math.max(0, idx - cols));
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      focusTile(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      focusTile(atoms.length - 1);
+    } else if (event.key === "Backspace") {
+      if (path.length > 0) {
+        event.preventDefault();
+        up({ place: "atoms", id: above?.id ?? null });
+      }
+    } else if (event.key === " ") {
+      event.preventDefault();
+      selectAtom(cur, { parentPath: path });
+      switchAtomsView("explorer");
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      if (isFolder(cur)) enterFolder(cur, path);
+      else openAtom(cur, path);
+    }
+  };
+
+  const title = folder !== null ? nameOf(folder) : "Atoms";
+  const isWaiting =
+    (folder === null && levels.value === null) ||
+    (folder !== null && pApp === null && (entry === null || entry.loading || entry.loadingSort));
+  const failed = entry?.failed ?? null;
+  const underUserDirs = folder?.urn === "userdirs";
+
+  return (
+    <>
+      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} protectedAction={protectedAction} />
+      <AtomsBanners />
+      {showTooManySortNotice(entry) ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
+      {making.sheet}
+      <div class="atoms-body-split">
+        <div class="atoms-tiles-pane" ref={scrollRef} data-main="" data-print="">
+          {pApp !== null ? (
+            <ProtectedChildren
+              listed={protectedState.listed}
+              label={title}
+              whole
+              showHeaderOpen
+              onMore={() => void protectedState.loadMore()}
+            />
+          ) : isWaiting ? (
+            <Waiting />
+          ) : failed !== null ? (
+            notice.value?.tone === "failure" ? null : failed === said("network.failed") ? (
+              <Banner tone="failure" action={{ label: "Try again", onClick: () => void again() }}>
+                {failed}
+              </Banner>
+            ) : (
+              <Empty>{failed}</Empty>
+            )
+          ) : atoms.length === 0 ? (
+            <EmptyOf atom={folder ?? undefined} whole make={making.may ? making.open : undefined} />
+          ) : (
+            <>
+              <div class="atoms-tiles-grid" role="listbox" aria-label={title} onKeyDown={onKeyDown}>
+                {atoms.map((atom: AtomSeen, idx: number) => {
+                  const selected = activeId === atom.id;
+                  const roving = idx === activeIdx || (activeIdx === -1 && idx === 0);
+                  const isDir = isFolder(atom);
+                  const when = atom.updated_at ? saidWhen(atom.updated_at) : "";
+                  const isDraft = drafts.has(atom.id);
+                  return (
+                    <button
+                      key={atom.id}
+                      type="button"
+                      class={selected ? "atom-tile selected" : "atom-tile"}
+                      role="option"
+                      aria-selected={selected ? "true" : "false"}
+                      aria-posinset={idx + 1}
+                      aria-setsize={entry !== null && entry.next !== null ? -1 : atoms.length}
+                      tabIndex={roving ? 0 : -1}
+                      data-tile-id={atom.id}
+                      data-live-id={atom.id}
+                      onClick={() => selectAtom(atom, { parentPath: path })}
+                      onDblClick={() => {
+                        if (isDir) enterFolder(atom, path);
+                        else openAtom(atom, path);
+                      }}
+                    >
+                      <span class="atom-tile-well" aria-hidden="true">
+                        <AtomKindIcon kind={iconKindOf(atom, folder ?? undefined)} large />
+                        {isDraft ? <span class="tile-draft">Draft</span> : null}
+                      </span>
+                      <span class="atom-tile-name">
+                        <bdi dir="auto">{plainShown(nameOf(atom, underUserDirs))}</bdi>
+                      </span>
+                      {when ? <span class="atom-tile-meta">{when}</span> : null}
+                    </button>
+                  );
+                })}
+              </div>
+              {entry !== null && entry.next !== null && folder !== null ? (
+                <div class="atoms-more">
+                  {entry.moreError ? <Banner tone="failure">{entry.moreError}</Banner> : null}
+                  <Button kind="plain" busy={entry.loadingMore} onClick={() => void loadMoreFolder(folder.id)}>
+                    Load more
+                  </Button>
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+        <AtomsInfoPanel />
+      </div>
+    </>
+  );
+}

@@ -101,7 +101,7 @@ export function Home() {
       apps.value = listed.ok && listed.data ? listed.data.apps : [];
     });
     if (directory !== null)
-      void api<{ atoms: AtomSeen[]; next?: string | null }>(`/api/v1/atoms/${encodeURIComponent(directory)}/children`).then(listed => {
+      void api<{ atoms: AtomSeen[]; next?: string | null }>(`/api/v1/atoms/${encodeURIComponent(directory)}/children?fields=light`).then(listed => {
         if (gone || me.value === null || me.value.id !== who) return;
         const atoms = listed.ok && listed.data ? listed.data.atoms : [];
         const next = listed.ok && listed.data ? (listed.data as { next?: string | null }).next : null;
@@ -115,7 +115,7 @@ export function Home() {
             if (ev.kind !== "reset" && !(ev.atoms?.includes(directory) ?? false)) return;
             scheduleRefresh("home:mine", async () => {
               if (gone || me.value === null || me.value.id !== who) return;
-              const listed = await api<{ atoms: AtomSeen[]; next?: string | null }>(`/api/v1/atoms/${encodeURIComponent(directory)}/children`, { passive: true });
+              const listed = await api<{ atoms: AtomSeen[]; next?: string | null }>(`/api/v1/atoms/${encodeURIComponent(directory)}/children?fields=light`, { passive: true });
               if (gone || me.value === null || me.value.id !== who || !listed.ok || !listed.data) return;
               const atoms = listed.data.atoms;
               const next = listed.data.next;
