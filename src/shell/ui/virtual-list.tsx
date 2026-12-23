@@ -24,6 +24,7 @@ export interface VirtualListProps<T> {
   header?: ComponentChildren;
   footer?: ComponentChildren;
   onNearEnd?: () => void;
+  onVisibleRangeChange?: (start: number, end: number) => void;
   onKeyDown?: (event: KeyboardEvent) => void;
   renderRow: (item: T, index: number) => ComponentChildren;
 }
@@ -43,6 +44,7 @@ export function VirtualList<T>({
   header,
   footer,
   onNearEnd,
+  onVisibleRangeChange,
   onKeyDown,
   renderRow,
 }: VirtualListProps<T>) {
@@ -108,6 +110,12 @@ export function VirtualList<T>({
   const visibleEnd = printing ? count - 1 : Math.min(count - 1, Math.ceil((scrollTop + viewportH) / safeHeight) + OVERSCAN);
 
   useEffect(() => {
+    if (onVisibleRangeChange !== undefined && count > 0 && visibleEnd >= visibleStart) {
+      onVisibleRangeChange(visibleStart, visibleEnd);
+    }
+  }, [visibleStart, visibleEnd, count, onVisibleRangeChange]);
+
+  useEffect(() => {
     if (onNearEnd === undefined || count === 0) return;
     if (visibleEnd >= count - 12 && nearEndFiredForLen.current !== count) {
       nearEndFiredForLen.current = count;
@@ -142,7 +150,7 @@ export function VirtualList<T>({
     >
       {header}
       {count > 0 ? (
-        <div class="vlist-body">
+        <div class="vlist-body" role="presentation">
           {topPad > 0 ? <div class="vlist-spacer" style={{ height: `${topPad / 16}rem` }} aria-hidden="true" /> : null}
           {indices.map(idx => (
             <div key={keyOf(items[idx]!, idx)} class="vlist-item" role="presentation">

@@ -13,6 +13,7 @@ import {
   foldersVersion,
   loadMoreFolder,
   openAtom,
+  pendingFocusChosen,
   selectAtom,
   showTooManySortNotice,
   switchAtomsView,
@@ -138,6 +139,24 @@ export function AtomsTiles() {
     }
   };
 
+  // Restore keyboard focus to the chosen tile after view switch, Back from Open, or reload.
+  useEffect(() => {
+    if (!pendingFocusChosen.value || atoms.length === 0) return;
+    const target = atoms[activeIdx >= 0 ? activeIdx : 0];
+    if (target === undefined) return;
+    pendingFocusChosen.value = false;
+    const tryFocus = () => {
+      const el = scrollRef.current?.querySelector<HTMLElement>(`[data-tile-id="${CSS.escape(target.id)}"]`);
+      if (el !== null && el !== undefined) {
+        el.focus({ preventScroll: true });
+        el.scrollIntoView({ block: "nearest" });
+        return true;
+      }
+      return false;
+    };
+    if (!tryFocus()) requestAnimationFrame(() => tryFocus());
+  }, [pendingFocusChosen.value, activeId, activeIdx, atoms.length]);
+
   const title = folder !== null ? nameOf(folder) : "Atoms";
   const isWaiting =
     (folder === null && levels.value === null) ||
@@ -200,7 +219,7 @@ export function AtomsTiles() {
                         else openAtom(atom, path);
                       }}
                     >
-                      <span class="atom-tile-well" aria-hidden="true">
+                      <span class="atom-tile-well">
                         <AtomKindIcon kind={iconKindOf(atom, folder ?? undefined)} large />
                         {isDraft ? <span class="tile-draft">Draft</span> : null}
                       </span>

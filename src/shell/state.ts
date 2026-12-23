@@ -54,6 +54,12 @@ export interface Opened {
   draft?: { at: string } | null;
   /** UX1: true when mounted inside Atoms' Explorer/Open/PhoneRead pane rather than standalone AppView. */
   embedded?: boolean;
+  /** Atom revision at the time this frame was opened (used to detect live changes while reading). */
+  frameRevision?: number;
+  /** Atom `updated_at` at the time this frame was opened (fallback for `?fields=light` openings). */
+  frameUpdatedAt?: string;
+  /** Timestamp (ms) when this frame was opened (used for the 10-second auto-reload window while reading). */
+  openedAt?: number;
 }
 
 export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "activity" | "vault" | "you";
@@ -77,6 +83,14 @@ export const chosenAtom = signal<AtomSeen | null>(null);
 export const atomsOpen = signal(false);
 /** Atom ID deleted remotely while actively editing in an embedded frame (keep frame open with warning banner). */
 export const deletedWhileEditing = signal<string | null>(null);
+/** Atom ID whose revision changed remotely while shown for reading past the auto-reload window or after frame interaction. */
+export const changedWhileReading = signal<string | null>(null);
+/** True while desktop/tablet Explorer is mounted (keeps embedded frame alive only when Explorer remains active). */
+export const embeddedExplorerActive = signal(false);
+/** Requests the mounted Atoms view to move keyboard focus to the chosen row once rendered. */
+export const pendingFocusChosen = signal(false);
+/** Requests the newly mounted AtomsBar to keep keyboard focus on the activated view-switcher button. */
+export const pendingFocusViewBtn = signal<string | null>(null);
 /** LV3, UX1: folder IDs currently expanded in Explorer so live watch covers visible tree folders. */
 export const watchedFolderIds = signal<string[]>([]);
 /** The host open in Sites (SC4, SC5): null when none is open. */
@@ -190,6 +204,23 @@ export function cancelOpeningsIfLoaded(): void {
   frameHooks.cancelOpenings?.();
 }
 
+/** Lazy hooks registered by `atoms-store.ts` so Home and `live-sync-apps.ts` never eagerly pull Atoms store code (SH4). */
+export interface AtomsStoreHooks {
+  onReadRevision?: (atom: AtomSeen) => void;
+  onEmbeddedGone?: (atom: AtomSeen) => void;
+  onEmbeddedAppRevoked?: (atom: AtomSeen, message: string) => void;
+}
+export const atomsStoreHooks: AtomsStoreHooks = {};
+
+/** Tracks whether the user clicked or tabbed into the active embedded reading iframe since it opened. */
+let frameInteracted = false;
+export function markFrameInteracted(yes: boolean): void {
+  frameInteracted = yes;
+}
+export function wasFrameInteracted(): boolean {
+  return frameInteracted;
+}
+
 /** Forgets all of who was signed in: nothing of one user is drawn for the next in the same tab. */
 export function forget(): void {
   frameHooks.cancelOpenings?.();
@@ -201,6 +232,11 @@ export function forget(): void {
   chosenAtom.value = null;
   atomsOpen.value = false;
   deletedWhileEditing.value = null;
+  changedWhileReading.value = null;
+  embeddedExplorerActive.value = false;
+  pendingFocusChosen.value = false;
+  pendingFocusViewBtn.value = null;
+  frameInteracted = false;
   watchedFolderIds.value = [];
   site.value = null;
   gatewayId.value = null;

@@ -13,6 +13,7 @@ import {
   getFolderEntry,
   loadMoreFolder,
   openAtom,
+  pendingFocusChosen,
   selectAtom,
   showTooManySortNotice,
   sortAtoms,
@@ -239,17 +240,25 @@ function FirstLevelColumn({ chosen }: { chosen?: AtomSeen }) {
   };
 
   return (
-    <div
-      class="col-list first-level"
-      ref={ref}
-      role="listbox"
-      aria-label="Atoms"
-      onKeyDown={ev => ColumnKeyNav(ev, roots, ref.current, 0, [], rowHeight)}
-    >
-      {personal.length > 0 ? <div>{personal.map((atom, idx) => renderRoot(atom, idx))}</div> : null}
+    <div class="col-list first-level" ref={ref}>
+      {personal.length > 0 ? (
+        <div
+          role="listbox"
+          aria-label="Atoms"
+          onKeyDown={ev => ColumnKeyNav(ev, roots, ref.current, 0, [], rowHeight)}
+        >
+          {personal.map((atom, idx) => renderRoot(atom, idx))}
+        </div>
+      ) : null}
       {system.length > 0 ? (
-        <Section id="atoms-system" title="System">
-          <div>{system.map((atom, idx) => renderRoot(atom, personal.length + idx))}</div>
+        <Section id="atoms-system" title="System" options>
+          <div
+            role="listbox"
+            aria-labelledby="atoms-system-h"
+            onKeyDown={ev => ColumnKeyNav(ev, roots, ref.current, 0, [], rowHeight)}
+          >
+            {system.map((atom, idx) => renderRoot(atom, personal.length + idx))}
+          </div>
         </Section>
       ) : null}
       {hasUpdate && update.available ? (
@@ -525,6 +534,22 @@ export function AtomsColumns() {
         ? path.slice(0, path.findIndex(a => a.id === chosen.id) + 1)
         : [...path, chosen];
   const chosenParent = chosenPath.at(-2);
+
+  // Restore keyboard focus to the chosen row after view switch, Back from Open, or reload.
+  useEffect(() => {
+    if (!pendingFocusChosen.value) return;
+    const host = columnsRef.current;
+    if (host === null) return;
+    const targetId = chosen?.id ?? chosenId.value;
+    const el =
+      (targetId ? host.querySelector<HTMLElement>(`[data-col-id="${CSS.escape(targetId)}"]`) : null) ??
+      host.querySelector<HTMLElement>('.col-row.selected, .col-row[tabindex="0"]');
+    if (el !== null) {
+      pendingFocusChosen.value = false;
+      el.focus({ preventScroll: true });
+      el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [pendingFocusChosen.value, chosen?.id, foldersVersion.value]);
 
   const panelOpen = columnsInfoOpen.value;
   return (

@@ -133,9 +133,10 @@ function handleNotice(ev: LiveNotice): void {
   }
 
   if (opened.value !== null) {
-    const hitAtom = reset || atomsHit(opened.value.atom.id) || way.value.some(a => atomsHit(a.id));
+    const hitSelf = reset || atomsHit(opened.value.atom.id);
+    const hitAtom = hitSelf || way.value.some(a => atomsHit(a.id));
     const hitApps = reset || Boolean(ev.apps);
-    if (hitAtom || hitApps) void apps_().then(module => module.refreshOpened(who, hitAtom, hitApps));
+    if (hitAtom || hitApps) void apps_().then(module => module.refreshOpened(who, hitAtom, hitApps, hitSelf));
     if (opened.value.embedded === true && place.value === "atoms" && (reset || ev.roots)) {
       refreshRoots(who);
     }

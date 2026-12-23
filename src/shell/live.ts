@@ -81,10 +81,12 @@ export function computeWatch(): WatchPayload {
     addAtom(me.value?.directory);
   } else if (view === "atoms") {
     roots = true;
+    // Push expanded tree folders BEFORE active way/choice/open so tail-slicing (`MAX_ATOMS = 32`)
+    // never evicts the current folder, chosen atom, or open atom (LV7, LV10).
+    for (const id of watchedFolderIds.value) addAtom(id);
     for (const a of way.value) addAtom(a.id);
     addAtom(chosenId.value);
     if (open !== null) addAtom(open.atom.id);
-    for (const id of watchedFolderIds.value) addAtom(id);
     if (way.value.length > 0 || chosenId.value !== null || open !== null) apps = true;
   } else if (view === "sites") {
     if (gatewayId.value !== null) addAtom(gatewayId.value);
@@ -135,6 +137,7 @@ let currentWs: WebSocket | null = null;
 let firstFrameSent = false;
 let lastSentSig = "";
 let lastSentStructSig = "";
+let scheduledSig = "";
 let lastCursor: string | null = null;
 let backoffIndex = 0;
 let permanentStop = false;
@@ -180,6 +183,7 @@ function closeSocket(code = 1000): void {
   firstFrameSent = false;
   lastSentSig = "";
   lastSentStructSig = "";
+  scheduledSig = "";
   awaitingReconnectAck = hasConnectedOnce;
   if (ws !== null) {
     try {
@@ -245,6 +249,7 @@ function connect(): void {
   firstFrameSent = false;
   lastSentSig = "";
   lastSentStructSig = "";
+  scheduledSig = "";
   awaitingReconnectAck = hasConnectedOnce;
 
   ws.onopen = () => {
@@ -489,6 +494,7 @@ export function startLive(remoteSignOut: () => void): void {
       if (watchUpdateTimer !== null) {
         clearTimeout(watchUpdateTimer);
         watchUpdateTimer = null;
+        scheduledSig = "";
       }
       return;
     }
@@ -496,6 +502,7 @@ export function startLive(remoteSignOut: () => void): void {
       if (watchUpdateTimer !== null) {
         clearTimeout(watchUpdateTimer);
         watchUpdateTimer = null;
+        scheduledSig = "";
       }
       if (!active || currentWs === null || currentWs.readyState !== WebSocket.OPEN || !firstFrameSent) return;
       if (latestSig === lastSentSig) return;
@@ -513,10 +520,14 @@ export function startLive(remoteSignOut: () => void): void {
       sendNow();
       return;
     }
+    // Never reset an already-armed debounce timer when the effective watch payload has not changed.
+    if (watchUpdateTimer !== null && sig === scheduledSig) return;
     if (watchUpdateTimer !== null) clearTimeout(watchUpdateTimer);
+    scheduledSig = sig;
     const myGen = gen;
     watchUpdateTimer = setTimeout(() => {
       watchUpdateTimer = null;
+      scheduledSig = "";
       if (gen !== myGen) return;
       sendNow();
     }, WATCH_UPDATE_DEBOUNCE_MS);

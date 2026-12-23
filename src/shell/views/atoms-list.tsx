@@ -15,6 +15,7 @@ import {
   foldersVersion,
   loadMoreFolder,
   openAtom,
+  pendingFocusChosen,
   selectAtom,
   showTooManySortNotice,
   switchAtomsView,
@@ -131,6 +132,32 @@ export function AtomsList() {
       else openAtom(cur, path);
     }
   };
+
+  // Restore keyboard focus to the chosen row after view switch, Back from Open, or reload.
+  useEffect(() => {
+    if (!pendingFocusChosen.value || atoms.length === 0) return;
+    const targetIdx = activeIdx >= 0 ? activeIdx : 0;
+    const target = atoms[targetIdx];
+    if (target === undefined) return;
+    pendingFocusChosen.value = false;
+    const scrollEl = scrollRef.current;
+    if (scrollEl !== null) {
+      const top = targetIdx * rowHeight;
+      const bottom = top + rowHeight;
+      if (top < scrollEl.scrollTop || bottom > scrollEl.scrollTop + scrollEl.clientHeight) {
+        scrollEl.scrollTop = Math.max(0, top - Math.floor(scrollEl.clientHeight / 3));
+      }
+    }
+    const tryFocus = () => {
+      const el = scrollRef.current?.querySelector<HTMLElement>(`[data-list-id="${CSS.escape(target.id)}"]`);
+      if (el !== null && el !== undefined) {
+        el.focus({ preventScroll: true });
+        return true;
+      }
+      return false;
+    };
+    if (!tryFocus()) requestAnimationFrame(() => tryFocus());
+  }, [pendingFocusChosen.value, activeId, activeIdx, atoms.length]);
 
   const sortArrow = (col: "name" | "changed" | "kind") => {
     if (entry?.tooManyForSort) return col === "name" ? " ↑" : "";
@@ -260,7 +287,7 @@ export function AtomsList() {
                       {when}
                     </span>
                     <span class="list-cell col-by" role="gridcell">
-                      <bdi dir="auto">{by}</bdi>
+                      <bdi dir="auto">{plainShown(by)}</bdi>
                     </span>
                     <span class="list-cell col-kind" role="gridcell">
                       {kind}

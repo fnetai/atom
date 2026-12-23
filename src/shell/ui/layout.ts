@@ -53,7 +53,7 @@ const SPLIT = 62.5;
 /** UX1: Explorer needs 16.25 rem tree + 26.25 rem content = 42.5 rem; below that tree folds away. */
 const EXPLORER_SPLIT = 42.5;
 const SIDE = token("--side-width", 15);
-const RAIL = token("--touch", 2.75) + 2 * token("--space-3", 0.75);
+const RAIL = token("--rail-width", token("--touch", 2.75) + 2 * token("--space-3", 0.75));
 
 /**
  * 700 CSS pixels wide, in a window at least 500 tall or with a fine pointer that hovers: a side bar holds

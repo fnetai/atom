@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { again, closeStep, go, up } from "../address";
 import {
   TOO_MANY_SORT_SENTENCE,
+  changedWhileReading,
   contentState,
   currentFolderAtoms,
   deletedWhileEditing,
@@ -120,11 +121,12 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     selectAtom(target, { immediate: true });
   };
 
-  const parentName = way.value.at(-1) ? nameOf(way.value.at(-1)!) : "Atoms";
+  const parentName = plainShown(way.value.at(-1) ? nameOf(way.value.at(-1)!) : "Atoms");
   const editing = open?.mode === "edit" && !left;
   const showEdit = open !== null && open.mode === "read" && open.can_edit === true && !left;
   const showDone = editing && open.app.grants.includes("atom.get");
   const showDraftBanner = open !== null && open.mode === "read" && open.draft !== null && open.draft !== undefined && !left;
+  const showChangedNotice = open !== null && open.mode === "read" && changedWhileReading.value === atom.id && !left;
 
   return (
     <div class="phone-read">
@@ -156,8 +158,25 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
           ) : null}
         </div>
       ) : null}
+      {showChangedNotice ? (
+        <div class="draft-bar" role="status">
+          <span class="draft-bar-text">This file has changed</span>
+          <button
+            type="button"
+            class="draft-bar-action"
+            disabled={busy}
+            onClick={() => void openContentMode(atom, "read")}
+          >
+            Show
+          </button>
+        </div>
+      ) : null}
       {open !== null && !isBuiltin ? (
-        <p class="band-note">{`${open.app.scope} ${open.app.version} · in “${open.atom.name}” · avioos never asks you to sign in inside an app`}</p>
+        <p class="band-note">
+          {`${open.app.scope} ${open.app.version} · in “`}
+          <bdi dir="auto">{plainShown(open.atom.name)}</bdi>
+          {"” · avioos never asks you to sign in inside an app"}
+        </p>
       ) : null}
       <AtomsBanners />
       {deletedWhileEditing.value === atom.id ? (
@@ -272,7 +291,7 @@ export function AtomsPhone() {
       const step = history.state as { over?: string } | null;
       return (
         <>
-          <TopBar title={plainShown(nameOf(target))} back={{ label: step?.over ?? (folder ? nameOf(folder) : "Atoms"), onClick: closeStep }} />
+          <TopBar title={plainShown(nameOf(target))} back={{ label: plainShown(step?.over ?? (folder ? nameOf(folder) : "Atoms")), onClick: closeStep }} />
           <AtomsBanners />
           <Pane id={`phone:about:${target.id}`} label={nameOf(target)} main print class="atoms-stack">
             <Inspector key={target.id} atom={target} path={targetPath} stacked />
@@ -440,7 +459,7 @@ export function AtomsPhone() {
             renderRow={(atom: AtomSeen) => {
               const dir = isFolder(atom);
               const when = atom.updated_at ? saidWhen(atom.updated_at) : "";
-              const by = rowByOf(atom.updated_by, atom.updated_via);
+              const by = plainShown(rowByOf(atom.updated_by, atom.updated_via));
               const detail = when && by ? `${when}, ${by}` : when;
               const isDraft = drafts.has(atom.id);
               return (

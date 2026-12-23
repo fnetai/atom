@@ -3,13 +3,15 @@
 // panel, empty folder state, and FL4 protected-folder list helper.
 
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { again, go } from "../address";
+import { onSignOutClean } from "../announce";
 import {
   changeOrder,
   infoChoice,
   infoOpen,
   openAtom,
+  pendingFocusViewBtn,
   selectAtom,
   switchAtomsView,
 } from "../atoms-store";
@@ -50,7 +52,7 @@ import { Inspector } from "./inspector";
 export function crumbsOf(path: readonly AtomSeen[]): Crumb[] {
   const steps: Crumb[] = path.map((atom, i) => ({
     key: atom.id,
-    label: nameOf(atom),
+    label: plainShown(nameOf(atom)),
     current: i === path.length - 1,
     onClick: () => {
       atomsOpen.value = false;
@@ -93,14 +95,22 @@ export function AtomsBanners() {
   );
 }
 
+/** Per-folder cache of the last known `atom.create` answer so switching views never flickers `+ New` or shifts `ⓘ`. */
+const canMakeCache = new Map<string, boolean>();
+onSignOutClean(() => canMakeCache.clear());
+
 /** MK1 to MK3: New folder permission check and modal sheet for the active folder. */
 export function useNewFolder(path: readonly AtomSeen[]) {
   const folder = path.at(-1);
   const makeable = makeableIn(path);
   const held = useHeld(makeable ? folder?.id : undefined, ["atom.create"]);
+  if (folder !== undefined && held["atom.create"] !== undefined) {
+    canMakeCache.set(folder.id, held["atom.create"]);
+  }
   const open = folder !== undefined && sheetOpen.value?.sheet === "new" && sheetOpen.value.of === folder.id;
   const setOpen = (yes: boolean) => (sheetOpen.value = yes && folder !== undefined ? { sheet: "new", of: folder.id } : null);
-  const may = makeable && held["atom.create"] === true;
+  const resolved = held["atom.create"] ?? (folder !== undefined ? canMakeCache.get(folder.id) : undefined);
+  const may = makeable && resolved === true;
   const sheet =
     open && folder !== undefined ? (
       <NewFolderSheet
@@ -258,6 +268,15 @@ export function AtomsBar({
   const infoActive = infoActiveProp ?? isInfoPanelOpen();
   const toggleInfo = onToggleInfo ?? toggleInfoPanel;
 
+  // Keep keyboard focus on the activated view button when the newly mounted view's AtomsBar renders (radio-group feel).
+  useEffect(() => {
+    const targetView = pendingFocusViewBtn.value;
+    if (targetView === null || targetView !== atomsView.value) return;
+    pendingFocusViewBtn.value = null;
+    const btn = document.querySelector<HTMLElement>(`.view-switch-btn[data-view="${CSS.escape(targetView)}"]`);
+    btn?.focus({ preventScroll: true });
+  }, []);
+
   return (
     <>
       <TopBar
@@ -278,7 +297,7 @@ export function AtomsBar({
                     aria-label={mode.label}
                     title={mode.label}
                     aria-pressed={active ? "true" : "false"}
-                    onClick={() => switchAtomsView(mode.id)}
+                    onClick={e => switchAtomsView(mode.id, { focusViewBtn: e.detail === 0 })}
                   >
                     {mode.icon()}
                     {showLabel ? <span class="view-switch-label">{mode.label}</span> : null}

@@ -9,27 +9,32 @@ import { firstLevel, levels, mineOnly } from "./first-level";
 import { sameAtom, scheduleRefresh } from "./live";
 import { mergeWay, nearestSurviving, refreshWay } from "./live-sync";
 import { nameOf } from "./names";
-import { asking, closeShownFrameImmediate, deletedWhileEditing, me, notice, opened, place, way, type App, type AtomSeen } from "./state";
+import { asking, atomsStoreHooks, changedWhileReading, closeShownFrameImmediate, deletedWhileEditing, me, notice, opened, place, way, type App, type AtomSeen } from "./state";
 import { asWords } from "./wording";
 import { appGone, VIEW_GONE } from "./common-words";
 
 let pendingOpenedAtom = false;
+let pendingOpenedSelf = false;
 let pendingOpenedApps = false;
 
 /** Forgets what an open app was to be checked for, on signing out. */
 export function forgetOpened(): void {
   pendingOpenedAtom = false;
+  pendingOpenedSelf = false;
   pendingOpenedApps = false;
 }
 
 /** Handles live edits, removal, and app revocation while an app is open in its frame (LV7, SH16). */
-export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean): void {
+export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean, hitSelf = false): void {
   if (wantAtom) pendingOpenedAtom = true;
+  if (hitSelf) pendingOpenedSelf = true;
   if (wantApps) pendingOpenedApps = true;
   scheduleRefresh("opened", async () => {
     const checkAtom = pendingOpenedAtom;
+    const checkSelf = pendingOpenedSelf;
     const checkApps = pendingOpenedApps;
     pendingOpenedAtom = false;
+    pendingOpenedSelf = false;
     pendingOpenedApps = false;
     const cur = opened.value;
     if (me.value?.id !== who || cur === null) return;
@@ -48,11 +53,16 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean)
     const closeGoneAtom = async () => {
       // Embedded frame inside Explorer / Open / PhoneRead:
       // - While actively editing, NEVER tear down the editor frame or discard typed text; raise warning banner.
-      // - While reading, `atoms-store.ts` moves choice to the surviving neighbour without stepping out of the folder.
+      // - While reading, tear down the frame immediately (LV7, SH11) and let Atoms store move choice or show no-app.
       if (still.embedded === true) {
         if (still.mode === "edit") {
           deletedWhileEditing.value = atomId;
+          return;
         }
+        closeShownFrameImmediate();
+        opened.value = null;
+        changedWhileReading.value = null;
+        atomsStoreHooks.onEmbeddedGone?.(still.atom);
         return;
       }
       // SH11, LV7: dispose the standalone frame immediately once atom removal/revocation is confirmed.
@@ -101,7 +111,15 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean)
         const match = listedApps.data.apps.find(a => a.id === appId);
         if (match === undefined) {
           // SH16, LV7: app revoked, withdrawn, or no longer opens this atom's type.
-          leaveRevokedApp(freshAtom, appGone(asWords(still.app.name)));
+          const msg = appGone(asWords(still.app.name));
+          if (still.embedded === true) {
+            closeShownFrameImmediate();
+            opened.value = null;
+            changedWhileReading.value = null;
+            atomsStoreHooks.onEmbeddedAppRevoked?.(freshAtom, msg);
+            return;
+          }
+          leaveRevokedApp(freshAtom, msg);
           return;
         }
         freshApp = match;
@@ -111,9 +129,28 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean)
     // Update atom/app/back metadata in place while keeping the exact same `frame` and `token` (no iframe reload, LV7).
     const parentInWay = way.value.length >= 2 && way.value.at(-1)?.id === freshAtom.id ? way.value.at(-2) : undefined;
     const freshBack = still.back === nameOf(still.atom) ? nameOf(freshAtom) : parentInWay !== undefined ? nameOf(parentInWay) : still.back;
-    if (!sameAtom(still.atom, freshAtom) || !sameAtom(still.app, freshApp) || still.back !== freshBack) {
-      opened.value = { ...still, atom: freshAtom, app: freshApp, back: freshBack };
+    const revisionChanged =
+      checkAtom &&
+      still.embedded === true &&
+      still.mode === "read" &&
+      ((still.frameRevision !== undefined && freshAtom.revision !== undefined && freshAtom.revision !== still.frameRevision) ||
+        (still.frameRevision === undefined &&
+          (checkSelf || (still.frameUpdatedAt !== undefined && freshAtom.updated_at !== undefined && freshAtom.updated_at !== still.frameUpdatedAt))));
+    const nextFrameRev =
+      still.frameRevision === undefined && !revisionChanged && freshAtom.revision !== undefined
+        ? freshAtom.revision
+        : still.frameRevision;
+    if (
+      !sameAtom(still.atom, freshAtom) ||
+      !sameAtom(still.app, freshApp) ||
+      still.back !== freshBack ||
+      nextFrameRev !== still.frameRevision
+    ) {
+      opened.value = { ...still, atom: freshAtom, app: freshApp, back: freshBack, frameRevision: nextFrameRev };
       syncDocumentTitle();
+    }
+    if (revisionChanged) {
+      atomsStoreHooks.onReadRevision?.(freshAtom);
     }
   });
 }

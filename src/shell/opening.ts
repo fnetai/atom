@@ -12,7 +12,7 @@ import { readable } from "./kinds";
 import { onLiveNotice } from "./live";
 import { nameOf } from "./names";
 import { scrolled } from "./panes";
-import { asking, frameLeft, me, opened, registerFrameHooks, way, type App, type AtomSeen, type OpenMode } from "./state";
+import { asking, changedWhileReading, frameLeft, markFrameInteracted, me, opened, registerFrameHooks, way, type App, type AtomSeen, type OpenMode } from "./state";
 import { asWords } from "./wording";
 import { appGone, said } from "./words";
 
@@ -71,13 +71,14 @@ export async function openEmbedded(
   mode: OpenMode = "read",
   consent?: string,
   still?: () => boolean,
+  preserveOpenedAt?: number,
 ): Promise<{ ok: true } | { unconsented: true } | { error: string } | { stale: true }> {
   const who = me.value?.id ?? null;
   if (who === null) return { stale: true };
   const seq = ++openSeq;
   const list = way.value.at(-1);
   const back = list !== undefined && list.id !== atom.id ? nameOf(list) : app.builtin === true ? "Info" : nameOf(atom);
-  const res = await openCore(app, atom, back, seq, consent, mode, true, still);
+  const res = await openCore(app, atom, back, seq, consent, mode, true, still, preserveOpenedAt);
   if (seq !== openSeq || me.value?.id !== who || (still && !still())) return { stale: true };
   return res;
 }
@@ -140,6 +141,7 @@ async function openCore(
   mode: OpenMode,
   embedded: boolean,
   still?: () => boolean,
+  preserveOpenedAt?: number,
 ): Promise<{ ok: true } | { unconsented: true } | { error: string } | { stale: true }> {
   const who = me.value?.id ?? null;
   if (who === null) return { stale: true };
@@ -177,6 +179,8 @@ async function openCore(
         ? { at: (draftRaw as { at: string }).at }
         : null;
     frameLeft.value = null;
+    changedWhileReading.value = null;
+    markFrameInteracted(false);
     opened.value = {
       app,
       atom,
@@ -188,6 +192,9 @@ async function openCore(
       builtin: answer.data.builtin === true,
       draft,
       embedded,
+      frameRevision: atom.revision,
+      frameUpdatedAt: atom.updated_at,
+      openedAt: preserveOpenedAt ?? Date.now(),
     };
     return { ok: true };
   }

@@ -1,9 +1,9 @@
-// The inspector (UX10, UX13, UX14, UX17, MK8, FL1): sticky header + Open in / Open with…,
-// MK8 actions (Rename, Move to…), Content section (`doc`/`config` fields + quiet "Show source",
-// always alongside Open in), Info section (human essentials first — Kind, Path, Changed/Updated by
-// omitted on folders, Created/Created by, "by an agent" AG12, Owner, plain-word Permissions — then
-// quieter technical ID, raw Type, and Revision), and destructive Delete at the foot. Listed-not-got
-// atoms (W7) show minimal Info alone.
+// The inspector (UX10, UX13, UX14, UX17, MK8, FL1): sticky header + Open / Read in Explorer /
+// Open with…, MK8 actions (Rename, Move to…), Content section (user doc/config fields, hiding raw
+// file doc.text), Info section (Kind, Path, Changed/Updated by including folders when known, Owner,
+// plain-word Permissions), closed "More" disclosure (Created/Created by, ID, Type, Revision, plus
+// Show source on folders), destructive Delete at the foot, and quiet Show source last on non-file
+// documents (omitted on atom.file*). Listed-not-got atoms (W7) show minimal Info alone.
 
 import type { ComponentType } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -271,7 +271,7 @@ export function Inspector({
     ...(others.length > 0 ? ["inspector:others"] : []),
   ];
   useListFocus(article, controlIds, focusViewTitle);
-  const isFileAtom = shown.type.startsWith("atom.file.");
+  const isFileAtom = shown.type === "atom.file" || shown.type.startsWith("atom.file.");
   // Omit kernel keys and raw file `text` body from Content fields so the info panel stays crisp.
   const fields = Object.entries(shown.doc ?? {}).filter(([key]) => !KERNEL_DOC_KEYS.has(key) && !(isFileAtom && key === "text"));
   const configEntries = shown.config && typeof shown.config === "object" ? Object.entries(shown.config) : [];
@@ -512,9 +512,23 @@ export function Inspector({
             ) : null}
           </dl>
         ) : null}
+        {/* Technical folder source lives under "More" alongside ID, Type, and Revision. */}
+        {more && folder && got && shown.doc !== undefined ? (
+          <div class="source-part">
+            <Button kind="quiet" expanded={source} onClick={() => showSource(!source)}>
+              {source ? "Hide source" : "Show source"}
+            </Button>
+            {source ? (
+              <pre class="source" dir="ltr">
+                {sourceText}
+              </pre>
+            ) : null}
+          </div>
+        ) : null}
       </div>
-      {/* UX17: Show source last without a Content heading on non-file atoms; omitted for files. */}
-      {got && shown.doc !== undefined && !isFileAtom ? (
+      {actions.danger}
+      {/* UX17: Show source last without a Content heading on non-file documents; omitted for files and moved under More for folders. */}
+      {!folder && got && shown.doc !== undefined && !isFileAtom ? (
         <div class="source-part">
           <Button kind="quiet" expanded={source} onClick={() => showSource(!source)}>
             {source ? "Hide source" : "Show source"}
@@ -526,7 +540,6 @@ export function Inspector({
           ) : null}
         </div>
       ) : null}
-      {actions.danger}
       {actions.sheets}
       {choosing ? (
         <Sheet title="Open with" shown cancel="Cancel" onClose={() => choose(false)}>

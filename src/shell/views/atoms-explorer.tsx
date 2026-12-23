@@ -14,6 +14,7 @@ import {
   getFolderEntry,
   loadMoreFolder,
   openAtom,
+  pendingFocusChosen,
   scheduleExplorerContent,
   selectAtom,
   showTooManySortNotice,
@@ -28,7 +29,7 @@ import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kind
 import { nameOf } from "../names";
 import { atomsOrder, showSystemAtoms } from "../prefs";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../protected";
-import { chosenAtom, chosenId, way, type AtomSeen } from "../state";
+import { chosenAtom, chosenId, embeddedExplorerActive, way, type AtomSeen } from "../state";
 import { Banner, Button, Waiting } from "../ui/components";
 import { AtomKindIcon } from "../ui/icons";
 import { explorerCanSplit, finePointer } from "../ui/layout";
@@ -69,7 +70,16 @@ type TreeNode = TreeAtomNode | TreeMoreNode | TreeLoadingNode;
 
 export function AtomsExplorer() {
   const treeScrollRef = useRef<HTMLDivElement>(null);
+  const pendingMoreAdvanceRef = useRef<{ folderId: string; afterAtomId: string } | null>(null);
   const [narrowTreeOpen, setNarrowTreeOpen] = useState(false);
+
+  // Track active Explorer mount so `address.ts` keeps embedded frames only while Explorer stays active (SH8, SH10).
+  useEffect(() => {
+    embeddedExplorerActive.value = true;
+    return () => {
+      embeddedExplorerActive.value = false;
+    };
+  }, []);
 
   const lv = levels.value;
   const order = atomsOrder.value;
@@ -268,6 +278,19 @@ export function AtomsExplorer() {
 
     if (event.key === "ArrowDown") {
       event.preventDefault();
+      const nextNode = nodes[idx + 1];
+      if (nextNode !== undefined && (nextNode.kind === "more" || nextNode.kind === "loading")) {
+        // Load the next page of this folder in place rather than jumping over unloaded files to the next sibling folder.
+        const folderId = nextNode.kind === "more" ? nextNode.folderId : (cur.parent?.id ?? "");
+        if (nextNode.kind === "more" && !nextNode.loadingMore) {
+          void loadMoreFolder(nextNode.folderId);
+        }
+        if (folderId !== "") {
+          pendingMoreAdvanceRef.current = { folderId, afterAtomId: cur.atom.id };
+        }
+        return;
+      }
+      pendingMoreAdvanceRef.current = null;
       for (let i = idx + 1; i < nodes.length; i++) {
         if (nodes[i]!.kind === "atom") {
           focusNodeIndex(i, false);
@@ -358,9 +381,81 @@ export function AtomsExplorer() {
     rootEntry.atoms.length === 0 &&
     rootEntry.next === null;
 
+  // Complete pending ArrowDown across a mid-tree "more" row as soon as the new page arrives.
+  useEffect(() => {
+    const pending = pendingMoreAdvanceRef.current;
+    if (pending === null) return;
+    const afterIdx = nodes.findIndex(n => n.kind === "atom" && n.atom.id === pending.afterAtomId);
+    if (afterIdx === -1) {
+      pendingMoreAdvanceRef.current = null;
+      return;
+    }
+    const nextNode = nodes[afterIdx + 1];
+    if (nextNode === undefined) {
+      pendingMoreAdvanceRef.current = null;
+      return;
+    }
+    if (nextNode.kind === "more" || nextNode.kind === "loading") {
+      return;
+    }
+    pendingMoreAdvanceRef.current = null;
+    focusNodeIndex(afterIdx + 1, false);
+  }, [nodes]);
+
+  // Restore keyboard focus to the chosen tree row after view switch, Space from Columns/List/Tiles, Back from Open, or reload.
+  useEffect(() => {
+    if (!pendingFocusChosen.value || treeHidden || nodes.length === 0) return;
+    const targetIdx = activeIdx >= 0 ? activeIdx : nodes.findIndex(n => n.kind === "atom");
+    if (targetIdx < 0) return;
+    const node = nodes[targetIdx];
+    if (node === undefined || node.kind !== "atom") return;
+    pendingFocusChosen.value = false;
+    const scrollEl = treeScrollRef.current;
+    if (scrollEl !== null) {
+      const top = targetIdx * rowHeight;
+      const bottom = top + rowHeight;
+      if (top < scrollEl.scrollTop || bottom > scrollEl.scrollTop + scrollEl.clientHeight) {
+        scrollEl.scrollTop = Math.max(0, top - Math.floor(scrollEl.clientHeight / 3));
+      }
+    }
+    const tryFocus = () => {
+      const el = treeScrollRef.current?.querySelector<HTMLElement>(`[data-tree-id="${CSS.escape(node.atom.id)}"]`);
+      if (el !== null && el !== undefined) {
+        el.focus({ preventScroll: true });
+        return true;
+      }
+      return false;
+    };
+    if (!tryFocus()) requestAnimationFrame(() => tryFocus());
+  }, [pendingFocusChosen.value, activeId, activeIdx, nodes.length, treeHidden]);
+
+  // Dismiss narrow overlay tree on Escape and restore focus to the tree toggle button.
+  useEffect(() => {
+    if (canSplit || !narrowTreeOpen) return;
+    const onEsc = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setNarrowTreeOpen(false);
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>("[data-tree-toggle]")?.focus({ preventScroll: true });
+      });
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, [canSplit, narrowTreeOpen]);
+
   const handleToggleTree = () => {
     if (canSplit) treeFolded.value = !treeFolded.value;
     else setNarrowTreeOpen(v => !v);
+  };
+
+  const onTreeVisibleRangeChange = (start: number, end: number) => {
+    for (let i = start; i <= end && i < nodes.length; i++) {
+      const n = nodes[i];
+      if (n?.kind === "more" && !n.loadingMore) {
+        void loadMoreFolder(n.folderId);
+      }
+    }
   };
 
   const onTreeNearEnd = () => {
@@ -377,6 +472,9 @@ export function AtomsExplorer() {
       {tooManyFolder ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
       {making.sheet}
       <div class={canSplit ? "atoms-explorer" : "atoms-explorer narrow-split"}>
+        {!treeHidden && !canSplit ? (
+          <div class="explorer-tree-scrim" onClick={() => setNarrowTreeOpen(false)} aria-hidden="true" />
+        ) : null}
         {!treeHidden ? (
           <aside class={canSplit ? "explorer-tree-pane" : "explorer-tree-pane overlay"} aria-label="Folders and files">
             {lv === null || (rootEntry?.loading === true && nodes.length === 0) ? (
@@ -394,6 +492,7 @@ export function AtomsExplorer() {
                 scrollRef={treeScrollRef}
                 focusedIndex={activeIdx >= 0 ? activeIdx : undefined}
                 onNearEnd={onTreeNearEnd}
+                onVisibleRangeChange={onTreeVisibleRangeChange}
                 onKeyDown={onTreeKeyDown}
                 renderRow={(node, idx) => {
                   if (node.kind === "loading") {

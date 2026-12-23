@@ -5,24 +5,30 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
+  changedWhileReading,
   contentState,
+  currentFolderAtoms,
   deletedWhileEditing,
+  ensureFolderLoaded,
+  foldersVersion,
   leaveOpenSurface,
   openContentMode,
   scheduleExplorerContent,
   selectAtom,
+  siblingNavOf,
 } from "../atoms-store";
 import { plainShown } from "../changing";
 import { detachBox, mountOpened } from "../frame-host";
 import { isFolder } from "../kinds";
 import { nameOf, rowByOf } from "../names";
 import { openIn } from "../opening";
-import { frameLeft, opened, way, type AtomSeen } from "../state";
+import { chosenAtom, frameLeft, opened, way, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, Empty, Pane, Waiting } from "../ui/components";
 import { ChevronDownIcon, ChevronUpIcon, TreeToggleIcon } from "../ui/icons";
 import { columns } from "../ui/layout";
 import { asWords } from "../wording";
 import { saidWhen } from "../when";
+import { AtomsBanners, AtomsBar, AtomsInfoPanel, activeFolderPath, useNewFolder } from "./atoms-chrome";
 import { Inspector } from "./inspector";
 
 export interface AtomsContentProps {
@@ -140,13 +146,14 @@ export function AtomsContent({
 
   const folder = isFolder(atom);
   const whenText = atom.updated_at ? saidWhen(atom.updated_at) : "";
-  const byText = rowByOf(atom.updated_by, atom.updated_via);
+  const byText = plainShown(rowByOf(atom.updated_by, atom.updated_via));
   const metaText = whenText && byText ? `${whenText}, ${byText}` : whenText;
   const showEdit = open !== null && open.mode === "read" && open.can_edit === true && !left;
   const showDone = open !== null && open.mode === "edit" && open.app.grants.includes("atom.get") && !left;
   const showDraftNotice = open !== null && open.mode === "read" && open.draft !== null && open.draft !== undefined && !left;
+  const showChangedNotice = open !== null && open.mode === "read" && changedWhileReading.value === atom.id && !left;
   const wideBar = columns.value;
-  const parentName = backLabel ?? (way.value.at(-1) ? nameOf(way.value.at(-1)!) : "Atoms");
+  const parentName = plainShown(backLabel ?? (way.value.at(-1) ? nameOf(way.value.at(-1)!) : "Atoms"));
 
   return (
     <div class="explorer-content" data-print="">
@@ -155,12 +162,15 @@ export function AtomsContent({
           {openSurface ? (
             <button type="button" class="explorer-back" onClick={leaveOpenSurface} aria-label={`Back to ${parentName}`}>
               <Chevron left />
-              <span>{parentName}</span>
+              <span>
+                <bdi dir="auto">{parentName}</bdi>
+              </span>
             </button>
           ) : onToggleTree ? (
             <button
               type="button"
               class="atoms-tool-btn"
+              data-tree-toggle=""
               aria-label={treeHidden ? "Show tree" : "Hide tree"}
               title={treeHidden ? "Show tree" : "Hide tree"}
               aria-expanded={!treeHidden ? "true" : "false"}
@@ -217,8 +227,25 @@ export function AtomsContent({
           ) : null}
         </div>
       ) : null}
+      {showChangedNotice ? (
+        <div class="draft-bar" role="status">
+          <span class="draft-bar-text">This file has changed</span>
+          <button
+            type="button"
+            class="draft-bar-action"
+            disabled={busy}
+            onClick={() => void openContentMode(atom, "read")}
+          >
+            Show
+          </button>
+        </div>
+      ) : null}
       {open !== null && !isBuiltin ? (
-        <p class="band-note">{`${open.app.scope} ${open.app.version} · in “${open.atom.name}” · avioos never asks you to sign in inside an app`}</p>
+        <p class="band-note">
+          {`${open.app.scope} ${open.app.version} · in “`}
+          <bdi dir="auto">{plainShown(open.atom.name)}</bdi>
+          {"” · avioos never asks you to sign in inside an app"}
+        </p>
       ) : null}
       {deletedWhileEditing.value === atom.id ? (
         <Banner tone="failure">This file was deleted. Copy your text before leaving.</Banner>
@@ -265,5 +292,47 @@ export function AtomsContent({
         )}
       </div>
     </div>
+  );
+}
+
+/** Desktop/Tablet Open surface: identical to Explorer's right pane with the tree put away. */
+export function AtomsOpenSurface() {
+  const path = way.value;
+  const folder = path.at(-1) ?? null;
+  const target = chosenAtom.value;
+  void foldersVersion.value;
+
+  useEffect(() => {
+    if (folder !== null) void ensureFolderLoaded(folder.id);
+  }, [folder?.id]);
+
+  useEffect(() => {
+    if (target !== null) scheduleExplorerContent(target, true);
+  }, [target?.id]);
+
+  const { atoms } = currentFolderAtoms();
+  const fileSiblings = atoms.filter(a => !isFolder(a));
+  const { prev, next } = siblingNavOf(fileSiblings.length > 0 ? fileSiblings : atoms);
+  const folderPath = activeFolderPath(path);
+  const making = useNewFolder(folderPath);
+  const targetPath = target !== null ? [...folderPath, target] : folderPath;
+
+  return (
+    <>
+      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} />
+      <AtomsBanners />
+      {making.sheet}
+      <div class="atoms-explorer open-surface">
+        <AtomsContent
+          atom={target}
+          atomPath={targetPath}
+          prev={prev}
+          next={next}
+          openSurface
+          backLabel={folder !== null ? nameOf(folder) : "Atoms"}
+        />
+        <AtomsInfoPanel hideOpen />
+      </div>
+    </>
   );
 }

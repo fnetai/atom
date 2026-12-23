@@ -11,7 +11,7 @@ import { nameOf } from "./names";
 import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
-import { activity, activityTitle, asking, atomsOpen, cancelOpeningsIfLoaded, chosenApp, chosenAtom, chosenId, finding, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, vaultSecret, way, youAgent, youAgentTitle, type ActivityTab, type AtomSeen } from "./state";
+import { activity, activityTitle, asking, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, inspecting, looking, me, notice, opened, pendingFocusChosen, place, scrollTo, seeking, site, tries, vaultSecret, way, youAgent, youAgentTitle, type ActivityTab, type AtomSeen } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 
 /** A view an address says. */
@@ -267,20 +267,42 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
   finding.value = false;
   notice.value = null;
   if (view?.place !== "home") chosenApp.value = null;
+  const leavingOpen = atomsOpen.value && step.open !== true;
   if (view?.place !== "atoms") {
     chosenId.value = null;
     chosenAtom.value = null;
     atomsOpen.value = false;
+    changedWhileReading.value = null;
+    pendingFocusChosen.value = false;
+  } else if (
+    step.open !== true &&
+    step.about !== true &&
+    step.inside !== true &&
+    (leavingOpen || (now === 1 && typeof step.chosen === "string"))
+  ) {
+    // Restore keyboard focus to the chosen row after Back from Open or after a reload.
+    pendingFocusChosen.value = true;
   }
   if (step.app === undefined || opened.value?.app.id !== step.app) {
     if (step.app === undefined) {
-      const keepEmbedded = view?.place === "atoms" && (opened.value?.embedded === true || (opened.value === null && step.open === true));
+      // SH8, SH10: only keep an embedded frame alive when the destination still renders that
+      // embedded surface (entering Open/PhoneRead, or staying in Explorer on the same atom).
+      // Never retain a standalone `.app-view` (`embedded !== true`) when stepping back to a step without `app`.
+      const keepEmbedded =
+        opened.value?.embedded === true &&
+        view?.place === "atoms" &&
+        step.about !== true &&
+        step.inside !== true &&
+        !leavingOpen &&
+        (step.open === true || (embeddedExplorerActive.value && step.chosen === opened.value.atom.id));
       if (!keepEmbedded) {
         cancelOpeningsIfLoaded();
         opened.value = null;
+        changedWhileReading.value = null;
       }
     } else {
       opened.value = null;
+      changedWhileReading.value = null;
     }
   }
   if (view === null) {
@@ -435,6 +457,10 @@ let pendingFocus = false;
 /** Focuses the active view title once a lazy-loaded view mounts after navigation (UX4, SH4). */
 export function refocusPending(): void {
   if (!pendingFocus) return;
+  if (pendingFocusChosen.value) {
+    pendingFocus = false;
+    return;
+  }
   const target =
     document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title") ??
     document.querySelector<HTMLElement>(".main h1.top-bar-title");
@@ -450,7 +476,7 @@ export function refocusPending(): void {
  */
 function shown(first: boolean): void {
   syncDocumentTitle();
-  if (!first) {
+  if (!first && !pendingFocusChosen.value) {
     pendingFocus = true;
     setTimeout(refocusPending);
   } else {

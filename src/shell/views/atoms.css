@@ -73,8 +73,7 @@
 .atoms-tool-btn:focus-visible,
 .atoms-new-btn:focus-visible,
 .explorer-back:focus-visible,
-.explorer-action-btn:focus-visible,
-.explorer-draft-note:focus-visible {
+.explorer-action-btn:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: calc(-1 * var(--focus-ring));
 }
@@ -176,9 +175,18 @@
   background: var(--tree-bg);
   min-height: 0;
 }
+.explorer-tree-scrim {
+  position: absolute;
+  top: var(--explorer-bar);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  background: var(--scrim);
+}
 .explorer-tree-pane.overlay {
   position: absolute;
-  top: 0;
+  top: var(--explorer-bar);
   bottom: 0;
   left: 0;
   z-index: 4;
@@ -323,20 +331,6 @@
   color: var(--soft);
   white-space: nowrap;
 }
-.explorer-draft-note {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--toolbar-control);
-  padding: 0 var(--space-3);
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: var(--notice);
-  color: var(--ink);
-  font: inherit;
-  font-size: var(--text-caption);
-  white-space: nowrap;
-  cursor: pointer;
-}
 .explorer-action-btn {
   display: inline-flex;
   align-items: center;
@@ -397,8 +391,8 @@
 }
 .columns {
   flex: 0 1 auto;
-  max-width: calc(100% - var(--inspector-width));
-  max-width: round(down, calc(100% - var(--inspector-width)), var(--column-width));
+  max-width: max(var(--column-width), calc(100% - var(--inspector-width)));
+  max-width: max(var(--column-width), round(down, calc(100% - var(--inspector-width)), var(--column-width)));
   min-width: 0;
   display: flex;
   overflow-x: auto;
@@ -478,7 +472,7 @@
 }
 .inspector-pane {
   flex: 1 1 var(--inspector-width);
-  min-width: var(--inspector-width);
+  min-width: min(var(--inspector-width), calc(100% - var(--column-width)));
   border-left: var(--hairline) solid var(--line);
   background: var(--pane);
   overflow-y: auto;

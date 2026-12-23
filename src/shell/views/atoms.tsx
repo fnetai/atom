@@ -7,49 +7,67 @@ import type { ComponentType } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { refocusPending } from "../address";
 import {
-  currentFolderAtoms,
+  clearWalkTimers,
   ensureDraftMarks,
   ensureFolderLoaded,
   expandWayFolders,
   foldersVersion,
-  scheduleExplorerContent,
-  siblingNavOf,
   syncChosenFromCache,
 } from "../atoms-store";
 import { isFolder } from "../kinds";
-import { nameOf } from "../names";
+import { closeOpened } from "../opening";
 import { atomsView } from "../prefs";
-import { atomsOpen, chosenAtom, chosenId, openFind, seeking, way } from "../state";
-import { TopBar, Waiting } from "../ui/components";
+import { atomsOpen, changedWhileReading, chosenAtom, chosenId, openFind, opened, seeking, way } from "../state";
+import { Banner, TopBar, Waiting } from "../ui/components";
 import { atomsWide, sideBar } from "../ui/layout";
-import { AtomsBanners, AtomsBar, AtomsInfoPanel, activeFolderPath, useNewFolder } from "./atoms-chrome";
-import { AtomsContent } from "./atoms-content";
+import { NETWORK_FAILED } from "../common-words";
 
 function lazyPart(load: () => Promise<ComponentType>): ComponentType {
   let cached: ComponentType | null = null;
   let pending: Promise<ComponentType> | null = null;
   return function LazyAtomsPart() {
     const [Comp, setComp] = useState<ComponentType | null>(() => cached);
+    const [failed, setFailed] = useState(false);
+    const [attempt, setAttempt] = useState(0);
     useEffect(() => {
       if (cached !== null) {
         if (Comp === null) setComp(() => cached);
         return;
       }
-      pending ??= load().then(c => {
-        cached = c;
-        return c;
-      });
+      setFailed(false);
+      pending ??= load().then(
+        c => {
+          cached = c;
+          return c;
+        },
+        err => {
+          pending = null;
+          throw err;
+        },
+      );
       let gone = false;
-      void pending.then(c => {
-        if (!gone) setComp(() => c);
-      });
+      void pending.then(
+        c => {
+          if (!gone) setComp(() => c);
+        },
+        () => {
+          if (!gone) setFailed(true);
+        },
+      );
       return () => {
         gone = true;
       };
-    }, []);
+    }, [attempt]);
     useEffect(() => {
       if (Comp !== null) refocusPending();
     }, [Comp]);
+    if (failed) {
+      return (
+        <Banner tone="failure" action={{ label: "Try again", onClick: () => setAttempt(a => a + 1) }}>
+          {NETWORK_FAILED}
+        </Banner>
+      );
+    }
     return Comp !== null ? <Comp /> : <Waiting />;
   };
 }
@@ -59,58 +77,28 @@ const AtomsColumns = lazyPart(() => import("./atoms-columns").then(m => m.AtomsC
 const AtomsList = lazyPart(() => import("./atoms-list").then(m => m.AtomsList));
 const AtomsTiles = lazyPart(() => import("./atoms-tiles").then(m => m.AtomsTiles));
 const AtomsPhone = lazyPart(() => import("./atoms-phone").then(m => m.AtomsPhone));
-
-/** Desktop/Tablet Open surface: identical to Explorer's right pane with the tree put away. */
-function AtomsOpenSurface() {
-  const path = way.value;
-  const folder = path.at(-1) ?? null;
-  const target = chosenAtom.value;
-  void foldersVersion.value;
-
-  useEffect(() => {
-    if (folder !== null) void ensureFolderLoaded(folder.id);
-  }, [folder?.id]);
-
-  useEffect(() => {
-    if (target !== null) scheduleExplorerContent(target, true);
-  }, [target?.id]);
-
-  const { atoms } = currentFolderAtoms();
-  const fileSiblings = atoms.filter(a => !isFolder(a));
-  const { prev, next } = siblingNavOf(fileSiblings.length > 0 ? fileSiblings : atoms);
-  const folderPath = activeFolderPath(path);
-  const making = useNewFolder(folderPath);
-  const targetPath = target !== null ? [...folderPath, target] : folderPath;
-
-  return (
-    <>
-      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} />
-      <AtomsBanners />
-      {making.sheet}
-      <div class="atoms-explorer open-surface">
-        <AtomsContent
-          atom={target}
-          atomPath={targetPath}
-          prev={prev}
-          next={next}
-          openSurface
-          backLabel={folder !== null ? nameOf(folder) : "Atoms"}
-        />
-        <AtomsInfoPanel hideOpen />
-      </div>
-    </>
-  );
-}
+const AtomsOpenSurface = lazyPart(() => import("./atoms-content").then(m => m.AtomsOpenSurface));
 
 export function Atoms() {
   const path = way.value;
   const cId = chosenId.value;
   const fVer = foldersVersion.value;
 
-  // Load draft marks once on entering Atoms.
+  // Load draft marks once on entering Atoms; clear walk/reload timers on unmount (DI14).
   useEffect(() => {
     void ensureDraftMarks();
+    return () => {
+      clearWalkTimers();
+    };
   }, []);
+
+  // SH8, SH10: narrowing desktop Explorer down to Phone list tears down any open embedded frame immediately.
+  useEffect(() => {
+    if (!atomsWide.value && !atomsOpen.value && opened.value?.embedded === true) {
+      closeOpened();
+      changedWhileReading.value = null;
+    }
+  }, [atomsWide.value, atomsOpen.value]);
 
   // Keep folders along `way` expanded & cached in the shared store.
   useEffect(() => {

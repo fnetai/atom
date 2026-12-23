@@ -76,7 +76,11 @@ async function signIn(): Promise<void> {
 }
 
 async function key(name: string, code: string, keyCode: number): Promise<void> {
-  await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: name, code, windowsVirtualKeyCode: keyCode });
+  if (name === "Enter") {
+    await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, windowsVirtualKeyCode: keyCode, text: "\r", unmodifiedText: "\r" });
+  } else {
+    await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: name, code, windowsVirtualKeyCode: keyCode });
+  }
   await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: name, code, windowsVirtualKeyCode: keyCode });
 }
 
@@ -438,14 +442,15 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`document.querySelector('.view-switch-btn[data-view="list"]') !== null`)).toBe(true);
     await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]').click()`);
     expect(await page!.until(`document.querySelector(".atoms-list-grid") !== null && document.querySelectorAll(".atoms-list-row").length >= 15`)).toBe(true);
-    // Load 6 pages (600 items) by scrolling down repeatedly, then scroll right to row-0550.txt and select it!
-    for (let step = 0; step < 8; step++) {
+    // Load 6 pages (600 items) by scrolling down repeatedly, reading live row height (36 px fine / 44 px coarse Linux CI).
+    const rowH = await page!.evaluate<number>(`document.querySelector(".atoms-list-row")?.getBoundingClientRect().height || 44`);
+    for (let step = 0; step < 12; step++) {
       await page!.evaluate(`(() => { const g = document.querySelector(".atoms-list-grid"); g.scrollTop = g.scrollHeight; })()`);
       // timer-wait: allow next virtualized light page to load while scrolling past page 5
       await Bun.sleep(150);
-      if (await page!.evaluate<boolean>(`document.querySelector(".atoms-list-grid").scrollHeight >= 21000`)) break;
+      if (await page!.evaluate<boolean>(`document.querySelector(".atoms-list-grid").scrollHeight >= ${Math.ceil(580 * rowH)}`)) break;
     }
-    await page!.evaluate(`document.querySelector(".atoms-list-grid").scrollTop = 550 * 36`);
+    await page!.evaluate(`document.querySelector(".atoms-list-grid").scrollTop = ${Math.round(550 * rowH)}`);
     expect(await page!.until(`[...document.querySelectorAll(".atoms-list-row .list-name-text")].some(e => e.textContent?.trim() === "row-0550.txt")`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll(".atoms-list-row")].find(r => r.querySelector(".list-name-text")?.textContent?.trim() === "row-0550.txt").click()`);
     const beforeScroll = await page!.evaluate<number>(`document.querySelector(".atoms-list-grid").scrollTop`);
@@ -549,14 +554,203 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     for (let i = 41; i <= 55; i++) {
       const targetName = `md-${String(i).padStart(3, "0")}.md`;
       const beforeOpens = await page!.evaluate<number>(`window.__openCount`);
+      const prevSrc = await page!.evaluate<string>(`document.querySelector("iframe.app-frame")?.src ?? ""`);
       const t0 = performance.now();
       await key("ArrowDown", "ArrowDown", 40);
-      expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === ${JSON.stringify(targetName)} && window.__openCount > ${beforeOpens} && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === ${JSON.stringify(targetName)} && window.__openCount > ${beforeOpens} && document.querySelector("iframe.app-frame") !== null && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(prevSrc)}`)).toBe(true);
       samples.push(performance.now() - t0);
     }
     samples.sort((a, b) => a - b);
     const p95 = samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.95))]!;
     // Includes 60 ms rest debounce + /open round-trip + frame mount; must stay well under 400 ms even under load.
     expect(p95).toBeLessThan(400);
+  }, 60_000);
+
+  test("mid-tree pagination: ArrowDown in a 200-item folder followed by sibling folders loads page 2 and lands on item 100 without skipping", async () => {
+    await setViewport(1280, 800);
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    const midHost = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "MidTreeHost", type: "atom.folder" } })).body.id as Id;
+    const midFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: midHost, doc: { name: "Alpha200", type: "atom.folder" } })).body.id as Id;
+    const afterFolder1 = (await adminAsk("POST", "/api/v1/atoms", { parent_id: midHost, doc: { name: "BetaSibling", type: "atom.folder" } })).body.id as Id;
+    const afterFolder2 = (await adminAsk("POST", "/api/v1/atoms", { parent_id: midHost, doc: { name: "GammaSibling", type: "atom.folder" } })).body.id as Id;
+    await atom!.kernel.transaction(async tx => {
+      for (let i = 0; i < 120; i++) {
+        await tx.create(
+          { parent_id: midFolder, doc: { name: `n${String(i).padStart(3, "0")}.txt`, type: "atom.file.text", text: `file ${i}` } },
+          adminId,
+        );
+      }
+      await tx.create({ parent_id: afterFolder1, doc: { name: "after-1.txt", type: "atom.file.text", text: "1" } }, adminId);
+      await tx.create({ parent_id: afterFolder2, doc: { name: "after-2.txt", type: "atom.file.text", text: "2" } }, adminId);
+    });
+
+    await page!.go(`${origin}/atoms/${midHost}`);
+    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "Alpha200")`)).toBe(true);
+    // Expand Alpha200 (which has sibling folders BetaSibling and GammaSibling right after it).
+    await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "Alpha200").click()`);
+    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "n000.txt")`)).toBe(true);
+
+    // Jump to n098.txt via scroll + click, then press ArrowDown twice across the page-1 boundary ("more" row).
+    await page!.evaluate(`(() => {
+      const t = document.querySelector(".explorer-tree");
+      t.scrollTop = 92 * 30;
+    })()`);
+    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "n098.txt")`)).toBe(true);
+    await page!.evaluate(`(() => {
+      const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "n098.txt");
+      row.click();
+      row.focus();
+    })()`);
+    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "n098.txt"`)).toBe(true);
+    await key("ArrowDown", "ArrowDown", 40);
+    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "n099.txt"`)).toBe(true);
+    await key("ArrowDown", "ArrowDown", 40);
+    // Must load page 2 and land directly on n100.txt — never jump over n100..n119 onto BetaSibling!
+    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "n100.txt"`)).toBe(true);
+    expect(await page!.evaluate<string | null>(`document.activeElement?.querySelector?.(".tree-name")?.textContent?.trim() ?? null`)).toBe("n100.txt");
+  }, 60_000);
+
+  test("live reading reload: auto-swaps via spare frame within 10 s (throttled to <= 1 per 2 s); after frame interaction shows 'This file has changed' + 'Show'; never swaps while editing", async () => {
+    await setViewport(1280, 800);
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+
+    const evalInAppFrame = async <T>(expression: string): Promise<T> => {
+      const shownSrc = await page!.evaluate<string | null>(`document.querySelector("iframe.app-frame")?.src ?? null`);
+      if (!shownSrc) throw new Error("No shown sandboxed app iframe found");
+      const { targetInfos } = (await page!.send("Target.getTargets")) as { targetInfos: Array<{ targetId: string; type: string; url: string }> };
+      const iframeTarget = targetInfos.find(t => t.type === "iframe" && t.url === shownSrc);
+      if (iframeTarget) {
+        const { sessionId } = (await page!.send("Target.attachToTarget", { targetId: iframeTarget.targetId, flatten: true })) as { sessionId: string };
+        try {
+          const res = (await page!.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId)) as { result?: { value: T } };
+          return res.result!.value;
+        } finally {
+          await page!.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+        }
+      }
+      const tree = (await page!.send("Page.getFrameTree")) as { frameTree: { childFrames?: Array<{ frame: { id: string; url: string } }> } };
+      const appFrame = (tree.frameTree.childFrames ?? []).find(f => f.frame.url === shownSrc);
+      if (!appFrame) throw new Error("No sandboxed app iframe found");
+      const world = (await page!.send("Page.createIsolatedWorld", { frameId: appFrame.frame.id, worldName: "test-probe", grantUniveralAccess: false })) as { executionContextId: number };
+      const res = (await page!.send("Runtime.evaluate", { contextId: world.executionContextId, expression, returnByValue: true, awaitPromise: true })) as { result?: { value: T } };
+      return res.result!.value;
+    };
+    const untilInAppFrame = async (pred: string, timeoutMs = 6000): Promise<boolean> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        try {
+          if (await evalInAppFrame<boolean>(`Boolean(${pred})`)) return true;
+        } catch {}
+        // timer-wait: poll sandboxed iframe DOM for updated content after live swap
+        await Bun.sleep(40);
+      }
+      return false;
+    };
+
+    const liveFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: ids.notes, doc: { name: "aaa-live-read.txt", type: "atom.file.text", text: "version one" } })).body.id as Id;
+    const watchesBefore = atom!.watch.watchCount;
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "aaa-live-read.txt")`)).toBe(true);
+    const deadline = Date.now() + 5000;
+    while (atom!.watch.watchCount < watchesBefore + 1 && Date.now() < deadline) {
+      // timer-wait: wait for initial WS watch handshake
+      await Bun.sleep(25);
+    }
+    const watchesBeforeClick = atom!.watch.watchCount;
+    await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-live-read.txt").click()`);
+    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "aaa-live-read.txt" && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+    expect(await untilInAppFrame(`(document.body?.innerText ?? "").includes("version one")`)).toBe(true);
+    const watchDeadline = Date.now() + 5000;
+    while (atom!.watch.watchCount < watchesBeforeClick + 1 && Date.now() < watchDeadline) {
+      // timer-wait: wait for debounced WS watch update including liveFile
+      await Bun.sleep(25);
+    }
+    const srcV1 = await page!.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
+
+    // 1. Agent edits file while shown uninteracted (< 10 s): frame silently swaps and displays "version two".
+    expect((await adminAsk("PATCH", `/api/v1/atoms/${liveFile}`, { doc: { name: "aaa-live-read.txt", type: "atom.file.text", text: "version two" } })).status).toBe(200);
+    expect(await page!.until(`document.querySelector("iframe.app-frame")?.src && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(srcV1)}`)).toBe(true);
+    expect(await untilInAppFrame(`(document.body?.innerText ?? "").includes("version two")`)).toBe(true);
+    const srcV2 = await page!.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
+
+    // 2. Click inside the reading iframe (simulating user interaction), then agent edits to "version three":
+    //    must NOT auto-swap; instead shows "This file has changed" + "Show" in the bar, and clicking "Show" updates it!
+    const rect = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector("iframe.app-frame").getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + 40) }; })()`);
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: rect.x, y: rect.y, button: "left", clickCount: 1 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: rect.x, y: rect.y, button: "left", clickCount: 1 });
+    // timer-wait: allow window blur event from focusing sandboxed iframe to propagate
+    await Bun.sleep(80);
+    expect((await adminAsk("PATCH", `/api/v1/atoms/${liveFile}`, { doc: { name: "aaa-live-read.txt", type: "atom.file.text", text: "version three" } })).status).toBe(200);
+    expect(await page!.until(`document.querySelector(".draft-bar .draft-bar-text")?.textContent === "This file has changed" && document.querySelector(".draft-bar .draft-bar-action")?.textContent === "Show"`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.querySelector("iframe.app-frame").src`)).toBe(srcV2);
+    await page!.evaluate(`document.querySelector(".draft-bar .draft-bar-action").click()`);
+    expect(await page!.until(`document.querySelector("iframe.app-frame")?.src !== ${JSON.stringify(srcV2)}`)).toBe(true);
+    expect(await untilInAppFrame(`(document.body?.innerText ?? "").includes("version three")`)).toBe(true);
+
+    // 3. While actively editing, a remote edit never auto-swaps or shows "This file has changed".
+    await page!.evaluate(`[...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit").click()`);
+    expect(await page!.until(`[...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Done")`)).toBe(true);
+    const editSrc = await page!.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
+    expect((await adminAsk("PATCH", `/api/v1/atoms/${liveFile}`, { doc: { name: "aaa-live-read.txt", type: "atom.file.text", text: "version four" } })).status).toBe(200);
+    // timer-wait: confirm active edit frame stays untouched across live update window
+    await Bun.sleep(450);
+    expect(await page!.evaluate<string>(`document.querySelector("iframe.app-frame").src`)).toBe(editSrc);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".draft-bar .draft-bar-text")?.textContent !== "This file has changed"`)).toBe(true);
+    await adminAsk("DELETE", `/api/v1/atoms/${liveFile}`);
+  }, 60_000);
+
+  test("keyboard focus survives mouse view switch, Space from Columns, Back from Open, and reload; keyboard view button keeps focus; folder Show source lives under More; leaving Open tears down iframe", async () => {
+    await setViewport(1280, 800);
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "columns", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`[...document.querySelectorAll(".col-row-name")].some(e => e.textContent?.trim() === "alpha.md")`)).toBe(true);
+
+    // Select alpha.md in Columns.
+    await page!.evaluate(`[...document.querySelectorAll(".col-row")].find(r => r.querySelector(".col-row-name")?.textContent?.trim() === "alpha.md").click()`);
+    expect(await page!.until(`document.querySelector(".col-row.selected .col-row-name")?.textContent?.trim() === "alpha.md"`)).toBe(true);
+
+    // 1. Mouse click on List view button -> focus moves to chosen row (alpha.md), so ArrowDown works immediately!
+    const listBtnPos = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector('.view-switch-btn[data-view="list"]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: listBtnPos.x, y: listBtnPos.y, button: "left", clickCount: 1 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: listBtnPos.x, y: listBtnPos.y, button: "left", clickCount: 1 });
+    expect(await page!.until(`document.activeElement?.getAttribute?.("data-list-id") === ${JSON.stringify(ids.md1)}`)).toBe(true);
+    await key("ArrowDown", "ArrowDown", 40);
+    expect(await page!.until(`document.querySelector(".atoms-list-row.selected .list-name-text")?.textContent?.trim() === "beta.md"`)).toBe(true);
+
+    // 2. Back to Columns via mouse click -> focus lands on beta.md; pressing Space opens Explorer with focus on beta.md!
+    const colBtnPos = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector('.view-switch-btn[data-view="columns"]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: colBtnPos.x, y: colBtnPos.y, button: "left", clickCount: 1 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: colBtnPos.x, y: colBtnPos.y, button: "left", clickCount: 1 });
+    expect(await page!.until(`document.activeElement?.getAttribute?.("data-col-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
+    await key(" ", "Space", 32);
+    expect(await page!.until(`document.querySelector(".atoms-explorer") !== null && document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
+
+    // 3. Reload -> focus returns to chosen row (beta.md) in Explorer without needing Tab!
+    await page!.reload();
+    expect(await page!.until(`document.querySelector(".atoms-explorer") !== null && document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
+
+    // 4. Open from List -> Back from Open tears down iframe (SH8/SH10) AND restores focus to chosen row!
+    const listBtnPos2 = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector('.view-switch-btn[data-view="list"]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: listBtnPos2.x, y: listBtnPos2.y, button: "left", clickCount: 1 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: listBtnPos2.x, y: listBtnPos2.y, button: "left", clickCount: 1 });
+    expect(await page!.until(`document.activeElement?.getAttribute?.("data-list-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
+    await key("Enter", "Enter", 13);
+    expect(await page!.until(`document.querySelector(".open-surface") !== null && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
+    await page!.evaluate(`document.querySelector(".explorer-back").click()`);
+    expect(await page!.until(`document.querySelector(".atoms-list-grid") !== null && document.querySelector("iframe.app-frame") === null && document.activeElement?.getAttribute?.("data-list-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
+
+    // 5. Activating a view button with the keyboard keeps focus on that button (radio-group behavior).
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="tiles"]').focus()`);
+    await key("Enter", "Enter", 13);
+    expect(await page!.until(`document.querySelector(".atoms-tiles-pane") !== null && document.activeElement?.getAttribute?.("data-view") === "tiles"`)).toBe(true);
+
+    // 6. Folder "Show source" lives inside "More" disclosure (not exposed before expanding More).
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="explorer"]').click()`);
+    expect(await page!.until(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
+    await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "Subfolder").click()`);
+    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "Subfolder" && document.querySelector(".explorer-info-wrap .inspector-more-part button") !== null`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`!document.querySelector(".explorer-info-wrap .source-part")`)).toBe(true);
+    await page!.evaluate(`document.querySelector(".explorer-info-wrap .inspector-more-part button").click()`);
+    expect(await page!.until(`document.querySelector(".explorer-info-wrap .inspector-more-part .source-part button")?.textContent === "Show source"`)).toBe(true);
   }, 60_000);
 });
