@@ -1150,6 +1150,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
       // 2. Desktop edit split preview at 1280px: zero broken words/numbers, zero page overflow.
       await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      expect(await page.until(`!!document.querySelector(".explorer-bar")`)).toBe(true);
       await clickEdit();
       expect(await waitUntil(() => evalInAppFrame<boolean>(`!!document.querySelector(".md-preview table")`))).toBe(true);
       const desktopMetrics = await evalInAppFrame<{
