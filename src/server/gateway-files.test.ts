@@ -945,7 +945,8 @@ describe("server: the gateway serves files", () => {
       }
       for (const name of names.slice(0, 4)) expect((await ask(`${name}.localhost`, "/", { on: small })).text).toBe(name);
       const busy = await ask("five.localhost", "/", { on: small });
-      expect({ status: busy.status, body: busy.body, wait: Number(busy.headers.get("retry-after")) > 590, cache: busy.headers.get("cache-control") }).toEqual({ status: 429, body: { error: "files.busy" }, wait: true, cache: "no-store" });
+      const busyRetry = Number(busy.headers.get("retry-after"));
+      expect({ status: busy.status, body: busy.body, wait: busyRetry > 590, cache: busy.headers.get("cache-control") }).toEqual({ status: 429, body: { error: "files.busy", wait: busyRetry }, wait: true, cache: "no-store" });
       // A path that names no file of it is answered the same: whether it does is known from what is unpacked (GW15).
       expect((await ask("five.localhost", "/nothing", { on: small })).status).toBe(429);
       expect((await ask("one.localhost", "/", { on: small })).text).toBe("one");

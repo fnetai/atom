@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Id } from "../../contract/model";
+import { MCP_REQUESTS_PER_MINUTE } from "./mcp/rate";
 import { escapeWireJson } from "../shared/shown";
 import { SAID } from "../shared/words";
 import { archive } from "./registry/files/testing";
@@ -208,7 +209,7 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
           lookMs: 50,
           batchMs: 15,
           keepaliveMs: 250,
-          rateLimit: 200, // Dedicated rate-limit test uses its own Atom with 60/min.
+          rateLimit: 200, // Dedicated rate-limit test uses its own Atom with 120/min.
         },
       },
     );
@@ -1249,13 +1250,13 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     }
   });
 
-  test("MC10, MC11: per-user 60/min rate limit across 2 tokens, 64 KiB body caps, session bounds & idle LRU/30-min timeout, W5 log hygiene", async () => {
+  test("MC10, MC11: per-user 120/min rate limit across 2 tokens, 64 KiB body caps, session bounds & idle LRU/30-min timeout, W5 log hygiene", async () => {
+    expect(MCP_REQUESTS_PER_MINUTE).toBe(120);
     let clock = 1_700_000_000_000;
     const { log: rateLog, lines: rateLines } = makeLog();
     const bounded = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), rateLog, {
       mcp: {
         now: () => clock,
-        rateLimit: 60,
         rateWindowMs: 60_000,
         maxSessionsPerUser: 4,
         maxSessionsTotal: 8,
@@ -1348,17 +1349,17 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
       const newest = await rpcPost(bounded, tokA, { jsonrpc: "2.0", id: 11, method: "ping" }, { "mcp-session-id": ids[4]! });
       expect(newest.status).toBe(200);
 
-      // 6. Per-user 60 req/min rate limit shared across TWO tokens (`tokA` + `tokB`) of the same user!
+      // 6. Per-user 120 req/min rate limit shared across TWO tokens (`tokA` + `tokB`) of the same user!
       clock += 61_000; // fresh 60s window
       const sessA = await initSession(bounded, tokA); // #1
       const sessB = await initSession(bounded, tokB); // #2
-      for (let i = 0; i < 29; i++) {
+      for (let i = 0; i < 59; i++) {
         expect((await rpcPost(bounded, tokA, { jsonrpc: "2.0", id: 100 + i, method: "ping" }, { "mcp-session-id": sessA.sessionId })).status).toBe(200);
       }
-      for (let i = 0; i < 29; i++) {
+      for (let i = 0; i < 59; i++) {
         expect((await rpcPost(bounded, tokB, { jsonrpc: "2.0", id: 200 + i, method: "ping" }, { "mcp-session-id": sessB.sessionId })).status).toBe(200);
       }
-      // 61st request across the user's two tokens -> 429 mcp.too_many with Retry-After and { error, wait }!
+      // 121st request across the user's two tokens -> 429 mcp.too_many with Retry-After and { error, wait }!
       const limited = await rpcPost(bounded, tokB, { jsonrpc: "2.0", id: 300, method: "ping" }, { "mcp-session-id": sessB.sessionId });
       expect(limited.status).toBe(429);
       const retryAfter = Number(limited.headers.get("retry-after"));
@@ -2274,5 +2275,31 @@ export default class Engine {
     const directRes = await atom.mcp.handle(directReq, fakeServer);
     expect(directRes.status).toBe(200);
     expect(timeoutCalls).toEqual([25]); // AVIOOS_FLOW_SECONDS (10) + BEFORE_A_RUN_SECONDS (15)
+
+    // 11. MC5 / F6 / F11 / GW12 (#297): flow.busy and files.busy over MCP say their wait in structuredContent and text!
+    const origRun = atom.flows.run;
+    try {
+      atom.flows.run = async () => ({ kind: "busy" });
+      const busyFlow = await callToolRpc(aliceFlowOnlyToken, sAliceRun.sessionId, "flow_run", {
+        host: ALLOWED_FLOW_HOST,
+        path: "/echo",
+        params: { t: 2 },
+      });
+      expect(busyFlow.body.result.isError).toBe(true);
+      expect(busyFlow.body.result.structuredContent).toEqual({ error: "flow.busy", wait: 1 });
+      expect(JSON.parse(busyFlow.body.result.content[0].text)).toMatchObject({ error: "flow.busy", wait: 1 });
+
+      atom.flows.run = async () => ({ kind: "files.busy", retry: "12" });
+      const busyFiles = await callToolRpc(aliceFlowOnlyToken, sAliceRun.sessionId, "flow_run", {
+        host: ALLOWED_FLOW_HOST,
+        path: "/echo",
+        params: { t: 3 },
+      });
+      expect(busyFiles.body.result.isError).toBe(true);
+      expect(busyFiles.body.result.structuredContent).toEqual({ error: "files.busy", wait: 12 });
+      expect(JSON.parse(busyFiles.body.result.content[0].text)).toMatchObject({ error: "files.busy", wait: 12 });
+    } finally {
+      atom.flows.run = origRun;
+    }
   });
 });

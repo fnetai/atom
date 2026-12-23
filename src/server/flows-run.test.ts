@@ -666,7 +666,7 @@ describe("flows: the process (F5, F6)", () => {
       const other = run(two, "/second-wait", { body: { ms: 600 } });
       await Bun.sleep(100);
       const busy = await run(two, "/third");
-      expect([busy.status, busy.body, busy.headers.get("retry-after")]).toEqual([429, { error: "flow.busy" }, "1"]);
+      expect([busy.status, busy.body, busy.headers.get("retry-after")]).toEqual([429, { error: "flow.busy", wait: 1 }, "1"]);
       expect([(await waiting).status, (await other).status]).toEqual([200, 200]);
       expect((await run(two, "/third")).status).toBe(200);
     } finally {
@@ -926,7 +926,7 @@ describe("flows: what bounds a process (F11, F12)", () => {
     const waiting = Array.from({ length: 16 }, () => run(main, "/wait", { body: { ms: 600 } }));
     await Bun.sleep(200);
     const more = await run(main, "/count");
-    expect([more.status, more.body, more.headers.get("retry-after")]).toEqual([429, { error: "flow.busy" }, "1"]);
+    expect([more.status, more.body, more.headers.get("retry-after")]).toEqual([429, { error: "flow.busy", wait: 1 }, "1"]);
     expect((await Promise.all(waiting)).map(answer => answer.status)).toEqual(Array.from({ length: 16 }, () => 200));
     expect((await run(main, "/count")).status).toBe(200);
   });
@@ -1072,7 +1072,7 @@ describe("flows: the order, and what unpacking answers (F13)", () => {
       const there = one.atom.flows.size();
       try {
         for (const [thrown, status, body, retry] of [
-          [new AtomError("files.busy", "7"), 429, { error: "files.busy" }, "7"],
+          [new AtomError("files.busy", "7"), 429, { error: "files.busy", wait: 7 }, "7"],
           [new AtomError("files.no_space"), 507, { error: "files.no_space" }, null],
           [new AtomError("address.unknown"), 404, { error: "address.unknown" }, null],
         ] as const) {

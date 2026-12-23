@@ -253,7 +253,7 @@ describe("server: agent rate limits (AG17)", () => {
   });
 
   test("AG17: counted on every door together (API + /mcp + gateway) and agent.too_fast answers before MC10 when both limits are passed", async () => {
-    expect(MCP_REQUESTS_PER_MINUTE).toBe(60);
+    expect(MCP_REQUESTS_PER_MINUTE).toBe(120);
     let clock = 1_700_000_000_000;
     const env = await boot(() => clock);
     cleanups.push(env.cleanup);
@@ -308,15 +308,16 @@ describe("server: agent rate limits (AG17)", () => {
     });
     expect(mInit.status).toBe(200);
     const mSid = mInit.headers.get("mcp-session-id")!;
-    for (let i = 0; i < 59; i++) {
+    for (let i = 0; i < 119; i++) {
       expect((await env.mcpPost(mcpAgent.token, { jsonrpc: "2.0", id: i + 2, method: "ping" }, mSid)).status).toBe(200);
     }
-    // 61st `/mcp` call passes MC10 (60/min) while still under AG17 (120/min) -> `429 mcp.too_many`.
-    const mc10Over = await env.mcpPost(mcpAgent.token, { jsonrpc: "2.0", id: 62, method: "ping" }, mSid);
-    expect(mc10Over.status).toBe(429);
-    expect(mc10Over.body.error).toBe("mcp.too_many");
+    // 121st `/mcp` call passes BOTH MC10 (120/min) AND AG17 (120/min): `agent.too_fast` MUST answer!
+    const bothOver = await env.mcpPost(mcpAgent.token, { jsonrpc: "2.0", id: 200, method: "ping" }, mSid);
+    expect(bothOver.status).toBe(429);
+    expect(bothOver.body).toEqual({ error: "agent.too_fast", wait: 60 });
+    expect(bothOver.headers.get("retry-after")).toBe("60");
 
-    // Owner's own `/mcp` call is counted apart from the agent's MC10 bucket -> still `200 OK`!
+    // Owner's own `/mcp` calls are counted apart from the agent's MC10 bucket -> 120 allowed, 121st answers `mcp.too_many`!
     const ownerMcp = await env.mcpPost(env.ownerToken, {
       jsonrpc: "2.0",
       id: 1,
@@ -324,15 +325,13 @@ describe("server: agent rate limits (AG17)", () => {
       params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "owner", version: "1" } },
     });
     expect(ownerMcp.status).toBe(200);
-
-    // Spend the remaining 59 AG17 calls on the API (60 + 1 + 59 = 120 total for `mcpAgent`).
-    for (let i = 0; i < 59; i++) {
-      expect((await env.ask("GET", "/api/v1/me", { token: mcpAgent.token })).status).toBe(200);
+    const ownerSid = ownerMcp.headers.get("mcp-session-id")!;
+    for (let i = 0; i < 119; i++) {
+      expect((await env.mcpPost(env.ownerToken, { jsonrpc: "2.0", id: i + 2, method: "ping" }, ownerSid)).status).toBe(200);
     }
-    // Now BOTH MC10 (60/min) AND AG17 (120/min) are passed on `/mcp`: `agent.too_fast` MUST answer!
-    const bothOver = await env.mcpPost(mcpAgent.token, { jsonrpc: "2.0", id: 200, method: "ping" }, mSid);
-    expect(bothOver.status).toBe(429);
-    expect(bothOver.body).toEqual({ error: "agent.too_fast", wait: 60 });
-    expect(bothOver.headers.get("retry-after")).toBe("60");
+    const ownerOver = await env.mcpPost(env.ownerToken, { jsonrpc: "2.0", id: 300, method: "ping" }, ownerSid);
+    expect(ownerOver.status).toBe(429);
+    expect(ownerOver.body).toEqual({ error: "mcp.too_many", wait: 60 });
+    expect(ownerOver.headers.get("retry-after")).toBe("60");
   });
 });

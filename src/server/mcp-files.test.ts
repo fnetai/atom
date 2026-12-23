@@ -984,7 +984,7 @@ describe("server: MCP file tools (FL11, FL12, FL18)", () => {
     }
   });
 
-  test("MC10, AG17: MCP file tools enforce per-user 60/min (mcp.too_many) and per-agent (agent.too_fast) rate limits", async () => {
+  test("MC10, AG17: MCP file tools enforce per-user 120/min (mcp.too_many) and per-agent (agent.too_fast) rate limits", async () => {
     const env = await makeEnv({ mcpRateLimit: 3, agentLimit: 3 });
     try {
       const folder = await env.atom.kernel.create({ parent_id: env.aliceDir, doc: { name: "RateBox", type: "atom.folder" } });

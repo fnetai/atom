@@ -2,8 +2,8 @@
 
 import { AtomError, type Id } from "../../../contract/model";
 
-/** MC10: at most 60 `/mcp` requests per minute per user across all tokens on one Atom. */
-export const MCP_REQUESTS_PER_MINUTE = 60;
+/** MC10: at most 120 `/mcp` requests per minute per principal (matching AG17 per-agent rate). */
+export const MCP_REQUESTS_PER_MINUTE = 120;
 export const MCP_RATE_WINDOW_MS = 60_000;
 const USERS_COUNTED_AT_MOST = 100_000;
 

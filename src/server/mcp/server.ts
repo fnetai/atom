@@ -20,7 +20,7 @@ import type { Runs } from "../runs/open";
 import { SearchRate } from "../search/find";
 import { digestOf, same } from "../secrets";
 import { openEphemeralStore, type EphemeralStore } from "../ephemeral";
-import { STATUS, type Log, type McpEndpoint } from "../serve";
+import { STATUS, waitSeconds, type Log, type McpEndpoint } from "../serve";
 import { tokenStandsById } from "../store/tokens";
 import {
   foldersOf,
@@ -1549,7 +1549,7 @@ export function openMcp(options: McpOptions): McpHub {
         return httpErrorResponse("input.invalid", 400);
       }
 
-      // MC4 step 7, AG17: per-principal sliding-window rate limit (60 req/min; each agent counted apart from its owner).
+      // MC4 step 7, MC10, AG17: per-principal sliding-window rate limit (120 req/min; each agent counted apart from its owner).
       rate.take(principalOf(auth.asker));
 
       // MC4 step 8–9: method-specific validation, session verification, and dispatch.
@@ -1560,8 +1560,9 @@ export function openMcp(options: McpOptions): McpHub {
       if (error instanceof McpHttpError) {
         return httpErrorResponse(error.code, error.status, error.headers, error.extra);
       }
-      if (error instanceof AtomError && (error.code === "mcp.too_many" || error.code === "agent.too_fast") && /^\d+$/.test(error.about ?? "")) {
-        return httpErrorResponse(error.code, 429, { "Retry-After": error.about! }, { wait: Number(error.about) });
+      if (error instanceof AtomError && (error.code === "mcp.too_many" || error.code === "agent.too_fast")) {
+        const wait = waitSeconds(error.about);
+        return httpErrorResponse(error.code, 429, { "Retry-After": String(wait) }, { wait });
       }
       if (error instanceof AtomError && error.code === "store.too_new") {
         options.onTooNew?.();

@@ -36,7 +36,7 @@ import { hostNamed, PARTS_DEEP, partsOf } from "../gateway/walk";
 import type { Gateway } from "../gateway/written";
 import type { Runs } from "../runs/open";
 import type { SearchRate } from "../search/find";
-import { STATUS } from "../serve";
+import { STATUS, waitSeconds } from "../serve";
 import { TriggerRefusal } from "../triggers/refusal";
 import { TypeRefusal } from "../types/refusal";
 import { VaultRefusal } from "../vault/refusal";
@@ -489,8 +489,8 @@ function mapDomainError(error: unknown): McpToolResult {
     if (error.code === "permission.denied" && error.about !== undefined) {
       return toolDomainError("permission.denied", { permission: error.about });
     }
-    if (STATUS[error.code] === 429 && /^\d+$/.test(error.about ?? "")) {
-      return toolDomainError(error.code, { wait: Number(error.about) });
+    if (STATUS[error.code] === 429) {
+      return toolDomainError(error.code, { wait: waitSeconds(error.about) });
     }
     if (
       error instanceof TypeRefusal ||
@@ -1132,9 +1132,9 @@ export async function callTool(
           case "timeout":
             return toolDomainError("flow.timeout");
           case "busy":
-            return toolDomainError("flow.busy");
+            return toolDomainError("flow.busy", { wait: 1 });
           case "files.busy":
-            return toolDomainError("files.busy");
+            return toolDomainError("files.busy", { wait: waitSeconds(outcome.retry) });
           case "files.no_space":
             return toolDomainError("files.no_space");
           case "gone":
@@ -1211,9 +1211,9 @@ export async function callTool(
         case "timeout":
           return toolDomainError("flow.timeout");
         case "busy":
-          return toolDomainError("flow.busy");
+          return toolDomainError("flow.busy", { wait: 1 });
         case "files.busy":
-          return toolDomainError("files.busy");
+          return toolDomainError("files.busy", { wait: waitSeconds(outcome.retry) });
         case "files.no_space":
           return toolDomainError("files.no_space");
         case "gone":

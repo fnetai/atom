@@ -546,11 +546,12 @@ describe("cli: avioos mcp (MC3)", () => {
             await outM.waitFor(1);
             stdinM.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "atom_list_roots", arguments: {} } })}\n`);
             const linesM = await outM.waitFor(2);
-            const errReply = JSON.parse(linesM[1]!) as { id: number; error?: { code: number; message: string } };
+            const errReply = JSON.parse(linesM[1]!) as { id: number; error?: { code: number; message: string; data?: Record<string, unknown> } };
             expect(errReply.id).toBe(2);
             if (mode === "double-404") {
               expect(errReply.error?.code).toBe(-32000);
-              expect(errReply.error?.message).toBe("HTTP 404");
+              expect(errReply.error?.message).toBe("HTTP 404 mcp.session_unknown");
+              expect(errReply.error?.data).toEqual({ status: 404, error: "mcp.session_unknown" });
               expect(initCalls).toBe(2); // initial + 1 re-init, never loops!
               expect(toolCalls).toBe(2); // original + 1 retry, never loops!
             } else {
@@ -568,6 +569,225 @@ describe("cli: avioos mcp (MC3)", () => {
       }
     } finally {
       await expAtom.stop().catch(() => {});
+    }
+  });
+
+  test("MC3 (#297): hands on error, wait, and Retry-After on HTTP 429 (direct POST, header-only, and during session re-init)", async () => {
+    const mockSock = join(rootDir, "mock-429.sock");
+    let initCalls = 0;
+    const mockSrv = Bun.serve({
+      unix: mockSock,
+      async fetch(req) {
+        if (req.method === "DELETE") return new Response(null, { status: 204 });
+        const body = (await req.json()) as { id?: number; method?: string };
+        if (body.method === "initialize") {
+          initCalls++;
+          if (initCalls === 2) {
+            return new Response(JSON.stringify({ error: "agent.too_fast", wait: 42 }), {
+              status: 429,
+              headers: { "content-type": "application/json", "retry-after": "42" },
+            });
+          }
+          return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-11-25" } }), {
+            status: 200,
+            headers: { "content-type": "application/json", "mcp-session-id": "sid-429-test" },
+          });
+        }
+        if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+        if (body.id === 2) {
+          return new Response(JSON.stringify({ error: "mcp.too_many", wait: 17 }), {
+            status: 429,
+            headers: { "content-type": "application/json", "retry-after": "17" },
+          });
+        }
+        if (body.id === 3) {
+          return new Response("slow down", {
+            status: 429,
+            headers: { "content-type": "text/plain", "retry-after": "9" },
+          });
+        }
+        if (body.id === 5) {
+          // Oversized non-JSON 429 body (> 16 KiB) must be bounded while preserving Retry-After.
+          return new Response("x".repeat(64 * 1024), {
+            status: 429,
+            headers: { "content-type": "text/plain", "retry-after": "5" },
+          });
+        }
+        if (body.id === 6) {
+          // Empty body with C1 CSI (\u009b) and BiDi RLO (\u202e) in statusText must be sanitized in stderr!
+          return new Response(null, {
+            status: 429,
+            statusText: "\u009b31mRED\u202eSPOOF",
+            headers: { "retry-after": "3" },
+          });
+        }
+        if (body.id === 7) {
+          // 200 OK answer larger than 2.5 MiB (3 MiB payload) must arrive whole on stdout, never truncated!
+          return new Response(
+            JSON.stringify({ jsonrpc: "2.0", id: 7, result: { blob: "a".repeat(3 * 1024 * 1024) } }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        // id === 4: 404 triggers re-init, which hits 429 agent.too_fast wait 42 — must NOT be masked as HTTP 404!
+        return new Response(JSON.stringify({ error: "mcp.session_unknown" }), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    try {
+      const mockProf = addRemoteProfile(profileEnv, "mock-429", `unix:${mockSock}`, token);
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      let stderrText = "";
+      stderr.on("data", chunk => {
+        stderrText += chunk.toString("utf8");
+      });
+      const out = collectLines(stdout);
+      const bridge = runMcpBridge(loadProfile(profileEnv, mockProf.name), { stdin, stdout, stderr, signals: false });
+      try {
+        stdin.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "rate-test", version: "1" } } })}\n` +
+            `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+        );
+        await out.waitFor(1);
+
+        // 1. Direct 429 with JSON { error, wait } + Retry-After:
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" })}\n`);
+        // 2. Direct 429 with Retry-After header only (non-JSON body):
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "ping" })}\n`);
+        // 3. 404 -> re-init -> 429 agent.too_fast wait 42:
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 4, method: "ping" })}\n`);
+        // 4. Oversized error body (> 16 KiB) and C1/BiDi statusText sanitization:
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 5, method: "ping" })}\n`);
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 6, method: "ping" })}\n`);
+        // 5. Large 200 OK response (> 3 MiB) arrives whole as valid JSON (never cut):
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 7, method: "ping" })}\n`);
+
+        const lines = await out.waitFor(7);
+        const byId = new Map<number, { id: number; result?: { blob?: string }; error?: { code: number; message: string; data?: Record<string, unknown> } }>();
+        for (const line of lines.slice(1)) {
+          const parsed = JSON.parse(line) as { id: number; result?: { blob?: string }; error?: { code: number; message: string; data?: Record<string, unknown> } };
+          byId.set(parsed.id, parsed);
+        }
+
+        expect(byId.get(2)?.error).toEqual({
+          code: -32000,
+          message: "HTTP 429 mcp.too_many: wait 17s",
+          data: { status: 429, error: "mcp.too_many", wait: 17, retry_after: 17 },
+        });
+        expect(byId.get(3)?.error).toEqual({
+          code: -32000,
+          message: "HTTP 429: wait 9s",
+          data: { status: 429, wait: 9, retry_after: 9 },
+        });
+        expect(byId.get(4)?.error).toEqual({
+          code: -32000,
+          message: "HTTP 429 agent.too_fast: wait 42s",
+          data: { status: 429, error: "agent.too_fast", wait: 42, retry_after: 42 },
+        });
+        expect(byId.get(5)?.error).toEqual({
+          code: -32000,
+          message: "HTTP 429: wait 5s",
+          data: { status: 429, wait: 5, retry_after: 5 },
+        });
+        expect(byId.get(6)?.error).toEqual({
+          code: -32000,
+          message: "HTTP 429: wait 3s",
+          data: { status: 429, wait: 3, retry_after: 3 },
+        });
+        expect(byId.get(7)?.result?.blob?.length).toBe(3 * 1024 * 1024);
+        expect(stderrText).toContain("HTTP 429 mcp.too_many: wait 17s");
+        expect(stderrText).toContain("HTTP 429 agent.too_fast: wait 42s");
+        expect(stderrText).not.toContain("\u009b");
+        expect(stderrText).not.toContain("\u202e");
+      } finally {
+        stdin.end();
+      }
+      expect(await bridge).toBe(0);
+    } finally {
+      mockSrv.stop(true);
+    }
+  });
+
+  test("MC3 (#297): GET /mcp SSE 429 honors Retry-After backoff (clamped 1-60s) and logs Retry-After on stderr", async () => {
+    const mockSock = join(rootDir, "mock-sse-429.sock");
+    const sseTimestamps: number[] = [];
+    let sseCalls = 0;
+    const mockSrv = Bun.serve({
+      unix: mockSock,
+      async fetch(req) {
+        if (req.method === "DELETE") return new Response(null, { status: 204 });
+        if (req.method === "GET") {
+          sseCalls++;
+          sseTimestamps.push(Date.now());
+          if (sseCalls === 1) {
+            return new Response(JSON.stringify({ error: "mcp.too_many", wait: 1 }), {
+              status: 429,
+              headers: { "content-type": "application/json", "retry-after": "1" },
+            });
+          }
+          if (sseCalls === 2) {
+            return new Response(JSON.stringify({ error: "mcp.too_many", wait: 999 }), {
+              status: 429,
+              headers: { "content-type": "application/json", "retry-after": "999" },
+            });
+          }
+          return new Response(": ok\n\n", {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          });
+        }
+        const body = (await req.json()) as { id?: number; method?: string };
+        if (body.method === "initialize") {
+          return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-11-25" } }), {
+            status: 200,
+            headers: { "content-type": "application/json", "mcp-session-id": "sid-sse-429" },
+          });
+        }
+        if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: {} }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    try {
+      const mockProf = addRemoteProfile(profileEnv, "mock-sse-429", `unix:${mockSock}`, token);
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      let stderrText = "";
+      stderr.on("data", chunk => {
+        stderrText += chunk.toString("utf8");
+      });
+      const out = collectLines(stdout);
+      const bridge = runMcpBridge(loadProfile(profileEnv, mockProf.name), { stdin, stdout, stderr, signals: false });
+      try {
+        stdin.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "sse-429", version: "1" } } })}\n` +
+            `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+        );
+        await out.waitFor(1);
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "resources/subscribe", params: { uri: "atom://test-sse-429" } })}\n`);
+        await out.waitFor(2);
+        // Wait for the 2nd SSE attempt (after the 1s Retry-After backoff from call 1).
+        const deadline = Date.now() + 3_000;
+        while (sseCalls < 2 && Date.now() < deadline) await Bun.sleep(25);
+        expect(sseCalls).toBe(2);
+        expect(sseTimestamps[1]! - sseTimestamps[0]!).toBeGreaterThanOrEqual(850);
+        // Wait briefly for the 2nd call's stderr line (Retry-After: 999 clamped to 60s), then shut down cleanly without waiting 60s.
+        const logDeadline = Date.now() + 1_000;
+        while (!stderrText.includes("Retry-After: 60s") && Date.now() < logDeadline) await Bun.sleep(20);
+        expect(stderrText).toContain("SSE stream refused (HTTP 429, Retry-After: 1s)");
+        expect(stderrText).toContain("SSE stream refused (HTTP 429, Retry-After: 60s)");
+      } finally {
+        stdin.end();
+      }
+      expect(await bridge).toBe(0);
+    } finally {
+      mockSrv.stop(true);
     }
   });
 });

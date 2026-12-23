@@ -946,7 +946,7 @@ export async function handleGrep(
     limit = args.limit;
   }
 
-  // SR11 + MC10: count `grep` against the shared 10/s per-user search rate limit (in addition to /mcp's 60/min limit).
+  // SR11 + MC10: count `grep` against the shared 10/s per-user search rate limit (in addition to /mcp's 120/min limit).
   ctx.searchRate.take(asker.user);
 
   const needle = caseSensitive ? pattern : pattern.toLowerCase();

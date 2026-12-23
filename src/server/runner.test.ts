@@ -181,7 +181,7 @@ async function api(
   method: string,
   path: string,
   opts: { host?: string; as?: Id; body?: unknown; headers?: Record<string, string> } = {},
-): Promise<{ status: number; body: any; text: string }> {
+): Promise<{ status: number; body: any; text: string; headers: Headers }> {
   const headers: Record<string, string> = {
     host: opts.host ? `${opts.host}:${atom.port}` : `localhost:${atom.port}`,
     ...opts.headers,
@@ -203,7 +203,7 @@ async function api(
   } catch {
     body = text;
   }
-  return { status: res.status, body, text };
+  return { status: res.status, body, text, headers: res.headers };
 }
 
 /** Seeds root user, uploads + publishes `ENGINE`, optionally binds vault secrets, and sets up gateway host/addresses. */
@@ -1228,7 +1228,8 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
       await new Promise(r => setTimeout(r, 100));
       const secondRes = await api(atom, "POST", "/second", { host: hostName, as: adminId, body: {} });
       expect(secondRes.status).toBe(429);
-      expect(secondRes.body.error).toBe("flow.busy");
+      expect(secondRes.body).toEqual({ error: "flow.busy", wait: 1 });
+      expect(secondRes.headers.get("retry-after")).toBe("1");
       const firstDone = await busyRun;
       expect(firstDone.status).toBe(200);
     } finally {
