@@ -10,7 +10,7 @@ import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 14;
+export const FORMAT = 15;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -277,6 +277,12 @@ export const STEPS: Record<number, string[]> = {
        role_id       text not null
      ) strict`,
     `create index bin_grant_ix_bin_atom on bin_grant (bin_id, atom_id)`,
+  ],
+  15: [
+    // #297: nullable text-hash base on drafts (`doc.sha256` for files, or null) so renames,
+    // moves, and config edits do not falsely trigger a text conflict. An Atom of format 14
+    // does not know `draft.base`; ST12 stops it from opening a format-15 store.
+    `alter table draft add column base text`,
   ],
 };
 

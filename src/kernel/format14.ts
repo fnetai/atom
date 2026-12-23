@@ -1,6 +1,6 @@
 // #297 (Format 14): shared constants, types, and SQL constants for drafts, opened, Bin, Copy, and light lists.
 
-import type { Asked, Id, JsonObject } from "../../contract/model";
+import { AtomError, type Asked, type Id, type JsonObject } from "../../contract/model";
 
 /** Maximum atoms and total doc+config UTF-8 bytes allowed in a single move-to-Bin operation. */
 export const BIN_MAX_ATOMS = 5_000;
@@ -25,6 +25,22 @@ export const COPY_MAX_BYTES = 16 * 1024 * 1024;
 /** Draft bounds: at most 1 MiB text each, at most 50 drafts per user (51st refused `draft.full`). */
 export const DRAFT_MAX_BYTES = 1024 * 1024;
 export const DRAFT_MAX_PER_USER = 50;
+export const DRAFT_BASE_MAX_BYTES = 128;
+
+/** Validates optional `draft.base` (file text `sha256`, or `null` for types without one). */
+export function validateDraftBase(base: unknown): string | null {
+  if (base === null) return null;
+  if (
+    typeof base !== "string" ||
+    base.length === 0 ||
+    base.includes("\u0000") ||
+    !base.isWellFormed() ||
+    Buffer.byteLength(base, "utf8") > DRAFT_BASE_MAX_BYTES
+  ) {
+    throw new AtomError("input.invalid", "base");
+  }
+  return base;
+}
 
 /** Opened bounds: keep last 50 recently opened atoms per user, at most one write per minute per atom. */
 export const OPENED_MAX_PER_USER = 50;
@@ -67,6 +83,7 @@ export interface DraftEntry {
   atomId: Id;
   app: string;
   revision: number;
+  base: string | null;
   text: string;
   at: number;
 }

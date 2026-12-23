@@ -1243,9 +1243,9 @@ try {
     });
   });
 
-  test("#297 Format 14 PG parity: upgrade 13->14, lock-free draft/opened, childrenAsLight, and Bin/BulkSubtree", async () => {
+  test("#297 Format 14+15 PG parity: upgrade 13->15 in one start (AVIOOS_UPGRADE_COPY=13), 14->15 draft.base, lock-free draft/opened, childrenAsLight, and Bin/BulkSubtree", async () => {
     await withFreshDb(async url => {
-      // 1) Simulate Format 13 -> 14 upgrade with AVIOOS_UPGRADE_COPY=13.
+      // 1) Simulate Format 13 -> 15 upgrade in ONE start with AVIOOS_UPGRADE_COPY=13.
       const initK = await Kernel.open(url);
       await loadSnapshot(asModel(initK), await readSnapshot(seedFile));
       const rootUser = (await initK.byUrn("user/root"))!;
@@ -1263,8 +1263,9 @@ try {
         await raw.close();
       }
 
-      // Unacknowledged fails; AVIOOS_UPGRADE_COPY=13 upgrades cleanly to Format 14!
+      // Unacknowledged and mismatched upgradeCopy fail; AVIOOS_UPGRADE_COPY=13 upgrades 13 -> 15 in one start!
       expect(await catchCode(() => Kernel.open(url))).toBe("store.failed");
+      expect(await catchCode(() => Kernel.open(url, { upgradeCopy: 14 }))).toBe("store.failed");
       const k = await Kernel.open(url, { upgradeCopy: 13 });
       const k2 = await Kernel.open(url);
       try {
@@ -1288,15 +1289,23 @@ try {
 
         await heldPromise;
         const nowMs = Date.now();
-        await k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, text: "concurrent draft", at: nowMs });
-        await k2.putDraft({ userId: rootUser.id, atomId: child2.id, app: "@avioos/editor", revision: 1, text: "to delete", at: nowMs });
+        const sampleBase = "b".repeat(64);
+        await k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: sampleBase, text: "concurrent draft", at: nowMs });
+        await k2.putDraft({ userId: rootUser.id, atomId: child2.id, app: "@avioos/editor", revision: 1, base: null, text: "to delete", at: nowMs });
+        expect((await k2.getDraft(rootUser.id, child2.id))?.base).toBeNull();
         expect(await k2.deleteDraft(rootUser.id, child2.id)).toBe(true);
         await k2.recordOpened([{ userId: rootUser.id, atomId: child1.id, at: nowMs }]);
-        expect((await k2.getDraft(rootUser.id, child1.id))?.text).toBe("concurrent draft");
+        const gotDraft = await k2.getDraft(rootUser.id, child1.id);
+        expect(gotDraft?.text).toBe("concurrent draft");
+        expect(gotDraft?.base).toBe(sampleBase);
+        expect((await k2.listDrafts(rootUser.id))[0]?.base).toBe(sampleBase);
         expect(await k2.getDraft(rootUser.id, child2.id)).toBeNull();
         expect((await k2.listOpened(rootUser.id)).map(o => o.atomId)).toEqual([child1.id]);
-        // CL2 parity: raw NUL in draft text refused with input.invalid.
-        expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, text: "bad\u0000", at: nowMs }))).toBe("input.invalid");
+        // CL2 parity: raw NUL in draft text and invalid `base` refused with input.invalid.
+        expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: null, text: "bad\u0000", at: nowMs }))).toBe("input.invalid");
+        expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: "", text: "ok", at: nowMs }))).toBe("input.invalid");
+        expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: "x\u0000y", text: "ok", at: nowMs }))).toBe("input.invalid");
+        expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: "x".repeat(129), text: "ok", at: nowMs }))).toBe("input.invalid");
         releaseLock();
         await txHolder;
 
@@ -1455,12 +1464,47 @@ try {
         } finally {
           await bump.close();
         }
-        expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, text: "late", at: nowMs }))).toBe("store.too_new");
+        expect(await catchCode(() => k2.putDraft({ userId: rootUser.id, atomId: child1.id, app: "@avioos/editor", revision: 1, base: null, text: "late", at: nowMs }))).toBe("store.too_new");
         expect(await catchCode(() => k2.deleteDraft(rootUser.id, child1.id))).toBe("store.too_new");
         expect(await catchCode(() => k2.recordOpened([{ userId: rootUser.id, atomId: child1.id, at: nowMs }]))).toBe("store.too_new");
       } finally {
         await k2.close();
         await k.close();
+      }
+    });
+
+    // 7) Format 14 -> 15 PG upgrade preserves pre-existing format-14 drafts with `base: null`.
+    await withFreshDb(async url => {
+      const initK = await Kernel.open(url);
+      await loadSnapshot(asModel(initK), await readSnapshot(seedFile));
+      const rootUser = (await initK.byUrn("user/root"))!;
+      const rootDir = (await initK.byUrn("userdir/root"))!;
+      const note = await initK.create({ parent_id: rootDir.id, doc: { name: "F14Draft", type: "atom" } }, rootUser.id);
+      await initK.close();
+
+      const raw = new SQL(parsePostgresUrl(url));
+      try {
+        await raw`ALTER TABLE draft DROP COLUMN base`;
+        await raw`UPDATE store SET value = '14' WHERE name = 'format'`;
+        await raw`
+          INSERT INTO draft (user_id, atom_id, app, revision, text, at)
+          VALUES (${rootUser.id}, ${note.id}, '@avioos/editor', 1, 'pre-upgrade draft', ${Date.now()})
+        `;
+      } finally {
+        await raw.close();
+      }
+
+      expect(await catchCode(() => Kernel.open(url))).toBe("store.failed");
+      const upgraded = await Kernel.open(url, { upgradeCopy: 14 });
+      try {
+        const d = await upgraded.getDraft(rootUser.id, note.id);
+        expect(d?.text).toBe("pre-upgrade draft");
+        expect(d?.base).toBeNull();
+        const sha = "e".repeat(64);
+        await upgraded.putDraft({ userId: rootUser.id, atomId: note.id, app: "@avioos/editor", revision: 1, base: sha, text: "with base", at: Date.now() + 1 });
+        expect((await upgraded.getDraft(rootUser.id, note.id))?.base).toBe(sha);
+      } finally {
+        await upgraded.close();
       }
     });
   });

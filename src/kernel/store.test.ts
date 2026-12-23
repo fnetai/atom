@@ -1061,11 +1061,12 @@ describe("kernel: store", () => {
     expect(astray(file)).toBe(0);
   });
 
-  test("#297 ST7 a store of format 13 is brought to format 14 with its copy: adds draft, opened, bin tables, preserves atoms/trail, and stops an Atom of format 13", async () => {
+  test("#297 ST7 a store of format 13 is brought to format 15 in one start with one copy: adds draft/base, opened, bin tables, preserves atoms/trail, and stops format 13 and 14", async () => {
     const file = newFile();
     copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-13.sqlite", import.meta.url)), file);
     expect(formatOf(file)).toBe(13);
-    const olderPlan: Plan = { format: 13, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 13)) };
+    const plan13: Plan = { format: 13, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 13)) };
+    const plan14: Plan = { format: 14, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 14)) };
     const openOlder = new Database(file);
     const before = openOlder.query("select count(*) as atoms, (select count(*) from change) as changes, (select count(*) from agent_trail) as trail from atom").get() as {
       atoms: number;
@@ -1076,11 +1077,15 @@ describe("kernel: store", () => {
 
     const upgraded = await Kernel.open(file, { unindexed: ["sessions", "vault", "agents", "held"] });
     expect(upgraded.pragma("user_version")).toBe(FORMAT);
+    // One upgrade from 13 to 15 makes ONE copy (`format-13.copy`), never an intermediate `format-14.copy`.
     expect(upgraded.copy).toBe(`${file}.format-13.copy`);
+    expect(existsSync(`${file}.format-13.copy`)).toBe(true);
+    expect(existsSync(`${file}.format-14.copy`)).toBe(false);
     expect(formatOf(upgraded.copy!)).toBe(13);
     expect((openOlder.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(FORMAT);
     openOlder.close(true);
-    expect(await codeOf(() => Kernel.open(file, { plan: olderPlan }))).toBe("store.too_new");
+    expect(await codeOf(() => Kernel.open(file, { plan: plan13 }))).toBe("store.too_new");
+    expect(await codeOf(() => Kernel.open(file, { plan: plan14 }))).toBe("store.too_new");
 
     // Existing format-13 atoms (`registry/avioos`, `atom.file.markdown`) and `agent_trail` stay intact.
     expect(await upgraded.byUrn("registry/avioos")).not.toBeNull();
@@ -1088,12 +1093,23 @@ describe("kernel: store", () => {
     const owner = (await upgraded.byUrn("user/root"))!.id;
     expect((await upgraded.agentTrailUsage(owner, Date.parse("2026-12-22T00:00:00Z"))).count).toBe(1);
 
-    // Format 14 operational tables (`draft`, `opened`, `bin`) work immediately after upgrade.
+    // Format 14+15 operational tables (`draft` with `base`, `opened`, `bin`) work immediately after one-step upgrade.
     const notes = (await upgraded.child(null, "notes"))!;
-    await upgraded.putDraft({ userId: owner, atomId: notes.id, app: "@avioos/editor", revision: notes.revision, text: "draft text", at: Date.now() });
-    expect((await upgraded.getDraft(owner, notes.id))?.text).toBe("draft text");
-    // CL2 parity: raw NUL in draft text is refused with input.invalid on both SQLite and PostgreSQL.
-    expect(await codeOf(() => upgraded.putDraft({ userId: owner, atomId: notes.id, app: "@avioos/editor", revision: 1, text: "bad\u0000text", at: Date.now() }))).toBe("input.invalid");
+    const sampleSha = "a".repeat(64);
+    await upgraded.putDraft({ userId: owner, atomId: notes.id, app: "@avioos/editor", revision: notes.revision, base: sampleSha, text: "draft text", at: Date.now() });
+    const savedDraft = await upgraded.getDraft(owner, notes.id);
+    expect(savedDraft?.text).toBe("draft text");
+    expect(savedDraft?.base).toBe(sampleSha);
+    expect((await upgraded.listDrafts(owner))[0]?.base).toBe(sampleSha);
+    // Updating existing draft can switch `base` (including to `null` for types without a text hash).
+    await upgraded.putDraft({ userId: owner, atomId: notes.id, app: "@avioos/editor", revision: notes.revision + 1, base: null, text: "draft text 2", at: Date.now() + 1 });
+    expect((await upgraded.getDraft(owner, notes.id))?.base).toBeNull();
+    // CL2 parity: raw NUL in draft text and invalid `base` (empty, NUL, lone surrogate, > 128 B) are refused with input.invalid on both SQLite and PostgreSQL.
+    expect(await codeOf(() => upgraded.putDraft({ userId: owner, atomId: notes.id, app: "@avioos/editor", revision: 1, base: null, text: "bad\u0000text", at: Date.now() }))).toBe("input.invalid");
+    expect(await codeOf(() => upgraded.putDraft({ userId: owner, atomId: notes.id, app: "@avioos/editor", revision: 1, base: "", text: "ok", at: Date.now() }))).toBe("input.invalid");
+    expect(await codeOf(() => upgraded.putDraft({ userId: owner, atomId: notes.id, app: "@avioos/editor", revision: 1, base: "abc\u0000def", text: "ok", at: Date.now() }))).toBe("input.invalid");
+    expect(await codeOf(() => upgraded.putDraft({ userId: owner, atomId: notes.id, app: "@avioos/editor", revision: 1, base: "\ud800", text: "ok", at: Date.now() }))).toBe("input.invalid");
+    expect(await codeOf(() => upgraded.putDraft({ userId: owner, atomId: notes.id, app: "@avioos/editor", revision: 1, base: "x".repeat(129), text: "ok", at: Date.now() }))).toBe("input.invalid");
     await upgraded.recordOpened([{ userId: owner, atomId: notes.id, at: Date.now() }]);
     expect((await upgraded.listOpened(owner)).map(o => o.atomId)).toEqual([notes.id]);
     await upgraded.close();
@@ -1108,6 +1124,37 @@ describe("kernel: store", () => {
     };
     expect(counted).toEqual(before);
     db.close(true);
+    expect(astray(file)).toBe(0);
+  });
+
+  test("#297 ST7 a store of format 14 is brought to format 15 with its copy: adds nullable draft.base, preserves existing format-14 drafts as base=null, and stops format 14", async () => {
+    const file = newFile();
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-14.sqlite", import.meta.url)), file);
+    expect(formatOf(file)).toBe(14);
+    const plan14: Plan = { format: 14, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 14)) };
+
+    const upgraded = await Kernel.open(file, { unindexed: ["sessions", "vault", "agents", "held"] });
+    expect(upgraded.pragma("user_version")).toBe(FORMAT);
+    expect(upgraded.copy).toBe(`${file}.format-14.copy`);
+    expect(formatOf(upgraded.copy!)).toBe(14);
+    expect(await codeOf(() => Kernel.open(file, { plan: plan14 }))).toBe("store.too_new");
+
+    // Pre-existing format-14 draft row stays intact with `base: null` (unknown base).
+    const owner = (await upgraded.byUrn("user/root"))!.id;
+    const notes = (await upgraded.child(null, "notes"))!;
+    const sampleMd = (await upgraded.child(notes.id, "sample.md"))!;
+    const existing = await upgraded.getDraft(owner, sampleMd.id);
+    expect(existing).not.toBeNull();
+    expect(existing!.text).toBe("unsaved format-14 draft");
+    expect(existing!.base).toBeNull();
+    expect((await upgraded.listDrafts(owner))[0]?.base).toBeNull();
+    expect((await upgraded.listOpened(owner)).map(o => o.atomId)).toEqual([sampleMd.id]);
+
+    // Updating the upgraded draft records a non-null `base` hash cleanly.
+    const sha = "d".repeat(64);
+    await upgraded.putDraft({ userId: owner, atomId: sampleMd.id, app: "@avioos/editor", revision: sampleMd.revision, base: sha, text: "updated after upgrade", at: Date.now() });
+    expect((await upgraded.getDraft(owner, sampleMd.id))?.base).toBe(sha);
+    await upgraded.close();
     expect(astray(file)).toBe(0);
   });
 
@@ -1139,6 +1186,7 @@ describe("kernel: store", () => {
       12: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       13: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       14: "0279d0e6373de9dbfacb2d98f1166a2bd470a7c44fe151367abc41ba046a6acd",
+      15: "971d224907c5f3a02c1efad6895f4476c601ef3b490c40c329ceba1f8dc00d74",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);
