@@ -29,12 +29,18 @@ export async function openIn(app: App, atom: AtomSeen, consent?: string, mode: O
   const seq = ++openSeq;
   // Where the list it was pressed in was scrolled, before the app is drawn over it (UX5).
   const scroll = scrolled();
-  // The band's way back is named for where it goes: the list the atom was pressed in, else the atom (UX13).
+  // The band's way back is named for where it goes: the folder the atom lives in (or "Atoms"),
+  // never repeating the atom's own name beside the title when a shipped built-in shows the file name.
   const list = way.value.at(-1);
+  const parent = list !== undefined && list.id === atom.id ? way.value.at(-2) : list;
   const back =
     opened.value !== null && opened.value.atom.id === atom.id
       ? opened.value.back
-      : nameOf(list !== undefined && list.id !== atom.id ? list : atom);
+      : parent !== undefined
+        ? nameOf(parent)
+        : app.builtin === true
+          ? "Atoms"
+          : nameOf(atom);
   const failed = await open(app, atom, back, seq, consent, mode);
   if (seq !== openSeq || me.value?.id !== who) return null;
   // SC1: the app is a step of the history at the atom's address. An atom opened from the list
@@ -111,6 +117,7 @@ async function open(app: App, atom: AtomSeen, back: string, seq: number, consent
       token: answer.data.token,
       mode,
       can_edit: answer.data.can_edit === true,
+      builtin: answer.data.builtin === true,
       draft,
     };
     return null;

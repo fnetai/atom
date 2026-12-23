@@ -720,6 +720,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
       writeTabDisplay: string;
       previewTabRect: { w: number; h: number };
       fieldsTabRect: { w: number; h: number };
+      minCtrl: number;
       writePaneW: number;
       previewPaneW: number;
       fieldsPaneW: number;
@@ -743,6 +744,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
         writeTabDisplay: getComputedStyle(writeTab).display,
         previewTabRect: { w: pr.width, h: pr.height },
         fieldsTabRect: { w: fr.width, h: fr.height },
+        minCtrl: matchMedia("(min-width: 43.75em) and (pointer: fine)").matches ? 32 : 44,
         writePaneW: document.querySelector('#md-pane-write').getBoundingClientRect().width,
         previewPaneW: document.querySelector('#md-pane-preview').getBoundingClientRect().width,
         fieldsPaneW: document.querySelector('#md-pane-fields').getBoundingClientRect().width,
@@ -754,9 +756,9 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(["flex", "inline-flex"]).toContain(desktopLayout.tabsDisplay);
     expect(desktopLayout.writeTabDisplay).toBe("none");
     expect(desktopLayout.previewTabRect.w).toBeGreaterThan(0);
-    expect(desktopLayout.previewTabRect.h).toBeGreaterThanOrEqual(44);
+    expect(desktopLayout.previewTabRect.h).toBeGreaterThanOrEqual(desktopLayout.minCtrl);
     expect(desktopLayout.fieldsTabRect.w).toBeGreaterThan(0);
-    expect(desktopLayout.fieldsTabRect.h).toBeGreaterThanOrEqual(44);
+    expect(desktopLayout.fieldsTabRect.h).toBeGreaterThanOrEqual(desktopLayout.minCtrl);
     expect(desktopLayout.writePaneW).toBeGreaterThan(200);
     expect(desktopLayout.previewPaneW).toBeGreaterThan(200);
     expect(desktopLayout.fieldsPaneW).toBe(0);

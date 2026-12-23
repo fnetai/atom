@@ -632,12 +632,12 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     await goToAtom(doc3);
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
     expect(await page.press("Open in Editor")).toBe(true);
-    expect(await page.until(`document.querySelector(".band-note")?.textContent?.includes("doc3.txt")`)).toBe(true);
+    expect(await page.until(`document.querySelector(".band-title")?.textContent?.includes("doc3.txt")`)).toBe(true);
 
     // 3. Now release the held 1st /open response -> doc3 MUST remain shown AND leave MUST be called for doc1's frame!
     await page.evaluate(`window.__releaseFirst()`);
     expect(await page.until(`window.__leaves.includes(window.__heldFirstFrame)`)).toBe(true);
-    expect(await page.evaluate<boolean>(`document.querySelector(".band-note")?.textContent?.includes("doc3.txt") === true`)).toBe(true);
+    expect(await page.evaluate<boolean>(`document.querySelector(".band-title")?.textContent?.includes("doc3.txt") === true`)).toBe(true);
 
     // Restore original fetch.
     await page.evaluate(`window.fetch = window.__origFetch`);

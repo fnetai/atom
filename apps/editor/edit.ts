@@ -43,7 +43,7 @@ const editorHighlightStyle = HighlightStyle.define([
   { tag: tags.url, color: "var(--accent)" },
   { tag: tags.monospace, color: "var(--tok-str)", fontFamily: "var(--font-mono)" },
   { tag: tags.quote, color: "var(--muted)", fontStyle: "italic" },
-  { tag: tags.list, color: "var(--tok-bool)" },
+  { tag: tags.processingInstruction, color: "var(--muted)" },
   { tag: tags.meta, color: "var(--tok-comment)" },
   { tag: tags.comment, color: "var(--tok-comment)" },
   { tag: tags.propertyName, color: "var(--tok-key)" },
@@ -202,7 +202,7 @@ export async function mountEditor(opts: {
   toolbar.className = "toolbar";
 
   const leftGroup = doc.createElement("div");
-  leftGroup.className = "toolbar-group";
+  leftGroup.className = "toolbar-group toolbar-meta";
 
   const statusText = doc.createElement("span");
   statusText.className = "status-text";
@@ -210,33 +210,81 @@ export async function mountEditor(opts: {
   statusText.setAttribute("aria-live", "polite");
   statusText.textContent = "";
 
-  const lineEndingBtn = doc.createElement("button");
-  lineEndingBtn.type = "button";
-  lineEndingBtn.className = "pill";
-  lineEndingBtn.dataset.role = "line-ending";
-  lineEndingBtn.title = "Line endings";
+  const lineEndingPill = doc.createElement("span");
+  lineEndingPill.className = "pill";
+  lineEndingPill.dataset.role = "line-ending";
+  lineEndingPill.textContent = "CRLF";
+  lineEndingPill.title = "Windows line endings (CRLF)";
+  lineEndingPill.hidden = true;
 
-  const bomBtn = doc.createElement("button");
-  bomBtn.type = "button";
-  bomBtn.className = "pill";
-  bomBtn.dataset.role = "bom";
-  bomBtn.title = "UTF-8 BOM";
-  bomBtn.hidden = true;
+  const bomPill = doc.createElement("span");
+  bomPill.className = "pill";
+  bomPill.dataset.role = "bom";
+  bomPill.textContent = "BOM";
+  bomPill.title = "UTF-8 byte order mark";
+  bomPill.hidden = true;
 
-  leftGroup.append(statusText, lineEndingBtn, bomBtn);
+  leftGroup.append(statusText, lineEndingPill, bomPill);
 
   const rightGroup = doc.createElement("div");
-  rightGroup.className = "toolbar-group";
+  rightGroup.className = "toolbar-group toolbar-right";
 
   const modeTabsHost = doc.createElement("div");
-  modeTabsHost.className = "toolbar-group";
+  modeTabsHost.className = "toolbar-group toolbar-tabs";
 
   const discardBtn = doc.createElement("button");
   discardBtn.type = "button";
-  discardBtn.className = "btn";
+  discardBtn.className = "btn toolbar-discard";
   discardBtn.dataset.role = "discard";
   discardBtn.textContent = "Discard";
   discardBtn.disabled = true;
+
+  const moreWrap = doc.createElement("div");
+  moreWrap.className = "menu-wrap";
+
+  const moreBtn = doc.createElement("button");
+  moreBtn.type = "button";
+  moreBtn.className = "btn menu-btn";
+  moreBtn.dataset.role = "more-menu";
+  moreBtn.setAttribute("aria-label", "More options");
+  moreBtn.setAttribute("aria-haspopup", "menu");
+  moreBtn.setAttribute("aria-expanded", "false");
+  moreBtn.textContent = "…";
+
+  const morePopover = doc.createElement("div");
+  morePopover.className = "menu-popover";
+  morePopover.dataset.role = "more-popover";
+  morePopover.setAttribute("role", "menu");
+  morePopover.hidden = true;
+
+  const menuStatus = doc.createElement("div");
+  menuStatus.className = "menu-status";
+  menuStatus.dataset.role = "menu-status";
+  menuStatus.textContent = "";
+
+  const menuLineEndingBtn = doc.createElement("button");
+  menuLineEndingBtn.type = "button";
+  menuLineEndingBtn.className = "menu-item";
+  menuLineEndingBtn.setAttribute("role", "menuitem");
+  menuLineEndingBtn.dataset.role = "menu-line-ending";
+
+  const menuBomBtn = doc.createElement("button");
+  menuBomBtn.type = "button";
+  menuBomBtn.className = "menu-item";
+  menuBomBtn.setAttribute("role", "menuitem");
+  menuBomBtn.dataset.role = "menu-bom";
+  menuBomBtn.hidden = true;
+
+  const menuDiscardBtn = doc.createElement("button");
+  menuDiscardBtn.type = "button";
+  menuDiscardBtn.className = "menu-item menu-item-danger menu-item-phone";
+  menuDiscardBtn.setAttribute("role", "menuitem");
+  menuDiscardBtn.dataset.role = "menu-discard";
+  menuDiscardBtn.textContent = "Discard draft";
+  menuDiscardBtn.disabled = true;
+
+  morePopover.append(menuStatus, menuLineEndingBtn, menuBomBtn, menuDiscardBtn);
+  moreWrap.append(moreBtn, morePopover);
 
   const saveBtn = doc.createElement("button");
   saveBtn.type = "button";
@@ -248,7 +296,7 @@ export async function mountEditor(opts: {
   const actionsPair = doc.createElement("div");
   actionsPair.className = "toolbar-group";
   actionsPair.style.flexWrap = "nowrap";
-  actionsPair.append(discardBtn, saveBtn);
+  actionsPair.append(discardBtn, moreWrap, saveBtn);
 
   rightGroup.append(modeTabsHost, actionsPair);
   toolbar.append(leftGroup, rightGroup);
@@ -548,6 +596,9 @@ export async function mountEditor(opts: {
   let currentFormat: TextFormat = { ...loadedText.format };
   let currentDisplay = loadedText.display;
   let baseSha: string | null = shaOfAtom(opts.atom);
+  let draftRevision: number = opts.atom.revision;
+  let draftBase: string | null = baseSha;
+  let hasUnresolvedConflict = false;
   let canEdit = opts.canEdit;
   let saving = false;
   let discarding = false;
@@ -558,7 +609,7 @@ export async function mountEditor(opts: {
   let lastClickedLink: HTMLAnchorElement | null = null;
   let currentLinkUrl = "";
 
-  // Serialized 1-at-a-time draft writer state (Corrections B, C, D).
+  // FL15: serialized 1-at-a-time draft writer state.
   let draftTimer: ReturnType<typeof setTimeout> | null = null;
   let draftInFlight: Promise<void> | null = null;
   let pendingDraft: { text: string; revision: number; base: string | null; keepalive?: boolean } | null = null;
@@ -634,7 +685,7 @@ export async function mountEditor(opts: {
     cancelDiscardBtn.hidden = true;
   }
 
-  // ---- Serialized draft queue (Corrections B, C, D) ----
+  // ---- FL15 serialized draft queue ----
 
   function startDraftLoop(): void {
     if (draftInFlight !== null || pendingDraft === null) return;
@@ -679,10 +730,13 @@ export async function mountEditor(opts: {
       return;
     }
     setDraftNotice(null);
-    const key = `${loadedAtom.revision}:${baseSha ?? ""}:${wire}`;
+    // Preserve the original conflicting `(revision, base)` until the conflict is explicitly resolved.
+    const rev = hasUnresolvedConflict ? draftRevision : loadedAtom.revision;
+    const base = hasUnresolvedConflict ? draftBase : baseSha;
+    const key = `${rev}:${base ?? ""}:${wire}`;
     if (lastFlushedKey === key && pendingDraft === null) return;
-    const payload = { text: wire, revision: loadedAtom.revision, base: baseSha };
-    // Correction B: use `keepalive` ONLY on real pagehide AND only when serialized JSON fits safely under 64 KiB.
+    const payload = { text: wire, revision: rev, base };
+    // FL15: use `keepalive` only on real pagehide and only when serialized JSON fits safely under 64 KiB.
     let useKeepalive = false;
     if (keepalive) {
       const bodyBytes = utf8ByteLength(JSON.stringify(payload));
@@ -707,7 +761,7 @@ export async function mountEditor(opts: {
       return;
     }
     setDraftNotice(null);
-    // Correction D: 300 ms <= 256 KiB; 2 s for 256 KiB..1 MiB.
+    // FL15: 300 ms <= 256 KiB; 2 s for 256 KiB..1 MiB.
     const delay = bytes > DRAFT_LARGE_THRESHOLD_BYTES ? DRAFT_DEBOUNCE_LARGE_MS : DRAFT_DEBOUNCE_SMALL_MS;
     draftTimer = setTimeout(() => {
       draftTimer = null;
@@ -721,7 +775,7 @@ export async function mountEditor(opts: {
     enqueueDraft(mode === "unload");
   }
 
-  /** Correction C: stops timers, drops coalesced drafts, and waits for any in-flight PUT to settle before Save/Discard/Reload. */
+  /** FL15: stops timers, drops coalesced drafts, and waits for any in-flight PUT to settle before Save/Discard/Reload. */
   async function awaitDraftIdleForAction(): Promise<void> {
     clearDraftTimer();
     pendingDraft = null;
@@ -1145,6 +1199,23 @@ export async function mountEditor(opts: {
     }
   }
 
+  function closeMoreMenu(restoreFocus: boolean): void {
+    if (morePopover.hidden) return;
+    morePopover.hidden = true;
+    moreBtn.setAttribute("aria-expanded", "false");
+    if (restoreFocus && moreBtn.isConnected) moreBtn.focus();
+  }
+
+  function openMoreMenu(): void {
+    if (!canEdit) return;
+    morePopover.hidden = false;
+    moreBtn.setAttribute("aria-expanded", "true");
+    const first = Array.from(morePopover.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+      el => !el.hidden && !el.disabled && el.offsetParent !== null,
+    );
+    first?.focus();
+  }
+
   function syncToolbar(): void {
     const busy = saving || discarding;
     reloadBtn.disabled = busy;
@@ -1154,37 +1225,51 @@ export async function mountEditor(opts: {
 
     const dirty = isDirty();
     saveBtn.hidden = !canEdit;
-    saveBtn.disabled = !canEdit || busy || !dirty;
+    saveBtn.disabled = !canEdit || busy || (!dirty && !hasUnresolvedConflict);
     saveBtn.setAttribute("aria-busy", saving ? "true" : "false");
 
     discardBtn.hidden = !canEdit;
     discardBtn.disabled = !canEdit || busy || (!dirty && !hasServerDraft);
 
-    lineEndingBtn.textContent = currentFormat.lineEnding === "\r\n" ? "CRLF" : "LF";
-    lineEndingBtn.disabled = !canEdit || busy;
-    const leLabel = currentFormat.lineEnding === "\r\n" ? "Line endings: CRLF" : "Line endings: LF";
-    lineEndingBtn.setAttribute(
+    moreWrap.hidden = !canEdit;
+    moreBtn.disabled = !canEdit || busy;
+    if (!canEdit) closeMoreMenu(false);
+
+    const isCrlf = currentFormat.lineEnding === "\r\n";
+    lineEndingPill.hidden = !isCrlf;
+    bomPill.hidden = !currentFormat.hasBom;
+
+    menuLineEndingBtn.disabled = !canEdit || busy;
+    menuLineEndingBtn.textContent = isCrlf ? "Line endings: Windows (CRLF)" : "Line endings: Unix (LF)";
+    menuLineEndingBtn.setAttribute(
       "aria-label",
-      canEdit ? `${leLabel} (click to switch to ${currentFormat.lineEnding === "\r\n" ? "LF" : "CRLF"})` : leLabel,
+      `Line endings: ${isCrlf ? "Windows (CRLF)" : "Unix (LF)"}. Switch to ${isCrlf ? "Unix (LF)" : "Windows (CRLF)"}`,
     );
 
-    bomBtn.hidden = !currentFormat.hasBom && !loadedText.format.hasBom;
-    bomBtn.textContent = currentFormat.hasBom ? "BOM" : "No BOM";
-    bomBtn.disabled = !canEdit || busy;
-    const bomLabel = currentFormat.hasBom ? "UTF-8 BOM present" : "No UTF-8 BOM";
-    bomBtn.setAttribute("aria-label", canEdit ? `${bomLabel} (click to ${currentFormat.hasBom ? "remove" : "restore"})` : bomLabel);
+    menuBomBtn.hidden = !currentFormat.hasBom && !loadedText.format.hasBom;
+    menuBomBtn.disabled = !canEdit || busy;
+    menuBomBtn.textContent = currentFormat.hasBom ? "UTF-8 BOM: Present" : "UTF-8 BOM: None";
+    menuBomBtn.setAttribute(
+      "aria-label",
+      currentFormat.hasBom ? "UTF-8 BOM: Present. Remove BOM" : "UTF-8 BOM: None. Restore BOM",
+    );
+
+    menuDiscardBtn.disabled = !canEdit || busy || (!dirty && !hasServerDraft);
 
     if (saving || discarding) return;
+    let label: string;
     if (!canEdit) {
       statusText.dataset.state = "clean";
-      statusText.textContent = "Read only";
+      label = "Read only";
     } else if (dirty) {
       statusText.dataset.state = "dirty";
-      statusText.textContent = hasServerDraft ? "Draft saved" : "Unsaved changes";
+      label = hasServerDraft ? "Draft kept, not saved yet" : "Unsaved changes";
     } else {
       statusText.dataset.state = "saved";
-      statusText.textContent = "Saved";
+      label = "Saved";
     }
+    statusText.textContent = label;
+    menuStatus.textContent = label;
   }
 
   // ---- CodeMirror 6 instance ----
@@ -1279,8 +1364,20 @@ export async function mountEditor(opts: {
       } else if (draft.base !== null && baseSha !== null && draft.base !== baseSha) {
         showDraftConflict = true;
       }
+      if (showDraftConflict) {
+        hasUnresolvedConflict = true;
+        draftRevision = draft.revision;
+        draftBase = draft.base;
+      } else {
+        hasUnresolvedConflict = false;
+        draftRevision = atom.revision;
+        draftBase = baseSha;
+      }
     } else {
       hasServerDraft = false;
+      hasUnresolvedConflict = false;
+      draftRevision = atom.revision;
+      draftBase = baseSha;
       currentFormat = { ...loadedText.format };
       currentDisplay = loadedText.display;
     }
@@ -1310,6 +1407,12 @@ export async function mountEditor(opts: {
 
   async function performSave(forceLatest: boolean): Promise<void> {
     if (disposed || saving || discarding || !canEdit) return;
+    if (!forceLatest && hasUnresolvedConflict) {
+      hideConflictConfirm("This file changed elsewhere since you started this draft.");
+      conflictBanner.hidden = false;
+      reloadBtn.focus();
+      return;
+    }
     if (!forceLatest && !isDirty()) return;
 
     saving = true;
@@ -1320,11 +1423,12 @@ export async function mountEditor(opts: {
       if (!disposed && saving) {
         statusText.dataset.state = "saving";
         statusText.textContent = "Saving…";
+        menuStatus.textContent = "Saving…";
       }
     }, 100);
 
     try {
-      // Correction C: stop timer & wait for any in-flight PUT /draft before saving so no late PUT resurrects the draft!
+      // FL15: stop timer & wait for any in-flight PUT /draft before saving so no late PUT resurrects the draft.
       await awaitDraftIdleForAction();
       if (disposed) return;
 
@@ -1361,11 +1465,14 @@ export async function mountEditor(opts: {
           if (disposed) return;
         }
         hasServerDraft = false;
+        hasUnresolvedConflict = false;
         lastFlushedKey = null;
         loadedAtom = outcome.atom;
         const savedRaw = typeof outcome.atom.doc.text === "string" ? outcome.atom.doc.text : wireText;
         loadedText = detectTextFormat(savedRaw);
         baseSha = shaOfAtom(outcome.atom);
+        draftRevision = outcome.atom.revision;
+        draftBase = baseSha;
         currentFormat = { ...loadedText.format };
         currentDisplay = loadedText.display;
         if (view.state.doc.toString() !== currentDisplay) setEditorText(currentDisplay);
@@ -1383,6 +1490,7 @@ export async function mountEditor(opts: {
       }
 
       if (outcome.kind === "conflict") {
+        hasUnresolvedConflict = true;
         hideConflictConfirm();
         conflictBanner.hidden = false;
         syncToolbar();
@@ -1390,7 +1498,7 @@ export async function mountEditor(opts: {
       }
 
       if (outcome.kind === "too_large") {
-        setError("This file is too large to save (1 MiB inline text limit).");
+        setError("This file is too large to save (1 MiB maximum).");
         syncToolbar();
         return;
       }
@@ -1405,9 +1513,8 @@ export async function mountEditor(opts: {
       }
 
       if (outcome.kind === "schema_invalid") {
-        const where = outcome.path ? ` at ${outcome.path}` : "";
-        const why = outcome.rule ? `: ${outcome.rule}` : "";
-        setError(`Schema check failed${where}${why}.`);
+        const where = outcome.path ? ` (${outcome.path})` : "";
+        setError(`This file does not match its required format${where}.`);
         syncToolbar();
         return;
       }
@@ -1426,11 +1533,12 @@ export async function mountEditor(opts: {
   async function performDiscard(): Promise<void> {
     if (disposed || saving || discarding || !canEdit) return;
     if (!isDirty() && !hasServerDraft) return;
+    closeMoreMenu(false);
     discarding = true;
     setError(null);
     syncToolbar();
     try {
-      // Correction C: wait for any in-flight PUT /draft before deleting draft and reverting text!
+      // FL15: wait for any in-flight PUT /draft before deleting draft and reverting text.
       await awaitDraftIdleForAction();
       if (disposed) return;
       await client.deleteDraft();
@@ -1502,7 +1610,85 @@ export async function mountEditor(opts: {
   discardBtn.addEventListener("click", () => void performDiscard());
   saveAnywayBtn.addEventListener("click", () => void performSave(true));
 
-  reloadBtn.addEventListener("click", async () => {
+  moreBtn.addEventListener("click", () => {
+    if (morePopover.hidden) openMoreMenu();
+    else closeMoreMenu(false);
+  });
+
+  morePopover.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeMoreMenu(true);
+      return;
+    }
+    const items = Array.from(morePopover.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).filter(
+      el => !el.hidden && !el.disabled && el.offsetParent !== null,
+    );
+    if (items.length === 0) return;
+    const idx = items.indexOf(doc.activeElement as HTMLButtonElement);
+    let next = -1;
+    if (event.key === "ArrowDown") next = (idx + 1) % items.length;
+    else if (event.key === "ArrowUp") next = (idx - 1 + items.length) % items.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = items.length - 1;
+    if (next >= 0) {
+      event.preventDefault();
+      items[next]!.focus();
+    }
+  });
+
+  const onDocPointerDown = (event: Event) => {
+    if (morePopover.hidden) return;
+    const target = event.target instanceof Node ? event.target : null;
+    if (target !== null && !moreWrap.contains(target)) {
+      closeMoreMenu(false);
+    }
+  };
+  doc.addEventListener("pointerdown", onDocPointerDown);
+
+  menuLineEndingBtn.addEventListener("click", () => {
+    if (!canEdit || saving || discarding) return;
+    currentFormat = { ...currentFormat, lineEnding: currentFormat.lineEnding === "\r\n" ? "\n" : "\r\n" };
+    syncToolbar();
+    scheduleDraft();
+    closeMoreMenu(true);
+  });
+
+  menuBomBtn.addEventListener("click", () => {
+    if (!canEdit || saving || discarding) return;
+    currentFormat = { ...currentFormat, hasBom: !currentFormat.hasBom };
+    syncToolbar();
+    scheduleDraft();
+    closeMoreMenu(true);
+  });
+
+  menuDiscardBtn.addEventListener("click", () => void performDiscard());
+
+  async function reloadLatestFromServer(focusEditor: boolean): Promise<void> {
+    if (disposed || saving || discarding) return;
+    closeMoreMenu(false);
+    discarding = true;
+    setError(null);
+    syncToolbar();
+    try {
+      await awaitDraftIdleForAction();
+      if (disposed) return;
+      await client.deleteDraft();
+      if (disposed) return;
+      const latest = await client.fetchAtom();
+      if (disposed) return;
+      discarding = false;
+      applyAtom(latest, canEdit, null);
+      if (focusEditor) view.focus();
+    } catch (err) {
+      if (disposed) return;
+      discarding = false;
+      setError(err instanceof Error ? err.message : "Could not reload file.");
+      syncToolbar();
+    }
+  }
+
+  reloadBtn.addEventListener("click", () => {
     if (saving || discarding) return;
     if (isDirty()) {
       conflictMsg.textContent = "Discard your unsaved changes and load the latest version?";
@@ -1510,32 +1696,15 @@ export async function mountEditor(opts: {
       saveAnywayBtn.hidden = true;
       confirmDiscardBtn.hidden = false;
       cancelDiscardBtn.hidden = false;
-      confirmDiscardBtn.focus();
+      // MK7: focus the safe non-destructive choice on confirmation.
+      cancelDiscardBtn.focus();
       return;
     }
-    try {
-      await awaitDraftIdleForAction();
-      await client.deleteDraft();
-      const latest = await client.fetchAtom();
-      if (!disposed) applyAtom(latest, canEdit, null);
-    } catch (err) {
-      if (!disposed) setError(err instanceof Error ? err.message : "Could not reload file.");
-    }
+    void reloadLatestFromServer(false);
   });
 
-  confirmDiscardBtn.addEventListener("click", async () => {
-    if (saving || discarding) return;
-    try {
-      await awaitDraftIdleForAction();
-      await client.deleteDraft();
-      const latest = await client.fetchAtom();
-      if (!disposed) {
-        applyAtom(latest, canEdit, null);
-        view.focus();
-      }
-    } catch (err) {
-      if (!disposed) setError(err instanceof Error ? err.message : "Could not reload file.");
-    }
+  confirmDiscardBtn.addEventListener("click", () => {
+    void reloadLatestFromServer(true);
   });
 
   cancelDiscardBtn.addEventListener("click", () => {
@@ -1543,30 +1712,16 @@ export async function mountEditor(opts: {
     reloadBtn.focus();
   });
 
-  lineEndingBtn.addEventListener("click", () => {
-    if (!canEdit || saving || discarding) return;
-    currentFormat = { ...currentFormat, lineEnding: currentFormat.lineEnding === "\r\n" ? "\n" : "\r\n" };
-    syncToolbar();
-    scheduleDraft();
-  });
-
-  bomBtn.addEventListener("click", () => {
-    if (!canEdit || saving || discarding) return;
-    currentFormat = { ...currentFormat, hasBom: !currentFormat.hasBom };
-    syncToolbar();
-    scheduleDraft();
-  });
-
   const onKeyDown = (event: KeyboardEvent) => {
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "s") {
       event.preventDefault();
-      if (canEdit && !saving && !discarding && isDirty()) {
+      if (canEdit && !saving && !discarding && (isDirty() || hasUnresolvedConflict)) {
         void performSave(false);
       }
     }
   };
 
-  // Correction B: ordinary fetch on blur / visibilitychange (no 64 KiB keepalive cap!); keepalive <= 48 KiB on real pagehide.
+  // FL15: ordinary fetch on blur / visibilitychange (no 64 KiB keepalive cap); keepalive <= 48 KiB on real pagehide.
   const onBlur = () => flushDraftNow("blur");
   const onVisibilityChange = () => {
     if (doc.visibilityState === "hidden") flushDraftNow("blur");
@@ -1592,6 +1747,7 @@ export async function mountEditor(opts: {
       disposed = true;
       clearWaitTimer();
       clearDraftTimer();
+      doc.removeEventListener("pointerdown", onDocPointerDown);
       win?.removeEventListener("keydown", onKeyDown);
       win?.removeEventListener("blur", onBlur);
       doc.removeEventListener("visibilitychange", onVisibilityChange);

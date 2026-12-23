@@ -7,6 +7,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Id } from "../../contract/model";
+import { packDeterministicTgz } from "./apps/builtin-pack";
 import { digestOf, guardOf } from "./secrets";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
@@ -27,7 +28,7 @@ async function req(
   atom: Started,
   method: string,
   path: string,
-  opts: { session?: Session; body?: unknown; headers?: Record<string, string> } = {},
+  opts: { session?: Session; body?: unknown; rawBody?: Uint8Array; headers?: Record<string, string> } = {},
 ): Promise<{ status: number; body: any }> {
   const headers: Record<string, string> = { host: `localhost:${atom.port}`, ...(opts.headers ?? {}) };
   if (opts.session) {
@@ -35,8 +36,10 @@ async function req(
     if (method !== "GET" && method !== "HEAD") headers["x-atom-guard"] = opts.session.guard;
     if (!headers.origin) headers.origin = atom.origin;
   }
-  let payload: string | undefined;
-  if (opts.body !== undefined) {
+  let payload: Uint8Array | string | undefined;
+  if (opts.rawBody !== undefined) {
+    payload = opts.rawBody;
+  } else if (opts.body !== undefined) {
     headers["content-type"] = "application/json";
     payload = JSON.stringify(opts.body);
   }
@@ -250,18 +253,19 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     expect(await page.evaluate<boolean>(`[...document.querySelectorAll(".top-bar button")].some(b => b.textContent.trim() === "Done")`)).toBe(true);
     expect(await page.evaluate<boolean>(`![...document.querySelectorAll(".top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
 
-    // Edit text and wait for debounced draft save (`Draft saved`).
+    // Edit text and wait for debounced draft save (`Draft kept, not saved yet`).
     await replaceEditorText("Unsaved draft line.\n");
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Draft saved"`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Draft kept, not saved yet"`))).toBe(true);
 
-    // Click Done -> returns to reading mode AND shell shows "You have a draft that is not saved" beside Edit!
+    // Click Done -> returns to reading mode AND shell shows pressable "You have a draft that is not saved" beside Edit!
     await clickDone();
-    expect(await page.until(`document.querySelector(".app-draft-note")?.textContent === "You have a draft that is not saved"`)).toBe(true);
+    expect(await page.until(`document.querySelector("button.app-draft-note")?.textContent === "You have a draft that is not saved"`)).toBe(true);
     // Reading view shows the saved text (not the unsaved draft).
     expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector('[data-role="read-text"]')?.textContent === "Plain text content.\\n"`))).toBe(true);
 
-    // Click Edit again -> draft loads intact; click Discard -> clears draft, keeps editor open on saved text!
-    await clickEdit();
+    // Pressing the draft notice button itself opens Edit mode directly with the draft intact!
+    await page.evaluate(`document.querySelector("button.app-draft-note").click()`);
+    expect(await page.until(`[...document.querySelectorAll(".top-bar button")].some(b => b.textContent.trim() === "Done")`)).toBe(true);
     expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".cm-content")?.textContent?.includes("Unsaved draft line.") === true`))).toBe(true);
     await evalInAppFrame(`document.querySelector("[data-role='discard']").click()`);
     expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".cm-content")?.textContent?.includes("Plain text content.") === true && document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
@@ -299,7 +303,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     await clickEdit();
     expect(
       await waitUntil(() =>
-        evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Draft saved" && document.querySelector("[data-role='save']").disabled === false`),
+        evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Draft kept, not saved yet" && document.querySelector("[data-role='save']").disabled === false`),
       ),
     ).toBe(true);
     // Verify via Save that the full 300 KiB text is in the editor state (CodeMirror virtualizes offscreen DOM lines).
@@ -370,7 +374,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     await openRead(renameBaseId);
     await clickEdit();
     await replaceEditorText("draft-across-rename\n");
-    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Draft saved"`))).toBe(true);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Draft kept, not saved yet"`))).toBe(true);
     await clickDone();
 
     // 2. Rename the atom via session PATCH (raises revision 1 -> 2, leaves `doc.sha256` identical!).
@@ -412,6 +416,36 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     await openRead(nullBaseId);
     await clickEdit();
     expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector("[data-role='conflict-banner']")?.hidden === false`))).toBe(true);
+
+    // Typing inside a conflicting reopened draft MUST preserve its original `(revision, base)` (never erasing the conflict!),
+    // and clicking `Save` MUST NOT silently overwrite the server atom (`Save anyway` is required).
+    await replaceEditorText("legacy-draft-more\n");
+    expect(
+      await waitUntil(async () => {
+        const d = await req(atom, "GET", `/api/v1/atoms/${nullBaseId}/draft`, { session: admin });
+        return d.status === 200 && d.body.draft?.text === "legacy-draft-more\n";
+      }),
+    ).toBe(true);
+    const preservedDraft = (await req(atom, "GET", `/api/v1/atoms/${nullBaseId}/draft`, { session: admin })).body.draft;
+    expect(preservedDraft.revision).toBe(1);
+    expect(preservedDraft.base).toBeNull();
+
+    await evalInAppFrame(`document.querySelector("[data-role='save']").click()`);
+    // timer-wait: ensure Save does not issue a silent overwrite PATCH
+    await Bun.sleep(100);
+    expect((await atom.kernel.get(nullBaseId))!.doc.text).toBe("rev1-text\n");
+    expect(await evalInAppFrame<boolean>(`document.querySelector("[data-role='conflict-banner']").hidden === false`)).toBe(true);
+
+    // MK7: clicking Reload latest while dirty asks for confirmation and focuses the safe "Keep editing" button!
+    await evalInAppFrame(`document.querySelector("[data-role='reload-latest']").click()`);
+    expect(await evalInAppFrame<string>(`document.activeElement?.getAttribute("data-role") ?? ""`)).toBe("cancel-discard");
+    await evalInAppFrame(`document.querySelector("[data-role='cancel-discard']").click()`);
+
+    // Explicit "Save anyway" DOES overwrite and clears the draft.
+    await evalInAppFrame(`document.querySelector("[data-role='save-anyway']").click()`);
+    expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".status-text")?.textContent === "Saved"`))).toBe(true);
+    expect((await atom.kernel.get(nullBaseId))!.doc.text).toBe("legacy-draft-more\n");
+    expect((await req(atom, "GET", `/api/v1/atoms/${nullBaseId}/draft`, { session: admin })).body.draft).toBeNull();
   }, 30_000);
 
   test("FL15: > 1 MiB text shows plain-language draft-too-large notice while keeping Save enabled", async () => {
@@ -444,9 +478,10 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     ).toBe(200);
 
     const viewports = [
-      { label: "phone", width: 390, height: 844, mobile: true, minFont: 17 },
-      { label: "tablet", width: 820, height: 1180, mobile: false, minFont: 15 },
-      { label: "desktop", width: 1280, height: 800, mobile: false, minFont: 15 },
+      { label: "phone360", width: 360, height: 800, mobile: true, minFont: 17, isPhone: true, isTablet: false },
+      { label: "phone", width: 390, height: 844, mobile: true, minFont: 17, isPhone: true, isTablet: false },
+      { label: "tablet", width: 820, height: 1180, mobile: false, minFont: 15, isPhone: false, isTablet: true },
+      { label: "desktop", width: 1280, height: 800, mobile: false, minFont: 15, isPhone: false, isTablet: false },
     ] as const;
 
     for (const scheme of ["light", "dark"] as const) {
@@ -461,34 +496,54 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         await openRead(mdId);
         expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector('[data-role="preview-content"] h1')?.textContent === "Welcome"`))).toBe(true);
 
-        // Shell check: zero horizontal overflow, draft notice visible in right slot (banner on phone, inline note on tablet/desktop), Edit >= 44px.
+        // Shell check: zero horizontal overflow, draft notice visible (full-width banner on phone AND tablet, inline note on desktop), Edit >= 44px.
         const readShell = await page.evaluate<{
           overflowX: boolean;
           draftText: string;
+          hasBanner: boolean;
+          hasInlineNote: boolean;
           editH: number;
+          bandNotePresent: boolean;
+          titleText: string;
         }>(`(() => {
-          const note = document.querySelector(".app-draft-note") ?? document.querySelector(".app-draft-banner");
+          const note = document.querySelector(".app-draft-note");
+          const banner = document.querySelector(".app-draft-banner");
           const editBtn = [...document.querySelectorAll(".top-bar button")].find(b => b.textContent.trim() === "Edit");
           return {
             overflowX: document.documentElement.scrollWidth > window.innerWidth,
-            draftText: note?.textContent?.trim() ?? "",
+            draftText: (note ?? banner)?.textContent?.trim() ?? "",
+            hasBanner: !!banner,
+            hasInlineNote: !!note,
             editH: editBtn ? editBtn.getBoundingClientRect().height : 0,
+            bandNotePresent: !!document.querySelector(".band-note"),
+            titleText: document.querySelector(".band-title")?.textContent?.trim() ?? "",
           };
         })()`);
         expect(readShell.overflowX).toBe(false);
         expect(readShell.draftText).toBe("You have a draft that is not saved");
         expect(readShell.editH).toBeGreaterThanOrEqual(44);
+        // Verified built-in shows atom name as title and omits outside-app `.band-note`.
+        expect(readShell.bandNotePresent).toBe(false);
+        expect(readShell.titleText).toBe("readme.md");
+        if (vp.isPhone || vp.isTablet) {
+          expect(readShell.hasBanner).toBe(true);
+          expect(readShell.hasInlineNote).toBe(false);
+        } else {
+          expect(readShell.hasInlineNote).toBe(true);
+        }
 
-        const readFrame = await evalInAppFrame<{ overflowX: boolean; bodyFont: number; bg: string }>(`({
+        const readFrame = await evalInAppFrame<{ overflowX: boolean; bodyFont: number; bg: string; proseMaxW: number }>(`({
           overflowX: document.documentElement.scrollWidth > window.innerWidth,
           bodyFont: parseFloat(getComputedStyle(document.querySelector('[data-role="preview-content"]')).fontSize),
           bg: getComputedStyle(document.body).backgroundColor,
+          proseMaxW: document.querySelector('[data-role="preview-content"] p')?.getBoundingClientRect().width ?? 0,
         })`);
         expect(readFrame.overflowX).toBe(false);
         expect(readFrame.bodyFont).toBeGreaterThanOrEqual(vp.minFont);
+        expect(readFrame.proseMaxW).toBeLessThanOrEqual(681);
         if (scheme === "dark") expect(readFrame.bg).not.toBe("rgb(255, 255, 255)");
 
-        // Switch to Edit mode and check zero overflow, Done >= 44px, Save/Discard >= 44px, CM6 font size!
+        // Switch to Edit mode and check zero overflow, Done >= 44px, single-row toolbar, LF pill hidden, and compliant control heights!
         await clickEdit();
         const editShell = await page.evaluate<{ overflowX: boolean; doneH: number }>(`(() => {
           const doneBtn = [...document.querySelectorAll(".top-bar button")].find(b => b.textContent.trim() === "Done");
@@ -500,16 +555,56 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         expect(editShell.overflowX).toBe(false);
         expect(editShell.doneH).toBeGreaterThanOrEqual(44);
 
-        const editFrame = await evalInAppFrame<{ overflowX: boolean; saveH: number; discardH: number; cmFont: number }>(`({
-          overflowX: document.documentElement.scrollWidth > window.innerWidth,
-          saveH: document.querySelector("[data-role='save']").getBoundingClientRect().height,
-          discardH: document.querySelector("[data-role='discard']").getBoundingClientRect().height,
-          cmFont: parseFloat(getComputedStyle(document.querySelector(".cm-editor")).fontSize),
-        })`);
+        const editFrame = await evalInAppFrame<{
+          overflowX: boolean;
+          toolbarH: number;
+          saveH: number;
+          moreH: number;
+          discardH: number;
+          minCtrl: number;
+          cmFont: number;
+          lfHidden: boolean;
+          tabMinH: number;
+        }>(`(() => {
+          const minCtrl = matchMedia("(min-width: 43.75em) and (pointer: fine)").matches ? 32 : 44;
+          const visibleTabs = [...document.querySelectorAll(".mode-tab")].filter(el => getComputedStyle(el).display !== "none");
+          return {
+            overflowX: document.documentElement.scrollWidth > window.innerWidth,
+            toolbarH: document.querySelector(".toolbar").getBoundingClientRect().height,
+            saveH: document.querySelector("[data-role='save']").getBoundingClientRect().height,
+            moreH: document.querySelector("[data-role='more-menu']").getBoundingClientRect().height,
+            discardH: document.querySelector("[data-role='discard']").getBoundingClientRect().height,
+            minCtrl,
+            cmFont: parseFloat(getComputedStyle(document.querySelector(".cm-editor")).fontSize),
+            lfHidden: document.querySelector("[data-role='line-ending']").hidden === true,
+            tabMinH: visibleTabs.length ? Math.min(...visibleTabs.map(el => el.getBoundingClientRect().height)) : minCtrl,
+          };
+        })()`);
         expect(editFrame.overflowX).toBe(false);
-        expect(editFrame.saveH).toBeGreaterThanOrEqual(44);
-        expect(editFrame.discardH).toBeGreaterThanOrEqual(44);
+        expect(editFrame.lfHidden).toBe(true);
         expect(editFrame.cmFont).toBeGreaterThanOrEqual(vp.minFont);
+        if (vp.isPhone) {
+          // Single-row phone toolbar at both 360px and 390px with >= 44px touch targets and Discard tucked inside `...` menu!
+          expect(editFrame.toolbarH).toBeLessThanOrEqual(66);
+          expect(editFrame.discardH).toBe(0);
+          expect(editFrame.saveH).toBeGreaterThanOrEqual(44);
+          expect(editFrame.moreH).toBeGreaterThanOrEqual(44);
+          expect(editFrame.tabMinH).toBeGreaterThanOrEqual(44);
+          // Opening `...` menu exposes Discard draft and Line endings on phone!
+          await evalInAppFrame(`document.querySelector("[data-role='more-menu']").click()`);
+          const menuCheck = await evalInAppFrame<{ open: boolean; hasDiscard: boolean; hasLe: boolean }>(`({
+            open: document.querySelector("[data-role='more-popover']").hidden === false,
+            hasDiscard: getComputedStyle(document.querySelector("[data-role='menu-discard']")).display !== "none",
+            hasLe: (document.querySelector("[data-role='menu-line-ending']").textContent ?? "").includes("Unix (LF)"),
+          })`);
+          expect(menuCheck).toEqual({ open: true, hasDiscard: true, hasLe: true });
+          await evalInAppFrame(`document.querySelector("[data-role='more-menu']").click()`);
+        } else {
+          expect(editFrame.saveH).toBeGreaterThanOrEqual(editFrame.minCtrl);
+          expect(editFrame.moreH).toBeGreaterThanOrEqual(editFrame.minCtrl);
+          expect(editFrame.discardH).toBeGreaterThanOrEqual(editFrame.minCtrl);
+          expect(editFrame.tabMinH).toBeGreaterThanOrEqual(editFrame.minCtrl);
+        }
       }
     }
 
@@ -517,5 +612,61 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
     await req(atom, "DELETE", `/api/v1/atoms/${mdId}/draft`, { session: admin });
-  }, 45_000);
+  }, 60_000);
+
+  test("SH17: outside app named @ext/editor still renders the .band-note trust line (never omitted without server-verified builtin: true)", async () => {
+    const packed = packDeterministicTgz([
+      {
+        path: "package/index.js",
+        content: new TextEncoder().encode(
+          `export function createApp({ container }) { return { run() { container.textContent = "Outside app rendered"; return { dispose() {} }; } }; }\n`,
+        ),
+      },
+    ]);
+    expect((await req(atom, "PUT", "/api/v1/registry/@ext", { session: admin })).status).toBe(201);
+    expect(
+      (
+        await req(atom, "PUT", `/api/v1/registry/@ext/editor/files/${packed.digest}`, {
+          session: admin,
+          rawBody: packed.bytes,
+          headers: { "content-type": "application/gzip" },
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await req(atom, "PUT", "/api/v1/registry/@ext/editor/1.0.0", {
+          session: admin,
+          body: { kind: "fnet.flow", doc: { app: { entry: "index.js", opens: ["atom.file.text"], asks: ["atom.get"] } }, files: { build: packed.digest } },
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await req(atom, "PUT", "/api/v1/registry/@ext/editor/1.0.0/app", {
+          session: admin,
+          body: { app: true, opens: ["atom.file.text"], grants: ["atom.get"], current: ADMIN_PASS },
+        })
+      ).status,
+    ).toBe(200);
+
+    // Navigate to `textId` inspector and choose "Open with…" -> `@ext/editor`!
+    await page.go(`${atom.origin}/atoms/${textId}`);
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().includes("Open with"))`)).toBe(true);
+    await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim().includes("Open with")).click()`);
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.includes("@ext"))`)).toBe(true);
+    await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.includes("@ext")).click()`);
+    // Consent sheet appears for outside app -> Allow!
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Allow")`)).toBe(true);
+    await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Allow").click()`);
+
+    expect(await page.until(`document.querySelector(".band-note")?.textContent?.includes("avioos never asks you to sign in inside an app") === true`)).toBe(true);
+    const band = await page.evaluate<{ title: string; note: string }>(`({
+      title: document.querySelector(".band-title")?.textContent?.trim() ?? "",
+      note: document.querySelector(".band-note")?.textContent?.trim() ?? "",
+    })`);
+    expect(band.title).toBe("Editor");
+    expect(band.note).toContain("@ext 1.0.0");
+    expect(band.note).toContain("avioos never asks you to sign in inside an app");
+  }, 30_000);
 });

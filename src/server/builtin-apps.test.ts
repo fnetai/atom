@@ -1807,13 +1807,14 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     await openAtomInShellApp(schemaJsonId, true);
     expect(await untilInAppFrame(`document.querySelector(".status-text")?.textContent === "Saved"`)).toBe(true);
 
-    // Desktop (>= 43.75em): split view shows CM6 editor AND collapsible tree simultaneously (`15px` font, >= 44x44 tree toggle).
+    // Desktop (>= 43.75em): split view shows CM6 editor AND collapsible tree simultaneously (`15px` font, compliant control size).
     const desktopMetrics = await evalInAppFrame<{
       hasCm: boolean;
       treeVisible: boolean;
       fontSize: string;
       toggleWidth: number;
       toggleHeight: number;
+      minCtrl: number;
     }>(`(() => {
       const toggleRect = document.querySelector(".tree-toggle").getBoundingClientRect();
       return {
@@ -1822,13 +1823,14 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
         fontSize: getComputedStyle(document.querySelector(".cm-editor")).fontSize,
         toggleWidth: toggleRect.width,
         toggleHeight: toggleRect.height,
+        minCtrl: matchMedia("(min-width: 43.75em) and (pointer: fine)").matches ? 32 : 44,
       };
     })()`);
     expect(desktopMetrics.hasCm).toBe(true);
     expect(desktopMetrics.treeVisible).toBe(true);
     expect(parseFloat(desktopMetrics.fontSize)).toBeGreaterThanOrEqual(15);
-    expect(desktopMetrics.toggleWidth).toBeGreaterThanOrEqual(44);
-    expect(desktopMetrics.toggleHeight).toBeGreaterThanOrEqual(44);
+    expect(desktopMetrics.toggleWidth).toBeGreaterThanOrEqual(desktopMetrics.minCtrl);
+    expect(desktopMetrics.toggleHeight).toBeGreaterThanOrEqual(desktopMetrics.minCtrl);
 
     // Toggle a collapsible tree node.
     const collapsed = await evalInAppFrame<string>(`(() => {
@@ -1844,7 +1846,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     await evalInAppFrame(`document.querySelector("[data-role='save']").click()`);
     expect(await untilInAppFrame(`document.querySelector("[data-role='error-banner']")?.hidden === false`)).toBe(true);
     const errText = await evalInAppFrame<string>(`document.querySelector("[data-role='error-banner']").textContent`);
-    expect(errText).toContain("Schema check failed");
+    expect(errText).toContain("does not match its required format");
 
     // Switch to phone (`390x844`) and dark mode (`prefers-color-scheme: dark`) -> single-pane Edit/Tree switcher, 17px font, >= 44px touch targets.
     await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });

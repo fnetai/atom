@@ -164,6 +164,7 @@ export function openApp(at: Opening): Handler {
         ...made,
         app: app.mark.id,
         canEdit,
+        builtin,
         draft: existingDraft === null ? null : { at: new Date(existingDraft.at).toISOString() },
       };
     });
@@ -172,6 +173,7 @@ export function openApp(at: Opening): Handler {
       token: opened.token,
       ends: new Date(opened.ends).toISOString(),
       can_edit: opened.canEdit,
+      builtin: opened.builtin,
       draft: opened.draft,
     });
   };

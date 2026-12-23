@@ -38,7 +38,7 @@ async function req(
     if (!headers.origin) headers.origin = atom.origin;
   }
   if (opts.bearer) headers.authorization = `Bearer ${opts.bearer}`;
-  let payload: BodyInit | undefined;
+  let payload: Uint8Array | string | undefined;
   if (opts.rawBody !== undefined) {
     payload = opts.rawBody;
     if (!headers["content-type"]) headers["content-type"] = "application/json";
@@ -487,5 +487,67 @@ describe("FL15, FL18 (Threat 10): Drafts HTTP API, strict app token isolation, /
       body: { text: "fifty-first now fits", revision: 1 },
     });
     expect(nowFits.status).toBe(200);
+  });
+
+  test("admin hitting 409 draft.full via app edit token reports accurate in_bin count matching /api/v1/me/drafts", async () => {
+    const isolated = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, { terminal: false });
+    try {
+      const setupRes = await req(isolated, "POST", "/api/v1/setup", {
+        body: { code: isolated.gate.setup!.code, name: "admin2@atom.test", password: ADMIN_PASS },
+      });
+      expect(setupRes.status).toBe(201);
+      const adminId = setupRes.body.user.id as Id;
+      const isolatedAdmin = await makeUserSession(isolated, adminId);
+      const me = await req(isolated, "GET", "/api/v1/me", { session: isolatedAdmin });
+      const dirId = me.body.directory as Id;
+      const apps = (await req(isolated, "GET", "/api/v1/apps", { session: isolatedAdmin })).body.apps as Array<{ id: Id; scope: string; name: string }>;
+      const isolatedEditorId = apps.find(a => a.scope === "@avioos" && a.name === "editor")!.id;
+
+      const atomIds: Id[] = [];
+      for (let i = 0; i < 51; i++) {
+        const created = await req(isolated, "POST", "/api/v1/atoms", {
+          session: isolatedAdmin,
+          body: { parent_id: dirId, doc: { name: `admin-doc-${i}.txt`, type: "atom.file.text", text: `v-${i}` } },
+        });
+        expect(created.status).toBe(201);
+        atomIds.push(created.body.id as Id);
+      }
+
+      for (let i = 0; i < 50; i++) {
+        const put = await req(isolated, "PUT", `/api/v1/atoms/${atomIds[i]}/draft`, {
+          session: isolatedAdmin,
+          body: { text: `draft-${i}`, revision: 1 },
+        });
+        expect(put.status).toBe(200);
+      }
+
+      // Move two drafted atoms into the administrator's Bin.
+      expect((await req(isolated, "DELETE", `/api/v1/atoms/${atomIds[0]}`, { session: isolatedAdmin })).body.bin).toBeTruthy();
+      expect((await req(isolated, "DELETE", `/api/v1/atoms/${atomIds[1]}`, { session: isolatedAdmin })).body.bin).toBeTruthy();
+
+      // Open the 51st atom in `@avioos/editor` edit mode to obtain an app edit token.
+      const opened = await req(isolated, "POST", `/api/v1/apps/${isolatedEditorId}/open`, {
+        session: isolatedAdmin,
+        body: { atom: atomIds[50], mode: "edit" },
+      });
+      expect(opened.status).toBe(200);
+      expect(opened.body.builtin).toBe(true);
+      const editToken = opened.body.token as string;
+
+      const fullViaApp = await req(isolated, "PUT", `/api/v1/atoms/${atomIds[50]}/draft`, {
+        bearer: editToken,
+        headers: { origin: "null" },
+        body: { text: "fifty-first-via-app", revision: 1 },
+      });
+      expect(fullViaApp.status).toBe(409);
+      expect(fullViaApp.body).toEqual({ error: "draft.full", in_bin: 2, unreadable: 0 });
+
+      const listed = await req(isolated, "GET", "/api/v1/me/drafts", { session: isolatedAdmin });
+      expect(listed.status).toBe(200);
+      const inBinCount = (listed.body.drafts as Array<{ in_bin: boolean }>).filter(d => d.in_bin).length;
+      expect(inBinCount).toBe(2);
+    } finally {
+      await isolated.stop();
+    }
   });
 });

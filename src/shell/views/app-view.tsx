@@ -10,16 +10,18 @@ import { nameOf } from "../names";
 import { openIn } from "../opening";
 import { frameLeft, openFind, type Opened } from "../state";
 import { Banner, Button, IconButton, InfoIcon, LiveBanner, TopBar } from "../ui/components";
-import { columns, sideBar } from "../ui/layout";
+import { columns } from "../ui/layout";
 import { asWords } from "../wording";
 
 export function AppView({ opened: open }: { opened: Opened }) {
-  const { app, atom, frame, back, mode, can_edit, draft } = open;
+  const { app, atom, frame, back, mode, can_edit, builtin, draft } = open;
   const boxRef = useRef<HTMLDivElement>(null);
   const mountedBoxRef = useRef<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const left = frameLeft.value === frame;
+  // SH17, FL14: trust ONLY the server-verified `builtin === true` (mark + shipped digest), never scope or name.
+  const isBuiltin = builtin === true;
 
   useEffect(() => {
     setFailure("");
@@ -74,24 +76,34 @@ export function AppView({ opened: open }: { opened: Opened }) {
   const showEdit = mode === "read" && can_edit === true && !left;
   const showDone = mode === "edit" && app.grants.includes("atom.get") && !left;
   const showDraftNotice = mode === "read" && draft !== null && draft !== undefined && !left;
+  const draftNotice = (cls: string) =>
+    can_edit === true ? (
+      <button type="button" class={cls} disabled={busy} onClick={() => void startEdit()}>
+        You have a draft that is not saved
+      </button>
+    ) : (
+      <span class={cls} role="status">
+        You have a draft that is not saved
+      </span>
+    );
 
   return (
     <div class="app-view">
       <TopBar
         title={
-          <span class="band-title">
-            {app.icon ? <img src={app.icon} alt="" class="band-icon" /> : null}
-            {asWords(app.name)}
-          </span>
+          isBuiltin ? (
+            <span class="band-title">{nameOf(atom)}</span>
+          ) : (
+            <span class="band-title">
+              {app.icon ? <img src={app.icon} alt="" class="band-icon" /> : null}
+              {asWords(app.name)}
+            </span>
+          )
         }
         back={{ label: back, onClick: closeStep }}
         actions={
           <>
-            {showDraftNotice && sideBar.value ? (
-              <span class="app-draft-note" role="status">
-                You have a draft that is not saved
-              </span>
-            ) : null}
+            {showDraftNotice && columns.value ? draftNotice("app-draft-note") : null}
             {showEdit ? (
               <Button kind="plain" busy={busy} onClick={() => void startEdit()}>
                 Edit
@@ -103,7 +115,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
               </Button>
             ) : null}
             {columns.value ? null : (
-              <IconButton label={`About ${nameOf(atom)}`} onClick={() => go({ place: "atoms", id: atom.id }, { about: true, over: asWords(app.name) })}>
+              <IconButton label={`About ${nameOf(atom)}`} onClick={() => go({ place: "atoms", id: atom.id }, { about: true, over: isBuiltin ? nameOf(atom) : asWords(app.name) })}>
                 <InfoIcon />
               </IconButton>
             )}
@@ -111,12 +123,10 @@ export function AppView({ opened: open }: { opened: Opened }) {
         }
         search={openFind}
       />
-      {showDraftNotice && !sideBar.value ? (
-        <p class="app-draft-banner" role="status">
-          You have a draft that is not saved
-        </p>
-      ) : null}
-      <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · avioos never asks you to sign in inside an app`}</p>
+      {showDraftNotice && !columns.value ? draftNotice("app-draft-banner") : null}
+      {isBuiltin ? null : (
+        <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · avioos never asks you to sign in inside an app`}</p>
+      )}
       <LiveBanner />
       {failure ? <Banner tone="failure">{failure}</Banner> : null}
       {left ? (

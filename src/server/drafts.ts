@@ -81,7 +81,9 @@ export async function listUserDraftSummaries(
 ): Promise<DraftSummary[]> {
   const rows = await tx.listDrafts(asker.user, limit);
   if (rows.length === 0) return [];
-  const isAdmin = asker.how === "session" && (await isAdministrator(tx, asker));
+  // Evaluate live user-level readability & admin Bin visibility (`W3`/`W14`) even when called on `409 draft.full` from an app token.
+  const userReadAsker: Asker = asker.how === "session" ? asker : { user: asker.user, how: "session" };
+  const isAdmin = await isAdministrator(tx, userReadAsker);
   const ownerBins: (Id | null)[] = isAdmin ? [asker.user, null] : [asker.user];
   const atomIds = [...new Set(rows.map(r => r.atomId))];
   const [inBinIds, liveAtoms] = await Promise.all([
@@ -90,8 +92,6 @@ export async function listUserDraftSummaries(
   ]);
   const liveById = new Map(liveAtoms.map(a => [a.id, a]));
   const nameById = new Map<Id, string | null>();
-  // Evaluate live user-level readability (`W3`/`W14`) even when called on `409 draft.full` from an app token.
-  const userReadAsker: Asker = asker.how === "session" ? asker : { user: asker.user, how: "session" };
   for (const aid of atomIds) {
     const atom = liveById.get(aid) ?? null;
     const seen = atom === null ? null : await readable(tx, userReadAsker, atom);

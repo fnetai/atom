@@ -111,6 +111,10 @@
   gap: var(--space-1);
 }
 .top-bar-title {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--touch);
   font-size: var(--text-body);
   font-weight: 600;
   text-align: center;

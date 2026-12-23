@@ -34,6 +34,10 @@ const MARKDOWN_CSS = `
   margin-top: 0;
 }
 
+.md-preview > :not(pre):not(table) {
+  max-width: 42.5rem;
+}
+
 .md-preview h1,
 .md-preview h2,
 .md-preview h3,
@@ -334,7 +338,7 @@ const MARKDOWN_CSS = `
 }
 
 @media (min-width: 43.75em) {
-  .mode-tabs {
+  [data-file-kind="markdown"] .mode-tabs {
     display: inline-flex;
   }
 
@@ -370,6 +374,14 @@ const MARKDOWN_CSS = `
 
   .md-tab-write {
     display: none;
+  }
+}
+
+@media (min-width: 43.75em) and (pointer: fine) {
+  .md-field-input,
+  .md-field-select,
+  .md-field-check-label {
+    min-height: 2rem;
   }
 }
 

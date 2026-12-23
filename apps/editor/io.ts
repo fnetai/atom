@@ -133,7 +133,7 @@ export function createEditorClient(props: EditorRunProps): EditorClient {
       if (res.status === 403) {
         throw new Error("You don't have permission to open this file.");
       }
-      throw new Error(res.status === 404 ? "This file is no longer available." : `Could not load file (${res.status}).`);
+      throw new Error(res.status === 404 ? "This file is no longer available." : "Could not load this file. Try again.");
     }
     return (await res.json()) as AtomRecord;
   }
@@ -178,7 +178,7 @@ export function createEditorClient(props: EditorRunProps): EditorClient {
     if (res.status === 403 || errCode === "permission.denied") {
       return { kind: "denied" };
     }
-    return { kind: "error", message: errCode ? `Could not save (${errCode}).` : `Could not save (${res.status}).` };
+    return { kind: "error", message: "Could not save your changes. Try again." };
   }
 
   async function getDraft(): Promise<DraftRecord | null> {
