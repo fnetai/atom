@@ -159,13 +159,20 @@ export function openApp(at: Opening): Handler {
         mode: said.mode,
         spareKey,
       });
-      return { ...made, app: app.mark.id, canEdit };
+      const existingDraft = await tx.getDraft(asker.user, atom.id, `${app.scope.name}/${app.entry.name}`);
+      return {
+        ...made,
+        app: app.mark.id,
+        canEdit,
+        draft: existingDraft === null ? null : { at: new Date(existingDraft.at).toISOString() },
+      };
     });
     return answer({
       frame: `/api/v1/apps/${opened.app}/frames/${opened.key}/`,
       token: opened.token,
       ends: new Date(opened.ends).toISOString(),
       can_edit: opened.canEdit,
+      draft: opened.draft,
     });
   };
 }

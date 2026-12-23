@@ -1365,6 +1365,11 @@ try {
         expect((await k.binGrants("pg-bin-1")).length).toBe(3);
         // Draft & opened kept while in Bin!
         expect((await k.getDraft(rootUser.id, child1.id))?.text).toBe("concurrent draft");
+        // CL2 parity: binAtomIds returns unexpired binned IDs for matching owner(s) alone.
+        expect([...(await k.binAtomIds([rootUser.id], [child1.id, "not-there"], nowMs))]).toEqual([child1.id]);
+        expect([...(await k.binAtomIds([rootUser.id, null], [child1.id, folder.id], nowMs))].sort()).toEqual([child1.id, folder.id].sort());
+        expect((await k.binAtomIds([null], [child1.id], nowMs)).size).toBe(0);
+        expect((await k.binAtomIds([rootUser.id], [child1.id], nowMs + 31 * 86_400_000)).size).toBe(0);
 
         const rows = await k.binAtoms("pg-bin-1");
         expect(rows.length).toBe(3);

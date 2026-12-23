@@ -14,5 +14,9 @@
   "markdown@1.0.0": {
     "archive": "sha256-ddefc7cd31a5077a5f8cde51e9532faea0e7f76538053109f8c60dcdbe15a228",
     "manifest": "sha256-d7a6de98b7c3b9a72cca2ad6896af4f19797b7b66123c2a2d8332bde76dbe6cf"
+  },
+  "editor@1.0.0": {
+    "archive": "sha256-abbec8d7a3fd43065b493fd1f26e47caa8e68d9cf2f8ede95587d857f01b5b3c",
+    "manifest": "sha256-694734a203cfba2ceda5bbdebc91fd7f01dc69c27e9db2ee9455b4d7ab9cc754"
   }
 }

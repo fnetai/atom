@@ -367,6 +367,8 @@ export interface KernelReader {
   binIdsTaken(binId: Id): Promise<boolean>;
   /** #297: unexpired Bin usage (entry count and bytes) for an owner (`null` = administrators' bin). */
   binUsage(ownerId: Id | null, nowMs: number): Promise<{ entries: number; bytes: number }>;
+  /** #297: subset of `atomIds` currently held in unexpired Bin entries of any owner in `ownerIds` (`null` = administrators' bin). */
+  binAtomIds(ownerIds: readonly (Id | null)[], atomIds: readonly Id[], nowMs: number): Promise<ReadonlySet<Id>>;
   /** #297: reads a user's draft for `atomId` (and optional `app`; latest if omitted). */
   getDraft(userId: Id, atomId: Id, app?: string): Promise<DraftEntry | null>;
   /** #297: lists a user's drafts newest first (up to `limit`, default 50). */
@@ -1277,6 +1279,10 @@ export class SqliteKernel implements Kernel {
 
   binUsage(ownerId: Id | null, nowMs: number): Promise<{ entries: number; bytes: number }> {
     return this.#readOp(undefined, () => this.#binUsageSync(ownerId, nowMs));
+  }
+
+  binAtomIds(ownerIds: readonly (Id | null)[], atomIds: readonly Id[], nowMs: number): Promise<ReadonlySet<Id>> {
+    return this.#readOp(undefined, () => this.#binAtomIdsSync(ownerIds, atomIds, nowMs));
   }
 
   getDraft(userId: Id, atomId: Id, app?: string): Promise<DraftEntry | null> {
@@ -2847,6 +2853,24 @@ export class SqliteKernel implements Kernel {
     return toAtom(rootRow);
   }
 
+  #binAtomIdsSync(ownerIds: readonly (Id | null)[], atomIds: readonly Id[], nowMs: number): ReadonlySet<Id> {
+    if (ownerIds.length === 0 || atomIds.length === 0) return new Set();
+    const ownerKeys = [...new Set(ownerIds.map(o => (o === null ? "" : text(o, "owner_id"))))];
+    const aids = [...new Set(atomIds.map(a => text(a, "atom_id")))];
+    const cutoff = nowMs - BIN_RETENTION_MS;
+    const oPh = ownerKeys.map(() => "?").join(", ");
+    const aPh = aids.map(() => "?").join(", ");
+    const rows = this.#db
+      .query<{ id: string }, (string | number)[]>(
+        `select distinct ba.id
+         from bin b
+         join bin_atom ba on ba.bin_id = b.id
+         where coalesce(b.owner_id, '') in (${oPh}) and b.at > ? and ba.id in (${aPh})`,
+      )
+      .all(...ownerKeys, cutoff, ...aids);
+    return new Set(rows.map(r => r.id));
+  }
+
   #getDraftSync(userId: Id, atomId: Id, app?: string): DraftEntry | null {
     const uid = text(userId, "user_id");
     const aid = text(atomId, "atom_id");
@@ -4352,6 +4376,7 @@ export class SqliteKernel implements Kernel {
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, () => this.#binGrantSnapshotSync(listedAtomIds)),
       binIdsTaken: binId => this.#readOp(ctx, () => this.#binIdsTakenSync(binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, () => this.#binUsageSync(ownerId, nowMs)),
+      binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, () => this.#binAtomIdsSync(ownerIds, atomIds, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, () => this.#getDraftSync(userId, atomId, app)),
       listDrafts: (userId, limit) => this.#readOp(ctx, () => this.#listDraftsSync(userId, limit)),
       listOpened: (userId, limit) => this.#readOp(ctx, () => this.#listOpenedSync(userId, limit)),
@@ -4413,6 +4438,7 @@ export class SqliteKernel implements Kernel {
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, () => this.#binGrantSnapshotSync(listedAtomIds)),
       binIdsTaken: binId => this.#readOp(ctx, () => this.#binIdsTakenSync(binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, () => this.#binUsageSync(ownerId, nowMs)),
+      binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, () => this.#binAtomIdsSync(ownerIds, atomIds, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, () => this.#getDraftSync(userId, atomId, app)),
       listDrafts: (userId, limit) => this.#readOp(ctx, () => this.#listDraftsSync(userId, limit)),
       listOpened: (userId, limit) => this.#readOp(ctx, () => this.#listOpenedSync(userId, limit)),

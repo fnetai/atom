@@ -48,6 +48,8 @@ export interface Opened {
   token: string;
   mode?: OpenMode;
   can_edit?: boolean;
+  /** FL15 (#297): whether this signed-in person has an unsaved draft of `atom` in `app`. */
+  draft?: { at: string } | null;
 }
 
 export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "activity" | "vault" | "you";

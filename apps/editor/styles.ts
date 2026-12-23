@@ -17,17 +17,6 @@ const MARKDOWN_CSS = `
   flex-direction: column;
 }
 
-.md-editor-host .cm-editor {
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-.md-editor-host .cm-editor.cm-focused,
-.md-editor-host .cm-editor:focus-within {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
 .md-preview {
   flex: 1 1 auto;
   min-height: 0;
@@ -366,10 +355,6 @@ const MARKDOWN_CSS = `
 
   .md-pane-right.md-pane-hidden {
     display: none;
-  }
-
-  .md-editor-host .cm-editor {
-    font-size: 0.9375rem;
   }
 
   .md-preview,

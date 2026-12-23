@@ -1292,6 +1292,10 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#binUsagePg(pg, ownerId, nowMs));
   }
 
+  binAtomIds(ownerIds: readonly (Id | null)[], atomIds: readonly Id[], nowMs: number): Promise<ReadonlySet<Id>> {
+    return this.#readOp(undefined, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs));
+  }
+
   getDraft(userId: Id, atomId: Id, app?: string): Promise<DraftEntry | null> {
     return this.#readOp(undefined, pg => this.#getDraftPg(pg, userId, atomId, app));
   }
@@ -2324,6 +2328,7 @@ export class PostgresKernel implements Kernel {
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, pg => this.#binGrantSnapshotPg(pg, listedAtomIds)),
       binIdsTaken: binId => this.#readOp(ctx, pg => this.#binIdsTakenPg(pg, binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#binUsagePg(pg, ownerId, nowMs)),
+      binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, pg => this.#getDraftPg(pg, userId, atomId, app)),
       listDrafts: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftsPg(pg, userId, limit)),
       listOpened: (userId, limit) => this.#readOp(ctx, pg => this.#listOpenedPg(pg, userId, limit)),
@@ -2385,6 +2390,7 @@ export class PostgresKernel implements Kernel {
       binGrantSnapshot: listedAtomIds => this.#readOp(ctx, pg => this.#binGrantSnapshotPg(pg, listedAtomIds)),
       binIdsTaken: binId => this.#readOp(ctx, pg => this.#binIdsTakenPg(pg, binId)),
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#binUsagePg(pg, ownerId, nowMs)),
+      binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, pg => this.#getDraftPg(pg, userId, atomId, app)),
       listDrafts: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftsPg(pg, userId, limit)),
       listOpened: (userId, limit) => this.#readOp(ctx, pg => this.#listOpenedPg(pg, userId, limit)),
@@ -4252,6 +4258,22 @@ export class PostgresKernel implements Kernel {
       await pg`DELETE FROM bin WHERE id = ${bid}`;
     }
     return toAtom(rootRow);
+  }
+
+  async #binAtomIdsPg(pg: TransactionSQL, ownerIds: readonly (Id | null)[], atomIds: readonly Id[], nowMs: number): Promise<ReadonlySet<Id>> {
+    if (ownerIds.length === 0 || atomIds.length === 0) return new Set();
+    const ownerKeys = [...new Set(ownerIds.map(o => (o === null ? "" : text(o, "owner_id"))))];
+    const aids = [...new Set(atomIds.map(a => text(a, "atom_id")))];
+    const cutoff = nowMs - BIN_RETENTION_MS;
+    const rows = await pg<{ id: string }[]>`
+      SELECT DISTINCT ba.id
+      FROM bin b
+      JOIN bin_atom ba ON ba.bin_id = b.id
+      WHERE coalesce(b.owner_id, '') = ANY(${pg.array(ownerKeys, "TEXT")})
+        AND b.at > ${cutoff}
+        AND ba.id = ANY(${pg.array(aids, "TEXT")})
+    `;
+    return new Set(rows.map(r => r.id));
   }
 
   async #getDraftPg(pg: TransactionSQL, userId: Id, atomId: Id, app?: string): Promise<DraftEntry | null> {

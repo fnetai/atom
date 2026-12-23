@@ -97,6 +97,11 @@ async function open(app: App, atom: AtomSeen, back: string, seq: number, consent
       else leaveFrame(answer.data.frame);
       return null;
     }
+    const draftRaw = answer.data.draft;
+    const draft =
+      draftRaw !== null && typeof draftRaw === "object" && typeof (draftRaw as { at?: unknown }).at === "string"
+        ? { at: (draftRaw as { at: string }).at }
+        : null;
     frameLeft.value = null;
     opened.value = {
       app,
@@ -106,6 +111,7 @@ async function open(app: App, atom: AtomSeen, back: string, seq: number, consent
       token: answer.data.token,
       mode,
       can_edit: answer.data.can_edit === true,
+      draft,
     };
     return null;
   }

@@ -12,6 +12,8 @@ export interface Scope {
   atoms: readonly Id[] | null;
   /** #297 (SH10): when true, `atoms` names those exact atoms alone — never their descendants. */
   exact?: boolean;
+  /** #297 (SH10): app token metadata recorded from `token.doc` when opened via `/api/v1/apps/:id/open`. */
+  app?: { readonly id: Id; readonly place: Id; readonly mode?: "read" | "edit" };
 }
 
 export interface Asker {

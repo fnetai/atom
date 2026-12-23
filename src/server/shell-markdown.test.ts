@@ -11,14 +11,14 @@ import {
   parseFrontmatter,
   serializeWithFrontmatter,
   splitFrontmatter,
-} from "../../apps/markdown/frontmatter";
+} from "../../apps/editor/frontmatter";
 import {
   escapeNonPrintableAscii,
   formatDisplayLinkUrl,
   isAllowedImageSrc,
   isAllowedLinkHref,
   slugifyHeading,
-} from "../../apps/markdown/sanitize";
+} from "../../apps/editor/sanitize";
 import type { Id } from "../../contract/model";
 import { BUILTIN_APPS } from "./apps/builtin";
 import { compileBuiltinApps } from "./apps/builtin-macro";
@@ -229,16 +229,17 @@ describe("FL16: @avioos/markdown frontmatter, sanitizer URI guards, budget, and 
     expect(formatDisplayLinkUrl("http://")).toEqual({ ok: false });
   });
 
-  test("FL13, FL16, DI14, UX4: @avioos/markdown archive is deterministic, <= 512 KiB gzipped, and icon meets WCAG AA", () => {
-    const md = BUILTIN_APPS.find(a => a.name === "markdown");
+  test("FL13, FL16, DI14, UX4: @avioos/editor archive is deterministic, <= 512 KiB gzipped (read load <= 64 KiB gz), and icon meets WCAG AA", () => {
+    const md = BUILTIN_APPS.find(a => a.name === "editor");
     expect(md).toBeDefined();
-    expect(md!.opens).toEqual(["atom.file.markdown"]);
+    expect(md!.opens).toEqual(["atom.file", "atom.file.text", "atom.file.markdown", "atom.file.json", "atom.file.yaml"]);
     expect(md!.asks).toEqual(["atom.get", "atom.edit"]);
-    expect(md!.defaults).toEqual(["atom.file.markdown"]);
+    expect(md!.defaults).toEqual(["atom.file", "atom.file.text", "atom.file.markdown", "atom.file.json", "atom.file.yaml"]);
     expect(md!.size).toBeLessThanOrEqual(512 * 1024);
+    expect(md!.readBytesGz).toBeLessThanOrEqual(64 * 1024);
 
     // Deterministic across rebuilds.
-    const rebuilt = compileBuiltinApps().find(a => a.name === "markdown")!;
+    const rebuilt = compileBuiltinApps().find(a => a.name === "editor")!;
     expect(rebuilt.digest).toBe(md!.digest);
     expect(rebuilt.manifestDigest).toBe(md!.manifestDigest);
 
@@ -259,7 +260,7 @@ describe("FL16: @avioos/markdown frontmatter, sanitizer URI guards, budget, and 
       const l2 = relLum(b);
       return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
     };
-    const svg = readFileSync(join(import.meta.dir, "../../apps/markdown/icon.svg"), "utf8");
+    const svg = readFileSync(join(import.meta.dir, "../../apps/editor/icon.svg"), "utf8");
     const tileHex = /<rect[^>]*fill="(#[0-9a-fA-F]{6})"/.exec(svg)![1]!;
     expect(contrast("#ffffff", tileHex)).toBeGreaterThanOrEqual(3.0);
     for (const surface of ["#ffffff", "#f5f5f7", "#000000", "#1c1c1e", "#2c2c2e"]) {
@@ -484,8 +485,8 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
 
   async function openMarkdownNote(atomId: Id, enterEdit: boolean): Promise<void> {
     await page.go(`${atom.origin}/atoms/${atomId}`);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Markdown"))`)).toBe(true);
-    expect(await page.press("Open in Markdown")).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
+    expect(await page.press("Open in Editor")).toBe(true);
     // #297 (SH10, FL14): verified shipped built-in apps open in read mode with no consent sheet.
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
     expect(await page.evaluate<boolean>(`!document.querySelector(".consent-actions")`)).toBe(true);
@@ -494,10 +495,11 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
       expect(await page.until(`[...document.querySelectorAll(".top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
       expect(await page.press("Edit")).toBe(true);
       expect(await page.until(`document.querySelector("iframe.app-frame")?.src && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(readSrc)}`)).toBe(true);
+      expect(await waitFor(`!!document.querySelector('.cm-editor') && !!document.querySelector('[data-role="preview-content"]')`, 8000)).toBe(true);
     } else {
       expect(await page.evaluate<boolean>(`![...document.querySelectorAll(".top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+      expect(await waitFor(`!!document.querySelector('[data-role="preview-content"]')`, 8000)).toBe(true);
     }
-    expect(await waitFor(`!!document.querySelector('.cm-editor') && !!document.querySelector('[data-role="preview-content"]')`, 8000)).toBe(true);
   }
 
   test("FL16, FL18 Threat 3: four-layer Markdown XSS defense strips dangerous tags, style/download attrs, bad URIs, SVG data URIs, and remote trackers", async () => {
@@ -959,14 +961,28 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
       ],
     });
 
-    // 3. Read-only user (`atom.get` only): Save hidden, Read only badge shown, Fields disabled.
+    // 3. Read-only user (`atom.get` only): renders rendered Markdown ONLY with zero CodeMirror loaded!
     await signInBrowser("md-reader@atom.test", USER_PASS);
     await openMarkdownNote(readOnlyNoteId, false);
-    expect(
-      await waitFor(`!document.querySelector('[data-role="readonly-badge"]').hidden && document.querySelector('[data-role="save"]').hidden`),
-    ).toBe(true);
-    await evalInAppFrame(`document.querySelector('[data-mode="fields"]').click()`);
-    expect(await waitFor(`document.querySelector('[data-field-key="author"] input')?.disabled === true`)).toBe(true);
-    expect(await evalInAppFrame<boolean>(`document.querySelector('[data-role="add-field-form"]') === null`)).toBe(true);
+    const readOnlyAudit = await evalInAppFrame<{
+      hasCm: boolean;
+      hasSave: boolean;
+      heading: string;
+      editChunks: string[];
+    }>(`({
+      hasCm: !!document.querySelector('.cm-editor'),
+      hasSave: !!document.querySelector('[data-role="save"]'),
+      heading: document.querySelector('[data-role="preview-content"] h1')?.textContent ?? "",
+      editChunks: performance
+        .getEntriesByType("resource")
+        .map(r => r.name)
+        .filter(n => /\\/(edit|lang-[a-z]+)-[a-z0-9]+\\.js/.test(n)),
+    })`);
+    expect(readOnlyAudit).toEqual({
+      hasCm: false,
+      hasSave: false,
+      heading: "Read only",
+      editChunks: [],
+    });
   }, 30_000);
 });

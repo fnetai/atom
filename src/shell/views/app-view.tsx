@@ -10,11 +10,11 @@ import { nameOf } from "../names";
 import { openIn } from "../opening";
 import { frameLeft, openFind, type Opened } from "../state";
 import { Banner, Button, IconButton, InfoIcon, LiveBanner, TopBar } from "../ui/components";
-import { columns } from "../ui/layout";
+import { columns, sideBar } from "../ui/layout";
 import { asWords } from "../wording";
 
 export function AppView({ opened: open }: { opened: Opened }) {
-  const { app, atom, frame, back, mode, can_edit } = open;
+  const { app, atom, frame, back, mode, can_edit, draft } = open;
   const boxRef = useRef<HTMLDivElement>(null);
   const mountedBoxRef = useRef<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState(false);
@@ -55,6 +55,14 @@ export function AppView({ opened: open }: { opened: Opened }) {
     if (err) setFailure(err);
   };
 
+  const finishEdit = async () => {
+    setBusy(true);
+    setFailure("");
+    const err = await openIn(app, atom, undefined, "read");
+    setBusy(false);
+    if (err) setFailure(err);
+  };
+
   const openAgain = async () => {
     setBusy(true);
     setFailure("");
@@ -64,6 +72,8 @@ export function AppView({ opened: open }: { opened: Opened }) {
   };
 
   const showEdit = mode === "read" && can_edit === true && !left;
+  const showDone = mode === "edit" && app.grants.includes("atom.get") && !left;
+  const showDraftNotice = mode === "read" && draft !== null && draft !== undefined && !left;
 
   return (
     <div class="app-view">
@@ -77,9 +87,19 @@ export function AppView({ opened: open }: { opened: Opened }) {
         back={{ label: back, onClick: closeStep }}
         actions={
           <>
+            {showDraftNotice && sideBar.value ? (
+              <span class="app-draft-note" role="status">
+                You have a draft that is not saved
+              </span>
+            ) : null}
             {showEdit ? (
               <Button kind="plain" busy={busy} onClick={() => void startEdit()}>
                 Edit
+              </Button>
+            ) : null}
+            {showDone ? (
+              <Button kind="plain" busy={busy} onClick={() => void finishEdit()}>
+                Done
               </Button>
             ) : null}
             {columns.value ? null : (
@@ -91,6 +111,11 @@ export function AppView({ opened: open }: { opened: Opened }) {
         }
         search={openFind}
       />
+      {showDraftNotice && !sideBar.value ? (
+        <p class="app-draft-banner" role="status">
+          You have a draft that is not saved
+        </p>
+      ) : null}
       <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · avioos never asks you to sign in inside an app`}</p>
       <LiveBanner />
       {failure ? <Banner tone="failure">{failure}</Banner> : null}

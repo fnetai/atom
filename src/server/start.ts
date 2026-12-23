@@ -66,7 +66,8 @@ import { configureAgentRate, type AgentRateOptions } from "./agents/rate";
 import { framed } from "./apps/frames";
 import { answerOfShell, shellOf } from "./shell/files";
 import { SECRET_FOLDERS } from "./atoms";
-import { byApp } from "./apps/tokens";
+import { byApp, byAppDraft } from "./apps/tokens";
+import { draftRoutes } from "./drafts";
 import { allowedByOf, stillRuns } from "./gateway/flow";
 import { openFires, type Fires } from "./triggers/fire";
 import { openFollows, type Follows } from "./triggers/follow";
@@ -478,6 +479,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       atomRoutes(kernel, asking, agentReads),
       changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker), clock, options.agentTrail?.limits, agentReads, log, copyGuard, options.binLimits),
       binRoutes({ kernel, askerOf: asking, gateway, guard: (req, asker) => guarded(gate, req, asker), now: clock }),
+      draftRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), now: clock }),
       signInRoutes(gate, asking),
       yourRoutes(gate, asking),
       agentRoutes(gate, clock, gateway, agentReads),
@@ -592,6 +594,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       // SH8, SH9: what lies under an app's frame; SH14: whether a request of no origin carries an app's token.
       frames: (req, path) => framed({ kernel, unpacked, origin: () => gate.origin, now: clock }, req, path),
       byApp: req => byApp(kernel, req, clock()),
+      byAppDraft: (req, atomId) => byAppDraft(kernel, req, atomId, clock()),
       // SH1: what is not the API at Atom's own names is the shell.
       shell: (req, path) => answerOfShell(shell, req, path),
       watch,

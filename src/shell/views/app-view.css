@@ -20,6 +20,25 @@
   color: var(--soft);
   font-size: var(--text-caption);
 }
+.app-draft-note {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--notice);
+  color: var(--ink);
+  font-size: var(--text-caption);
+  white-space: nowrap;
+}
+.app-draft-banner {
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  background: var(--notice);
+  border-bottom: var(--hairline) solid var(--line);
+  color: var(--ink);
+  font-size: var(--text-small);
+}
 .app-frame-box {
   flex: 1;
   width: 100%;

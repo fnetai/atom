@@ -228,6 +228,8 @@ function retireOrRemoveShown(immediate: boolean): void {
       destroyEntry(old, true);
     }
     prev.state = "retiring";
+    // Blur the retiring edit frame explicitly so pending drafts flush immediately even when left via touch/shortcut.
+    prev.el.blur();
     applyState(prev);
     retiring = prev;
     prev.retireTimer = setTimeout(() => {

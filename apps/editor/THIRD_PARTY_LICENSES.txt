@@ -1,7 +1,7 @@
-Third-Party Software Licenses for @avioos/markdown
+Third-Party Software Licenses for @avioos/editor
 ==================================================
 
-The @avioos/markdown built-in app archive bundles the following third-party
+The @avioos/editor built-in app archive bundles the following third-party
 open-source packages (all pinned at exact versions in package.json / bun.lock).
 No server runtime dependencies are added.
 

@@ -124,6 +124,38 @@ export async function takeBack(
 }
 
 /**
+ * FL14 (#297): migrates every user's `app.choice` records referencing any retired built-in entry
+ * (or legacy version mark) in `fromIds` to `toEntryId` for types supported by `opens`.
+ */
+export async function migrateChoices(
+  kernel: KernelWriter,
+  fromIds: ReadonlySet<Id>,
+  toEntryId: Id,
+  opens: readonly string[],
+): Promise<void> {
+  if (fromIds.size === 0) return;
+  const signIn = await kernel.byUrn("sign-in");
+  if (signIn === null) return;
+  for (let after: string | undefined; ; ) {
+    const names = await kernel.namesOfChildren(signIn.id, 1000, after);
+    for (const user of names) {
+      for (const atom of await records(kernel, user)) {
+        if (
+          atom.type === CHOICE &&
+          typeof atom.doc.app === "string" &&
+          fromIds.has(atom.doc.app) &&
+          opens.includes(atom.name)
+        ) {
+          await kernel.update(atom.id, { doc: { ...atom.doc, app: toEntryId } });
+        }
+      }
+    }
+    if (names.length < 1000) break;
+    after = names.at(-1);
+  }
+}
+
+/**
  * SH16 (#297): a version mark taken back: every user's consents to `markId` go; per-app choices
  * for its `entryId` stay when another allowed version of that app remains (or when `keepEntryChoices`
  * is set during a built-in upgrade / grant narrowing that is about to write the replacement mark),

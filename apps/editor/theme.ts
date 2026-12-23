@@ -151,6 +151,12 @@ button.pill:hover:not(:disabled) {
   color: var(--ink);
 }
 
+.pill[hidden],
+.btn[hidden],
+[hidden] {
+  display: none !important;
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
@@ -452,15 +458,71 @@ button.pill:hover:not(:disabled) {
   color: var(--muted);
 }
 
+.read-text {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 1rem 1.25rem 2rem;
+  overflow: auto;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 1.0625rem;
+  line-height: 1.6;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.read-empty {
+  padding: 1.25rem;
+  margin: 0;
+  font-size: 1.0625rem;
+  color: var(--muted);
+}
+
+.read-structured-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0.5rem 0.75rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.read-structured-pre {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0.875rem 1rem 2rem;
+  overflow: auto;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 1.0625rem;
+  line-height: 1.55;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
 @media (min-width: 43.75em) {
   .editor-textarea,
   .editor-highlight,
   .editor-overlay,
+  .read-text,
+  .read-empty,
+  .read-structured-pre,
   .tree-pane,
   .tree-empty,
   .banner,
   .loading-state {
     font-size: 0.9375rem;
+  }
+
+  .read-structured-bar {
+    display: none;
   }
 
   .mode-tabs {

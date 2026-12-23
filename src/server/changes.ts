@@ -6,7 +6,9 @@
 
 import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type NewAtom } from "../../contract/model";
 import { BIN_MAX_ATOMS, BIN_MAX_BYTES, type BinLimits } from "../kernel/format14";
-import { LOOK_AT_MOST, type AgentTrailLimits, type KernelReader, type KernelWriter, type WriteTx } from "../kernel/kernel";
+import { LOOK_AT_MOST, type AgentTrailLimits, type Kernel, type KernelReader, type KernelWriter, type WriteTx } from "../kernel/kernel";
+import { manifestFor } from "./apps/builtin";
+import { appCanonicalName } from "./drafts";
 import { askedBy, may, within, type Asker } from "./asker";
 import { administratorsGroup, endAllOf, forgetUser, isAdministrator, KEPT_OF_ADMINISTRATORS } from "./store/users";
 import { out, readable, shownTo, type AskerOf } from "./atoms";
@@ -133,12 +135,25 @@ export function changeRoutes(
         const body = await bodyOf(req, ATOM_BODY_LIMIT, "atom.too_large");
         const held = holdOf(asker, body, req);
         let updatedTrigger: Id | null = null;
+        const isAppEditOnAtom =
+          asker.how === "token" &&
+          asker.agent === undefined &&
+          asker.scope?.app?.mode === "edit" &&
+          asker.scope.app.place === id;
+        let clearDraftApp: string | null = null;
         const res = await changing(kernel, asker, async tx => {
+          const prevText = isAppEditOnAtom && body.doc !== undefined ? (await tx.get(id!))?.doc.text : undefined;
           const out = await updateAtom(tx, asker, gateway, id!, body, expected(req), held, trailOf(held));
           if (isHeldNotice(out)) return answer(out, 202);
           if (out.type === "trigger") updatedTrigger = out.id;
+          if (isAppEditOnAtom && body.doc !== undefined && out.doc.text !== prevText) {
+            clearDraftApp = await appCanonicalName(tx, asker.scope!.app!.id, manifestFor(kernel as Kernel));
+          }
           return shownTo(tx, asker, out);
         });
+        if (res.status < 400 && clearDraftApp !== null && "deleteDraft" in kernel && typeof kernel.deleteDraft === "function") {
+          await (kernel as Kernel).deleteDraft(asker.user, id!, clearDraftApp);
+        }
         if (res.status < 400 && updatedTrigger !== null) log?.info(`trigger updated: id=${updatedTrigger}`);
         return res;
       },

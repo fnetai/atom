@@ -78,6 +78,8 @@ export interface ServeOptions {
   frames?: (req: Request, path: string) => Promise<Response | null>;
   /** SH14: whether a request carries an app's token that is on: a request of no origin is answered for one alone. */
   byApp?: (req: Request) => boolean | Promise<boolean>;
+  /** #297 (SH10, SH14): whether a request carries an active app edit token (`mode: "edit"`, `atom.edit`) opened strictly on `atomId`. */
+  byAppDraft?: (req: Request, atomId: string) => boolean | Promise<boolean>;
   /** SH1: what a path at Atom's own names answers of the shell; null where it is the API's. */
   shell?: (req: Request, path: string) => Response | null;
   /** LV1: the WebSocket endpoint for live updates (`GET /api/v1/watch`). */
@@ -110,6 +112,10 @@ const PREFS_PATH = /^\/api\/v1\/me\/prefs$/;
 const PROTECTED_PATH = /^\/api\/v1\/protected(\/|$)/;
 /** #297: Bin routes are session-only (`A34`) and refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const BIN_PATH = /^\/api\/v1\/(me\/bin|bin)(\/|$)/;
+/** #297: Per-user draft listing is session-only (`A34`) and refuses `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
+const ME_DRAFTS_PATH = /^\/api\/v1\/me\/drafts$/;
+/** #297: Draft read/write/delete accepts `Origin: null` strictly for the matching app edit token opened on `:id` alone. */
+const DRAFT_PATH = /^\/api\/v1\/atoms\/([^/]+)\/draft$/;
 
 /** GW3: what answers the requests that come under a name which is not Atom's own. */
 export interface Hosting {
@@ -481,9 +487,24 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     const prefsPath = fromNowhere && PREFS_PATH.test(pathname);
     const protectedPath = fromNowhere && PROTECTED_PATH.test(pathname);
     const binPath = fromNowhere && BIN_PATH.test(pathname);
+    const meDraftsPath = fromNowhere && ME_DRAFTS_PATH.test(pathname);
     const appSessionPath = fromNowhere && APP_SESSION_PATH.test(pathname);
-    if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath || heldCallPath || prefsPath || protectedPath || binPath || appSessionPath) return failure("request.forged", { Vary: "Origin" });
-    const byApp = fromNowhere && !framePath && !watchPath && req.method !== "OPTIONS" && ((await options.byApp?.(req)) ?? false);
+    if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath || heldCallPath || prefsPath || protectedPath || binPath || meDraftsPath || appSessionPath) return failure("request.forged", { Vary: "Origin" });
+    const draftMatch = fromNowhere ? DRAFT_PATH.exec(pathname) : null;
+    let byApp = false;
+    if (fromNowhere && !framePath && !watchPath && req.method !== "OPTIONS") {
+      if (draftMatch !== null) {
+        let draftAtomId: string | null = null;
+        try {
+          draftAtomId = decodeURIComponent(draftMatch[1]!);
+        } catch {
+          draftAtomId = null;
+        }
+        byApp = draftAtomId !== null && ((await options.byAppDraft?.(req, draftAtomId)) ?? false);
+      } else {
+        byApp = (await options.byApp?.(req)) ?? false;
+      }
+    }
     if (fromNowhere && !framePath && req.method !== "OPTIONS" && !byApp) return failure("request.forged", { Vary: "Origin" });
 
     let answered: Response | undefined;
