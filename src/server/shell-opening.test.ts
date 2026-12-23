@@ -489,6 +489,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
 
     expect(await page.press("Open in Text")).toBe(true);
     expect(await page.until(`document.querySelector("iframe.app-frame")?.dataset.testLoads === "1"`)).toBe(true);
+    expect(await page.until(`document.querySelector("iframe.app-frame-spare")?.dataset.testLoads === "1"`)).toBe(true);
     const frameSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
     expect(
       await waitUntil(async () => (await evalInFrameBySrc<string>(frameSrc, `document.querySelector("textarea")?.value ?? ""`)) === "one"),
@@ -503,9 +504,9 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
       });
     })()`);
 
-    // Navigate away in the same tab to `/api/v1/health`, then come back via real `history.back()`.
-    await page.evaluate(`location.href = "/api/v1/health"`);
-    expect(await page.until(`location.pathname === "/api/v1/health"`)).toBe(true);
+    // Navigate away in the same tab to `/health`, then come back via real `history.back()`.
+    await page.evaluate(`location.href = "/health"`);
+    expect(await page.until(`location.pathname === "/health"`)).toBe(true);
     await page.evaluate(`history.back()`);
 
     // Assert bfcache hit (`persisted === true`) FIRST so the test cannot pass without bfcache.

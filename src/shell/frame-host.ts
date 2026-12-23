@@ -83,6 +83,9 @@ function applyState(entry: FrameEntry): void {
     entry.el.removeAttribute("aria-hidden");
     entry.el.removeAttribute("tabindex");
     syncGeometry(entry);
+    // Flush iframe geometry synchronously so responsive media queries inside an adopted spare
+    // read the live viewport width before props are delivered.
+    void entry.el.offsetWidth;
   } else {
     entry.el.className = entry.state === "spare" ? "app-frame-spare" : "app-frame-retiring";
     if (typeof document !== "undefined" && document.activeElement === entry.el) {
