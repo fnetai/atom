@@ -562,6 +562,8 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
    * Coalesced metadata-only snapshot push (zero extra timers per DI14, omitted `event` so Atom's
    * AC6 `watch: { activity: true }` nudges never fire per request). Keeps Atom's live `running`,
    * `waiting`, `idle_ends`, `descendants`, and `memory_bytes` accurate for `AC5` and `PT7` End.
+   * Strictly omits `ended` — ended summaries travel on lifecycle frames and after `ack` only, and
+   * Atom retains its cached `ended[]` whenever `msg.ended === undefined`.
    */
   function broadcastMetadata(): void {
     if (stopping || channels.size === 0 || metadataQueued) return;
@@ -571,9 +573,8 @@ export async function startRunner(settings: RunnerSettings, log: Log, options: R
       if (stopping || channels.size === 0) return;
       const snap = snapshot();
       const meta = processMeta();
-      const ended = endedSummaries();
       for (const ch of channels) {
-        if (!ch.closed) sendJson(ch.ws, { kind: "snapshot", snapshot: snap, processMeta: meta, ended });
+        if (!ch.closed) sendJson(ch.ws, { kind: "snapshot", snapshot: snap, processMeta: meta });
       }
     });
   }

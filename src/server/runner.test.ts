@@ -1708,6 +1708,84 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
       expect(endedItem!.endedBy).toBe(adminId);
       expect(endedItem!.output).toBe("remote");
       expect(endedItem!.stray).toBe(0);
+
+      // Guard (#296): connect an observer channel after an ended process already exists, run a fresh
+      // request (start + end), and verify metadata-only frames carry NO `ended` while the initial
+      // post-ack frame and subsequent `"exited"` lifecycle frame DO carry `ended[]` to Atom.
+      const observerFrames: Array<Record<string, unknown>> = [];
+      const obsTs = Date.now();
+      const obsNonce = randomBytes(32).toString("hex");
+      const obsProof = signClientAuth(Buffer.from(runnerSecret, "hex"), obsTs, obsNonce);
+      const obsWs = new WebSocket(runner.wsUrl, {
+        headers: {
+          "X-Runner-Version": RUNNER_PROTOCOL_VERSION,
+          "X-Runner-Timestamp": String(obsTs),
+          "X-Runner-Nonce": obsNonce,
+          "X-Runner-Proof": obsProof,
+        },
+      } as unknown as string[]);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          obsWs.addEventListener("error", () => reject(new Error("observer ws error")));
+          obsWs.addEventListener("message", ev => {
+            const parsed = JSON.parse(String(ev.data)) as Record<string, unknown>;
+            if (parsed.kind === "hello") {
+              obsWs.send(JSON.stringify({ kind: "ack" }));
+              return;
+            }
+            if (parsed.kind === "snapshot") {
+              observerFrames.push(parsed);
+              if (observerFrames.length === 1) resolve();
+            }
+          });
+        });
+
+        // Initial post-ack frame carries the already-ended `procId`.
+        expect(observerFrames[0]!.event).toBe("ready");
+        expect(Array.isArray(observerFrames[0]!.ended)).toBe(true);
+        expect((observerFrames[0]!.ended as Array<{ id: string }>).some(e => e.id === procId)).toBe(true);
+
+        // Run a fast flow request -> starts a fresh process, runs (start + end metadata frames), then idle.
+        const countBeforeRun = observerFrames.length;
+        const fastRes = await api(atom, "POST", "/slow", { host: hostName, as: adminId, body: { ms: 20 } });
+        expect(fastRes.status).toBe(200);
+        const waitMeta = performance.now() + 2_000;
+        while (
+          performance.now() < waitMeta &&
+          observerFrames.slice(countBeforeRun).filter(f => f.event === undefined).length < 2
+        ) {
+          await Bun.sleep(10);
+        }
+        const metaFrames = observerFrames.slice(countBeforeRun).filter(f => f.event === undefined);
+        expect(metaFrames.length).toBeGreaterThanOrEqual(2);
+        for (const frame of metaFrames) {
+          expect("ended" in frame).toBe(false);
+          expect(frame.ended).toBeUndefined();
+        }
+        // Atom kept the prior ended record across metadata-only frames (msg.ended === undefined).
+        expect((atom.flows.snapshot().ended ?? []).some(e => e.id === procId)).toBe(true);
+
+        // Ending the second process still delivers its ended record to Atom on the `"exited"` lifecycle frame.
+        const secondProcId = atom.flows.snapshot().processes[0]!.id;
+        expect(secondProcId).not.toBe(procId);
+        expect(atom.flows.endProcess!(secondProcId, adminId).kind).toBe("ending");
+        const waitSecondEnd = performance.now() + 3_000;
+        while (
+          performance.now() < waitSecondEnd &&
+          !(atom.flows.snapshot().ended ?? []).some(e => e.id === secondProcId)
+        ) {
+          await Bun.sleep(15);
+        }
+        expect((atom.flows.snapshot().ended ?? []).some(e => e.id === secondProcId)).toBe(true);
+        const exitFrame = observerFrames.find(
+          f => f.event === "exited" && Array.isArray(f.ended) && (f.ended as Array<{ id: string }>).some(e => e.id === secondProcId),
+        );
+        expect(exitFrame).toBeDefined();
+      } finally {
+        try {
+          obsWs.close();
+        } catch {}
+      }
     } finally {
       await atom?.stop();
       await runner.stop(0);

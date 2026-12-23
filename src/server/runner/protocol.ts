@@ -246,6 +246,6 @@ export type RunnerToAtomMessage =
       event?: PoolLifecycleEvent;
       snapshot: PoolSnapshot;
       processMeta?: RunnerProcessMeta[];
-      /** PT7, CL12: separate bounded ended summaries (`<= 100`/frame), validated independently of CL10's 64 KiB live snapshot cap. */
+      /** PT7, CL12: separate bounded ended summaries (`<= 100`/frame), validated independently of CL10's 64 KiB live snapshot cap; carried on lifecycle frames and after `ack` only (omitted on metadata-only frames). */
       ended?: PoolEndedProcessSnapshot[];
     };
