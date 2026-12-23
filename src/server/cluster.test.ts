@@ -836,28 +836,39 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
         expect(idleView.body.processes).toEqual([]);
         expect(idleView.body.held).toEqual([]);
 
-        // Sanitizer strips unknown fields (e.g., OS pid/env) and rejects oversized snapshots.
+        // Sanitizer strips unknown fields (e.g., OS pid/env/allowedBy/endedBy) and rejects oversized snapshots.
+        const sampleProcId = crypto.randomUUID();
         const sanitized = sanitizeProcessSnapshot({
           limits: { processes: 8, runsPerProcess: 16, changeRunsPerProcess: 8, idleSeconds: 300, runSeconds: 30 },
           processes: [
             {
+              id: sampleProcId,
+              kind: "flow",
               state: "ready",
-              sources: [{ entry: "e1", version: "1.0.0" }],
+              sources: [{ entry: "e1", version: "1.0.0", allowedBy: "u-spoof" }],
               file: "flow.js",
+              first: { kind: "address", id: "a1" },
               running: 2,
               waiting: 0,
               byChange: 1,
               started: Date.now() - 5000,
               asked: Date.now(),
+              descendants: { count: 1, names: ["/usr/bin/sleep"] },
+              memoryBytes: 12_345_678,
               pid: 99999,
               env: { SECRET: "leaked" },
+              endedBy: "u-spoof",
             },
           ],
           held: [],
         });
         expect(sanitized).not.toBeNull();
+        expect(sanitized!.processes[0]!.id).toBe(sampleProcId);
+        expect(sanitized!.processes[0]!.descendants.names).toEqual(["sleep"]);
+        expect(sanitized!.processes[0]!.sources[0]!.allowedBy).toBeUndefined();
         expect("pid" in (sanitized!.processes[0] as unknown as Record<string, unknown>)).toBe(false);
         expect("env" in (sanitized!.processes[0] as unknown as Record<string, unknown>)).toBe(false);
+        expect("endedBy" in (sanitized!.processes[0] as unknown as Record<string, unknown>)).toBe(false);
 
         // Open admin `watch: { activity: true }` WebSocket on Replica B!
         const ws = new WebSocket(`ws://127.0.0.1:${repB.port}/api/v1/watch`, {
@@ -889,6 +900,7 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
 
         // Publish a live process snapshot from Replica A into PostgreSQL `process_state`!
         const nowMs = Date.now();
+        const repAProcId = crypto.randomUUID();
         await repA.kernel.processState!.upsert(
           "rep-a",
           nowMs,
@@ -897,27 +909,36 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
             limits: { processes: 8, runsPerProcess: 16, changeRunsPerProcess: 8, idleSeconds: 300, runSeconds: 30 },
             processes: [
               {
+                id: repAProcId,
+                kind: "flow",
                 state: "ready",
                 sources: [{ entry: entryAtom.id, version: "1.0.0" }],
                 file: "flow.js",
+                first: { kind: "run", id: "r1" },
                 running: 1,
                 waiting: 0,
                 byChange: 0,
                 started: nowMs - 1000,
                 asked: nowMs,
+                descendants: { count: 0, names: [] },
+                memoryBytes: 8_388_608,
               },
             ],
             held: [],
           }),
         );
 
-        // Query Replica B's `GET /api/v1/activity/processes` -> sees Replica A's process with `scope: "cluster"` and `replica: "rep-a"`!
+        // Query Replica B's `GET /api/v1/activity/processes` -> sees Replica A's process with `scope: "cluster"`, `ended: []`, and `can_end: false`!
         const clusterView = await reqJson(repB, "GET", "/api/v1/activity/processes", { headers: adminHeadersB });
         expect(clusterView.status).toBe(200);
         expect(clusterView.body.scope).toBe("cluster");
+        expect(clusterView.body.ended).toEqual([]);
         const procs = clusterView.body.processes as Array<Record<string, unknown>>;
         expect(procs.length).toBe(1);
+        expect(procs[0]!.id).toBe(repAProcId);
         expect(procs[0]!.replica).toBe("rep-a");
+        expect(procs[0]!.can_end).toBe(false);
+        expect(procs[0]!.output).toBe("remote");
         expect(procs[0]!.file).toBe("flow.js");
         expect(procs[0]!.sources).toEqual([{ entry: "demo/tool", version: "1.0.0" }]);
         expect("pid" in procs[0]!).toBe(false);

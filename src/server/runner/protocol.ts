@@ -3,7 +3,8 @@
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { AtomError, type Id } from "../../../contract/model";
-import type { Call, PoolSnapshot } from "../flows/pool";
+import type { ProcessFirstAsker } from "../../process/records";
+import type { Call, PoolEndedProcessSnapshot, PoolLifecycleEvent, PoolSnapshot } from "../flows/pool";
 
 export const RUNNER_PROTOCOL_VERSION = "1";
 /** CL12, F3: single-file flow bundle size ceiling (16 MiB). */
@@ -208,11 +209,13 @@ export type AtomToRunnerMessage =
       entry: Id;
       version: string;
       byChange: boolean;
+      first?: ProcessFirstAsker;
       call: Call;
       legToken: string;
     }
   | { kind: "stop"; reqId: string; force?: boolean }
   | { kind: "evict"; keys: string[] }
+  | { kind: "end_process"; id: string }
   | { kind: "secret_reply"; callbackId: string; value?: string; failed?: boolean };
 
 export interface RunnerProcessMeta {
@@ -239,7 +242,10 @@ export type RunnerToAtomMessage =
   | { kind: "result"; reqId: string; outcome: Record<string, unknown> }
   | {
       kind: "snapshot";
-      event: "started" | "ready" | "exited" | "held" | "cooldown_ended";
+      /** Omitted on metadata-only refreshes (active counts, descendants, memory) so AC6 watch nudges stay lifecycle-only. */
+      event?: PoolLifecycleEvent;
       snapshot: PoolSnapshot;
       processMeta?: RunnerProcessMeta[];
+      /** PT7, CL12: separate bounded ended summaries (`<= 100`/frame), validated independently of CL10's 64 KiB live snapshot cap; carried on lifecycle frames and after `ack` only (omitted on metadata-only frames). */
+      ended?: PoolEndedProcessSnapshot[];
     };

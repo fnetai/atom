@@ -7,7 +7,7 @@
 
 import { randomBytes } from "node:crypto";
 import { AtomError, type Id } from "../../../contract/model";
-import { sanitizeProcessSnapshot } from "../activity/process-state";
+import { sanitizeProcessSnapshot, sanitizeRunnerEnded } from "../activity/process-state";
 import {
   answerOf,
   BY_CHANGE_AT_ONCE,
@@ -19,6 +19,7 @@ import {
   type Call,
   type Flows,
   type Outcome,
+  type PoolEndedProcessSnapshot,
   type PoolLifecycleEvent,
   type PoolSnapshot,
   type Taken,
@@ -52,8 +53,10 @@ const CONNECT_TIMEOUT_MS = 5_000;
 const BUNDLE_ACK_TIMEOUT_MS = 15_000;
 const MAX_KNOWN_BUNDLES = 512;
 const MAX_META_ENTRIES = 256;
+const MAX_LOCAL_TRACKED = 256;
+const MAX_ALLOWED_BY_CACHE = 512;
 
-const LIFECYCLE_EVENTS = new Set<PoolLifecycleEvent>(["started", "ready", "exited", "held", "cooldown_ended"]);
+const LIFECYCLE_EVENTS = new Set<PoolLifecycleEvent>(["started", "ready", "ending", "exited", "held", "cooldown_ended"]);
 
 export interface RemoteFlowsOptions {
   /** Normalized `ws://` or `wss://` runner endpoint URL. */
@@ -71,6 +74,8 @@ export interface RemoteFlowsOptions {
   hasSecrets?: (entry: Id, version: string) => boolean | Promise<boolean>;
   secretRead?: (entry: Id, version: string, name: string, runId: string, leg: number) => LegSecretResult | null | Promise<LegSecretResult | null>;
   recordRead?: (task: ReadRecordTask) => void | Promise<void>;
+  /** PT1, PT7: server-side lookup for `(entry, version)`'s `runs`-mark admin id (runner has no store per CL11). */
+  allowedBy?: (entry: Id, version: string) => Id | null | Promise<Id | null>;
   /** Test overrides. */
   connectTimeoutMs?: number;
   bundleAckTimeoutMs?: number;
@@ -172,7 +177,43 @@ export function openRemoteFlows(at: RemoteFlowsOptions): Flows {
   let cancelConnecting: (() => void) | null = null;
   let remoteLimits: PoolSnapshot["limits"] = defaultLimits();
   let remoteSnapshot: PoolSnapshot = { limits: remoteLimits, processes: [], held: [] };
+  let remoteEnded: PoolEndedProcessSnapshot[] = [];
   let remoteProcessMeta: RunnerProcessMeta[] = [];
+  /** PT7: bounded server-side authority overlays (never trusted from runner). */
+  const allowedByCache = new Map<string, Id>();
+  const endingIds = new Set<string>();
+  const endedByById = new Map<string, Id>();
+
+  function rememberAllowedBy(entry: Id, version: string, who: Id): void {
+    const k = `${entry}\0${version}`;
+    allowedByCache.delete(k);
+    allowedByCache.set(k, who);
+    while (allowedByCache.size > MAX_ALLOWED_BY_CACHE) {
+      const oldest = allowedByCache.keys().next().value;
+      if (oldest === undefined) break;
+      allowedByCache.delete(oldest);
+    }
+  }
+
+  function rememberEndingId(id: string): void {
+    endingIds.delete(id);
+    endingIds.add(id);
+    while (endingIds.size > MAX_LOCAL_TRACKED) {
+      const oldest = endingIds.values().next().value;
+      if (oldest === undefined) break;
+      endingIds.delete(oldest);
+    }
+  }
+
+  function rememberEndedBy(id: string, byUserId: Id): void {
+    endedByById.delete(id);
+    endedByById.set(id, byUserId);
+    while (endedByById.size > MAX_LOCAL_TRACKED) {
+      const oldest = endedByById.keys().next().value;
+      if (oldest === undefined) break;
+      endedByById.delete(oldest);
+    }
+  }
 
   function emitLifecycle(event: PoolLifecycleEvent): void {
     for (const listener of [...lifecycleListeners]) {
@@ -226,6 +267,7 @@ export function openRemoteFlows(at: RemoteFlowsOptions): Flows {
     const hadActivity = remoteSnapshot.processes.length > 0 || remoteSnapshot.held.length > 0;
     remoteSnapshot = { limits: remoteLimits, processes: [], held: [] };
     remoteProcessMeta = [];
+    endingIds.clear();
     if (hadActivity) {
       emitLifecycle("exited");
     }
@@ -446,7 +488,8 @@ export function openRemoteFlows(at: RemoteFlowsOptions): Flows {
         return;
       }
       case "snapshot": {
-        if (typeof msg.event !== "string" || !LIFECYCLE_EVENTS.has(msg.event)) return;
+        const hasEvent = msg.event !== undefined;
+        if (hasEvent && (typeof msg.event !== "string" || !LIFECYCLE_EVENTS.has(msg.event))) return;
         const clean = sanitizeProcessSnapshot(msg.snapshot);
         if (clean === null) {
           at.log?.error("flow runner sent an invalid or oversized process snapshot; ignored");
@@ -454,10 +497,18 @@ export function openRemoteFlows(at: RemoteFlowsOptions): Flows {
         }
         remoteLimits = clean.limits;
         remoteSnapshot = clean;
+        const liveIds = new Set(clean.processes.map(p => p.id));
+        for (const id of [...endingIds]) {
+          if (!liveIds.has(id)) endingIds.delete(id);
+        }
         if (msg.processMeta !== undefined) {
           remoteProcessMeta = sanitizeProcessMeta(msg.processMeta);
         }
-        emitLifecycle(msg.event);
+        // CL12, PT7: separate bounded `ended[]` field validated independently of CL10's 64 KiB live snapshot cap.
+        if (msg.ended !== undefined) {
+          remoteEnded = sanitizeRunnerEnded(msg.ended);
+        }
+        if (hasEvent) emitLifecycle(msg.event as PoolLifecycleEvent);
         return;
       }
       default:
@@ -619,6 +670,17 @@ export function openRemoteFlows(at: RemoteFlowsOptions): Flows {
     // VT6: determine isolation on the Atom server (runner never queries PostgreSQL).
     const isolated = (await at.hasSecrets?.(asked.entry, asked.version)) ?? false;
     const key = keyOf(asked, isolated);
+    // PT1, PT7: track server-authoritative `allowedBy` locally (never sent to or trusted from runner).
+    if (asked.allowedBy !== undefined) {
+      rememberAllowedBy(asked.entry, asked.version, asked.allowedBy);
+    } else if (at.allowedBy !== undefined && !allowedByCache.has(`${asked.entry}\0${asked.version}`)) {
+      try {
+        const who = await at.allowedBy(asked.entry, asked.version);
+        if (who !== null) rememberAllowedBy(asked.entry, asked.version, who);
+      } catch {
+        // Best-effort metadata lookup.
+      }
+    }
 
     // Ensure authenticated channel to the runner BEFORE taking a waiting-run claim; if unreachable -> 500 server.failed (CL12).
     const ch = await openChannel();
@@ -708,6 +770,7 @@ export function openRemoteFlows(at: RemoteFlowsOptions): Flows {
           entry: asked.entry,
           version: asked.version,
           byChange,
+          ...(asked.first !== undefined ? { first: asked.first } : {}),
           call,
           legToken,
         };
@@ -802,13 +865,66 @@ export function openRemoteFlows(at: RemoteFlowsOptions): Flows {
     },
     snapshot() {
       const t = at.now();
+      const overlaySources = (sources: Array<{ entry: Id; version: string }>) =>
+        sources.map(s => {
+          const allowedBy = allowedByCache.get(`${s.entry}\0${s.version}`);
+          return allowedBy !== undefined ? { entry: s.entry, version: s.version, allowedBy } : { entry: s.entry, version: s.version };
+        });
       return {
         limits: { ...remoteSnapshot.limits },
-        processes: remoteSnapshot.processes.map(p => ({ ...p, sources: p.sources.map(s => ({ ...s })) })),
+        processes: remoteSnapshot.processes.map(p => {
+          const isEnding = p.state === "ending" || endingIds.has(p.id);
+          const { idleEnds, ...rest } = p;
+          return {
+            ...rest,
+            state: isEnding ? "ending" : p.state,
+            sources: overlaySources(p.sources),
+            first: { ...p.first },
+            running: isEnding ? 0 : p.running,
+            waiting: isEnding ? 0 : p.waiting,
+            byChange: isEnding ? 0 : p.byChange,
+            ...(!isEnding && idleEnds !== undefined ? { idleEnds } : {}),
+            descendants: { count: p.descendants.count, names: [...p.descendants.names] },
+            output: "remote",
+          };
+        }),
         held: remoteSnapshot.held
           .filter(h => h.until > t)
           .map(h => ({ ...h, sources: h.sources.map(s => ({ ...s })) })),
+        ended: remoteEnded.map(e => {
+          const localEndedBy = endedByById.get(e.id);
+          const why = e.why === "person" ? "person" : localEndedBy !== undefined ? "person" : e.why;
+          return {
+            ...e,
+            sources: overlaySources(e.sources),
+            first: { ...e.first },
+            why,
+            ...(why === "person" && localEndedBy !== undefined ? { endedBy: localEndedBy } : {}),
+            descendants: { count: e.descendants.count, names: [...e.descendants.names] },
+            output: "remote",
+          };
+        }),
       };
+    },
+    endProcess(id, byUserId) {
+      if (endingIds.has(id) || remoteEnded.some(e => e.id === id)) return { kind: "already_over" };
+      const idx = remoteSnapshot.processes.findIndex(p => p.id === id);
+      if (idx === -1) return { kind: "not_found" };
+      const proc = remoteSnapshot.processes[idx]!;
+      if (proc.state === "ending") return { kind: "already_over" };
+      if (channel === null || channel.closed) return { kind: "not_found" };
+      const affectedRuns = proc.running + proc.waiting;
+      rememberEndingId(id);
+      rememberEndedBy(id, byUserId);
+      remoteSnapshot = {
+        ...remoteSnapshot,
+        processes: remoteSnapshot.processes.map((p, i) =>
+          i === idx ? { ...p, state: "ending", running: 0, waiting: 0, byChange: 0, idleEnds: undefined } : p,
+        ),
+      };
+      sendJson(channel, { kind: "end_process", id });
+      emitLifecycle("ending");
+      return { kind: "ending", id, affectedRuns };
     },
     onLifecycle(listener) {
       lifecycleListeners.add(listener);

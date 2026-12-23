@@ -357,6 +357,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
             secretRead: (entry, version, name, runId, leg) =>
               readSecretForLeg(kernel, key.key, entry, version, name, runId, leg, clock()),
             recordRead: task => recordSecretRead(kernel, task),
+            allowedBy: (entry, version) => kernel.reading(tx => allowedByOf(tx, entry, version)),
           })
         : openFlows({
             most: settings.flows,
@@ -483,6 +484,9 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         guard: (req, asker) => guarded(gate, req, asker),
         runs,
         flows,
+        plainHttp: req => overPlainHttp(gate, req),
+        processReplicaId: () => processStateSync.replicaId,
+        log,
         now: clock,
         longest: LONGEST_FIRING_MS,
         agentReads,

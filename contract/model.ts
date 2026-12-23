@@ -332,6 +332,7 @@ export type ErrorCode =
   | "run.not_waiting"
   | "run.over"
   | "run.too_many"
+  | "process.over"
   | "ask.invalid"
   | "app.refused"
   | "app.unconsented"

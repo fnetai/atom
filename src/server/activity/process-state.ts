@@ -6,7 +6,23 @@
 import { randomBytes } from "node:crypto";
 import type { Id } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
-import type { Flows, PoolHeldSnapshot, PoolProcessSnapshot, PoolSnapshot } from "../flows/pool";
+import {
+  isArchiveRelativeFile,
+  MAX_ENDED_RECORDS,
+  MAX_RECORD_NAMES,
+  PROCESS_UUID_RE,
+  sanitizeDescendantNames,
+  type ProcessEndReason,
+  type ProcessFirstAsker,
+  type ProcessKind,
+} from "../../process/records";
+import type {
+  Flows,
+  PoolEndedProcessSnapshot,
+  PoolHeldSnapshot,
+  PoolProcessSnapshot,
+  PoolSnapshot,
+} from "../flows/pool";
 import type { Log } from "../serve";
 
 /** CL10: row TTL in milliseconds (45 s). */
@@ -21,6 +37,21 @@ export const PROCESS_STATE_MAX_ENTRIES = 256;
 export const PROCESS_STATE_MAX_BYTES = 64 * 1024;
 
 const SAFE_REPLICA_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+const SAFE_SIGNAL_RE = /^SIG[A-Z0-9_]{1,16}$/;
+const END_REASONS = new Set<ProcessEndReason>([
+  "idle",
+  "revoked",
+  "evicted",
+  "timeout",
+  "self",
+  "unloadable",
+  "stopping",
+  "person",
+  "limit",
+]);
+const FIRST_KINDS = new Set<ProcessFirstAsker["kind"]>(["address", "trigger", "run"]);
+const PROCESS_KINDS = new Set<ProcessKind>(["flow", "service"]);
+const MAX_FIRST_ID_LEN = 128;
 
 export interface SanitizedProcessState {
   limits: {
@@ -92,15 +123,44 @@ function sanitizeSources(raw: unknown): Array<{ entry: Id; version: string }> | 
   for (const item of raw) {
     if (!isPlainObject(item)) return null;
     if (!isSafeText(item.entry, 255) || !isSafeText(item.version, 128)) return null;
+    // CL10/CL12: unconditionally strip runner-supplied `allowedBy` — Atom server is authoritative.
     out.push({ entry: item.entry, version: item.version });
   }
   return out;
 }
 
+// Reject C0/C1 control chars, DEL, BiDi overrides/isolates, and Unicode line separators in opaque IDs.
+const FIRST_ID_UNSAFE_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+
+function sanitizeFirst(raw: unknown): ProcessFirstAsker | null {
+  if (!isPlainObject(raw)) return null;
+  if (typeof raw.kind !== "string" || !FIRST_KINDS.has(raw.kind as ProcessFirstAsker["kind"])) return null;
+  if (!isSafeText(raw.id, MAX_FIRST_ID_LEN) || FIRST_ID_UNSAFE_RE.test(raw.id)) return null;
+  return { kind: raw.kind as ProcessFirstAsker["kind"], id: raw.id };
+}
+
+function sanitizeDescendants(raw: unknown): { count: number; names: string[] } | null {
+  if (!isPlainObject(raw)) return null;
+  if (!isNonNegInt(raw.count) || !Array.isArray(raw.names) || raw.names.length > MAX_RECORD_NAMES) return null;
+  const rawNames: string[] = [];
+  for (const name of raw.names) {
+    if (typeof name !== "string" || name.length > 256) return null;
+    rawNames.push(name);
+  }
+  return { count: raw.count, names: sanitizeDescendantNames(rawNames) };
+}
+
+function sanitizeMemoryBytes(raw: unknown): number | null | undefined {
+  if (raw === null || raw === undefined) return null;
+  if (!isNonNegInt(raw)) return undefined;
+  return raw;
+}
+
 /**
- * CL10 / AC5: strictly validates and strips a process snapshot against AC5's allowlist schema.
- * Drops unknown fields (never allowing OS PIDs, paths, env, or request data), caps entries to 256,
- * and ensures serialized UTF-8 size fits within 64 KiB.
+ * CL10 / AC5 / PT7: strictly validates and strips a live process snapshot against AC5's allowlist
+ * schema. Drops unknown fields (never allowing OS PIDs, `p_uniqueid`, paths, env, output, or
+ * runner-supplied `allowedBy`/`endedBy`), caps entries to 256, and ensures serialized UTF-8 size
+ * fits within 64 KiB. Strictly carries live `processes[]` and `held[]` only (never `ended[]`).
  */
 export function sanitizeProcessSnapshot(raw: unknown): SanitizedProcessState | null {
   if (!isPlainObject(raw)) return null;
@@ -118,26 +178,43 @@ export function sanitizeProcessSnapshot(raw: unknown): SanitizedProcessState | n
   if (!Array.isArray(raw.processes) || !Array.isArray(raw.held)) return null;
   if (raw.processes.length + raw.held.length > PROCESS_STATE_MAX_ENTRIES) return null;
 
+  const seenIds = new Set<string>();
   const processes: PoolProcessSnapshot[] = [];
   for (const p of raw.processes) {
     if (!isPlainObject(p)) return null;
-    if (p.state !== "loading" && p.state !== "ready") return null;
+    if (typeof p.id !== "string" || !PROCESS_UUID_RE.test(p.id) || seenIds.has(p.id)) return null;
+    seenIds.add(p.id);
+    const kind: ProcessKind =
+      p.kind === undefined ? "flow" : typeof p.kind === "string" && PROCESS_KINDS.has(p.kind as ProcessKind) ? (p.kind as ProcessKind) : (null as never);
+    if (kind === null) return null;
+    if (p.state !== "loading" && p.state !== "ready" && p.state !== "ending") return null;
     const sources = sanitizeSources(p.sources);
     if (sources === null) return null;
-    if (!isSafeText(p.file, 512)) return null;
+    if (!isSafeText(p.file, 512) || !isArchiveRelativeFile(p.file)) return null;
+    const first = p.first === undefined ? { kind: "run" as const, id: "unknown" } : sanitizeFirst(p.first);
+    if (first === null) return null;
     if (!isNonNegInt(p.running) || !isNonNegInt(p.waiting) || !isNonNegInt(p.byChange)) return null;
     if (!isPosNum(p.started) || !isPosNum(p.asked)) return null;
     if (p.idleEnds !== undefined && !isPosNum(p.idleEnds)) return null;
+    const descendants = p.descendants === undefined ? { count: 0, names: [] } : sanitizeDescendants(p.descendants);
+    if (descendants === null) return null;
+    const memoryBytes = sanitizeMemoryBytes(p.memoryBytes);
+    if (memoryBytes === undefined) return null;
     processes.push({
+      id: p.id,
+      kind,
       state: p.state,
       sources,
       file: p.file,
-      running: p.running,
-      waiting: p.waiting,
-      byChange: p.byChange,
+      first,
+      running: p.state === "ending" ? 0 : p.running,
+      waiting: p.state === "ending" ? 0 : p.waiting,
+      byChange: p.state === "ending" ? 0 : p.byChange,
       started: p.started,
       asked: p.asked,
-      ...(p.idleEnds !== undefined ? { idleEnds: p.idleEnds } : {}),
+      ...(p.state === "ready" && p.idleEnds !== undefined ? { idleEnds: p.idleEnds } : {}),
+      descendants,
+      memoryBytes,
     });
   }
 
@@ -146,7 +223,7 @@ export function sanitizeProcessSnapshot(raw: unknown): SanitizedProcessState | n
     if (!isPlainObject(h)) return null;
     const sources = sanitizeSources(h.sources);
     if (sources === null) return null;
-    if (!isSafeText(h.file, 512) || !isPosNum(h.until)) return null;
+    if (!isSafeText(h.file, 512) || !isArchiveRelativeFile(h.file) || !isPosNum(h.until)) return null;
     held.push({ sources, file: h.file, until: h.until });
   }
 
@@ -163,6 +240,62 @@ export function sanitizeProcessSnapshot(raw: unknown): SanitizedProcessState | n
   };
   if (Buffer.byteLength(JSON.stringify(clean), "utf8") > PROCESS_STATE_MAX_BYTES) return null;
   return clean;
+}
+
+/**
+ * CL12 / PT7: validates runner-reported `ended[]` summaries carried in a separate bounded field
+ * beside `snapshot` (`<= 100` entries/frame), completely independent of `CL10` `sanitizeProcessSnapshot`'s
+ * 64 KiB live check so `ended[]` can never blind live `processes[]`/`held[]`. Unconditionally strips
+ * runner-supplied `allowedBy`, `endedBy`, `output`, `outputReads`, OS PIDs, and paths.
+ */
+export function sanitizeRunnerEnded(raw: unknown): PoolEndedProcessSnapshot[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PoolEndedProcessSnapshot[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.slice(0, MAX_ENDED_RECORDS)) {
+    if (!isPlainObject(item)) continue;
+    if (typeof item.id !== "string" || !PROCESS_UUID_RE.test(item.id) || seen.has(item.id)) continue;
+    const kind = typeof item.kind === "string" && PROCESS_KINDS.has(item.kind as ProcessKind) ? (item.kind as ProcessKind) : null;
+    if (kind === null) continue;
+    const sources = sanitizeSources(item.sources);
+    if (sources === null) continue;
+    if (!isSafeText(item.file, 512) || !isArchiveRelativeFile(item.file)) continue;
+    const first = sanitizeFirst(item.first);
+    if (first === null) continue;
+    if (!isPosNum(item.started) || !isPosNum(item.ended)) continue;
+    if (typeof item.why !== "string" || !END_REASONS.has(item.why as ProcessEndReason)) continue;
+    const descendants = sanitizeDescendants(item.descendants);
+    if (descendants === null) continue;
+    const stray = item.stray === undefined ? 0 : isNonNegInt(item.stray) ? item.stray : null;
+    if (stray === null) continue;
+    let exitCode: number | null | undefined;
+    let signal: string | null | undefined;
+    if (item.why === "self") {
+      if (item.exitCode === null || (typeof item.exitCode === "number" && Number.isSafeInteger(item.exitCode) && item.exitCode >= 0 && item.exitCode <= 255)) {
+        exitCode = item.exitCode;
+      }
+      if (item.signal === null || (typeof item.signal === "string" && SAFE_SIGNAL_RE.test(item.signal))) {
+        signal = item.signal;
+      }
+    }
+    seen.add(item.id);
+    out.push({
+      id: item.id,
+      kind,
+      sources,
+      file: item.file,
+      first,
+      started: item.started,
+      ended: item.ended,
+      why: item.why as ProcessEndReason,
+      ...(exitCode !== undefined ? { exitCode } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+      descendants,
+      stray,
+      output: "remote",
+    });
+  }
+  return out;
 }
 
 /** Parses and validates a JSON payload read back from PostgreSQL `process_state`. */

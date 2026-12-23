@@ -716,7 +716,8 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
       const runnerRecs = runner.processLedger.active();
       expect(runnerRecs.length).toBe(1);
       expect(runnerRecs[0]!.file).toBe(FILE);
-      expect(runnerRecs[0]!.first.kind).toBe("run");
+      expect(runnerRecs[0]!.first.kind).toBe("address");
+      expect(runnerRecs[0]!.id).toBe(snap.processes[0]!.id);
       expect(runnerRecs[0]!.sources.every(s => s.allowedBy === undefined)).toBe(true);
       expect(JSON.stringify(runnerRecs[0])).not.toMatch(/\bpid\b|uniqueId|allowedBy|folder|cwd/i);
 
@@ -1513,6 +1514,278 @@ describe("CL10/CL11/CL12/CL14: end-to-end Atom server <-> avioos runner", () => 
       expect(runner.timerCount).toBe(0);
       expect(runner.processLedger.get(rec.id)?.why).toBe("stopping");
       expect(runner.processLedger.get(rec.id)?.stray).toBe(0);
+    } finally {
+      await atom?.stop();
+      await runner.stop(0);
+      if (detachedPid > 1) {
+        try {
+          process.kill(detachedPid, "SIGKILL");
+        } catch {}
+      }
+    }
+  }, 25_000);
+
+  test("PT7, CL12: runner tree metadata, separate bounded ended[] (never blinding live 64 KiB snapshot), and end_process with in-flight runs", async () => {
+    const { sanitizeProcessSnapshot, sanitizeRunnerEnded } = await import("./activity/process-state");
+
+    // 1. Unit proof: 100 large runner ended[] entries validated independently NEVER blind live snapshot!
+    const hugeEnded = Array.from({ length: 120 }, (_, i) => ({
+      id: crypto.randomUUID(),
+      kind: "flow",
+      sources: [{ entry: "e1", version: "1.0.0", allowedBy: "u-spoof" }],
+      file: "flow.js",
+      first: { kind: "address", id: "addr1" },
+      started: 1_700_000_000_000 + i,
+      ended: 1_700_000_005_000 + i,
+      why: "self",
+      exitCode: 1,
+      signal: "SIGKILL",
+      endedBy: "u-spoof",
+      descendants: { count: 64, names: Array.from({ length: 64 }, (_, j) => `/tmp/very-long-program-name-${j}`) },
+      stray: 0,
+      output: "available",
+      pid: 99999,
+    }));
+    const cleanEnded = sanitizeRunnerEnded(hugeEnded);
+    expect(cleanEnded.length).toBe(100); // capped at 100/frame
+    expect(cleanEnded[0]!.output).toBe("remote"); // forced remote
+    expect(cleanEnded[0]!.endedBy).toBeUndefined(); // runner endedBy stripped
+    expect(cleanEnded[0]!.sources[0]!.allowedBy).toBeUndefined(); // runner allowedBy stripped
+    expect(cleanEnded[0]!.descendants.names[0]).toBe("very-long-program-name-0"); // basename sanitized
+
+    const liveSnap = sanitizeProcessSnapshot({
+      limits: { processes: 8, runsPerProcess: 16, changeRunsPerProcess: 8, idleSeconds: 300, runSeconds: 30 },
+      processes: [
+        {
+          id: crypto.randomUUID(),
+          kind: "flow",
+          state: "ready",
+          sources: [{ entry: "e1", version: "1.0.0" }],
+          file: "flow.js",
+          first: { kind: "address", id: "addr1" },
+          running: 1,
+          waiting: 0,
+          byChange: 0,
+          started: 1_700_000_000_000,
+          asked: 1_700_000_001_000,
+          descendants: { count: 0, names: [] },
+          memoryBytes: 10_485_760,
+        },
+      ],
+      held: [],
+    });
+    expect(liveSnap).not.toBeNull();
+    expect(liveSnap!.processes.length).toBe(1);
+
+    // 2. End-to-end: Atom -> connected avioos runner `{ kind: "end_process", id }` with concurrent runs + detached child!
+    const runnerCache = join(tempRoot, "pt7-runner-cache");
+    const storeDir = join(tempRoot, "pt7-runner-atom");
+    mkdirSync(runnerCache, { recursive: true, mode: 0o700 });
+    mkdirSync(storeDir, { recursive: true, mode: 0o700 });
+    const runnerSecret = randomBytes(32).toString("hex");
+    const { log: runnerLog } = makeLog();
+    const { log: atomLog } = makeLog();
+    const runner = await startRunner(
+      readRunnerSettings({
+        AVIOOS_RUNNER_LISTEN: "127.0.0.1",
+        AVIOOS_RUNNER_PORT: "0",
+        AVIOOS_RUNNER_SECRET: runnerSecret,
+        AVIOOS_CACHE: runnerCache,
+        AVIOOS_REPLICA_ID: "runner-pt7-1",
+      }),
+      runnerLog,
+      { graceMs: 300 },
+    );
+    let atom: Started | null = null;
+    let detachedPid = -1;
+    const isAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      atom = await start(
+        readSettings({
+          AVIOOS_STORE: join(storeDir, "atom.db"),
+          AVIOOS_FILES: join(storeDir, "files"),
+          AVIOOS_PORT: "0",
+          AVIOOS_GATEWAY_HOSTS: "flows.example.test",
+          AVIOOS_FLOW_RUNNER: `http://127.0.0.1:${runner.port}`,
+          AVIOOS_RUNNER_SECRET: runnerSecret,
+          AVIOOS_KEY: ATOM_KEY_HEX,
+          AVIOOS_KEY_IN_ENVIRONMENT: "yes",
+        }),
+        atomLog,
+        {
+          askedBy: testedAsker(() => atom!.kernel),
+          askedOnHost: testedAsker(() => atom!.kernel),
+        },
+      );
+      const { adminId, hostName } = await setupAtomWithFlow(atom);
+
+      // Start process and spawn a detached descendant so PT3 runs on End.
+      const res = await api(atom, "POST", "/detached_stubborn", { host: hostName, as: adminId, body: {} });
+      expect(res.status).toBe(200);
+      detachedPid = res.body.pid as number;
+      expect(isAlive(detachedPid)).toBe(true);
+
+      const activeRec = runner.processLedger.active()[0]!;
+      runner.treeFollower.lookNow(activeRec.id);
+      const procId = activeRec.id;
+
+      // Idle runner process propagates running=0, waiting=0, idleEnds, and live descendants to Atom (no stale ready snapshot!).
+      const waitIdle = performance.now() + 2_000;
+      while (
+        performance.now() < waitIdle &&
+        ((atom.flows.snapshot().processes[0]?.descendants.count ?? 0) < 1 ||
+          atom.flows.snapshot().processes[0]?.idleEnds === undefined)
+      ) {
+        await Bun.sleep(10);
+      }
+      const idleSnap = atom.flows.snapshot().processes[0]!;
+      expect(idleSnap.id).toBe(procId);
+      expect(idleSnap.running).toBe(0);
+      expect(idleSnap.waiting).toBe(0);
+      expect(idleSnap.idleEnds).toBeDefined();
+      expect(idleSnap.descendants.count).toBeGreaterThanOrEqual(1);
+
+      // Launch 4 concurrent long-running requests in that runner process.
+      const inFlight = Array.from({ length: 4 }, () =>
+        api(atom!, "POST", "/slow", { host: hostName, as: adminId, body: { ms: 20_000 } }),
+      );
+      const wait4 = performance.now() + 2_000;
+      while (performance.now() < wait4 && (atom.flows.snapshot().processes[0]?.running ?? 0) < 4) {
+        await Bun.sleep(10);
+      }
+
+      // Live snapshot on Atom overlays server-side allowedBy, output="remote", live running=4, descendants, and memoryBytes.
+      const beforeEnd = atom.flows.snapshot();
+      expect(beforeEnd.processes[0]!.id).toBe(procId);
+      expect(beforeEnd.processes[0]!.running).toBe(4);
+      expect(beforeEnd.processes[0]!.waiting).toBe(0);
+      expect(beforeEnd.processes[0]!.idleEnds).toBeUndefined();
+      expect(beforeEnd.processes[0]!.descendants.count).toBeGreaterThanOrEqual(1);
+      expect(beforeEnd.processes[0]!.output).toBe("remote");
+      expect(beforeEnd.processes[0]!.sources[0]!.allowedBy).toBe(adminId);
+      expect(beforeEnd.processes[0]!.memoryBytes).toBeGreaterThan(0);
+
+      // End via Flows.endProcess (sends `{ kind: "end_process", id }` over CL12) with exact affectedRuns === 4.
+      const endRes = atom.flows.endProcess!(procId, adminId);
+      expect(endRes.kind).toBe("ending");
+      if (endRes.kind === "ending") {
+        expect(endRes.id).toBe(procId);
+        expect(endRes.affectedRuns).toBe(4);
+      }
+      // Immediate second end returns already_over via local RemoteFlows.endingIds!
+      expect(atom.flows.endProcess!(procId, adminId)).toEqual({ kind: "already_over" });
+
+      // All 4 in-flight runs fail cleanly with 502 flow.failed (zero hangs!).
+      const responses = await Promise.race([
+        Promise.all(inFlight),
+        Bun.sleep(5_000).then(() => null),
+      ]);
+      expect(responses).not.toBeNull();
+      for (const r of responses!) {
+        expect(r.status).toBe(502);
+        expect(r.body.error).toBe("flow.failed");
+      }
+
+      // Detached descendant cleaned up by runner PT3, and Atom's snapshot ended[] shows procId with overlaid endedBy & output="remote"!
+      const deadline = performance.now() + 5_000;
+      while (
+        performance.now() < deadline &&
+        (isAlive(detachedPid) || !(atom.flows.snapshot().ended ?? []).some(e => e.id === procId))
+      ) {
+        await Bun.sleep(20);
+      }
+      expect(isAlive(detachedPid)).toBe(false);
+      const endedItem = atom.flows.snapshot().ended!.find(e => e.id === procId);
+      expect(endedItem).toBeDefined();
+      expect(endedItem!.why).toBe("person");
+      expect(endedItem!.endedBy).toBe(adminId);
+      expect(endedItem!.output).toBe("remote");
+      expect(endedItem!.stray).toBe(0);
+
+      // Guard (#296): connect an observer channel after an ended process already exists, run a fresh
+      // request (start + end), and verify metadata-only frames carry NO `ended` while the initial
+      // post-ack frame and subsequent `"exited"` lifecycle frame DO carry `ended[]` to Atom.
+      const observerFrames: Array<Record<string, unknown>> = [];
+      const obsTs = Date.now();
+      const obsNonce = randomBytes(32).toString("hex");
+      const obsProof = signClientAuth(Buffer.from(runnerSecret, "hex"), obsTs, obsNonce);
+      const obsWs = new WebSocket(runner.wsUrl, {
+        headers: {
+          "X-Runner-Version": RUNNER_PROTOCOL_VERSION,
+          "X-Runner-Timestamp": String(obsTs),
+          "X-Runner-Nonce": obsNonce,
+          "X-Runner-Proof": obsProof,
+        },
+      } as unknown as string[]);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          obsWs.addEventListener("error", () => reject(new Error("observer ws error")));
+          obsWs.addEventListener("message", ev => {
+            const parsed = JSON.parse(String(ev.data)) as Record<string, unknown>;
+            if (parsed.kind === "hello") {
+              obsWs.send(JSON.stringify({ kind: "ack" }));
+              return;
+            }
+            if (parsed.kind === "snapshot") {
+              observerFrames.push(parsed);
+              if (observerFrames.length === 1) resolve();
+            }
+          });
+        });
+
+        // Initial post-ack frame carries the already-ended `procId`.
+        expect(observerFrames[0]!.event).toBe("ready");
+        expect(Array.isArray(observerFrames[0]!.ended)).toBe(true);
+        expect((observerFrames[0]!.ended as Array<{ id: string }>).some(e => e.id === procId)).toBe(true);
+
+        // Run a fast flow request -> starts a fresh process, runs (start + end metadata frames), then idle.
+        const countBeforeRun = observerFrames.length;
+        const fastRes = await api(atom, "POST", "/slow", { host: hostName, as: adminId, body: { ms: 20 } });
+        expect(fastRes.status).toBe(200);
+        const waitMeta = performance.now() + 2_000;
+        while (
+          performance.now() < waitMeta &&
+          observerFrames.slice(countBeforeRun).filter(f => f.event === undefined).length < 2
+        ) {
+          await Bun.sleep(10);
+        }
+        const metaFrames = observerFrames.slice(countBeforeRun).filter(f => f.event === undefined);
+        expect(metaFrames.length).toBeGreaterThanOrEqual(2);
+        for (const frame of metaFrames) {
+          expect("ended" in frame).toBe(false);
+          expect(frame.ended).toBeUndefined();
+        }
+        // Atom kept the prior ended record across metadata-only frames (msg.ended === undefined).
+        expect((atom.flows.snapshot().ended ?? []).some(e => e.id === procId)).toBe(true);
+
+        // Ending the second process still delivers its ended record to Atom on the `"exited"` lifecycle frame.
+        const secondProcId = atom.flows.snapshot().processes[0]!.id;
+        expect(secondProcId).not.toBe(procId);
+        expect(atom.flows.endProcess!(secondProcId, adminId).kind).toBe("ending");
+        const waitSecondEnd = performance.now() + 3_000;
+        while (
+          performance.now() < waitSecondEnd &&
+          !(atom.flows.snapshot().ended ?? []).some(e => e.id === secondProcId)
+        ) {
+          await Bun.sleep(15);
+        }
+        expect((atom.flows.snapshot().ended ?? []).some(e => e.id === secondProcId)).toBe(true);
+        const exitFrame = observerFrames.find(
+          f => f.event === "exited" && Array.isArray(f.ended) && (f.ended as Array<{ id: string }>).some(e => e.id === secondProcId),
+        );
+        expect(exitFrame).toBeDefined();
+      } finally {
+        try {
+          obsWs.close();
+        } catch {}
+      }
     } finally {
       await atom?.stop();
       await runner.stop(0);

@@ -87,6 +87,7 @@ export const SAID: Record<string, string> = {
   "run.not_waiting": "That run is not waiting for this.",
   "run.over": "This run has already ended.",
   "run.too_many": "avioos keeps as many runs as it may.",
+  "process.over": "This process has already ended.",
   "ask.invalid": "Some fields need checking. Review the form and try again.",
   "app.refused": "That app cannot be let do that.",
   "app.unconsented": "Allow the app first.",

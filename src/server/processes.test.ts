@@ -41,7 +41,13 @@ import {
   type LinuxPidfd,
   type SignalName,
 } from "../process/end";
-import { attributeLinuxAdoptedChild, readLinuxAncestors } from "../process/linux-proc";
+import {
+  attributeLinuxAdoptedChild,
+  parseLinuxAuxvPageSize,
+  parseSmapsRollupPss,
+  readLinuxAncestors,
+  readLinuxMemoryBytes,
+} from "../process/linux-proc";
 import {
   bindLinuxLibc,
   MAX_PROCESS_NAME_BYTES,
@@ -55,7 +61,7 @@ import {
   type LinuxLibc,
   type LinuxProcFs,
 } from "../process/linux-reaper";
-import { readMacAncestors } from "../process/macos-proc";
+import { readMacAncestors, readMacMemoryBytes } from "../process/macos-proc";
 import {
   assertArchiveRelativeFile,
   MAX_ENDED_RECORDS,
@@ -72,7 +78,7 @@ import {
   type ProcessSnapshotRow,
   type TreeOsAdapter,
 } from "../process/tree";
-import { LEFT_MS, openFlows, RUNS_AT_ONCE, swept } from "./flows/pool";
+import { LEFT_MS, openFlows, RUNS_AT_ONCE, swept, type Outcome } from "./flows/pool";
 import type { Unpacked } from "./gateway/unpacked";
 import { startRunner } from "./runner/server";
 import { readRunnerSettings } from "./runner/settings";
@@ -445,6 +451,7 @@ describe("PT14: Linux subreaper and targeted main-thread zombie reaper (#272)", 
       state: "Z",
       ppid: 99,
       startTimeTicks: "9876543210",
+      rssPages: 0,
     });
 
     // Spoof attempt inside comm trying to forge `Z 1` state/ppid while real process is sleeping under ppid 500:
@@ -3555,6 +3562,304 @@ export default class Engine {
         }
       }
       liveReaper.stop();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 20_000);
+});
+
+describe("PT7 (Part 3 Step 3): live tree memory, single UUID from loading, ending state, and End with 16 runs in flight", () => {
+  test("PT7: parseSmapsRollupPss and parseLinuxAuxvPageSize parse valid inputs and reject malformed ones", () => {
+    const sample = [
+      "c5efb2e40000-ffffefea6000 ---p 00000000 00:00 0 [rollup]",
+      "Rss:                1196 kB",
+      "Pss:                1192 kB",
+      "SwapPss:               0 kB",
+    ].join("\n");
+    expect(parseSmapsRollupPss(sample)).toBe(1192 * 1024);
+    expect(parseSmapsRollupPss("Rss: 500 kB\n")).toBeNull();
+    expect(parseSmapsRollupPss("Pss: -5 kB\n")).toBeNull();
+    expect(parseSmapsRollupPss("Pss:\n1192 kB\n")).toBeNull();
+
+    // Non-zero field 24 `rssPages` parsed accurately even with spaces/parens in `comm`.
+    const withRss = "1234 (my (bun) worker) S 500 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 998877 1048576 4096\n";
+    expect(parseProcStat(withRss)?.rssPages).toBe(4096);
+
+    // readMacMemoryBytes degrades safely to null on invalid PID, missing lib, or failing FFI read.
+    expect(readMacMemoryBytes(0)).toBeNull();
+    expect(readMacMemoryBytes(-1)).toBeNull();
+    expect(readMacMemoryBytes(process.pid, null)).toBeNull();
+    expect(
+      readMacMemoryBytes(process.pid, {
+        listAllPids: () => [],
+        readBsdInfo: () => null,
+        readUniqInfo: () => null,
+        readKinfoProc: () => null,
+        readMemoryBytes: () => null,
+      }),
+    ).toBeNull();
+
+    // 64-bit auxv with AT_PAGESZ (6) = 16384 followed by AT_NULL (0).
+    const aux64 = new Uint8Array(32);
+    const dv64 = new DataView(aux64.buffer);
+    dv64.setBigUint64(0, 6n, true);
+    dv64.setBigUint64(8, 16384n, true);
+    dv64.setBigUint64(16, 0n, true);
+    dv64.setBigUint64(24, 0n, true);
+    expect(parseLinuxAuxvPageSize(aux64, 8)).toBe(16384);
+
+    // Non-power-of-two or zero page size rejected.
+    dv64.setBigUint64(8, 3000n, true);
+    expect(parseLinuxAuxvPageSize(aux64, 8)).toBeNull();
+
+    // Live OS memory reader returns a positive byte count for this process on macOS & Linux.
+    if (process.platform === "darwin") {
+      const bytes = readMacMemoryBytes(process.pid);
+      expect(bytes).not.toBeNull();
+      expect(bytes!).toBeGreaterThan(0);
+    } else if (process.platform === "linux") {
+      const bytes = readLinuxMemoryBytes(process.pid);
+      expect(bytes).not.toBeNull();
+      expect(bytes!).toBeGreaterThan(0);
+    }
+  });
+
+  test("PT7: TreeFollower samples root + descendant memory inside PT2 looks (zero extra timers) and clears memoryBytes on end", () => {
+    const ledger = openProcessLedger();
+    const id = ledger.start({
+      kind: "flow",
+      sources: [{ entry: "e1", version: "1.0.0" }],
+      file: "flow.js",
+      first: { kind: "address", id: "addr1" },
+      started: 1_000,
+    });
+    expect(ledger.get(id)?.memoryBytes).toBeNull();
+
+    const rows = [
+      { pid: 500, ppid: 1, startTime: "100", name: "bun" },
+      { pid: 501, ppid: 500, startTime: "110", name: "worker" },
+    ];
+    const memByPid = new Map<number, number>([
+      [500, 12_000_000],
+      [501, 4_500_000],
+    ]);
+    const follower = openTreeFollower({
+      ledger,
+      scheduleTimers: false,
+      os: {
+        platform: "linux",
+        useFlavor17: false,
+        readProcess: pid => rows.find(r => r.pid === pid) ?? null,
+        snapshot: () => rows,
+        readMemoryBytes: pid => memByPid.get(pid) ?? null,
+      },
+    });
+    try {
+      follower.track({ recordId: id, rootPid: 500, folder: "" });
+      expect(ledger.get(id)?.memoryBytes).toBe(12_000_000);
+      follower.lookNow(id);
+      expect(ledger.get(id)?.memoryBytes).toBe(16_500_000);
+      expect(follower.activeTimerCount()).toBe(0);
+
+      // On end, memoryBytes clears to null.
+      ledger.end(id, { ended: 2_000, why: "idle", stray: 0 });
+      expect(ledger.get(id)?.memoryBytes).toBeNull();
+    } finally {
+      follower.stop();
+    }
+  });
+
+  test("PT7: single UUID from loading through ready/ending/ended, End while loading skips cooldown, and End with 16 concurrent runs in flight settles all 16 cleanly with zero hangs", async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "atom-pt7-pool-")));
+    const ledger = openProcessLedger();
+    const follower = openTreeFollower({ ledger });
+    let nowMs = 1_700_000_000_000;
+
+    // Flow that holds requests open until aborted or process ends (used for 16-in-flight End test).
+    const holdCode = new TextEncoder().encode(
+      `export default class Engine {\n` +
+        `  flow(name) {\n` +
+        `    return {\n` +
+        `      run: async params => {\n` +
+        `        if (name === "slow") {\n` +
+        `          await new Promise(r => setTimeout(r, Number(params?.ms ?? 30000)));\n` +
+        `          return { ok: true };\n` +
+        `        }\n` +
+        `        return { ok: true };\n` +
+        `      },\n` +
+        `    };\n` +
+        `  }\n` +
+        `}\n`,
+    );
+
+    // Controllable unpacked store so we can pause a second flow while it is still `"loading"`!
+    let releaseSlowLoad: (() => void) | undefined;
+    const unpacked: Unpacked = {
+      async of(digest: string) {
+        if (digest === "d-loading") {
+          await new Promise<void>(resolve => {
+            releaseSlowLoad = resolve;
+          });
+        }
+        return {
+          files: new Map([["flow.js", { name: "flow.js", size: holdCode.byteLength, at: 0 }]]),
+          folders: new Set<string>(),
+          size: holdCode.byteLength,
+          part: () => holdCode,
+          close() {},
+        };
+      },
+      drop() {},
+      has: () => true,
+      peek: () => null,
+      bytes: () => 0,
+    };
+
+    const events: string[] = [];
+    const flows = openFlows({
+      most: 4,
+      readyMs: 5_000,
+      graceMs: 300,
+      seconds: 30,
+      folder: tmp,
+      crashRecords: false,
+      unpacked,
+      still: () => true,
+      now: () => nowMs,
+      ledger,
+      tree: follower,
+    });
+    const unsub = flows.onLifecycle(ev => events.push(ev));
+
+    try {
+      const asked1 = {
+        digest: "d-16",
+        file: "flow.js",
+        scope: "@acme",
+        entry: "e16",
+        version: "1.0.0",
+        allowedBy: "u-admin",
+        first: { kind: "address" as const, id: "addr-16" },
+        still: () => true,
+      };
+
+      // 1. Start the process and verify ONE UUID is assigned at loading and kept into ready + ledger!
+      const warm = await flows.run(asked1, {
+        flow: "fast",
+        params: {},
+        request: { method: "POST", path: [], query: {} },
+        run: { id: "r-warm", key: "k", leg: 1, again: 0 },
+        ends: nowMs + 60_000,
+      });
+      expect(warm.kind).toBe("value");
+
+      const snapReady = flows.snapshot();
+      expect(snapReady.processes.length).toBe(1);
+      const procId = snapReady.processes[0]!.id;
+      expect(procId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      expect(ledger.active()[0]!.id).toBe(procId);
+      expect(snapReady.processes[0]!.memoryBytes).toBeGreaterThan(0);
+
+      // 2. Fire 16 concurrent runs in flight (RUNS_AT_ONCE = 16) into that single process!
+      const inFlight: Promise<Outcome>[] = [];
+      for (let i = 0; i < 16; i++) {
+        inFlight.push(
+          flows.run(asked1, {
+            flow: "slow",
+            params: { ms: 30_000 },
+            request: { method: "POST", path: [], query: {} },
+            run: { id: `r-${i}`, key: "k", leg: 1, again: 0 },
+            ends: nowMs + 60_000,
+          }),
+        );
+      }
+      const wait16 = performance.now() + 5_000;
+      while (performance.now() < wait16 && (flows.snapshot().processes[0]?.running ?? 0) < 16) {
+        await Bun.sleep(10);
+      }
+      expect(flows.snapshot().processes[0]!.running).toBe(16);
+
+      // 3. Call endProcess(procId, "u-admin") with all 16 runs on the way!
+      const endRes = flows.endProcess!(procId, "u-admin");
+      expect(endRes).toEqual({ kind: "ending", id: procId, affectedRuns: 16 });
+      // Immediate second endProcess returns already_over synchronously (preventing double-end races).
+      expect(flows.endProcess!(procId, "u-admin")).toEqual({ kind: "already_over" });
+
+      // While ending, snapshot shows the SAME UUID with state="ending", running=0, waiting=0, no idleEnds!
+      const snapEnding = flows.snapshot();
+      const endingRow = snapEnding.processes.find(p => p.id === procId);
+      if (endingRow !== undefined) {
+        expect(endingRow.state).toBe("ending");
+        expect(endingRow.running).toBe(0);
+        expect(endingRow.waiting).toBe(0);
+        expect(endingRow.idleEnds).toBeUndefined();
+      }
+
+      // EVERY ONE of the 16 runs must settle promptly with `{ kind: "failed" }` (zero hangs!).
+      const outcomes = await Promise.race([
+        Promise.all(inFlight),
+        Bun.sleep(5_000).then(() => null),
+      ]);
+      expect(outcomes).not.toBeNull();
+      expect(outcomes!.length).toBe(16);
+      for (const o of outcomes!) {
+        expect(o).toEqual({ kind: "failed" });
+      }
+
+      // Wait for PT3 cleanup to finish moving procId to ended[] on the exact same UUID!
+      const waitEnded = performance.now() + 5_000;
+      while (performance.now() < waitEnded && flows.snapshot().processes.some(p => p.id === procId)) {
+        await Bun.sleep(15);
+      }
+      const snapAfter = flows.snapshot();
+      expect(snapAfter.processes).toEqual([]);
+      expect(snapAfter.ended?.length).toBe(1);
+      expect(snapAfter.ended![0]!.id).toBe(procId);
+      expect(snapAfter.ended![0]!.why).toBe("person");
+      expect(snapAfter.ended![0]!.endedBy).toBe("u-admin");
+      expect(snapAfter.ended![0]!.stray).toBe(0);
+      expect(flows.endProcess!(procId, "u-admin")).toEqual({ kind: "already_over" });
+      expect(events).toContain("ending");
+      expect(events).toContain("exited");
+      expect(follower.activeTimerCount()).toBe(0);
+
+      // 4. End while STILL `"loading"` (before OS spawn): same UUID appears from loading, waiting run fails cleanly without cooldown!
+      const askedLoading = {
+        digest: "d-loading",
+        file: "flow.js",
+        scope: "@acme",
+        entry: "e-load",
+        version: "1.0.0",
+        allowedBy: "u-admin",
+        first: { kind: "address" as const, id: "addr-load" },
+        still: () => true,
+      };
+      const loadingRun = flows.run(askedLoading, {
+        flow: "fast",
+        params: {},
+        request: { method: "POST", path: [], query: {} },
+        run: { id: "r-load", key: "k", leg: 1, again: 0 },
+        ends: nowMs + 60_000,
+      });
+      const waitLoad = performance.now() + 2_000;
+      while (performance.now() < waitLoad && flows.snapshot().processes.length === 0) {
+        await Bun.sleep(5);
+      }
+      const loadingProc = flows.snapshot().processes[0]!;
+      expect(loadingProc.state).toBe("loading");
+      expect(loadingProc.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      const loadEndRes = flows.endProcess!(loadingProc.id, "u-admin");
+      expect(loadEndRes).toEqual({ kind: "ending", id: loadingProc.id, affectedRuns: 1 });
+      (releaseSlowLoad as (() => void) | undefined)?.();
+      expect(await loadingRun).toEqual({ kind: "failed" });
+      // No spurious cooldown (`held`) and exact same UUID moved to ended[]!
+      expect(flows.snapshot().held).toEqual([]);
+      expect(flows.snapshot().ended![0]!.id).toBe(loadingProc.id);
+      expect(flows.snapshot().ended![0]!.why).toBe("person");
+      expect(flows.snapshot().ended![0]!.endedBy).toBe("u-admin");
+    } finally {
+      unsub();
+      await flows.stop();
+      follower.stop();
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 20_000);
