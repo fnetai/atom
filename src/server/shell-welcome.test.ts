@@ -99,10 +99,10 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     // OW8: recovery guidance is present on the welcome door.
     expect(await page.evaluate<boolean>(`document.body.textContent.includes("avioos recover")`)).toBe(true);
 
-    // Create passkey via virtual authenticator -> lands on Home ("Ada’s avioos") and clears sessionStorage!
+    // Create passkey via virtual authenticator -> lands on Home (today's date + First day welcome for Ada) and clears sessionStorage!
     expect(await page.press("Create a passkey")).toBe(true);
-    expect(await page.until(`document.querySelector("h1.home-title")?.textContent?.includes("Ada")`)).toBe(true);
-    expect(await page.evaluate<string>(`document.querySelector("h1.home-title")?.textContent ?? ""`)).toContain("avioos");
+    expect(await page.until(`document.querySelector("h1.home-title") !== null && document.querySelector(".home-first-title")?.textContent?.includes("Ada")`)).toBe(true);
+    expect(await page.evaluate<string>(`document.querySelector(".side-you")?.getAttribute("aria-label") ?? ""`)).toContain("Ada");
     expect(await page.evaluate<string | null>(`sessionStorage.getItem("avioos.welcome")`)).toBeNull();
 
     // 3. Sign out -> Sign-in door offers passkey first & "Can't sign in?" disclosure!
@@ -115,7 +115,7 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
 
     // Sign back in with passkey!
     expect(await page.press("Sign in with a passkey")).toBe(true);
-    expect(await page.until(`document.querySelector("h1.home-title")?.textContent?.includes("Ada")`)).toBe(true);
+    expect(await page.until(`document.querySelector("h1.home-title") !== null && document.querySelector(".side-you")?.getAttribute("aria-label")?.includes("Ada")`)).toBe(true);
   }, 30_000);
 
   test("OW13 OW14: /approve door approves a program key with passkey proof, then You › Signing in lists and removes it", async () => {
@@ -261,7 +261,7 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
 
     // Click Done -> lands on Home with the recovery Banner ("You got back into avioos from ...")!
     expect(await page.press("Done")).toBe(true);
-    expect(await page.until(`document.querySelector("h1.home-title")?.textContent?.includes("Ada")`)).toBe(true);
+    expect(await page.until(`document.querySelector("h1.home-title") !== null && document.querySelector(".side-you")?.getAttribute("aria-label")?.includes("Ada")`)).toBe(true);
     expect(await page.until(`document.querySelector(".banner")?.textContent?.includes("You got back into avioos from")`)).toBe(true);
 
     // Expired welcome link while avioos is set up -> redirects to Sign-in with expired Banner + "Can't sign in?" open (OW11)!
@@ -295,7 +295,7 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(await page.press("Continue")).toBe(true);
     expect(await page.until(`document.querySelector("h1")?.textContent === "These can still sign in as Ada"`)).toBe(true);
     expect(await page.press("Done")).toBe(true);
-    expect(await page.until(`document.querySelector("h1.home-title")?.textContent?.includes("Ada")`)).toBe(true);
+    expect(await page.until(`document.querySelector("h1.home-title") !== null && document.querySelector(".side-you")?.getAttribute("aria-label")?.includes("Ada")`)).toBe(true);
 
     // Sign out, sign back in with the pre-existing USB passkey, verify both "OK" and "This wasn't me" appear, and click "This wasn't me"!
     await page.go(`${atom.origin}/you`);
@@ -306,7 +306,7 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(await page.press("Sign in with a passkey")).toBe(true);
     expect(await page.until(`document.querySelector('input[name="password"]') === null`)).toBe(true);
     expect(await page.press("Sign in with a passkey")).toBe(true);
-    expect(await page.until(`document.querySelector("h1.home-title")?.textContent?.includes("Ada")`)).toBe(true);
+    expect(await page.until(`document.querySelector("h1.home-title") !== null && document.querySelector(".side-you")?.getAttribute("aria-label")?.includes("Ada")`)).toBe(true);
     expect(await page.until(`[...document.querySelectorAll(".banner-action")].some(b => b.textContent?.trim() === "This wasn't me")`)).toBe(true);
     expect(await page.evaluate<boolean>(`[...document.querySelectorAll(".banner-action")].some(b => b.textContent?.trim() === "OK")`)).toBe(true);
     expect(await page.press("This wasn't me")).toBe(true);

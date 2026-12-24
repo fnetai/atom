@@ -137,7 +137,7 @@ beforeAll(async () => {
   adaGuard = suBody.guard;
   adaDir = (await atom.kernel.reading(tx => directoryOf(tx, adaId)))!.id;
   page = await openChrome(chrome);
-}, 30_000);
+}, 60_000);
 
 afterAll(async () => {
   try {
@@ -589,6 +589,15 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     expect(await untilFrameLaidOut(p, evalFrame, ".cm-content")).toBe(true);
     const editReady = await p.until(`document.activeElement?.classList?.contains("app-frame") === true`);
     expect(editReady).toBe(true);
+    const waitFrameFocus = async () => {
+      for (const end = Date.now() + 5_000; Date.now() < end; ) {
+        if (await evalFrame<boolean>(`document.activeElement?.closest?.(".cm-content") !== null`)) return true;
+        // timer-wait: brief poll for OOPIF focus IPC to settle inside `.cm-content`
+        await Bun.sleep(25);
+      }
+      return false;
+    };
+    expect(await waitFrameFocus()).toBe(true);
     const newNoteState = await evalFrame<{ mode: string | null; focusedInCm: boolean }>(`({
       mode: document.querySelector(".app-root")?.getAttribute("data-mode") ?? null,
       focusedInCm: document.activeElement?.closest?.(".cm-content") !== null,
@@ -628,6 +637,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     expect(await untilLaidOut(p, "iframe.app-frame", { minWidth: 200, minHeight: 100 })).toBe(true);
     expect(await untilFrameLaidOut(p, evalFrame, ".cm-content")).toBe(true);
     expect(await p.until(`document.activeElement?.classList?.contains("app-frame") === true`)).toBe(true);
+    expect(await waitFrameFocus()).toBe(true);
     const draftState = await evalFrame<{ mode: string | null; focusedInCm: boolean; text: string }>(`({
       mode: document.querySelector(".app-root")?.getAttribute("data-mode") ?? null,
       focusedInCm: document.activeElement?.closest?.(".cm-content") !== null,

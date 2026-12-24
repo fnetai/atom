@@ -542,7 +542,12 @@ function defineHomePerfSuite(label: string, setup: () => Promise<{ storePath: st
       const { storePath, cleanup } = await setup();
       let setupCode = "";
       const srv = await start(
-        readSettings({ AVIOOS_STORE: storePath, AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0" }),
+        readSettings({
+          AVIOOS_STORE: storePath,
+          AVIOOS_LISTEN: "127.0.0.1",
+          AVIOOS_PORT: "0",
+          ...(storePath.startsWith("postgres") ? { AVIOOS_KEY: "0123456789abcdef".repeat(4) } : {}),
+        }),
         {
           info: msg => {
             if (msg.startsWith("the setup code: ")) setupCode = msg.slice("the setup code: ".length).trim();
