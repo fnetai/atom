@@ -865,10 +865,38 @@ export function openWatch(options: WatchOptions): WatchHub {
     uTimes.push(t);
     watchTimesByUser.set(conn.user, uTimes);
 
+    const nextRoots = watchRaw.roots === true;
+    const nextApps = watchRaw.apps === true;
+    const nextAsks = watchRaw.asks === true;
+    const nextActivity = watchRaw.activity === true;
+
+    // Drain any un-ticked store changes into `conn.pending` / `conn.activityPending` before replacing
+    // an already-active watched set that overlaps with the new set, so in-flight changes on kept targets
+    // (including asks/activity) are never swallowed by advancing `conn.since = last`.
+    const hadOverlapBeforeTick =
+      conn.hasWatchedOnce &&
+      activeWatchers.has(conn) &&
+      (atoms.some(id => conn.atoms.has(id)) ||
+        subtrees.some(id => conn.subtrees.has(id)) ||
+        (conn.roots && nextRoots) ||
+        (conn.apps && nextApps) ||
+        (conn.asks && nextAsks) ||
+        (conn.activity && nextActivity));
+    if (hadOverlapBeforeTick) {
+      await tick();
+      if (stopped || conn.closed) return;
+    }
+
     let live = false;
     let ackPayload = "";
     let isReset = false;
     let ackLast = 0;
+    let carryDirty = emptyDirty();
+    let carryCursor = 0;
+    let carryActivity = false;
+    let carryActivityFromStore = false;
+    let carryActivityFromPool = false;
+    let carryActivityCursor = 0;
 
     try {
       await kernel.reading(async tx => {
@@ -876,16 +904,59 @@ export function openWatch(options: WatchOptions): WatchHub {
         live = await stillLive(tx, conn);
         if (!live) return;
 
+        const wasActive = conn.hasWatchedOnce && activeWatchers.has(conn);
+        const prevAtoms = conn.atoms;
+        const prevSubtrees = conn.subtrees;
+        const prevRoots = conn.roots;
+        const prevApps = conn.apps;
+        const prevAsks = conn.asks;
+        const prevActivity = conn.activity;
+        const prevPaths = new Map(conn.paths);
+        const prevGatewayEntries = new Map(conn.gatewayEntries);
+        const prevSince = conn.since;
+        const prevPending = conn.pending;
+        const prevPendingCursor = conn.pendingCursorNumber;
+        const prevActivityPending = conn.activityPending;
+        const prevActivityFromStore = conn.activityFromStore;
+        const prevActivityFromPool = conn.activityFromPool;
+        const prevActivityCursor = conn.activityCursorNumber;
+
         // Replace watched set in place (LV3, AS10, AC6).
         conn.atoms = new Set(atoms);
         conn.subtrees = new Set(subtrees);
-        conn.roots = watchRaw.roots === true;
-        conn.apps = watchRaw.apps === true;
-        conn.asks = watchRaw.asks === true;
-        conn.activity = watchRaw.activity === true;
+        conn.roots = nextRoots;
+        conn.apps = nextApps;
+        conn.asks = nextAsks;
+        conn.activity = nextActivity;
         conn.hasWatchedOnce = true;
 
-        // Clear any pending notices from the previous watched set.
+        // Preserve any already-queued notices strictly for targets kept across this in-place update;
+        // drop notices for removed targets.
+        carryDirty = emptyDirty();
+        carryCursor = prevPendingCursor;
+        if (wasActive && afterRaw === undefined) {
+          if (prevPending.reset) {
+            if (hasTargets(conn)) carryDirty.reset = true;
+          } else {
+            for (const id of prevPending.atoms) {
+              if (conn.atoms.has(id)) carryDirty.atoms.add(id);
+            }
+            for (const id of prevPending.subtrees) {
+              if (conn.subtrees.has(id)) carryDirty.subtrees.add(id);
+            }
+            if (prevPending.roots && conn.roots) carryDirty.roots = true;
+            if (prevPending.apps && conn.apps) carryDirty.apps = true;
+            if (prevPending.asks && conn.asks) carryDirty.asks = true;
+          }
+          if (prevActivityPending && conn.activity && !carryDirty.reset) {
+            carryActivity = true;
+            carryActivityFromStore = prevActivityFromStore;
+            carryActivityFromPool = prevActivityFromPool;
+            carryActivityCursor = prevActivityCursor;
+          }
+        }
+
+        // Clear pending timers/state before installing the updated set; preserved notices re-queue after `ready`.
         conn.pending = emptyDirty();
         if (conn.flushTimer !== null) {
           clearTimeout(conn.flushTimer);
@@ -897,6 +968,57 @@ export function openWatch(options: WatchOptions): WatchHub {
         const last = head.last;
         ackLast = last;
         const folders = await foldersOf(tx);
+
+        // Catch up any changes that committed between the last follower tick and this reading for targets
+        // that remained watched across the update (never notifying newly added or removed targets).
+        if (wasActive && afterRaw === undefined && !carryDirty.reset) {
+          const keptAtoms = new Set(atoms.filter(id => prevAtoms.has(id)));
+          const keptSubtrees = new Set(subtrees.filter(id => prevSubtrees.has(id)));
+          const keptRoots = prevRoots && conn.roots;
+          const keptApps = prevApps && conn.apps;
+          const keptAsks = prevAsks && conn.asks;
+          const keptActivity = prevActivity && conn.activity;
+          const hasKept = keptAtoms.size > 0 || keptSubtrees.size > 0 || keptRoots || keptApps || keptAsks || keptActivity;
+          const fromNum = Math.max(prevSince, position ?? prevSince);
+          if (hasKept && last > fromNum) {
+            const gap = await tx.changes(fromNum, CATCHUP_MAX);
+            if (gap.missed || (gap.changes.length === 0 && last > fromNum)) {
+              carryDirty.reset = true;
+            } else if (gap.changes.length > 0) {
+              const keptPaths = new Map<Id, Id[]>();
+              for (const [id, p] of prevPaths) {
+                if (keptAtoms.has(id) || keptSubtrees.has(id)) keptPaths.set(id, p);
+              }
+              const keptGateway = new Map(
+                [...prevGatewayEntries].filter(([id]) => keptSubtrees.has(id)),
+              );
+              const keptTarget: WatcherTarget = {
+                user: conn.user,
+                agent: conn.agent,
+                scope: conn.scope,
+                atoms: keptAtoms,
+                subtrees: keptSubtrees,
+                roots: keptRoots,
+                apps: keptApps,
+                asks: keptAsks,
+                activity: keptActivity,
+                paths: keptPaths,
+                gatewayEntries: keptGateway,
+                since: fromNum,
+                getOnly: conn.getOnly,
+                selfOnly: conn.selfOnly,
+                hidden: conn.hidden,
+              };
+              const matched = await matchChanges(tx, gap.changes, [keptTarget], folders, newGlobalBudget());
+              const gapDirty = matched.get(keptTarget);
+              if (gapDirty !== undefined && isDirty(gapDirty)) {
+                mergeDirty(carryDirty, gapDirty);
+                carryCursor = Math.max(carryCursor, last);
+              }
+            }
+          }
+        }
+
         const allReadable = await recordWatched(tx, conn, folders);
         conn.since = last;
 
@@ -980,6 +1102,16 @@ export function openWatch(options: WatchOptions): WatchHub {
     ensureLookTimer();
     conn.pendingCursorNumber = Math.max(conn.pendingCursorNumber, ackLast);
     sendOrBackpressure(conn, ackPayload, isReset);
+    if (!conn.closed && isDirty(carryDirty)) {
+      queueDirty(conn, carryDirty, Math.max(carryCursor, ackLast));
+    }
+    if (!conn.closed && carryActivity && !carryDirty.reset && !conn.pending.reset && conn.activity) {
+      conn.activityPending = true;
+      conn.activityFromStore = conn.activityFromStore || carryActivityFromStore;
+      conn.activityFromPool = conn.activityFromPool || carryActivityFromPool;
+      conn.activityCursorNumber = Math.max(conn.activityCursorNumber, carryActivityCursor, ackLast);
+      scheduleActivityFlush(conn);
+    }
     watchCount++;
   }
 

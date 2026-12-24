@@ -57,19 +57,59 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
   let bobId: Id;
   let bobToken = "";
   let rootToken = "";
+  let rbacRootId: Id;
+  let ownerRoleId: Id;
+  let readerRoleId: Id;
   const ids = {
-    work: "" as Id,
-    plan: "" as Id,
-    budget: "" as Id,
-    shopping: "" as Id,
-    sharedFolder: "" as Id,
     sharedRoot: "" as Id,
     sharedNote: "" as Id,
     many: "" as Id,
     many180: "" as Id,
     many199: "" as Id,
-    destFolder: "" as Id,
   };
+
+  interface IsolatedWork {
+    work: Id;
+    dest: Id;
+    plan: Id;
+    budget: Id;
+    shopping: Id;
+    sharedFolder?: Id;
+  }
+
+  /** Creates a dedicated folder + files (and optional Archive / shared folder) for one test and removes all of them + empties Bin in `finally`. */
+  async function withWorkFolder(
+    opts: { workName?: string; withDest?: boolean; withShared?: boolean },
+    fn: (w: IsolatedWork) => Promise<void>,
+  ): Promise<void> {
+    const k = atom!.kernel;
+    const work = (await k.create({ parent_id: rootDirId, doc: { name: opts.workName ?? "Work", type: "atom.folder" } }, rootId)).id;
+    const dest = opts.withDest
+      ? (await k.create({ parent_id: rootDirId, doc: { name: "Archive", type: "atom.folder" } }, rootId)).id
+      : ("" as Id);
+    const plan = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Plan.md", type: "atom.file.markdown", text: "# Plan\n\nBody.\n" } })).body!.id as Id;
+    const budget = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Budget.yaml", type: "atom.file.yaml", text: "total: 100\n" } })).body!.id as Id;
+    const shopping = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Shopping.txt", type: "atom.file.text", text: "Milk\n" } })).body!.id as Id;
+    let sharedFolder: Id | undefined;
+    if (opts.withShared) {
+      sharedFolder = (await k.create({ parent_id: rootDirId, doc: { name: "Shared project", type: "atom.folder" } }, rootId)).id;
+      const sharedRbac = await k.create({ parent_id: rbacRootId, doc: { name: sharedFolder, type: "atom.rbac" } }, rootId);
+      await k.create({ parent_id: sharedRbac.id, doc: { name: rootId, type: "atom.rbac.user", role_id: ownerRoleId } }, rootId);
+      await k.create({ parent_id: sharedRbac.id, doc: { name: bobId, type: "atom.rbac.user", role_id: readerRoleId } }, rootId);
+    }
+    try {
+      await fn({ work, dest, plan, budget, shopping, sharedFolder });
+    } finally {
+      await apiAs(rootToken, "DELETE", "/api/v1/me/bin").catch(() => {});
+      for (const id of [work, dest, sharedFolder]) {
+        if (!id) continue;
+        try {
+          if (await k.get(id)) await k.remove(id);
+        } catch {}
+      }
+      await apiAs(rootToken, "DELETE", "/api/v1/me/bin").catch(() => {});
+    }
+  }
 
   const guardOf = new Map<string, string>();
   async function apiAs(token: string, method: string, path: string, body?: unknown) {
@@ -179,14 +219,17 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     // Create a second non-admin user ("Bob") via HTTP API so directory, group membership, and RBAC are set cleanly (A48).
     const users = (await k.byUrn("users"))!;
     const rbacRoot = (await k.byUrn("rbac"))!;
+    rbacRootId = rbacRoot.id;
     const rolesRoot = (await k.byUrn("roles"))!;
     const permsRoot = (await k.byUrn("permissions"))!;
     const getPerm = (await k.child(permsRoot.id, "atom.get"))!;
     const listPerm = (await k.child(permsRoot.id, "atom.list"))!;
     const readerRole = await k.create({ parent_id: rolesRoot.id, doc: { name: "p5b-reader", type: "atom.role" } }, rootId);
+    readerRoleId = readerRole.id;
     await k.create({ parent_id: readerRole.id, doc: { name: getPerm.id, type: "atom.role.permission" } }, rootId);
     await k.create({ parent_id: readerRole.id, doc: { name: listPerm.id, type: "atom.role.permission" } }, rootId);
     const ownerRole = (await k.byUrn("role/owner"))!;
+    ownerRoleId = ownerRole.id;
     const bobRes = await apiAs(rootToken, "POST", "/api/v1/atoms", {
       parent_id: users.id,
       doc: { name: "Bob", type: "atom.user" },
@@ -196,19 +239,6 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     bobToken = bobSess.token;
     const bobMe = await apiAs(bobToken, "GET", "/api/v1/me");
     guardOf.set(bobToken, bobMe.body!.guard as string);
-
-    // Work folder with files + destination folder (files created via HTTP API so derived file fields match production).
-    ids.work = (await k.create({ parent_id: rootDirId, doc: { name: "Work", type: "atom.folder" } }, rootId)).id;
-    ids.destFolder = (await k.create({ parent_id: rootDirId, doc: { name: "Archive", type: "atom.folder" } }, rootId)).id;
-    ids.plan = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: ids.work, doc: { name: "Plan.md", type: "atom.file.markdown", text: "# Plan\n\nBody.\n" } })).body!.id as Id;
-    ids.budget = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: ids.work, doc: { name: "Budget.yaml", type: "atom.file.yaml", text: "total: 100\n" } })).body!.id as Id;
-    ids.shopping = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: ids.work, doc: { name: "Shopping.txt", type: "atom.file.text", text: "Milk\n" } })).body!.id as Id;
-
-    // Shared folder under root's My Atoms, shared with Bob as reader (for Bin former_shares Restore test).
-    ids.sharedFolder = (await k.create({ parent_id: rootDirId, doc: { name: "Shared project", type: "atom.folder" } }, rootId)).id;
-    const sharedRbac = await k.create({ parent_id: rbacRoot.id, doc: { name: ids.sharedFolder, type: "atom.rbac" } }, rootId);
-    await k.create({ parent_id: sharedRbac.id, doc: { name: rootId, type: "atom.rbac.user", role_id: ownerRole.id } }, rootId);
-    await k.create({ parent_id: sharedRbac.id, doc: { name: bobId, type: "atom.rbac.user", role_id: readerRole.id } }, rootId);
 
     // Top-level shared place (root) readable by Bob so Bob can browse it and test MK2 read-only menu gating.
     ids.sharedRoot = (await k.create({ parent_id: null, doc: { name: "Team handbook", type: "atom.folder" } }, rootId)).id;
@@ -245,43 +275,60 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
   });
 
   test("MK3, FL12: + New -> New file prefills Untitled.md with base selected, live kind hint, and opens in Edit with caret focused", async () => {
-    await setEnv(1280, 800, false);
-    await signInAs(rootToken);
-    expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
-    await page!.go(`${origin}/atoms/${ids.work}`);
-    expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
+    await withWorkFolder({}, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
 
-    // Open + New popover and pick New file.
-    await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
-    expect(await page!.until(`[...document.querySelectorAll('[role="menuitem"]')].map(b => b.textContent.trim()).join(",") === "New file,New folder"`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New file").click()`);
-    expect(await page!.until(`document.querySelector('dialog[open] input')?.value === "Untitled.md"`)).toBe(true);
+      // Open + New popover and pick New file.
+      await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
+      expect(await page!.until(`[...document.querySelectorAll('[role="menuitem"]')].map(b => b.textContent.trim()).join(",") === "New file,New folder"`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New file").click()`);
+      expect(await page!.until(`document.querySelector('dialog[open] input')?.value === "Untitled.md"`)).toBe(true);
 
-    // Part before dot ("Untitled") is selected, and live kind sentence reads "Markdown file".
-    const sel = await page!.evaluate<{ start: number; end: number; kind: string }>(`(() => {
-      const i = document.querySelector('dialog[open] input');
-      return { start: i.selectionStart, end: i.selectionEnd, kind: document.querySelector('dialog[open] .new-file-kind')?.textContent?.trim() ?? "" };
-    })()`);
-    expect(sel).toEqual({ start: 0, end: 8, kind: "Markdown file" });
+      // Part before dot ("Untitled") is selected, and live kind sentence reads "Markdown file".
+      const sel = await page!.evaluate<{ start: number; end: number; kind: string }>(`(() => {
+        const i = document.querySelector('dialog[open] input');
+        return { start: i.selectionStart, end: i.selectionEnd, kind: document.querySelector('dialog[open] .new-file-kind')?.textContent?.trim() ?? "" };
+      })()`);
+      expect(sel).toEqual({ start: 0, end: 8, kind: "Markdown file" });
 
-    // Typing a JSON extension updates live kind sentence to "JSON file".
-    await page!.evaluate(`(() => {
-      const i = document.querySelector('dialog[open] input');
-      i.value = "settings.json";
-      i.dispatchEvent(new Event("input", { bubbles: true }));
-    })()`);
-    expect(await page!.until(`document.querySelector('dialog[open] .new-file-kind')?.textContent?.trim() === "JSON file"`)).toBe(true);
+      // Typing a JSON extension updates live kind sentence to "JSON file".
+      await page!.evaluate(`(() => {
+        const i = document.querySelector('dialog[open] input');
+        i.value = "settings.json";
+        i.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      expect(await page!.until(`document.querySelector('dialog[open] .new-file-kind')?.textContent?.trim() === "JSON file"`)).toBe(true);
 
-    // Creating opens the new file directly in Edit mode with focus on the iframe and caret inside CodeMirror.
-    expect(await page!.press("Create")).toBe(true);
-    expect(
-      await page!.until(
+      // Creating opens the new file directly in Edit mode with focus on the iframe and caret inside CodeMirror.
+      expect(await page!.press("Create")).toBe(true);
+      const editReady = await page!.until(
         `!document.querySelector('dialog[open]') && [...document.querySelectorAll('.explorer-action-btn')].some(b => b.textContent.trim() === "Done") && document.querySelector('iframe.app-frame') !== null && document.activeElement === document.querySelector('iframe.app-frame')`,
-      ),
-    ).toBe(true);
+      );
+      if (!editReady) {
+        const dbg = await page!.evaluate(`(() => {
+          const frame = document.querySelector('iframe.app-frame');
+          const active = document.activeElement;
+          return {
+            path: location.pathname,
+            dialogOpen: Boolean(document.querySelector('dialog[open]')),
+            dialogText: document.querySelector('dialog[open]')?.textContent?.slice(0, 120) ?? null,
+            title: document.querySelector('.explorer-title')?.textContent?.trim() ?? null,
+            actionButtons: [...document.querySelectorAll('.explorer-action-btn')].map(b => ({ text: b.textContent?.trim(), disabled: b.disabled })),
+            frameSrc: frame?.getAttribute('src') ?? null,
+            frameCount: document.querySelectorAll('iframe').length,
+            activeElement: active ? { tag: active.tagName, cls: active.className, text: active.textContent?.slice(0, 40) } : null,
+            activeIsFrame: frame !== null && active === frame,
+            banners: [...document.querySelectorAll('.banner')].map(b => b.textContent?.trim()),
+          };
+        })()`);
+        throw new Error(`New file did not open in Edit with frame focused: ${JSON.stringify(dbg)}`);
+      }
 
-    // Wait for CodeMirror inside the edit iframe to mount with .cm-content as activeElement, then type directly without clicking!
-    try {
+      // Wait for CodeMirror inside the edit iframe to mount with .cm-content as activeElement, then type directly without clicking!
       let cmReady = false;
       const deadline = Date.now() + 8000;
       while (Date.now() < deadline) {
@@ -303,447 +350,506 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         await Bun.sleep(40);
       }
       expect(typed).toContain(`"ok":true`);
-    } finally {
-      const children = await atom!.kernel.children(ids.work, { limit: 50 });
+
+      const children = await atom!.kernel.children(w.work, { limit: 50 });
       const created = children.atoms.find(a => a.name === "settings.json");
       expect(created?.type).toBe("atom.file.json");
-      if (created) await atom!.kernel.remove(created.id);
-    }
+    });
+  }, 45_000);
+
+  test("MK3, FL12 regression: delayed /open while AtomsOpenSurface mounts never downgrades New file from Edit to Read", async () => {
+    await withWorkFolder({}, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
+
+      // Delay `/api/v1/apps/.../open` so AtomsOpenSurface mounts and runs its mount effect WHILE
+      // NewFileSheet's `openContentMode(made.atom, "edit")` is still in flight.
+      await page!.evaluate(`(() => {
+        const orig = window.fetch;
+        window.__delayedOpenModes = [];
+        window.__restoreOpenDelay = () => { window.fetch = orig; };
+        window.fetch = (input, init) => {
+          const url = typeof input === "string" ? input : input.url;
+          if ((init?.method || "GET").toUpperCase() === "POST" && url.includes("/api/v1/apps/") && url.endsWith("/open")) {
+            try { window.__delayedOpenModes.push(JSON.parse(init.body).mode); } catch {}
+            return new Promise(resolve => setTimeout(() => resolve(orig(input, init)), 180));
+          }
+          return orig(input, init);
+        };
+      })()`);
+      try {
+        await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
+        expect(await page!.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent.trim() === "New file")`)).toBe(true);
+        await page!.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New file").click()`);
+        expect(await page!.until(`document.querySelector('dialog[open] input')?.value === "Untitled.md"`)).toBe(true);
+        await page!.evaluate(`(() => {
+          const i = document.querySelector('dialog[open] input');
+          i.value = "delayed.json";
+          i.dispatchEvent(new Event("input", { bubbles: true }));
+        })()`);
+        expect(await page!.press("Create")).toBe(true);
+        const editReady = await page!.until(
+          `!document.querySelector('dialog[open]') && [...document.querySelectorAll('.explorer-action-btn')].some(b => b.textContent.trim() === "Done") && document.querySelector('iframe.app-frame') !== null && document.activeElement === document.querySelector('iframe.app-frame')`,
+        );
+        if (!editReady) {
+          const dbg = await page!.evaluate(`({
+            modes: window.__delayedOpenModes,
+            buttons: [...document.querySelectorAll('.explorer-action-btn')].map(b => b.textContent?.trim()),
+            title: document.querySelector('.explorer-title')?.textContent?.trim() ?? null,
+            active: document.activeElement ? { tag: document.activeElement.tagName, cls: document.activeElement.className } : null,
+          })`);
+          throw new Error(`Delayed New file did not stay in Edit mode: ${JSON.stringify(dbg)}`);
+        }
+        expect(await page!.evaluate<string[]>(`window.__delayedOpenModes`)).toEqual(["edit"]);
+      } finally {
+        await page!.evaluate(`window.__restoreOpenDelay?.()`);
+      }
+    });
   }, 45_000);
 
   test("MK2, MK8: three doors share one action list, .menu-open keeps … visible, touch long press stays open on release, single phone hairline, and Bob sees read-only items", async () => {
-    await setEnv(1280, 800, false);
-    await signInAs(rootToken);
-    expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer" })).status).toBe(200);
-    await page!.go(`${origin}/atoms/${ids.work}`);
-    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "Plan.md")`)).toBe(true);
+    await withWorkFolder({}, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer" })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "Plan.md")`)).toBe(true);
 
-    // Door 1: right-click contextmenu on Plan.md -> row gets .menu-open, machine shortcut hint matches platform.
-    const isMac = await page!.evaluate<boolean>(`/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)`);
-    await page!.evaluate(`(() => {
-      const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "Plan.md");
-      const r = row.getBoundingClientRect();
-      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 80, clientY: r.top + 12 }));
-    })()`);
-    expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
-    const itemsDesktop = await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map(b => b.dataset.action)`);
-    expect(itemsDesktop).toEqual(["open", "rename", "duplicate", "move", "copy-link", "about", "bin"]);
-    const expectShortcuts = await page!.evaluate<boolean>(`matchMedia("(hover: hover) and (pointer: fine)").matches`);
-    const binHint = await page!.evaluate<string>(`document.querySelector('[role="menu"] [data-action="bin"] .atom-menu-hint')?.textContent?.trim() ?? ""`);
-    expect(binHint).toBe(expectShortcuts ? (isMac ? "⌘⌫" : "Del") : "");
-    const menuOpenState = await page!.evaluate<{ hasClass: boolean; dotsOpacity: string }>(`(() => {
-      const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "Plan.md");
-      const dots = row.querySelector('.row-dots-btn');
-      return { hasClass: row.classList.contains("menu-open"), dotsOpacity: getComputedStyle(dots).opacity };
-    })()`);
-    expect(menuOpenState).toEqual({ hasClass: true, dotsOpacity: "1" });
-    const menuText = await page!.evaluate<string>(`document.querySelector('[role="menu"]').textContent`);
-    expect(menuText).not.toContain("Share");
+      // Door 1: right-click contextmenu on Plan.md -> row gets .menu-open, machine shortcut hint matches platform.
+      const isMac = await page!.evaluate<boolean>(`/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)`);
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "Plan.md");
+        const r = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 80, clientY: r.top + 12 }));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
+      const itemsDesktop = await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map(b => b.dataset.action)`);
+      expect(itemsDesktop).toEqual(["open", "rename", "duplicate", "move", "copy-link", "about", "bin"]);
+      const expectShortcuts = await page!.evaluate<boolean>(`matchMedia("(hover: hover) and (pointer: fine)").matches`);
+      const binHint = await page!.evaluate<string>(`document.querySelector('[role="menu"] [data-action="bin"] .atom-menu-hint')?.textContent?.trim() ?? ""`);
+      expect(binHint).toBe(expectShortcuts ? (isMac ? "⌘⌫" : "Del") : "");
+      const menuOpenState = await page!.evaluate<{ hasClass: boolean; dotsOpacity: string }>(`(() => {
+        const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "Plan.md");
+        const dots = row.querySelector('.row-dots-btn');
+        return { hasClass: row.classList.contains("menu-open"), dotsOpacity: getComputedStyle(dots).opacity };
+      })()`);
+      expect(menuOpenState).toEqual({ hasClass: true, dotsOpacity: "1" });
+      const menuText = await page!.evaluate<string>(`document.querySelector('[role="menu"]').textContent`);
+      expect(menuText).not.toContain("Share");
 
-    // Duplicate works immediately (MK11) from the menu.
-    await page!.evaluate(`document.querySelector('[role="menu"] [data-action="duplicate"]').click()`);
-    const dupFound = await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "Plan.md 2")`);
-    if (!dupFound) {
-      const dbg = await page!.evaluate(`({ names: [...document.querySelectorAll('[role="treeitem"] .tree-name')].map(e => e.textContent.trim()), notice: document.querySelector('.banner')?.textContent ?? null })`);
-      const kids = (await atom!.kernel.children(ids.work, { limit: 50 })).atoms.map(a => a.name);
-      throw new Error(`Duplicate failed: ui=${JSON.stringify(dbg)} server=${JSON.stringify(kids)}`);
-    }
-    const dup = (await atom!.kernel.children(ids.work, { limit: 50 })).atoms.find(a => a.name === "Plan.md 2");
-    expect(dup).toBeDefined();
-    if (dup) await atom!.kernel.remove(dup.id);
+      // Duplicate works immediately (MK11) from the menu.
+      await page!.evaluate(`document.querySelector('[role="menu"] [data-action="duplicate"]').click()`);
+      const dupFound = await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "Plan.md 2")`);
+      if (!dupFound) {
+        const dbg = await page!.evaluate(`({ names: [...document.querySelectorAll('[role="treeitem"] .tree-name')].map(e => e.textContent.trim()), notice: document.querySelector('.banner')?.textContent ?? null })`);
+        const kids = (await atom!.kernel.children(w.work, { limit: 50 })).atoms.map(a => a.name);
+        throw new Error(`Duplicate failed: ui=${JSON.stringify(dbg)} server=${JSON.stringify(kids)}`);
+      }
+      const dup = (await atom!.kernel.children(w.work, { limit: 50 })).atoms.find(a => a.name === "Plan.md 2");
+      expect(dup).toBeDefined();
+      if (dup) await atom!.kernel.remove(dup.id);
 
-    // Door 3: row "…" button opens the exact same menu.
-    await page!.evaluate(`(() => {
-      const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "Plan.md");
-      row.querySelector('.row-dots-btn').click();
-    })()`);
-    expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
-    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map(b => b.dataset.action)`)).toEqual(itemsDesktop);
-    await page!.evaluate(`document.querySelector('.atom-menu-backdrop').click()`);
+      // Door 3: row "…" button opens the exact same menu.
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "Plan.md");
+        row.querySelector('.row-dots-btn').click();
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
+      expect(await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map(b => b.dataset.action)`)).toEqual(itemsDesktop);
+      await page!.evaluate(`document.querySelector('.atom-menu-backdrop').click()`);
 
-    // Tablet long press: releasing finger + trailing synthetic click on backdrop keeps popover open!
-    await setEnv(900, 1180, true);
-    await page!.go(`${origin}/atoms/${ids.work}`);
-    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "Plan.md")`)).toBe(true);
-    await page!.evaluate(`(() => {
-      const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "Plan.md");
-      const r = row.getBoundingClientRect();
-      const t = new Touch({ identifier: 1, target: row, clientX: r.left + 40, clientY: r.top + 14 });
-      row.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [t], targetTouches: [t], changedTouches: [t] }));
-    })()`);
-    // timer-wait: wait for 500 ms touch long-press threshold to fire on tablet
-    await Bun.sleep(560);
-    expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
-    // Simulate finger lift + trailing browser synthetic click hitting backdrop immediately after long press.
-    await page!.evaluate(`(() => {
-      const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "Plan.md");
-      row.dispatchEvent(new TouchEvent("touchend", { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [] }));
-      document.querySelector('.atom-menu-backdrop')?.click();
-    })()`);
-    expect(await page!.evaluate<boolean>(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
+      // Tablet long press: releasing finger + trailing synthetic click on backdrop keeps popover open!
+      await setEnv(900, 1180, true);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "Plan.md")`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "Plan.md");
+        const r = row.getBoundingClientRect();
+        const t = new Touch({ identifier: 1, target: row, clientX: r.left + 40, clientY: r.top + 14 });
+        row.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [t], targetTouches: [t], changedTouches: [t] }));
+      })()`);
+      // timer-wait: wait for 500 ms touch long-press threshold to fire on tablet
+      await Bun.sleep(560);
+      expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
+      // Simulate finger lift + trailing browser synthetic click hitting backdrop immediately after long press.
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "Plan.md");
+        row.dispatchEvent(new TouchEvent("touchend", { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [] }));
+        document.querySelector('.atom-menu-backdrop')?.click();
+      })()`);
+      expect(await page!.evaluate<boolean>(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
 
-    // Phone: single inset hairline (no border-bottom on .phone-row-wrap), "…" bottom sheet, and long-press release guard.
-    await setEnv(390, 844, true);
-    await page!.go(`${origin}/atoms/${ids.work}`);
-    expect(await page!.until(`document.querySelector('.phone-row-dots') !== null`)).toBe(true);
-    const phoneHairline = await page!.evaluate<{ wrapBorderBottom: string; afterHeight: string; innerAfterDisplay: string }>(`(() => {
-      const wrap = document.querySelector('.phone-row-wrap');
-      const btn = wrap.querySelector('.phone-atom-row');
-      return {
-        wrapBorderBottom: getComputedStyle(wrap).borderBottomWidth,
-        afterHeight: getComputedStyle(wrap, "::after").height,
-        innerAfterDisplay: getComputedStyle(btn, "::after").display,
-      };
-    })()`);
-    expect(phoneHairline.wrapBorderBottom).toBe("0px");
-    expect(phoneHairline.afterHeight).toBe("1px");
-    expect(phoneHairline.innerAfterDisplay).toBe("none");
+      // Phone: single inset hairline (no border-bottom on .phone-row-wrap), "…" bottom sheet, and long-press release guard.
+      await setEnv(390, 844, true);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelector('.phone-row-dots') !== null`)).toBe(true);
+      const phoneHairline = await page!.evaluate<{ wrapBorderBottom: string; afterHeight: string; innerAfterDisplay: string }>(`(() => {
+        const wrap = document.querySelector('.phone-row-wrap');
+        const btn = wrap.querySelector('.phone-atom-row');
+        return {
+          wrapBorderBottom: getComputedStyle(wrap).borderBottomWidth,
+          afterHeight: getComputedStyle(wrap, "::after").height,
+          innerAfterDisplay: getComputedStyle(btn, "::after").display,
+        };
+      })()`);
+      expect(phoneHairline.wrapBorderBottom).toBe("0px");
+      expect(phoneHairline.afterHeight).toBe("1px");
+      expect(phoneHairline.innerAfterDisplay).toBe("none");
 
-    await page!.evaluate(`(() => {
-      const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(w => w.textContent?.includes("Plan.md"));
-      wrap.querySelector('.phone-row-dots').click();
-    })()`);
-    expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open] [data-action="bin"]') !== null`)).toBe(true);
-    const phoneActions = await page!.evaluate<string[]>(`[...document.querySelectorAll('dialog.atom-phone-sheet[open] [data-action]')].map(b => b.dataset.action)`);
-    expect(phoneActions).toEqual(itemsDesktop);
-    await page!.evaluate(`document.querySelector('.atom-phone-sheet-close').click()`);
-    expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open]') === null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(w => w.textContent?.includes("Plan.md"));
+        wrap.querySelector('.phone-row-dots').click();
+      })()`);
+      expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open] [data-action="bin"]') !== null`)).toBe(true);
+      const phoneActions = await page!.evaluate<string[]>(`[...document.querySelectorAll('dialog.atom-phone-sheet[open] [data-action]')].map(b => b.dataset.action)`);
+      expect(phoneActions).toEqual(itemsDesktop);
+      await page!.evaluate(`document.querySelector('.atom-phone-sheet-close').click()`);
+      expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open]') === null`)).toBe(true);
 
-    // Door 2 on Phone: touch long press + touchend + trailing dialog backdrop click keeps bottom sheet open!
-    await page!.evaluate(`(() => {
-      const btn = [...document.querySelectorAll('.phone-atom-row')].find(b => b.textContent?.includes("Plan.md"));
-      const r = btn.getBoundingClientRect();
-      const t = new Touch({ identifier: 1, target: btn, clientX: r.left + 40, clientY: r.top + 20 });
-      btn.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [t], targetTouches: [t], changedTouches: [t] }));
-    })()`);
-    // timer-wait: wait for 500 ms touch long-press threshold to fire on phone
-    await Bun.sleep(560);
-    expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open] [data-action="bin"]') !== null`)).toBe(true);
-    await page!.evaluate(`(() => {
-      const btn = [...document.querySelectorAll('.phone-atom-row')].find(b => b.textContent?.includes("Plan.md"));
-      btn.dispatchEvent(new TouchEvent("touchend", { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [] }));
-      document.querySelector('dialog.atom-phone-sheet[open]')?.click();
-    })()`);
-    expect(await page!.evaluate<boolean>(`document.querySelector('dialog.atom-phone-sheet[open] [data-action="bin"]') !== null`)).toBe(true);
-    await page!.evaluate(`document.querySelector('.atom-phone-sheet-close').click()`);
+      // Door 2 on Phone: touch long press + touchend + trailing dialog backdrop click keeps bottom sheet open!
+      await page!.evaluate(`(() => {
+        const btn = [...document.querySelectorAll('.phone-atom-row')].find(b => b.textContent?.includes("Plan.md"));
+        const r = btn.getBoundingClientRect();
+        const t = new Touch({ identifier: 1, target: btn, clientX: r.left + 40, clientY: r.top + 20 });
+        btn.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [t], targetTouches: [t], changedTouches: [t] }));
+      })()`);
+      // timer-wait: wait for 500 ms touch long-press threshold to fire on phone
+      await Bun.sleep(560);
+      expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open] [data-action="bin"]') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const btn = [...document.querySelectorAll('.phone-atom-row')].find(b => b.textContent?.includes("Plan.md"));
+        btn.dispatchEvent(new TouchEvent("touchend", { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [] }));
+        document.querySelector('dialog.atom-phone-sheet[open]')?.click();
+      })()`);
+      expect(await page!.evaluate<boolean>(`document.querySelector('dialog.atom-phone-sheet[open] [data-action="bin"]') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('.atom-phone-sheet-close').click()`);
 
-    // MK2: read-only user (Bob) sees ONLY Open, Copy link, About — zero Rename/Duplicate/Move/Bin.
-    await setEnv(1280, 800, false);
-    await signInAs(bobToken);
-    await page!.go(`${origin}/atoms/${ids.sharedRoot}`);
-    const bobSaw = await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "SharedNote.md")`);
-    if (!bobSaw) {
-      const dbg = await page!.evaluate(`({ path: location.pathname, tree: [...document.querySelectorAll('[role="treeitem"]')].map(e => e.textContent.trim()), body: document.body.innerText.slice(0, 300) })`);
-      throw new Error(`Bob did not see SharedNote.md: ${JSON.stringify(dbg)}`);
-    }
-    await page!.evaluate(`(() => {
-      const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "SharedNote.md");
-      const r = row.getBoundingClientRect();
-      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 80, clientY: r.top + 12 }));
-    })()`);
-    expect(await page!.until(`document.querySelector('[role="menu"] [data-action="about"]') !== null`)).toBe(true);
-    const bobActions = await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map(b => b.dataset.action)`);
-    expect(bobActions).toEqual(["open", "copy-link", "about"]);
-    await signInAs(rootToken);
+      // MK2: read-only user (Bob) sees ONLY Open, Copy link, About — zero Rename/Duplicate/Move/Bin.
+      await setEnv(1280, 800, false);
+      await signInAs(bobToken);
+      try {
+        await page!.go(`${origin}/atoms/${ids.sharedRoot}`);
+        const bobSaw = await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "SharedNote.md")`);
+        if (!bobSaw) {
+          const dbg = await page!.evaluate(`({ path: location.pathname, tree: [...document.querySelectorAll('[role="treeitem"]')].map(e => e.textContent.trim()), body: document.body.innerText.slice(0, 300) })`);
+          throw new Error(`Bob did not see SharedNote.md: ${JSON.stringify(dbg)}`);
+        }
+        await page!.evaluate(`(() => {
+          const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "SharedNote.md");
+          const r = row.getBoundingClientRect();
+          row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 80, clientY: r.top + 12 }));
+        })()`);
+        expect(await page!.until(`document.querySelector('[role="menu"] [data-action="about"]') !== null`)).toBe(true);
+        const bobActions = await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map(b => b.dataset.action)`);
+        expect(bobActions).toEqual(["open", "copy-link", "about"]);
+      } finally {
+        await signInAs(rootToken);
+      }
+    });
   }, 60_000);
 
   test("MK7, MK9, MK11, UX9: Move to Bin (?bin=required) & Undo recover focus; refused Bin falls back to permanent Delete; /atoms/bin polish", async () => {
-    await setEnv(1280, 800, false);
-    await signInAs(rootToken);
-    expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list" })).status).toBe(200);
+    await withWorkFolder({ withShared: true }, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
 
-    // Move Shopping.txt to Bin -> verify ?bin=required, focus moves to surviving neighbour (never body!), and Undo returns focus to Shopping.txt!
-    await page!.go(`${origin}/atoms/${ids.work}`);
-    expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Shopping.txt"))`)).toBe(true);
-    await page!.evaluate(`(() => {
-      window.__deleteUrls = [];
-      const orig = window.fetch.bind(window);
-      window.fetch = (input, init) => {
-        const u = typeof input === "string" ? input : input.url;
-        if ((init?.method || "GET") === "DELETE") window.__deleteUrls.push(u);
-        return orig(input, init);
-      };
-      const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Shopping.txt"));
-      const rc = row.getBoundingClientRect();
-      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
-    })()`);
-    expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
-    await page!.evaluate(`document.querySelector('[role="menu"] [data-action="bin"]').click()`);
-    expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
-    expect(await page!.evaluate<string[]>(`window.__deleteUrls`)).toEqual([`/api/v1/atoms/${ids.shopping}?bin=required`]);
-    expect(await atom!.kernel.get(ids.shopping)).toBeNull();
-    // Focus landed on surviving neighbour row (Plan.md), never document.body!
-    const focusAfterBin = await page!.until(
-      `document.activeElement !== document.body && document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(ids.plan)}`,
-    );
-    if (!focusAfterBin) {
-      const activeDbg = await page!.evaluate(`({ tag: document.activeElement?.tagName, cls: document.activeElement?.className, liveId: document.activeElement?.getAttribute("data-live-id"), text: document.activeElement?.textContent?.slice(0, 40) })`);
-      throw new Error(`Focus after Bin did not land on Plan.md (${ids.plan}): active=${JSON.stringify(activeDbg)}`);
-    }
+      // Move Shopping.txt to Bin -> verify ?bin=required, focus moves to surviving neighbour (never body!), and Undo returns focus to Shopping.txt!
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Shopping.txt"))`)).toBe(true);
+      await page!.evaluate(`(() => {
+        window.__deleteUrls = [];
+        const orig = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          const u = typeof input === "string" ? input : input.url;
+          if ((init?.method || "GET") === "DELETE") window.__deleteUrls.push(u);
+          return orig(input, init);
+        };
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Shopping.txt"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('[role="menu"] [data-action="bin"]').click()`);
+      expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
+      expect(await page!.evaluate<string[]>(`window.__deleteUrls`)).toEqual([`/api/v1/atoms/${w.shopping}?bin=required`]);
+      expect(await atom!.kernel.get(w.shopping)).toBeNull();
+      // Focus landed on surviving neighbour row (Plan.md), never document.body!
+      const focusAfterBin = await page!.until(
+        `document.activeElement !== document.body && document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(w.plan)}`,
+      );
+      if (!focusAfterBin) {
+        const activeDbg = await page!.evaluate(`({ tag: document.activeElement?.tagName, cls: document.activeElement?.className, liveId: document.activeElement?.getAttribute("data-live-id"), text: document.activeElement?.textContent?.slice(0, 40) })`);
+        throw new Error(`Focus after Bin did not land on Plan.md (${w.plan}): active=${JSON.stringify(activeDbg)}`);
+      }
 
-    // Click Undo -> restores Shopping.txt and puts keyboard focus straight back on Shopping.txt!
-    await page!.evaluate(`document.querySelector('.bin-toast .bin-toast-undo').click()`);
-    expect(
-      await page!.until(
-        `document.querySelector('.bin-toast') === null && document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(ids.shopping)}`,
-      ),
-    ).toBe(true);
-    expect(await atom!.kernel.get(ids.shopping)).not.toBeNull();
+      // Click Undo -> restores Shopping.txt and puts keyboard focus straight back on Shopping.txt!
+      await page!.evaluate(`document.querySelector('.bin-toast .bin-toast-undo').click()`);
+      expect(
+        await page!.until(
+          `document.querySelector('.bin-toast') === null && document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(w.shopping)}`,
+        ),
+      ).toBe(true);
+      expect(await atom!.kernel.get(w.shopping)).not.toBeNull();
 
-    // Refused ?bin=required (409 bin.not_allowed) falls back cleanly to the permanent Delete sheet.
-    await page!.evaluate(`(() => {
-      const orig = window.fetch.bind(window);
-      window.__restoreFetch = () => { window.fetch = orig; };
-      window.fetch = (input, init) => {
-        const u = typeof input === "string" ? input : input.url;
-        if ((init?.method || "GET") === "DELETE" && u.includes("?bin=required")) {
-          return Promise.resolve(new Response(JSON.stringify({ error: "bin.not_allowed" }), { status: 409, headers: { "content-type": "application/json" } }));
-        }
-        return orig(input, init);
-      };
-      const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Shopping.txt"));
-      const rc = row.getBoundingClientRect();
-      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
-    })()`);
-    expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
-    await page!.evaluate(`document.querySelector('[role="menu"] [data-action="bin"]').click()`);
-    expect(await page!.until(`document.querySelector('dialog[open]') !== null && (document.querySelector('dialog[open]')?.textContent ?? "").includes("Delete")`)).toBe(true);
-    await page!.evaluate(`document.querySelector('dialog[open] .sheet-cancel').click(); window.__restoreFetch();`);
-    expect(await page!.until(`document.querySelector('dialog[open]') === null`)).toBe(true);
+      // Refused ?bin=required (409 bin.not_allowed) falls back cleanly to the permanent Delete sheet.
+      await page!.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__restoreFetch = () => { window.fetch = orig; };
+        window.fetch = (input, init) => {
+          const u = typeof input === "string" ? input : input.url;
+          if ((init?.method || "GET") === "DELETE" && u.includes("?bin=required")) {
+            return Promise.resolve(new Response(JSON.stringify({ error: "bin.not_allowed" }), { status: 409, headers: { "content-type": "application/json" } }));
+          }
+          return orig(input, init);
+        };
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Shopping.txt"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('[role="menu"] [data-action="bin"]').click()`);
+      expect(await page!.until(`document.querySelector('dialog[open]') !== null && (document.querySelector('dialog[open]')?.textContent ?? "").includes("Delete")`)).toBe(true);
+      await page!.evaluate(`document.querySelector('dialog[open] .sheet-cancel').click(); window.__restoreFetch();`);
+      expect(await page!.until(`document.querySelector('dialog[open]') === null`)).toBe(true);
 
-    // Move Shared project (shared with Bob!) + a child from a soon-deleted folder to Bin to test Bin page polish!
-    const tempParent = (await atom!.kernel.create({ parent_id: rootDirId, doc: { name: "Ephemeral", type: "atom.folder" } }, rootId)).id;
-    const orphanChild = (await atom!.kernel.create({ parent_id: tempParent, doc: { name: "Orphan.txt", type: "atom.file.text", text: "x" } }, rootId)).id;
-    expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${orphanChild}?bin=required`)).status).toBe(200);
-    await atom!.kernel.remove(tempParent); // Original parent is now gone (unreadable/404) -> "From …" must be omitted!
+      // Move Shared project (shared with Bob!) + a child from a soon-deleted folder to Bin to test Bin page polish!
+      const tempParent = (await atom!.kernel.create({ parent_id: rootDirId, doc: { name: "Ephemeral", type: "atom.folder" } }, rootId)).id;
+      const orphanChild = (await atom!.kernel.create({ parent_id: tempParent, doc: { name: "Orphan.txt", type: "atom.file.text", text: "x" } }, rootId)).id;
+      expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${orphanChild}?bin=required`)).status).toBe(200);
+      await atom!.kernel.remove(tempParent); // Original parent is now gone (unreadable/404) -> "From …" must be omitted!
 
-    const tmp1 = (await atom!.kernel.create({ parent_id: ids.work, doc: { name: "Throwaway1.txt", type: "atom.file.text", text: "1" } }, rootId)).id;
-    expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${tmp1}?bin=required`)).status).toBe(200);
-    expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${ids.sharedFolder}?bin=required`)).status).toBe(200);
+      const tmp1 = (await atom!.kernel.create({ parent_id: w.work, doc: { name: "Throwaway1.txt", type: "atom.file.text", text: "1" } }, rootId)).id;
+      expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${tmp1}?bin=required`)).status).toBe(200);
+      expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${w.sharedFolder!}?bin=required`)).status).toBe(200);
 
-    // Deterministic regression test for Bin parent-name race: hold GET /api/v1/bin and GET /api/v1/atoms/<work>
-    // so `/api/v1/bin` resolves while the folder-name fetch started by `/api/v1/me/bin` is still in flight.
-    await page!.go(`${origin}/atoms`);
-    expect(await page!.until(`document.querySelector(".atoms-explorer, .atoms-list-pane") !== null`)).toBe(true);
-    await page!.evaluate(`(() => {
-      const orig = window.fetch;
-      window.__binRace = { parentRequested: false, releaseShared: null, releaseParent: null };
-      window.__restoreBinRace = () => { window.fetch = orig; };
-      window.fetch = (input, init) => {
-        const url = typeof input === "string" ? input : input.url;
-        const method = (init?.method ?? "GET").toUpperCase();
-        if (method === "GET" && url.endsWith("/api/v1/bin")) {
-          return new Promise(resolve => { window.__binRace.releaseShared = () => resolve(orig(input, init)); });
-        }
-        if (method === "GET" && url.includes(${JSON.stringify(`/api/v1/atoms/${ids.work}`)}) && !url.includes("/children")) {
-          window.__binRace.parentRequested = true;
-          return new Promise(resolve => { window.__binRace.releaseParent = () => resolve(orig(input, init)); });
-        }
-        return orig(input, init);
-      };
-    })()`);
-    try {
-      // Navigate to /atoms/bin via ⌘K Places (SPA navigation keeps our window.fetch hook active).
-      await page!.evaluate(`document.querySelector(".side-search").click()`);
-      expect(await page!.until(`document.querySelector(".find-box") !== null`)).toBe(true);
-      await page!.evaluate(`[...document.querySelectorAll('#find-listbox [role="option"]')].find(o => o.querySelector(".row-title")?.textContent?.trim() === "Bin").click()`);
-      expect(await page!.until(`location.pathname === "/atoms/bin" && window.__binRace?.parentRequested === true && typeof window.__binRace?.releaseShared === "function"`)).toBe(true);
-      // Release `/api/v1/bin` WHILE `GET /api/v1/atoms/<work>` is still in flight.
-      await page!.evaluate(`window.__binRace.releaseShared()`);
-      await page!.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))))`);
-      // Now release `GET /api/v1/atoms/<work>` -> "From Work" MUST still appear!
-      await page!.evaluate(`window.__binRace.releaseParent()`);
-      expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 3`)).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Throwaway1.txt"))?.textContent?.includes("From Work") === true`)).toBe(true);
-    } finally {
-      await page!.evaluate(`window.__restoreBinRace?.()`);
-    }
+      // Deterministic regression test for Bin parent-name race: hold GET /api/v1/bin and GET /api/v1/atoms/<work>
+      // so `/api/v1/bin` resolves while the folder-name fetch started by `/api/v1/me/bin` is still in flight.
+      await page!.go(`${origin}/atoms`);
+      expect(await page!.until(`document.querySelector(".atoms-explorer, .atoms-list-pane") !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const orig = window.fetch;
+        window.__binRace = { parentRequested: false, releaseShared: null, releaseParent: null };
+        window.__restoreBinRace = () => { window.fetch = orig; };
+        window.fetch = (input, init) => {
+          const url = typeof input === "string" ? input : input.url;
+          const method = (init?.method ?? "GET").toUpperCase();
+          if (method === "GET" && url.endsWith("/api/v1/bin")) {
+            return new Promise(resolve => { window.__binRace.releaseShared = () => resolve(orig(input, init)); });
+          }
+          if (method === "GET" && url.includes(${JSON.stringify(`/api/v1/atoms/${w.work}`)}) && !url.includes("/children")) {
+            window.__binRace.parentRequested = true;
+            return new Promise(resolve => { window.__binRace.releaseParent = () => resolve(orig(input, init)); });
+          }
+          return orig(input, init);
+        };
+      })()`);
+      try {
+        // Navigate to /atoms/bin via ⌘K Places (SPA navigation keeps our window.fetch hook active).
+        await page!.evaluate(`document.querySelector(".side-search").click()`);
+        expect(await page!.until(`document.querySelector(".find-box") !== null`)).toBe(true);
+        await page!.evaluate(`[...document.querySelectorAll('#find-listbox [role="option"]')].find(o => o.querySelector(".row-title")?.textContent?.trim() === "Bin").click()`);
+        expect(await page!.until(`location.pathname === "/atoms/bin" && window.__binRace?.parentRequested === true && typeof window.__binRace?.releaseShared === "function"`)).toBe(true);
+        // Release `/api/v1/bin` WHILE `GET /api/v1/atoms/<work>` is still in flight.
+        await page!.evaluate(`window.__binRace.releaseShared()`);
+        await page!.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))))`);
+        // Now release `GET /api/v1/atoms/<work>` -> "From Work" MUST still appear!
+        await page!.evaluate(`window.__binRace.releaseParent()`);
+        expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 3`)).toBe(true);
+        expect(await page!.until(`[...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Throwaway1.txt"))?.textContent?.includes("From Work") === true`)).toBe(true);
+      } finally {
+        await page!.evaluate(`window.__restoreBinRace?.()`);
+      }
 
-    const binChecks = await page!.evaluate<{
-      crumbCurrent: string | null;
-      note: string;
-      orphanHasFrom: boolean;
-      hasInlineDeleteBtn: boolean;
-    }>(`(() => {
-      const crumb = [...document.querySelectorAll('.crumbs .crumb')].find(c => c.textContent?.trim() === "Bin");
-      const orphanRow = [...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Orphan.txt"));
-      const inlineDelete = [...document.querySelectorAll('.atoms-bin-row .atoms-bin-btn')].some(b => b.textContent?.trim() === "Delete for good");
-      return {
-        crumbCurrent: crumb?.getAttribute("aria-current") ?? null,
-        note: document.querySelector('.atoms-bin-note')?.textContent?.trim() ?? "",
-        orphanHasFrom: (orphanRow?.textContent ?? "").includes("From "),
-        hasInlineDeleteBtn: inlineDelete,
-      };
-    })()`);
-    expect(binChecks).toEqual({
-      crumbCurrent: "location",
-      note: "What you delete stays here for 30 days.",
-      orphanHasFrom: false,
-      hasInlineDeleteBtn: false,
+      const binChecks = await page!.evaluate<{
+        crumbCurrent: string | null;
+        note: string;
+        orphanHasFrom: boolean;
+        hasInlineDeleteBtn: boolean;
+      }>(`(() => {
+        const crumb = [...document.querySelectorAll('.crumbs .crumb')].find(c => c.textContent?.trim() === "Bin");
+        const orphanRow = [...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Orphan.txt"));
+        const inlineDelete = [...document.querySelectorAll('.atoms-bin-row .atoms-bin-btn')].some(b => b.textContent?.trim() === "Delete for good");
+        return {
+          crumbCurrent: crumb?.getAttribute("aria-current") ?? null,
+          note: document.querySelector('.atoms-bin-note')?.textContent?.trim() ?? "",
+          orphanHasFrom: (orphanRow?.textContent ?? "").includes("From "),
+          hasInlineDeleteBtn: inlineDelete,
+        };
+      })()`);
+      expect(binChecks).toEqual({
+        crumbCurrent: "location",
+        note: "What you delete stays here for 30 days.",
+        orphanHasFrom: false,
+        hasInlineDeleteBtn: false,
+      });
+
+      // Delete Throwaway1.txt for good via its row "…" menu -> confirmation sheet.
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Throwaway1.txt"));
+        row.querySelector('.atoms-bin-dots').click();
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"] [data-action="delete-permanent"]') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('[role="menu"] [data-action="delete-permanent"]').click()`);
+      expect(await page!.until(`document.querySelector('dialog[open]') !== null`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === "Delete for good").click()`);
+      expect(await page!.until(`!document.querySelector('dialog[open]') && ![...document.querySelectorAll('.atoms-bin-row')].some(r => r.textContent?.includes("Throwaway1.txt"))`)).toBe(true);
+
+      // Restore Shared project -> banner names Bob (former_shares) AND offers a "Show" button that jumps straight to it!
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Shared project"));
+        [...row.querySelectorAll('button')].find(b => b.textContent.trim() === "Restore").click();
+      })()`);
+      expect(
+        await page!.until(
+          `(document.querySelector('.banner.info')?.textContent ?? "").includes("Bob") && (document.querySelector('.banner.info')?.textContent ?? "").includes("shares were not restored") && document.querySelector('.banner.info .banner-action')?.textContent?.trim() === "Show"`,
+        ),
+      ).toBe(true);
+      await page!.evaluate(`document.querySelector('.banner.info .banner-action').click()`);
+      expect(await page!.until(`location.pathname === "/atoms/${w.sharedFolder!}"`)).toBe(true);
+
+      // Return to /atoms/bin and Empty Bin -> shows updated empty sentence.
+      await page!.go(`${origin}/atoms/bin`);
+      expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 1`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll('.atoms-bin-section-head button')].find(b => b.textContent.trim() === "Empty Bin").click()`);
+      expect(await page!.until(`document.querySelector('dialog[open]') !== null`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === "Empty Bin").click()`);
+      expect(await page!.until(`!document.querySelector('dialog[open]') && document.querySelector('.empty-title')?.textContent === "Your Bin is empty" && (document.querySelector('.empty-view')?.textContent ?? "").includes("What you delete stays here for 30 days.")`)).toBe(true);
     });
-
-    // Delete Throwaway1.txt for good via its row "…" menu -> confirmation sheet.
-    await page!.evaluate(`(() => {
-      const row = [...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Throwaway1.txt"));
-      row.querySelector('.atoms-bin-dots').click();
-    })()`);
-    expect(await page!.until(`document.querySelector('[role="menu"] [data-action="delete-permanent"]') !== null`)).toBe(true);
-    await page!.evaluate(`document.querySelector('[role="menu"] [data-action="delete-permanent"]').click()`);
-    expect(await page!.until(`document.querySelector('dialog[open]') !== null`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === "Delete for good").click()`);
-    expect(await page!.until(`!document.querySelector('dialog[open]') && ![...document.querySelectorAll('.atoms-bin-row')].some(r => r.textContent?.includes("Throwaway1.txt"))`)).toBe(true);
-
-    // Restore Shared project -> banner names Bob (former_shares) AND offers a "Show" button that jumps straight to it!
-    await page!.evaluate(`(() => {
-      const row = [...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Shared project"));
-      [...row.querySelectorAll('button')].find(b => b.textContent.trim() === "Restore").click();
-    })()`);
-    expect(
-      await page!.until(
-        `(document.querySelector('.banner.info')?.textContent ?? "").includes("Bob") && (document.querySelector('.banner.info')?.textContent ?? "").includes("shares were not restored") && document.querySelector('.banner.info .banner-action')?.textContent?.trim() === "Show"`,
-      ),
-    ).toBe(true);
-    await page!.evaluate(`document.querySelector('.banner.info .banner-action').click()`);
-    expect(await page!.until(`location.pathname === "/atoms/${ids.sharedFolder}"`)).toBe(true);
-
-    // Return to /atoms/bin and Empty Bin -> shows updated empty sentence.
-    await page!.go(`${origin}/atoms/bin`);
-    expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 1`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll('.atoms-bin-section-head button')].find(b => b.textContent.trim() === "Empty Bin").click()`);
-    expect(await page!.until(`document.querySelector('dialog[open]') !== null`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === "Empty Bin").click()`);
-    expect(await page!.until(`!document.querySelector('dialog[open]') && document.querySelector('.empty-title')?.textContent === "Your Bin is empty" && (document.querySelector('.empty-view')?.textContent ?? "").includes("What you delete stays here for 30 days.")`)).toBe(true);
   }, 60_000);
 
   test("MK11: F2 opens Rename; plain Backspace is a no-op; platform Move-to-Bin shortcut (⌘⌫ on Mac / Delete elsewhere) obeys 500 ms guard & ignores key repeat", async () => {
-    await setEnv(1280, 800, false);
-    await signInAs(rootToken);
-    expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list" })).status).toBe(200);
-    const victim1 = (await atom!.kernel.create({ parent_id: ids.work, doc: { name: "KeyTest1.txt", type: "atom.file.text", text: "1" } }, rootId)).id;
-    const victim2 = (await atom!.kernel.create({ parent_id: ids.work, doc: { name: "KeyTest2.txt", type: "atom.file.text", text: "2" } }, rootId)).id;
-    await page!.go(`${origin}/atoms/${ids.work}`);
-    expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("KeyTest1.txt"))`)).toBe(true);
-    const isMac = await page!.evaluate<boolean>(`/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)`);
+    await withWorkFolder({}, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list" })).status).toBe(200);
+      const victim1 = (await atom!.kernel.create({ parent_id: w.work, doc: { name: "KeyTest1.txt", type: "atom.file.text", text: "1" } }, rootId)).id;
+      const victim2 = (await atom!.kernel.create({ parent_id: w.work, doc: { name: "KeyTest2.txt", type: "atom.file.text", text: "2" } }, rootId)).id;
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("KeyTest1.txt"))`)).toBe(true);
+      const isMac = await page!.evaluate<boolean>(`/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)`);
 
-    const sendBinShortcut = async (autoRepeat = false) => {
-      if (isMac) {
-        await page!.send("Input.dispatchKeyEvent", {
-          type: "keyDown",
-          key: "Backspace",
-          code: "Backspace",
-          windowsVirtualKeyCode: 8,
-          modifiers: 4, // Meta / Cmd
-          autoRepeat,
-        });
-        await page!.send("Input.dispatchKeyEvent", {
-          type: "keyUp",
-          key: "Backspace",
-          code: "Backspace",
-          windowsVirtualKeyCode: 8,
-          modifiers: 4,
-        });
-      } else {
-        await page!.send("Input.dispatchKeyEvent", {
-          type: "keyDown",
-          key: "Delete",
-          code: "Delete",
-          windowsVirtualKeyCode: 46,
-          autoRepeat,
-        });
-        await page!.send("Input.dispatchKeyEvent", {
-          type: "keyUp",
-          key: "Delete",
-          code: "Delete",
-          windowsVirtualKeyCode: 46,
-        });
-      }
-    };
+      const sendBinShortcut = async (autoRepeat = false) => {
+        if (isMac) {
+          await page!.send("Input.dispatchKeyEvent", {
+            type: "keyDown",
+            key: "Backspace",
+            code: "Backspace",
+            windowsVirtualKeyCode: 8,
+            modifiers: 4, // Meta / Cmd
+            autoRepeat,
+          });
+          await page!.send("Input.dispatchKeyEvent", {
+            type: "keyUp",
+            key: "Backspace",
+            code: "Backspace",
+            windowsVirtualKeyCode: 8,
+            modifiers: 4,
+          });
+        } else {
+          await page!.send("Input.dispatchKeyEvent", {
+            type: "keyDown",
+            key: "Delete",
+            code: "Delete",
+            windowsVirtualKeyCode: 46,
+            autoRepeat,
+          });
+          await page!.send("Input.dispatchKeyEvent", {
+            type: "keyUp",
+            key: "Delete",
+            code: "Delete",
+            windowsVirtualKeyCode: 46,
+          });
+        }
+      };
 
-    // Focus top bar first, then focus row -> inside 500 ms guard, platform Move-to-Bin shortcut does nothing.
-    await page!.evaluate(`(() => {
-      document.querySelector('.top-bar button[aria-label="About"]').focus();
-      const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("KeyTest1.txt"));
-      row.click();
-      row.focus();
-    })()`);
-    await sendBinShortcut(false);
-    // timer-wait: confirm platform Bin shortcut inside 500 ms guard did NOT delete the atom
-    await Bun.sleep(120);
-    expect(await atom!.kernel.get(victim1)).not.toBeNull();
+      // Focus top bar first, then focus row -> inside 500 ms guard, platform Move-to-Bin shortcut does nothing.
+      await page!.evaluate(`(() => {
+        document.querySelector('.top-bar button[aria-label="About"]').focus();
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("KeyTest1.txt"));
+        row.click();
+        row.focus();
+      })()`);
+      await sendBinShortcut(false);
+      // timer-wait: confirm platform Bin shortcut inside 500 ms guard did NOT delete the atom
+      await Bun.sleep(120);
+      expect(await atom!.kernel.get(victim1)).not.toBeNull();
 
-    // F2 opens Rename sheet immediately.
-    await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "F2", code: "F2", windowsVirtualKeyCode: 113 });
-    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "F2", code: "F2", windowsVirtualKeyCode: 113 });
-    expect(await page!.until(`document.querySelector('dialog[open] input')?.value === "KeyTest1.txt"`)).toBe(true);
-    await page!.evaluate(`document.querySelector('dialog[open] .sheet-cancel').click()`);
-    expect(await page!.until(`document.querySelector('dialog[open]') === null`)).toBe(true);
+      // F2 opens Rename sheet immediately.
+      await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "F2", code: "F2", windowsVirtualKeyCode: 113 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "F2", code: "F2", windowsVirtualKeyCode: 113 });
+      expect(await page!.until(`document.querySelector('dialog[open] input')?.value === "KeyTest1.txt"`)).toBe(true);
+      await page!.evaluate(`document.querySelector('dialog[open] .sheet-cancel').click()`);
+      expect(await page!.until(`document.querySelector('dialog[open]') === null`)).toBe(true);
 
-    // Wait > 500 ms after refocusing row -> plain Backspace STILL does nothing!
-    await page!.evaluate(`(() => {
-      const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("KeyTest1.txt"));
-      row.focus();
-    })()`);
-    // timer-wait: wait past the 500 ms focus-return guard
-    await Bun.sleep(560);
-    await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
-    await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
-    // timer-wait: confirm plain Backspace is a no-op even after 500 ms
-    await Bun.sleep(120);
-    expect(await atom!.kernel.get(victim1)).not.toBeNull();
+      // Wait > 500 ms after refocusing row -> plain Backspace STILL does nothing!
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("KeyTest1.txt"));
+        row.focus();
+      })()`);
+      // timer-wait: wait past the 500 ms focus-return guard
+      await Bun.sleep(560);
+      await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+      // timer-wait: confirm plain Backspace is a no-op even after 500 ms
+      await Bun.sleep(120);
+      expect(await atom!.kernel.get(victim1)).not.toBeNull();
 
-    // Auto-repeated platform shortcut is ignored!
-    await sendBinShortcut(true);
-    // timer-wait: confirm auto-repeat event is ignored
-    await Bun.sleep(120);
-    expect(await atom!.kernel.get(victim1)).not.toBeNull();
+      // Auto-repeated platform shortcut is ignored!
+      await sendBinShortcut(true);
+      // timer-wait: confirm auto-repeat event is ignored
+      await Bun.sleep(120);
+      expect(await atom!.kernel.get(victim1)).not.toBeNull();
 
-    // Non-repeated platform shortcut moves ONLY KeyTest1.txt to Bin (KeyTest2.txt remains untouched!).
-    await sendBinShortcut(false);
-    expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
-    expect(await atom!.kernel.get(victim1)).toBeNull();
-    expect(await atom!.kernel.get(victim2)).not.toBeNull();
-    await atom!.kernel.remove(victim2);
+      // Non-repeated platform shortcut moves ONLY KeyTest1.txt to Bin (KeyTest2.txt remains untouched!).
+      await sendBinShortcut(false);
+      expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
+      expect(await atom!.kernel.get(victim1)).toBeNull();
+      expect(await atom!.kernel.get(victim2)).not.toBeNull();
+    });
   }, 45_000);
 
   test("Floating desktop multi-select bar causes 0 px row shift and moves items sequentially to Archive", async () => {
-    await setEnv(1280, 800, false);
-    await signInAs(rootToken);
-    expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list" })).status).toBe(200);
-    const m1 = (await atom!.kernel.create({ parent_id: ids.work, doc: { name: "Multi1.txt", type: "atom.file.text", text: "1" } }, rootId)).id;
-    const m2 = (await atom!.kernel.create({ parent_id: ids.work, doc: { name: "Multi2.txt", type: "atom.file.text", text: "2" } }, rootId)).id;
+    await withWorkFolder({ withDest: true }, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list" })).status).toBe(200);
+      const m1 = (await atom!.kernel.create({ parent_id: w.work, doc: { name: "Multi1.txt", type: "atom.file.text", text: "1" } }, rootId)).id;
+      const m2 = (await atom!.kernel.create({ parent_id: w.work, doc: { name: "Multi2.txt", type: "atom.file.text", text: "2" } }, rootId)).id;
 
-    await page!.go(`${origin}/atoms/${ids.work}`);
-    expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Multi2.txt"))`)).toBe(true);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Multi2.txt"))`)).toBe(true);
 
-    const beforeTop = await page!.evaluate<number>(
-      `[...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Multi1.txt")).getBoundingClientRect().top`,
-    );
-    await page!.evaluate(`(() => {
-      const r1 = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Multi1.txt"));
-      const r2 = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Multi2.txt"));
-      r1.click();
-      r2.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
-    })()`);
-    expect(await page!.until(`document.querySelector('.atoms-selection-count')?.textContent?.trim() === "2 selected" && [...document.querySelectorAll('.atoms-selection-bar button')].some(b => b.textContent.trim() === "Move to…")`)).toBe(true);
-    const afterTop = await page!.evaluate<number>(
-      `[...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Multi1.txt")).getBoundingClientRect().top`,
-    );
-    expect(afterTop).toBe(beforeTop);
+      const beforeTop = await page!.evaluate<number>(
+        `[...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Multi1.txt")).getBoundingClientRect().top`,
+      );
+      await page!.evaluate(`(() => {
+        const r1 = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Multi1.txt"));
+        const r2 = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Multi2.txt"));
+        r1.click();
+        r2.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+      })()`);
+      expect(await page!.until(`document.querySelector('.atoms-selection-count')?.textContent?.trim() === "2 selected" && [...document.querySelectorAll('.atoms-selection-bar button')].some(b => b.textContent.trim() === "Move to…")`)).toBe(true);
+      const afterTop = await page!.evaluate<number>(
+        `[...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Multi1.txt")).getBoundingClientRect().top`,
+      );
+      expect(afterTop).toBe(beforeTop);
 
-    // Batch move both to Archive.
-    await page!.evaluate(`[...document.querySelectorAll('.atoms-selection-bar button')].find(b => b.textContent.trim() === "Move to…").click()`);
-    expect(await page!.until(`document.querySelector('dialog[open] .move-up') !== null`)).toBe(true);
-    await page!.evaluate(`document.querySelector('dialog[open] .move-up').click()`);
-    expect(await page!.until(`[...document.querySelectorAll('dialog[open] .row')].some(r => r.textContent?.includes("Archive"))`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll('dialog[open] .row')].find(r => r.textContent?.includes("Archive")).click()`);
-    expect(await page!.until(`[...document.querySelectorAll('dialog[open] button')].some(b => b.textContent.trim() === "Move here" && !b.disabled)`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === "Move here").click()`);
-    expect(await page!.until(`document.querySelector('dialog[open]') === null && document.querySelector('.atoms-selection-bar') === null`)).toBe(true);
-    expect((await atom!.kernel.get(m1))?.parent_id).toBe(ids.destFolder);
-    expect((await atom!.kernel.get(m2))?.parent_id).toBe(ids.destFolder);
-
-    await atom!.kernel.remove(m1);
-    await atom!.kernel.remove(m2);
+      // Batch move both to Archive.
+      await page!.evaluate(`[...document.querySelectorAll('.atoms-selection-bar button')].find(b => b.textContent.trim() === "Move to…").click()`);
+      expect(await page!.until(`document.querySelector('dialog[open] .move-up') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('dialog[open] .move-up').click()`);
+      expect(await page!.until(`[...document.querySelectorAll('dialog[open] .row')].some(r => r.textContent?.includes("Archive"))`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll('dialog[open] .row')].find(r => r.textContent?.includes("Archive")).click()`);
+      expect(await page!.until(`[...document.querySelectorAll('dialog[open] button')].some(b => b.textContent.trim() === "Move here" && !b.disabled)`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === "Move here").click()`);
+      expect(await page!.until(`document.querySelector('dialog[open]') === null && document.querySelector('.atoms-selection-bar') === null`)).toBe(true);
+      expect((await atom!.kernel.get(m1))?.parent_id).toBe(w.dest);
+      expect((await atom!.kernel.get(m2))?.parent_id).toBe(w.dest);
+    });
   }, 45_000);
 
   test("200-file folder: direct link to item 200 of 200 (/atoms/n199) + reload on n180.md across List, Columns, Tiles, Explorer never freezes", async () => {
@@ -815,171 +921,183 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
   }, 60_000);
 
   test("MK8: Open with appears with usual marker when 2+ apps open the file type (desktop popover & phone sheet)", async () => {
-    await setEnv(1280, 800, false);
-    await signInAs(rootToken);
-    // Register a second Markdown-opening app so Plan.md has 2 eligible apps (`@avioos/editor` usual + `@p5b/alt-md`).
-    const entry = "dist/app/esm/index.js";
-    const mod = `export function createApp({ container }) { return { run(p) { container.textContent = "alt:" + p.atom.id; return { dispose() {} }; } }; }\n`;
-    const sent = archive([{ path: `package/${entry}`, content: mod }]);
-    expect((await apiAs(rootToken, "PUT", `/api/v1/registry/@p5b/alt-md/files/${sent.digest}`, sent.bytes)).status).toBeLessThan(202);
-    expect(
-      (
-        await apiAs(rootToken, "PUT", "/api/v1/registry/@p5b/alt-md/1.0.0", {
-          kind: "fnet.flow",
-          doc: { app: { entry, opens: ["atom.file.markdown"], asks: ["atom.get"] } },
-          files: { build: sent.digest },
-        })
-      ).status,
-    ).toBe(201);
-    expect(
-      (
-        await apiAs(rootToken, "PUT", "/api/v1/registry/@p5b/alt-md/1.0.0/app", {
-          app: true,
-          opens: ["atom.file.markdown"],
-          grants: ["atom.get"],
-          current: ROOT_PASS,
-        })
-      ).status,
-    ).toBe(200);
+    await withWorkFolder({}, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      // Register a second Markdown-opening app so Plan.md has 2 eligible apps (`@avioos/editor` usual + `@p5b/alt-md`).
+      const entry = "dist/app/esm/index.js";
+      const mod = `export function createApp({ container }) { return { run(p) { container.textContent = "alt:" + p.atom.id; return { dispose() {} }; } }; }\n`;
+      const sent = archive([{ path: `package/${entry}`, content: mod }]);
+      expect((await apiAs(rootToken, "PUT", `/api/v1/registry/@p5b/alt-md/files/${sent.digest}`, sent.bytes)).status).toBeLessThan(202);
+      expect(
+        (
+          await apiAs(rootToken, "PUT", "/api/v1/registry/@p5b/alt-md/1.0.0", {
+            kind: "fnet.flow",
+            doc: { app: { entry, opens: ["atom.file.markdown"], asks: ["atom.get"] } },
+            files: { build: sent.digest },
+          })
+        ).status,
+      ).toBe(201);
+      expect(
+        (
+          await apiAs(rootToken, "PUT", "/api/v1/registry/@p5b/alt-md/1.0.0/app", {
+            app: true,
+            opens: ["atom.file.markdown"],
+            grants: ["atom.get"],
+            current: ROOT_PASS,
+          })
+        ).status,
+      ).toBe(200);
 
-    expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list" })).status).toBe(200);
-    await page!.go(`${origin}/atoms/${ids.work}`);
-    expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Plan.md"))`)).toBe(true);
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list" })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Plan.md"))`)).toBe(true);
 
-    // Desktop popover shows "Open with" heading + 2 sub-items, first marked "usual".
-    await page!.evaluate(`(() => {
-      const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
-      const rc = row.getBoundingClientRect();
-      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
-    })()`);
-    expect(await page!.until(`document.querySelectorAll('[role="menu"] [data-action="open-with"]').length === 2`)).toBe(true);
-    const openWithItems = await page!.evaluate<Array<{ label: string; hint: string }>>(`[...document.querySelectorAll('[role="menu"] [data-action="open-with"]')].map(b => ({ label: b.querySelector('.atom-menu-label')?.textContent?.trim() ?? "", hint: b.querySelector('.atom-menu-hint')?.textContent?.trim() ?? "" }))`);
-    expect(openWithItems.length).toBe(2);
-    expect(openWithItems[0]!.hint).toBe("usual");
-    expect(openWithItems[1]!.hint).toBe("");
-    await page!.evaluate(`document.querySelector('.atom-menu-backdrop').click()`);
+      // Desktop popover shows "Open with" heading + 2 sub-items, first marked "usual".
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
+      })()`);
+      expect(await page!.until(`document.querySelectorAll('[role="menu"] [data-action="open-with"]').length === 2`)).toBe(true);
+      const openWithItems = await page!.evaluate<Array<{ label: string; hint: string }>>(`[...document.querySelectorAll('[role="menu"] [data-action="open-with"]')].map(b => ({ label: b.querySelector('.atom-menu-label')?.textContent?.trim() ?? "", hint: b.querySelector('.atom-menu-hint')?.textContent?.trim() ?? "" }))`);
+      expect(openWithItems.length).toBe(2);
+      expect(openWithItems[0]!.hint).toBe("usual");
+      expect(openWithItems[1]!.hint).toBe("");
+      await page!.evaluate(`document.querySelector('.atom-menu-backdrop').click()`);
 
-    // Phone bottom sheet shows expandable "Open with" row revealing both apps.
-    await setEnv(390, 844, true);
-    await page!.go(`${origin}/atoms/${ids.work}`);
-    expect(await page!.until(`document.querySelector('.phone-row-dots') !== null`)).toBe(true);
-    await page!.evaluate(`(() => {
-      const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(w => w.textContent?.includes("Plan.md"));
-      wrap.querySelector('.phone-row-dots').click();
-    })()`);
-    expect(await page!.until(`[...document.querySelectorAll('dialog.atom-phone-sheet[open] button')].some(b => b.textContent?.trim() === "Open with")`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll('dialog.atom-phone-sheet[open] button')].find(b => b.textContent?.trim() === "Open with").click()`);
-    expect(await page!.until(`document.querySelectorAll('dialog.atom-phone-sheet[open] [data-action="open-with"]').length === 2`)).toBe(true);
-    await page!.evaluate(`document.querySelector('dialog.atom-phone-sheet[open] .atom-phone-sheet-close').click()`);
+      // Phone bottom sheet shows expandable "Open with" row revealing both apps.
+      await setEnv(390, 844, true);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelector('.phone-row-dots') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(w => w.textContent?.includes("Plan.md"));
+        wrap.querySelector('.phone-row-dots').click();
+      })()`);
+      expect(await page!.until(`[...document.querySelectorAll('dialog.atom-phone-sheet[open] button')].some(b => b.textContent?.trim() === "Open with")`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll('dialog.atom-phone-sheet[open] button')].find(b => b.textContent?.trim() === "Open with").click()`);
+      expect(await page!.until(`document.querySelectorAll('dialog.atom-phone-sheet[open] [data-action="open-with"]').length === 2`)).toBe(true);
+      await page!.evaluate(`document.querySelector('dialog.atom-phone-sheet[open] .atom-phone-sheet-close').click()`);
+    });
   }, 45_000);
 
   test("Direct-link Previous/Next replaces URL and survives reload (desktop & phone); Edit/Done focus; Undo toast + Selection bar never overlap; Bin Restore recovers focus & Bin nav sits outside tree/list", async () => {
-    await setEnv(1280, 800, false);
-    await signInAs(rootToken);
-    expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await withWorkFolder({}, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
 
-    // 1. Desktop direct link `/atoms/<shopping>` -> Previous -> URL becomes `/atoms/<plan>` (replaceState) -> reload keeps Plan.md!
-    await page!.go(`${origin}/atoms/${ids.shopping}`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "Shopping.txt" && document.querySelector('button[aria-label="Previous"]:not(:disabled)') !== null`)).toBe(true);
-    const histLenBefore = await page!.evaluate<number>(`history.length`);
-    await page!.evaluate(`document.querySelector('button[aria-label="Previous"]').click()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${ids.plan}"`)).toBe(true);
-    expect(await page!.evaluate<number>(`history.length`)).toBe(histLenBefore);
-    await page!.send("Page.reload", {});
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${ids.plan}"`)).toBe(true);
+      // 1. Desktop direct link `/atoms/<shopping>` -> Previous -> URL becomes `/atoms/<plan>` (replaceState) -> reload keeps Plan.md!
+      await page!.go(`${origin}/atoms/${w.shopping}`);
+      const shoppingReady = await page!.until(
+        `document.querySelector(".explorer-title")?.textContent?.trim() === "Shopping.txt" && document.querySelector('button[aria-label="Previous"]:not(:disabled)') !== null`,
+      );
+      if (!shoppingReady) {
+        const dbg = await page!.evaluate(`({
+          path: location.pathname,
+          title: document.querySelector(".explorer-title")?.textContent?.trim() ?? null,
+          prevDisabled: document.querySelector('button[aria-label="Previous"]')?.disabled ?? null,
+          nextDisabled: document.querySelector('button[aria-label="Next"]')?.disabled ?? null,
+          treeRows: [...document.querySelectorAll('[role="treeitem"] .tree-name')].map(e => e.textContent?.trim()),
+          active: document.activeElement ? { tag: document.activeElement.tagName, cls: document.activeElement.className } : null,
+        })`);
+        throw new Error(`Direct link to Shopping.txt did not enable Previous: ${JSON.stringify(dbg)}`);
+      }
+      const histLenBefore = await page!.evaluate<number>(`history.length`);
+      await page!.evaluate(`document.querySelector('button[aria-label="Previous"]').click()`);
+      expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${w.plan}"`)).toBe(true);
+      expect(await page!.evaluate<number>(`history.length`)).toBe(histLenBefore);
+      await page!.send("Page.reload", {});
+      expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${w.plan}"`)).toBe(true);
 
-    // 2. Phone direct link `/atoms/<shopping>` -> Previous -> URL becomes `/atoms/<plan>` -> reload keeps Plan.md!
-    await setEnv(390, 844, true);
-    await page!.go(`${origin}/atoms/${ids.shopping}`);
-    expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent?.trim() === "Shopping.txt" && document.querySelector('.phone-nav-btn.prev:not(:disabled)') !== null`)).toBe(true);
-    await page!.evaluate(`document.querySelector('.phone-nav-btn.prev').click()`);
-    expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${ids.plan}"`)).toBe(true);
-    await page!.send("Page.reload", {});
-    expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${ids.plan}"`)).toBe(true);
+      // 2. Phone direct link `/atoms/<shopping>` -> Previous -> URL becomes `/atoms/<plan>` -> reload keeps Plan.md!
+      await setEnv(390, 844, true);
+      await page!.go(`${origin}/atoms/${w.shopping}`);
+      expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent?.trim() === "Shopping.txt" && document.querySelector('.phone-nav-btn.prev:not(:disabled)') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('.phone-nav-btn.prev').click()`);
+      expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${w.plan}"`)).toBe(true);
+      await page!.send("Page.reload", {});
+      expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${w.plan}"`)).toBe(true);
 
-    // 3. Edit and Done focus (opened from List): Edit puts caret in editor, Done returns focus to Edit button (never body)!
-    await setEnv(1280, 800, false);
-    expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list" })).status).toBe(200);
-    await page!.go(`${origin}/atoms/${ids.work}`);
-    expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Plan.md"))`)).toBe(true);
-    await page!.evaluate(`(() => {
-      const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
-      row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
-    })()`);
-    expect(await page!.until(`[...document.querySelectorAll('.explorer-action-btn')].some(b => b.textContent.trim() === "Edit" && !b.disabled)`)).toBe(true);
-    expect(await page!.press("Edit")).toBe(true);
-    expect(await page!.until(`[...document.querySelectorAll('.explorer-action-btn')].some(b => b.textContent.trim() === "Done") && document.activeElement === document.querySelector('iframe.app-frame')`)).toBe(true);
-    let cmActive = false;
-    const cmDeadline = Date.now() + 8000;
-    while (Date.now() < cmDeadline) {
-      try {
-        cmActive = await evalInAppFrame<boolean>(`!!document.activeElement?.classList?.contains("cm-content")`);
-        if (cmActive) break;
-      } catch {}
-      // timer-wait: polling interval waiting for lazy CodeMirror editor inside sandboxed iframe to focus
-      await Bun.sleep(50);
-    }
-    expect(cmActive).toBe(true);
-    expect(await page!.press("Done")).toBe(true);
-    expect(
-      await page!.until(
-        `document.activeElement !== document.body && document.activeElement?.classList?.contains("explorer-action-btn") && document.activeElement?.textContent?.trim() === "Edit"`,
-      ),
-    ).toBe(true);
+      // 3. Edit and Done focus (opened from List): Edit puts caret in editor, Done returns focus to Edit button (never body)!
+      await setEnv(1280, 800, false);
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list" })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Plan.md"))`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
+        row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      })()`);
+      expect(await page!.until(`[...document.querySelectorAll('.explorer-action-btn')].some(b => b.textContent.trim() === "Edit" && !b.disabled)`)).toBe(true);
+      expect(await page!.press("Edit")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll('.explorer-action-btn')].some(b => b.textContent.trim() === "Done") && document.activeElement === document.querySelector('iframe.app-frame')`)).toBe(true);
+      let cmActive = false;
+      const cmDeadline = Date.now() + 8000;
+      while (Date.now() < cmDeadline) {
+        try {
+          cmActive = await evalInAppFrame<boolean>(`!!document.activeElement?.classList?.contains("cm-content")`);
+          if (cmActive) break;
+        } catch {}
+        // timer-wait: polling interval waiting for lazy CodeMirror editor inside sandboxed iframe to focus
+        await Bun.sleep(50);
+      }
+      expect(cmActive).toBe(true);
+      expect(await page!.press("Done")).toBe(true);
+      expect(
+        await page!.until(
+          `document.activeElement !== document.body && document.activeElement?.classList?.contains("explorer-action-btn") && document.activeElement?.textContent?.trim() === "Edit"`,
+        ),
+      ).toBe(true);
 
-    // 4. Undo toast + floating Selection bar simultaneously: zero overlap (`toast.bottom <= bar.top`)!
-    const extra1 = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: ids.work, doc: { name: "OverlapVictim.txt", type: "atom.file.text", text: "v" } })).body!.id as Id;
-    await page!.evaluate(`document.querySelector('.explorer-back')?.click()`);
-    expect(await page!.until(`document.querySelector('.atoms-list-row') !== null`)).toBe(true);
-    await page!.send("Page.reload", {});
-    expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("OverlapVictim.txt"))`)).toBe(true);
-    await page!.evaluate(`(() => {
-      const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("OverlapVictim.txt"));
-      const rc = row.getBoundingClientRect();
-      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
-    })()`);
-    expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
-    await page!.evaluate(`document.querySelector('[role="menu"] [data-action="bin"]').click()`);
-    expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
-    await page!.evaluate(`(() => {
-      const r1 = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
-      const r2 = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Budget.yaml"));
-      r1.click();
-      r2.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
-    })()`);
-    expect(await page!.until(`document.querySelector('.atoms-selection-bar') !== null && document.querySelector('.bin-toast.stacked') !== null`)).toBe(true);
-    const rects = await page!.evaluate<{ toastBottom: number; barTop: number }>(`(() => {
-      const t = document.querySelector('.bin-toast').getBoundingClientRect();
-      const b = document.querySelector('.atoms-selection-bar').getBoundingClientRect();
-      return { toastBottom: t.bottom, barTop: b.top };
-    })()`);
-    expect(rects.toastBottom).toBeLessThanOrEqual(rects.barTop);
+      // 4. Undo toast + floating Selection bar simultaneously: zero overlap (`toast.bottom <= bar.top`)!
+      await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "OverlapVictim.txt", type: "atom.file.text", text: "v" } });
+      await page!.evaluate(`document.querySelector('.explorer-back')?.click()`);
+      expect(await page!.until(`document.querySelector('.atoms-list-row') !== null`)).toBe(true);
+      await page!.send("Page.reload", {});
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("OverlapVictim.txt"))`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("OverlapVictim.txt"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('[role="menu"] [data-action="bin"]').click()`);
+      expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const r1 = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
+        const r2 = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Budget.yaml"));
+        r1.click();
+        r2.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+      })()`);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar') !== null && document.querySelector('.bin-toast.stacked') !== null`)).toBe(true);
+      const rects = await page!.evaluate<{ toastBottom: number; barTop: number }>(`(() => {
+        const t = document.querySelector('.bin-toast').getBoundingClientRect();
+        const b = document.querySelector('.atoms-selection-bar').getBoundingClientRect();
+        return { toastBottom: t.bottom, barTop: b.top };
+      })()`);
+      expect(rects.toastBottom).toBeLessThanOrEqual(rects.barTop);
 
-    // 5. Bin Restore moves keyboard focus to next surviving entry's Restore button (never document.body)!
-    const extra2 = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: ids.work, doc: { name: "BinFocus2.txt", type: "atom.file.text", text: "2" } })).body!.id as Id;
-    expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${extra2}?bin=required`)).status).toBe(200);
-    await page!.go(`${origin}/atoms/bin`);
-    expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 2`)).toBe(true);
-    await page!.evaluate(`(() => {
-      const btn = document.querySelector('.atoms-bin-row .atoms-bin-btn');
-      btn.focus();
-      btn.click();
-    })()`);
-    expect(
-      await page!.until(
-        `document.activeElement !== document.body && document.activeElement?.classList?.contains("atoms-bin-btn") && document.activeElement?.textContent?.trim() === "Restore"`,
-      ),
-    ).toBe(true);
-    await apiAs(rootToken, "DELETE", "/api/v1/me/bin");
-    const maybe1 = await atom!.kernel.get(extra1);
-    if (maybe1) await atom!.kernel.remove(extra1);
-    const maybe2 = await atom!.kernel.get(extra2);
-    if (maybe2) await atom!.kernel.remove(extra2);
+      // 5. Bin Restore moves keyboard focus to next surviving entry's Restore button (never document.body)!
+      const extra2 = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "BinFocus2.txt", type: "atom.file.text", text: "2" } })).body!.id as Id;
+      expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${extra2}?bin=required`)).status).toBe(200);
+      await page!.go(`${origin}/atoms/bin`);
+      expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 2`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const btn = document.querySelector('.atoms-bin-row .atoms-bin-btn');
+        btn.focus();
+        btn.click();
+      })()`);
+      expect(
+        await page!.until(
+          `document.activeElement !== document.body && document.activeElement?.classList?.contains("atoms-bin-btn") && document.activeElement?.textContent?.trim() === "Restore"`,
+        ),
+      ).toBe(true);
 
-    // 6. WAI-ARIA: Bin nav button sits cleanly outside `[role="tree"]` in Explorer!
-    expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer" })).status).toBe(200);
-    await page!.go(`${origin}/atoms/${ids.work}`);
-    expect(await page!.until(`document.querySelector('[data-bin-nav]') !== null && document.querySelector('[role="tree"]') !== null`)).toBe(true);
-    expect(await page!.evaluate<boolean>(`document.querySelector('[role="tree"]').contains(document.querySelector('[data-bin-nav]'))`)).toBe(false);
+      // 6. WAI-ARIA: Bin nav button sits cleanly outside `[role="tree"]` in Explorer!
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer" })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelector('[data-bin-nav]') !== null && document.querySelector('[role="tree"]') !== null`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.querySelector('[role="tree"]').contains(document.querySelector('[data-bin-nav]'))`)).toBe(false);
+    });
   }, 60_000);
 });

@@ -1212,4 +1212,51 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
       await hb.stop();
     }
   });
+
+  test("LV3, LV6 regression: in-place watch update preserves un-ticked and queued notices on kept targets while dropping removed targets", async () => {
+    const host = `localhost:${atom.port}`;
+    const tok = await makeTokenFor(atom, alice.id, ["atom.get", "atom.list"]);
+    const f1 = await atom.kernel.create({ parent_id: alice.dir, doc: { name: "inplace-f1", type: "atom.folder" } });
+    const f2 = await atom.kernel.create({ parent_id: alice.dir, doc: { name: "inplace-f2", type: "atom.folder" } });
+    const f3 = await atom.kernel.create({ parent_id: alice.dir, doc: { name: "inplace-f3", type: "atom.folder" } });
+
+    const c = new Client(wsUrl(), { host, authorization: `Bearer ${tok.token}` });
+    await c.opened;
+    try {
+      // 1. Watch [f1]. Create a child in f1 and immediately (before batchMs) expand watch to [f1, f2].
+      //    Must acknowledge `ready` AND still deliver `changed` for kept `f1` (never swallowed by conn.since = last).
+      c.send({ watch: { atoms: [f1.id] } });
+      expect((await c.next()).kind).toBe("ready");
+
+      await atom.kernel.create({ parent_id: f1.id, doc: { name: "un-ticked-child", type: "note" } });
+      c.send({ watch: { atoms: [f1.id, f2.id] } });
+      const ack1 = await c.next();
+      expect(ack1.kind).toBe("ready");
+      const ev1 = await c.next(2000);
+      expect(ev1.kind).toBe("changed");
+      expect(ev1.atoms).toEqual([f1.id]);
+
+      // 2. Write to f1, force follower tick so `f1` sits queued in `conn.pending`, then update watch to [f1, f2, f3]
+      //    before flushTimer fires -> kept `f1` notice must still be delivered.
+      await atom.kernel.create({ parent_id: f1.id, doc: { name: "queued-child", type: "note" } });
+      await atom.watch.tickNow();
+      c.send({ watch: { atoms: [f1.id, f2.id, f3.id] } });
+      const ack2 = await c.next();
+      expect(ack2.kind).toBe("ready");
+      const ev2 = await c.next(2000);
+      expect(ev2.kind).toBe("changed");
+      expect(ev2.atoms).toEqual([f1.id]);
+
+      // 3. Write to f1 and immediately replace watch with disjoint [f3] -> removed `f1` must NOT notify.
+      await atom.kernel.create({ parent_id: f1.id, doc: { name: "removed-target-child", type: "note" } });
+      await atom.watch.tickNow();
+      c.send({ watch: { atoms: [f3.id] } });
+      const ack3 = await c.next();
+      expect(ack3.kind).toBe("ready");
+      await c.expectNone(150);
+    } finally {
+      c.close();
+      await c.waitClose();
+    }
+  });
 });

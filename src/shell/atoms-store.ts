@@ -139,7 +139,7 @@ let readReloadTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingReadReloadAtom: AtomSeen | null = null;
 let lastReadSwap: { atomId: string; at: number } | null = null;
 let walkSeq = 0;
-let walkTargetId: string | null = null;
+let walkTarget: { id: string; mode: OpenMode; explicit: boolean } | null = null;
 let lastOpenedEditAtomId: string | null = null;
 
 function bumpFolders(): void {
@@ -183,7 +183,7 @@ export function clearWalkTimers(): void {
   if (walkTimer !== null) {
     clearTimeout(walkTimer);
     walkTimer = null;
-    walkTargetId = null;
+    walkTarget = null;
   }
   if (walkWaitTimer !== null) {
     clearTimeout(walkWaitTimer);
@@ -216,7 +216,7 @@ function putFolderEntry(folderId: string, entry: FolderEntry): void {
 export function resetAtomsStore(): void {
   storeGen++;
   walkSeq++;
-  walkTargetId = null;
+  walkTarget = null;
   clearWalkTimers();
   lastReadSwap = null;
   if (draftsTimer !== null) {
@@ -682,7 +682,7 @@ export function switchAtomsView(next: AtomsViewMode, opts?: { focusViewBtn?: boo
   if (next !== "explorer") {
     clearWalkTimers();
     walkSeq++;
-    walkTargetId = null;
+    walkTarget = null;
     if (opened.value?.embedded === true) {
       notifyLeftEditFrame(opened.value.mode === "edit" ? opened.value.atom.id : null);
       closeOpened();
@@ -893,7 +893,7 @@ export async function openContentMode(atom: AtomSeen, mode: OpenMode, explicitAp
   clearWalkTimers();
   changedWhileReading.value = null;
   const myWalk = ++walkSeq;
-  walkTargetId = atom.id;
+  walkTarget = { id: atom.id, mode, explicit: true };
   const myStoreGen = storeGen;
   try {
     if (mode === "read" && opened.value?.embedded === true && opened.value.mode === "edit") {
@@ -936,7 +936,7 @@ export async function openContentMode(atom: AtomSeen, mode: OpenMode, explicitAp
     contentState.value = { kind: "failed", atom, message: res.error };
     return res.error;
   } finally {
-    if (walkSeq === myWalk) walkTargetId = null;
+    if (walkSeq === myWalk) walkTarget = null;
   }
 }
 
@@ -950,7 +950,7 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
   if (isFolder(atom) || isProtectedFolder(atom, way.value.at(-1))) {
     clearWalkTimers();
     walkSeq++;
-    walkTargetId = null;
+    walkTarget = null;
     closeOpened();
     changedWhileReading.value = null;
     contentState.value = { kind: "folder", atom };
@@ -959,26 +959,29 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
   if (!readable(atom)) {
     clearWalkTimers();
     walkSeq++;
-    walkTargetId = null;
+    walkTarget = null;
     closeOpened();
     changedWhileReading.value = null;
     contentState.value = { kind: "no-app", atom };
     return;
   }
-  // Never let a post-render debounced mount/effect clobber an already in-flight or scheduled
-  // open/edit request for the exact same atom (prevents Edit clicks from being cancelled as stale).
-  if (!immediate && walkTargetId === atom.id) {
-    return;
+  // Never let an automatic mount/effect or debounced read-open clobber an explicit in-flight
+  // `openContentMode` for the same atom (e.g. New file opening in Edit mode while AtomsOpenSurface
+  // or PhoneRead mounts), or duplicate an already-in-flight read open for the same atom.
+  if (walkTarget !== null && walkTarget.id === atom.id) {
+    if (walkTarget.explicit || !immediate || walkTimer === null) {
+      return;
+    }
   }
   if (opened.value?.embedded === true && opened.value.atom.id === atom.id) {
-    if (walkTargetId !== atom.id) {
+    if (walkTarget?.id !== atom.id) {
       contentState.value = { kind: "app", atomId: atom.id, app: opened.value.app };
     }
     return;
   }
   clearWalkTimers();
   const myWalk = ++walkSeq;
-  walkTargetId = atom.id;
+  walkTarget = { id: atom.id, mode: "read", explicit: false };
   const myStoreGen = storeGen;
   changedWhileReading.value = null;
 
@@ -1019,7 +1022,7 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
         contentState.value = { kind: "failed", atom, message: res.error };
       }
     } finally {
-      if (walkSeq === myWalk) walkTargetId = null;
+      if (walkSeq === myWalk) walkTarget = null;
     }
   };
 

@@ -217,6 +217,34 @@ beforeAll(async () => {
   expect((await adminAsk("PUT", "/api/v1/registry/@live/site/1.0.0", { kind: "fnet.flow", files: { build: web1.digest } })).status).toBe(201);
 
   page = await openChrome(chrome);
+  await page.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `(() => {
+      window.__wsEvents = [];
+      const push = (ev) => {
+        window.__wsEvents.push(ev);
+        if (window.__wsEvents.length > 40) window.__wsEvents.shift();
+      };
+      const OrigWS = window.WebSocket;
+      function WrappedWS(url, protocols) {
+        const ws = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+        const origSend = ws.send.bind(ws);
+        ws.send = (data) => {
+          try { push({ dir: "out", at: Date.now(), data: String(data).slice(0, 300) }); } catch {}
+          return origSend(data);
+        };
+        ws.addEventListener("message", (ev) => {
+          try { push({ dir: "in", at: Date.now(), data: String(ev.data).slice(0, 300) }); } catch {}
+        });
+        ws.addEventListener("close", (ev) => {
+          try { push({ dir: "close", at: Date.now(), code: ev.code }); } catch {}
+        });
+        return ws;
+      }
+      WrappedWS.prototype = OrigWS.prototype;
+      Object.assign(WrappedWS, OrigWS);
+      window.WebSocket = WrappedWS;
+    })();`,
+  });
 }, 60_000);
 
 afterAll(async () => {
@@ -285,7 +313,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       window.fetch = (input, init) => {
         const url = typeof input === "string" ? input : input.url;
         const headers = init?.headers || {};
-        window.__fetches.push({ url, passive: headers["x-atom-passive"] || null });
+        window.__fetches.push({ url, passive: headers["x-atom-passive"] || null, at: Date.now() });
         return origFetch(input, init);
       };
       const obs = new MutationObserver(() => {
@@ -365,8 +393,22 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     expect(selectedBefore.length).toBe(8);
 
     // Create a sibling under folder while alpha's doc is unchanged -> Show source stays open & selection intact!
+    const createdEchoAt = Date.now();
     const docE = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "echo", type: "atom" } })).body.id as Id;
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${docE}"]'))`), Boolean, 5000, "echo row appeared");
+    try {
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${docE}"]'))`), Boolean, 5000, "echo row appeared");
+    } catch (err) {
+      const dbg = await p.evaluate(`({
+        path: location.pathname,
+        rows: [...document.querySelectorAll('.column .col-row')].map(r => ({ id: r.getAttribute('data-live-id'), name: r.querySelector('.col-row-name')?.textContent?.trim() })),
+        sourceOpen: Boolean(document.querySelector('.inspector pre.source')),
+        livePaused: Boolean(document.querySelector('.live-banner')),
+        recentFetches: (window.__fetches || []).slice(-10),
+        wsEvents: (window.__wsEvents || []).slice(-12),
+        active: document.activeElement ? { tag: document.activeElement.tagName, liveId: document.activeElement.getAttribute('data-live-id') } : null,
+      })`);
+      throw new Error(`${(err as Error).message}; createdEchoAt=${createdEchoAt}; folder=${folder}; docE=${docE}; watchCount=${atom!.watch.watchCount}; openCount=${atom!.watch.openCount}; diag=${JSON.stringify(dbg)}`);
+    }
     const inspectorAfter = await p.evaluate<{ sourceOpen: boolean; selected: string }>(`({
       sourceOpen: Boolean(document.querySelector('.inspector pre.source')),
       selected: window.getSelection()?.toString() ?? "",
