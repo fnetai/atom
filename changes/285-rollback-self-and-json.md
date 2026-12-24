@@ -1,1 +1,0 @@
-- `avioos rollback` now refuses before prompting or stopping any profile when started from inside an `avioos` service it would stop, and `avioos rollback --store --yes --json` now names each restored profile and its copy date in `stores_put_back` (#285).

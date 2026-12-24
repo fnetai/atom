@@ -4,6 +4,36 @@ Changes to avioos written for people as each change is made (RT10).
 Each user-visible pull request adds a fragment file under `changes/` (never editing this file directly).
 At each beta, `scripts/release/train.ts --fold` folds `changes/*.md` under `## <beta>` and removes the consumed fragments; at each stable release, the beta sections since the last stable move under `## <stable>`.
 
+## 0.1.0-beta.11
+
+Fixes: #285, #297
+
+- This version is about Atoms: finding, reading and writing what you keep. Home and You are new too, and there is a page for Settings.
+- Before you update, save the files you are editing. After the update a file that is still open in an old page can no longer be saved, and avioos may close it. Then reload every avioos page that is still open in a browser; until you do, it may say that avioos can't be reached.
+- After the update, run `avioos start` once if you use the install command or Homebrew: only then does the new version run. On a Mac, run it also after `avioos update` or an update from avioos's own page, so that avioos gets the few seconds more it now needs to stop. With several profiles, run it for each: `avioos start --profile <name>`. An avioos that you run yourself with `avioos serve`: stop it and start it again.
+- If you come from beta.8 or older, read the notes of beta.9 first: they say what else to do.
+- The first start after this update brings your data to a new format. Before that, avioos keeps a copy of your data as it was, beside it (`atom.db.format-13.copy` if you come from beta.9 or beta.10). It needs about as much free disk space as your data. If there is not enough, your data stays as it was, but avioos does not start: make room, then run `avioos start`. The copy holds all your data: keep it safe, and delete it when you no longer want to go back.
+- On PostgreSQL avioos makes no copy. Stop every avioos that uses the database, back up the database, then start the new version with `AVIOOS_UPGRADE_COPY=13` in its environment (`11` if you come from beta.8 or older). Without it, avioos does not start. An older avioos no longer works with the database after that: update them all.
+- beta.10 and older cannot open the new format. To go back after `avioos update`, or after an update from its own page, use `avioos rollback --store`. It does this for every profile on this computer, asks you first, and puts back the copy from before the update; what you changed since then is lost. On PostgreSQL, put back your own backup before you start the older version. If you updated with the install command, do not use `avioos rollback`: it may take you to a version from longer ago. With Homebrew and in the container it does not work; there, back up your data before you update.
+- Atoms now has four views on a computer and a tablet: Explorer (the folders on the left, what you choose on the right), Columns, List and Tiles. avioos remembers which one you use. In Explorer you walk through a folder with the arrow keys and read one file after the other. A phone has a view of its own; under a file you go to the one before or after it with one tap.
+- A file now opens for reading. Press Edit to change it and Done to go back to reading. avioos's own editor no longer asks you to allow it first; apps from others still ask.
+- Markdown, text, JSON and YAML now open in one editor instead of four. The app you chose for a kind of file stays. If an administrator had turned one of the four off, the new editor is off for all four kinds until an administrator turns it on again (over the API; the log of avioos says how). If one of the four was allowed to do less, the new editor may do no more than that.
+- What you type in avioos's own editor and have not saved is kept as a draft, for you alone, also when you close the page or avioos restarts. You find the latest ones in Home, and each one beside its file. A draft can have up to 1 MB of text, and you can have 50 of them. Beyond that the editor tells you that it keeps no draft; saving still works.
+- When a page is older than avioos and needs a part it does not have, it now says that avioos was updated and offers Reload. Before it reloads, it keeps what you typed in avioos's own editor. If it cannot, it does not reload, and asks you to save or copy your text first.
+- You can now make files yourself: New, then New file. The end of the name decides the kind, such as `.md` for Markdown.
+- What you do most with an atom is now in one menu: click it with the right button, hold it on a touch screen, or press its "…". New are Duplicate and Copy link. You can also choose several atoms at once.
+- What you delete in Atoms now goes to the Bin and stays there for 30 days. The key is `⌘⌫` on a Mac and `Delete` elsewhere. You can undo it at once, and it is shared as before. If you put it back later from the Bin, only its owner and the administrators can see it, and it has to be shared again. What was in someone else's folder goes to that person's Bin.
+- If the Bin cannot take something, because it is too large or the Bin is full, avioos says so and asks before it deletes it for good. If you chose several, those stay where they are, and avioos names them.
+- Home now begins with what matters today: what waits for your answer, what you opened or worked on last (Carry on), and what your agents did while you were away.
+- You now answers four questions: who you are, where you are signed in, who works for you, and what you share and with whom. Updates, notifications, storage and the list of apps are in Settings. "Show system atoms" is in the "…" of Atoms.
+- Where you are signed in, each new sign-in shows its browser and the kind of device, where the browser tells it. Those from before this update say "A browser".
+- Security: each time you open something in an app, the app now runs in a frame of its own. Before, an app installed from someone else could, in rare cases, get at what you opened after it. If you installed apps from others, update soon.
+- AI agents connected over MCP can now copy an atom with everything in it (`atom_copy`, up to 1,000 atoms or 16 MB). What they delete goes to the Bin; if the Bin cannot take it, it is not deleted. They may ask 120 times a minute instead of 60, and when they ask too often they are told how long to wait.
+- A program that deletes over the API with your key also moves things to the Bin, but what the Bin cannot take is deleted for good, without a question. With `?bin=required` it is refused instead.
+- When a flow is stopped or ends, avioos now also ends the programs it left in the background, and after a crash it clears them away at the next start. If a flow of yours starts a program that is meant to go on after it, start that program outside avioos. `avioos status` says so where avioos cannot keep track of all of them.
+- Over the API, administrators can now see which programs a running flow started and how much memory they use, and, signed in with a browser, end a flow with all of them. Activity does not show this yet.
+- `avioos rollback` started from inside an avioos that it would have to stop now refuses at once, before anything is changed. With `--store --yes --json` it names each profile whose data it put back, and from when the copy is.
+
 ## 0.1.0-beta.10
 
 Fixes: #272, #276, #277, #284

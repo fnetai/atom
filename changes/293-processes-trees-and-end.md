@@ -1,1 +1,0 @@
-- `GET /api/v1/activity/processes` now reports live flow process trees (child program counts and names, tree memory, who allowed each version, what started the process, and local recent ended processes), and administrators in a browser session can end a live flow process tree through `POST /api/v1/activity/processes/:id/end` (#293).

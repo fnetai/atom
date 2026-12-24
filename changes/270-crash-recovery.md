@@ -1,1 +1,0 @@
-- `avioos` now records active flow process trees in `running/<uuid>.process.json` and automatically cleans up leftover processes after a crash on next startup (`avioos serve` / `avioos runner`) or when running `avioos stop`, `avioos profile remove`, or `avioos uninstall` (#270).

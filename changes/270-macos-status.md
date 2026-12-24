@@ -1,1 +1,0 @@
-- `avioos status` now reports macOS process-tracking capability in `--json` (`process_tracking`) and warns in plain language when full tracking falls back (#270).

@@ -1,1 +1,0 @@
-- `avioos mcp` now passes through `error`, `wait`, and `Retry-After` on rate-limited and failed HTTP responses, `flow.busy` and `files.busy` now include `wait` (and `Retry-After`) over HTTP and MCP, and the per-user `/mcp` rate limit (`MC10`) is raised from 60 to 120 requests per minute to match `AG17` (#297).

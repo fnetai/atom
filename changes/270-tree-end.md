@@ -1,1 +1,0 @@
-- Stopping a flow (or a flow exiting on its own) now ends background child processes that left its process group, and `avioos` service units budget the extra 3 seconds for whole-tree cleanup (#270).
