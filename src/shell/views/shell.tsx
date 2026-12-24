@@ -105,9 +105,10 @@ function lazyView<P extends object = Record<string, never>>(
     if (quiet) return null;
     if (failKind !== null) {
       if (failKind === "updated" && !unreachedWrap) return null;
+      const tone = failKind === "updated" && updateReloadError.value === null ? "info" : "failure";
       const banner = (
         <Banner
-          tone="failure"
+          tone={tone}
           action={
             failKind === "updated"
               ? { label: updateReloadBusy.value ? "Reloading…" : "Reload", onClick: () => void reloadAfterUpdate() }
@@ -335,7 +336,7 @@ export function Shell() {
           {updateReloadNeeded.value ? (
             <div class="shell-update-banner" data-update-reload="1">
               <Banner
-                tone="failure"
+                tone={updateReloadError.value !== null ? "failure" : "info"}
                 action={{ label: updateReloadBusy.value ? "Reloading…" : "Reload", onClick: () => void reloadAfterUpdate() }}
               >
                 {updateReloadError.value ?? UPDATED_MESSAGE}

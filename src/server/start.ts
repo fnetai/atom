@@ -163,8 +163,8 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   agents?: AgentRateOptions;
   /** For tests: SH22 opened-tracking dwell/coalesce/cap overrides. */
   opened?: Pick<OpenedTrackerOptions, "dwellMs" | "coalesceMs" | "maxTracked">;
-  /** For tests: SH22/W15 override for the opaque signed-in shell build tag. */
-  shellBuild?: string | (() => string);
+  /** For tests: SH22 override for the served shell entry page (simulating a server upgrade). */
+  shellPage?: (page: Uint8Array) => Uint8Array;
   /** For tests: AG9/AG10 held-calls sweeper timing and interleaving hooks. */
   heldCalls?: { lookMs?: number; beforeStartRun?: (heldCallId: string) => void | Promise<void> };
   /** For tests: AG13 agent trail cap overrides and read-counter flush interval. */
@@ -491,14 +491,22 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     // #297: shared 1-at-a-time per-user copy guard across REST `/api/v1/atoms/:id/copy` and MCP `atom_copy`.
     const copyGuard = openCopyGuard();
     // SH1: the shell, made once in a process: its files under the names the bundler gave them.
-    const shell = await shellOf();
-    const shellBuild = options.shellBuild ?? shell.build;
+    const baseShell = await shellOf();
+    const shell =
+      options.shellPage !== undefined
+        ? {
+            files: baseShell.files,
+            get page() {
+              return options.shellPage!(baseShell.page);
+            },
+          }
+        : baseShell;
     const routes = merged(
       atomRoutes(kernel, asking, agentReads),
       changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker), clock, options.agentTrail?.limits, agentReads, log, copyGuard, options.binLimits, openedTracker),
       binRoutes({ kernel, askerOf: asking, gateway, guard: (req, asker) => guarded(gate, req, asker), now: clock }),
       draftRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), now: clock }),
-      signInRoutes(gate, asking, shellBuild),
+      signInRoutes(gate, asking),
       yourRoutes(gate, asking),
       agentRoutes(gate, clock, gateway, agentReads),
       heldCallRoutes({ gate, askerOf: asking, gateway, flows, runs, flowSeconds: settings.flowSeconds, heldCalls, agentTrailLimits: options.agentTrail?.limits, binLimits: options.binLimits }),

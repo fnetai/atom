@@ -1,7 +1,7 @@
 // #297 (SH22, W15, UX12, DI14, A50): server & storage tests for automatic `opened` recording
 // (read dwell, edit immediate, 60 s coalesce, bounded memory, zero idle timers, pending Home read,
-// clean stop flush, session-only boundary, SQLite + PostgreSQL A50 existence guard) and SH22/W15
-// signed-in-only opaque shell build tag on `GET /api/v1/me`.
+// clean stop flush, session-only boundary, SQLite + PostgreSQL A50 existence guard) and verifying
+// `GET /api/v1/me` / `/health` stay free of extra build metadata.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SQL } from "bun";
@@ -147,7 +147,7 @@ describe("SH22: openOpenedTracker unit invariants (dwell, edit, coalesce, bound,
   });
 });
 
-describe("SH22 & W15: HTTP session recording, token/spare exclusion, and signed-in-only build tag", () => {
+describe("SH22 & W15: HTTP session recording, token/spare exclusion, and zero build field on /health or /api/v1/me", () => {
   let atom: Started;
   let adaId: Id;
   let adaDir: Id;
@@ -183,7 +183,7 @@ describe("SH22 & W15: HTTP session recording, token/spare exclusion, and signed-
     const su = await fetch(`${atom.origin}/api/v1/setup`, {
       method: "POST",
       headers: { "content-type": "application/json", origin: atom.origin },
-      body: JSON.stringify({ code: setupCode, name: "Ada", password: "ada-r1p1-password-123" }),
+      body: JSON.stringify({ code: setupCode, name: "Ada", password: "ada-opened-test-password-123" }),
     });
     expect(su.status).toBe(201);
     adaCookie = su.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
@@ -221,13 +221,13 @@ describe("SH22 & W15: HTTP session recording, token/spare exclusion, and signed-
     }, adaId);
     const agRes = await postJson(
       "/api/v1/me/agents",
-      { name: "Bot", permissions: ["atom.get", "atom.list"], current: "ada-r1p1-password-123" },
+      { name: "Bot", permissions: ["atom.get", "atom.list"], current: "ada-opened-test-password-123" },
       adaCookie,
       adaGuard,
     );
     expect(agRes.status).toBe(201);
     const agId = ((await agRes.json()) as { id: Id }).id;
-    const keyRes = await postJson(`/api/v1/me/agents/${agId}/keys`, { name: "k1", current: "ada-r1p1-password-123" }, adaCookie, adaGuard);
+    const keyRes = await postJson(`/api/v1/me/agents/${agId}/keys`, { name: "k1", current: "ada-opened-test-password-123" }, adaCookie, adaGuard);
     expect(keyRes.status).toBe(201);
     agentKey = ((await keyRes.json()) as { token: string }).token;
   });
@@ -236,7 +236,7 @@ describe("SH22 & W15: HTTP session recording, token/spare exclusion, and signed-
     await atom.stop();
   });
 
-  test("SH22/W15: build tag is emitted ONLY on signed-in session GET /api/v1/me (never guest, token, agent, or /health)", async () => {
+  test("SH22/W15: neither /health nor /api/v1/me (guest, token, agent, session) adds a build field", async () => {
     const health = (await (await fetch(`${atom.origin}/health`)).json()) as Record<string, unknown>;
     expect("build" in health).toBe(false);
 
@@ -251,8 +251,7 @@ describe("SH22 & W15: HTTP session recording, token/spare exclusion, and signed-
     expect("build" in agentMe).toBe(false);
 
     const sessionMe = (await (await fetch(`${atom.origin}/api/v1/me`, { headers: { cookie: adaCookie } })).json()) as Record<string, unknown>;
-    expect(typeof sessionMe.build).toBe("string");
-    expect(sessionMe.build as string).toMatch(/^[0-9a-f]{16}$/);
+    expect("build" in sessionMe).toBe(false);
   });
 
   test("SH22: POST /spare never records; session /open (read + edit) appears immediately on Home and persists after dwell; draft-reconciling save records", async () => {

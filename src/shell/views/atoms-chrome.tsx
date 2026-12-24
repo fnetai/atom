@@ -328,7 +328,6 @@ export function AtomsOptionsSheet({
         {onSelect ? (
           <Row
             title="Select"
-            action="accent"
             onClick={() => {
               onClose();
               onSelect();
@@ -346,7 +345,6 @@ export function AtomsOptionsSheet({
         ) : null}
         <Row
           title={shown ? "Hide system atoms" : "Show system atoms"}
-          action="accent"
           onClick={() => {
             onClose();
             void setShowSystemAtoms(!shown);

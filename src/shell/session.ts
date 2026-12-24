@@ -7,7 +7,7 @@ import { api, keepGuard } from "./api";
 import { clearApproveId, clearWelcomeToken, isDoorRoute } from "./door-token";
 import { onLiveReconnect, startLive, stopLive } from "./live";
 import { cancelOpeningsIfLoaded, doorRoute, expiredWelcome, forget as forgetState, guestSetup, me, place, signedOutNotice, teardownFramesIfLoaded, told, unreached } from "./state";
-import { clearStaleBuild, recordBootBuild, registerStaleBuildHooks } from "./stale-build";
+import { clearStaleBuild, registerStaleBuildHooks } from "./stale-build";
 import { SESSION_ENDED } from "./common-words";
 
 let liveSyncMod: typeof import("./live-sync") | null = null;
@@ -152,7 +152,6 @@ export async function start(): Promise<void> {
   if (me.value !== null && me.value.id !== answer.data.user.id) forget();
   signedOutNotice.value = null;
   keepGuard(answer.data.guard ?? null);
-  recordBootBuild(answer.data.build);
   me.value = {
     ...answer.data.user,
     directory: answer.data.directory ?? null,

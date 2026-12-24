@@ -118,13 +118,12 @@ async function bearer(gate: Gate, text: string, quiet = false): Promise<Asker> {
 
 /** W15: `GET /api/v1/me`, asked as `asking` says: Atom's own way, or the one the tests choose. */
 export const whoAsks =
-  (gate: Gate, asking: AskerOf, build?: string | (() => string)): Handler =>
+  (gate: Gate, asking: AskerOf): Handler =>
   async req => {
     // Who asks is found first, and may write when a session was last used (A30); then one reading.
     const asker = await asking(req);
     const local = isSocketRequest(req) || isLoopback(addressOf(req));
-    const currentBuild = typeof build === "function" ? build() : build;
-    return gate.kernel.reading(tx => me(gate, asker, local, tx, currentBuild));
+    return gate.kernel.reading(tx => me(gate, asker, local, tx));
   };
 
 /**
@@ -132,7 +131,7 @@ export const whoAsks =
  * (W11); with a token, its name, its end, its permissions, and the atoms it is bound to, by
  * name only where the user may read them now.
  */
-export async function me(gate: Gate, asker: Asker, local = false, kernel: KernelReader = gate.kernel, build?: string): Promise<Response> {
+export async function me(gate: Gate, asker: Asker, local = false, kernel: KernelReader = gate.kernel): Promise<Response> {
   const user = await kernel.get(asker.user);
   const base = { user: { id: asker.user, name: user?.name ?? null }, guest: asker.how === "guest" };
   // W15: one's own directory, to a session (and null to the guest); never to a token (SH18).
@@ -183,7 +182,6 @@ export async function me(gate: Gate, asker: Asker, local = false, kernel: Kernel
     directory: directory?.id ?? null,
     session: { began: session?.doc.began, ends: session?.doc.ends, how: session?.doc.how },
     guard: guardOf(gate.key, asker.session!),
-    ...(build !== undefined ? { build } : {}),
     ...(pendingRecoveries ? { recoveries: true } : {}),
   });
 }

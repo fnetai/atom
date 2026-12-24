@@ -1992,10 +1992,16 @@ export async function mountEditor(opts: {
     const base = hasUnresolvedConflict ? draftBase : baseSha;
     void client
       .putDraft({ text: wire, revision: rev, base })
-      .then(() => {
-        hasServerDraft = true;
-        lastFlushedKey = `${rev}:${base ?? ""}:${wire}`;
-        reply(true);
+      .then(outcome => {
+        if (outcome.kind === "ok") {
+          hasServerDraft = true;
+          lastFlushedKey = `${rev}:${base ?? ""}:${wire}`;
+          reply(true);
+        } else if (outcome.kind === "too_large") {
+          reply(false, "too_large");
+        } else {
+          reply(false);
+        }
       })
       .catch(() => {
         reply(false);

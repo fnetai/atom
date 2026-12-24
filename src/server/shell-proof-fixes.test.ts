@@ -29,6 +29,17 @@ const log: Log = { info: () => {}, error: () => {} };
 
 const ADA = { name: "Ada", password: "ada-proof-fixes-password-123" };
 
+async function shownFrameSrc(p: Page): Promise<string | null> {
+  return p.evaluate<string | null>(`document.querySelector('iframe[data-frame-state="shown"]')?.src ?? null`);
+}
+
+async function waitForNewShownFrame(p: Page, prevSrc: string | null): Promise<boolean> {
+  return waitUntil(async () => {
+    const src = await shownFrameSrc(p);
+    return src !== null && src !== prevSrc;
+  });
+}
+
 async function evalInAppFrame<T>(p: Page, expression: string): Promise<T> {
   const shownSrc = await p.evaluate<string | null>(`document.querySelector('iframe[data-frame-state="shown"]')?.src ?? null`);
   if (!shownSrc) throw new Error("No shown app iframe");
@@ -103,7 +114,9 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
   let adaDir: Id;
   let adaCookie: string;
   let adaGuard: string;
-  let currentBuild = "1111111111111111";
+  let simulatedUpgradeHash: string | null = null;
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
 
   let tasksMdId: Id;
   let longDraftId: Id;
@@ -134,7 +147,12 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       {
         terminal: true,
         opened: { dwellMs: 300, coalesceMs: 60_000 },
-        shellBuild: () => currentBuild,
+        shellPage: basePage => {
+          if (simulatedUpgradeHash === null) return basePage;
+          const html = decoder.decode(basePage);
+          const next = html.replace(/\/chunk-[a-z0-9]{8}\.js/, `/chunk-${simulatedUpgradeHash}.js`);
+          return encoder.encode(next);
+        },
       },
     );
     origin = atom.origin;
@@ -396,7 +414,9 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(afterPointer).toBeNull();
 
     // Done -> wait for Read mode -> click Edit from reading -> UX12: caret starts at top (scrollTop === 0).
+    const prevEditSrc = await shownFrameSrc(page);
     await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Done").click()`);
+    expect(await waitForNewShownFrame(page, prevEditSrc)).toBe(true);
     expect(
       await waitUntil(async () =>
         page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Edit" && !b.disabled)`),
@@ -405,7 +425,9 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(
       await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".md-preview") !== null`)),
     ).toBe(true);
+    const prevReadSrc = await shownFrameSrc(page);
     await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Edit").click()`);
+    expect(await waitForNewShownFrame(page, prevReadSrc)).toBe(true);
     expect(
       await waitUntil(async () =>
         evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") !== null`),
@@ -441,7 +463,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     await page.press("Cancel");
     expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
-    // MK7 & UX10: open … options sheet on desktop -> separate Bin group + "Order by Last changed".
+    // MK7 & UX10: open … options sheet on desktop -> separate Bin group + "Order by Last changed" + uniform row style & height across all groups.
     await page.evaluate(`document.querySelector('button[aria-label="More"]')?.click()`);
     expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
     const optsText = await page.evaluate<string>(`document.querySelector("dialog[open]")?.textContent ?? ""`);
@@ -449,6 +471,17 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(optsText).toContain("Bin");
     const hasSeparateBinList = await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`);
     expect(hasSeparateBinList).toBe(true);
+    const desktopRowStyles = await page.evaluate<{ colors: string[]; heights: number[]; hasActionClass: boolean }>(`(() => {
+      const rows = [...document.querySelectorAll("dialog[open] .row")];
+      return {
+        colors: [...new Set(rows.map(r => getComputedStyle(r).color))],
+        heights: [...new Set(rows.map(r => Math.round(r.getBoundingClientRect().height)))],
+        hasActionClass: rows.some(r => r.classList.contains("action")),
+      };
+    })()`);
+    expect(desktopRowStyles.hasActionClass).toBe(false);
+    expect(desktopRowStyles.colors.length).toBe(1);
+    expect(desktopRowStyles.heights.length).toBe(1);
     await page.evaluate(`document.querySelector('dialog[open] button[aria-label="Close"], dialog[open] .sheet-close')?.click() || document.querySelector("dialog[open]")?.close()`);
     expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
@@ -601,22 +634,36 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     await page.evaluate(`document.querySelector('button[aria-label="More"]')?.click()`);
     expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
     expect(await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`)).toBe(true);
+    // Phone options sheet: Select, About, and Show system atoms all share one uniform row style and height.
+    const phoneRowStyles = await page.evaluate<{ colors: string[]; heights: number[]; hasActionClass: boolean; count: number }>(`(() => {
+      const rows = [...document.querySelectorAll("dialog[open] .row")];
+      return {
+        colors: [...new Set(rows.map(r => getComputedStyle(r).color))],
+        heights: [...new Set(rows.map(r => Math.round(r.getBoundingClientRect().height)))],
+        hasActionClass: rows.some(r => r.classList.contains("action")),
+        count: rows.length,
+      };
+    })()`);
+    expect(phoneRowStyles.count).toBeGreaterThanOrEqual(7);
+    expect(phoneRowStyles.hasActionClass).toBe(false);
+    expect(phoneRowStyles.colors.length).toBe(1);
+    expect(phoneRowStyles.heights.length).toBe(1);
     await page.evaluate(`document.querySelector('dialog[open] button[aria-label="Close"], dialog[open] .sheet-close')?.click() || document.querySelector("dialog[open]")?.close()`);
 
     // Restore desktop viewport for stale-build tests.
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   }, 45_000);
 
-  test("SH22: stale-build chunk 404 shows single Reload banner and lands in same place; unsaved editor draft flushes before Reload; 401 signs out", async () => {
+  test("SH22: stale-build chunk 404 shows calm info Reload banner (signed in, signed out -> sign in, and while signed out); unsaved editor draft flushes before Reload (failure tone only on flush error); 401 signs out", async () => {
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await page.send("Network.enable");
     try {
-      // 1. Stale build on lazy view (Sites): block JS chunks + flip server build -> ONE Reload banner -> unblock + click Reload -> lands on /sites.
-      currentBuild = "1111111111111111";
+      // 1. Stale build on lazy view (Sites) while signed in: calm info tone + ONE Reload -> lands on /sites.
+      simulatedUpgradeHash = null;
       await page.go(`${origin}/`);
       expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
 
-      currentBuild = "2222222222222222";
+      simulatedUpgradeHash = "upg11111";
       await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
       await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Sites").click()`);
 
@@ -625,11 +672,19 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
           page.evaluate<boolean>(`document.querySelectorAll("[data-update-reload='1']").length === 1 && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
         ),
       ).toBe(true);
-      // Verify strictly ONE Reload button and zero auto-reload (still same window load).
-      const reloadCount = await page.evaluate<number>(`[...document.querySelectorAll("button")].filter(b => b.textContent.trim() === "Reload").length`);
-      expect(reloadCount).toBe(1);
+      // Verify calm `info` tone (NOT failure/red) and strictly ONE Reload button.
+      const bannerInfo = await page.evaluate<{ isInfo: boolean; isFailure: boolean; reloadCount: number }>(`(() => {
+        const b = document.querySelector("[data-update-reload='1'] .banner");
+        return {
+          isInfo: b?.classList.contains("info") === true,
+          isFailure: b?.classList.contains("failure") === true,
+          reloadCount: [...document.querySelectorAll("button")].filter(x => x.textContent.trim() === "Reload").length,
+        };
+      })()`);
+      expect(bannerInfo).toEqual({ isInfo: true, isFailure: false, reloadCount: 1 });
 
-      // Unblock JS and click Reload -> browser reloads and lands on /sites.
+      // Unblock JS, restore served page, and click Reload -> browser reloads and lands on /sites.
+      simulatedUpgradeHash = null;
       await page.send("Network.setBlockedURLs", { urls: [] });
       await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Reload").click()`);
       expect(
@@ -638,7 +693,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
         ),
       ).toBe(true);
 
-      // 2. Unsaved editor draft preserved across SH22 Reload!
+      // 2. Unsaved editor draft preserved across SH22 Reload (and switches to failure tone if PUT /draft fails)!
       await page.go(`${origin}/atoms/${subChildId}`);
       expect(
         await waitUntil(async () => {
@@ -647,14 +702,15 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
           return await evalInAppFrame<boolean>(page, `document.querySelector(".md-preview") !== null`);
         }),
       ).toBe(true);
+      const prevReadSrc = await shownFrameSrc(page);
       await page.press("Edit");
+      expect(await waitForNewShownFrame(page, prevReadSrc)).toBe(true);
       expect(
         await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") !== null`)),
       ).toBe(true);
 
-      // Type brand-new text (before the 500 ms draft debounce timer fires) and immediately trigger stale-build update via ⌘K chunk block!
       const uniqueText = "KEPT_BEFORE_UPDATE_RELOAD_98765";
-      currentBuild = "3333333333333333";
+      simulatedUpgradeHash = "upg22222";
       await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
       await evalInAppFrame(
         page,
@@ -664,15 +720,37 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
           document.execCommand("insertText", false, ${JSON.stringify(uniqueText)});
         })()`,
       );
-      // Trigger stale-build detection via clicking Search while editor is open with unsaved text.
       await page.evaluate(`document.querySelector('.side-search, button[aria-label^="Search"]')?.click()`);
       expect(
         await waitUntil(async () =>
-          page.evaluate<boolean>(`document.querySelector("[data-update-reload='1']") !== null && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
+          page.evaluate<boolean>(`document.querySelector("[data-update-reload='1'] .banner.info") !== null && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
         ),
       ).toBe(true);
 
-      // Unblock JS and click Reload -> reloadAfterUpdate() MUST flush the editor draft BEFORE location.reload()!
+      // First press Reload while PUT /draft fails inside the editor iframe -> holds reload and switches banner to `failure` tone!
+      await evalInAppFrame(
+        page,
+        `(() => {
+          window.__origFetch = window.fetch;
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.endsWith("/draft") && init?.method === "PUT") {
+              return new Response(JSON.stringify({ error: "store.busy" }), { status: 503, headers: { "content-type": "application/json" } });
+            }
+            return window.__origFetch(input, init);
+          };
+        })()`,
+      );
+      await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Reload").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelector("[data-update-reload='1'] .banner.failure") !== null && document.body.textContent.includes("couldn’t be kept")`),
+        ),
+      ).toBe(true);
+
+      // Restore iframe fetch, unblock network, restore served page, and press Reload -> flushes draft and reloads cleanly!
+      await evalInAppFrame(page, `if (window.__origFetch) window.fetch = window.__origFetch;`);
+      simulatedUpgradeHash = null;
       await page.send("Network.setBlockedURLs", { urls: [] });
       await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Reload").click()`);
       expect(
@@ -680,20 +758,17 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
           page.evaluate<boolean>(`document.querySelector("[data-update-reload='1']") === null && location.pathname.includes("${subChildId}")`),
         ),
       ).toBe(true);
-      // Verify the server received and kept the draft text!
       const keptDraft = await atom.kernel.reading(tx => tx.getDraft(adaId, subChildId, "@avioos/editor"));
       expect(keptDraft).not.toBeNull();
       expect(keptDraft!.text).toContain(uniqueText);
 
       // 3. Expired session (401) on chunk failure -> normal sign-in screen, NOT Reload!
-      // Block /api/v1/watch before loading Home so the test exercises classifyChunkFailure()'s 401 path deterministically without racing live watch 4401.
       await page.send("Network.setBlockedURLs", { urls: ["*/api/v1/watch*"] });
       await page.go(`${origin}/`);
       expect(await page.until(`document.querySelector("h1.home-title") !== null && [...document.querySelectorAll(".side-place")].some(b => b.textContent.includes("Waiting"))`)).toBe(true);
       await atom.kernel.transaction(tx => endAllOf(tx, adaId, "test ended"));
       await page.send("Network.setBlockedURLs", { urls: ["*.js", "*/api/v1/watch*"] });
       await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.includes("Waiting")).click()`);
-      // Wait until remoteSignOut fires (side-bar unmounts) with ZERO update-reload banner, then unblock JS so SignIn renders.
       expect(await page.until(`document.querySelector(".side-bar") === null`)).toBe(true);
       expect(await page.evaluate<boolean>(`document.querySelector("[data-update-reload='1']") === null`)).toBe(true);
       await page.send("Network.setBlockedURLs", { urls: [] });
@@ -706,7 +781,66 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
           })()`),
         ),
       ).toBe(true);
+
+      // 4. Signed-out page opened BEFORE update -> server updated -> user signs in on that SAME page -> opens Atoms -> calm info Reload!
+      simulatedUpgradeHash = null;
+      await page.go(`${origin}/`);
+      await showPasswordSignIn(page);
+      // Server upgrades while user sits on the signed-out page.
+      simulatedUpgradeHash = "upg33333";
+      await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
+      await page.evaluate(`(() => {
+        const set = (el, v) => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        const [u, p] = document.querySelectorAll("input");
+        set(u, ${JSON.stringify(ADA.name)});
+        set(p, ${JSON.stringify(ADA.password)});
+        document.querySelector('button[type="submit"]').click();
+      })()`);
+      expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
+      await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Atoms").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelector("[data-update-reload='1'] .banner.info") !== null && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
+        ),
+      ).toBe(true);
+      simulatedUpgradeHash = null;
+      await page.send("Network.setBlockedURLs", { urls: [] });
+      await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Reload").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`location.pathname.startsWith("/atoms") && document.querySelector("[data-update-reload='1']") === null && document.querySelector(".atoms-explorer, .atoms-list-pane") !== null`),
+        ),
+      ).toBe(true);
+
+      // 5. Lazy chunk fails while STILL signed out after an update -> calm info Reload (not dead-end Try again) -> Reload recovers Sign in!
+      await atom.kernel.transaction(tx => endAllOf(tx, adaId, "test signed out"));
+      simulatedUpgradeHash = null;
+      // Load entry shell while /api/v1/me is momentarily unreachable so the lazy SignIn chunk is not fetched yet.
+      await page.send("Network.setBlockedURLs", { urls: ["*/api/v1/me*"] });
+      await page.go(`${origin}/`);
+      expect(await page.until(`document.querySelector("main.unreached") !== null && document.body.textContent.includes("Try again")`)).toBe(true);
+      // Now simulate server upgrade while still signed out: unblock /api/v1/me, block lazy JS chunks, and retry -> SignIn chunk fails -> calm info Reload!
+      simulatedUpgradeHash = "upg44444";
+      await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
+      await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Try again").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelector("main.unreached .banner.info") !== null && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
+        ),
+      ).toBe(true);
+      simulatedUpgradeHash = null;
+      await page.send("Network.setBlockedURLs", { urls: [] });
+      await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Reload").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelector("main.unreached") === null && document.body.textContent.includes("Sign in")`),
+        ),
+      ).toBe(true);
     } finally {
+      simulatedUpgradeHash = null;
       await page.send("Network.setBlockedURLs", { urls: [] }).catch(() => {});
     }
   }, 45_000);
