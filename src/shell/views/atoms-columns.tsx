@@ -28,12 +28,29 @@ import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel, useProtected
 import { atomsOpen, chosenAtom, chosenId, me, notice, way, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, Empty, InfoIcon, Pane, Section, Waiting } from "../ui/components";
 import { EmptyView } from "../ui/empty-view";
-import { AtomKindIcon } from "../ui/icons";
+import {
+  clearSelection,
+  consumeLongPress,
+  endLongPress,
+  handleAtomsActionKey,
+  isMultiSelected,
+  moveLongPress,
+  noteAtomsContainerFocus,
+  openAtomMenu,
+  openBinPlace,
+  selectRange,
+  selectedIds,
+  startLongPress,
+  targetsForAction,
+  toggleMultiSelect,
+} from "../atoms-actions";
+import { AtomKindIcon, BinIcon, DotsIcon } from "../ui/icons";
 import { finePointer } from "../ui/layout";
 import { VirtualList } from "../ui/virtual-list";
 import { UpdateSheet, useSystemUpdate } from "../update-data";
 import { said } from "../words";
 import { AtomsBanners, AtomsBar, EmptyOf, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
+import { SelectionBar } from "./atoms-selection-bar";
 import { Inspector } from "./inspector";
 
 function chooseInColumn(depth: number, atom: AtomSeen, parentPath: readonly AtomSeen[]): void {
@@ -179,7 +196,11 @@ function ColumnKeyNav(
     event.preventDefault();
     if (isFolder(cur)) chooseInColumn(depth, cur, parentPath);
     else openAtom(cur, parentPath);
+    return;
   }
+
+  const targets = targetsForAction(cur, items, a => [...parentPath, a]);
+  handleAtomsActionKey(event, targets);
 }
 
 function FirstLevelColumn({ chosen }: { chosen?: AtomSeen }) {
@@ -268,6 +289,11 @@ function FirstLevelColumn({ chosen }: { chosen?: AtomSeen }) {
         </button>
       ) : null}
       {hasTooOld && update?.message ? <Banner tone="info">{update.message}</Banner> : null}
+      <hr class="bin-nav-sep" />
+      <button type="button" class="col-row" data-bin-nav="" onClick={openBinPlace}>
+        <BinIcon />
+        <span class="col-row-name">Bin</span>
+      </button>
       {updateOpen && update?.available ? (
         <UpdateSheet
           available={update.available}
@@ -454,15 +480,23 @@ function FolderColumn({
             ) : null
           }
           renderRow={(atom, idx) => {
-            const isSelected = activeId === atom.id;
+            const multi = isMultiSelected(atom.id);
+            const isSelected = selectedIds.value.size > 0 ? multi : activeId === atom.id;
             const isAncestor = !isSelected && ancestorInCol?.id === atom.id;
             const roving = idx === activeIdx || (activeIdx === -1 && idx === 0);
             const dir = isFolder(atom);
             const locked = isProtectedFolder(atom, parent);
             const isDraft = drafts.has(atom.id);
+            const openRowMenu = (anchor: { x: number; y: number } | { el: HTMLElement }, returnFocus: HTMLElement | null) => {
+              if (!multi) {
+                clearSelection();
+                chooseInColumn(depth, atom, parentPath);
+              }
+              const targets = targetsForAction(atom, items, a => [...parentPath, a]);
+              openAtomMenu({ targets, anchor, returnFocus });
+            };
             return (
-              <button
-                type="button"
+              <div
                 class={`col-row${isSelected ? " selected" : isAncestor ? " ancestor" : ""}`}
                 role="option"
                 aria-selected={isSelected ? "true" : "false"}
@@ -471,7 +505,32 @@ function FolderColumn({
                 tabIndex={roving ? 0 : -1}
                 data-col-id={atom.id}
                 data-live-id={atom.id}
-                onClick={() => chooseInColumn(depth, atom, parentPath)}
+                onClick={ev => {
+                  if (consumeLongPress()) return;
+                  if (ev.metaKey || ev.ctrlKey) {
+                    ev.preventDefault();
+                    toggleMultiSelect(atom, activeId);
+                    return;
+                  }
+                  if (ev.shiftKey) {
+                    ev.preventDefault();
+                    selectRange(items, atom);
+                    return;
+                  }
+                  clearSelection();
+                  chooseInColumn(depth, atom, parentPath);
+                }}
+                onContextMenu={ev => {
+                  ev.preventDefault();
+                  openRowMenu({ x: ev.clientX, y: ev.clientY }, ev.currentTarget as HTMLElement);
+                }}
+                onTouchStart={ev => {
+                  const el = ev.currentTarget as HTMLElement;
+                  startLongPress(ev, (x, y) => openRowMenu({ x, y }, el));
+                }}
+                onTouchMove={moveLongPress}
+                onTouchEnd={endLongPress}
+                onTouchCancel={endLongPress}
                 onDblClick={() => {
                   if (!dir) openAtom(atom, parentPath);
                 }}
@@ -482,8 +541,20 @@ function FolderColumn({
                 </span>
                 {locked ? <span class="col-row-tag">Protected</span> : null}
                 {isDraft ? <span class="tree-draft">Draft</span> : null}
+                <button
+                  type="button"
+                  class="row-dots-btn"
+                  aria-label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
+                  tabIndex={-1}
+                  onClick={ev => {
+                    ev.stopPropagation();
+                    openRowMenu({ el: ev.currentTarget as HTMLElement }, ev.currentTarget as HTMLElement);
+                  }}
+                >
+                  <DotsIcon />
+                </button>
                 {dir ? <Chevron /> : null}
-              </button>
+              </div>
             );
           }}
         />
@@ -561,20 +632,29 @@ export function AtomsColumns() {
   });
 
   const panelOpen = columnsInfoOpen.value;
+  const selSet = selectedIds.value;
+  const lastFolder = folderPath.at(-1);
+  const lastFolderAtoms = lastFolder ? (getFolderEntry(lastFolder.id)?.atoms ?? []) : [];
+  const selectedTargets =
+    selSet.size >= 2
+      ? lastFolderAtoms.filter(a => selSet.has(a.id)).map(a => ({ atom: a, path: [...folderPath, a] }))
+      : [];
   return (
     <>
       <AtomsBar
         path={folderPath}
         canMake={making.may}
         onMake={making.open}
+        onMakeFile={making.openFile}
         protectedAction={protectedAction}
         infoActive={panelOpen}
         onToggleInfo={() => (columnsInfoOpen.value = !columnsInfoOpen.value)}
       />
       <AtomsBanners />
       {anyTooMany ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
+      <SelectionBar targets={selectedTargets} />
       {making.sheet}
-      <div class="atoms-columns">
+      <div class="atoms-columns" onFocusIn={noteAtomsContainerFocus}>
         <div class={panelOpen ? "columns" : "columns full"} ref={columnsRef} tabIndex={-1} data-main="last">
           {top ? null : (
             <Pane id="column:top" label="Atoms" class="column">

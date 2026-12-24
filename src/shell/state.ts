@@ -81,6 +81,8 @@ export const chosenId = signal<string | null>(null);
 export const chosenAtom = signal<AtomSeen | null>(null);
 /** UX1, SC1: true when Atoms is showing the Open reading/editing surface (tree hidden / phone reading). */
 export const atomsOpen = signal(false);
+/** MK7, UX9: true when Atoms is showing the Bin place (`/atoms/bin`). */
+export const atomsBin = signal(false);
 /** Atom ID deleted remotely while actively editing in an embedded frame (keep frame open with warning banner). */
 export const deletedWhileEditing = signal<string | null>(null);
 /** Atom ID whose revision changed remotely while shown for reading past the auto-reload window or after frame interaction. */

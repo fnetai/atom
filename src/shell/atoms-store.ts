@@ -94,12 +94,26 @@ export const columnsInfoOpen = signal(true);
 export const draftIds = signal<Set<string>>(new Set());
 /** Current right-pane state for Explorer / Open / PhoneRead. */
 export const contentState = signal<ExplorerContentState>({ kind: "idle" });
+/** Chosen atom ID currently being located across light pages (up to 10 pages on reload / direct link). */
+export const searchingChosen = signal<string | null>(null);
 /** Atom ID that was deleted remotely while the user is actively editing it (keep frame open so text can be copied). */
 export { changedWhileReading, deletedWhileEditing, pendingFocusChosen, pendingFocusViewBtn };
 
 /** Requests the mounted Atoms view to move keyboard focus to the chosen row once rendered. */
 export function requestFocusChosen(): void {
   pendingFocusChosen.value = true;
+}
+
+/** Explicitly opens the trailing Information panel (used by the "About" menu item). */
+export function openInfoPanel(): void {
+  if (atomsView.value === "columns" && !atomsOpen.value) {
+    columnsInfoOpen.value = true;
+  } else if (atomsView.value === "list" && !atomsOpen.value) {
+    infoChoice.value = true;
+    infoOpen.value = true;
+  } else {
+    infoOpen.value = true;
+  }
 }
 
 /** True whenever the requested sort order is anything other than the store's native Name ascending order. */
@@ -167,6 +181,7 @@ export function clearWalkTimers(): void {
   if (walkTimer !== null) {
     clearTimeout(walkTimer);
     walkTimer = null;
+    walkTargetId = null;
   }
   if (walkWaitTimer !== null) {
     clearTimeout(walkWaitTimer);
@@ -221,6 +236,7 @@ export function resetAtomsStore(): void {
   changedWhileReading.value = null;
   pendingFocusChosen.value = false;
   pendingFocusViewBtn.value = null;
+  searchingChosen.value = null;
   contentState.value = { kind: "idle" };
   bumpFolders();
 }
@@ -329,6 +345,80 @@ export function syncChosenFromCache(): AtomSeen | null {
     chosenAtom.value = found;
   }
   return chosenAtom.value;
+}
+
+let locateChosenSeq = 0;
+
+/**
+ * When `targetId` is chosen (e.g., restored from history on reload, or opened via direct link
+ * `/atoms/<file>`) and lies past page 1 of `folderId`:
+ * - Fetches `targetId` directly so Explorer can open its content immediately (or clears choice if gone).
+ * - Pages `folderId` forward up to `SORT_MAX_PAGES` (10 pages / 1,000 items) until `targetId` is found
+ *   so List/Columns/Tiles/Explorer select, scroll to, and focus the row (and Previous/Next work).
+ * - Sets `searchingChosen` while locating so `useAtomsPlaceFocus` waits cleanly for the row.
+ */
+export async function ensureChosenInFolder(folderId: string, targetId: string): Promise<void> {
+  if (targetId === folderId) return;
+  const existing = folderMap.get(folderId);
+  if (existing !== undefined && existing.atoms.some(a => a.id === targetId)) {
+    syncChosenFromCache();
+    return;
+  }
+  const mySeq = ++locateChosenSeq;
+  const myStoreGen = storeGen;
+  searchingChosen.value = targetId;
+
+  // Fetch the chosen atom directly in parallel so Explorer shows it immediately without waiting for page N.
+  const directFetch =
+    chosenAtom.value?.id === targetId
+      ? Promise.resolve<AtomSeen | null | "error">(chosenAtom.value)
+      : api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(targetId)}`, { passive: true }).then(res => {
+          if (res.ok && res.data !== null) return res.data;
+          if (res.status === 404 || res.status === 403) return null;
+          return "error" as const;
+        });
+
+  void directFetch.then(got => {
+    if (storeGen !== myStoreGen || chosenId.value !== targetId) return;
+    if (got === null) {
+      chosenId.value = null;
+      chosenAtom.value = null;
+      replaceStepState({ chosen: null });
+      if (searchingChosen.value === targetId) searchingChosen.value = null;
+      return;
+    }
+    if (got !== "error") {
+      chosenAtom.value = got;
+      syncDocumentTitle();
+      if (atomsOpen.value || (atomsWide.value && atomsView.value === "explorer")) {
+        scheduleExplorerContent(got, true);
+      }
+    }
+  });
+
+  try {
+    await ensureFolderLoaded(folderId);
+    if (storeGen !== myStoreGen || locateChosenSeq !== mySeq || chosenId.value !== targetId) return;
+    const direct = await directFetch;
+    if (direct === null || storeGen !== myStoreGen || locateChosenSeq !== mySeq || chosenId.value !== targetId) return;
+
+    while (storeGen === myStoreGen && locateChosenSeq === mySeq && chosenId.value === targetId) {
+      const entry = folderMap.get(folderId);
+      if (entry === undefined) break;
+      if (entry.atoms.some(a => a.id === targetId)) {
+        syncChosenFromCache();
+        break;
+      }
+      if (entry.next === null || entry.pagesLoaded >= SORT_MAX_PAGES || entry.failed !== null || entry.moreError !== null) {
+        break;
+      }
+      await loadMoreFolder(folderId);
+    }
+  } finally {
+    if (locateChosenSeq === mySeq && searchingChosen.value === targetId) {
+      searchingChosen.value = null;
+    }
+  }
 }
 
 type ChildrenPage = { atoms: AtomSeen[]; next: string | null; error?: string };

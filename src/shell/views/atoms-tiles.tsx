@@ -24,10 +24,26 @@ import { nameOf } from "../names";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel, useProtectedChildren } from "../protected";
 import { chosenId, notice, way, type AtomSeen } from "../state";
 import { Banner, Button, Empty, Waiting } from "../ui/components";
-import { AtomKindIcon } from "../ui/icons";
+import {
+  clearSelection,
+  consumeLongPress,
+  endLongPress,
+  handleAtomsActionKey,
+  isMultiSelected,
+  moveLongPress,
+  noteAtomsContainerFocus,
+  openAtomMenu,
+  selectRange,
+  selectedIds,
+  startLongPress,
+  targetsForAction,
+  toggleMultiSelect,
+} from "../atoms-actions";
+import { AtomKindIcon, DotsIcon } from "../ui/icons";
 import { saidWhen } from "../when";
 import { said } from "../words";
 import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
+import { SelectionBar } from "./atoms-selection-bar";
 
 export function AtomsTiles() {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -123,11 +139,6 @@ export function AtomsTiles() {
     } else if (event.key === "End") {
       event.preventDefault();
       focusTile(atoms.length - 1);
-    } else if (event.key === "Backspace") {
-      if (path.length > 0) {
-        event.preventDefault();
-        up({ place: "atoms", id: above?.id ?? null });
-      }
     } else if (event.key === " ") {
       event.preventDefault();
       selectAtom(cur, { parentPath: path });
@@ -136,6 +147,9 @@ export function AtomsTiles() {
       event.preventDefault();
       if (isFolder(cur)) enterFolder(cur, path);
       else openAtom(cur, path);
+    } else {
+      const targets = targetsForAction(cur, atoms, a => [...path, a]);
+      handleAtomsActionKey(event, targets);
     }
   };
 
@@ -160,11 +174,16 @@ export function AtomsTiles() {
     },
   });
 
+  const selSet = selectedIds.value;
+  const selectedTargets =
+    selSet.size >= 2 ? atoms.filter(a => selSet.has(a.id)).map(a => ({ atom: a, path: [...path, a] })) : [];
+
   return (
     <>
-      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} protectedAction={protectedAction} />
+      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} onMakeFile={making.openFile} protectedAction={protectedAction} />
       <AtomsBanners />
       {showTooManySortNotice(entry) ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
+      <SelectionBar targets={selectedTargets} />
       {making.sheet}
       <div class="atoms-body-split">
         <div
@@ -173,8 +192,9 @@ export function AtomsTiles() {
           tabIndex={-1}
           data-main=""
           data-print=""
+          onFocusIn={noteAtomsContainerFocus}
           onKeyDown={ev => {
-            if (ev.target === scrollRef.current && ev.key === "Backspace" && path.length > 0) {
+            if (ev.target === scrollRef.current && ev.key === "ArrowLeft" && path.length > 0) {
               ev.preventDefault();
               up({ place: "atoms", id: above?.id ?? null });
             }
@@ -204,16 +224,24 @@ export function AtomsTiles() {
             <>
               <div class="atoms-tiles-grid" role="listbox" aria-label={title} onKeyDown={onKeyDown}>
                 {atoms.map((atom: AtomSeen, idx: number) => {
-                  const selected = activeId === atom.id;
+                  const multi = isMultiSelected(atom.id);
+                  const selected = selSet.size > 0 ? multi : activeId === atom.id;
                   const roving = idx === activeIdx || (activeIdx === -1 && idx === 0);
                   const isDir = isFolder(atom);
                   const when = atom.updated_at ? saidWhen(atom.updated_at) : "";
                   const isDraft = drafts.has(atom.id);
+                  const openTileMenu = (anchor: { x: number; y: number } | { el: HTMLElement }, returnFocus: HTMLElement | null) => {
+                    if (!multi) {
+                      clearSelection();
+                      selectAtom(atom, { parentPath: path });
+                    }
+                    const targets = targetsForAction(atom, atoms, a => [...path, a]);
+                    openAtomMenu({ targets, anchor, returnFocus });
+                  };
                   return (
-                    <button
+                    <div
                       key={atom.id}
-                      type="button"
-                      class={selected ? "atom-tile selected" : "atom-tile"}
+                      class={selected ? "atom-tile tile-card selected" : "atom-tile tile-card"}
                       role="option"
                       aria-selected={selected ? "true" : "false"}
                       aria-posinset={idx + 1}
@@ -221,7 +249,32 @@ export function AtomsTiles() {
                       tabIndex={roving ? 0 : -1}
                       data-tile-id={atom.id}
                       data-live-id={atom.id}
-                      onClick={() => selectAtom(atom, { parentPath: path })}
+                      onClick={ev => {
+                        if (consumeLongPress()) return;
+                        if (ev.metaKey || ev.ctrlKey) {
+                          ev.preventDefault();
+                          toggleMultiSelect(atom, activeId);
+                          return;
+                        }
+                        if (ev.shiftKey) {
+                          ev.preventDefault();
+                          selectRange(atoms, atom);
+                          return;
+                        }
+                        clearSelection();
+                        selectAtom(atom, { parentPath: path });
+                      }}
+                      onContextMenu={ev => {
+                        ev.preventDefault();
+                        openTileMenu({ x: ev.clientX, y: ev.clientY }, ev.currentTarget as HTMLElement);
+                      }}
+                      onTouchStart={ev => {
+                        const el = ev.currentTarget as HTMLElement;
+                        startLongPress(ev, (x, y) => openTileMenu({ x, y }, el));
+                      }}
+                      onTouchMove={moveLongPress}
+                      onTouchEnd={endLongPress}
+                      onTouchCancel={endLongPress}
                       onDblClick={() => {
                         if (isDir) enterFolder(atom, path);
                         else openAtom(atom, path);
@@ -230,12 +283,24 @@ export function AtomsTiles() {
                       <span class="atom-tile-well">
                         <AtomKindIcon kind={iconKindOf(atom, folder ?? undefined)} large />
                         {isDraft ? <span class="tile-draft">Draft</span> : null}
+                        <button
+                          type="button"
+                          class="row-dots-btn tile-dots-btn"
+                          aria-label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
+                          tabIndex={-1}
+                          onClick={ev => {
+                            ev.stopPropagation();
+                            openTileMenu({ el: ev.currentTarget as HTMLElement }, ev.currentTarget as HTMLElement);
+                          }}
+                        >
+                          <DotsIcon />
+                        </button>
                       </span>
                       <span class="atom-tile-name">
                         <bdi dir="auto">{plainShown(nameOf(atom, underUserDirs))}</bdi>
                       </span>
                       {when ? <span class="atom-tile-meta">{when}</span> : null}
-                    </button>
+                    </div>
                   );
                 })}
               </div>

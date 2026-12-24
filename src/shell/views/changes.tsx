@@ -203,8 +203,8 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
   );
 }
 
-/** MK7: `atom`, whose way is `path`, deleted with all below it. */
-export function DeleteSheet({ atom, path, onClose }: { atom: AtomSeen; path: readonly AtomSeen[]; onClose: () => void }) {
+/** MK7: `atom`, whose way is `path`, deleted permanently with all below it (fallback when Bin refuses). */
+export function DeleteSheet({ atom, path, reason, onClose }: { atom: AtomSeen; path: readonly AtomSeen[]; reason?: string; onClose: () => void }) {
   const below = useFirstPage(atom.id);
   // The list it is in, for the row that takes its place (MK9), where that list was not drawn (a link).
   const beside = useFirstPage(path.at(-2)?.id ?? null);
@@ -239,7 +239,12 @@ export function DeleteSheet({ atom, path, onClose }: { atom: AtomSeen; path: rea
   if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;
   return (
     <Sheet title={`Delete “${name}”?`} shown cancel={failure?.final ? "OK" : "Cancel"} primary={failure?.final ? undefined : { label: failure?.retry ? "Try again" : "Delete", danger: true, onClick: () => void del(), busy, disabled: below === null }} onClose={onClose}>
-      {failure?.final ? null : <p class="sheet-words">{words}</p>}
+      {failure?.final ? null : (
+        <>
+          {reason ? <p class="sheet-words">{reason}</p> : null}
+          <p class="sheet-words">{words}</p>
+        </>
+      )}
       {failure !== null ? (
         <p class="sheet-line failure" role="alert">
           {failure.text}
@@ -319,7 +324,14 @@ export function useActions(atom: AtomSeen, path: readonly AtomSeen[], changeable
       ) : null,
     danger: mayMove ? (
       <List label="Delete" inset>
-        <Row liveId="inspector:delete" title="Delete" action="danger" onClick={() => setOpen("delete")} />
+        <Row
+          liveId="inspector:delete"
+          title="Move to Bin"
+          action="danger"
+          onClick={() => {
+            void import("../atoms-actions").then(m => m.executeMoveToBin([{ atom, path }]));
+          }}
+        />
       </List>
     ) : null,
     sheets:

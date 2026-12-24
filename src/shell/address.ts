@@ -12,7 +12,7 @@ import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { atomsWide } from "./ui/layout";
-import { activity, activityTitle, asking, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, inspecting, looking, me, notice, opened, pendingFocusChosen, place, scrollTo, seeking, site, tries, vaultSecret, way, youAgent, youAgentTitle, type ActivityTab, type AtomSeen } from "./state";
+import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, inspecting, looking, me, notice, opened, pendingFocusChosen, place, scrollTo, seeking, site, tries, vaultSecret, way, youAgent, youAgentTitle, type ActivityTab, type AtomSeen } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 
 /** A view an address says. */
@@ -20,7 +20,7 @@ export type View =
   | { place: "home" }
   | { place: "you"; agent?: string | null }
   | { place: "waiting"; id: string | null }
-  | { place: "atoms"; id: string | null }
+  | { place: "atoms"; id: string | null; bin?: boolean }
   | { place: "sites"; id: string | null }
   | { place: "activity"; tab: ActivityTab; id: string | null }
   | { place: "vault"; name: string | null };
@@ -95,7 +95,10 @@ export function viewOf(path: string): View | null {
   if (parts.length === 1) return { place: kind, id: null };
   try {
     const id = decodeURIComponent(parts[1]!);
-    return id === "" ? null : { place: kind, id };
+    if (id === "") return null;
+    // MK7, UX9: `/atoms/bin` is reserved for the Bin place (kernel `newId()` is always 12 chars and can never equal "bin").
+    if (kind === "atoms" && id === "bin") return { place: "atoms", id: null, bin: true };
+    return { place: kind, id };
   } catch {
     return null;
   }
@@ -112,6 +115,7 @@ export function addressOf(view: View): string {
     return view.id === null ? "/activity" : `/activity/runs/${encodeURIComponent(view.id)}`;
   }
   if (view.place === "vault") return view.name === null ? "/vault" : `/vault/${encodeURIComponent(view.name)}`;
+  if (view.place === "atoms" && view.bin === true) return "/atoms/bin";
   if (view.place === "atoms" && view.id !== null && view.id === me.value?.directory && isMineOnly()) return "/atoms";
   return view.id === null ? `/${view.place}` : `/${view.place}/${encodeURIComponent(view.id)}`;
 }
@@ -119,7 +123,7 @@ export function addressOf(view: View): string {
 /** The view shown now. */
 export function here(): View {
   if (place.value === "waiting") return { place: "waiting", id: activeAsk.value !== null ? waitingId(activeAsk.value) : null };
-  if (place.value === "atoms") return { place: "atoms", id: way.value.at(-1)?.id ?? null };
+  if (place.value === "atoms") return atomsBin.value ? { place: "atoms", id: null, bin: true } : { place: "atoms", id: way.value.at(-1)?.id ?? null };
   if (place.value === "sites") return { place: "sites", id: site.value?.id ?? null };
   if (place.value === "activity") return { place: "activity", tab: activity.value.tab, id: activity.value.id };
   if (place.value === "vault") return { place: "vault", name: vaultSecret.value };
@@ -269,13 +273,17 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
   notice.value = null;
   if (view?.place !== "home") chosenApp.value = null;
   const leavingOpen = atomsOpen.value && step.open !== true;
-  if (view?.place !== "atoms") {
+  if (view?.place !== "atoms" || view.bin === true) {
     chosenId.value = null;
     chosenAtom.value = null;
     atomsOpen.value = false;
     changedWhileReading.value = null;
     pendingFocusChosen.value = false;
-  } else if (
+  }
+  atomsBin.value = view?.place === "atoms" && view.bin === true;
+  if (
+    view?.place === "atoms" &&
+    view.bin !== true &&
     atomsWide.value &&
     step.open !== true &&
     step.about !== true &&
@@ -285,7 +293,7 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
   ) {
     // Desktop/tablet reload, Back/Forward, or leaving Open: move keyboard focus into the active Atoms view.
     pendingFocusChosen.value = true;
-  } else if (focus) {
+  } else if (view?.place === "atoms" && view.bin !== true && focus) {
     // Explicit title-focusing navigation (breadcrumb click, live step-up, sidebar Atoms): do not retain stale row focus.
     pendingFocusChosen.value = false;
   }
@@ -450,11 +458,13 @@ export function syncDocumentTitle(): void {
                 : "You"
             : place.value === "sites"
               ? (site.value?.name ?? "Sites")
-              : atomsOpen.value && chosenAtom.value !== null
-                ? nameOf(chosenAtom.value)
-                : last === undefined
-                  ? "Atoms"
-                  : nameOf(last);
+              : atomsBin.value
+                ? "Bin"
+                : atomsOpen.value && chosenAtom.value !== null
+                  ? nameOf(chosenAtom.value)
+                  : last === undefined
+                    ? "Atoms"
+                    : nameOf(last);
   document.title = `${name} – avioos`;
 }
 

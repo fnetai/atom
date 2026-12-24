@@ -30,11 +30,28 @@ import { atomsOrder, showSystemAtoms } from "../prefs";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../protected";
 import { chosenAtom, chosenId, embeddedExplorerActive, way, type AtomSeen } from "../state";
 import { Banner, Button, Waiting } from "../ui/components";
-import { AtomKindIcon } from "../ui/icons";
+import {
+  clearSelection,
+  consumeLongPress,
+  endLongPress,
+  handleAtomsActionKey,
+  isMultiSelected,
+  moveLongPress,
+  noteAtomsContainerFocus,
+  openAtomMenu,
+  openBinPlace,
+  selectRange,
+  selectedIds,
+  startLongPress,
+  targetsForAction,
+  toggleMultiSelect,
+} from "../atoms-actions";
+import { AtomKindIcon, BinIcon, DotsIcon } from "../ui/icons";
 import { explorerCanSplit, finePointer } from "../ui/layout";
 import { VirtualList } from "../ui/virtual-list";
 import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 import { AtomsContent } from "./atoms-content";
+import { SelectionBar } from "./atoms-selection-bar";
 
 interface TreeAtomNode {
   kind: "atom";
@@ -367,7 +384,12 @@ export function AtomsExplorer() {
       } else if (!isProtectedFolder(cur.atom, cur.parent)) {
         openAtom(cur.atom, cur.path.slice(0, -1));
       }
+      return;
     }
+    const orderedAtoms = atomEntries.map(n => n.atom);
+    const pathFor = (a: AtomSeen) => atomEntries.find(n => n.atom.id === a.id)?.path ?? cur.path;
+    const targets = targetsForAction(cur.atom, orderedAtoms, pathFor);
+    handleAtomsActionKey(event, targets);
   };
 
   const folderPath = activeFolderPath(path);
@@ -482,11 +504,21 @@ export function AtomsExplorer() {
     }
   };
 
+  const selCount = selectedIds.value.size;
+  const orderedAtoms = useMemo(() => atomEntries.map(n => n.atom), [atomEntries]);
+  const pathForTreeAtom = (a: AtomSeen): readonly AtomSeen[] => atomEntries.find(n => n.atom.id === a.id)?.path ?? [a];
+  const selectedTargets = useMemo(() => {
+    if (selCount < 2) return [];
+    const set = selectedIds.value;
+    return atomEntries.filter(n => set.has(n.atom.id)).map(n => ({ atom: n.atom, path: n.path }));
+  }, [atomEntries, selCount, selectedIds.value]);
+
   return (
     <>
-      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} protectedAction={protectedAction} />
+      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} onMakeFile={making.openFile} protectedAction={protectedAction} />
       <AtomsBanners />
       {tooManyFolder ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
+      <SelectionBar targets={selectedTargets} />
       {making.sheet}
       <div class={canSplit ? "atoms-explorer" : "atoms-explorer narrow-split"}>
         {!treeHidden && !canSplit ? (
@@ -498,6 +530,7 @@ export function AtomsExplorer() {
             tabIndex={-1}
             class={canSplit ? "explorer-tree-pane" : "explorer-tree-pane overlay"}
             aria-label="Folders and files"
+            onFocusIn={noteAtomsContainerFocus}
           >
             {lv === null || (rootEntry?.loading === true && nodes.length === 0) ? (
               <Waiting />
@@ -516,6 +549,16 @@ export function AtomsExplorer() {
                 onNearEnd={onTreeNearEnd}
                 onVisibleRangeChange={onTreeVisibleRangeChange}
                 onKeyDown={onTreeKeyDown}
+                footer={
+                  <>
+                    <hr class="bin-nav-sep" />
+                    <button type="button" class="tree-row tree-bin-row" data-bin-nav="" onClick={openBinPlace}>
+                      <span class="tree-twisty-spacer" aria-hidden="true" />
+                      <BinIcon />
+                      <span class="tree-name">Bin</span>
+                    </button>
+                  </>
+                }
                 renderRow={(node, idx) => {
                   if (node.kind === "loading") {
                     return (
@@ -540,9 +583,18 @@ export function AtomsExplorer() {
                       </div>
                     );
                   }
-                  const selected = activeId === node.atom.id;
+                  const multi = isMultiSelected(node.atom.id);
+                  const selected = selCount > 0 ? multi : activeId === node.atom.id;
                   const roving = idx === activeIdx || (activeIdx === -1 && idx === 0);
                   const underUserDirs = node.parent?.urn === "userdirs";
+                  const openRowMenu = (anchor: { x: number; y: number } | { el: HTMLElement }, returnFocus: HTMLElement | null) => {
+                    if (!multi) {
+                      clearSelection();
+                      selectAtom(node.atom, { parentPath: node.path.slice(0, -1) });
+                    }
+                    const targets = targetsForAction(node.atom, orderedAtoms, pathForTreeAtom);
+                    openAtomMenu({ targets, anchor, returnFocus });
+                  };
                   return (
                     <div
                       class={selected ? "tree-row selected" : "tree-row"}
@@ -556,11 +608,34 @@ export function AtomsExplorer() {
                       data-tree-id={node.atom.id}
                       data-live-id={node.atom.id}
                       style={{ paddingInlineStart: `calc(var(--space-2) + ${node.level - 1} * var(--space-4))` }}
-                      onClick={() => {
+                      onClick={ev => {
+                        if (consumeLongPress()) return;
+                        if (ev.metaKey || ev.ctrlKey) {
+                          ev.preventDefault();
+                          toggleMultiSelect(node.atom, activeId);
+                          return;
+                        }
+                        if (ev.shiftKey) {
+                          ev.preventDefault();
+                          selectRange(orderedAtoms, node.atom);
+                          return;
+                        }
+                        clearSelection();
                         selectAtom(node.atom, { immediate: true, parentPath: node.path.slice(0, -1) });
                         if (node.canExpand) toggleFolderExpanded(node.atom.id);
                         if (!canSplit && !isFolder(node.atom)) setNarrowTreeOpen(false);
                       }}
+                      onContextMenu={ev => {
+                        ev.preventDefault();
+                        openRowMenu({ x: ev.clientX, y: ev.clientY }, ev.currentTarget as HTMLElement);
+                      }}
+                      onTouchStart={ev => {
+                        const el = ev.currentTarget as HTMLElement;
+                        startLongPress(ev, (x, y) => openRowMenu({ x, y }, el));
+                      }}
+                      onTouchMove={moveLongPress}
+                      onTouchEnd={endLongPress}
+                      onTouchCancel={endLongPress}
                       onDblClick={() => {
                         if (!node.canExpand && !isProtectedFolder(node.atom, node.parent)) {
                           openAtom(node.atom, node.path.slice(0, -1));
@@ -581,6 +656,18 @@ export function AtomsExplorer() {
                         <bdi dir="auto">{plainShown(nameOf(node.atom, underUserDirs))}</bdi>
                       </span>
                       {node.isDraft ? <span class="tree-draft">Draft</span> : null}
+                      <button
+                        type="button"
+                        class="row-dots-btn"
+                        aria-label={`More actions for ${plainShown(nameOf(node.atom, underUserDirs))}`}
+                        tabIndex={-1}
+                        onClick={ev => {
+                          ev.stopPropagation();
+                          openRowMenu({ el: ev.currentTarget as HTMLElement }, ev.currentTarget as HTMLElement);
+                        }}
+                      >
+                        <DotsIcon />
+                      </button>
                     </div>
                   );
                 }}

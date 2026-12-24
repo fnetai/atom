@@ -1,0 +1,151 @@
+/* MK7, UX9, UX2, UX3, UX7: styles for the Bin place (/atoms/bin). */
+
+.atoms-bin-pane {
+  flex: 1;
+  min-width: 0;
+  background: var(--pane);
+  overflow-y: auto;
+  padding: var(--space-4) var(--space-5);
+}
+
+.atoms-bin-inner {
+  max-width: var(--readable);
+}
+
+.atoms-bin-section {
+  margin-bottom: var(--space-5);
+}
+
+.atoms-bin-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-bottom: var(--space-2);
+  border-bottom: var(--hairline) solid var(--line);
+  margin-bottom: var(--space-2);
+}
+
+.atoms-bin-section-title {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.atoms-bin-note {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-small);
+  color: var(--soft);
+}
+
+.atoms-bin-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.atoms-bin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--row);
+  padding: var(--space-2) 0;
+  border-bottom: var(--hairline) solid var(--line);
+}
+
+.atoms-bin-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.atoms-bin-row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.atoms-bin-row-name {
+  font-size: var(--text-control);
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.atoms-bin-row-meta {
+  font-size: var(--text-small);
+  color: var(--soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.atoms-bin-row-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.atoms-bin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--toolbar-control);
+  padding: 0 var(--space-3);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--pane);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-control);
+  cursor: pointer;
+}
+
+.atoms-bin-btn:hover:not(:disabled) {
+  background: var(--selected);
+}
+
+.atoms-bin-btn.danger {
+  color: var(--danger);
+}
+
+.atoms-bin-btn:disabled {
+  opacity: var(--disabled);
+  cursor: default;
+}
+
+.atoms-bin-btn:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+
+/* Divider setting Bin apart at the bottom of the first level / Explorer tree */
+.bin-nav-sep {
+  height: var(--hairline);
+  margin: var(--space-2) var(--space-2);
+  background: var(--line);
+  border: 0;
+}
+
+@media (max-width: 43.74em) {
+  .atoms-bin-pane {
+    padding: var(--space-4);
+  }
+  .atoms-bin-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+    padding: var(--space-3) 0;
+  }
+  .atoms-bin-row-actions {
+    justify-content: flex-start;
+  }
+}
