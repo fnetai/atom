@@ -62,15 +62,17 @@ export interface Opened {
   openedAt?: number;
 }
 
-export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "activity" | "vault" | "you";
+export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "activity" | "vault" | "you" | "settings";
 export type ActivityTab = "runs" | "triggers" | "agents" | "processes";
+export type YouEntryId = "account" | "sessions" | "agents" | "shares";
+export type SettingsEntryId = "updates" | "notifications" | "apps" | "storage" | "advanced";
 
 /** Whether Atom has said who is signed in, since the page was opened (UX5): until then no view is drawn. */
 export const told = signal(false);
 /** Atom could not be reached when it was asked who is signed in (UX5): said, with a way to try again. */
 export const unreached = signal(false);
 /** Who signed in, with their own directory (W15): null before, and after signing out. */
-export const me = signal<{ id: string; name: string; directory: string | null; recoveries?: boolean } | null>(null);
+export const me = signal<{ id: string; name: string; directory: string | null; admin?: boolean; recoveries?: boolean } | null>(null);
 /** The place shown. */
 export const place = signal<PlaceId>("home");
 /** The way through Atoms: each folder chosen from the roots down. */
@@ -109,6 +111,14 @@ export const vaultSecret = signal<string | null>(null);
 export const youAgent = signal<string | null>(null);
 /** AG4: plain-shown name of the open agent under You for `document.title`. */
 export const youAgentTitle = signal<string | null>(null);
+/** Part 6a: selected entry under You (`/you/<entry>`), null on `/you`. */
+export const youEntry = signal<YouEntryId | null>(null);
+/** Part 6a: selected entry under Settings (`/settings/<entry>`), null on `/settings`. */
+export const settingsEntry = signal<SettingsEntryId | null>(null);
+/** Part 6a: requests ListDetail to move keyboard focus to the active entry after reload or Back. */
+export const pendingFocusListDetail = signal(false);
+/** Part 6a: quiet update dot on Settings (administrators only while an update waits). */
+export const updateDot = signal(false);
 /** AG11: opens the global Stop all agents confirmation sheet (from You › Agents or ⌘K). */
 export const stopAllOpen = signal(false);
 /** On a phone, whether the last atom of the way is shown as its inspector rather than its children. */
@@ -248,6 +258,10 @@ export function forget(): void {
   vaultSecret.value = null;
   youAgent.value = null;
   youAgentTitle.value = null;
+  youEntry.value = null;
+  settingsEntry.value = null;
+  pendingFocusListDetail.value = false;
+  updateDot.value = false;
   stopAllOpen.value = false;
   inspecting.value = false;
   looking.value = false;

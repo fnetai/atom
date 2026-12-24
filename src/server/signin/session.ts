@@ -24,11 +24,12 @@ export async function signedIn(
   howNow: () => string = () => how,
   more: (who: Id, sessionDigest: string, tx: WriteTx) => object | Promise<object> = () => ({}),
   wayNow?: () => SessionWay | undefined,
+  label?: string,
 ): Promise<Response> {
   const { kernel } = gate;
   const made = await kernel.transaction(async tx => {
     const who = (await work(tx)) ?? user!;
-    const created = await makeSession(tx, who, howNow(), wayNow?.());
+    const created = await makeSession(tx, who, howNow(), wayNow?.(), label);
     const digest = String(created.session.urn).slice("session/".length);
     return { who, ...created, digest, name: (await tx.get(who))!.name, more: await more(who, digest, tx) };
   });

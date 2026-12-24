@@ -18,6 +18,7 @@ import { administrators, KEPT_OF_ADMINISTRATORS, nobodyCanSignIn, userNamed } fr
 import { addressKey, triesOf } from "../throttle";
 import { fromAtom, type Gate, overPlainHttp } from "./gate";
 import { signedIn } from "./session";
+import { sessionLabelFromUserAgent } from "./session-label";
 import { clearFirstWelcomes, staysAfterRecovery } from "./welcome";
 
 /** A38: the setup code is good for an hour. */
@@ -217,6 +218,6 @@ export const setUp = (gate: Gate): Handler => async req => {
       clearFirstWelcomes(gate);
       if (initialOwnerId !== null) gate.onOwnerSetup?.(initialOwnerId);
     }
-  }, undefined, async (who, _digest, tx) => (setup.for === undefined ? {} : { stays: await staysAfterRecovery(tx, who) }), () => ({ way_id: "password", way_at: pwAt }));
+  }, undefined, async (who, _digest, tx) => (setup.for === undefined ? {} : { stays: await staysAfterRecovery(tx, who) }), () => ({ way_id: "password", way_at: pwAt }), sessionLabelFromUserAgent(req.headers.get("user-agent")));
 };
 

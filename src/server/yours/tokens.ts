@@ -20,8 +20,8 @@ const TOKEN_DAYS = 90;
 export async function tokensOf(kernel: KernelReader, user: Id) {
   const off = (await kernel.get(user))?.doc.off === true;
   return (await everyOne(kernel, "tokens", user, TOKEN))
-    // AG5: an agent's keys are its agent's, listed with it.
-    .filter(token => !off && tokenEndedAt(token) === null && typeof token.doc.agent !== "string")
+    // AG5, SH10: an agent's keys are listed with its agent, and an app's opening token is internal to its frame.
+    .filter(token => !off && tokenEndedAt(token) === null && typeof token.doc.agent !== "string" && typeof token.doc.app !== "string")
     .map(shownToken);
 }
 

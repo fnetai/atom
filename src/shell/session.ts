@@ -153,6 +153,7 @@ export async function start(): Promise<void> {
   me.value = {
     ...answer.data.user,
     directory: answer.data.directory ?? null,
+    admin: answer.data.admin === true,
     ...(answer.data.recoveries === true ? { recoveries: true } : {}),
   };
   // OW11: signed-in user opening `/welcome` goes to Home; opening `/approve` stays on the approval door.

@@ -6,7 +6,7 @@ import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { onSignOutClean } from "./announce";
 import { api, type Answer } from "./api";
-import { me } from "./state";
+import { me, updateDot } from "./state";
 import type { ProofPayload } from "./vault-data";
 import { Banner } from "./ui/components";
 import { Sheet } from "./ui/sheet";
@@ -14,24 +14,42 @@ import { said } from "./words";
 import { ProofFields, proofIssueForCode, useProofState, type ProofIssue } from "./views/proof-fields";
 
 export interface SystemUpdateInfo {
-  available: { version: string; channel: string; changes: string } | null;
+  current?: string;
+  can_update?: boolean;
+  available?: { version: string; channel: string; changes: string } | null;
   notice?: "release.expired" | "system.too_old";
   message?: string;
   managed?: "homebrew";
 }
 
+export type UpdateLoadState = {
+  status: "loading" | "loaded" | "failed";
+  data: SystemUpdateInfo | null;
+};
+
 /** DI7, UX6: shell sentence-case wording for freshness lapse notice. */
 export const FRESHNESS_NOTICE_TEXT = "Cannot tell whether up to date.";
 
 const cachedUpdate = signal<SystemUpdateInfo | null>(null);
+const cachedStatus = signal<"idle" | "loading" | "loaded" | "failed">("idle");
+const updateAttempt = signal(0);
 let cachedForUser: string | null = null;
 let cachedDenied = false;
 
 onSignOutClean(() => {
   cachedUpdate.value = null;
+  cachedStatus.value = "idle";
+  updateAttempt.value = 0;
   cachedForUser = null;
   cachedDenied = false;
+  updateDot.value = false;
 });
+
+export function retrySystemUpdate(): void {
+  cachedDenied = false;
+  cachedStatus.value = "loading";
+  updateAttempt.value++;
+}
 
 export function fetchSystemUpdate(signal?: AbortSignal): Promise<Answer<SystemUpdateInfo>> {
   return api<SystemUpdateInfo>("/api/v1/system/update", { passive: true, signal });
@@ -41,19 +59,24 @@ export function postSystemUpdate(proof: ProofPayload): Promise<Answer<{ updated:
   return api("/api/v1/system/update", { method: "POST", body: proof });
 }
 
-/** Hook returning cached update availability for active administrators (null for non-admins or when current). */
-export function useSystemUpdate(enabled = true): SystemUpdateInfo | null {
+/** Hook returning cached update state (version for everyone, update details & quiet dot for administrators). */
+export function useSystemUpdateState(enabled = true): UpdateLoadState {
   const userId = me.value?.id ?? null;
+  const isAdmin = me.value?.admin === true;
+  const attempt = updateAttempt.value;
 
   useEffect(() => {
     if (userId === null) {
       cachedUpdate.value = null;
+      cachedStatus.value = "idle";
       cachedForUser = null;
       cachedDenied = false;
+      updateDot.value = false;
       return;
     }
     if (!enabled) return;
-    if (cachedForUser === userId && (cachedDenied || cachedUpdate.value !== null)) return;
+    if (cachedForUser === userId && (cachedDenied || cachedStatus.value === "loaded")) return;
+    cachedStatus.value = "loading";
     const ctrl = new AbortController();
     void fetchSystemUpdate(ctrl.signal).then(res => {
       if (ctrl.signal.aborted) return;
@@ -61,15 +84,30 @@ export function useSystemUpdate(enabled = true): SystemUpdateInfo | null {
       if (res.ok && res.data !== null) {
         cachedDenied = false;
         cachedUpdate.value = res.data;
+        cachedStatus.value = "loaded";
+        updateDot.value = isAdmin && res.data.available !== null && res.data.available !== undefined;
       } else {
         if (res.status === 403) cachedDenied = true;
         cachedUpdate.value = null;
+        cachedStatus.value = res.status === 403 ? "loaded" : "failed";
+        updateDot.value = false;
       }
     });
     return () => ctrl.abort();
-  }, [userId, enabled]);
+  }, [userId, isAdmin, enabled, attempt]);
 
-  return userId !== null && cachedForUser === userId ? cachedUpdate.value : null;
+  if (userId === null || cachedForUser !== userId) {
+    return { status: enabled ? "loading" : "loaded", data: null };
+  }
+  return {
+    status: cachedStatus.value === "failed" ? "failed" : cachedStatus.value === "loaded" ? "loaded" : "loading",
+    data: cachedUpdate.value,
+  };
+}
+
+/** Hook returning cached update availability (null while loading or when unavailable). */
+export function useSystemUpdate(enabled = true): SystemUpdateInfo | null {
+  return useSystemUpdateState(enabled).data;
 }
 
 /** DI9, DI10: modal sheet showing what changed (strictly as plain text) and applying an update with A27 proof (or Homebrew upgrade command when managed by Homebrew). */

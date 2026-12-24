@@ -1,0 +1,340 @@
+/* Part 6a: shared List-Detail layout for You and Settings (UX1, UX2, UX3, UX4, UX7). */
+
+.ld-split {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: var(--ld-list-portrait) minmax(0, 1fr);
+}
+@media (min-width: 62.5em) {
+  .ld-split {
+    grid-template-columns: var(--ld-list-width) minmax(0, 1fr);
+  }
+}
+
+.ld-list-pane {
+  background: var(--ground);
+  border-right: var(--hairline) solid var(--line);
+  padding: var(--space-4) var(--space-3);
+}
+
+.ld-detail-pane {
+  background: var(--pane);
+  /* Reserve scrollbar gutter only on the trailing edge so detail's left edge never shifts across entries. */
+  scrollbar-gutter: stable;
+}
+
+.ld-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.ld-entry {
+  width: 100%;
+  min-height: var(--row);
+  padding: var(--space-3);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  text-align: left;
+  cursor: pointer;
+}
+.ld-entry:hover {
+  background: color-mix(in srgb, var(--selected) 55%, transparent);
+}
+.ld-entry[aria-current="page"] {
+  background: var(--selected-row);
+}
+.ld-entry:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+
+.ld-entry-icon {
+  flex: none;
+  color: var(--soft);
+  padding-top: var(--space-1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ld-entry[aria-current="page"] .ld-entry-icon {
+  color: var(--accent-ink);
+}
+
+.ld-entry-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.ld-entry-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.ld-entry-title {
+  font-size: var(--text-body);
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.ld-entry[aria-current="page"] .ld-entry-title {
+  font-weight: 600;
+}
+
+.ld-entry-scope {
+  flex: none;
+  font-size: var(--text-caption);
+  color: var(--soft);
+  white-space: nowrap;
+}
+
+.ld-entry-state {
+  font-size: var(--text-small);
+  line-height: var(--line-height);
+  min-height: calc(var(--text-small) * var(--line-height));
+  color: var(--soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ld-entry-state.failed {
+  color: var(--danger);
+}
+
+/* Detail pane: strictly left-aligned (no centred column), max 720 px, identical left edge on every entry. */
+.ld-detail-inner {
+  width: 100%;
+  max-width: var(--ld-detail-max);
+  padding: var(--space-5) var(--space-5) var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.ld-detail-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.ld-detail-title-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.ld-detail-title {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: 600;
+  color: var(--ink);
+}
+.ld-detail-title:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: var(--space-1);
+  border-radius: var(--radius-small);
+}
+
+.ld-detail-scope {
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--soft);
+}
+
+.ld-detail-sentence {
+  margin: 0;
+  font-size: var(--text-body);
+  color: var(--soft);
+  line-height: var(--line-height);
+}
+
+/* Shared cards & rows inside You and Settings details */
+.ld-card-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.ld-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--ground);
+  border: var(--hairline) solid var(--line);
+}
+
+.ld-card-text {
+  flex: 1 1 10rem;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.ld-card-title {
+  font-size: var(--text-body);
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.ld-card-detail {
+  font-size: var(--text-small);
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+.ld-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--notice);
+  color: var(--accent-ink);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+
+.ld-link-row {
+  width: 100%;
+  min-height: var(--row);
+  padding: var(--space-3) var(--space-4);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius);
+  background: var(--ground);
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  text-align: left;
+  cursor: pointer;
+}
+.ld-link-row:hover {
+  background: var(--selected);
+}
+.ld-link-row:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+
+.ld-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ld-note {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+}
+
+.ld-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ld-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.ld-section-title {
+  margin: 0;
+  font-size: var(--text-small);
+  font-weight: 600;
+  color: var(--soft);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* Phone list & detail */
+.ld-phone-list-pane {
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.ld-phone-group {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  background: var(--pane);
+  border-radius: var(--radius);
+  overflow: hidden;
+  border: var(--hairline) solid var(--line);
+}
+
+.ld-phone-item + .ld-phone-item {
+  border-top: var(--hairline) solid var(--line);
+}
+
+.ld-phone-row {
+  width: 100%;
+  min-height: var(--row);
+  padding: var(--space-3) var(--space-4);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  text-align: left;
+  cursor: pointer;
+}
+.ld-phone-row:active {
+  background: var(--selected);
+}
+.ld-phone-row:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+
+.ld-phone-dot {
+  flex: none;
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.ld-phone-detail-pane {
+  background: var(--pane);
+}
+.ld-phone-detail-pane .ld-detail-inner {
+  padding: var(--space-4) var(--space-4) var(--space-6);
+}

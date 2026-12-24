@@ -14,7 +14,7 @@ import { DIRECTORY, isFolder } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
 import { apps, chosenApp, closeFind, focusApp, me, stopAllOpen, takeBeforeFind, type App } from "../state";
-import { ActivityIcon, AgentIcon, AtomsIcon, Banner, Button, Empty, FolderIcon, HomeIcon, IconButton, Mark, Row, SearchIcon, Section, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
+import { ActivityIcon, AgentIcon, AtomsIcon, Banner, Button, Empty, FolderIcon, HomeIcon, IconButton, Mark, Row, SearchIcon, Section, SettingsIcon, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
 import { AppIcon, BinIcon, CloseIcon, VaultIcon } from "../ui/icons";
 import { said } from "../words";
 import { asWords } from "../wording";
@@ -282,6 +282,7 @@ export function Find() {
     { key: "place:sites", title: "Sites", icon: <SitesIcon />, open: () => go({ place: "sites", id: null }) },
     { key: "place:activity", title: "Activity", icon: <ActivityIcon />, open: () => go({ place: "activity", tab: "runs", id: null }) },
     ...(canVault ? [{ key: "place:vault", title: "Vault", detail: "Secrets for flows", icon: <VaultIcon plain />, open: () => go({ place: "vault", name: null }) }] : []),
+    { key: "place:settings", title: "Settings", icon: <SettingsIcon />, open: () => go({ place: "settings", entry: null }) },
   ];
   for (const p of placeEntries) {
     if (folded === "" || foldLocal(p.title).includes(folded)) {

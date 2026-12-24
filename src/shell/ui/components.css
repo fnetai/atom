@@ -408,6 +408,28 @@
 .side-place[aria-current="page"] .side-badge {
   box-shadow: 0 0 0 0.125rem var(--pane);
 }
+.side-settings-wrap {
+  flex: none;
+  padding: var(--space-1) var(--space-3) 0;
+  display: flex;
+  flex-direction: column;
+}
+.side-dot {
+  flex: none;
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: 50%;
+  background: var(--accent);
+}
+.rail .side-dot {
+  position: absolute;
+  top: var(--space-2);
+  left: calc((var(--touch) - 1.375rem) / 2 + 1.125rem);
+  box-shadow: 0 0 0 0.125rem var(--side);
+}
+.rail [aria-current="page"] .side-dot {
+  box-shadow: 0 0 0 0.125rem var(--selected);
+}
 .side-foot {
   flex: none;
   display: flex;
@@ -515,6 +537,14 @@
     top: var(--space-1);
     left: auto;
     right: var(--space-2);
+  }
+  .side-bar.rail .side-settings-wrap {
+    padding-inline: var(--space-1);
+  }
+  .side-bar.rail .side-dot {
+    top: var(--space-2);
+    left: auto;
+    right: var(--space-3);
   }
   .side-bar.rail .side-foot {
     justify-content: center;

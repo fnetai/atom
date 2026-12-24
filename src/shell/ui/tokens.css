@@ -109,6 +109,11 @@
   --column-width: 14rem;
   --inspector-width: 22rem;
   --readable: 40rem;
+  /* #297 Part 6a: shared List-Detail layout (You & Settings) and quiet Settings update dot */
+  --ld-list-width: 25rem;
+  --ld-list-portrait: 20rem;
+  --ld-detail-max: 45rem;
+  --dot-size: 0.5rem;
 
   /* Motion (UX4: none where less is asked) */
   --quick: 160ms;

@@ -11,6 +11,7 @@ import { addressKey, triesOf } from "../throttle";
 import { fromAtom, type Gate, overPlainHttp, stepCookieOf } from "./gate";
 import { nameKey } from "./mark";
 import { signedIn } from "./session";
+import { sessionLabelFromUserAgent } from "./session-label";
 
 /** A21: a step is taken within five minutes; at most this many wait at once. */
 const STEP_MINUTES = 5;
@@ -88,7 +89,7 @@ export const signInWithPassword = (gate: Gate): Handler => async req => {
       if (pwAtom === null || String(pwAtom.doc.hash) !== found.hash) throw new AtomError("sign_in.refused");
       wayAt = typeof pwAtom.doc.at === "string" ? pwAtom.doc.at : undefined;
       if (again !== null) wayAt = await keepPassword(tx, found.user!.id, again);
-    }, undefined, undefined, undefined, () => ({ way_id: "password", way_at: wayAt }));
+    }, undefined, undefined, undefined, () => ({ way_id: "password", way_at: wayAt }), sessionLabelFromUserAgent(req.headers.get("user-agent")));
   });
 };
 

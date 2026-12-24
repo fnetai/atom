@@ -91,7 +91,7 @@ export function AgentDetailView({ id }: { id: string }) {
       if (res.status === 404 || res.status === 403) {
         youAgent.value = null;
         youAgentTitle.value = null;
-        replacePath("/you", true);
+        replacePath("/you/agents", true);
         notice.value = { text: AGENT_WORDS.agentGone, tone: "info" };
         syncDocumentTitle();
         focusViewTitle();
@@ -205,7 +205,7 @@ export function AgentDetailView({ id }: { id: string }) {
     void loadAsks();
     youAgent.value = null;
     youAgentTitle.value = null;
-    up({ place: "you", agent: null }, true);
+    up({ place: "you", entry: "agents", agent: null }, true);
   };
 
   const myDir = me.value?.directory ?? null;
@@ -226,7 +226,7 @@ export function AgentDetailView({ id }: { id: string }) {
       <TopBar
         title={agent ? <bdi dir="auto">{plainShown(agent.name)}</bdi> : "Agent"}
         heading={false}
-        back={{ label: "You", onClick: () => up({ place: "you", agent: null }, true) }}
+        back={{ label: "You", onClick: () => up({ place: "you", entry: "agents", agent: null }, true) }}
         search={wide ? undefined : openFind}
       />
       <LiveBanner />

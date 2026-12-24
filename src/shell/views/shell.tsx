@@ -10,7 +10,7 @@ import mark from "../../../assets/atom-mark.svg";
 import { go as goTo, refocusPending } from "../address";
 import { askBadge } from "../asks";
 import { signOut, start } from "../session";
-import { asking, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, stopAllOpen, takeBeforeFind, told, unreached, type PlaceId } from "../state";
+import { asking, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
 import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { ensureCss } from "../ui/css";
 import { NETWORK_FAILED } from "../common-words";
@@ -31,7 +31,9 @@ import changesCss from "./changes.css" with { type: "file" };
 import consentCss from "./consent.css" with { type: "file" };
 import findCss from "./find.css" with { type: "file" };
 import inspectorCss from "./inspector.css" with { type: "file" };
+import listDetailCss from "./list-detail.css" with { type: "file" };
 import proofFieldsCss from "./proof-fields.css" with { type: "file" };
+import settingsCss from "./settings.css" with { type: "file" };
 import sitesCss from "./sites.css" with { type: "file" };
 import vaultCss from "./vault.css" with { type: "file" };
 import waitingCss from "./waiting.css" with { type: "file" };
@@ -116,7 +118,8 @@ const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [atomsCss, at
 const Sites = lazyView(() => import("./sites").then(m => m.Sites), [sitesCss]);
 const ActivityView = lazyView(() => import("./activity").then(m => m.default), [activityCss, inspectorCss, agentsCss]);
 const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [vaultCss, proofFieldsCss]);
-const You = lazyView(() => import("./you").then(m => m.You), [youCss, proofFieldsCss, agentsCss]);
+const You = lazyView(() => import("./you").then(m => m.You), [listDetailCss, youCss, proofFieldsCss, agentsCss]);
+const SettingsView = lazyView(() => import("./settings").then(m => m.Settings), [listDetailCss, settingsCss, proofFieldsCss]);
 const AppView = lazyView(() => import("./app-view").then(m => m.AppView), [appViewCss]);
 const Find = lazyView(() => import("./find").then(m => m.Find), [findCss], "quiet");
 /** SH13: the sheet that asks consent, only when an app asks it. */
@@ -262,6 +265,8 @@ export function Shell() {
       <VaultView />
     ) : place.value === "you" ? (
       <You />
+    ) : place.value === "settings" ? (
+      <SettingsView />
     ) : (
       <Home />
     );
@@ -281,6 +286,7 @@ export function Shell() {
             places={places}
             rail={railed}
             toggle={{ label: railed ? "Show side bar" : "Hide side bar", key: isMac() ? { shown: "⌃⌘S", aria: "Control+Meta+S" } : undefined, onClick: toggleRail }}
+            settings={{ current: place.value === "settings" && opened.value === null, dot: updateDot.value, onClick: go("settings") }}
             you={{ name: me.value.name, current: place.value === "you" && opened.value === null, onClick: go("you") }}
             foot={
               <>

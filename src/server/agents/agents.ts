@@ -5,6 +5,7 @@
 import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
 import { type Asker, writingAs } from "../asker";
+import { readable } from "../atoms";
 import { bodyOf, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
@@ -105,13 +106,27 @@ export async function makeAgent(kernel: KernelWriter, owner: Id, spec: AgentSpec
   return kernel.update(made.id, { doc: { name: made.id, ...doc } });
 }
 
-/** AG1, AG4: `GET /api/v1/me/agents`, one's agents. */
+/** AG1, AG4: `GET /api/v1/me/agents`, one's agents (with readable place names, hiding unreadable ones). */
 export const listAgents = (gate: Gate, clock: () => number = () => Date.now()): Handler => async req => {
   const asker = await withSession(gate, req, false);
   return gate.kernel.reading(async tx => {
     const now = clock();
     const agents = [];
-    for (const agent of await agentsOf(tx, asker.user)) agents.push({ ...shownAgent(agent, now), used: await lastUsed(tx, asker.user, agent.id) });
+    for (const agent of await agentsOf(tx, asker.user)) {
+      let places: { shown: Array<{ id: Id; name: string; type: string }>; hidden: number } | null = null;
+      if (Array.isArray(agent.doc.atoms)) {
+        const shown: Array<{ id: Id; name: string; type: string }> = [];
+        let hidden = 0;
+        for (const rawId of agent.doc.atoms) {
+          const aid = String(rawId);
+          const seen = await readable(tx, asker, await tx.get(aid));
+          if (seen !== null) shown.push({ id: seen.id, name: seen.name, type: seen.type });
+          else hidden++;
+        }
+        places = { shown, hidden };
+      }
+      agents.push({ ...shownAgent(agent, now), used: await lastUsed(tx, asker.user, agent.id), places });
+    }
     return answer({ agents });
   });
 };

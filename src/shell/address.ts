@@ -11,19 +11,38 @@ import { nameOf } from "./names";
 import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
-import { atomsWide } from "./ui/layout";
-import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, inspecting, looking, me, notice, opened, pendingFocusChosen, place, scrollTo, seeking, site, tries, vaultSecret, way, youAgent, youAgentTitle, type ActivityTab, type AtomSeen } from "./state";
+import { atomsWide, sideBar } from "./ui/layout";
+import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, inspecting, looking, me, notice, opened, pendingFocusChosen, pendingFocusListDetail, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 
 /** A view an address says. */
 export type View =
   | { place: "home" }
-  | { place: "you"; agent?: string | null }
+  | { place: "you"; entry?: YouEntryId | null; agent?: string | null }
+  | { place: "settings"; entry?: SettingsEntryId | null }
   | { place: "waiting"; id: string | null }
   | { place: "atoms"; id: string | null; bin?: boolean }
   | { place: "sites"; id: string | null }
   | { place: "activity"; tab: ActivityTab; id: string | null }
   | { place: "vault"; name: string | null };
+
+const YOU_ENTRIES: readonly YouEntryId[] = ["account", "sessions", "agents", "shares"];
+const SETTINGS_ENTRIES: readonly SettingsEntryId[] = ["updates", "notifications", "apps", "storage", "advanced"];
+
+const YOU_ENTRY_TITLES: Record<YouEntryId, string> = {
+  account: "Who you are",
+  sessions: "Where you are signed in",
+  agents: "Who works for you",
+  shares: "What you share, and with whom",
+};
+
+const SETTINGS_ENTRY_TITLES: Record<SettingsEntryId, string> = {
+  updates: "Updates",
+  notifications: "Notifications",
+  apps: "Apps",
+  storage: "Storage",
+  advanced: "Advanced",
+};
 
 /** What a step of the history holds beside its address. */
 export interface Step {
@@ -59,14 +78,24 @@ export function registerMineOnly(fn: () => boolean): void {
 export function viewOf(path: string): View | null {
   const parts = path.replace(/\/+$/, "").split("/").slice(1);
   if (parts.length === 0) return { place: "home" };
-  if (parts.length === 1 && parts[0] === "you") return { place: "you", agent: null };
+  if (parts.length === 1 && parts[0] === "you") return { place: "you", entry: null, agent: null };
+  if (parts.length === 2 && parts[0] === "you" && (YOU_ENTRIES as readonly string[]).includes(parts[1]!)) {
+    return { place: "you", entry: parts[1] as YouEntryId, agent: null };
+  }
   if (parts.length === 3 && parts[0] === "you" && parts[1] === "agents") {
     try {
       const id = decodeURIComponent(parts[2]!);
-      return id === "" ? null : { place: "you", agent: id };
+      return id === "" ? null : { place: "you", entry: "agents", agent: id };
     } catch {
       return null;
     }
+  }
+  if (parts[0] === "settings") {
+    if (parts.length === 1) return { place: "settings", entry: null };
+    if (parts.length === 2 && (SETTINGS_ENTRIES as readonly string[]).includes(parts[1]!)) {
+      return { place: "settings", entry: parts[1] as SettingsEntryId };
+    }
+    return null;
   }
   if (parts[0] === "activity") {
     if (parts.length === 1) return { place: "activity", tab: "runs", id: null };
@@ -107,7 +136,13 @@ export function viewOf(path: string): View | null {
 /** The address of a view: one's own directory is `/atoms` where it is all the first level holds (UX9). */
 export function addressOf(view: View): string {
   if (view.place === "home") return "/";
-  if (view.place === "you") return view.agent ? `/you/agents/${encodeURIComponent(view.agent)}` : "/you";
+  if (view.place === "you") {
+    if (view.agent) return `/you/agents/${encodeURIComponent(view.agent)}`;
+    return view.entry ? `/you/${view.entry}` : "/you";
+  }
+  if (view.place === "settings") {
+    return view.entry ? `/settings/${view.entry}` : "/settings";
+  }
   if (view.place === "activity") {
     if (view.tab === "processes") return "/activity/processes";
     if (view.tab === "triggers") return view.id === null ? "/activity/triggers" : `/activity/triggers/${encodeURIComponent(view.id)}`;
@@ -127,7 +162,8 @@ export function here(): View {
   if (place.value === "sites") return { place: "sites", id: site.value?.id ?? null };
   if (place.value === "activity") return { place: "activity", tab: activity.value.tab, id: activity.value.id };
   if (place.value === "vault") return { place: "vault", name: vaultSecret.value };
-  if (place.value === "you") return { place: "you", agent: youAgent.value };
+  if (place.value === "you") return { place: "you", entry: youEntry.value, agent: youAgent.value };
+  if (place.value === "settings") return { place: "settings", entry: settingsEntry.value };
   return { place: place.value };
 }
 
@@ -221,7 +257,7 @@ export function up(view: View, slide?: boolean): void {
   history.replaceState({ pos: position }, "", address);
   current = stepOf(history.state);
   recordTrail(current.pos ?? position, address, current);
-  const upSlide = slide ?? (view.place === "atoms" || view.place === "waiting" || view.place === "activity" || view.place === "vault" || view.place === "you");
+  const upSlide = slide ?? (view.place === "atoms" || view.place === "waiting" || view.place === "activity" || view.place === "vault" || view.place === "you" || view.place === "settings");
   move(upSlide ? "up" : null, () => show(view, {}));
 }
 
@@ -335,21 +371,50 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
     if (carriedNotice !== null && notice.value === null) notice.value = { text: carriedNotice, tone: "info" };
     shown(skipFocus);
   };
-  if (view.place === "you") {
+  if (view?.place !== "you" && view?.place !== "settings") {
+    pendingFocusListDetail.value = false;
+  }
+  if (view?.place === "you") {
     site.value = null;
     activeAsk.value = null;
     activeAskGone.value = false;
     activityTitle.value = null;
     vaultSecret.value = null;
+    settingsEntry.value = null;
     const nextAgent = view.agent ?? null;
+    const nextEntry = nextAgent !== null ? "agents" : (view.entry ?? null);
     if (youAgent.value !== nextAgent) youAgentTitle.value = null;
     youAgent.value = nextAgent;
+    youEntry.value = nextEntry;
+    if (sideBar.value && nextAgent === null && (now === 1 || fromPop)) {
+      pendingFocusListDetail.value = true;
+    } else if (focus) {
+      pendingFocusListDetail.value = false;
+    }
     if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
     finish(first);
     return;
   }
   youAgent.value = null;
   youAgentTitle.value = null;
+  youEntry.value = null;
+  if (view?.place === "settings") {
+    site.value = null;
+    activeAsk.value = null;
+    activeAskGone.value = false;
+    activityTitle.value = null;
+    vaultSecret.value = null;
+    settingsEntry.value = view.entry ?? null;
+    if (sideBar.value && (now === 1 || fromPop)) {
+      pendingFocusListDetail.value = true;
+    } else if (focus) {
+      pendingFocusListDetail.value = false;
+    }
+    if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+    finish(first);
+    return;
+  }
+  settingsEntry.value = null;
   if (view.place === "vault") {
     site.value = null;
     activeAsk.value = null;
@@ -455,7 +520,13 @@ export function syncDocumentTitle(): void {
             : place.value === "you"
               ? youAgent.value !== null && youAgentTitle.value !== null
                 ? `${titleSay(youAgentTitle.value)} – You`
-                : "You"
+                : youEntry.value !== null
+                  ? `${YOU_ENTRY_TITLES[youEntry.value]} – You`
+                  : "You"
+              : place.value === "settings"
+                ? settingsEntry.value !== null
+                  ? `${SETTINGS_ENTRY_TITLES[settingsEntry.value]} – Settings`
+                  : "Settings"
             : place.value === "sites"
               ? (site.value?.name ?? "Sites")
               : atomsBin.value
@@ -473,12 +544,12 @@ let pendingFocus = false;
 /** Focuses the active view title once a lazy-loaded view mounts after navigation (UX4, SH4). */
 export function refocusPending(): void {
   if (!pendingFocus) return;
-  if (pendingFocusChosen.value) {
+  if (pendingFocusChosen.value || pendingFocusListDetail.value) {
     pendingFocus = false;
     return;
   }
   const target =
-    document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title") ??
+    document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title, .main .ld-title") ??
     document.querySelector<HTMLElement>(".main h1.top-bar-title");
   if (target) {
     pendingFocus = false;
@@ -492,7 +563,7 @@ export function refocusPending(): void {
  */
 function shown(first: boolean): void {
   syncDocumentTitle();
-  if (!first && !pendingFocusChosen.value) {
+  if (!first && !pendingFocusChosen.value && !pendingFocusListDetail.value) {
     pendingFocus = true;
     setTimeout(refocusPending);
   } else {

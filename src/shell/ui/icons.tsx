@@ -170,3 +170,72 @@ export function BinIcon({ large }: { large?: boolean } = {}) {
     </svg>
   );
 }
+
+/** Part 6a: entry signs for You and Settings (lazy-loaded, zero bytes in Home). */
+export function PersonIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M4.5 20a7.5 7.5 0 0 1 15 0" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+export function SessionsIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="5" width="14" height="10" rx="1.75" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M7 19h6M10 15v4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+      <rect x="16" y="10" width="5" height="9" rx="1.25" fill="var(--pane)" stroke="currentColor" stroke-width="1.75" />
+    </svg>
+  );
+}
+
+export function ShareIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="9" cy="8.5" r="3.25" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M3.5 19a5.5 5.5 0 0 1 11 0" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+      <circle cx="16.5" cy="9.5" r="2.5" fill="none" stroke="currentColor" stroke-width="1.65" />
+      <path d="M16.5 14.5a4.5 4.5 0 0 1 4 4.5" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+export function UpdateIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 4a8 8 0 1 1-6.9 4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+      <path d="M5 4v4h4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M12 8.5v7M9.25 11.25L12 8.5l2.75 2.75" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+export function BellIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M6 10a6 6 0 1 1 12 0c0 4.5 1.5 6 2 6.5H4c.5-.5 2-2 2-6.5z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" />
+      <path d="M9.5 19a2.5 2.5 0 0 0 5 0" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+export function StorageIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <ellipse cx="12" cy="6.5" rx="7.5" ry="3" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M4.5 6.5v5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-5" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M4.5 11.5v5c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-5" fill="none" stroke="currentColor" stroke-width="1.75" />
+    </svg>
+  );
+}
+
+export function KeyIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="8.5" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M12.5 12H21M17.5 12v3M20 12v2.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}

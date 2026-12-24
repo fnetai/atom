@@ -184,17 +184,25 @@ export interface UpdateRoutesAt {
   options?: UpdatesOptions;
 }
 
-/** DI9: active administrator via session or unbound token naming `system.get`. */
-async function requireUpdateReadAdmin(kernel: KernelReader, asker: Asker): Promise<void> {
-  const allowed =
-    asker.how === "session" ||
-    (asker.how === "token" &&
-      asker.scope !== undefined &&
-      asker.scope.atoms === null &&
-      asker.scope.permissions.includes("system.get"));
-  if (!allowed || !(await kernel.reading(async tx => await isActiveAdministrator(tx, asker)))) {
+/**
+ * DI9 (#297 Part 6a): `GET /api/v1/system/update` access check.
+ * - Guests and non-admin/bound tokens: `403 permission.denied`.
+ * - Non-admin signed-in sessions: `"basic"` (returns `{ current, can_update: false }` only, never triggers a feed check).
+ * - Active admin sessions and unbound active-admin tokens naming `system.get`: `"admin"`.
+ */
+async function updateReadRole(kernel: KernelReader, asker: Asker): Promise<"basic" | "admin"> {
+  if (asker.how === "session") {
+    return (await kernel.reading(async tx => await isActiveAdministrator(tx, asker))) ? "admin" : "basic";
+  }
+  const allowedToken =
+    asker.how === "token" &&
+    asker.scope !== undefined &&
+    asker.scope.atoms === null &&
+    asker.scope.permissions.includes("system.get");
+  if (!allowedToken || !(await kernel.reading(async tx => await isActiveAdministrator(tx, asker)))) {
     throw new AtomError("permission.denied", "system.get");
   }
+  return "admin";
 }
 
 /**
@@ -236,7 +244,15 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
       GET: async req => {
         const passive = req.headers.get("x-atom-passive") === "1";
         const asker = await (passive ? at.passiveAskerOf : at.askerOf)(req);
-        await requireUpdateReadAdmin(at.kernel, asker);
+        const role = await updateReadRole(at.kernel, asker);
+        if (role === "basic") {
+          // DI9 (#297): non-administrators see only the running version and `can_update: false`;
+          // never trigger an update check or reveal `available`, `notice`, `message`, or `managed`.
+          return answer({
+            current: ver.version,
+            can_update: false,
+          });
+        }
         let result: UpdateCheckResult;
         try {
           result = await at.updates.check();
@@ -244,7 +260,16 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
           result = { available: null, verified: null, checkedAt: null, fromCache: true };
         }
         const homebrew = opts.isHomebrew ?? isHomebrewPath(execPath, env);
+        const managed = opts.isManaged ?? (isManagedInstall(env) || (!at.settings.keyInEnvironment && !at.settings.updates));
+        const canUpdate =
+          asker.how === "session" &&
+          !homebrew &&
+          !managed &&
+          isLocalOnlySettings(at.settings) &&
+          !isUnbundledMacBinary(platform, execPath);
         return answer({
+          current: ver.version,
+          can_update: canUpdate,
           available: result.available,
           ...(result.notice !== undefined ? { notice: result.notice, message: result.message } : {}),
           ...(homebrew ? { managed: "homebrew" as const } : {}),

@@ -9,6 +9,7 @@ import { takeStep } from "../store/second-step";
 import { addressKey, triesOf } from "../throttle";
 import { cookieOf, fromAtom, type Gate, overPlainHttp, stepCookieOf, type Waiting } from "./gate";
 import { signedIn } from "./session";
+import { sessionLabelFromUserAgent } from "./session-label";
 
 /** A21, A22: the handle and a code, in the browser that holds the step's cookie: a session. */
 export const signInWithStep = (gate: Gate): Handler => async req => {
@@ -53,7 +54,7 @@ export const signInWithStep = (gate: Gate): Handler => async req => {
     gate.steps.delete(handle);
     gate.names.clear(byName);
     gate.addresses.succeeded(byAddress);
-  }, () => how, undefined, () => ({ way_id: "password", way_at: wayAt }));
+  }, () => how, undefined, () => ({ way_id: "password", way_at: wayAt }), sessionLabelFromUserAgent(req.headers.get("user-agent")));
   answered.headers.append("Set-Cookie", cleared(stepCookieOf(gate)));
   return answered;
 };

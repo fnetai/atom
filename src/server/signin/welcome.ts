@@ -21,6 +21,7 @@ import { administrators, nobodyCanSignIn, userNamed } from "../store/users";
 import { fromAtom, type Gate, overPlainHttp } from "./gate";
 import { bytesOf, newChallenge, takeChallenge } from "./passkey";
 import { signedIn } from "./session";
+import { sessionLabelFromUserAgent } from "./session-label";
 import { setupUser } from "./setup";
 
 /** OW2: a welcome link is good for ten minutes. */
@@ -459,5 +460,6 @@ export const takeWelcome = (gate: Gate): Handler => async req => {
       return {};
     },
     () => sessionWay,
+    sessionLabelFromUserAgent(req.headers.get("user-agent")),
   );
 };

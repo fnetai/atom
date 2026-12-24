@@ -14,6 +14,7 @@ import { addressKey, triesOf } from "../throttle";
 import { cookieOf, type Flow, type Gate, overPlainHttp, providerCookieOf } from "./gate";
 import { newProof } from "./proof";
 import { signedIn } from "./session";
+import { sessionLabelFromUserAgent } from "./session-label";
 
 /** A23: a sign-in gone to a provider comes back within ten minutes; at most this many wait, and this many of one address or user. */
 const FLOW_MINUTES = 10;
@@ -238,6 +239,7 @@ export const backFromProvider = (gate: Gate): Handler => async (req, { id }) => 
     undefined,
     undefined,
     () => providerWay,
+    sessionLabelFromUserAgent(req.headers.get("user-agent")),
   );
   return redirect(`${gate.origin}/`, [...answered.headers.getSetCookie(), clear]);
 };
