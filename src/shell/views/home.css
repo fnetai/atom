@@ -3,35 +3,47 @@
 
 .home {
   width: 100%;
-  max-width: var(--readable);
-  margin: 0 auto;
-  padding: max(var(--space-5), env(safe-area-inset-top)) var(--space-4) var(--space-5);
+  max-width: var(--home-max);
+  margin: 0;
+  padding: max(var(--space-3), env(safe-area-inset-top)) var(--space-4) var(--space-5);
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
-}
-
-.home.has-away {
-  max-width: var(--home-max);
 }
 
 .home .banner {
   margin: 0;
 }
 
+/* H2: phone scrolled bar floats only once the heading scrolls out of view (zero empty space at top). */
+.home-phone-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+}
+
 .home-head {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.home-title-row {
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3) var(--space-4);
+  gap: var(--space-2);
+  min-width: 0;
 }
 
 .home-title {
   margin: 0;
-  font-size: var(--text-large);
+  font-size: var(--text-title);
   font-weight: 700;
   overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .home-title:focus {
@@ -64,12 +76,32 @@
   min-width: 0;
 }
 
-/* Desktop (>= 68.75em): 2 columns when "While you were away" is shown. */
-@media (min-width: 68.75em) {
+/* Single-column main stays a comfortable reading measure while keeping the exact same left edge. */
+.home:not(.has-away) .home-main {
+  max-width: var(--readable);
+}
+
+/* Wide screens (>= 43.75em): large title, date & actions on one header row. */
+@media (min-width: 43.75em) {
   .home {
     padding: var(--space-5) var(--space-5);
   }
 
+  .home-title {
+    font-size: var(--text-large);
+  }
+
+  .home-head {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3) var(--space-4);
+  }
+}
+
+/* Desktop (>= 68.75em): 2 columns when "While you were away" is shown, left-aligned at 1280 and 1920. */
+@media (min-width: 68.75em) {
   .home.has-away .home-columns {
     display: grid;
     grid-template-columns: minmax(0, 1fr) var(--home-away-width);
@@ -91,6 +123,14 @@
   border-top: var(--hairline) solid var(--line);
 }
 
+/* H7: delete consequence line matching /waiting/<id> wording and tone. */
+.home-held-consequence {
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-2) calc(var(--space-4) + var(--icon-small) + var(--space-3));
+  font-size: var(--text-small);
+  color: var(--danger);
+}
+
 .home-held-actions {
   display: flex;
   flex-wrap: wrap;
@@ -105,13 +145,39 @@
   font-size: var(--text-control);
 }
 
+/* H7: calm in-place status after inline answer or concurrent elsewhere-answer (preserves row height). */
+.home-held-settled {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  color: var(--soft);
+  font-size: var(--text-small);
+}
+
+.home-held-settled.failure {
+  color: var(--danger);
+}
+
+.home-held-settled-text {
+  margin: 0;
+}
+
+.home-held-settled .button.quiet {
+  padding-inline: var(--space-2);
+  min-height: var(--toolbar-control);
+  font-size: var(--text-small);
+}
+
 /* Carry on rows */
 .home-draft-mark {
   color: var(--draft-ink);
   font-weight: 600;
 }
 
-/* While you were away rows */
+/* While you were away rows (H5: names may truncate, times never do) */
 .home-away-row {
   height: auto;
   min-height: var(--row);
@@ -138,15 +204,20 @@
   font-weight: 500;
 }
 
-.home-away-more {
-  margin-top: var(--space-1);
-  display: flex;
-  justify-content: flex-start;
+.home-away-samples {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  color: var(--soft);
 }
 
-.home-away-more .button.quiet,
-.home-foot .button.quiet {
-  padding-inline: 0;
+.home-away-time {
+  display: block;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  color: var(--soft);
 }
 
 /* Quiet footer bar ("All activity" when Away is absent, and quiet day shortcut) */
@@ -156,6 +227,10 @@
   align-items: center;
   gap: var(--space-3);
   padding-top: var(--space-1);
+}
+
+.home-foot .button.quiet {
+  padding-inline: 0;
 }
 
 .home-empty-day {
@@ -172,84 +247,6 @@
   margin: 0;
   color: var(--soft);
   font-size: var(--text-body);
-}
-
-/* First day view (lazy home-first.tsx) */
-.home-first {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-}
-
-.home-first-intro {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.home-first-title {
-  margin: 0;
-  font-size: var(--text-title);
-  font-weight: 600;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-
-.home-first-lead {
-  margin: 0;
-  font-size: var(--text-body);
-  color: var(--soft);
-  line-height: var(--line-height);
-}
-
-.home-first-cards {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
-}
-
-@media (min-width: 43.75em) {
-  .home-first-cards {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-.home-first-card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  border-radius: var(--radius);
-  background: var(--pane);
-  border: var(--hairline) solid var(--line);
-}
-
-.home-first-card-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--accent-ink);
-}
-
-.home-first-card-title {
-  margin: 0;
-  font-size: var(--text-body);
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.home-first-card-body {
-  margin: 0;
-  font-size: var(--text-small);
-  color: var(--soft);
-  line-height: var(--line-height);
-  flex: 1 1 auto;
-}
-
-.home-first-card-action {
-  display: flex;
-  justify-content: flex-start;
-  padding-top: var(--space-1);
 }
 
 .home .empty {

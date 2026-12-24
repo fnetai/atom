@@ -20,7 +20,7 @@ import {
   type WaitingItem,
 } from "../asks";
 import { NETWORK_FAILED, SESSION_ENDED } from "../common-words";
-import { HELD_DONT_ALLOW, heldAtomLabel, heldCallPrimaryLabel, heldCallSentenceParts, heldCallSubline } from "../held-copy";
+import { HELD_DELETE_CONSEQUENCE, HELD_DONT_ALLOW, heldAtomLabel, heldCallPrimaryLabel, heldCallSentenceParts, heldCallSubline } from "../held-copy";
 import { DIRECTORY, isFolder } from "../kinds";
 import { onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
 import { MY_ATOMS } from "../names";
@@ -34,6 +34,7 @@ import { AskRow } from "./ask-row";
 import type { RecoveryMark } from "./recovery-banners";
 import agentsCss from "./agents.css" with { type: "file" };
 import atomsMenuCss from "./atoms-menu.css" with { type: "file" };
+import homeFirstCss from "./home-first.css" with { type: "file" };
 import proofFieldsCss from "./proof-fields.css" with { type: "file" };
 import "./home.css";
 
@@ -60,7 +61,7 @@ interface HomeAwayGroup {
 }
 
 interface HomePayload {
-  waiting: { asks: WaitingItem[]; more: boolean; error?: string };
+  waiting: { asks: WaitingItem[]; more: boolean; count?: number; count_more?: boolean; error?: string };
   carry_on: { items: HomeCarryOnItem[]; more: boolean; error?: string };
   away: { groups: HomeAwayGroup[]; more: boolean; error?: string };
   start: { can_create: boolean; has_agent: boolean };
@@ -90,7 +91,17 @@ interface AwayPartState {
   error: string | null;
 }
 
+interface SettledRow {
+  text: string;
+  tone: "info" | "failure";
+  minHeightRem: number;
+  sticky: boolean;
+}
+
 type HomePartName = "waiting" | "carry_on" | "away";
+
+/** Delay before removing a cleanly answered inline row so a fast double-tap cannot hit the next row's button (H7). */
+const INLINE_SETTLE_MS = 650;
 
 /** Today's date formatted in the shell's English locale with the browser's regional order. */
 export function todayTitle(now = new Date()): string {
@@ -136,9 +147,8 @@ function awaySentence(group: HomeAwayGroup) {
   );
 }
 
-function awayDetail(group: HomeAwayGroup) {
-  const when = saidWhen(group.at);
-  if (group.count <= 2 || group.sample.length === 0) return when;
+function awaySampleText(group: HomeAwayGroup) {
+  if (group.count <= 2 || group.sample.length === 0) return null;
   const shown = group.sample.slice(0, 2);
   const rest = Math.max(0, group.count - shown.length);
   return (
@@ -149,7 +159,6 @@ function awayDetail(group: HomeAwayGroup) {
         </>
       ))}
       {rest > 0 ? `, and ${rest.toLocaleString("en")} more` : null}
-      {when ? ` · ${when}` : null}
     </>
   );
 }
@@ -182,6 +191,11 @@ export function Home() {
   const mountedRef = useRef(true);
   const inlineBusyRef = useRef(false);
 
+  // H9: never reorder or drop rows while a pointer or finger is down; buffer passive refreshes until pointerup.
+  const pointerDownRef = useRef(false);
+  const pendingPayloadRef = useRef<HomePayload | null>(null);
+  const settledTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
   const [waitingPart, setWaitingPart] = useState<WaitingPartState>({ status: "loading", asks: [], more: false, error: null });
   const [carryOnPart, setCarryOnPart] = useState<CarryOnPartState>({ status: "loading", items: [], more: false, error: null });
   const [awayPart, setAwayPart] = useState<AwayPartState>({ status: "loading", groups: [], more: false, error: null });
@@ -192,6 +206,9 @@ export function Home() {
 
   const [inlineBusy, setInlineBusy] = useState<{ id: string; choice: "allow" | "refuse" } | null>(null);
   const [waitingInlineErr, setWaitingInlineErr] = useState<string | null>(null);
+  const [settledRows, setSettledRows] = useState<Record<string, SettledRow>>({});
+  const settledRowsRef = useRef<Record<string, SettledRow>>({});
+  settledRowsRef.current = settledRows;
 
   const [FirstDayView, setFirstDayView] = useState<FirstDayComp | null>(() => cachedFirstDay);
   const [newNoteOpen, setNewNoteOpen] = useState(false);
@@ -212,12 +229,78 @@ export function Home() {
   const user = me.value;
   const directory = user?.directory ?? null;
 
+  const applyHomePayload = useCallback((d: HomePayload) => {
+    setHomeError(null);
+    setLoadedOnce(true);
+    setStartInfo(d.start);
+    setFirstDay(Boolean(d.first_day));
+
+    if (d.waiting.error) {
+      setWaitingPart({ status: "failed", asks: [], more: false, error: d.waiting.error });
+    } else {
+      const settled = settledRowsRef.current;
+      setWaitingPart(prev => {
+        // Keep any currently settling/sticky row in place until dismissed or its settle timer finishes (H7).
+        const activeSettledIds = Object.keys(settled);
+        if (activeSettledIds.length === 0) {
+          return { status: "loaded", asks: d.waiting.asks, more: d.waiting.more, error: null };
+        }
+        const incomingIds = new Set(d.waiting.asks.map(waitingId));
+        const kept = prev.asks.filter(a => activeSettledIds.includes(waitingId(a)) && !incomingIds.has(waitingId(a)));
+        const merged = [...kept, ...d.waiting.asks];
+        return { status: "loaded", asks: merged, more: d.waiting.more, error: null };
+      });
+      if (asksList.value === null) {
+        const badgeCount = typeof d.waiting.count === "number" ? d.waiting.count : d.waiting.asks.length;
+        const badgeMore = d.waiting.count_more === true;
+        homeWaitingHint.value = { count: badgeCount, more: badgeMore };
+      }
+    }
+
+    if (d.carry_on.error) {
+      setCarryOnPart({ status: "failed", items: [], more: false, error: d.carry_on.error });
+    } else {
+      setCarryOnPart({ status: "loaded", items: d.carry_on.items, more: d.carry_on.more, error: null });
+    }
+
+    if (d.away.error) {
+      setAwayPart({ status: "failed", groups: [], more: false, error: d.away.error });
+    } else {
+      setAwayPart({ status: "loaded", groups: d.away.groups, more: d.away.more, error: null });
+    }
+  }, []);
+
+  const flushPendingPayload = useCallback(() => {
+    if (!mountedRef.current || pointerDownRef.current) return;
+    const pending = pendingPayloadRef.current;
+    if (pending === null) return;
+    pendingPayloadRef.current = null;
+    applyHomePayload(pending);
+  }, [applyHomePayload]);
+
   useEffect(() => {
     mountedRef.current = true;
+    const onPointerDown = () => {
+      pointerDownRef.current = true;
+    };
+    const onPointerUp = () => {
+      if (!pointerDownRef.current) return;
+      pointerDownRef.current = false;
+      // Defer flush to a macrotask so any click dispatched after pointerup hits the exact row tapped (H9).
+      setTimeout(() => flushPendingPayload(), 0);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", onPointerUp, true);
     return () => {
       mountedRef.current = false;
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointerup", onPointerUp, true);
+      window.removeEventListener("pointercancel", onPointerUp, true);
+      for (const timer of settledTimersRef.current.values()) clearTimeout(timer);
+      settledTimersRef.current.clear();
     };
-  }, []);
+  }, [flushPendingPayload]);
 
   const fetchHome = useCallback(async (passive: boolean, retryOnly?: HomePartName) => {
     const who = me.value?.id;
@@ -252,33 +335,14 @@ export function Home() {
       return;
     }
 
-    const d = res.data;
-    setHomeError(null);
-    setLoadedOnce(true);
-    setStartInfo(d.start);
-    setFirstDay(Boolean(d.first_day));
-
-    if (d.waiting.error) {
-      setWaitingPart({ status: "failed", asks: [], more: false, error: d.waiting.error });
-    } else {
-      setWaitingPart({ status: "loaded", asks: d.waiting.asks, more: d.waiting.more, error: null });
-      if (asksList.value === null) {
-        homeWaitingHint.value = { count: d.waiting.asks.length, more: d.waiting.more };
-      }
+    if (passive && pointerDownRef.current) {
+      // H9: hold passive updates while a pointer/finger is pressed so rows never move under it.
+      pendingPayloadRef.current = res.data;
+      return;
     }
-
-    if (d.carry_on.error) {
-      setCarryOnPart({ status: "failed", items: [], more: false, error: d.carry_on.error });
-    } else {
-      setCarryOnPart({ status: "loaded", items: d.carry_on.items, more: d.carry_on.more, error: null });
-    }
-
-    if (d.away.error) {
-      setAwayPart({ status: "failed", groups: [], more: false, error: d.away.error });
-    } else {
-      setAwayPart({ status: "loaded", groups: d.away.groups, more: d.away.more, error: null });
-    }
-  }, [loadedOnce]);
+    pendingPayloadRef.current = null;
+    applyHomePayload(res.data);
+  }, [applyHomePayload, loadedOnce]);
 
   useEffect(() => {
     const who = me.value?.id ?? null;
@@ -324,11 +388,11 @@ export function Home() {
     };
   }, [directory]);
 
-  // Lazy-load First day view only when first_day is true (zero bytes in steady-state Home).
+  // Lazy-load First day view + stylesheet only when first_day is true (zero bytes in steady-state Home).
   useEffect(() => {
     if (!firstDay || cachedFirstDay !== null) return;
     let gone = false;
-    void import("./home-first").then(m => {
+    void Promise.all([import("./home-first"), ensureCss(homeFirstCss)]).then(([m]) => {
       cachedFirstDay = m.HomeFirstDay;
       if (!gone && mountedRef.current) setFirstDayView(() => m.HomeFirstDay);
     });
@@ -337,7 +401,7 @@ export function Home() {
     };
   }, [firstDay]);
 
-  // On a phone the top bar shows the date only once the large heading has scrolled under it.
+  // On a phone the floating scrolled bar appears only once the large date heading scrolls out of view (H2).
   useEffect(() => {
     const title = titleRef.current;
     if (!title || typeof IntersectionObserver === "undefined") return;
@@ -389,10 +453,65 @@ export function Home() {
     );
   };
 
+  const dismissSettledRow = useCallback((id: string) => {
+    const prevTimer = settledTimersRef.current.get(id);
+    if (prevTimer !== undefined) {
+      clearTimeout(prevTimer);
+      settledTimersRef.current.delete(id);
+    }
+    setSettledRows(prev => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setWaitingPart(prev => ({
+      ...prev,
+      asks: prev.asks.filter(a => waitingId(a) !== id),
+    }));
+    scheduleRefresh("home", () => fetchHome(true));
+  }, [fetchHome]);
+
+  const settleRowInPlace = useCallback((id: string, text: string, tone: "info" | "failure", sticky: boolean) => {
+    const rowEl = waitingRef.current?.querySelector<HTMLElement>(`[data-held-row="${CSS.escape(id)}"]`);
+    const rootFontSize = typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(document.documentElement).fontSize) || 16 : 16;
+    const minHeightRem = rowEl ? Number((rowEl.offsetHeight / rootFontSize).toFixed(3)) : 0;
+    setSettledRows(prev => ({
+      ...prev,
+      [id]: { text, tone, minHeightRem, sticky },
+    }));
+    if (!sticky) {
+      const existing = settledTimersRef.current.get(id);
+      if (existing !== undefined) clearTimeout(existing);
+      const timer = setTimeout(() => {
+        settledTimersRef.current.delete(id);
+        if (!mountedRef.current) return;
+        const finishRemove = () => {
+          if (!mountedRef.current) return;
+          if (pointerDownRef.current) {
+            // H9: wait until finger/pointer is released before collapsing the settled slot.
+            const waitRelease = () => {
+              window.removeEventListener("pointerup", waitRelease, true);
+              window.removeEventListener("pointercancel", waitRelease, true);
+              setTimeout(() => finishRemove(), 0);
+            };
+            window.addEventListener("pointerup", waitRelease, true);
+            window.addEventListener("pointercancel", waitRelease, true);
+            return;
+          }
+          dismissSettledRow(id);
+        };
+        finishRemove();
+      }, INLINE_SETTLE_MS);
+      settledTimersRef.current.set(id, timer);
+    }
+  }, [dismissSettledRow]);
+
   const handleInlineHeldAction = async (item: HeldCallItem, choice: "allow" | "refuse") => {
     if (inlineBusyRef.current) return;
+    if (item.id in settledRowsRef.current) return;
     if (choice === "allow" && item.needs_proof) {
-      // Proof-required deletes open the Waiting detail screen for passkey/password confirmation.
+      // Proof-required deletes open the Waiting detail screen for passkey/password confirmation (H7).
       go({ place: "waiting", id: item.id }, {}, true, !columns.value ? "down" : null);
       return;
     }
@@ -403,21 +522,14 @@ export function Home() {
       const outcome = await submitHeldCallAnswer(item.id, choice);
       if (!mountedRef.current || outcome === null) return;
 
-      const dropItem = () => {
-        setWaitingPart(prev => ({
-          ...prev,
-          asks: prev.asks.filter(a => waitingId(a) !== item.id),
-        }));
-      };
-
       if (outcome.kind === "allowed") {
-        dropItem();
+        settleRowInPlace(item.id, "Allowed.", "info", false);
         announce("Allowed.");
         scheduleRefresh("home", () => fetchHome(true));
         return;
       }
       if (outcome.kind === "refused") {
-        dropItem();
+        settleRowInPlace(item.id, "You didn’t allow it.", "info", false);
         announce("You didn’t allow it.");
         scheduleRefresh("home", () => fetchHome(true));
         return;
@@ -431,7 +543,8 @@ export function Home() {
         return;
       }
       if (outcome.kind === "gone") {
-        dropItem();
+        // H7: answered elsewhere meanwhile — keep the row's slot calmly in place without jumping under the finger.
+        settleRowInPlace(item.id, "This request is no longer waiting.", "info", true);
         announce("This request is no longer waiting.");
         scheduleRefresh("home", () => fetchHome(true));
         return;
@@ -439,14 +552,16 @@ export function Home() {
       const { said } = await import("../words");
       if (!mountedRef.current) return;
       if (outcome.kind === "stale") {
-        dropItem();
-        setWaitingInlineErr(said("held_call.stale"));
+        const msg = said("held_call.stale");
+        settleRowInPlace(item.id, msg, "info", true);
+        announce(msg);
         scheduleRefresh("home", () => fetchHome(true));
         return;
       }
       if (outcome.kind === "failed") {
-        dropItem();
-        setWaitingInlineErr(said(outcome.failure));
+        const msg = said(outcome.failure);
+        settleRowInPlace(item.id, msg, "failure", true);
+        announce(msg);
         scheduleRefresh("home", () => fetchHome(true));
         return;
       }
@@ -502,25 +617,33 @@ export function Home() {
 
   return (
     <>
-      {wide ? null : (
-        <TopBar
-          title={scrolled ? title : ""}
-          heading={false}
-          quiet={!scrolled}
-          actions={
-            <IconButton label="Search" onClick={openFind}>
-              <SearchIcon />
-            </IconButton>
-          }
-        />
-      )}
+      {!wide && scrolled ? (
+        <div class="home-phone-bar">
+          <TopBar
+            title={title}
+            heading={false}
+            actions={
+              <IconButton label="Search" onClick={openFind}>
+                <SearchIcon />
+              </IconButton>
+            }
+          />
+        </div>
+      ) : null}
       <Pane id="home" label={title} main print paneRef={paneRef}>
         <div class={showAway ? "home has-away" : "home"}>
           <LiveBanner />
           <header class="home-head">
-            <h1 class="home-title" tabindex={-1} ref={titleRef}>
-              {title}
-            </h1>
+            <div class="home-title-row">
+              <h1 class="home-title" tabindex={-1} ref={titleRef}>
+                {title}
+              </h1>
+              {!wide ? (
+                <IconButton label="Search" onClick={openFind}>
+                  <SearchIcon />
+                </IconButton>
+              ) : null}
+            </div>
             {loadedOnce && !showFirstDay ? (
               <div class="home-actions">
                 {startInfo.can_create && directory !== null ? (
@@ -592,12 +715,33 @@ export function Home() {
                                 />
                               );
                             }
+                            const settled = settledRows[ask.id];
+                            if (settled !== undefined) {
+                              return (
+                                <li
+                                  class="home-held-item"
+                                  key={id}
+                                  data-held-row={ask.id}
+                                  data-held-settled="1"
+                                  style={settled.minHeightRem > 0 ? { minHeight: `${settled.minHeightRem}rem` } : undefined}
+                                >
+                                  <div class={settled.tone === "failure" ? "home-held-settled failure" : "home-held-settled"} role="status">
+                                    <p class="home-held-settled-text">{settled.text}</p>
+                                    {settled.sticky ? (
+                                      <Button kind="quiet" onClick={() => dismissSettledRow(ask.id)}>
+                                        Dismiss
+                                      </Button>
+                                    ) : null}
+                                  </div>
+                                </li>
+                              );
+                            }
                             const p = heldCallSentenceParts(ask, directory);
                             const sub = heldSub(ask, directory);
                             const time = askRowTime({ asked_at: ask.held_at, until: ask.until });
                             const rowBusy = inlineBusy !== null && inlineBusy.id === ask.id;
                             return (
-                              <li class="home-held-item" key={id}>
+                              <li class="home-held-item" key={id} data-held-row={ask.id}>
                                 <button
                                   class="row ask-row"
                                   type="button"
@@ -612,11 +756,12 @@ export function Home() {
                                     <span class="row-detail">
                                       {sub}
                                       {sub && time ? " · " : ""}
-                                      {time}
+                                      {time ? <span class="ask-row-time">{time}</span> : null}
                                     </span>
                                   </span>
                                   <Chevron />
                                 </button>
+                                {ask.action === "delete" ? <p class="home-held-consequence">{HELD_DELETE_CONSEQUENCE}</p> : null}
                                 <div class="home-held-actions">
                                   <Button
                                     kind={ask.needs_proof ? "danger" : "primary"}
@@ -734,9 +879,11 @@ export function Home() {
                         {awayPart.error ?? NETWORK_FAILED}
                       </Banner>
                     ) : (
-                      <>
-                        <List labelledby="away-heading" inset>
-                          {awayPart.groups.map((group, idx) => (
+                      <List labelledby="away-heading" inset>
+                        {awayPart.groups.map((group, idx) => {
+                          const samples = awaySampleText(group);
+                          const when = saidWhen(group.at);
+                          return (
                             <li class="row-item" key={`${group.agent.id}:${group.at}:${idx}`}>
                               <button
                                 class="row home-away-row"
@@ -753,21 +900,15 @@ export function Home() {
                                 <AgentIcon kind />
                                 <span class="row-text">
                                   <span class="home-away-say">{awaySentence(group)}</span>
-                                  <span class="row-detail">{awayDetail(group)}</span>
+                                  {samples !== null ? <span class="home-away-samples">{samples}</span> : null}
+                                  {when ? <span class="home-away-time">{when}</span> : null}
                                 </span>
                                 <Chevron />
                               </button>
                             </li>
-                          ))}
-                        </List>
-                        {awayPart.more ? (
-                          <div class="home-away-more">
-                            <Button kind="quiet" onClick={() => go({ place: "activity", tab: "agents", id: null })}>
-                              See all activity
-                            </Button>
-                          </div>
-                        ) : null}
-                      </>
+                          );
+                        })}
+                      </List>
                     )}
                   </Section>
                 </aside>

@@ -389,15 +389,17 @@ export async function listAsksInTx(
     aboutFilter: string | null;
     secrets?: Awaited<ReturnType<typeof out>>;
     ownDir?: Id | null;
+    /** Optional badge count cap (e.g. 50 for `/me/home`): counts matched items beyond `limit` without formatting them. */
+    countLimit?: number;
   },
-): Promise<{ asks: JsonObject[]; next: string | null }> {
-  const { limit, after, aboutFilter } = opts;
+): Promise<{ asks: JsonObject[]; next: string | null; count: number; countMore: boolean }> {
+  const { limit, after, aboutFilter, countLimit } = opts;
   const secrets = opts.secrets ?? (await out(tx));
   const ownDir = opts.ownDir !== undefined ? opts.ownDir : ((await directoryOf(tx, asker.user))?.id ?? null);
 
   // AS5 (1): if `?about=` is given and the user cannot navigate to it in Atoms, return empty immediately (zero oracle, zero redaction bypass).
   if (aboutFilter !== null && (await navigableAbout(tx, asker, aboutFilter, ownDir, secrets)) === null) {
-    return { asks: [] as JsonObject[], next: null as string | null };
+    return { asks: [] as JsonObject[], next: null as string | null, count: 0, countMore: false };
   }
 
   // AS5 (2): advance `Runs` memory to this exact store snapshot (multi-Atom read-after-write consistency)
@@ -458,13 +460,16 @@ export async function listAsksInTx(
   const asks: JsonObject[] = [];
   let bytes = 0;
   let scanned = 0;
+  let totalCount = 0;
+  let countMore = false;
   let lastScanned: AskCursor | null = null;
   let lastMatched: AskCursor | null = null;
   let nextCursor: AskCursor | null = null;
 
   while (askIdx < sorted.length || heldIdx < heldHeaders.length) {
     if (scanned >= SCAN_AT_MOST) {
-      if (lastScanned !== null) nextCursor = lastScanned;
+      if (lastScanned !== null && nextCursor === null) nextCursor = lastScanned;
+      if (countLimit !== undefined && totalCount >= countLimit) countMore = true;
       break;
     }
     const nextAsk = askIdx < sorted.length ? sorted[askIdx]! : null;
@@ -479,8 +484,15 @@ export async function listAsksInTx(
       heldIdx++;
       scanned++;
       if (asks.length === limit) {
-        nextCursor = lastMatched;
-        break;
+        if (nextCursor === null) nextCursor = lastMatched;
+        if (countLimit === undefined) break;
+        totalCount++;
+        if (totalCount > countLimit) {
+          countMore = true;
+          break;
+        }
+        lastScanned = nextHeldCur;
+        continue;
       }
       const atom = await tx.get(nextHeld!.id);
       const doc = atom === null ? null : parseHeldDoc(atom);
@@ -492,10 +504,17 @@ export async function listAsksInTx(
       const itemBytes = Buffer.byteLength(JSON.stringify(item));
       if (asks.length > 0 && bytes + itemBytes > PAGE_BYTES) {
         nextCursor = lastMatched;
-        break;
+        if (countLimit === undefined) break;
+        totalCount++;
+        if (totalCount > countLimit) {
+          countMore = true;
+          break;
+        }
+        continue;
       }
       bytes += itemBytes;
       asks.push(item);
+      totalCount++;
       lastMatched = nextHeldCur;
       lastScanned = nextHeldCur;
       continue;
@@ -516,7 +535,7 @@ export async function listAsksInTx(
     // AS5 (4): check dynamic `ask.of` BEFORE calling `stops()`.
     const matched = await mayAnswerTargets(tx, asker.user, one.entry, one.version, one.ask.of, matchCache);
     if (budgetHit) {
-      if (lastScanned !== null) nextCursor = lastScanned;
+      if (lastScanned !== null && nextCursor === null) nextCursor = lastScanned;
       break;
     }
     if (!matched) {
@@ -525,7 +544,7 @@ export async function listAsksInTx(
     }
     const stands = await standsBudgeted(tx, one, stopsState, lastScanned === null);
     if (stands === null) {
-      if (lastScanned !== null) nextCursor = lastScanned;
+      if (lastScanned !== null && nextCursor === null) nextCursor = lastScanned;
       break;
     }
     if (!stands) {
@@ -535,8 +554,15 @@ export async function listAsksInTx(
 
     // We already have `limit` matched asks; this next match proves more exist!
     if (asks.length === limit) {
-      nextCursor = lastMatched;
-      break;
+      if (nextCursor === null) nextCursor = lastMatched;
+      if (countLimit === undefined) break;
+      totalCount++;
+      if (totalCount > countLimit) {
+        countMore = true;
+        break;
+      }
+      lastScanned = oneCur;
+      continue;
     }
 
     // AS5 (6): read full run atom ONLY for matched asks on this page, re-verifying `waits` and `ask`.
@@ -554,10 +580,17 @@ export async function listAsksInTx(
     const itemBytes = Buffer.byteLength(JSON.stringify(item));
     if (asks.length > 0 && bytes + itemBytes > PAGE_BYTES) {
       nextCursor = lastMatched;
-      break;
+      if (countLimit === undefined) break;
+      totalCount++;
+      if (totalCount > countLimit) {
+        countMore = true;
+        break;
+      }
+      continue;
     }
     bytes += itemBytes;
     asks.push(item);
+    totalCount++;
     lastMatched = oneCur;
     lastScanned = oneCur;
   }
@@ -565,6 +598,8 @@ export async function listAsksInTx(
   return {
     asks,
     next: nextCursor === null ? null : sealAskCursor(at.key, asker.user, aboutFilter ?? "", nextCursor),
+    count: countLimit !== undefined ? Math.min(totalCount, countLimit) : totalCount,
+    countMore,
   };
 }
 

@@ -116,6 +116,9 @@ export function waitingTitle(i: HeldCallItem | { kind?: "ask"; say: string }, d?
 /** AG14: secondary button wording shared by Waiting and Home held-call rows. */
 export const HELD_DONT_ALLOW = "Don’t Allow";
 
+/** AG14: permanent delete consequence sentence shared by Waiting and Home delete rows. */
+export const HELD_DELETE_CONSEQUENCE = "Deleted atoms can’t be brought back.";
+
 /** AG14: primary action button wording naming the act ("Delete 4 Atoms", "Delete", "Move", etc.). */
 export function heldCallPrimaryLabel(item: HeldCallItem): string {
   switch (item.action) {

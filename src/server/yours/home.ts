@@ -14,6 +14,7 @@ import { listAsksInTx, type Asking } from "../runs/asks";
 import { answer, type Handler } from "../serve";
 
 export const HOME_WAITING_LIMIT = 3;
+export const HOME_WAITING_BADGE_CAP = 50;
 export const HOME_CARRY_ON_LIMIT = 6;
 export const HOME_AWAY_LIMIT = 5;
 const HOME_TRAIL_SCAN_LIMIT = 500;
@@ -46,6 +47,8 @@ export interface HomeResponse {
   waiting: {
     asks: JsonObject[];
     more: boolean;
+    count: number;
+    count_more: boolean;
     error?: string;
   };
   carry_on: {
@@ -102,13 +105,15 @@ export function getMyHome(at: Asking): Handler {
         tx.placeByUrn("agents"),
       ]);
 
-      // 1. Waiting for you: exact same rules, ordering, and W3/W14/RN10 checks as `GET /api/v1/me/asks?limit=3`.
+      // 1. Waiting for you: exact same rules, ordering, and W3/W14/RN10 checks as `GET /api/v1/me/asks?limit=3`,
+      // plus true badge count up to 50 (`count`, `count_more`) without an extra request (SH4).
       const waitingRes = await listAsksInTx(tx, at, asker, {
         limit: HOME_WAITING_LIMIT,
         after: null,
         aboutFilter: null,
         secrets,
         ownDir: ownDir?.id ?? null,
+        countLimit: HOME_WAITING_BADGE_CAP,
       });
 
       // 2. Merge `listDraftMetas` + `listOpened` by atomId (newest first; unsaved draft wins over opened).
@@ -302,6 +307,8 @@ export function getMyHome(at: Asking): Handler {
         waiting: {
           asks: waitingRes.asks,
           more: waitingRes.next !== null,
+          count: waitingRes.count,
+          count_more: waitingRes.countMore,
         },
         carry_on: {
           items: carryItems,

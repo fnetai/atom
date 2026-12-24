@@ -1,0 +1,80 @@
+/* Part 6b: lazily loaded styles for First day view (`home-first.tsx`), zero bytes in steady-state Home. */
+
+.home-first {
+  width: 100%;
+  max-width: var(--readable);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.home-first-intro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.home-first-title {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.home-first-lead {
+  margin: 0;
+  font-size: var(--text-body);
+  color: var(--soft);
+  line-height: var(--line-height);
+}
+
+.home-first-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+@media (min-width: 43.75em) {
+  .home-first-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.home-first-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius);
+  background: var(--pane);
+  border: var(--hairline) solid var(--line);
+}
+
+.home-first-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--accent-ink);
+}
+
+.home-first-card-title {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.home-first-card-body {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+  line-height: var(--line-height);
+  flex: 1 1 auto;
+}
+
+.home-first-card-action {
+  display: flex;
+  justify-content: flex-start;
+  padding-top: var(--space-1);
+}

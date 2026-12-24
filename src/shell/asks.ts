@@ -141,7 +141,7 @@ export function askBadge(): { badge?: string; ariaLabel: string; findDetail?: st
   }
   const hint = homeWaitingHint.value;
   if (hint === null || hint.count <= 0) return { ariaLabel: "Waiting" };
-  if (hint.more) return { badge: `${hint.count}+`, ariaLabel: `Waiting, more than ${hint.count}`, findDetail: `${hint.count}+ waiting` };
+  if (hint.more || hint.count > PAGE_LIMIT) return { badge: "50+", ariaLabel: "Waiting, 50 or more", findDetail: "50+ waiting" };
   return { badge: String(hint.count), ariaLabel: `Waiting, ${hint.count}`, findDetail: `${hint.count} waiting` };
 }
 
@@ -243,8 +243,8 @@ export function removeHeldCallLocal(id: string): void {
     if (next.length !== current.length) asksList.value = next;
   }
   const hint = homeWaitingHint.value;
-  if (hint !== null && hint.count > 0) {
-    homeWaitingHint.value = { count: Math.max(0, hint.count - 1), more: hint.more };
+  if (hint !== null && !hint.more && hint.count > 0) {
+    homeWaitingHint.value = { count: Math.max(0, hint.count - 1), more: false };
   }
 }
 
