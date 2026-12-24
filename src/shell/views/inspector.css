@@ -1,4 +1,5 @@
 .inspector {
+  max-width: 37.5rem;
   padding: var(--space-5) var(--space-4) var(--space-6);
   display: flex;
   flex-direction: column;
@@ -19,17 +20,17 @@
 }
 .fields {
   margin: 0;
-  border-radius: var(--radius);
-  background: var(--pane);
+  border-radius: 0;
+  background: transparent;
 }
 .field-row {
   position: relative;
-  min-height: var(--touch);
-  padding: var(--space-3) var(--space-4);
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  column-gap: var(--space-4);
+  min-height: var(--row-list);
+  padding: var(--space-2) 0;
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: var(--space-3);
   row-gap: var(--space-1);
 }
 .field-row + .field-row {
@@ -39,15 +40,17 @@
   color: var(--soft);
 }
 .field-row dd {
-  margin: 0 0 0 auto;
-  text-align: right;
+  margin: 0;
+  text-align: start;
   overflow-wrap: anywhere;
 }
 /* UX14: a value that does not fit beside its name goes under it, from the same edge. */
+.field-row.under {
+  grid-template-columns: minmax(0, 1fr);
+}
 .field-row.under dd {
   margin-left: 0;
-  flex-basis: 100%;
-  text-align: left;
+  text-align: start;
 }
 /* UX13: "Inside", the whole row pressed, a chevron at its end. */
 .field-row.inside dt {
@@ -127,5 +130,53 @@
   gap: var(--space-3);
   margin: calc(-1 * var(--space-5)) calc(-1 * var(--space-4)) 0;
   padding: var(--space-5) var(--space-4) var(--space-3);
-  background: var(--ground);
+  background: var(--pane);
+}
+.inspector-more-part {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.inspector-more-part .button {
+  align-self: flex-start;
+}
+.inspector-pane .protected-note,
+.inspector-pane .source,
+.atoms-info-pane .protected-note,
+.atoms-info-pane .source,
+.explorer-info-wrap .protected-note,
+.explorer-info-wrap .source {
+  background: var(--tile-bg);
+}
+.inspector-preview-icon {
+  width: var(--icon-large);
+  height: var(--icon-large);
+  border-radius: var(--radius);
+  background: var(--tile-bg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: var(--space-3);
+}
+.inspector-preview-actions {
+  align-items: center;
+}
+.inspector-preview-actions .button {
+  flex: none;
+  min-height: var(--toolbar-control);
+  border-radius: var(--radius-small);
+}
+.inspector-note {
+  margin: 0;
+  color: var(--soft);
+  font-size: var(--text-body);
+}
+.key-hint {
+  display: inline-block;
+  margin-inline-start: var(--space-2);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-small);
+  border: var(--hairline) solid var(--line);
+  font: var(--text-caption) / var(--line-height) var(--font);
+  color: var(--soft);
 }

@@ -15,32 +15,93 @@ import { folderOf } from "../store/folders";
 export const PREFS = "user.prefs";
 const PREFS_NAME = "prefs";
 
+export const ATOMS_VIEWS = ["columns", "list", "tiles", "explorer"] as const;
+export type AtomsViewMode = (typeof ATOMS_VIEWS)[number];
+
+export const ATOMS_ORDER_BY = ["name", "changed", "kind"] as const;
+export type AtomsOrderBy = (typeof ATOMS_ORDER_BY)[number];
+
+export const ATOMS_ORDER_DIR = ["asc", "desc"] as const;
+export type AtomsOrderDir = (typeof ATOMS_ORDER_DIR)[number];
+
+export interface AtomsOrder {
+  by: AtomsOrderBy;
+  dir: AtomsOrderDir;
+}
+
 export interface UserPrefs {
   show_system_atoms: boolean;
+  atoms_view: AtomsViewMode;
+  atoms_order: AtomsOrder;
 }
 
-/** Reads a user's persisted preferences from `sign-in/<user>/prefs`, defaulting cleanly when absent. */
+export const DEFAULT_ATOMS_VIEW: AtomsViewMode = "explorer";
+export const DEFAULT_ATOMS_ORDER: AtomsOrder = { by: "name", dir: "asc" };
+export const DEFAULT_USER_PREFS: UserPrefs = {
+  show_system_atoms: false,
+  atoms_view: DEFAULT_ATOMS_VIEW,
+  atoms_order: { ...DEFAULT_ATOMS_ORDER },
+};
+
+function isAtomsView(value: unknown): value is AtomsViewMode {
+  return typeof value === "string" && (ATOMS_VIEWS as readonly string[]).includes(value);
+}
+
+function isAtomsOrder(value: unknown): value is AtomsOrder {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  if (keys.length !== 2 || !keys.includes("by") || !keys.includes("dir")) return false;
+  return (
+    typeof obj.by === "string" &&
+    (ATOMS_ORDER_BY as readonly string[]).includes(obj.by) &&
+    typeof obj.dir === "string" &&
+    (ATOMS_ORDER_DIR as readonly string[]).includes(obj.dir)
+  );
+}
+
+function readPrefsDoc(doc: Record<string, unknown> | undefined): UserPrefs {
+  const show_system_atoms = doc?.show_system_atoms === true;
+  const atoms_view = isAtomsView(doc?.atoms_view) ? doc.atoms_view : DEFAULT_ATOMS_VIEW;
+  const atoms_order = isAtomsOrder(doc?.atoms_order) ? { by: doc.atoms_order.by, dir: doc.atoms_order.dir } : { ...DEFAULT_ATOMS_ORDER };
+  return { show_system_atoms, atoms_view, atoms_order };
+}
+
+/** Reads a user's persisted preferences from `sign-in/<user>/prefs`, defaulting cleanly when absent or unknown. */
 export async function prefsOf(kernel: KernelReader, user: Id): Promise<UserPrefs> {
   const folder = await folderOf(kernel, "sign-in", user, false);
-  if (folder === null) return { show_system_atoms: false };
+  if (folder === null) return { ...DEFAULT_USER_PREFS, atoms_order: { ...DEFAULT_ATOMS_ORDER } };
   const atom = await kernel.child(folder.id, PREFS_NAME);
-  if (atom === null || atom.type !== PREFS) return { show_system_atoms: false };
-  return { show_system_atoms: atom.doc.show_system_atoms === true };
+  if (atom === null || atom.type !== PREFS) return { ...DEFAULT_USER_PREFS, atoms_order: { ...DEFAULT_ATOMS_ORDER } };
+  return readPrefsDoc(atom.doc);
 }
 
-/** Writes a user's persisted preferences to `sign-in/<user>/prefs`. */
-export async function keepPrefs(kernel: KernelWriter, user: Id, prefs: UserPrefs): Promise<UserPrefs> {
+/** Writes a user's persisted preferences (partial merge) to `sign-in/<user>/prefs`. */
+export async function keepPrefs(kernel: KernelWriter, user: Id, patch: Partial<UserPrefs>): Promise<UserPrefs> {
   const folder = await folderOf(kernel, "sign-in", user, true);
   const existing = await kernel.child(folder.id, PREFS_NAME);
-  const doc = { name: PREFS_NAME, type: PREFS, show_system_atoms: prefs.show_system_atoms };
-  if (existing === null) {
-    await kernel.create({ parent_id: folder.id, doc });
-  } else if (existing.type === PREFS) {
-    await kernel.update(existing.id, { doc });
-  } else {
+  if (existing !== null && existing.type !== PREFS) {
     throw new AtomError("store.failed", "unexpected atom at sign-in prefs");
   }
-  return prefs;
+  const current = existing !== null ? readPrefsDoc(existing.doc) : { ...DEFAULT_USER_PREFS, atoms_order: { ...DEFAULT_ATOMS_ORDER } };
+  const next: UserPrefs = {
+    show_system_atoms: patch.show_system_atoms ?? current.show_system_atoms,
+    atoms_view: patch.atoms_view ?? current.atoms_view,
+    atoms_order: patch.atoms_order ? { by: patch.atoms_order.by, dir: patch.atoms_order.dir } : current.atoms_order,
+  };
+  const doc = {
+    name: PREFS_NAME,
+    type: PREFS,
+    show_system_atoms: next.show_system_atoms,
+    atoms_view: next.atoms_view,
+    atoms_order: { by: next.atoms_order.by, dir: next.atoms_order.dir },
+  };
+  if (existing === null) {
+    await kernel.create({ parent_id: folder.id, doc });
+  } else {
+    await kernel.update(existing.id, { doc });
+  }
+  return next;
 }
 
 async function prefsSession(gate: Gate, resolve: AskerOf, req: Request, change: boolean) {
@@ -56,14 +117,34 @@ export const getPrefs = (gate: Gate, resolve: AskerOf = req => realAskerOf(gate,
   return gate.kernel.reading(async tx => answer(await prefsOf(tx, asker.user)));
 };
 
-/** FL2: `PUT /api/v1/me/prefs` — session-only guarded write of the signed-in user's preferences. */
+/** FL2: `PUT /api/v1/me/prefs` — session-only guarded partial write of the signed-in user's preferences. */
 export const putPrefs = (gate: Gate, resolve: AskerOf = req => realAskerOf(gate, req)): Handler => async req => {
   const asker = await prefsSession(gate, resolve, req, true);
   const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
-  onlyKeys(body, ["show_system_atoms"]);
-  if (typeof body.show_system_atoms !== "boolean") {
-    throw new AtomError("input.invalid", "show_system_atoms must be a boolean");
+  onlyKeys(body, ["show_system_atoms", "atoms_view", "atoms_order"]);
+  const keys = Object.keys(body);
+  if (keys.length === 0) {
+    throw new AtomError("input.invalid", "at least one preference is required");
   }
-  const saved = await writingAs(gate.kernel, asker, tx => keepPrefs(tx, asker.user, { show_system_atoms: body.show_system_atoms as boolean }));
+  const patch: Partial<UserPrefs> = {};
+  if ("show_system_atoms" in body) {
+    if (typeof body.show_system_atoms !== "boolean") {
+      throw new AtomError("input.invalid", "show_system_atoms must be a boolean");
+    }
+    patch.show_system_atoms = body.show_system_atoms;
+  }
+  if ("atoms_view" in body) {
+    if (!isAtomsView(body.atoms_view)) {
+      throw new AtomError("input.invalid", "atoms_view is invalid");
+    }
+    patch.atoms_view = body.atoms_view;
+  }
+  if ("atoms_order" in body) {
+    if (!isAtomsOrder(body.atoms_order)) {
+      throw new AtomError("input.invalid", "atoms_order is invalid");
+    }
+    patch.atoms_order = { by: body.atoms_order.by, dir: body.atoms_order.dir };
+  }
+  const saved = await writingAs(gate.kernel, asker, tx => keepPrefs(tx, asker.user, patch));
   return answer(saved);
 };

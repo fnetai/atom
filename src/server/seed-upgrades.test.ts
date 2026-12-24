@@ -1381,7 +1381,8 @@ describe("seed upgrades (SU1 to SU9)", () => {
         // Built-in `@avioos/editor` synced cleanly under `registry/avioos`.
         const editorEntry = await atom.kernel.child(avioosScope!.id, "editor");
         expect(editorEntry).not.toBeNull();
-        expect(await atom.kernel.child(editorEntry!.id, "app:1.0.0")).not.toBeNull();
+        const editorVer = (JSON.parse(readFileSync(Bun.fileURLToPath(new URL("../../apps/editor/app.json", import.meta.url)), "utf8")) as { version: string }).version;
+        expect(await atom.kernel.child(editorEntry!.id, `app:${editorVer}`)).not.toBeNull();
       } finally {
         await atom.stop();
       }

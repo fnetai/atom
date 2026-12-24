@@ -1269,11 +1269,14 @@ try {
       const k = await Kernel.open(url, { upgradeCopy: 13 });
       const k2 = await Kernel.open(url);
       try {
-        // 2) `childrenAsLight` returns light rows without `doc`/`config`.
+        // 2) `childrenAsLight` returns light rows with `urn` and without `doc`/`config`.
         const light = await k.childrenAsLight(rootUser.id, "atom.list", folder.id, { limit: 10 }, "atom.get");
         expect(light.atoms.map(a => a.name)).toEqual(["PgNote1", "PgNote2"]);
+        expect(light.atoms[0]!.urn).toBeNull();
         expect("doc" in (light.atoms[0] as unknown as Record<string, unknown>)).toBe(false);
         expect("config" in (light.atoms[0] as unknown as Record<string, unknown>)).toBe(false);
+        const lightRoots = await k.childrenAsLight(rootUser.id, "atom.list", null, { limit: 20 }, "atom.get");
+        expect(lightRoots.atoms.some(a => a.urn === "system")).toBe(true);
 
         // 3) `putDraft`, `deleteDraft`, and `recordOpened` execute OUTSIDE `STORE_WRITE_LOCK`!
         // Hold `STORE_WRITE_LOCK` in `k` while `k2` writes draft + opened concurrently without blocking!

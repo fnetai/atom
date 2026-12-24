@@ -12,6 +12,10 @@ export const MY_ATOMS = "My Atoms";
 
 /** The names of users, by their ids, as they come; a view that shows one is drawn again then. */
 const known = signal<Record<string, string>>({});
+/** Own agents' names by id, populated lazily via one `GET /api/v1/me/agents` call for List/Explorer `By`. */
+const knownAgents = signal<Record<string, string>>({});
+let agentsLoaded = false;
+let agentsLoading = false;
 const asking = new Set<string>();
 const userDirs = signal<string | null>(null);
 let gen = 0;
@@ -104,10 +108,63 @@ export function userNameOf(userId: string | null | undefined): string {
   return "…";
 }
 
+/** Loads the signed-in user's own agents once so `updated_via` agent IDs show their labels in Atoms lists. */
+function ensureMyAgents(): void {
+  if (agentsLoaded || agentsLoading || me.value === null) return;
+  agentsLoading = true;
+  const now = gen;
+  void api<{ agents: Array<{ id: string; label?: string; name?: string }> }>("/api/v1/me/agents", { passive: true }).then(res => {
+    if (gen !== now) return;
+    agentsLoading = false;
+    if (res.ok && res.data !== null && Array.isArray(res.data.agents)) {
+      agentsLoaded = true;
+      const map: Record<string, string> = {};
+      for (const ag of res.data.agents) {
+        const label = typeof ag.label === "string" && ag.label.trim() !== "" ? ag.label : ag.name;
+        if (typeof label === "string" && label.trim() !== "") map[ag.id] = label;
+      }
+      knownAgents.value = map;
+    }
+  });
+}
+
+/**
+ * UX10: plain-word author/agent label for Atoms rows and Explorer header.
+ * Own agents resolve via `GET /api/v1/me/agents`; unknown/other agents say "Agent".
+ * Another person's name is resolved only through what the shell may already ask; if unknown,
+ * returns "" so the row shows the time alone, never an id or placeholder.
+ */
+export function rowByOf(userId: string | null | undefined, via?: string | true): string {
+  if (via !== undefined) {
+    if (typeof via === "string") {
+      const label = knownAgents.value[via];
+      if (label !== undefined) return label;
+      if (!agentsLoaded) ensureMyAgents();
+      return "Agent";
+    }
+    return "Agent";
+  }
+  if (userId === undefined) return "";
+  if (userId === null) return "avioos";
+  if (me.value !== null && userId === me.value.id) return "You";
+  const resolved = known.value[userId];
+  if (resolved !== undefined) {
+    return resolved === "Someone else" ? "" : resolved;
+  }
+  if (!asking.has(userId)) {
+    asking.add(userId);
+    void ask(userId);
+  }
+  return "";
+}
+
 /** Forgets what was asked for who was signed in. */
 export function forgetNames(): void {
   gen++;
   known.value = {};
+  knownAgents.value = {};
+  agentsLoaded = false;
+  agentsLoading = false;
   placed.value = {};
   userDirs.value = null;
   placing.clear();

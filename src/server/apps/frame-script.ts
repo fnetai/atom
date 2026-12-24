@@ -22,7 +22,8 @@ export const FRAME_SCRIPT_TEXT = `// SH11: Atom's frame page's own script. It ru
     const create = typeof module.createApp === "function" ? module.createApp : module.default;
     const made = create({ container });
     const run = typeof made === "function" ? made : made.run;
-    ran = await run(props);
+    const res = run(props);
+    ran = res && typeof res.then === "function" ? await res : res;
   };
   // Closing the app: what it gave back to stop (a plain function or an object with dispose) is called when the page is really leaving (not bfcache persisted).
   window.addEventListener("pagehide", event => {

@@ -126,6 +126,8 @@ html:has(.shell.wide) {
     overflow: visible;
   }
   .shell.wide .side-bar,
+  .shell.wide .explorer-tree-pane,
+  .shell.wide .explorer-tree-scrim,
   .main [data-pane]:not([data-print]) {
     display: none;
   }
@@ -134,7 +136,12 @@ html:has(.shell.wide) {
   }
   .shell.wide .main,
   .shell.wide .atoms-columns,
-  .shell.wide .columns {
+  .shell.wide .columns,
+  .shell.wide .atoms-body-split,
+  .shell.wide .atoms-explorer,
+  .shell.wide .atoms-list-pane,
+  .shell.wide .atoms-tiles-pane,
+  .shell.wide .vlist {
     display: block;
     width: auto;
     height: auto;

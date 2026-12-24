@@ -158,6 +158,7 @@ async function listedLight(page: LightPageAs, kernel: KernelReader, asker: Asker
       name: atom.name,
       type: atom.type,
       system: atom.system,
+      urn: atom.urn,
       updated_at: atom.updated_at,
       updated_by: atom.updated_by,
     };

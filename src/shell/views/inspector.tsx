@@ -1,24 +1,24 @@
-// The inspector (UX10, UX13, UX14, UX17, MK8, FL1): sticky header + Open in / Open with…,
-// MK8 actions (Rename, Move to…), Content section (`doc`/`config` fields + quiet "Show source",
-// always alongside Open in), Info section (human essentials first — Kind, Path, Changed/Updated by
-// omitted on folders, Created/Created by, "by an agent" AG12, Owner, plain-word Permissions — then
-// quieter technical ID, raw Type, and Revision), and destructive Delete at the foot. Listed-not-got
-// atoms (W7) show minimal Info alone.
+// The inspector (UX10, UX13, UX14, UX17, MK8, FL1): sticky header + Open / Read in Explorer /
+// Open with…, MK8 actions (Rename, Move to…), Content section (user doc/config fields, hiding raw
+// file doc.text), Info section (Kind, Path, Changed/Updated by including folders when known, Owner,
+// plain-word Permissions), closed "More" disclosure (Created/Created by, ID, Type, Revision, plus
+// Show source on folders), destructive Delete at the foot, and quiet Show source last on non-file
+// documents (omitted on atom.file*). Listed-not-got atoms (W7) show minimal Info alone.
 
 import type { ComponentType } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { escapeWireJson } from "../../shared/shown";
 import { api } from "../api";
 import { changeable, plainShown, useHeld } from "../changing";
-import { DIRECTORY, isFolder, protectedAppOf, protectedUrnOf } from "../kinds";
+import { DIRECTORY, iconKindOf, isFolder, kindLabelOf, protectedAppOf, protectedUrnOf, readable } from "../kinds";
 import { focusViewTitle, onLiveNotice, scheduleRefresh, useListFocus } from "../live";
 import { nameOf, userNameOf } from "../names";
-import { openIn } from "../opening";
+import { openIn, resolveAppsForAtom } from "../opening";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../protected";
 import { me, way, type App, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, List, Row, Section } from "../ui/components";
 import { ensureCss } from "../ui/css";
-import { VaultIcon } from "../ui/icons";
+import { AtomKindIcon, VaultIcon } from "../ui/icons";
 import { columns } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { saidDate } from "../when";
@@ -98,40 +98,107 @@ function ownerOf(path: readonly AtomSeen[]): string | null {
 
 const KERNEL_DOC_KEYS = new Set(["name", "type", "system"]);
 
+/** Optional preview header shown in Columns view beside the column strip. */
+export interface InspectorPreview {
+  onOpen: () => void;
+  onReadInExplorer?: () => void;
+  showSpaceHint?: boolean;
+  parent?: AtomSeen;
+}
+
 /**
  * `stacked`: where Atoms is a stack, the top bar names the atom; the heading is drawn only where
  * the top bar cuts the name, and is kept for readers of the screen either way (UX13).
+ * `atom` may be a light row (`fields=light`); when readable and missing `doc`, the full atom is
+ * fetched on demand while the information panel is shown so list endpoints never fetch `doc`.
  */
-export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: Inside; stacked?: boolean }) {
-  // UX17: the source is closed for each atom shown (keyed synchronously by atom.id so no post-paint effect can stomp a fast click).
+export function Inspector({
+  atom,
+  path: givenPath,
+  inside,
+  stacked,
+  note,
+  preview,
+  hideOpen,
+  hideTitle,
+}: {
+  atom: AtomSeen;
+  path?: readonly AtomSeen[];
+  inside?: Inside;
+  stacked?: boolean;
+  note?: string;
+  preview?: InspectorPreview;
+  hideOpen?: boolean;
+  hideTitle?: boolean;
+}) {
+  // UX17: source and technical "More" start closed for each atom (keyed synchronously by atom.id).
   const [sourceFor, setSourceFor] = useState<string | null>(null);
   const source = sourceFor === atom.id;
   const showSource = (open: boolean) => setSourceFor(open ? atom.id : null);
+  const [moreFor, setMoreFor] = useState<string | null>(null);
+  const more = moreFor === atom.id;
+  const showMore = (open: boolean) => setMoreFor(open ? atom.id : null);
+  const [fullAtom, setFullAtom] = useState<AtomSeen | null>(null);
   const [apps, setApps] = useState<App[]>([]);
   const [choosing, choose] = useState(false);
   const [failure, setFailure] = useState("");
   const [cut, setCut] = useState(true);
   const article = useRef<HTMLElement>(null);
-  const got = atom.doc !== undefined;
-  const path = way.value.at(-1)?.id === atom.id ? way.value : [atom];
-  const protectedUrn = protectedUrnOf(atom, path.at(-2));
-  const protectedApp = protectedAppOf(atom, path.at(-2));
+  const shown = atom.doc !== undefined ? atom : fullAtom?.id === atom.id ? fullAtom : atom;
+  const got = readable(shown);
+  const path =
+    givenPath !== undefined
+      ? givenPath
+      : way.value.at(-1)?.id === shown.id
+        ? way.value
+        : way.value.length > 0 && way.value.some(a => a.id === shown.id)
+          ? way.value.slice(0, way.value.findIndex(a => a.id === shown.id) + 1)
+          : way.value.length > 0 && shown.parent_id === way.value.at(-1)?.id
+            ? [...way.value, shown]
+            : [shown];
+  const protectedUrn = protectedUrnOf(shown, path.at(-2));
+  const protectedApp = protectedAppOf(shown, path.at(-2));
   const canOpenProtected = protectedApp !== null && canOpenProtectedApp(protectedApp);
+
+  // Hydrate full atom on demand when Inspector receives a `?fields=light` row.
+  useEffect(() => {
+    if (!readable(atom) || atom.doc !== undefined || protectedUrn !== null) {
+      setFullAtom(null);
+      return;
+    }
+    let gone = false;
+    void api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(atom.id)}`, { passive: true }).then(res => {
+      if (!gone && res.ok && res.data !== null) setFullAtom(res.data);
+    });
+    const unsub = onLiveNotice(ev => {
+      if (ev.kind !== "reset" && !(ev.atoms?.includes(atom.id) ?? false)) return;
+      scheduleRefresh(`inspector-atom:${atom.id}`, async () => {
+        if (gone) return;
+        const res = await api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(atom.id)}`, { passive: true });
+        if (!gone && res.ok && res.data !== null) setFullAtom(res.data);
+      });
+    });
+    return () => {
+      gone = true;
+      unsub();
+    };
+  }, [atom.id, atom.doc !== undefined, atom.revision, atom.updated_at, atom.name, protectedUrn]);
+
   useEffect(() => {
     if (!got || protectedUrn !== null) {
       setApps([]);
       return;
     }
     let gone = false;
-    void api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`).then(found => {
-      if (!gone) setApps(found.ok ? found.data!.apps : []);
+    void resolveAppsForAtom(shown).then(found => {
+      if (!gone) setApps(found);
     });
     // LV6, LV7: refresh apps available for this atom passively on `apps` or `reset` notices.
     const unsub = onLiveNotice(ev => {
-      if (ev.kind !== "reset" && !ev.apps && !(ev.atoms?.includes(atom.id) ?? false)) return;
-      scheduleRefresh(`inspector-apps:${atom.id}`, async () => {
+      if (ev.kind !== "reset" && !ev.apps && !(ev.atoms?.includes(shown.id) ?? false)) return;
+      scheduleRefresh(`inspector-apps:${shown.id}`, async () => {
         if (gone) return;
-        const found = await api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`, { passive: true });
+        const found = await api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(shown.id)}`, { passive: true });
         if (gone || !found.ok || !found.data) return;
         setApps(prev => (JSON.stringify(prev) === JSON.stringify(found.data!.apps) ? prev : found.data!.apps));
       });
@@ -140,15 +207,15 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
       gone = true;
       unsub();
     };
-  }, [atom.id, got, protectedUrn]);
+  }, [shown.id, shown.type, got, protectedUrn]);
   // Close the "Open with" sheet if no other apps remain after a live update.
   useEffect(() => {
     if (choosing && apps.length <= 1) choose(false);
   }, [choosing, apps.length]);
   // MK1, MK2, MK8: what may be done to it, from its way (never calling `/can/` on non-changeable atoms).
   const canChange = changeable(path);
-  const actions = useActions(atom, path, canChange);
-  const heldPerms = useHeld(canChange ? atom.id : undefined, ["atom.edit", "atom.delete", "atom.share"]);
+  const actions = useActions(shown, path, canChange);
+  const heldPerms = useHeld(canChange ? shown.id : undefined, ["atom.edit", "atom.delete", "atom.share"]);
   const otherUserDir = path[0]?.urn === "userdirs" && path[1]?.type === DIRECTORY && path[1].id !== me.value?.directory;
   const permWords = !got
     ? null
@@ -156,15 +223,15 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
       ? "Protected by avioos"
       : canChange
         ? permissionsSummary(heldPerms)
-        : atom.id === me.value?.directory
+        : shown.id === me.value?.directory
           ? "Your folder"
           : otherUserDir
             ? "Can view only"
             : "Managed by avioos";
   // W7: never mount registry version probes on a listed-not-got atom.
-  const regVersion = got ? registryVersionOf(atom, path) : null;
+  const regVersion = got ? registryVersionOf(shown, path) : null;
   // UX13: whether the top bar cuts the atom's name (re-measured on live rename too).
-  const displayName = nameOf(atom);
+  const displayName = nameOf(shown);
   useLayoutEffect(() => {
     if (!stacked) return;
     const title = document.querySelector<HTMLElement>(".main .top-bar-title");
@@ -174,7 +241,7 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
     const watching = new ResizeObserver(measure);
     watching.observe(title);
     return () => watching.disconnect();
-  }, [stacked, atom.id, displayName]);
+  }, [stacked, shown.id, displayName]);
   // UX14: a value that does not fit beside its name goes under it.
   useLayoutEffect(() => {
     const all = article.current;
@@ -195,30 +262,37 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
     watching.observe(all);
     return () => watching.disconnect();
   });
-  const open = async (app: App) => setFailure((await openIn(app, atom)) ?? "");
+  const open = async (app: App) => setFailure((await openIn(app, shown)) ?? "");
   const [first, ...others] = apps;
   // LV6: recover focus if a focused Inspector control (Inside, Open in, Open with) disappears live.
   const controlIds = [
     ...(inside ? ["inspector:inside"] : []),
-    ...(first || canOpenProtected ? ["inspector:open"] : []),
+    ...(!hideOpen && (first || canOpenProtected) ? ["inspector:open"] : []),
     ...(others.length > 0 ? ["inspector:others"] : []),
   ];
   useListFocus(article, controlIds, focusViewTitle);
-  const fields = Object.entries(atom.doc ?? {}).filter(([key]) => !KERNEL_DOC_KEYS.has(key));
-  const configEntries = atom.config && typeof atom.config === "object" ? Object.entries(atom.config) : [];
+  const isFileAtom = shown.type === "atom.file" || shown.type.startsWith("atom.file.");
+  // Omit kernel keys and raw file `text` body from Content fields so the info panel stays crisp.
+  const fields = Object.entries(shown.doc ?? {}).filter(([key]) => !KERNEL_DOC_KEYS.has(key) && !(isFileAtom && key === "text"));
+  const configEntries = shown.config && typeof shown.config === "object" ? Object.entries(shown.config) : [];
   // LV6, MK13: keep source string stable when `doc` did not change, escaping BiDi/controls/Unicode-Tags/line-separators for safe rendering.
   const sourceText = useMemo(
-    () => (atom.doc !== undefined ? escapeWireJson(JSON.stringify(atom.doc, null, 2)).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029") : ""),
-    [atom.doc],
+    () => (shown.doc !== undefined ? escapeWireJson(JSON.stringify(shown.doc, null, 2)).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029") : ""),
+    [shown.doc],
   );
   // Two apps of one name are told apart by their scope and version.
   const shared = (app: App) => apps.filter(other => other.name === app.name).length > 1;
-  const folder = isFolder(atom);
+  const folder = isFolder(shown);
   const owner = got ? ownerOf(path) : null;
-  const updatedBy = got && !folder && atom.updated_at ? actorParts(atom.updated_by, atom.updated_via) : null;
-  const createdBy = got && atom.created_at ? actorParts(atom.created_by, atom.created_via) : null;
+  const updatedBy = got && shown.updated_at ? actorParts(shown.updated_by, shown.updated_via) : null;
+  const createdBy = got && shown.created_at ? actorParts(shown.created_by, shown.created_via) : null;
   const head = (
     <header class="inspector-head">
+      {preview ? (
+        <div class="inspector-preview-icon" aria-hidden="true">
+          <AtomKindIcon kind={iconKindOf(shown, preview.parent)} large />
+        </div>
+      ) : null}
       <h2 class="inspector-name">
         <bdi dir="auto">{plainShown(displayName)}</bdi>
       </h2>
@@ -245,7 +319,28 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
         {protectedOpenLabel(protectedApp)}
       </Button>
     </div>
-  ) : first ? (
+  ) : preview && !folder && got ? (
+    <div class="inspector-open inspector-preview-actions">
+      <Button liveId="inspector:open" onClick={preview.onOpen}>
+        Open
+      </Button>
+      {preview.onReadInExplorer ? (
+        <Button kind="plain" onClick={preview.onReadInExplorer}>
+          <span>Read in Explorer</span>
+          {preview.showSpaceHint ? (
+            <kbd class="key-hint" aria-hidden="true">
+              Space
+            </kbd>
+          ) : null}
+        </Button>
+      ) : null}
+      {others.length > 0 ? (
+        <Button liveId="inspector:others" kind="plain" onClick={() => choose(true)}>
+          Open with…
+        </Button>
+      ) : null}
+    </div>
+  ) : !hideOpen && first ? (
     <div class="inspector-open">
       <Button liveId="inspector:open" onClick={() => void open(first)}>{`Open in ${asWords(first.name)}`}</Button>
       {others.length > 0 ? (
@@ -253,6 +348,12 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
           Open with…
         </Button>
       ) : null}
+    </div>
+  ) : hideOpen && others.length > 0 ? (
+    <div class="inspector-open">
+      <Button liveId="inspector:others" kind="plain" onClick={() => choose(true)}>
+        Open with…
+      </Button>
     </div>
   ) : null;
   const protectedNote =
@@ -262,8 +363,8 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
         <span>Protected by avioos</span>
       </div>
     ) : null;
-  const contentHeadingId = `inspector-content-${atom.id}`;
-  const infoHeadingId = `inspector-info-${atom.id}`;
+  const contentHeadingId = `inspector-content-${shown.id}`;
+  const infoHeadingId = `inspector-info-${shown.id}`;
   return (
     <article class="inspector" ref={article}>
       {/* Kept for readers of the screen, it takes no room where it is not drawn. */}
@@ -272,56 +373,51 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
           <bdi dir="auto">{plainShown(displayName)}</bdi>
         </h2>
       ) : null}
-      {/* UX20: beside the columns, the inspector's name and its Open in stay at the top of its pane as its fields scroll. */}
+      {/* UX20: beside the columns, the inspector's name and its Open stay at the top of its pane as its fields scroll. */}
       {stacked ? (
         <>
-          {cut ? head : null}
+          {!hideTitle && cut ? head : null}
           {insideRow}
           {openShown}
         </>
+      ) : hideTitle ? (
+        openShown
       ) : (
         <div class="inspector-top">
           {head}
           {openShown}
         </div>
       )}
+      {note ? (
+        <p class="inspector-note" role="status">
+          {note}
+        </p>
+      ) : null}
       {failure ? <Banner tone="failure">{failure}</Banner> : null}
       {protectedNote}
       {actions.group}
-      {regVersion !== null ? <LazyVersionRuns scope={regVersion.scope} entry={regVersion.entry} version={atom} /> : null}
-      {/* FL1, UX17: Content section — user doc/config fields and quiet "Show source" (omitted on W7 listed-not-got atoms). */}
-      {got ? (
+      {regVersion !== null ? <LazyVersionRuns scope={regVersion.scope} entry={regVersion.entry} version={shown} /> : null}
+      {/* FL1, UX17: Content section only when user doc/config fields exist (never raw file text or bare Show source). */}
+      {got && shown.doc !== undefined && (fields.length > 0 || configEntries.length > 0) ? (
         <Section id={contentHeadingId} title="Content">
-          {fields.length > 0 || configEntries.length > 0 ? (
-            <dl class="fields content" aria-labelledby={contentHeadingId}>
-              {fields.map(([key, value]) => (
-                <div key={key} class="field-row">
-                  <dt>
-                    <bdi dir="auto">{plainShown(asWords(key))}</bdi>
-                  </dt>
-                  <dd class={typeof value === "object" && value !== null && !plainList(value) ? "inspector-quiet" : undefined}>
-                    <bdi dir="auto">{shownValue(value)}</bdi>
-                  </dd>
-                </div>
-              ))}
-              {configEntries.length > 0 ? (
-                <div class="field-row">
-                  <dt>Config</dt>
-                  <dd class="inspector-quiet">{shownValue(atom.config)}</dd>
-                </div>
-              ) : null}
-            </dl>
-          ) : null}
-          <div class="source-part">
-            <Button kind="quiet" expanded={source} onClick={() => showSource(!source)}>
-              {source ? "Hide source" : "Show source"}
-            </Button>
-            {source ? (
-              <pre class="source" dir="ltr">
-                {sourceText}
-              </pre>
+          <dl class="fields content" aria-labelledby={contentHeadingId}>
+            {fields.map(([key, value]) => (
+              <div key={key} class="field-row">
+                <dt>
+                  <bdi dir="auto">{plainShown(asWords(key))}</bdi>
+                </dt>
+                <dd class={typeof value === "object" && value !== null && !plainList(value) ? "inspector-quiet" : undefined}>
+                  <bdi dir="auto">{shownValue(value)}</bdi>
+                </dd>
+              </div>
+            ))}
+            {configEntries.length > 0 ? (
+              <div class="field-row">
+                <dt>Config</dt>
+                <dd class="inspector-quiet">{shownValue(shown.config)}</dd>
+              </div>
             ) : null}
-          </div>
+          </dl>
         </Section>
       ) : null}
       {/* FL1, UX10, UX14, AG12: Info section — read-only kernel & audit metadata, human essentials first, technical details last in quieter colour. */}
@@ -329,7 +425,7 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
         <dl class="fields info" aria-labelledby={infoHeadingId}>
           <div class="field-row">
             <dt>Kind</dt>
-            <dd>{folder ? "Folder" : "Document"}</dd>
+            <dd>{kindLabelOf(shown, path.at(-2))}</dd>
           </div>
           <div class="field-row">
             <dt>Path</dt>
@@ -342,10 +438,10 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
               ))}
             </dd>
           </div>
-          {got && atom.updated_at && !folder ? (
+          {got && shown.updated_at ? (
             <div class="field-row">
               <dt>Changed</dt>
-              <dd>{saidWhenFully(atom.updated_at)}</dd>
+              <dd>{saidWhenFully(shown.updated_at)}</dd>
             </div>
           ) : null}
           {updatedBy !== null ? (
@@ -354,21 +450,6 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
               <dd>
                 <bdi dir="auto">{plainShown(updatedBy.who)}</bdi>
                 {updatedBy.agent ? " · by an agent" : null}
-              </dd>
-            </div>
-          ) : null}
-          {got && atom.created_at ? (
-            <div class="field-row">
-              <dt>Created</dt>
-              <dd>{saidWhenFully(atom.created_at)}</dd>
-            </div>
-          ) : null}
-          {createdBy !== null ? (
-            <div class="field-row">
-              <dt>Created by</dt>
-              <dd>
-                <bdi dir="auto">{plainShown(createdBy.who)}</bdi>
-                {createdBy.agent ? " · by an agent" : null}
               </dd>
             </div>
           ) : null}
@@ -386,28 +467,79 @@ export function Inspector({ atom, inside, stacked }: { atom: AtomSeen; inside?: 
               <dd>{permWords}</dd>
             </div>
           ) : null}
-          {got ? (
-            <div class="field-row">
-              <dt>ID</dt>
-              <dd class="inspector-quiet">{atom.id}</dd>
-            </div>
-          ) : null}
-          {/* UX10, MK13: raw type name in quieter colour, sanitized and BiDi-isolated. */}
-          <div class="field-row">
-            <dt>Type</dt>
-            <dd class="inspector-quiet">
-              <bdi dir="auto">{plainShown(atom.type)}</bdi>
-            </dd>
-          </div>
-          {got && atom.revision !== undefined ? (
-            <div class="field-row">
-              <dt>Revision</dt>
-              <dd class="inspector-quiet">{String(atom.revision)}</dd>
-            </div>
-          ) : null}
         </dl>
       </Section>
+      {/* Technical & provenance details kept under a closed "More" disclosure at the end of the panel. */}
+      <div class="inspector-more-part">
+        <Button kind="quiet" expanded={more} onClick={() => showMore(!more)}>
+          {more ? "Less" : "More"}
+        </Button>
+        {more ? (
+          <dl class="fields info-more">
+            {got && shown.created_at ? (
+              <div class="field-row">
+                <dt>Created</dt>
+                <dd>{saidWhenFully(shown.created_at)}</dd>
+              </div>
+            ) : null}
+            {createdBy !== null ? (
+              <div class="field-row">
+                <dt>Created by</dt>
+                <dd>
+                  <bdi dir="auto">{plainShown(createdBy.who)}</bdi>
+                  {createdBy.agent ? " · by an agent" : null}
+                </dd>
+              </div>
+            ) : null}
+            {got ? (
+              <div class="field-row">
+                <dt>ID</dt>
+                <dd class="inspector-quiet">{shown.id}</dd>
+              </div>
+            ) : null}
+            {/* UX10, MK13: raw type name in quieter colour, sanitized and BiDi-isolated. */}
+            <div class="field-row">
+              <dt>Type</dt>
+              <dd class="inspector-quiet">
+                <bdi dir="auto">{plainShown(shown.type)}</bdi>
+              </dd>
+            </div>
+            {got && shown.revision !== undefined ? (
+              <div class="field-row">
+                <dt>Revision</dt>
+                <dd class="inspector-quiet">{String(shown.revision)}</dd>
+              </div>
+            ) : null}
+          </dl>
+        ) : null}
+        {/* Technical folder source lives under "More" alongside ID, Type, and Revision. */}
+        {more && folder && got && shown.doc !== undefined ? (
+          <div class="source-part">
+            <Button kind="quiet" expanded={source} onClick={() => showSource(!source)}>
+              {source ? "Hide source" : "Show source"}
+            </Button>
+            {source ? (
+              <pre class="source" dir="ltr">
+                {sourceText}
+              </pre>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
       {actions.danger}
+      {/* UX17: Show source last without a Content heading on non-file documents; omitted for files and moved under More for folders. */}
+      {!folder && got && shown.doc !== undefined && !isFileAtom ? (
+        <div class="source-part">
+          <Button kind="quiet" expanded={source} onClick={() => showSource(!source)}>
+            {source ? "Hide source" : "Show source"}
+          </Button>
+          {source ? (
+            <pre class="source" dir="ltr">
+              {sourceText}
+            </pre>
+          ) : null}
+        </div>
+      ) : null}
       {actions.sheets}
       {choosing ? (
         <Sheet title="Open with" shown cancel="Cancel" onClose={() => choose(false)}>

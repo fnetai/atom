@@ -78,8 +78,35 @@ export function IconButton({ label, onClick, children }: { label: string; onClic
  * crumbs from the bar's leading edge, above the leading edge of its panes (UX22).
  */
 export function TopBar({ title, back, actions, search, quiet, heading = true, lead }: { title: ComponentChildren; back?: { label: string; onClick: () => void }; actions?: ComponentChildren; search?: () => void; quiet?: boolean; heading?: boolean; lead?: boolean }) {
+  const barRef = useRef<HTMLElement>(null);
+  const [chevronOnly, setChevronOnly] = useState(false);
+
+  // If back label and title cannot both fit whole without ellipsis, show chevron alone (keeping aria-label).
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    if (bar === null || back === undefined || lead) {
+      setChevronOnly(false);
+      return;
+    }
+    const check = () => {
+      const lbl = bar.querySelector<HTMLElement>(".back-label");
+      const ttl = bar.querySelector<HTMLElement>(".top-bar-title");
+      const wasHidden = bar.classList.contains("back-short");
+      if (wasHidden) bar.classList.remove("back-short");
+      const lblCut = lbl !== null && lbl.scrollWidth > lbl.clientWidth + 0.5;
+      const ttlCut = ttl !== null && ttl.scrollWidth > ttl.clientWidth + 0.5;
+      const shouldHide = lblCut || ttlCut;
+      if (wasHidden) bar.classList.add("back-short");
+      setChevronOnly(shouldHide);
+    };
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(bar);
+    return () => ro.disconnect();
+  }, [back?.label, typeof title === "string" ? title : "", lead]);
+
   return (
-    <header class={`top-bar${quiet ? " quiet" : ""}${lead ? " lead" : ""}`}>
+    <header ref={barRef} class={`top-bar${quiet ? " quiet" : ""}${lead ? " lead" : ""}${chevronOnly ? " back-short" : ""}`}>
       <div class="top-bar-start">
         {back ? (
           <button class="back" type="button" onClick={back.onClick} aria-label={`Back to ${back.label}`}>

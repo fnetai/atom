@@ -413,12 +413,12 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
   }
 
   test("SH8, SH9 + modulepreload + focus: load count === 1 through spare -> shown -> retiring, 1 network hit to entry, zero pre-prop execution, focus not stolen", async () => {
-    await page.go(`${atom.origin}/atoms/${doc1}`);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
+    await page.go(`${atom.origin}/`);
+    expect(await page.until(`!!document.querySelector(".home-title")`)).toBe(true);
     await installProbes();
 
-    // 1. Open doc1 in built-in @avioos/editor (read mode, no consent, focus NOT stolen into iframe).
-    expect(await page.press("Open in Editor")).toBe(true);
+    // 1. Direct link to doc1 opens straight into built-in @avioos/editor (read mode, no consent, focus NOT stolen into iframe).
+    await goToAtom(doc1);
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
     // Focus stays outside the iframe on mode: "read"!
     expect(await page.evaluate<boolean>(`document.activeElement?.tagName !== "IFRAME"`)).toBe(true);
@@ -444,8 +444,6 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
 
     // 2. Open doc2 -> adopts `__spare1` in place (`spare -> shown`) WITHOUT moving or reloading it!
     await goToAtom(doc2);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
-    expect(await page.press("Open in Editor")).toBe(true);
     expect(await page.until(`document.querySelector("iframe.app-frame") === window.__spare1`)).toBe(true);
     expect(await page.evaluate<string>(`window.__spare1.dataset.testLoads`)).toBe("1");
 
@@ -467,7 +465,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(await page.evaluate<string>(`window.__spare2.dataset.testLoads`)).toBe("1");
 
     // Leave edit mode (click Back) -> `__spare2` transitions to `retiring` (same DOM node, hidden, inert, aria-hidden) with load count STILL 1!
-    expect(await page.evaluate<boolean>(`(() => { document.querySelector(".top-bar .back")?.click(); return true; })()`)).toBe(true);
+    expect(await page.evaluate<boolean>(`(() => { (document.querySelector(".explorer-back") || document.querySelector(".top-bar .back"))?.click(); return true; })()`)).toBe(true);
     expect(await page.until(`window.__spare2.dataset.frameState === "retiring"`)).toBe(true);
     const retiringAttrs = await page.evaluate<{ inert: boolean; ariaHidden: string | null; loads: string; sameParent: boolean }>(`({
       inert: window.__spare2.inert,
@@ -483,11 +481,11 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
   }, 30_000);
 
   test("SH8, SH11: navigating away and back via bfcache (pageshow.persisted === true) keeps the same <iframe>, load count 1, visible text, and working Edit", async () => {
-    await page.go(`${atom.origin}/atoms/${doc1}`);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
+    await page.go(`${atom.origin}/`);
+    expect(await page.until(`!!document.querySelector(".home-title")`)).toBe(true);
     await installProbes();
 
-    expect(await page.press("Open in Editor")).toBe(true);
+    await goToAtom(doc1);
     expect(await page.until(`document.querySelector("iframe.app-frame")?.dataset.testLoads === "1"`)).toBe(true);
     expect(await page.until(`document.querySelector("iframe.app-frame-spare")?.dataset.testLoads === "1"`)).toBe(true);
     const frameSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
@@ -527,11 +525,9 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
   }, 30_000);
 
   test("SH8, SH11: second load inside a frame closes port, removes iframe, calls leave, and shows 'The app left its page.' + 'Open again'", async () => {
-    await goToAtom(navDoc);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Navigator"))`)).toBe(true);
     await installProbes();
 
-    expect(await page.press("Open in Navigator")).toBe(true);
+    await goToAtom(navDoc);
     expect(await page.until(`window.__probes.some(p => p.__probe === "nav-ready")`)).toBe(true);
     const frameSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
     const framePath = new URL(frameSrc).pathname;
@@ -552,24 +548,24 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
   }, 20_000);
 
   test("Plain-function run() cleanup fires on pagehide when leaving the frame", async () => {
-    await goToAtom(cleanupDoc);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Plaincleanup"))`)).toBe(true);
     await installProbes();
 
-    expect(await page.press("Open in Plaincleanup")).toBe(true);
+    await goToAtom(cleanupDoc);
     expect(await page.until(`window.__probes.some(p => p.__probe === "cleanup-ready")`)).toBe(true);
+    expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
 
-    // Click Back -> iframe removed -> pagehide runs plain-function cleanup!
-    await page.evaluate(`document.querySelector(".top-bar .back")?.click()`);
+    // Click Home -> iframe removed -> pagehide runs plain-function cleanup!
+    expect(await page.press("Home")).toBe(true);
+    expect(await page.until(`!!document.querySelector(".home-title") && document.querySelectorAll("iframe.app-frame").length === 0`)).toBe(true);
     expect(await page.until(`window.__probes.some(p => p.__probe === "plain-cleanup-fired" && p.atomId === ${JSON.stringify(cleanupDoc)})`)).toBe(true);
   }, 20_000);
 
   test("SH8, SH11: each opening gets its own distinct <iframe> and unsolicited frame handshakes never receive another opening's props", async () => {
-    await goToAtom(customDocA);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Hostile"))`)).toBe(true);
+    await page.go(`${atom.origin}/`);
+    expect(await page.until(`!!document.querySelector(".home-title")`)).toBe(true);
     await installProbes();
 
-    expect(await page.press("Open in Hostile")).toBe(true);
+    await goToAtom(customDocA);
     expect(await page.until(`window.__probes.some(p => p.__probe === "hostile-mounted")`)).toBe(true);
     await page.evaluate(`window.__hostileEl = document.querySelector("iframe.app-frame")`);
 
@@ -577,8 +573,6 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     // timer-wait: allow >=3 unsolicited 15ms interval handshakes from mounted frame before switching
     await Bun.sleep(60);
     await goToAtom(customDocB);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Victim"))`)).toBe(true);
-    expect(await page.press("Open in Victim")).toBe(true);
     expect(await page.until(`window.__probes.some(p => p.__probe === "victim-mounted" && p.atomId === ${JSON.stringify(customDocB)})`)).toBe(true);
 
     const result = await page.evaluate<{ distinctIframe: boolean; stolenCount: number }>(`({
@@ -589,8 +583,8 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
   }, 20_000);
 
   test("SH10 openSeq cancellation: holding back 1st of 3 openings lets 3rd win and leaves dropped 1st frame", async () => {
-    await goToAtom(doc1);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
+    await page.go(`${atom.origin}/`);
+    expect(await page.until(`!!document.querySelector(".home-title")`)).toBe(true);
     await installProbes();
 
     // Wrap fetch to hold back /open for doc1 until after doc3 is shown.
@@ -621,34 +615,29 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     })()`);
 
     // 1. Trigger open of doc1 (its /open response is held back).
-    expect(await page.press("Open in Editor")).toBe(true);
+    await goToAtom(doc1);
     expect(await page.until(`!!window.__releaseFirst`)).toBe(true);
 
-    // 2. Navigate to doc2 and click Open in Editor, then immediately to doc3 and click Open in Editor.
+    // 2. Navigate to doc2, then immediately to doc3.
     await goToAtom(doc2);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
-    expect(await page.press("Open in Editor")).toBe(true);
-
     await goToAtom(doc3);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
-    expect(await page.press("Open in Editor")).toBe(true);
-    expect(await page.until(`document.querySelector(".band-title")?.textContent?.includes("doc3.txt")`)).toBe(true);
+    expect(await page.until(`(document.querySelector(".explorer-title")?.textContent ?? "").includes("doc3.txt") && !!document.querySelector("iframe.app-frame")`)).toBe(true);
 
     // 3. Now release the held 1st /open response -> doc3 MUST remain shown AND leave MUST be called for doc1's frame!
     await page.evaluate(`window.__releaseFirst()`);
     expect(await page.until(`window.__leaves.includes(window.__heldFirstFrame)`)).toBe(true);
-    expect(await page.evaluate<boolean>(`document.querySelector(".band-title")?.textContent?.includes("doc3.txt") === true`)).toBe(true);
+    expect(await page.evaluate<boolean>(`(document.querySelector(".explorer-title")?.textContent ?? "").includes("doc3.txt") === true`)).toBe(true);
 
     // Restore original fetch.
     await page.evaluate(`window.fetch = window.__origFetch`);
   }, 20_000);
 
   test("Leaving while editing: 1-second retiring window lets final write succeed, then removes iframe; sign-out tears down immediately", async () => {
-    await goToAtom(retireDoc);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Retirewriter"))`)).toBe(true);
+    await page.go(`${atom.origin}/`);
+    expect(await page.until(`!!document.querySelector(".home-title")`)).toBe(true);
     await installProbes();
 
-    expect(await page.press("Open in Retirewriter")).toBe(true);
+    await goToAtom(retireDoc);
     expect(await page.until(`window.__probes.some(p => p.__probe === "retire-ready" && p.mode === "read")`)).toBe(true);
 
     // Switch to Edit mode via shell's Edit button (fresh non-spare iframe must align synchronously with `.app-frame-box`)!
@@ -667,7 +656,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     const editSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
     // Arm the 200 ms delayed PATCH write, then immediately click Back to leave the edit frame.
     await evalInFrameBySrc(editSrc, `document.getElementById("arm-flush").click()`);
-    await page.evaluate(`document.querySelector(".top-bar .back")?.click()`);
+    await page.evaluate(`(document.querySelector(".explorer-back") || document.querySelector(".top-bar .back"))?.click()`);
 
     // Frame stays hidden as `retiring` while the 200 ms write flushes!
     expect(await page.until(`!!document.querySelector("iframe.app-frame-retiring")`)).toBe(true);
@@ -678,9 +667,11 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect((await req(atom, "GET", `/api/v1/atoms/${retireDoc}`, { session: admin })).body.doc.text).toBe("flushed-during-retire");
     expect(await page.until(`!document.querySelector("iframe.app-frame-retiring")`)).toBe(true);
 
-    // Now re-open in edit mode and click Sign out -> MUST tear down immediately (zero retiring frames, no 1 s wait)!
+    // Now leave to Home, re-open in edit mode and click Sign out -> MUST tear down immediately (zero retiring frames, no 1 s wait)!
+    expect(await page.press("Home")).toBe(true);
+    expect(await page.until(`!!document.querySelector(".home-title")`)).toBe(true);
     await page.evaluate(`window.__probes = []`);
-    expect(await page.press("Open in Retirewriter")).toBe(true);
+    await goToAtom(retireDoc);
     expect(await page.until(`window.__probes.some(p => p.__probe === "retire-ready")`)).toBe(true);
     expect(await page.press("Edit")).toBe(true);
     expect(await page.until(`window.__probes.some(p => p.__probe === "retire-ready" && p.mode === "edit")`)).toBe(true);
@@ -694,9 +685,6 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     const beforeWatch = atom.watch.watchCount;
     await signIn();
     expect(await waitUntil(() => atom.watch.watchCount > beforeWatch && atom.watch.openCount >= 1, 10_000)).toBe(true);
-    // Open doc1 to warm a spare (stay in the same SPA session so live WS and fetch hooks stay intact).
-    await goToAtom(doc1);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
     await page.evaluate(`(() => {
       window.__sparePosts = 0;
       const base = window.__origFetch ?? window.fetch.bind(window);
@@ -707,7 +695,8 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
         return base(input, init);
       };
     })()`);
-    expect(await page.press("Open in Editor")).toBe(true);
+    // Open doc1 to warm a spare (stay in the same SPA session so live WS and fetch hooks stay intact).
+    await goToAtom(doc1);
     expect(await page.until(`!!document.querySelector("iframe.app-frame-spare")`)).toBe(true);
 
     // Simulate document.hidden === true: existing spare MUST stay!
@@ -721,9 +710,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(await page.evaluate<boolean>(`!!document.querySelector("iframe.app-frame-spare")`)).toBe(true);
 
     // Consume the existing spare while hidden -> NO new /spare request may be sent while hidden!
-    await page.evaluate(`history.pushState(null, "", ${JSON.stringify(`/atoms/${doc2}`)}); dispatchEvent(new PopStateEvent("popstate"));`);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
-    expect(await page.press("Open in Editor")).toBe(true);
+    await goToAtom(doc2);
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
     // timer-wait: negative check confirming no /spare request fires while document.hidden is true
     await Bun.sleep(150);
@@ -735,12 +722,10 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
       Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
       document.dispatchEvent(new Event("visibilitychange"));
     })()`);
-    await page.evaluate(`history.pushState(null, "", ${JSON.stringify(`/atoms/${doc1}`)}); dispatchEvent(new PopStateEvent("popstate"));`);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
-    expect(await page.press("Open in Editor")).toBe(true);
+    await goToAtom(doc1);
     expect(await page.until(`!!document.querySelector("iframe.app-frame-spare")`)).toBe(true);
-    // Step back so only the spare remains, then disable @avioos/editor on the server.
-    await page.evaluate(`document.querySelector(".top-bar .back")?.click()`);
+    // Step back to Home so only the spare remains, then disable @avioos/editor on the server.
+    await page.press("Home");
     expect(await page.until(`!document.querySelector("iframe.app-frame") && !!document.querySelector("iframe.app-frame-spare")`)).toBe(true);
 
     const disableRes = await req(atom, "PUT", `/api/v1/registry/@avioos/editor/${textAppVersion}/app`, {

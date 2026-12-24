@@ -1,0 +1,337 @@
+// UX1, UX13, SH8, SH17: shared reading and editing surface for Explorer and Open.
+// Mounts the single `.app-frame-box` through `frame-host.ts` (never creating iframes here),
+// shows the shell's own bar (tree toggle or Back, Previous/Next, title, Changed/By, draft notice,
+// Edit/Done), and renders the Information panel for folders or types with no app.
+
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import {
+  changedWhileReading,
+  contentState,
+  currentFolderAtoms,
+  deletedWhileEditing,
+  ensureFolderLoaded,
+  foldersVersion,
+  leaveOpenSurface,
+  openContentMode,
+  scheduleExplorerContent,
+  selectAtom,
+  siblingNavOf,
+} from "../atoms-store";
+import { plainShown } from "../changing";
+import { detachBox, mountOpened } from "../frame-host";
+import { isFolder } from "../kinds";
+import { nameOf, rowByOf } from "../names";
+import { openIn } from "../opening";
+import { chosenAtom, frameLeft, opened, way, type AtomSeen } from "../state";
+import { Banner, Button, Chevron, Empty, Pane, Waiting } from "../ui/components";
+import { ChevronDownIcon, ChevronUpIcon, TreeToggleIcon } from "../ui/icons";
+import { columns } from "../ui/layout";
+import { asWords } from "../wording";
+import { saidWhen } from "../when";
+import { AtomsBanners, AtomsBar, AtomsInfoPanel, activeFolderPath, useNewFolder } from "./atoms-chrome";
+import { Inspector } from "./inspector";
+
+export interface AtomsContentProps {
+  atom: AtomSeen | null;
+  atomPath: readonly AtomSeen[];
+  prev: AtomSeen | null;
+  next: AtomSeen | null;
+  onStep?: (target: AtomSeen) => void;
+  /** True when opened from Columns/List/Tiles/direct link (tree hidden, Back leads to folder). */
+  openSurface: boolean;
+  /** Explorer tree visibility controls (ignored when `openSurface` is true). */
+  treeHidden?: boolean;
+  onToggleTree?: () => void;
+  /** Back label when `openSurface` is true. */
+  backLabel?: string;
+}
+
+export function AtomsContent({
+  atom,
+  atomPath,
+  prev,
+  next,
+  onStep,
+  openSurface,
+  treeHidden,
+  onToggleTree,
+  backLabel,
+}: AtomsContentProps) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const mountedBoxRef = useRef<HTMLDivElement | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+
+  const state = contentState.value;
+  const open = opened.value !== null && opened.value.embedded === true && atom !== null && opened.value.atom.id === atom.id ? opened.value : null;
+  const left = open !== null && frameLeft.value === open.frame;
+  const isBuiltin = open?.builtin === true;
+
+  useEffect(() => {
+    setFailure("");
+    setBusy(false);
+  }, [atom?.id, open?.frame]);
+
+  useLayoutEffect(() => {
+    if (open === null || left || boxRef.current === null) {
+      if (mountedBoxRef.current !== null) {
+        detachBox(mountedBoxRef.current);
+        mountedBoxRef.current = null;
+      }
+      return;
+    }
+    mountedBoxRef.current = boxRef.current;
+    mountOpened(open, boxRef.current);
+  }, [open?.frame, open?.mode, left, open !== null]);
+
+  useEffect(() => {
+    return () => {
+      if (mountedBoxRef.current !== null) {
+        detachBox(mountedBoxRef.current);
+        mountedBoxRef.current = null;
+      }
+    };
+  }, []);
+
+  const stepTo = (target: AtomSeen | null) => {
+    if (target === null) return;
+    if (onStep !== undefined) onStep(target);
+    else selectAtom(target, { immediate: true });
+  };
+
+  const startEdit = async () => {
+    if (atom === null || open === null) return;
+    setBusy(true);
+    setFailure("");
+    const err = await openContentMode(atom, "edit", open.app);
+    setBusy(false);
+    if (err) setFailure(err);
+  };
+
+  const finishEdit = async () => {
+    if (atom === null || open === null) return;
+    setBusy(true);
+    setFailure("");
+    const err = await openContentMode(atom, "read", open.app);
+    setBusy(false);
+    if (err) setFailure(err);
+  };
+
+  const openAgain = async () => {
+    if (atom === null || open === null) return;
+    setBusy(true);
+    setFailure("");
+    const err = await openContentMode(atom, open.mode ?? "read", open.app);
+    setBusy(false);
+    if (err) setFailure(err);
+  };
+
+  const openUnconsented = async () => {
+    if (state.kind !== "unconsented") return;
+    setBusy(true);
+    setFailure("");
+    // Delegate to `openIn` which opens the standard Consent sheet; once accepted, reload embedded.
+    const err = await openIn(state.app, state.atom, undefined, "read");
+    setBusy(false);
+    if (err) setFailure(err);
+  };
+
+  if (atom === null) {
+    return (
+      <div class="explorer-content">
+        <Empty>Choose an atom to see it here.</Empty>
+      </div>
+    );
+  }
+
+  const folder = isFolder(atom);
+  const whenText = atom.updated_at ? saidWhen(atom.updated_at) : "";
+  const byText = plainShown(rowByOf(atom.updated_by, atom.updated_via));
+  const metaText = whenText && byText ? `${whenText}, ${byText}` : whenText;
+  const showEdit = open !== null && open.mode === "read" && open.can_edit === true && !left;
+  const showDone = open !== null && open.mode === "edit" && open.app.grants.includes("atom.get") && !left;
+  const showDraftNotice = open !== null && open.mode === "read" && open.draft !== null && open.draft !== undefined && !left;
+  const showChangedNotice = open !== null && open.mode === "read" && changedWhileReading.value === atom.id && !left;
+  const wideBar = columns.value;
+  const parentName = plainShown(backLabel ?? (way.value.at(-1) ? nameOf(way.value.at(-1)!) : "Atoms"));
+
+  return (
+    <div class="explorer-content" data-print="">
+      <header class="explorer-bar">
+        <div class="explorer-bar-start">
+          {openSurface ? (
+            <button type="button" class="explorer-back" onClick={leaveOpenSurface} aria-label={`Back to ${parentName}`}>
+              <Chevron left />
+              <span>
+                <bdi dir="auto">{parentName}</bdi>
+              </span>
+            </button>
+          ) : onToggleTree ? (
+            <button
+              type="button"
+              class="atoms-tool-btn"
+              data-tree-toggle=""
+              aria-label={treeHidden ? "Show tree" : "Hide tree"}
+              title={treeHidden ? "Show tree" : "Hide tree"}
+              aria-expanded={!treeHidden ? "true" : "false"}
+              onClick={onToggleTree}
+            >
+              <TreeToggleIcon />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            class="atoms-tool-btn"
+            aria-label="Previous"
+            title="Previous"
+            disabled={prev === null}
+            onClick={() => stepTo(prev)}
+          >
+            <ChevronUpIcon />
+          </button>
+          <button
+            type="button"
+            class="atoms-tool-btn"
+            aria-label="Next"
+            title="Next"
+            disabled={next === null}
+            onClick={() => stepTo(next)}
+          >
+            <ChevronDownIcon />
+          </button>
+          <h2 class="explorer-title">
+            <bdi dir="auto">{plainShown(nameOf(atom))}</bdi>
+          </h2>
+          {wideBar && metaText ? <span class="explorer-meta">{metaText}</span> : null}
+        </div>
+        <div class="explorer-bar-end">
+          {showEdit ? (
+            <button type="button" class="explorer-action-btn" disabled={busy} onClick={() => void startEdit()}>
+              Edit
+            </button>
+          ) : null}
+          {showDone ? (
+            <button type="button" class="explorer-action-btn" disabled={busy} onClick={() => void finishEdit()}>
+              Done
+            </button>
+          ) : null}
+        </div>
+      </header>
+      {showDraftNotice ? (
+        <div class="draft-bar" role="status">
+          <span class="draft-bar-text">You have a draft that is not saved</span>
+          {open?.can_edit === true ? (
+            <button type="button" class="draft-bar-action" disabled={busy} onClick={() => void startEdit()}>
+              Continue
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {showChangedNotice ? (
+        <div class="draft-bar" role="status">
+          <span class="draft-bar-text">This file has changed</span>
+          <button
+            type="button"
+            class="draft-bar-action"
+            disabled={busy}
+            onClick={() => void openContentMode(atom, "read")}
+          >
+            Show
+          </button>
+        </div>
+      ) : null}
+      {open !== null && !isBuiltin ? (
+        <p class="band-note">
+          {`${open.app.scope} ${open.app.version} · in “`}
+          <bdi dir="auto">{plainShown(open.atom.name)}</bdi>
+          {"” · avioos never asks you to sign in inside an app"}
+        </p>
+      ) : null}
+      {deletedWhileEditing.value === atom.id ? (
+        <Banner tone="failure">This file was deleted. Copy your text before leaving.</Banner>
+      ) : null}
+      {failure ? <Banner tone="failure">{failure}</Banner> : null}
+      <div class="explorer-body">
+        {open !== null ? (
+          left ? (
+            <div class="app-frame-left" role="status">
+              <p class="app-frame-left-text">The app left its page.</p>
+              <Button busy={busy} onClick={() => void openAgain()}>
+                Open again
+              </Button>
+            </div>
+          ) : (
+            <div ref={boxRef} class="app-frame-box" />
+          )
+        ) : state.kind === "waiting" ? (
+          <Waiting />
+        ) : state.kind === "unconsented" && state.atom.id === atom.id ? (
+          <div class="explorer-unconsented" role="status">
+            <p class="explorer-unconsented-text">{`${asWords(state.app.name)} opens “${plainShown(nameOf(state.atom))}”.`}</p>
+            <Button busy={busy} onClick={() => void openUnconsented()}>
+              {`Open with ${asWords(state.app.name)}`}
+            </Button>
+          </div>
+        ) : state.kind === "failed" && state.atom.id === atom.id ? (
+          <Pane id={`explorer:failed:${atom.id}`} label={nameOf(atom)} main print class="explorer-info-wrap">
+            <Banner tone="failure" action={{ label: "Try again", onClick: () => scheduleExplorerContent(atom, true) }}>
+              {state.message}
+            </Banner>
+            <Inspector key={atom.id} atom={atom} path={atomPath} hideOpen hideTitle />
+          </Pane>
+        ) : state.kind === "no-app" && state.atom.id === atom.id ? (
+          <Pane id={`explorer:info:${atom.id}`} label={nameOf(atom)} main print class="explorer-info-wrap">
+            <Inspector key={atom.id} atom={atom} path={atomPath} note="No app opens this type." hideOpen hideTitle />
+          </Pane>
+        ) : folder ? (
+          <Pane id={`explorer:folder:${atom.id}`} label={nameOf(atom)} main print class="explorer-info-wrap">
+            <Inspector key={atom.id} atom={atom} path={atomPath} hideTitle />
+          </Pane>
+        ) : (
+          <Waiting />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Desktop/Tablet Open surface: identical to Explorer's right pane with the tree put away. */
+export function AtomsOpenSurface() {
+  const path = way.value;
+  const folder = path.at(-1) ?? null;
+  const target = chosenAtom.value;
+  void foldersVersion.value;
+
+  useEffect(() => {
+    if (folder !== null) void ensureFolderLoaded(folder.id);
+  }, [folder?.id]);
+
+  useEffect(() => {
+    if (target !== null) scheduleExplorerContent(target, true);
+  }, [target?.id]);
+
+  const { atoms } = currentFolderAtoms();
+  const fileSiblings = atoms.filter(a => !isFolder(a));
+  const { prev, next } = siblingNavOf(fileSiblings.length > 0 ? fileSiblings : atoms);
+  const making = useNewFolder(path);
+  const targetPath = target !== null ? (path.at(-1)?.id === target.id ? path : [...path, target]) : path;
+
+  return (
+    <>
+      <AtomsBar path={path} canMake={making.may} onMake={making.open} />
+      <AtomsBanners />
+      {making.sheet}
+      <div class="atoms-explorer open-surface">
+        <AtomsContent
+          atom={target}
+          atomPath={targetPath}
+          prev={prev}
+          next={next}
+          openSurface
+          backLabel={folder !== null ? nameOf(folder) : "Atoms"}
+        />
+        <AtomsInfoPanel hideOpen />
+      </div>
+    </>
+  );
+}

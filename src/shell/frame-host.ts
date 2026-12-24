@@ -397,6 +397,11 @@ export function detachBox(box: HTMLElement): void {
   }
 }
 
+/** SH8, SH10: retires or removes any shown frame when `opened` is cleared regardless of Preact unmount order. */
+export function retireShown(): void {
+  retireOrRemoveShown(false);
+}
+
 /** SH8, SH16, LV7: immediately removes the shown and retiring frames (and matching spare) on revocation or atom removal. */
 export function closeShownImmediate(): void {
   const revokedAppId = shown?.appId ?? null;

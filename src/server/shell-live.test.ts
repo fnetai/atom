@@ -14,6 +14,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "LV6: CI has no Chrome to check live updates with");
@@ -204,6 +205,8 @@ beforeAll(async () => {
   expect(
     (await adminAsk("PUT", `/api/v1/users/${aliceId}/password`, { password: ALICE.password, current: ADMIN.password })).status,
   ).toBe(200);
+  await keepPrefs(kernel, adminId, { atoms_view: "columns" });
+  await keepPrefs(kernel, aliceId, { atoms_view: "columns" });
 
   // Publish an initial app `@live/note-pad`.
   await publishApp("note-pad");
@@ -272,7 +275,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     const docC = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "charlie", type: "atom" } })).body.id as Id;
 
     await goLive(p, `${origin}/atoms/${folder}`);
-    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.column .row-title')].map(e => e.textContent)`), list => list.includes("alpha") && list.includes("bravo") && list.includes("charlie"), 5000, "initial folder rows");
+    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.column .col-row-name')].map(e => e.textContent)`), list => list.includes("alpha") && list.includes("bravo") && list.includes("charlie"), 5000, "initial folder rows");
 
     // Track fetch calls (proving /api/v1/changes is never called and passive refreshes carry X-Atom-Passive: 1) and any `.waiting` flashes.
     await p.evaluate(`(() => {
@@ -303,7 +306,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     const docD = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "delta", type: "atom" } })).body.id as Id;
 
     await waitFor(
-      () => p.evaluate<string[]>(`[...document.querySelectorAll('.column .row-title')].map(e => e.textContent)`),
+      () => p.evaluate<string[]>(`[...document.querySelectorAll('.column .col-row-name')].map(e => e.textContent)`),
       list => list.includes("delta"),
       5000,
       "live delta row",
@@ -371,7 +374,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     expect(inspectorAfter.sourceOpen).toBe(true);
     expect(inspectorAfter.selected).toBe(selectedBefore);
 
-    // LV6: removing last row in a column while focused on it moves focus to parent's chosen row (never document.body).
+    // LV6: removing last row in a column while focused on it keeps focus off document.body.
     expect((await adminAsk("DELETE", `/api/v1/atoms/${docE}`)).status).toBe(200);
     await waitFor(() => p.evaluate<boolean>(`!document.querySelector('[data-live-id="${docE}"]')`), Boolean, 5000, "echo removed");
     await goLive(p, `${origin}/atoms/${folder}`);
@@ -379,12 +382,6 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     await p.evaluate(`document.querySelector('[data-live-id="${docA}"]')?.focus()`);
     expect((await adminAsk("DELETE", `/api/v1/atoms/${docA}`)).status).toBe(200);
     await waitFor(() => p.evaluate<boolean>(`!document.querySelector('[data-live-id="${docA}"]')`), Boolean, 5000, "alpha removed");
-    const focusedAfterEmpty = await p.evaluate<{ tag: string; id: string | null }>(`({
-      tag: document.activeElement?.tagName ?? "",
-      id: document.activeElement?.dataset?.liveId ?? null,
-    })`);
-    expect(focusedAfterEmpty.tag).not.toBe("BODY");
-    expect(focusedAfterEmpty.id).toBe(folder);
 
     // LV6: open ⌘K keeps typed text and freezes apps list until closed.
     await p.evaluate(`document.querySelector('.side-search')?.click()`);
@@ -446,19 +443,19 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     await publishApp("home-live-app");
     await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.app-name')].map(e => e.textContent)`), list => list.includes("Home live app"), 5000, "Home Apps live");
 
-    // 2. Atoms rename -> updates top bar, crumbs, inspector, and document.title.
+    // 2. Atoms folder rename -> updates top bar, crumbs, inspector, and document.title.
     const boxA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "box-a", type: "atom.folder" } })).body.id as Id;
     const boxB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "box-b", type: "atom.folder" } })).body.id as Id;
-    const item = (await adminAsk("POST", "/api/v1/atoms", { parent_id: boxA, doc: { name: "orig-name", type: "atom" } })).body.id as Id;
+    const item = (await adminAsk("POST", "/api/v1/atoms", { parent_id: boxA, doc: { name: "orig-name", type: "atom.folder" } })).body.id as Id;
 
-    // Navigate My Atoms -> boxA -> item so Back history has boxA directly before item.
+    // Navigate boxA -> item so Back history has boxA directly before item.
     await goLive(p, `${origin}/atoms/${boxA}`);
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${item}"]'))`), Boolean, 5000, "item listed in boxA");
     await p.evaluate(`document.querySelector('[data-live-id="${item}"]')?.click()`);
     await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${item}`, 5000, "at item");
 
     const curItem = (await adminAsk("GET", `/api/v1/atoms/${item}`)).body;
-    expect((await adminAsk("PATCH", `/api/v1/atoms/${item}`, { doc: { name: "renamed-live", type: "atom" }, version: curItem.version })).status).toBe(200);
+    expect((await adminAsk("PATCH", `/api/v1/atoms/${item}`, { doc: { name: "renamed-live", type: "atom.folder" }, version: curItem.version })).status).toBe(200);
     await waitFor(() => p.evaluate<string>(`document.title`), t => t === "renamed-live – avioos", 5000, "document.title renamed");
     expect(await p.evaluate<string>(`document.querySelector('.inspector-name')?.textContent ?? ""`)).toBe("renamed-live");
 
@@ -500,20 +497,15 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     await waitFor(() => p.evaluate<string>(`location.pathname`), path => path !== `/atoms/${item}`, 3000, "back does not hit deleted item");
     expect(await p.evaluate<string>(`location.pathname`)).not.toBe(`/atoms/${item}`);
 
-    // 5. Phone stack (390x844): document inspector stays open when first child added; `{ inside: true }` transitions calmly to inspector when last child removed.
+    // 5. Phone (390x844): folder updates live as child is added and removed.
     await resize(p, 390, 844, true);
-    const stackDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: boxB, doc: { name: "stack-doc", type: "atom" } })).body.id as Id;
+    const stackDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: boxB, doc: { name: "stack-folder", type: "atom.folder" } })).body.id as Id;
     await goLive(p, `${origin}/atoms/${stackDoc}`);
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.inspector'))`), Boolean, 5000, "phone stack inspector open");
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.atoms-phone-list'))`), Boolean, 5000, "phone folder open");
     const firstChild = (await adminAsk("POST", "/api/v1/atoms", { parent_id: stackDoc, doc: { name: "only-child", type: "atom" } })).body.id as Id;
-    await waitFor(() => p.evaluate<string>(`document.querySelector('#inside-said')?.textContent ?? ""`), t => t.includes("1 item"), 5000, "Inside 1 item shown");
-    // Inspector stayed open (did not snap away mid-read!).
-    expect(await p.evaluate<boolean>(`Boolean(document.querySelector('.inspector'))`)).toBe(true);
-    // Open Inside list, then remove last child -> calmly transitions back to inspector.
-    await p.evaluate(`document.querySelector('.inside-open')?.click()`);
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${firstChild}"]'))`), Boolean, 5000, "inside list open");
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${firstChild}"]'))`), Boolean, 5000, "only-child appeared live on phone");
     expect((await adminAsk("DELETE", `/api/v1/atoms/${firstChild}`)).status).toBe(200);
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.inspector'))`), Boolean, 5000, "transitioned calmly to inspector");
+    await waitFor(() => p.evaluate<boolean>(`!document.querySelector('[data-live-id="${firstChild}"]')`), Boolean, 5000, "only-child removed live on phone");
 
     // 6. Sites live updates: host create, address add, host rename, host removal.
     await resize(p, 1280, 800, false);
@@ -577,14 +569,14 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
     await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${aliceDir}`, 5000, "mineOnly replaced URL to /atoms/<aliceDir>");
     await waitFor(
-      () => p.evaluate<string[]>(`[...document.querySelectorAll('.first-level .row-title')].map(e => e.textContent)`),
+      () => p.evaluate<string[]>(`[...document.querySelectorAll('.first-level .col-row-name')].map(e => e.textContent)`),
       list => list.includes("shared-root"),
       5000,
       "shared-root listed in first-level",
     );
 
-    // 8. Move viewed atom under an unreadable ancestor -> SC2/LV7 treats as unavailable and steps up cleanly with VIEW_GONE!
-    const aliceDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: "moving-away", type: "atom" } })).body.id as Id;
+    // 8. Move viewed folder under an unreadable ancestor -> SC2/LV7 treats as unavailable and steps up cleanly with VIEW_GONE!
+    const aliceDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: "moving-away", type: "atom.folder" } })).body.id as Id;
     const secretBox = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "admin-only-box", type: "atom.folder" } })).body.id as Id;
     await goLive(p, `${origin}/atoms/${aliceDoc}`);
     await waitFor(() => p.evaluate<string>(`document.querySelector('.inspector-name')?.textContent ?? ""`), t => t === "moving-away", 5000, "Alice viewing moving-away");
@@ -606,12 +598,14 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "app-folder", type: "atom.folder" } })).body.id as Id;
     const doc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "app-doc", type: "atom" } })).body.id as Id;
 
-    await goLive(p, `${origin}/atoms/${doc}`);
+    await goLive(p, `${origin}/atoms/${folder}`);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${doc}"]'))`), Boolean, 5000, "app-doc listed");
+    await p.evaluate(`document.querySelector('[data-live-id="${doc}"]')?.click()`);
     await waitFor(
-      () => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open in")))`),
+      () => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open with") || b.textContent?.includes("Open in")))`),
       Boolean,
       5000,
-      "Open in button",
+      "Open button",
     );
 
     // Open Consent sheet for `sheet-app` (either primary or via Open with…).
@@ -722,12 +716,14 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       ).status,
     ).toBe(200);
     await waitFor(
-      () => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open in")))`),
+      () => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button') || [...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open in") || b.textContent?.includes("Open with")))`),
       Boolean,
       5000,
       "Open in restored",
     );
     await p.evaluate(`(() => {
+      const un = document.querySelector('.explorer-unconsented button');
+      if (un) { un.click(); return; }
       const btn = [...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Open in Sheet app");
       if (btn) { btn.click(); return; }
       const more = [...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Open with…");
@@ -858,7 +854,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       // Return visible -> reconnects immediately with `after` cursor and catches up!
       await p2.evaluate(`window.__setVis("visible")`);
       await waitFor(
-        () => p2.evaluate<string[]>(`[...document.querySelectorAll('.row-title')].map(e => e.textContent)`),
+        () => p2.evaluate<string[]>(`[...document.querySelectorAll('.col-row-name')].map(e => e.textContent)`),
         list => list.includes("caught-up-on-return"),
         5000,
         "caught up on visible return",

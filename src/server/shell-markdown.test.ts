@@ -485,19 +485,17 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
 
   async function openMarkdownNote(atomId: Id, enterEdit: boolean): Promise<void> {
     await page.go(`${atom.origin}/atoms/${atomId}`);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().startsWith("Open in Editor"))`)).toBe(true);
-    expect(await page.press("Open in Editor")).toBe(true);
-    // #297 (SH10, FL14): verified shipped built-in apps open in read mode with no consent sheet.
+    // #297 Part 5a (SH10, FL14): direct file links open straight into the reading surface with no consent sheet.
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
     expect(await page.evaluate<boolean>(`!document.querySelector(".consent-actions")`)).toBe(true);
     if (enterEdit) {
       const readSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
-      expect(await page.until(`[...document.querySelectorAll(".top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+      expect(await page.until(`[...document.querySelectorAll(".explorer-bar button, .phone-read-bar button, .top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
       expect(await page.press("Edit")).toBe(true);
       expect(await page.until(`document.querySelector("iframe.app-frame")?.src && document.querySelector("iframe.app-frame").src !== ${JSON.stringify(readSrc)}`)).toBe(true);
       expect(await waitFor(`!!document.querySelector('.cm-editor') && !!document.querySelector('[data-role="preview-content"]')`, 8000)).toBe(true);
     } else {
-      expect(await page.evaluate<boolean>(`![...document.querySelectorAll(".top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
+      expect(await page.evaluate<boolean>(`![...document.querySelectorAll(".explorer-bar button, .phone-read-bar button, .top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);
       expect(await waitFor(`!!document.querySelector('[data-role="preview-content"]')`, 8000)).toBe(true);
     }
   }
@@ -912,7 +910,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     });
     expect(
       await waitFor(
-        `getComputedStyle(document.body).backgroundColor === 'rgb(17, 18, 20)' && document.querySelector('#md-pane-write').getBoundingClientRect().width === 0`,
+        `getComputedStyle(document.body).backgroundColor === 'rgb(28, 28, 30)' && document.querySelector('#md-pane-write').getBoundingClientRect().width === 0 && document.querySelector('#md-pane-fields').getBoundingClientRect().width > 200`,
       ),
     ).toBe(true);
     const phoneMetrics = await evalInAppFrame<{
@@ -943,7 +941,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(phoneMetrics.minTabHeight).toBeGreaterThanOrEqual(44);
     expect(phoneMetrics.editorFontPx).toBeGreaterThanOrEqual(17);
     expect(phoneMetrics.fieldsErrorFontPx).toBeGreaterThanOrEqual(17);
-    expect(phoneMetrics.darkBg).toBe("rgb(17, 18, 20)");
+    expect(phoneMetrics.darkBg).toBe("rgb(28, 28, 30)");
     expect(phoneMetrics.paneWidths.w).toBe(0);
     expect(phoneMetrics.paneWidths.p).toBe(0);
     expect(phoneMetrics.paneWidths.f).toBeGreaterThan(200);

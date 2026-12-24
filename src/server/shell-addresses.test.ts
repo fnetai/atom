@@ -79,8 +79,8 @@ beforeAll(async () => {
   ids.reader = (await kernel.create({ parent_id: (await kernel.byUrn("users"))!.id, doc: { name: "reader@atom.test", type: "atom.user" } })).id;
   // A way down: root's directory › projects › 2026 › notes.
   const rootId = (await kernel.byUrn("user/root"))!.id;
-  // FL2: show system roots for root so the full Atoms first level (`Atoms › My Atoms › …`) is tested.
-  await keepPrefs(kernel, rootId, { show_system_atoms: true });
+  // FL2: show system roots and Columns view for root so the full Atoms first level (`Atoms › My Atoms › …`) is tested.
+  await keepPrefs(kernel, rootId, { show_system_atoms: true, atoms_view: "columns" });
   const mine = (await kernel.child((await kernel.byUrn("userdirs"))!.id, rootId))!.id;
   ids.projects = (await kernel.create({ parent_id: mine, doc: { name: "projects", type: "atom.folder" } })).id;
   ids.year = (await kernel.create({ parent_id: ids.projects, doc: { name: "2026", type: "atom.folder" } })).id;
@@ -338,16 +338,16 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     try {
       await as("root");
       await page!.go(`${origin}/atoms/${ids.year}`);
-      expect(await page!.until(`[...document.querySelectorAll(".atoms-stack button")].some(b => b.textContent.trim().startsWith("notes"))`)).toBe(true);
-      // ⓘ: the inspector, a step at the same address; back shows what is below it again.
-      // MK3: a folder's About is in its More (UX11).
-      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='More for']")`)).toBe(true);
-      expect(await page!.press("More for")).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.startsWith("About “"))`)).toBe(true);
-      expect(await page!.press("About “")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list button")].some(b => b.textContent.trim().startsWith("notes"))`)).toBe(true);
+      // ⓘ / More -> About: the inspector, a step at the same address; back shows what is below it again.
+      // MK3: a folder's About is in its More options sheet (UX11).
+      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`(() => { const b = document.querySelector('.top-bar button[aria-label="More"]'); if (!b) return false; b.click(); return true; })()`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "About")`)).toBe(true);
+      expect(await page!.press("About")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "2026"`)).toBe(true);
       expect(await at()).toBe(`/atoms/${ids.year}`);
-      const below = `!document.querySelector(".inspector") && [...document.querySelectorAll(".atoms-stack button")].some(b => b.textContent.trim().startsWith("notes"))`;
+      const below = `!document.querySelector(".inspector") && [...document.querySelectorAll(".atoms-phone-list button")].some(b => b.textContent.trim().startsWith("notes"))`;
       const about = `document.querySelector(".inspector-name")?.textContent === "2026"`;
       await page!.evaluate("history.back()");
       expect(await page!.until(below)).toBe(true);
@@ -363,28 +363,42 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       expect(await page!.until(about)).toBe(true);
       await page!.evaluate("history.back()");
       expect(await page!.until(below)).toBe(true);
-      // UX13: a document an app opens, pressed in a stack's list, opens in it: a step at the atom's address; back closes it, to the list.
-      expect(await page!.until(`[...document.querySelectorAll(".atoms-stack button")].some(b => b.textContent.trim().startsWith("memo"))`)).toBe(true);
+      // UX13: a document an app opens, pressed in Phone list, opens in PhoneRead (or asks consent once for an outside app): a step at the atom's address; back closes it, to the list.
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list button")].some(b => b.textContent.trim().startsWith("memo"))`)).toBe(true);
       expect(await page!.press("memo")).toBe(true);
-      await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
-      if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
-      expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
-      expect(await at()).toBe(`/atoms/${ids.memo}`);
+      await page!.until(`(document.querySelector(".phone-read") && document.querySelector("iframe.app-frame")) || document.querySelector(".explorer-unconsented button") || document.querySelector(".app-view")`);
+      if (await page!.evaluate<boolean>(`!!document.querySelector(".explorer-unconsented button")`)) {
+        await page!.evaluate(`document.querySelector(".explorer-unconsented button").click()`);
+        await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
+        if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
+        expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
+        expect(await at()).toBe(`/atoms/${ids.memo}`);
+        await page!.evaluate("history.back()");
+        expect(await page!.until(`document.querySelector(".phone-read") || (${below})`)).toBe(true);
+        if (await page!.evaluate<boolean>(`!!document.querySelector(".phone-read")`)) await page!.evaluate("history.back()");
+        expect(await page!.until(below)).toBe(true);
+        expect(await at()).toBe(`/atoms/${ids.year}`);
+        // Now consented: pressing memo opens straight into PhoneRead with the embedded app frame.
+        expect(await page!.press("memo")).toBe(true);
+      }
+      expect(await page!.until(`document.querySelector(".phone-read") && document.querySelector("iframe.app-frame")`)).toBe(true);
+      expect(await at()).toBe(`/atoms/${ids.year}`);
+      expect(await page!.evaluate<string>("document.title")).toBe("memo – avioos");
       await page!.evaluate("history.back()");
       expect(await page!.until(below)).toBe(true);
       expect(await at()).toBe(`/atoms/${ids.year}`);
-      // Forward: the app, opened anew. Its band's way back, named for the list, closes it as a step: forward opens it again.
+      // Forward: PhoneRead again. Its way back, named for the list, closes it as a step: forward opens it again.
       await page!.evaluate("history.forward()");
-      expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".phone-read") && document.querySelector("iframe.app-frame")`)).toBe(true);
       expect(await page!.press("Back to 2026")).toBe(true);
       expect(await page!.until(below)).toBe(true);
       await page!.evaluate("history.forward()");
-      expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".phone-read") && document.querySelector("iframe.app-frame")`)).toBe(true);
       await page!.evaluate("history.back()");
       expect(await page!.until(below)).toBe(true);
       // A folder's way back, at the top left, goes up a level, as the browser's back would: the history grows by nothing.
       expect(await page!.press("many")).toBe(true);
-      expect(await page!.until(`location.pathname === "/atoms/${ids.many}" && document.querySelector(".main .top-bar-title")?.textContent === "many"`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms/${ids.many}" && document.querySelector(".phone-folder-title")?.textContent?.trim() === "many"`)).toBe(true);
       const length = await page!.evaluate<number>("history.length");
       expect(await page!.press("Back to 2026")).toBe(true);
       expect(await page!.until(`location.pathname === "/atoms/${ids.year}"`)).toBe(true);
@@ -398,21 +412,19 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       expect(await page!.until(`location.pathname !== "/atoms/${ids.year}"`)).toBe(true);
       // UX5: back to a long list shows it where it was scrolled.
       await page!.go(`${origin}/atoms/${ids.many}`);
-      expect(await page!.until(`[...document.querySelectorAll(".atoms-stack button")].some(b => b.textContent.trim().startsWith("item 40"))`)).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".atoms-phone-list .phone-atom-row").length >= 10`)).toBe(true);
       await page!.evaluate("window.scrollTo(0, 700)");
       expect(await page!.until("Math.abs(window.scrollY - 700) < 2")).toBe(true);
-      expect(await page!.press("item 30")).toBe(true);
-      await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
-      if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
-      expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list button")].some(b => b.textContent.trim().startsWith("item 15"))`)).toBe(true);
+      expect(await page!.press("item 15")).toBe(true);
+      expect(await page!.until(`document.querySelector(".phone-read") && (document.querySelector("iframe.app-frame") || document.querySelector(".explorer-unconsented"))`)).toBe(true);
       await page!.evaluate("history.back()");
-      expect(await page!.until(`Math.abs(window.scrollY - 700) < 2 && document.querySelector(".atoms-stack button")`)).toBe(true);
-      // And back from the inspector asked over it (ⓘ).
-      // MK3: a folder's About is in its More (UX11).
-      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='More for']")`)).toBe(true);
-      expect(await page!.press("More for")).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.startsWith("About “"))`)).toBe(true);
-      expect(await page!.press("About “")).toBe(true);
+      expect(await page!.until(`Math.abs(window.scrollY - 700) < 2 && document.querySelector(".atoms-phone-list .phone-atom-row")`)).toBe(true);
+      // And back from the inspector asked over it (More -> About).
+      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`(() => { const b = document.querySelector('.top-bar button[aria-label="More"]'); if (!b) return false; b.click(); return true; })()`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "About")`)).toBe(true);
+      expect(await page!.press("About")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "many"`)).toBe(true);
       await page!.evaluate("history.back()");
       expect(await page!.until(`Math.abs(window.scrollY - 700) < 2 && !document.querySelector(".inspector")`)).toBe(true);

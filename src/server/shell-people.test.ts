@@ -42,9 +42,9 @@ const tested = (req: Request): Asker => {
 };
 
 const SIZES = [
-  { name: "phone", width: 390, height: 844, mobile: true },
-  { name: "tablet", width: 820, height: 1180, mobile: false },
-  { name: "desktop", width: 1280, height: 800, mobile: false },
+  { name: "phone", width: 390, height: 844, mobile: true, touch: true },
+  { name: "tablet", width: 820, height: 1180, mobile: true, touch: true },
+  { name: "desktop", width: 1280, height: 800, mobile: false, touch: false },
 ] as const;
 
 /** What the page holds that UX2, UX3 and UX4 ask of it, measured as the browser drew it. */
@@ -59,9 +59,10 @@ interface Measured {
   controls: number;
 }
 
-const MEASURE = (phone: boolean) => `(() => {
+const MEASURE = (phone: boolean, touch: boolean) => `(() => {
   const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden], [inert]"); };
   const name = el => (el.getAttribute("aria-label") || el.labels?.[0]?.textContent || el.textContent || el.getAttribute("title") || "").trim();
+  const fine = !${touch} && matchMedia("(hover: hover) and (pointer: fine)").matches;
   const out = { small: [], bodySmall: [], targets: [], overlaps: [], unnamed: [], buttonOverflow: [], sideways: false, controls: 0 };
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let node; (node = walker.nextNode()); ) {
@@ -72,14 +73,17 @@ const MEASURE = (phone: boolean) => `(() => {
     if (size < 13) out.small.push(text.slice(0, 30) + " " + size);
     if (el.closest(".row-title, .field-input, .empty, .field-row, .you-name, .inspector-quiet, .address-name") && size < (${phone} ? 17 : 15)) out.bodySmall.push(text.slice(0, 30) + " " + size);
   }
-  const controls = [...document.querySelectorAll("button, a[href], input, select, textarea")].filter(shown);
+  const controls = [...document.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")].filter(shown);
   // Roving-tabindex controls (Activity role=tab and Atoms list rows with tabindex=-1) are reached by Arrow keys, not Tab (AC9, UX4).
   out.controls = controls.filter(el => el.getAttribute("tabindex") !== "-1").length;
   // Also measure ARIA combobox options (role=option) for UX3 touch targets and overlaps (not Tab-stopped).
   const touchables = [...controls, ...[...document.querySelectorAll('[role="option"]')].filter(shown)];
   const boxes = touchables.map(el => ({ el, r: el.getBoundingClientRect() }));
   for (const { el, r } of boxes) {
-    if (r.width < 43.5 || r.height < 43.5) out.targets.push(name(el).slice(0, 30) + " " + Math.round(r.width) + "x" + Math.round(r.height));
+    // UX3: touch (phone/tablet) requires >= 44; fine-pointer desktop allows dense 30px tree/col rows, 32px toolbar/search, 36px list/sidebar rows.
+    const isDense = fine && !!el.closest(".atoms-bar-actions, .explorer-bar, .atoms-list-header, .atoms-list-row, .col-row, .tree-row, .side-search, .side-place, .draft-bar");
+    const minDim = isDense ? 29.5 : 43.5;
+    if (r.width < minDim || r.height < minDim) out.targets.push(name(el).slice(0, 30) + " " + Math.round(r.width) + "x" + Math.round(r.height));
     if (!name(el)) out.unnamed.push(el.outerHTML.slice(0, 60));
     if (el.classList.contains("button")) {
       if (el.scrollWidth > el.clientWidth + 1) {
@@ -140,7 +144,7 @@ async function tabbing(count: number): Promise<{ reached: number; missed: string
   const panes = await page.evaluate<number>(`document.querySelectorAll('[data-pane][tabindex="0"]').length`);
   const expected = await page.evaluate<string[]>(`(() => {
     const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden], [inert]"); };
-    const all = [...document.querySelectorAll("button, a[href], input, select, textarea")];
+    const all = [...document.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")];
     return all
       .map((el, idx) => ({ el, idx }))
       .filter(({ el }) => shown(el) && el.getAttribute("tabindex") !== "-1")
@@ -154,7 +158,7 @@ async function tabbing(count: number): Promise<{ reached: number; missed: string
     const focused = await page.evaluate<{ key: string; outline: string } | null>(`(() => {
       const el = document.activeElement;
       if (!el || el === document.body) return null;
-      const all = [...document.querySelectorAll("button, a[href], input, select, textarea")];
+      const all = [...document.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")];
       const idx = all.indexOf(el);
       if (idx === -1) return null;
       return { key: String(idx) + ":" + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 20), outline: getComputedStyle(el).outlineStyle };
@@ -175,13 +179,13 @@ const settled = () => until(`!document.querySelector(".waiting") && !document.do
 
 /** Waits until `shown(false)` -> `setTimeout(refocusPending)` has finished focusing the view's title so it cannot steal focus mid-Tab (UX4, #208). */
 const titleFocused = () =>
-  until(`!!document.activeElement?.matches(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main h1.top-bar-title")`);
+  until(`!!document.activeElement?.matches(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title, .main h1.top-bar-title")`);
 
 async function look(name: string, size: (typeof SIZES)[number], scheme: string): Promise<Measured> {
   await settled();
   // Flush microtask MutationObservers (e.g. Pane clearing tabindex="0" once children render) and paint before measuring/tabbing.
   await nextFrames(page);
-  const measured = await page.evaluate<Measured>(MEASURE(size.mobile));
+  const measured = await page.evaluate<Measured>(MEASURE(size.name === "phone", size.touch));
   const picture = await page.send("Page.captureScreenshot", { format: "png" });
   await Bun.write(join(PICTURES, `${name}-${size.name}-${scheme}.png`), Buffer.from(picture.data, "base64"));
   return measured;
@@ -249,7 +253,8 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
   for (const size of SIZES) {
     for (const scheme of ["light", "dark"]) {
       test(`UX1 UX2 UX3 UX4 at ${size.width} by ${size.height}, ${scheme}: the views read, touch and tab as people need`, async () => {
-        await page.send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: 2, mobile: size.mobile });
+        await page.send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: size.mobile });
+        await page.send("Emulation.setTouchEmulationEnabled", size.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
         await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
         const problems: Record<string, unknown> = {};
         const check = async (name: string) => {
@@ -287,21 +292,20 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         expect(await page.evaluate<boolean>(`!!document.querySelector(${size.width < 700 ? '".tab-bar"' : '".side-bar"'})`)).toBe(true);
         await check("home");
         expect(await press("Atoms")).toBe(true);
-        // UX1: columns from 1,000 CSS pixels, a stack below; wait for firstLevel() and title focus (#208) before tabbing.
-        expect(await until(`document.querySelector(${size.width < 1000 ? '".atoms-stack"' : '".atoms-columns"'})`)).toBe(true);
-        expect(await until(`[...document.querySelectorAll("button")].some(b => (b.textContent || "").trim().startsWith("system"))`)).toBe(true);
+        // UX1: Explorer on desktop and tablet (>= 700), Phone list below 700; wait for firstLevel() and title focus (#208) before tabbing.
+        expect(await until(`document.querySelector(${size.width < 700 ? '".atoms-phone-list"' : '".atoms-explorer"'})`)).toBe(true);
+        expect(await until(`[...document.querySelectorAll('[role="treeitem"], .phone-atom-row')].some(b => (b.textContent || "").trim().startsWith("system"))`)).toBe(true);
         expect(await until(`document.title === "Atoms \u2013 avioos"`)).toBe(true);
         expect(await titleFocused()).toBe(true);
         await check("atoms");
-        // An atom chosen: its children, or its inspector.
-        expect(await press("system")).toBe(true);
-        expect(await until(`document.title === "system \u2013 avioos"`)).toBe(true);
-        expect(await until(`[...document.querySelectorAll("button")].some(b => (b.textContent || "").trim().startsWith("users"))`)).toBe(true);
-        if (size.width >= 1000) expect(await until(`document.querySelector(".inspector-pane .inspector")`)).toBe(true);
+        // An atom chosen: its children in Explorer tree (desktop/tablet) or Phone list (< 700).
+        await page.evaluate(`([...document.querySelectorAll('[role="treeitem"], .phone-atom-row')].find(b => (b.textContent || "").trim().startsWith("system")))?.click()`);
+        expect(await until(`[...document.querySelectorAll('[role="treeitem"], .phone-atom-row')].some(b => (b.textContent || "").trim().startsWith("users"))`)).toBe(true);
+        if (size.width >= 700) expect(await until(`document.querySelector(".explorer-info-wrap .inspector")`)).toBe(true);
         else expect(await titleFocused()).toBe(true);
         await settled();
-        // UX1: in a stack, the way back at the top left.
-        if (size.width < 1000) expect(await page.evaluate<boolean>(`(() => { const b = document.querySelector(".top-bar .back"); const view = document.querySelector(".main"); return !!b && !!view && b.getBoundingClientRect().left - view.getBoundingClientRect().left < 40; })()`)).toBe(true);
+        // UX1: on phone, the way back at the top left.
+        if (size.width < 700) expect(await page.evaluate<boolean>(`(() => { const b = document.querySelector(".top-bar .back"); const view = document.querySelector(".main"); return !!b && !!view && b.getBoundingClientRect().left - view.getBoundingClientRect().left < 40; })()`)).toBe(true);
         await check("atom");
         // Sites, and an open host.
         expect(await press("Sites")).toBe(true);
@@ -327,7 +331,7 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         expect(await until(`document.title === "Activity \u2013 avioos"`)).toBe(true);
         expect(await titleFocused()).toBe(true);
         await check("activity");
-        if (size.mobile) {
+        if (size.name === "phone") {
           // AC8: on a phone, You is in Home's top bar beside Search (`[Search] [Avatar]`).
           expect(await press("Home")).toBe(true);
           expect(await until(`document.querySelector(".home-title")`)).toBe(true);

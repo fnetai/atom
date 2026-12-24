@@ -11,7 +11,8 @@ import { nameOf } from "./names";
 import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
-import { activity, activityTitle, asking, cancelOpeningsIfLoaded, chosenApp, finding, inspecting, looking, me, notice, opened, place, scrollTo, seeking, site, tries, vaultSecret, way, youAgent, youAgentTitle, type ActivityTab, type AtomSeen } from "./state";
+import { atomsWide } from "./ui/layout";
+import { activity, activityTitle, asking, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, inspecting, looking, me, notice, opened, pendingFocusChosen, place, scrollTo, seeking, site, tries, vaultSecret, way, youAgent, youAgentTitle, type ActivityTab, type AtomSeen } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 
 /** A view an address says. */
@@ -34,6 +35,10 @@ export interface Step {
   over?: string;
   /** The atom is open in this app (its id). */
   app?: string;
+  /** SC1: the chosen atom id in the current Atoms folder (lives in history entry). */
+  chosen?: string | null;
+  /** UX1, SC1: Open reading/editing surface (tree hidden on desktop/tablet, reading screen on phone). */
+  open?: boolean;
   /** The address of the step this one was gone to from, by the shell. */
   from?: string;
   /** Where each pane was scrolled when it was left, the page on a phone (UX5, UX20). */
@@ -123,7 +128,11 @@ export function here(): View {
 }
 
 const stepOf = (state: unknown): Step => (state !== null && typeof state === "object" ? (state as Step) : {});
-const same = (a: Step, b: Step) => (a.about === true) === (b.about === true) && (a.inside === true) === (b.inside === true) && a.app === b.app;
+const same = (a: Step, b: Step) =>
+  (a.about === true) === (b.about === true) &&
+  (a.inside === true) === (b.inside === true) &&
+  (a.open === true) === (b.open === true) &&
+  a.app === b.app;
 /** How far into the history the step shown is (UX18). */
 let position = 0;
 /** The step shown: how far into the history, and whether it was come to by going down a stack. */
@@ -156,7 +165,15 @@ function moveOf(to: Step): Move | null {
 }
 
 /** Whether a step is over the view its address says: back closes it. */
-const stepped = (step: Step) => step.about === true || step.inside === true || step.app !== undefined;
+const stepped = (step: Step) => step.about === true || step.inside === true || step.open === true || step.app !== undefined;
+
+/** SC1: updates fields (such as `chosen` or `scroll`) in the current history entry without pushing a new step. */
+export function replaceStepState(patch: Partial<Step>): void {
+  const now = stepOf(history.state);
+  const next: Step = { ...now, ...patch };
+  history.replaceState(next, "", location.pathname + location.search + location.hash);
+  current = stepOf(history.state);
+}
 
 /**
  * Goes to a view: its address is written into the history, unless it is the one shown now.
@@ -241,7 +258,7 @@ async function loadRoutes(now: number, who: string | null, first: boolean, finis
  * see, or under one they may not see, shows Atoms' first level, saying so, with the same words.
  * Where Atom cannot be reached, it says that instead, and keeps the address.
  */
-export async function show(view: View | null, step: Step = {}, focus = true): Promise<void> {
+export async function show(view: View | null, step: Step = {}, focus = true, fromPop = false): Promise<void> {
   const now = ++showing;
   const who = me.value?.id ?? null;
   const first = now === 1 || !focus;
@@ -251,9 +268,48 @@ export async function show(view: View | null, step: Step = {}, focus = true): Pr
   finding.value = false;
   notice.value = null;
   if (view?.place !== "home") chosenApp.value = null;
+  const leavingOpen = atomsOpen.value && step.open !== true;
+  if (view?.place !== "atoms") {
+    chosenId.value = null;
+    chosenAtom.value = null;
+    atomsOpen.value = false;
+    changedWhileReading.value = null;
+    pendingFocusChosen.value = false;
+  } else if (
+    atomsWide.value &&
+    step.open !== true &&
+    step.about !== true &&
+    step.inside !== true &&
+    step.app === undefined &&
+    (now === 1 || fromPop || leavingOpen)
+  ) {
+    // Desktop/tablet reload, Back/Forward, or leaving Open: move keyboard focus into the active Atoms view.
+    pendingFocusChosen.value = true;
+  } else if (focus) {
+    // Explicit title-focusing navigation (breadcrumb click, live step-up, sidebar Atoms): do not retain stale row focus.
+    pendingFocusChosen.value = false;
+  }
   if (step.app === undefined || opened.value?.app.id !== step.app) {
-    if (step.app === undefined) cancelOpeningsIfLoaded();
-    opened.value = null;
+    if (step.app === undefined) {
+      // SH8, SH10: only keep an embedded frame alive when the destination still renders that
+      // embedded surface (entering Open/PhoneRead, or staying in Explorer on the same atom).
+      // Never retain a standalone `.app-view` (`embedded !== true`) when stepping back to a step without `app`.
+      const keepEmbedded =
+        opened.value?.embedded === true &&
+        view?.place === "atoms" &&
+        step.about !== true &&
+        step.inside !== true &&
+        !leavingOpen &&
+        (step.open === true || (embeddedExplorerActive.value && step.chosen === opened.value.atom.id));
+      if (!keepEmbedded) {
+        cancelOpeningsIfLoaded();
+        opened.value = null;
+        changedWhileReading.value = null;
+      }
+    } else {
+      opened.value = null;
+      changedWhileReading.value = null;
+    }
   }
   if (view === null) {
     history.replaceState({ pos: position }, "", "/");
@@ -394,9 +450,11 @@ export function syncDocumentTitle(): void {
                 : "You"
             : place.value === "sites"
               ? (site.value?.name ?? "Sites")
-              : last === undefined
-                ? "Atoms"
-                : nameOf(last);
+              : atomsOpen.value && chosenAtom.value !== null
+                ? nameOf(chosenAtom.value)
+                : last === undefined
+                  ? "Atoms"
+                  : nameOf(last);
   document.title = `${name} – avioos`;
 }
 
@@ -405,8 +463,12 @@ let pendingFocus = false;
 /** Focuses the active view title once a lazy-loaded view mounts after navigation (UX4, SH4). */
 export function refocusPending(): void {
   if (!pendingFocus) return;
+  if (pendingFocusChosen.value) {
+    pendingFocus = false;
+    return;
+  }
   const target =
-    document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title") ??
+    document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title") ??
     document.querySelector<HTMLElement>(".main h1.top-bar-title");
   if (target) {
     pendingFocus = false;
@@ -420,7 +482,7 @@ export function refocusPending(): void {
  */
 function shown(first: boolean): void {
   syncDocumentTitle();
-  if (!first) {
+  if (!first && !pendingFocusChosen.value) {
     pendingFocus = true;
     setTimeout(refocusPending);
   } else {
@@ -516,8 +578,9 @@ export function follow(): void {
     current = step;
     trail.set(position, { path: location.pathname, stepped: stepped(step) });
     if (me.value === null) return;
+    const isLiveStepUp = pendingLiveNotice !== null;
     const view = viewOf(location.pathname);
-    move(direction, () => show(view, step));
+    move(direction, () => show(view, step, true, !isLiveStepUp));
   });
 }
 

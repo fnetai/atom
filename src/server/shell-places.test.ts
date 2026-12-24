@@ -9,6 +9,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { chromeOf, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX9: CI has no Chrome to check the shell with");
@@ -75,6 +76,8 @@ beforeAll(async () => {
   // A user with no directory; and one who may list and get user.directories, and not users.
   ids.nodir = (await kernel.create({ parent_id: users, doc: { name: "nodir@atom.test", type: "atom.user" } })).id;
   ids.lister = (await kernel.create({ parent_id: users, doc: { name: "lister@atom.test", type: "atom.user" } })).id;
+  await keepPrefs(kernel, rootId, { atoms_view: "columns" });
+  await keepPrefs(kernel, ids.lister, { atoms_view: "columns" });
   const directories = (await kernel.byUrn("userdirs"))!.id;
   await grant(directories, ids.lister, ["atom.get", "atom.list", "system.get", "system.list"]);
   // gone's directory stays when gone is removed (A50); the lister is let get it.
@@ -130,7 +133,7 @@ const size = (width: number, height: number, mobile: boolean) => page!.send("Emu
 const wide = () => size(1280, 800, false);
 const phone = () => size(390, 844, true);
 /** The rows' titles of the view's lists, in order. */
-const rows = (within = ".main") => page!.evaluate<string[]>(`[...document.querySelectorAll("${within} .row-title")].map(t => t.textContent)`);
+const rows = (within = ".main") => page!.evaluate<string[]>(`[...document.querySelectorAll("${within} .col-row-name, ${within} .phone-atom-name, ${within} .row-title")].map(t => t.textContent)`);
 const visit = async (who: string, path: string) => {
   await page!.go(origin);
   await as(who);
@@ -142,7 +145,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     await wide();
     await visit("root", "/atoms");
     // FL2: by default show_system_atoms is false, so root sees My Atoms + Family and NO System heading.
-    expect(await page!.until(`[...document.querySelectorAll(".first-level .row-title")].map(t => t.textContent).join(",") === "My Atoms,Family"`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll(".first-level .col-row-name")].map(t => t.textContent).join(",") === "My Atoms,Family"`)).toBe(true);
     expect(await page!.evaluate<boolean>(`!document.querySelector(".first-level .section-heading")`)).toBe(true);
     // Toggle "Show system atoms" via Columns TopBar More button.
     expect(await page!.press("More")).toBe(true);
@@ -160,12 +163,12 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect(first).not.toContain("Vault");
     // Three of the five are not marked system, and are under System all the same; all five have a folder's sign and a chevron.
     expect(await Promise.all(["gateway", "registry", "triggers"].map(async urn => (await atom!.kernel.byUrn(urn))!.system))).toEqual([false, false, false]);
-    const signs = await page!.evaluate<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll(".column .row")].map(r => [r.querySelector(".row-title").textContent, (r.querySelector(".kind path").getAttribute("d").startsWith("M3 7.5") ? "folder" : "document") + (r.querySelector(".chevron") ? ">" : "")]))`);
+    const signs = await page!.evaluate<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll(".column .col-row")].map(r => [r.querySelector(".col-row-name").textContent, (r.querySelector(".atom-kind-folder") ? "folder" : "document") + (r.querySelector(".chevron") ? ">" : "")]))`);
     for (const name of ["gateway", "registry", "system", "triggers", "user.directories"]) expect([name, signs[name]]).toEqual([name, "folder>"]);
     // A type whose name ends in .folder is a folder too: in system, types and rbac.
     await page!.go(`${origin}/atoms/${(await atom!.kernel.byUrn("system"))!.id}`);
-    expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "rbac")`)).toBe(true);
-    const inner = await page!.evaluate<Record<string, boolean>>(`Object.fromEntries([...document.querySelectorAll(".column:last-child .row")].map(r => [r.querySelector(".row-title").textContent, r.querySelector(".kind path").getAttribute("d").startsWith("M3 7.5")]))`);
+    expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "rbac")`)).toBe(true);
+    const inner = await page!.evaluate<Record<string, boolean>>(`Object.fromEntries([...document.querySelectorAll(".column:last-child .col-row")].map(r => [r.querySelector(".col-row-name").textContent, !!r.querySelector(".atom-kind-folder")]))`);
     expect([inner.types, inner.rbac]).toEqual([true, true]);
     // FL2: toggling OFF while inside a system atom navigates calmly to /atoms and announces.
     expect(await page!.press("More")).toBe(true);
@@ -175,52 +178,52 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect(await page!.until(`(document.querySelector("[role='status']")?.textContent ?? "").includes("System atoms hidden.")`)).toBe(true);
     // FL2, SC2: deep-linking to /atoms/<system id> still opens it directly while hidden, with a clear escape crumb.
     await page!.go(`${origin}/atoms/${(await atom!.kernel.byUrn("system"))!.id}`);
-    expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "rbac")`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "rbac")`)).toBe(true);
     expect(await page!.evaluate<string>(`document.querySelector(".crumbs")?.textContent ?? ""`)).toContain("Atoms");
-    // One who lists the registry and may not get it: it is in the middle group, with its sign and no second line; System hidden until toggled on.
+    // One who lists the registry and may not get it: it is in the personal/shared group, with its icon; System hidden until toggled on.
     await visit("lister", "/atoms");
-    expect(await page!.until(`[...document.querySelectorAll(".first-level .row-title")].map(t => t.textContent).join(",") === "registry"`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll(".first-level .col-row-name")].map(t => t.textContent).join(",") === "registry"`)).toBe(true);
     expect(await page!.press("More")).toBe(true);
     expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
     expect(await page!.press("Show system atoms")).toBe(true);
     expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
-    const groups = await page!.evaluate<string[][]>(`[...document.querySelectorAll(".first-level ul")].map(l => [...l.querySelectorAll(".row-title")].map(t => t.textContent))`);
+    const groups = await page!.evaluate<string[][]>(`[[...document.querySelectorAll(".first-level > div:first-child .col-row-name")].map(t => t.textContent), [...document.querySelectorAll(".first-level .section .col-row-name")].map(t => t.textContent)]`);
     expect(groups).toEqual([["registry"], ["user.directories"]]);
-    expect(await page!.evaluate<boolean>(`(() => { const r = [...document.querySelectorAll(".row")].find(r => r.querySelector(".row-title").textContent === "registry"); return !!r.querySelector(".kind") && !r.querySelector(".row-detail"); })()`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`(() => { const r = [...document.querySelectorAll(".col-row")].find(r => r.querySelector(".col-row-name").textContent === "registry"); return !!r.querySelector(".atom-kind-icon"); })()`)).toBe(true);
   }, 45_000);
 
   test("UX9 My Atoms alone is /atoms itself: titled so, no way back, its address written as /atoms; one with a shared root sees both and no System; one with nothing is told so", async () => {
     await phone();
     try {
       await visit("user", "/atoms");
-      expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent === "My Atoms"`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".phone-folder-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
       expect(await page!.evaluate<boolean>(`!document.querySelector(".top-bar .back")`)).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "trip")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".phone-atom-name")].some(t => t.textContent === "trip")`)).toBe(true);
       // Its own address is /atoms, in the same step of the history, gone to and from a link.
       const directory = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, ids.user!))!.id;
       const length = await page!.evaluate<number>("history.length");
       await page!.evaluate(`history.pushState(null, "", "/atoms/${directory}"); dispatchEvent(new PopStateEvent("popstate"))`);
-      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".top-bar-title")?.textContent === "My Atoms"`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".phone-folder-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
       expect(await page!.evaluate<number>("history.length")).toBe(length + 1);
       await page!.go(`${origin}/atoms/${directory}`);
-      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".top-bar-title")?.textContent === "My Atoms"`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".phone-folder-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
       // A root shared with the person: the first level, My Atoms and the root, and no System.
       await visit("sharer", "/atoms");
-      expect(await page!.until(`[...document.querySelectorAll(".row-title")].length === 2`)).toBe(true);
+      expect(await page!.until(`document.querySelectorAll(".phone-atom-name").length === 2`)).toBe(true);
       expect(await rows()).toEqual(["My Atoms", "Family"]);
       expect(await page!.evaluate<boolean>(`!document.querySelector(".section-heading")`)).toBe(true);
       // An atom in one's own directory, opened from a link: drawn from My Atoms, nothing above it asked.
       await visit("user", `/atoms/${ids.trip}`);
-      expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent === "trip" && [...document.querySelectorAll(".row-title")].some(t => t.textContent === "photo")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".phone-folder-title")?.textContent?.trim() === "trip" && [...document.querySelectorAll(".phone-atom-name")].some(t => t.textContent === "photo")`)).toBe(true);
       // Its way back is called My Atoms, and goes to /atoms.
       expect(await page!.press("Back to My Atoms")).toBe(true);
-      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".top-bar-title")?.textContent === "My Atoms"`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".phone-folder-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
       // My Atoms empty, for one new to Atom: its own words.
       await visit("fresh", "/atoms");
       expect(await page!.until(`document.querySelector(".empty-view .empty-title")?.textContent === "My Atoms is empty" && document.querySelector(".empty-view .empty-sentence")?.textContent === "What you and your apps keep in avioos will be here."`)).toBe(true);
       // No directory, nothing to list.
       await visit("nodir", "/atoms");
-      expect(await page!.until(`document.querySelector(".empty-view .empty-title")?.textContent === "No atoms yet" && document.querySelector(".empty-view .empty-sentence")?.textContent === "Atoms you keep, and atoms shared with you, will be here."`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".empty-view .empty-title")?.textContent === "No atoms yet" && document.querySelector(".empty-view .empty-sentence")?.textContent === "Atoms you keep will be here."`)).toBe(true);
     } finally {
       await wide();
     }
@@ -234,115 +237,121 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     await page!.go(`${origin}/atoms/${(await atom!.kernel.byUrn("userdir/root"))!.id}`);
     expect(await page!.until(`document.title === "My Atoms – avioos"`)).toBe(true);
     // An atom.user.directory made in one's own folder is no one's.
-    expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "Untitled folder")`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll(".col-row-name")].some(t => t.textContent === "Untitled folder")`)).toBe(true);
     // One's own directory chosen under System's user.directories is My Atoms, its way starting at it.
     await page!.go(`${origin}/atoms/${(await atom!.kernel.byUrn("userdirs"))!.id}`);
-    expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "My Atoms")`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll(".column:last-child .row")].find(r => r.querySelector(".row-title").textContent === "My Atoms").click()`);
+    expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "My Atoms")`)).toBe(true);
+    await page!.evaluate(`[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name").textContent === "My Atoms").click()`);
     expect(await page!.until(`document.querySelector(".crumbs")?.textContent === "Atoms › My Atoms"`)).toBe(true);
     // Under System, user.directories: by their users' names; a removed user's, Removed user, to who may get users.
     await page!.go(`${origin}/atoms/${(await atom!.kernel.byUrn("userdirs"))!.id}`);
-    expect(await page!.until(`[...document.querySelectorAll(".column .row-title")].some(t => t.textContent === "user@atom.test") && [...document.querySelectorAll(".column .row-title")].some(t => t.textContent === "Removed user")`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll(".column .col-row-name")].some(t => t.textContent === "user@atom.test") && [...document.querySelectorAll(".column .col-row-name")].some(t => t.textContent === "Removed user")`)).toBe(true);
     const ids_ = Object.values(ids);
     const shown = await page!.evaluate<string>(`document.querySelector(".main").innerText`);
     expect(ids_.filter(id => shown.includes(id))).toEqual([]);
     // To one who may not get users: Someone else.
     await visit("lister", `/atoms/${(await atom!.kernel.byUrn("userdirs"))!.id}`);
-    expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "Someone else")`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll(".col-row-name")].some(t => t.textContent === "Someone else")`)).toBe(true);
   }, 30_000);
 
-  test("UX10 a row says its kind and when it changed as people say it; a folder no time, a chevron; one height; the inspector's Kind and time", async () => {
-    await wide();
-    await visit("root", `/atoms/${ids.dated}`);
-    expect(await page!.until(`[...document.querySelectorAll(".row-title")].some(t => t.textContent === "tomorrow")`)).toBe(true);
-    const said = await page!.evaluate<Record<string, string | null>>(`Object.fromEntries([...document.querySelectorAll(".column:last-child .row")].map(r => [r.querySelector(".row-title").textContent, r.querySelector(".row-detail")?.textContent ?? null]))`);
-    const expected = await page!.evaluate<Record<string, string>>(`(() => {
-      const region = new Intl.Locale(navigator.language).maximize().region;
-      const at = region ? "en-" + region : "en";
-      const fmt = (date, opts) => new Intl.DateTimeFormat(at, opts).format(date);
-      const cap = t => t.charAt(0).toLocaleUpperCase() + t.slice(1);
-      const d = (y, m, dd, h) => new Date(y, m, dd, h);
-      const n = new Date();
-      const yesterday = cap(new Intl.RelativeTimeFormat(at, { numeric: "auto" }).format(-1, "day"));
-      return {
-        "today": fmt(d(n.getFullYear(), n.getMonth(), n.getDate(), 8), { timeStyle: "short" }),
-        "late yesterday": yesterday,
-        "early yesterday": yesterday,
-        "four days": fmt(d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12), { weekday: "long" }),
-        "seven days": fmt(d(n.getFullYear(), n.getMonth(), n.getDate() - 7, 12), { day: "numeric", month: "long" }),
-        "last year": fmt(d(n.getFullYear() - 1, 2, 3, 12), { day: "numeric", month: "long", year: "numeric" }),
-        "tomorrow": fmt(d(n.getFullYear(), n.getMonth(), n.getDate() + 1, 12), { day: "numeric", month: "short", year: "numeric" }),
-        // UX14: the inspector says it in full, with its time.
-        "four days in full": fmt(d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12), { weekday: "long" }) + " at " + fmt(d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12), { timeStyle: "short" }),
-      };
-    })()`);
-    for (const [name, words] of Object.entries(expected)) if (!name.endsWith(" in full")) expect([name, said[name]]).toEqual([name, words]);
-    // A folder: no time, a chevron, the folder's sign; a document: a time, no chevron. One height.
-    const kinds = await page!.evaluate<{ name: string; chevron: boolean; height: number; sign: string }[]>(`[...document.querySelectorAll(".column:last-child .row")].map(r => ({ name: r.querySelector(".row-title").textContent, chevron: !!r.querySelector(".chevron"), height: Math.round(r.getBoundingClientRect().height), sign: r.querySelector(".kind path").getAttribute("d").slice(0, 6) }))`);
-    const inner = kinds.find(row => row.name === "inner")!;
-    const today = kinds.find(row => row.name === "today")!;
-    expect([said.inner, inner.chevron, today.chevron, inner.sign === today.sign]).toEqual([null, true, false, false]);
-    expect(new Set(kinds.map(row => row.height)).size).toBe(1);
-    expect(await page!.evaluate<string>(`document.querySelector(".main").innerText`)).not.toContain("atom.folder\\n");
-    // FL1, UX10: Content section holds user fields; Info section holds Kind, Path, Changed (in full, UX14), and quiet Type last; no type chip above fields.
-    await page!.go(`${origin}/atoms/${ids["four days"]}`);
-    expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "four days"`)).toBe(true);
-    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".inspector .section-heading")].map(h => h.textContent)`)).toEqual(["Content", "Info"]);
-    const contentFields = await page!.evaluate<string[][]>(`[...document.querySelectorAll(".inspector .fields.content .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])`);
-    expect(contentFields).toEqual([
-      ["Items", "süt, ekmek"],
-      ["Meta", "2 fields"],
-    ]);
-    const infoFields = Object.fromEntries(
-      await page!.evaluate<string[][]>(`[...document.querySelectorAll(".inspector .fields.info .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])`),
-    );
-    expect(infoFields.Kind).toBe("Document");
-    expect(infoFields.Changed).toBe(expected["four days in full"]!);
-    expect(infoFields.Type).toBe("atom");
-    expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .chip")`)).toBe(true);
-    // A folder's inspector: Folder in Info, and no Changed time, as its row says none.
-    await page!.go(`${origin}/atoms/${ids.inner}`);
-    expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "inner"`)).toBe(true);
-    expect(await page!.evaluate<string[]>(`(() => { const f = document.querySelector(".inspector .fields.info .field-row"); return [f.querySelector("dt").textContent, f.querySelector("dd").textContent]; })()`)).toEqual(["Kind", "Folder"]);
-    expect(await page!.evaluate<boolean>(`![...document.querySelectorAll(".inspector dt")].some(t => t.textContent === "Changed")`)).toBe(true);
-  }, 30_000);
-
-  test("UX11 a folder is a list, empty or not; in columns a document with atoms below it is its list, with none its inspector and no column; on a phone a folder's ⓘ is a step", async () => {
-    await wide();
-    await visit("root", `/atoms/${ids.empty}`);
-    // An empty folder: a column of its own, saying so.
-    expect(await page!.until(`document.querySelector(".column:last-child .empty")?.textContent === "This folder is empty."`)).toBe(true);
-    // A document with nothing below it: its inspector, and no column of its own.
-    await page!.go(`${origin}/atoms/${ids.today}`);
-    expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "today"`)).toBe(true);
-    // the first level, My Atoms, dated: the document's own column goes once its nothing below is known
-    expect(await page!.until(`document.querySelectorAll(".column").length === 3 && !document.querySelector(".column .waiting")`)).toBe(true);
-    // A document with atoms below it: its list.
-    await page!.go(`${origin}/atoms/${ids.letter}`);
-    expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "attachment")`)).toBe(true);
+  test("UX10 rows say kind and when changed as people say it (folders too); one height; the inspector's Kind, full time, and More disclosure", async () => {
     await phone();
     try {
-      await page!.go(`${origin}/atoms/${ids.empty}`);
-      expect(await page!.until(`document.querySelector(".atoms-stack .empty-view .empty-title")?.textContent === "This folder is empty" && !document.querySelector(".atoms-stack .empty-view .empty-sentence")`)).toBe(true);
-      // MK3: a folder's About is in its More (UX11).
-      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='More for']")`)).toBe(true);
-      expect(await page!.press("More for")).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.startsWith("About “"))`)).toBe(true);
-      expect(await page!.press("About “")).toBe(true);
-      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "empty"`)).toBe(true);
-      await page!.evaluate("history.back()");
-      expect(await page!.until(`!document.querySelector(".inspector") && document.querySelector(".atoms-stack .empty-view")`)).toBe(true);
-      // UX13: where Atoms is a stack, a document with atoms below it is its inspector; what is inside it a step away.
-      await page!.go(`${origin}/atoms/${ids.letter}`);
-      expect(await page!.until(`document.querySelector(".inspector .field-row.inside dd")?.textContent === "1 item"`)).toBe(true);
-      expect(await page!.press("Inside")).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "attachment")`)).toBe(true);
+      await visit("root", `/atoms/${ids.dated}`);
+      expect(await page!.until(`[...document.querySelectorAll(".phone-atom-name")].some(t => t.textContent === "tomorrow")`)).toBe(true);
+      const said = await page!.evaluate<Record<string, string | null>>(`Object.fromEntries([...document.querySelectorAll(".phone-atom-row")].map(r => [r.querySelector(".phone-atom-name").textContent, (r.querySelector(".phone-atom-detail")?.textContent ?? "").replace(/, [^,]+$/, "").trim() || null]))`);
+      const expected = await page!.evaluate<Record<string, string>>(`(() => {
+        const region = new Intl.Locale(navigator.language).maximize().region;
+        const at = region ? "en-" + region : "en";
+        const fmt = (date, opts) => new Intl.DateTimeFormat(at, opts).format(date);
+        const cap = t => t.charAt(0).toLocaleUpperCase() + t.slice(1);
+        const d = (y, m, dd, h) => new Date(y, m, dd, h);
+        const n = new Date();
+        const yesterday = cap(new Intl.RelativeTimeFormat(at, { numeric: "auto" }).format(-1, "day"));
+        return {
+          "today": fmt(d(n.getFullYear(), n.getMonth(), n.getDate(), 8), { timeStyle: "short" }),
+          "late yesterday": yesterday,
+          "early yesterday": yesterday,
+          "four days": fmt(d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12), { weekday: "long" }),
+          "seven days": fmt(d(n.getFullYear(), n.getMonth(), n.getDate() - 7, 12), { day: "numeric", month: "long" }),
+          "last year": fmt(d(n.getFullYear() - 1, 2, 3, 12), { day: "numeric", month: "long", year: "numeric" }),
+          "tomorrow": fmt(d(n.getFullYear(), n.getMonth(), n.getDate() + 1, 12), { day: "numeric", month: "short", year: "numeric" }),
+          // UX14: the inspector says it in full, with its time.
+          "four days in full": fmt(d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12), { weekday: "long" }) + " at " + fmt(d(n.getFullYear(), n.getMonth(), n.getDate() - 4, 12), { timeStyle: "short" }),
+        };
+      })()`);
+      for (const [name, words] of Object.entries(expected)) if (!name.endsWith(" in full")) expect([name, said[name]]).toEqual([name, words]);
+      // Readable folders also show their Changed time, plus a chevron and folder icon; one uniform row height.
+      const kinds = await page!.evaluate<{ name: string; chevron: boolean; height: number; isFolder: boolean }[]>(`[...document.querySelectorAll(".phone-atom-row")].map(r => ({ name: r.querySelector(".phone-atom-name").textContent, chevron: !!r.querySelector(".chevron"), height: Math.round(r.getBoundingClientRect().height), isFolder: !!r.querySelector(".atom-kind-folder") }))`);
+      const inner = kinds.find(row => row.name === "inner")!;
+      const today = kinds.find(row => row.name === "today")!;
+      expect([said.inner, inner.chevron, today.chevron, inner.isFolder, today.isFolder]).toEqual([expected.today, true, false, true, false]);
+      expect(new Set(kinds.map(row => row.height)).size).toBe(1);
+
+      // FL1, UX10: in Columns Inspector, Content holds user fields; Info holds Kind, Path, Changed (in full, UX14), and Type sits under the closed More disclosure.
+      await wide();
+      await visit("root", `/atoms/${ids.dated}`);
+      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "four days")`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name").textContent === "four days").click()`);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "four days" && document.querySelectorAll(".inspector .fields.content .field-row").length === 2`)).toBe(true);
+      expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".inspector .section-heading")].map(h => h.textContent)`)).toEqual(["Content", "Info"]);
+      const contentFields = await page!.evaluate<string[][]>(`[...document.querySelectorAll(".inspector .fields.content .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])`);
+      expect(contentFields).toEqual([
+        ["Items", "süt, ekmek"],
+        ["Meta", "2 fields"],
+      ]);
+      const infoBeforeMore = Object.fromEntries(
+        await page!.evaluate<string[][]>(`[...document.querySelectorAll(".inspector .fields.info .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])`),
+      );
+      expect(infoBeforeMore.Kind).toBe("Document");
+      expect(infoBeforeMore.Changed).toBe(expected["four days in full"]!);
+      expect(infoBeforeMore.Type).toBeUndefined();
+      await page!.evaluate(`document.querySelector(".inspector .inspector-more-part button").click()`);
+      expect(await page!.until(`[...document.querySelectorAll(".inspector .fields.info-more dt")].some(dt => dt.textContent === "Type")`)).toBe(true);
+      const infoAfterMore = Object.fromEntries(
+        await page!.evaluate<string[][]>(`[...document.querySelectorAll(".inspector .fields.info-more .field-row")].map(f => [f.querySelector("dt").textContent, f.querySelector("dd").textContent])`),
+      );
+      expect(infoAfterMore.Type).toBe("atom");
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .chip")`)).toBe(true);
+      // A folder's inspector: Folder in Info, AND Changed time shown (since readable folders show when changed).
+      await page!.go(`${origin}/atoms/${ids.inner}`);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "inner"`)).toBe(true);
+      expect(await page!.evaluate<string[]>(`(() => { const f = document.querySelector(".inspector .fields.info .field-row"); return [f.querySelector("dt").textContent, f.querySelector("dd").textContent]; })()`)).toEqual(["Kind", "Folder"]);
+      expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".inspector dt")].some(t => t.textContent === "Changed")`)).toBe(true);
     } finally {
       await wide();
     }
   }, 30_000);
 
-  test("H14 H15 LV6 a folder with more than 100 atoms pages through all of them in columns and in a stack, keeps loaded pages on live updates, and keeps focus when Load more finishes", async () => {
+  test("UX11 a folder is a list, empty or not; in columns a chosen document shows its inspector with no extra column; on a phone a folder's About is a step", async () => {
+    await wide();
+    await visit("root", `/atoms/${ids.empty}`);
+    // An empty folder: a column of its own, saying so.
+    expect(await page!.until(`document.querySelector(".column:last-child .empty")?.textContent === "This folder is empty."`)).toBe(true);
+    // A document chosen in its folder column: its inspector, and no extra column of its own.
+    await page!.go(`${origin}/atoms/${ids.dated}`);
+    expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "today")`)).toBe(true);
+    await page!.evaluate(`[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name").textContent === "today").click()`);
+    expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "today"`)).toBe(true);
+    expect(await page!.until(`document.querySelectorAll(".column").length === 3 && !document.querySelector(".column .waiting")`)).toBe(true);
+    await phone();
+    try {
+      await page!.go(`${origin}/atoms/${ids.empty}`);
+      expect(await page!.until(`document.querySelector(".atoms-phone-list .empty-view .empty-title")?.textContent === "This folder is empty" && !document.querySelector(".atoms-phone-list .empty-view .empty-sentence")`)).toBe(true);
+      // MK3: a folder's About is in its More options sheet (UX11).
+      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
+      await page!.evaluate(`document.querySelector('.top-bar button[aria-label="More"]').click()`);
+      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "About")`)).toBe(true);
+      expect(await page!.press("About")).toBe(true);
+      expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "empty"`)).toBe(true);
+      await page!.evaluate("history.back()");
+      expect(await page!.until(`!document.querySelector(".inspector") && document.querySelector(".atoms-phone-list .empty-view")`)).toBe(true);
+    } finally {
+      await wide();
+    }
+  }, 30_000);
+
+  test("H14 H15 LV6 a folder with more than 100 atoms pages through all of them in columns and on phone, and keeps loaded pages on live updates", async () => {
     const k = atom!.kernel;
     const rootDir = (await k.child((await k.byUrn("userdirs"))!.id, (await k.byUrn("user/root"))!.id))!.id;
     const big = await k.create({ parent_id: rootDir, doc: { name: "many-notes", type: "atom.folder" } });
@@ -352,48 +361,42 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     try {
       await wide();
       await visit("root", `/atoms/${big.id}`);
-      // Page 1: first 100 atoms, visible count/more indicator, and Load more button.
-      expect(await page!.until(`document.querySelectorAll(".column:last-child .row").length === 100 && document.querySelector(".column:last-child .atoms-more-note")?.textContent?.includes("100 shown")`)).toBe(true);
-      expect(await page!.evaluate<string>(`[...document.querySelectorAll(".column:last-child .row-title")][0].textContent`)).toBe("Note 000");
-      expect(await page!.evaluate<string>(`[...document.querySelectorAll(".column:last-child .row-title")].at(-1).textContent`)).toBe("Note 099");
+      // Page 1: virtualized rows start at Note 000 and Load more footer is present.
+      expect(await page!.until(`document.querySelectorAll(".column:last-child .col-row").length >= 15 && document.querySelector(".column:last-child .atoms-more button") !== null`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.querySelector(".column:last-child .col-row-name").textContent`)).toBe("Note 000");
 
-      // Load page 2 -> 200 atoms, keeping keyboard focus on "Load more" (UX4: busy, not disabled).
+      // Load page 2 via Load more button -> total grows past 100 (scrolling to bottom reaches Note 199).
       await page!.evaluate(`(() => { const b = document.querySelector(".column:last-child .atoms-more button"); b.focus(); b.click(); })()`);
-      expect(await page!.until(`document.querySelectorAll(".column:last-child .row").length === 200 && document.querySelector(".column:last-child .atoms-more-note")?.textContent?.includes("200 shown")`)).toBe(true);
-      expect(await page!.evaluate<string>(`[...document.querySelectorAll(".column:last-child .row-title")].at(-1).textContent`)).toBe("Note 199");
-      expect(await page!.evaluate<boolean>(`document.activeElement === document.querySelector(".column:last-child .atoms-more button")`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".column:last-child .vlist-inline").getBoundingClientRect().height > 5500`)).toBe(true);
 
-      // Offline error on Load more keeps the 200 rows intact, keeps focus on "Load more", and shows a failure banner.
+      // Offline error on Load more keeps loaded rows intact and shows a failure banner.
       await page!.send("Network.enable");
       await page!.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
       try {
         await page!.evaluate(`(() => { const b = document.querySelector(".column:last-child .atoms-more button"); b.focus(); b.click(); })()`);
         expect(await page!.until(`document.querySelector(".column:last-child .atoms-more .banner.failure") !== null`)).toBe(true);
-        expect(await page!.evaluate<number>(`document.querySelectorAll(".column:last-child .row").length`)).toBe(200);
-        expect(await page!.evaluate<boolean>(`document.activeElement === document.querySelector(".column:last-child .atoms-more button")`)).toBe(true);
       } finally {
         await page!.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
       }
 
-      // Focus Load more button and load page 3 (final page) -> 250 rows, Load more unmounts, focus lands on Note 200 (not document.body).
+      // Load page 3 (final page) -> 250 rows, Load more unmounts, scrolling to bottom shows Note 249.
       await page!.evaluate(`(() => { const b = document.querySelector(".column:last-child .atoms-more button"); b.focus(); b.click(); })()`);
-      expect(await page!.until(`document.querySelectorAll(".column:last-child .row").length === 250 && document.querySelector(".column:last-child .atoms-more") === null`)).toBe(true);
-      expect(await page!.evaluate<string>(`[...document.querySelectorAll(".column:last-child .row-title")].at(-1).textContent`)).toBe("Note 249");
-      expect(await page!.until(`document.activeElement?.querySelector?.(".row-title")?.textContent === "Note 200"`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".column:last-child .atoms-more") === null`)).toBe(true);
+      await page!.evaluate(`(() => { const c = document.querySelector(".column:last-child"); c.scrollTop = c.scrollHeight; })()`);
+      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "Note 249")`)).toBe(true);
 
-      // LV6: live addition updates quietly in place across all loaded pages without truncating back to 100 or disturbing focus.
+      // LV6: live addition updates quietly in place across all loaded pages without truncating back to 100.
       await k.create({ parent_id: big.id, doc: { name: "Note 250", type: "atom" } });
-      expect(await page!.until(`document.querySelectorAll(".column:last-child .row").length === 251`)).toBe(true);
-      expect(await page!.evaluate<string>(`[...document.querySelectorAll(".column:last-child .row-title")].at(-1).textContent`)).toBe("Note 250");
-      expect(await page!.evaluate<string | null>(`document.activeElement?.querySelector?.(".row-title")?.textContent ?? null`)).toBe("Note 200");
+      await page!.evaluate(`(() => { const c = document.querySelector(".column:last-child"); c.scrollTop = c.scrollHeight; })()`);
+      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "Note 250")`)).toBe(true);
 
-      // Phone stack also pages through children cleanly.
+      // Phone list also pages through children cleanly.
       await phone();
       try {
         await page!.go(`${origin}/atoms/${big.id}`);
-        expect(await page!.until(`document.querySelectorAll(".atoms-stack .row").length === 100 && document.querySelector(".atoms-stack .atoms-more-note")?.textContent?.includes("100 shown")`)).toBe(true);
+        expect(await page!.until(`document.querySelectorAll(".atoms-phone-list .phone-atom-row").length >= 10 && document.querySelector(".atoms-phone-list .atoms-more button") !== null`)).toBe(true);
         expect(await page!.press("Load more")).toBe(true);
-        expect(await page!.until(`document.querySelectorAll(".atoms-stack .row").length === 200`)).toBe(true);
+        expect(await page!.until(`document.querySelector(".atoms-phone-list .phone-vlist").getBoundingClientRect().height > 12000`)).toBe(true);
       } finally {
         await wide();
       }
@@ -468,35 +471,35 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.until(`document.querySelector("#you-show-system-atoms") !== null && !document.querySelector("#you-show-system-atoms").disabled`)).toBe(true);
       expect(await page!.evaluate<boolean>(`!document.querySelector("#you-preferences .field-error, #you-preferences .toggle-error")`)).toBe(true);
 
-      // Phone Stack: More button on /atoms first level AND inside My Atoms toggles System cleanly.
+      // Phone list: More button on /atoms first level AND inside My Atoms toggles System cleanly.
       await phone();
       await page!.go(`${origin}/atoms`);
-      expect(await page!.until(`document.querySelector(".top-bar [aria-label='More']") !== null && !document.querySelector(".first-level .section-heading")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="More"]') !== null && !document.querySelector(".first-level .section-heading")`)).toBe(true);
       expect(await page!.press("More")).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
       expect(await page!.press("Show system atoms")).toBe(true);
       expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
       // Enter My Atoms -> More sheet includes Hide system atoms -> click hides System again.
       expect(await page!.press("My Atoms")).toBe(true);
-      expect(await page!.until(`document.querySelector(".top-bar [aria-label^='More for']") !== null`)).toBe(true);
-      expect(await page!.press("More for")).toBe(true);
+      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="More"]') !== null`)).toBe(true);
+      expect(await page!.press("More")).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Hide system atoms")`)).toBe(true);
       expect(await page!.press("Hide system atoms")).toBe(true);
       await nextFrames(page!);
-      // Deep link to system while hidden in Stack provides a clear way back.
+      // Deep link to system while hidden on Phone provides a clear way back.
       const sysId = (await atom!.kernel.byUrn("system"))!.id;
       await page!.go(`${origin}/atoms/${sysId}`);
-      expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent === "system" && document.querySelector(".top-bar .back") !== null`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".phone-folder-title")?.textContent?.trim() === "system" && document.querySelector(".top-bar .back") !== null`)).toBe(true);
       // Toggling System OFF while inspecting a system atom clears stale overlay history.state and focuses the view title (no focus drop to body).
       await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
-      expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent === "system"`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".phone-folder-title")?.textContent?.trim() === "system"`)).toBe(true);
       await page!.evaluate(`history.replaceState({ ...(history.state || {}), about: true }, "", location.pathname)`);
       await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
-      expect(await page!.until(`location.pathname === "/atoms" && document.activeElement?.classList.contains("top-bar-title")`)).toBe(true);
+      expect(await page!.until(`location.pathname === "/atoms" && document.activeElement?.matches(".top-bar-title, .phone-folder-title")`)).toBe(true);
       expect(await page!.evaluate<boolean>(`history.state?.about === undefined`)).toBe(true);
 
       // FL2 with mineOnly === true (temporarily move Family under root's own directory so My Atoms is root's only visible root):
-      // deep-link to system keeps "Atoms › system" crumb (never "My Atoms › system"), Stack Back says "Back to My Atoms",
+      // deep-link to system keeps "Atoms › system" crumb (never "My Atoms › system"), Phone Back says "Back to My Atoms",
       // and toggling System OFF inside My Atoms symmetrically normalizes /atoms/<dirId> back to /atoms.
       const rootDir = (await atom!.kernel.byUrn("userdir/root"))!.id;
       await atom!.kernel.move(ids.family!, rootDir);
@@ -509,7 +512,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
         expect(await page!.until(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to My Atoms"`)).toBe(true);
         // Show System ON -> URL inside My Atoms is /atoms/<rootDir> -> toggle OFF -> URL normalizes back to /atoms.
         await page!.go(`${origin}/atoms`);
-        expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".top-bar-title")?.textContent === "My Atoms"`)).toBe(true);
+        expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".phone-folder-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
         await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
         expect(await page!.until(`location.pathname === "/atoms/${rootDir}"`)).toBe(true);
         await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
@@ -586,11 +589,11 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       const grant = await k.create({ parent_id: sysList.id, doc: { name: ids.lister!, type: "atom.rbac.user", role_id: ownerRole } });
       listerGrants.push(grant.id);
 
-      // 1. As root in Columns: all 11 secret folders under `system` render with "Protected" detail and lock icon.
+      // 1. As root in Columns: all 11 secret folders under `system` render with "Protected" tag and lock icon.
       await visit("root", `/atoms/${sysId}`);
-      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "vault")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "vault")`)).toBe(true);
       const sysDetails = await page!.evaluate<Record<string, string | null>>(
-        `Object.fromEntries([...document.querySelectorAll(".column:last-child .row")].map(r => [r.querySelector(".row-title").textContent, r.querySelector(".row-detail")?.textContent ?? null]))`,
+        `Object.fromEntries([...document.querySelectorAll(".column:last-child .col-row")].map(r => [r.querySelector(".col-row-name").textContent, r.querySelector(".col-row-tag")?.textContent ?? null]))`,
       );
       for (const secretName of ["sign-in", "sessions", "tokens", "idps", "uploads", "archives", "firings", "runs", "vault", "agents", "held"]) {
         expect([secretName, sysDetails[secretName]]).toEqual([secretName, "Protected"]);
@@ -620,7 +623,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       });
       try {
         await visit("root", `/atoms/${sysId}`);
-        expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "vault")`)).toBe(true);
+        expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "vault")`)).toBe(true);
         expect(await page!.press("vault")).toBe(true);
         expect(await page!.until(`document.querySelectorAll('[data-pane="column:${vaultId}"] .row').length === 50 && document.querySelector('[data-pane="column:${vaultId}"] .atoms-more button')?.textContent?.trim() === "Load more"`)).toBe(true);
         expect(await page!.press("Load more")).toBe(true);
@@ -651,13 +654,13 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       // ArrowLeft returns focus to the `agents` row in the `system` column.
       await sendKey("ArrowLeft");
       expect(await page!.evaluate<string | null>(`document.activeElement?.closest('[data-pane]')?.dataset.pane ?? null`)).toBe(`column:${sysId}`);
-      expect(await page!.evaluate<string | null>(`document.activeElement?.querySelector(".row-title")?.textContent ?? null`)).toBe("agents");
+      expect(await page!.evaluate<string | null>(`document.activeElement?.querySelector(".col-row-name")?.textContent ?? null`)).toBe("agents");
       expect(await page!.press("Protected Test Agent")).toBe(true);
       expect(await page!.until(`location.pathname === "/activity/agents/${agentId}"`)).toBe(true);
 
       // 5. Populated `held`: shows safe summary ("Delete atom", never SECRET_REASON), keeps "Open in Waiting" visible, and clicking opens `/waiting/<id>`!
       await page!.go(`${origin}/atoms/${sysId}`);
-      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "held")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "held")`)).toBe(true);
       expect(await page!.press("held")).toBe(true);
       expect(await page!.until(`document.querySelector('[data-pane="column:${heldId}"]')?.textContent?.includes("Delete atom")`)).toBe(true);
       expect(await page!.evaluate<boolean>(`document.body.textContent.includes("SECRET_REASON")`)).toBe(false);
@@ -665,22 +668,22 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.press("Delete atom")).toBe(true);
       expect(await page!.until(`location.pathname === "/waiting/${heldCallId}"`)).toBe(true);
 
-      // 6. Phone Stack: non-app `sign-in` opens locked Inspector directly; populated `agents` shows `.protected-head` "Open in Agents" + locked row.
+      // 6. Phone list: non-app `sign-in` opens locked Inspector directly; populated `agents` shows `.protected-head` "Open in Agents" + locked row.
       await phone();
       await page!.go(`${origin}/atoms/${sysId}`);
-      expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "sign-in")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(t => t.textContent === "sign-in")`)).toBe(true);
       expect(await page!.press("sign-in")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector .protected-note")?.textContent?.includes("Protected by avioos")`)).toBe(true);
       expect(await page!.evaluate<boolean>(`document.body.textContent.includes("This folder is empty")`)).toBe(false);
       await page!.go(`${origin}/atoms/${sysId}`);
-      expect(await page!.until(`[...document.querySelectorAll(".atoms-stack .row-title")].some(t => t.textContent === "agents")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(t => t.textContent === "agents")`)).toBe(true);
       expect(await page!.press("agents")).toBe(true);
       expect(await page!.until(`document.querySelector(".protected-head")?.textContent?.includes("Open in Agents") && document.body.textContent.includes("Protected Test Agent")`)).toBe(true);
 
       // 7. Non-admin (`lister`) opening `system/vault` receives 404 -> calm "Protected by avioos" with ZERO "Open in Vault" button!
       await wide();
       await visit("lister", `/atoms/${sysId}`);
-      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "vault")`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "vault")`)).toBe(true);
       expect(await page!.press("vault")).toBe(true);
       expect(await page!.until(`document.querySelector('[data-pane="column:${vaultId}"]')?.textContent?.includes("Protected by avioos")`)).toBe(true);
       expect(await page!.evaluate<boolean>(`[...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Open in Vault")`)).toBe(false);

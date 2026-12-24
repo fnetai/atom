@@ -7,7 +7,7 @@ import { useEffect, useState } from "preact/hooks";
 import { announce, announced, asShown, movedBanner, onSignOutClean, plainShown, sheetOpen } from "./announce";
 import { api, type Answer } from "./api";
 export { announce, announced, asShown, movedBanner, plainShown, sheetOpen };
-import { DIRECTORY, SEED_ROOTS, isFolder } from "./kinds";
+import { DIRECTORY, SEED_ROOTS, isFolder, readable } from "./kinds";
 import { onLiveNotice } from "./live";
 import { nameOf } from "./names";
 import { me, type AtomSeen } from "./state";
@@ -22,7 +22,7 @@ import { VIEW_GONE, said } from "./words";
  */
 export function changeable(path: readonly AtomSeen[]): boolean {
   const atom = path.at(-1);
-  if (atom === undefined || atom.doc === undefined || atom.type === DIRECTORY) return false;
+  if (atom === undefined || !readable(atom) || atom.type === DIRECTORY) return false;
   const own = me.value?.directory ?? null;
   if (own !== null && path.some(each => each.id === own)) return atom.id !== own;
   return !seedRoot(path[0]!);
@@ -31,7 +31,7 @@ export function changeable(path: readonly AtomSeen[]): boolean {
 /** Whether a folder is made in the folder at the end of `path` (MK1, MK3): one's own directory, and any folder the shell changes. */
 export function makeableIn(path: readonly AtomSeen[]): boolean {
   const folder = path.at(-1);
-  if (folder === undefined || folder.doc === undefined || !isFolder(folder)) return false;
+  if (folder === undefined || !readable(folder) || !isFolder(folder)) return false;
   const own = me.value?.directory ?? null;
   if (own !== null && path.some(each => each.id === own)) return true;
   return folder.type !== DIRECTORY && !seedRoot(path[0]!);
@@ -43,27 +43,48 @@ const seedRoot = (root: AtomSeen): boolean => root.urn !== undefined && root.urn
 // MK2: what is drawn is what is held.
 
 const asked = new Map<string, Promise<boolean>>();
+const knownHeld = new Map<string, boolean>();
 // What was held may not be held after a change of anyone's: asked again then.
-onLiveNotice(() => asked.clear());
+onLiveNotice(() => {
+  asked.clear();
+  knownHeld.clear();
+});
 
 /** Whether the one who signed in holds `permission` on the atom (`can`); false where it cannot be told. */
 function can(id: string, permission: string): Promise<boolean> {
   const key = `${id} ${permission}`;
   let held = asked.get(key);
   if (held === undefined) {
-    held = api<{ held: boolean }>(`/api/v1/atoms/${encodeURIComponent(id)}/can/${encodeURIComponent(permission)}`).then(answer => answer.ok && answer.data?.held === true);
+    held = api<{ held: boolean }>(`/api/v1/atoms/${encodeURIComponent(id)}/can/${encodeURIComponent(permission)}`).then(answer => {
+      const yes = answer.ok && answer.data?.held === true;
+      if (yes) knownHeld.set(key, true);
+      else knownHeld.delete(key);
+      return yes;
+    });
     asked.set(key, held);
     void held.then(yes => yes || asked.delete(key));
   }
   return held;
 }
 
+function cachedHeld(id: string | undefined, permissions: readonly string[]): Record<string, boolean> {
+  if (id === undefined || permissions.length === 0) return {};
+  const out: Record<string, boolean> = {};
+  for (const permission of permissions) {
+    if (knownHeld.get(`${id} ${permission}`) === true) out[permission] = true;
+  }
+  return out;
+}
+
 /** The permissions held on an atom, as they come: one not yet known is not held (MK2). */
 export function useHeld(id: string | undefined, permissions: readonly string[]): Record<string, boolean> {
-  const [held, setHeld] = useState<{ of: string | undefined; held: Record<string, boolean> }>({ of: id, held: {} });
+  const [held, setHeld] = useState<{ of: string | undefined; held: Record<string, boolean> }>(() => ({
+    of: id,
+    held: cachedHeld(id, permissions),
+  }));
   const key = permissions.join(" ");
   useEffect(() => {
-    setHeld({ of: id, held: {} });
+    setHeld({ of: id, held: cachedHeld(id, permissions) });
     if (id === undefined || permissions.length === 0) return;
     let gone = false;
     void Promise.all(permissions.map(permission => can(id, permission))).then(answers => {
@@ -74,11 +95,14 @@ export function useHeld(id: string | undefined, permissions: readonly string[]):
     };
   }, [id, key]);
   // Never another atom's answers, not even for the one drawing before its own are asked.
-  return held.of === id ? held.held : {};
+  return held.of === id ? held.held : cachedHeld(id, permissions);
 }
 
 /** Forgets what was asked: after a change the shell made itself. */
-export const askAgain = (): void => asked.clear();
+export const askAgain = (): void => {
+  asked.clear();
+  knownHeld.clear();
+};
 
 // MK4: a name asked well.
 

@@ -5325,6 +5325,7 @@ export class PostgresKernel implements Kernel {
         name: string;
         type: string;
         system: number | string;
+        urn: string | null;
         updated_at: string;
         updated_by: string | null;
         updated_via: string | null;
@@ -5339,6 +5340,7 @@ export class PostgresKernel implements Kernel {
           name: row.name,
           type: row.type,
           system: Number(row.system) === 1,
+          urn: row.urn ?? null,
           updated_at: row.updated_at,
           updated_by: row.updated_by,
           ...(row.updated_via !== null ? { updated_via: row.updated_via } : {}),

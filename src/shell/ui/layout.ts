@@ -50,19 +50,26 @@ function token(name: string, rems: number): number {
 
 /** Where a view is split in panes: its pane 62.5 rem wide or more (UX1). */
 const SPLIT = 62.5;
+/** UX1: Explorer needs 16.25 rem tree + 26.25 rem content = 42.5 rem; below that tree folds away. */
+const EXPLORER_SPLIT = 42.5;
 const SIDE = token("--side-width", 15);
-const RAIL = token("--touch", 2.75) + 2 * token("--space-3", 0.75);
+const RAIL = token("--rail-width", token("--touch", 2.75) + 2 * token("--space-3", 0.75));
 
 /**
- * 700 CSS pixels wide, in a window at least 500 tall or with a fine pointer: a side bar holds
+ * 700 CSS pixels wide, in a window at least 500 tall or with a fine pointer that hovers: a side bar holds
  * the places (UX1). A short window on a desk keeps the frame; a phone on its side, the tab bar.
  */
 export const sideBar = matching("(min-width: 43.75em) and ((min-height: 31.25em) or ((hover: hover) and (pointer: fine)))");
+
+/** UX3: primary pointer is fine & hovers (desktop density vs touch targets). */
+export const finePointer = matching("(hover: hover) and (pointer: fine)");
 
 /** Wide enough that the whole side bar leaves Atoms' pane 62.5 rem: with no choice made, the side bar is whole (UX21). */
 const roomForWhole = matching(`(min-width: ${SPLIT + SIDE}em)`);
 const roomBesideRail = matching(`(min-width: ${SPLIT + RAIL}em)`);
 const roomAlone = matching(`(min-width: ${SPLIT}em)`);
+const explorerWhole = matching(`(min-width: ${EXPLORER_SPLIT + SIDE}em)`);
+const explorerRail = matching(`(min-width: ${EXPLORER_SPLIT + RAIL}em)`);
 
 /** Where the browser keeps the choice of the side bar: this browser's, never sent (UX21). */
 const KEPT_AS = "atom.side-bar";
@@ -99,3 +106,15 @@ export function chooseRail(yes: boolean): void {
  * the side bar or the rail, decided here (no stylesheet asks it of a container).
  */
 export const columns = computed(() => (!sideBar.value ? roomAlone.value : rail.value ? roomBesideRail.value : roomForWhole.value));
+
+/** UX1: Atoms uses the four desktop/tablet views whenever the side bar is present (including tablet). */
+export const atomsWide = sideBar;
+
+/** UX1: Explorer shows tree (16.25 rem) beside content (>= 26.25 rem) only when the pane fits both. */
+export const explorerCanSplit = computed(() => (sideBar.value ? (rail.value ? explorerRail.value : explorerWhole.value) : false));
+
+/** UX1: List opens the trailing Information panel by default when its pane is at least 68.75 rem (1,100 CSS px). */
+const LIST_PANEL_MIN = 68.75;
+const listPanelWhole = matching(`(min-width: ${LIST_PANEL_MIN + SIDE}em)`);
+const listPanelRail = matching(`(min-width: ${LIST_PANEL_MIN + RAIL}em)`);
+export const listPanelDefault = computed(() => (sideBar.value ? (rail.value ? listPanelRail.value : listPanelWhole.value) : false));

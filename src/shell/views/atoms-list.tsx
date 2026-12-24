@@ -1,0 +1,317 @@
+// UX1, UX4, UX10, UX20: List view — full-width leading-edge virtualized grid with sortable
+// Name, Changed, By, Kind columns (no Size column, no folder child counts). Supports 1,000+
+// rows with exact ARIA grid semantics, automatic scroll pagination for Name, and up-to-1,000
+// client sorting with the fallback sentence for larger folders.
+
+import { useEffect, useMemo, useRef } from "preact/hooks";
+import { again, up } from "../address";
+import {
+  TOO_MANY_SORT_SENTENCE,
+  changeOrder,
+  currentFolderAtoms,
+  draftIds,
+  ensureFolderLoaded,
+  enterFolder,
+  foldersVersion,
+  loadMoreFolder,
+  openAtom,
+  selectAtom,
+  showTooManySortNotice,
+  switchAtomsView,
+} from "../atoms-store";
+import { plainShown } from "../changing";
+import { levels } from "../first-level";
+import { iconKindOf, isFolder, isProtectedFolder, kindLabelOf, protectedAppOf } from "../kinds";
+import { nameOf, rowByOf } from "../names";
+import { atomsOrder } from "../prefs";
+import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel, useProtectedChildren } from "../protected";
+import { chosenId, notice, way, type AtomSeen } from "../state";
+import { Banner, Button, Empty, Waiting } from "../ui/components";
+import { AtomKindIcon } from "../ui/icons";
+import { finePointer } from "../ui/layout";
+import { VirtualList } from "../ui/virtual-list";
+import { saidWhenFully } from "../when-fully";
+import { said } from "../words";
+import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
+
+export function AtomsList() {
+  const paneRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const path = way.value;
+  const folder = path.at(-1) ?? null;
+  const above = path.at(-2);
+  const pApp = folder !== null ? protectedAppOf(folder, above) : null;
+  const protectedState = useProtectedChildren(pApp !== null ? folder!.id : null, pApp, scrollRef);
+
+  const order = atomsOrder.value;
+  const drafts = draftIds.value;
+  const activeId = chosenId.value;
+  void foldersVersion.value;
+
+  useEffect(() => {
+    if (folder !== null && pApp === null && !isProtectedFolder(folder, above)) {
+      void ensureFolderLoaded(folder.id);
+    }
+  }, [folder?.id, pApp]);
+
+  const { atoms, entry } = currentFolderAtoms();
+  const folderPath = activeFolderPath(path);
+  const making = useNewFolder(folderPath);
+  const protectedAction =
+    pApp !== null && canOpenProtectedApp(pApp)
+      ? { label: protectedOpenLabel(pApp), onClick: () => openProtectedApp(pApp, false) }
+      : undefined;
+
+  const activeIdx = useMemo(() => {
+    if (activeId === null) return atoms.length > 0 ? 0 : -1;
+    const hit = atoms.findIndex(a => a.id === activeId);
+    return hit >= 0 ? hit : atoms.length > 0 ? 0 : -1;
+  }, [atoms, activeId]);
+
+  const rowHeight = finePointer.value ? 36 : 44;
+
+  const focusIndex = (idx: number) => {
+    const atom = atoms[idx];
+    if (atom === undefined) return;
+    const el = scrollRef.current;
+    if (el !== null) {
+      const top = idx * rowHeight;
+      const bottom = top + rowHeight;
+      if (top < el.scrollTop) el.scrollTop = top;
+      else if (bottom > el.scrollTop + el.clientHeight) el.scrollTop = bottom - el.clientHeight;
+    }
+    selectAtom(atom, { parentPath: path });
+    requestAnimationFrame(() => {
+      const row = scrollRef.current?.querySelector<HTMLElement>(`[data-list-id="${CSS.escape(atom.id)}"]`);
+      if (row !== null && row !== undefined) {
+        row.focus({ preventScroll: true });
+        row.scrollIntoView({ block: "nearest" });
+      }
+    });
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    const target = event.target as HTMLElement | null;
+    const row = target?.closest<HTMLElement>("[data-list-id]");
+    if (row === null || row === undefined) return;
+    const id = row.dataset.listId;
+    const idx = atoms.findIndex(a => a.id === id);
+    if (idx === -1) return;
+    const cur = atoms[idx]!;
+
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (idx + 1 < atoms.length) focusIndex(idx + 1);
+      else if (activeId === null) focusIndex(idx);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (idx > 0) focusIndex(idx - 1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      if (atoms.length > 0) focusIndex(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      if (atoms.length > 0) focusIndex(atoms.length - 1);
+    } else if (event.key === "ArrowRight") {
+      if (isFolder(cur)) {
+        event.preventDefault();
+        enterFolder(cur, path);
+      }
+    } else if (event.key === "ArrowLeft" || event.key === "Backspace") {
+      if (path.length > 0) {
+        event.preventDefault();
+        up({ place: "atoms", id: above?.id ?? null });
+      }
+    } else if (event.key === " ") {
+      event.preventDefault();
+      selectAtom(cur, { parentPath: path });
+      switchAtomsView("explorer");
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      if (isFolder(cur)) enterFolder(cur, path);
+      else openAtom(cur, path);
+    }
+  };
+
+  const listTitle = folder !== null ? nameOf(folder) : "Atoms";
+  const isWaiting =
+    (folder === null && levels.value === null) ||
+    (folder !== null && pApp === null && (entry === null || entry.loading || entry.loadingSort));
+  const failed = entry?.failed ?? null;
+  const underUserDirs = folder?.urn === "userdirs";
+
+  useAtomsPlaceFocus({
+    loading: isWaiting,
+    containerRef: paneRef,
+    scrollContainerRef: scrollRef,
+    deps: [folder?.id, activeId, atoms.length, foldersVersion.value],
+    resolveTarget: () => {
+      if (atoms.length === 0) return null;
+      const chosenIdx = activeId !== null ? atoms.findIndex(a => a.id === activeId) : -1;
+      const targetIdx = chosenIdx >= 0 ? chosenIdx : 0;
+      const target = atoms[targetIdx];
+      if (target === undefined) return null;
+      const scroller = scrollRef.current;
+      const top = targetIdx * rowHeight;
+      const bottom = top + rowHeight;
+      const nextScrollTop =
+        scroller !== null && (top < scroller.scrollTop || bottom > scroller.scrollTop + scroller.clientHeight)
+          ? Math.max(0, top - Math.floor(scroller.clientHeight / 3))
+          : (scroller?.scrollTop ?? 0);
+      return {
+        scrollTop: nextScrollTop,
+        query: () => scrollRef.current?.querySelector<HTMLElement>(`[data-list-id="${CSS.escape(target.id)}"]`) ?? null,
+      };
+    },
+  });
+
+  const sortArrow = (col: "name" | "changed" | "kind") => {
+    if (entry?.tooManyForSort) return col === "name" ? " ↑" : "";
+    if (order.by !== col) return "";
+    return order.dir === "asc" ? " ↑" : " ↓";
+  };
+
+  const ariaSortOf = (col: "name" | "changed" | "kind"): "ascending" | "descending" | "none" => {
+    if (entry?.tooManyForSort) return col === "name" ? "ascending" : "none";
+    if (order.by !== col) return "none";
+    return order.dir === "asc" ? "ascending" : "descending";
+  };
+
+  return (
+    <>
+      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} protectedAction={protectedAction} />
+      <AtomsBanners />
+      {showTooManySortNotice(entry, order) ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
+      {making.sheet}
+      <div class="atoms-body-split">
+        <div
+          class="atoms-list-pane"
+          ref={paneRef}
+          tabIndex={-1}
+          data-main=""
+          data-print=""
+          onKeyDown={ev => {
+            if (ev.target === paneRef.current && (ev.key === "Backspace" || ev.key === "ArrowLeft") && path.length > 0) {
+              ev.preventDefault();
+              up({ place: "atoms", id: above?.id ?? null });
+            }
+          }}
+        >
+          {pApp !== null ? (
+            <div class="atoms-protected-scroll" ref={scrollRef}>
+              <ProtectedChildren
+                listed={protectedState.listed}
+                label={listTitle}
+                whole
+                showHeaderOpen
+                onMore={() => void protectedState.loadMore()}
+              />
+            </div>
+          ) : isWaiting ? (
+            <Waiting />
+          ) : failed !== null ? (
+            notice.value?.tone === "failure" ? null : failed === said("network.failed") ? (
+              <Banner tone="failure" action={{ label: "Try again", onClick: () => void again() }}>
+                {failed}
+              </Banner>
+            ) : (
+              <Empty>{failed}</Empty>
+            )
+          ) : atoms.length === 0 ? (
+            <EmptyOf atom={folder ?? undefined} whole make={making.may ? making.open : undefined} />
+          ) : (
+            <VirtualList
+              items={atoms}
+              keyOf={a => a.id}
+              rowHeight={rowHeight}
+              role="grid"
+              ariaLabel={listTitle}
+              ariaRowCount={entry !== null && entry.next !== null ? -1 : atoms.length + 1}
+              className="atoms-list-grid"
+              scrollRef={scrollRef}
+              focusedIndex={activeIdx >= 0 ? activeIdx : undefined}
+              onNearEnd={folder !== null && entry !== null && entry.next !== null ? () => void loadMoreFolder(folder.id) : undefined}
+              onKeyDown={onKeyDown}
+              header={
+                <div class="atoms-list-header" role="row" aria-rowindex={1}>
+                  <div class="col-name" role="columnheader" aria-sort={ariaSortOf("name")}>
+                    <button type="button" class="list-col-btn" onClick={() => changeOrder("name")}>
+                      {`Name${sortArrow("name")}`}
+                    </button>
+                  </div>
+                  <div class="col-changed" role="columnheader" aria-sort={ariaSortOf("changed")}>
+                    <button type="button" class="list-col-btn" onClick={() => changeOrder("changed")}>
+                      {`Changed${sortArrow("changed")}`}
+                    </button>
+                  </div>
+                  <div class="list-col-label col-by" role="columnheader">
+                    By
+                  </div>
+                  <div class="col-kind" role="columnheader" aria-sort={ariaSortOf("kind")}>
+                    <button type="button" class="list-col-btn" onClick={() => changeOrder("kind")}>
+                      {`Kind${sortArrow("kind")}`}
+                    </button>
+                  </div>
+                </div>
+              }
+              footer={
+                entry !== null && entry.next !== null && folder !== null ? (
+                  <div class="atoms-more">
+                    {entry.moreError ? <Banner tone="failure">{entry.moreError}</Banner> : null}
+                    <Button kind="plain" busy={entry.loadingMore} onClick={() => void loadMoreFolder(folder.id)}>
+                      Load more
+                    </Button>
+                  </div>
+                ) : null
+              }
+              renderRow={(atom: AtomSeen, idx: number) => {
+                const selected = activeId === atom.id;
+                const roving = idx === activeIdx || (activeIdx === -1 && idx === 0);
+                const isDir = isFolder(atom);
+                const when = atom.updated_at ? saidWhenFully(atom.updated_at) : "";
+                const by = rowByOf(atom.updated_by, atom.updated_via);
+                const kind = kindLabelOf(atom, folder ?? undefined);
+                const isDraft = drafts.has(atom.id);
+                return (
+                  <div
+                    class={selected ? "atoms-list-row selected" : "atoms-list-row"}
+                    role="row"
+                    aria-rowindex={idx + 2}
+                    aria-selected={selected ? "true" : "false"}
+                    tabIndex={roving ? 0 : -1}
+                    data-list-id={atom.id}
+                    data-live-id={atom.id}
+                    onClick={() => selectAtom(atom, { parentPath: path })}
+                    onDblClick={() => {
+                      if (isDir) enterFolder(atom, path);
+                      else openAtom(atom, path);
+                    }}
+                  >
+                    <span class="list-cell col-name" role="gridcell">
+                      <AtomKindIcon kind={iconKindOf(atom, folder ?? undefined)} />
+                      <span class="list-name-text">
+                        <bdi dir="auto">{plainShown(nameOf(atom, underUserDirs))}</bdi>
+                      </span>
+                      {isDraft ? <span class="tree-draft">Draft</span> : null}
+                    </span>
+                    <span class="list-cell col-changed" role="gridcell">
+                      {when}
+                    </span>
+                    <span class="list-cell col-by" role="gridcell">
+                      <bdi dir="auto">{plainShown(by)}</bdi>
+                    </span>
+                    <span class="list-cell col-kind" role="gridcell">
+                      {kind}
+                    </span>
+                  </div>
+                );
+              }}
+            />
+          )}
+        </div>
+        <AtomsInfoPanel />
+      </div>
+    </>
+  );
+}

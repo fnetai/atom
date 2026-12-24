@@ -1,0 +1,1242 @@
+// UX1, UX4, UX10, SC1, FL15, LV6: single shared state module for Atoms.
+// Holds place (`way`), choice (`chosenId`/`chosenAtom`), sort order, expanded tree folders,
+// light-list folder caches (`?fields=light`), draft marks (`GET /api/v1/me/drafts`), info panel
+// toggle, Explorer's 60 ms debounced opener, and live-watch synchronization that never disturbs
+// the user's choice or scroll (moving choice to its neighbour if the chosen atom disappears).
+
+import { batch, signal } from "@preact/signals";
+import { addressOf, closeStep, go, here, replacePath, replaceStepState, syncDocumentTitle } from "./address";
+import { onSignOutClean } from "./announce";
+import { api } from "./api";
+import { changedList, listedOf, marked, onChange } from "./changing";
+import { levels, mineOnly } from "./first-level";
+import { RETIRE_MS } from "./frame-host";
+import { isFolder, isProtectedFolder, kindLabelOf, readable } from "./kinds";
+import { focusViewTitle, onLiveNotice, scheduleRefresh } from "./live";
+import { nameOf } from "./names";
+import { closeOpened, openEmbedded, resolveAppsForAtom } from "./opening";
+import { scrolled } from "./panes";
+import { atomsOrder, atomsView, setAtomsOrder, setAtomsView, showSystemAtoms, type AtomsOrder, type AtomsViewMode } from "./prefs";
+import {
+  atomsOpen,
+  atomsStoreHooks,
+  changedWhileReading,
+  chosenAtom,
+  chosenId,
+  deletedWhileEditing,
+  markFrameInteracted,
+  me,
+  notice,
+  opened,
+  pendingFocusChosen,
+  pendingFocusViewBtn,
+  place,
+  tries,
+  wasFrameInteracted,
+  watchedFolderIds,
+  way,
+  type App,
+  type AtomSeen,
+  type OpenMode,
+} from "./state";
+import { atomsWide } from "./ui/layout";
+import { TOO_MANY_SORT_SENTENCE, said } from "./words";
+
+/** Rest delay before Explorer asks the server for a frame while walking. */
+export const WALK_REST_MS = 60;
+/** Client-side sort cap (10 pages of 100 light items). */
+export const SORT_CAP_ATOMS = 1_000;
+const SORT_MAX_PAGES = 10;
+const LIVE_REFRESH_MAX_PAGES = 5;
+const FOLDER_CACHE_MAX = 64;
+/** Live auto-reload limits for a reading frame: at most once per 2 s, and only within 10 s if uninteracted. */
+const READ_RELOAD_MIN_GAP_MS = 2_000;
+const READ_AUTO_RELOAD_WINDOW_MS = 10_000;
+
+export { TOO_MANY_SORT_SENTENCE };
+
+export interface FolderEntry {
+  atoms: AtomSeen[];
+  next: string | null;
+  loading: boolean;
+  loadingSort: boolean;
+  loadingMore: boolean;
+  moreError: string | null;
+  failed: string | null;
+  tooManyForSort: boolean;
+  pagesLoaded: number;
+  /** Whether all pages up to SORT_CAP_ATOMS have been checked for non-name sorting. */
+  sortLoaded: boolean;
+}
+
+export type ExplorerContentState =
+  | { kind: "idle" }
+  | { kind: "waiting"; atomId: string }
+  | { kind: "app"; atomId: string; app: App }
+  | { kind: "folder"; atom: AtomSeen }
+  | { kind: "no-app"; atom: AtomSeen }
+  | { kind: "unconsented"; atom: AtomSeen; app: App }
+  | { kind: "failed"; atom: AtomSeen; message: string };
+
+/** Reactive version counter bumped whenever any entry in `folderMap` changes. */
+export const foldersVersion = signal(0);
+/** Set of folder IDs currently expanded in the Explorer tree. */
+export const expandedIds = signal<Set<string>>(new Set());
+/** Whether the Explorer tree pane is manually folded away (independent of narrow auto-fold). */
+export const treeFolded = signal(false);
+/** Whether the trailing Information panel (`About`) was explicitly toggled by the user (`null` = auto: open by default in List when pane >= 68.75 rem / 1,100 px). */
+export const infoChoice = signal<boolean | null>(null);
+/** Whether the trailing Information panel (`About`) is explicitly open (non-List views or user override). */
+export const infoOpen = signal(false);
+/** Whether the trailing preview/info panel is open in Columns view (open by default, toggled by ⓘ). */
+export const columnsInfoOpen = signal(true);
+/** Set of atom IDs for which the signed-in user currently holds an unsaved draft. */
+export const draftIds = signal<Set<string>>(new Set());
+/** Current right-pane state for Explorer / Open / PhoneRead. */
+export const contentState = signal<ExplorerContentState>({ kind: "idle" });
+/** Atom ID that was deleted remotely while the user is actively editing it (keep frame open so text can be copied). */
+export { changedWhileReading, deletedWhileEditing, pendingFocusChosen, pendingFocusViewBtn };
+
+/** Requests the mounted Atoms view to move keyboard focus to the chosen row once rendered. */
+export function requestFocusChosen(): void {
+  pendingFocusChosen.value = true;
+}
+
+/** True whenever the requested sort order is anything other than the store's native Name ascending order. */
+export function needsClientSort(order: AtomsOrder): boolean {
+  return !(order.by === "name" && order.dir === "asc");
+}
+
+/** True when a folder hit the 1,000-item client-sort ceiling AND the user's requested order is not Name ascending. */
+export function showTooManySortNotice(entry: FolderEntry | null | undefined, order: AtomsOrder = atomsOrder.value): boolean {
+  return Boolean(entry?.tooManyForSort && needsClientSort(order));
+}
+
+const folderMap = new Map<string, FolderEntry>();
+const folderGen = new Map<string, number>();
+let storeGen = 0;
+let draftsLoaded = false;
+let draftsTimer: ReturnType<typeof setTimeout> | null = null;
+let walkTimer: ReturnType<typeof setTimeout> | null = null;
+let walkWaitTimer: ReturnType<typeof setTimeout> | null = null;
+let readReloadTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingReadReloadAtom: AtomSeen | null = null;
+let lastReadSwap: { atomId: string; at: number } | null = null;
+let walkSeq = 0;
+let walkTargetId: string | null = null;
+let lastOpenedEditAtomId: string | null = null;
+
+function bumpFolders(): void {
+  foldersVersion.value++;
+}
+
+function isFrameFocused(): boolean {
+  if (typeof document === "undefined") return false;
+  const active = document.activeElement;
+  return active !== null && active.tagName === "IFRAME" && active.classList.contains("app-frame");
+}
+
+/** Tracks when a person clicks or tabs into the embedded reading iframe (suppresses auto-reload swap). */
+let blurWired = false;
+function wireFrameInteractionListener(): void {
+  if (blurWired || typeof window === "undefined") return;
+  blurWired = true;
+  const check = () => {
+    if (isFrameFocused() && opened.value?.embedded === true && opened.value.mode === "read") {
+      markFrameInteracted(true);
+    }
+  };
+  window.addEventListener("blur", () => {
+    check();
+    // Chromium may update `document.activeElement` to an OOPIF right after dispatching window blur.
+    setTimeout(check, 0);
+  });
+  document.addEventListener("focusin", check);
+}
+
+function clearReadReloadTimer(): void {
+  if (readReloadTimer !== null) {
+    clearTimeout(readReloadTimer);
+    readReloadTimer = null;
+  }
+  pendingReadReloadAtom = null;
+}
+
+/** Clears pending Explorer walk & reading-reload timers (DI14: called on Atoms unmount and sign-out). */
+export function clearWalkTimers(): void {
+  if (walkTimer !== null) {
+    clearTimeout(walkTimer);
+    walkTimer = null;
+  }
+  if (walkWaitTimer !== null) {
+    clearTimeout(walkWaitTimer);
+    walkWaitTimer = null;
+  }
+  clearReadReloadTimer();
+}
+
+/** Prunes oldest inactive entries from `folderMap` beyond `FOLDER_CACHE_MAX`, preserving active `way` and `expandedIds`. */
+function pruneFolderCache(): void {
+  if (folderMap.size <= FOLDER_CACHE_MAX) return;
+  const active = new Set<string>(expandedIds.value);
+  for (const a of way.value) active.add(a.id);
+  for (const key of folderMap.keys()) {
+    if (folderMap.size <= FOLDER_CACHE_MAX) break;
+    if (active.has(key)) continue;
+    folderMap.delete(key);
+    folderGen.delete(key);
+    listedOf.delete(key);
+  }
+}
+
+function putFolderEntry(folderId: string, entry: FolderEntry): void {
+  // Refresh Map insertion order for LRU eviction.
+  folderMap.delete(folderId);
+  folderMap.set(folderId, entry);
+  pruneFolderCache();
+}
+
+export function resetAtomsStore(): void {
+  storeGen++;
+  walkSeq++;
+  walkTargetId = null;
+  clearWalkTimers();
+  lastReadSwap = null;
+  if (draftsTimer !== null) {
+    clearTimeout(draftsTimer);
+    draftsTimer = null;
+  }
+  folderMap.clear();
+  folderGen.clear();
+  expandedIds.value = new Set();
+  watchedFolderIds.value = [];
+  treeFolded.value = false;
+  infoChoice.value = null;
+  infoOpen.value = false;
+  columnsInfoOpen.value = true;
+  draftIds.value = new Set();
+  draftsLoaded = false;
+  lastOpenedEditAtomId = null;
+  deletedWhileEditing.value = null;
+  changedWhileReading.value = null;
+  pendingFocusChosen.value = false;
+  pendingFocusViewBtn.value = null;
+  contentState.value = { kind: "idle" };
+  bumpFolders();
+}
+
+onSignOutClean(resetAtomsStore);
+
+/** H14: code-point name order matching the store's own ordering. */
+export function compareByCodePoint(a: AtomSeen, b: AtomSeen): number {
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** Sorts light rows in the shell by Name, Changed, or Kind (W7 listed-not-got always last on Changed). */
+export function sortAtoms(
+  atoms: readonly AtomSeen[],
+  order: AtomsOrder,
+  tooManyForSort: boolean,
+  parent?: AtomSeen,
+): AtomSeen[] {
+  if (tooManyForSort || (order.by === "name" && order.dir === "asc")) {
+    return [...atoms].sort(compareByCodePoint);
+  }
+  const sign = order.dir === "desc" ? -1 : 1;
+  if (order.by === "name") {
+    return [...atoms].sort((a, b) => sign * compareByCodePoint(a, b));
+  }
+  if (order.by === "changed") {
+    return [...atoms].sort((a, b) => {
+      const aTime = a.updated_at;
+      const bTime = b.updated_at;
+      const aMissing = aTime === undefined;
+      const bMissing = bTime === undefined;
+      // W7: an atom that a person may list and not read has no time and always goes last.
+      if (aMissing && bMissing) return compareByCodePoint(a, b);
+      if (aMissing) return 1;
+      if (bMissing) return -1;
+      if (aTime !== bTime) return aTime < bTime ? -1 * sign : 1 * sign;
+      return compareByCodePoint(a, b);
+    });
+  }
+  return [...atoms].sort((a, b) => {
+    const ka = kindLabelOf(a, parent);
+    const kb = kindLabelOf(b, parent);
+    if (ka !== kb) return (ka < kb ? -1 : 1) * sign;
+    return compareByCodePoint(a, b);
+  });
+}
+
+/** Returns the reactive folder entry for `folderId`, or undefined if never requested. */
+export function getFolderEntry(folderId: string): FolderEntry | undefined {
+  void foldersVersion.value;
+  return folderMap.get(folderId);
+}
+
+/** Looks up any cached light atom by ID across loaded folders, first level, and `way`. */
+export function findKnownAtom(id: string): AtomSeen | null {
+  if (chosenAtom.value?.id === id) return chosenAtom.value;
+  const onWay = way.value.find(a => a.id === id);
+  if (onWay !== undefined) return onWay;
+  const lv = levels.value;
+  if (lv !== null) {
+    if (lv.mine?.id === id) return lv.mine;
+    const other = lv.others.find(a => a.id === id);
+    if (other !== undefined) return other;
+    const sys = lv.system.find(a => a.id === id);
+    if (sys !== undefined) return sys;
+  }
+  for (const entry of folderMap.values()) {
+    const hit = entry.atoms.find(a => a.id === id);
+    if (hit !== undefined) return hit;
+  }
+  return null;
+}
+
+/** Returns the current folder's sorted list (or first-level entries when at root). */
+export function currentFolderAtoms(): { folder: AtomSeen | null; atoms: AtomSeen[]; entry: FolderEntry | null } {
+  void foldersVersion.value;
+  const folder = way.value.at(-1) ?? null;
+  if (folder === null) {
+    const lv = levels.value;
+    if (lv === null) return { folder: null, atoms: [], entry: null };
+    const list: AtomSeen[] = [
+      ...(lv.mine ? [lv.mine] : []),
+      ...lv.others,
+      ...(showSystemAtoms.value ? lv.system : []),
+    ];
+    return { folder: null, atoms: list, entry: null };
+  }
+  const entry = folderMap.get(folder.id) ?? null;
+  if (entry === null) return { folder, atoms: [], entry: null };
+  return {
+    folder,
+    atoms: sortAtoms(entry.atoms, atomsOrder.value, entry.tooManyForSort, folder),
+    entry,
+  };
+}
+
+/** Syncs `chosenAtom` whenever `chosenId` is restored from history or folders finish loading. */
+export function syncChosenFromCache(): AtomSeen | null {
+  const id = chosenId.value;
+  if (id === null) {
+    if (chosenAtom.value !== null) chosenAtom.value = null;
+    return null;
+  }
+  const found = findKnownAtom(id);
+  if (found !== null && chosenAtom.value !== found) {
+    chosenAtom.value = found;
+  }
+  return chosenAtom.value;
+}
+
+type ChildrenPage = { atoms: AtomSeen[]; next: string | null; error?: string };
+
+/**
+ * Loads page 1 (or up to 10 pages when sorting by Changed/Kind) of `folderId` using `?fields=light`.
+ * Never fetches `doc` or `config` for any list.
+ */
+export async function ensureFolderLoaded(folderId: string, force = false): Promise<void> {
+  const existing = folderMap.get(folderId);
+  const needsSortAll = needsClientSort(atomsOrder.value);
+  if (!force && existing !== undefined) {
+    if (existing.loading || existing.loadingSort) return;
+    if (existing.failed === null) {
+      if (!needsSortAll || existing.sortLoaded || existing.next === null || existing.tooManyForSort) return;
+    }
+  }
+  const myStoreGen = storeGen;
+  const myGen = (folderGen.get(folderId) ?? 0) + 1;
+  folderGen.set(folderId, myGen);
+
+  if (needsSortAll) {
+    // Fetch up to 10 light pages sequentially, showing Waiting after 100 ms, then commit once.
+    const baseEntry: FolderEntry = existing ?? {
+      atoms: [],
+      next: null,
+      loading: true,
+      loadingSort: true,
+      loadingMore: false,
+      moreError: null,
+      failed: null,
+      tooManyForSort: false,
+      pagesLoaded: 0,
+      sortLoaded: false,
+    };
+    folderMap.set(folderId, { ...baseEntry, loadingSort: true, failed: null, moreError: null });
+    bumpFolders();
+
+    const collected: AtomSeen[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    let nextCursor: string | null = null;
+    let pages = 0;
+    for (let page = 0; page < SORT_MAX_PAGES; page++) {
+      const url: string =
+        cursor === null
+          ? `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light`
+          : `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light&after=${encodeURIComponent(cursor)}`;
+      const res = await api<ChildrenPage>(url);
+      if (storeGen !== myStoreGen || folderGen.get(folderId) !== myGen) return;
+      if (!res.ok || res.data === null) {
+        folderMap.set(folderId, {
+          ...baseEntry,
+          loading: false,
+          loadingSort: false,
+          failed: said(res.data?.error),
+        });
+        bumpFolders();
+        return;
+      }
+      pages++;
+      for (const atom of res.data.atoms) {
+        if (!seen.has(atom.id)) {
+          seen.add(atom.id);
+          collected.push(atom);
+        }
+      }
+      nextCursor = res.data.next;
+      if (nextCursor === null || collected.length >= SORT_CAP_ATOMS) break;
+      cursor = nextCursor;
+    }
+    const tooMany = nextCursor !== null;
+    const entry: FolderEntry = {
+      atoms: collected,
+      next: nextCursor,
+      loading: false,
+      loadingSort: false,
+      loadingMore: false,
+      moreError: null,
+      failed: null,
+      tooManyForSort: tooMany,
+      pagesLoaded: pages,
+      sortLoaded: true,
+    };
+    putFolderEntry(folderId, entry);
+    listedOf.set(folderId, collected);
+    bumpFolders();
+    syncChosenFromCache();
+    return;
+  }
+
+  putFolderEntry(folderId, {
+    atoms: existing?.atoms ?? [],
+    next: existing?.next ?? null,
+    loading: existing === undefined || force,
+    loadingSort: false,
+    loadingMore: false,
+    moreError: null,
+    failed: null,
+    tooManyForSort: false,
+    pagesLoaded: 0,
+    sortLoaded: false,
+  });
+  bumpFolders();
+
+  const res = await api<ChildrenPage>(`/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light`);
+  if (storeGen !== myStoreGen || folderGen.get(folderId) !== myGen) return;
+  if (!res.ok || res.data === null) {
+    putFolderEntry(folderId, {
+      atoms: [],
+      next: null,
+      loading: false,
+      loadingSort: false,
+      loadingMore: false,
+      moreError: null,
+      failed: said(res.data?.error),
+      tooManyForSort: false,
+      pagesLoaded: 0,
+      sortLoaded: false,
+    });
+    bumpFolders();
+    return;
+  }
+  const entry: FolderEntry = {
+    atoms: res.data.atoms,
+    next: res.data.next,
+    loading: false,
+    loadingSort: false,
+    loadingMore: false,
+    moreError: null,
+    failed: null,
+    tooManyForSort: false,
+    pagesLoaded: 1,
+    sortLoaded: res.data.next === null,
+  };
+  folderMap.set(folderId, entry);
+  listedOf.set(folderId, entry.atoms);
+  bumpFolders();
+  syncChosenFromCache();
+}
+
+/** Loads the next light page for `folderId` (called automatically on scroll near bottom or Load more). */
+export async function loadMoreFolder(folderId: string): Promise<void> {
+  const cur = folderMap.get(folderId);
+  if (cur === undefined || cur.loading || cur.loadingSort || cur.loadingMore || cur.next === null) return;
+  const cursor = cur.next;
+  const myStoreGen = storeGen;
+  const myGen = folderGen.get(folderId) ?? 0;
+  folderMap.set(folderId, { ...cur, loadingMore: true, moreError: null });
+  bumpFolders();
+
+  const res = await api<ChildrenPage>(
+    `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light&after=${encodeURIComponent(cursor)}`,
+  );
+  if (storeGen !== myStoreGen || (folderGen.get(folderId) ?? 0) !== myGen) return;
+  const latest = folderMap.get(folderId);
+  if (latest === undefined) return;
+  if (!res.ok || res.data === null) {
+    folderMap.set(folderId, { ...latest, loadingMore: false, moreError: said(res.data?.error) });
+    bumpFolders();
+    return;
+  }
+  const seen = new Set(latest.atoms.map(a => a.id));
+  const added = res.data.atoms.filter(a => !seen.has(a.id));
+  const merged = [...latest.atoms, ...added].sort(compareByCodePoint);
+  const nextCursor = res.data.next;
+  // Never flag tooManyForSort when merely paging in native Name ascending order.
+  const wantSort = needsClientSort(atomsOrder.value);
+  const tooMany = wantSort ? latest.tooManyForSort || (merged.length >= SORT_CAP_ATOMS && nextCursor !== null) : false;
+  folderMap.set(folderId, {
+    ...latest,
+    atoms: merged,
+    next: nextCursor,
+    loadingMore: false,
+    moreError: null,
+    pagesLoaded: latest.pagesLoaded + 1,
+    tooManyForSort: tooMany,
+    sortLoaded: nextCursor === null || tooMany,
+  });
+  listedOf.set(folderId, merged);
+  bumpFolders();
+  syncChosenFromCache();
+}
+
+/** Re-checks loaded folders when the user changes sort order (fetching up to 1,000 items for any order other than Name ascending). */
+export function changeOrder(by: AtomsOrder["by"]): void {
+  const cur = atomsOrder.value;
+  let dir: AtomsOrder["dir"];
+  if (cur.by === by) {
+    dir = cur.dir === "asc" ? "desc" : "asc";
+  } else {
+    // Changed starts newest first; Name and Kind start ascending.
+    dir = by === "changed" ? "desc" : "asc";
+  }
+  const nextOrder: AtomsOrder = { by, dir };
+  void setAtomsOrder(nextOrder);
+  if (needsClientSort(nextOrder)) {
+    const activeFolder = way.value.at(-1);
+    if (activeFolder !== undefined) void ensureFolderLoaded(activeFolder.id);
+    for (const id of expandedIds.value) void ensureFolderLoaded(id);
+  }
+}
+
+/** Switches the active wide/tablet view while keeping place, choice, expanded folders, and order intact. */
+export function switchAtomsView(next: AtomsViewMode, opts?: { focusViewBtn?: boolean }): void {
+  if (!atomsWide.value) return;
+  if (atomsOpen.value) {
+    // Leaving the Open surface when explicitly choosing another view restores the folder surface cleanly.
+    atomsOpen.value = false;
+    replaceStepState({ open: false, chosen: chosenId.value });
+  }
+  if (next !== "explorer") {
+    clearWalkTimers();
+    walkSeq++;
+    walkTargetId = null;
+    if (opened.value?.embedded === true) {
+      notifyLeftEditFrame(opened.value.mode === "edit" ? opened.value.atom.id : null);
+      closeOpened();
+      changedWhileReading.value = null;
+      contentState.value = { kind: "idle" };
+    }
+  }
+  if (opts?.focusViewBtn === true) {
+    pendingFocusChosen.value = false;
+    pendingFocusViewBtn.value = next;
+  } else {
+    pendingFocusViewBtn.value = null;
+    pendingFocusChosen.value = true;
+  }
+  void setAtomsView(next);
+  if (next === "explorer") {
+    treeFolded.value = false;
+    const target = syncChosenFromCache() ?? way.value.at(-1) ?? null;
+    if (target !== null) scheduleExplorerContent(target, false);
+  }
+}
+
+/** Loads `GET /api/v1/me/drafts` once on entering Atoms (or refreshes after leaving an edit frame). */
+export async function ensureDraftMarks(force = false): Promise<void> {
+  if (me.value === null) return;
+  if (!force && draftsLoaded) return;
+  const myStoreGen = storeGen;
+  const res = await api<{ drafts: Array<{ atom_id: string }> }>("/api/v1/me/drafts", { passive: true });
+  if (storeGen !== myStoreGen) return;
+  if (res.ok && res.data !== null && Array.isArray(res.data.drafts)) {
+    draftsLoaded = true;
+    draftIds.value = new Set(res.data.drafts.map(d => d.atom_id));
+  }
+}
+
+/** Updates local draft mark for a single atom immediately when `/open` answers `draft`. */
+export function markDraftState(atomId: string, hasDraft: boolean): void {
+  const next = new Set(draftIds.value);
+  if (hasDraft) next.add(atomId);
+  else next.delete(atomId);
+  if (next.size !== draftIds.value.size || (hasDraft && !draftIds.value.has(atomId)) || (!hasDraft && draftIds.value.has(atomId))) {
+    draftIds.value = next;
+  }
+}
+
+/** Refreshes draft marks once after leaving an editing frame (after the 1 s retiring flush window). */
+export function notifyLeftEditFrame(atomId: string | null): void {
+  const target = atomId ?? lastOpenedEditAtomId;
+  lastOpenedEditAtomId = null;
+  if (target === null) return;
+  if (draftsTimer !== null) clearTimeout(draftsTimer);
+  // Refresh right after retiring flush finishes so the tree shows or clears "Draft" accurately.
+  draftsTimer = setTimeout(() => {
+    draftsTimer = null;
+    void ensureDraftMarks(true);
+  }, RETIRE_MS + 150);
+}
+
+/** Expands all folders along `path` so Explorer tree always shows the current place. */
+export function expandWayFolders(path: readonly AtomSeen[]): void {
+  if (path.length === 0) return;
+  let changed = false;
+  const next = new Set(expandedIds.value);
+  for (const atom of path) {
+    if (isFolder(atom) && !next.has(atom.id)) {
+      next.add(atom.id);
+      changed = true;
+    }
+  }
+  if (changed) {
+    expandedIds.value = next;
+    watchedFolderIds.value = [...next];
+  }
+}
+
+/** Toggles a folder's expanded state in the Explorer tree and loads its light children when opened. */
+export function toggleFolderExpanded(folderId: string, force?: boolean): void {
+  const next = new Set(expandedIds.value);
+  const open = force ?? !next.has(folderId);
+  if (open) {
+    next.add(folderId);
+    void ensureFolderLoaded(folderId);
+  } else {
+    next.delete(folderId);
+  }
+  expandedIds.value = next;
+  watchedFolderIds.value = [...next];
+}
+
+/** Navigates into a folder (updating the URL place to `/atoms/<id>`). */
+export function enterFolder(folder: AtomSeen, parentPath?: readonly AtomSeen[], focus = false): void {
+  marked.value = null;
+  const own = me.value?.directory ?? null;
+  const base = parentPath ?? way.value;
+  const nextWay =
+    own !== null && folder.id === own
+      ? [folder]
+      : base.some(a => a.id === folder.id)
+        ? base.slice(0, base.findIndex(a => a.id === folder.id) + 1)
+        : [...base, folder];
+  go({ place: "atoms", id: folder.id }, { chosen: null, open: false }, focus, focus ? "down" : null, scrolled(), () => {
+    if (opened.value?.embedded === true) {
+      notifyLeftEditFrame(opened.value.mode === "edit" ? opened.value.atom.id : null);
+      closeOpened();
+    }
+    batch(() => {
+      expandWayFolders(nextWay);
+      chosenId.value = null;
+      chosenAtom.value = null;
+      atomsOpen.value = false;
+      contentState.value = { kind: "folder", atom: folder };
+      way.value = nextWay;
+      if (atomsWide.value && atomsView.value !== "columns") {
+        pendingFocusChosen.value = true;
+      }
+    });
+    void ensureFolderLoaded(folder.id);
+  });
+}
+
+/** Selects an atom inside the current folder without pushing a history step (updates place path via replace when crossing folders so reload keeps choice). */
+export function selectAtom(atom: AtomSeen, opts?: { immediate?: boolean; parentFolder?: AtomSeen; parentPath?: readonly AtomSeen[] }): void {
+  marked.value = null;
+  if (deletedWhileEditing.value !== null && deletedWhileEditing.value !== atom.id) {
+    deletedWhileEditing.value = null;
+  }
+  const prevEditId = opened.value?.embedded === true && opened.value.mode === "edit" && opened.value.atom.id !== atom.id ? opened.value.atom.id : null;
+  if (prevEditId !== null) notifyLeftEditFrame(prevEditId);
+
+  // If selecting inside a different folder in the Explorer tree, update `way` AND replace location.pathname
+  // (never push) so a browser reload restores the exact folder and chosen atom.
+  if (opts?.parentPath !== undefined) {
+    const curEnd = way.value.at(-1)?.id ?? null;
+    const nextEnd = opts.parentPath.at(-1)?.id ?? null;
+    if (curEnd !== nextEnd) {
+      way.value = [...opts.parentPath];
+      replacePath(addressOf({ place: "atoms", id: nextEnd }));
+    }
+  }
+  chosenId.value = atom.id;
+  chosenAtom.value = atom;
+  replaceStepState({ chosen: atom.id });
+  syncDocumentTitle();
+
+  const showingContent = atomsOpen.value || (atomsWide.value && atomsView.value === "explorer");
+  if (showingContent) {
+    scheduleExplorerContent(atom, opts?.immediate === true);
+  }
+}
+
+/**
+ * Opens `atom`:
+ * - Folders enter the folder.
+ * - Files open in the Open reading surface (same surface as Explorer with the tree put away;
+ *   on Phone, the reading screen with Previous/Edit/Next at the bottom), pushing a history step
+ *   so Back returns directly to the folder.
+ */
+export function openAtom(atom: AtomSeen, parentPath?: readonly AtomSeen[]): void {
+  if (isFolder(atom)) {
+    enterFolder(atom, parentPath, !atomsWide.value);
+    return;
+  }
+  const prevEditId = opened.value?.embedded === true && opened.value.mode === "edit" && opened.value.atom.id !== atom.id ? opened.value.atom.id : null;
+  if (prevEditId !== null) notifyLeftEditFrame(prevEditId);
+
+  go(here(), { chosen: atom.id, open: true }, true, atomsWide.value ? null : "down", scrolled(), () => {
+    chosenId.value = atom.id;
+    chosenAtom.value = atom;
+    atomsOpen.value = true;
+  });
+}
+
+/** Closes the Open surface, returning to the folder via Back (or replacing state if landed directly on a file link). */
+export function leaveOpenSurface(): void {
+  const prevEditId = opened.value?.embedded === true && opened.value.mode === "edit" ? opened.value.atom.id : null;
+  if (prevEditId !== null) notifyLeftEditFrame(prevEditId);
+  clearReadReloadTimer();
+  changedWhileReading.value = null;
+  pendingFocusChosen.value = true;
+  const st = (history.state ?? {}) as { open?: boolean; from?: string };
+  if (st.open === true) {
+    closeStep();
+    return;
+  }
+  // Landed directly via `/atoms/<fileId>` link: go cleanly to the parent folder with the file still chosen.
+  atomsOpen.value = false;
+  closeOpened();
+  const folder = way.value.at(-1) ?? null;
+  go({ place: "atoms", id: folder?.id ?? null }, { chosen: chosenId.value, open: false }, true, atomsWide.value ? null : "up");
+}
+
+/** Opens the chosen atom in Explorer right pane (or switches mode to Edit/Read). */
+export async function openContentMode(atom: AtomSeen, mode: OpenMode, explicitApp?: App, consent?: string): Promise<string | null> {
+  wireFrameInteractionListener();
+  clearWalkTimers();
+  changedWhileReading.value = null;
+  const myWalk = ++walkSeq;
+  walkTargetId = atom.id;
+  const myStoreGen = storeGen;
+  try {
+    if (mode === "read" && opened.value?.embedded === true && opened.value.mode === "edit") {
+      notifyLeftEditFrame(opened.value.atom.id);
+    }
+    const apps = explicitApp ? [explicitApp] : await resolveAppsForAtom(atom);
+    if (walkSeq !== myWalk || storeGen !== myStoreGen) return null;
+    const app = apps[0];
+    if (app === undefined) {
+      closeOpened();
+      contentState.value = { kind: "no-app", atom };
+      return null;
+    }
+    walkWaitTimer = setTimeout(() => {
+      walkWaitTimer = null;
+      if (walkSeq === myWalk && storeGen === myStoreGen && opened.value?.atom.id !== atom.id) {
+        contentState.value = { kind: "waiting", atomId: atom.id };
+      }
+    }, 100);
+    const res = await openEmbedded(app, atom, mode, consent, () => walkSeq === myWalk && storeGen === myStoreGen);
+    if (walkWaitTimer !== null) {
+      clearTimeout(walkWaitTimer);
+      walkWaitTimer = null;
+    }
+    if (walkSeq !== myWalk || storeGen !== myStoreGen || "stale" in res) return null;
+    if ("ok" in res) {
+      if (mode === "edit") lastOpenedEditAtomId = atom.id;
+      if (opened.value?.atom.id === atom.id) {
+        markDraftState(atom.id, opened.value.draft !== null && opened.value.draft !== undefined);
+      }
+      contentState.value = { kind: "app", atomId: atom.id, app };
+      return null;
+    }
+    if ("unconsented" in res) {
+      closeOpened();
+      contentState.value = { kind: "unconsented", atom, app };
+      return null;
+    }
+    closeOpened();
+    contentState.value = { kind: "failed", atom, message: res.error };
+    return res.error;
+  } finally {
+    if (walkSeq === myWalk) walkTargetId = null;
+  }
+}
+
+/**
+ * Schedules opening `atom` in Explorer's right pane after a 60 ms rest debounce
+ * (or immediately on Enter/Open/direct link). Folders and unreadable/no-app atoms never call `/open`.
+ */
+export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): void {
+  wireFrameInteractionListener();
+
+  if (isFolder(atom) || isProtectedFolder(atom, way.value.at(-1))) {
+    clearWalkTimers();
+    walkSeq++;
+    walkTargetId = null;
+    closeOpened();
+    changedWhileReading.value = null;
+    contentState.value = { kind: "folder", atom };
+    return;
+  }
+  if (!readable(atom)) {
+    clearWalkTimers();
+    walkSeq++;
+    walkTargetId = null;
+    closeOpened();
+    changedWhileReading.value = null;
+    contentState.value = { kind: "no-app", atom };
+    return;
+  }
+  // Never let a post-render debounced mount/effect clobber an already in-flight or scheduled
+  // open/edit request for the exact same atom (prevents Edit clicks from being cancelled as stale).
+  if (!immediate && walkTargetId === atom.id) {
+    return;
+  }
+  if (opened.value?.embedded === true && opened.value.atom.id === atom.id) {
+    if (walkTargetId !== atom.id) {
+      contentState.value = { kind: "app", atomId: atom.id, app: opened.value.app };
+    }
+    return;
+  }
+  clearWalkTimers();
+  const myWalk = ++walkSeq;
+  walkTargetId = atom.id;
+  const myStoreGen = storeGen;
+  changedWhileReading.value = null;
+
+  const run = async () => {
+    try {
+      if (walkSeq !== myWalk || storeGen !== myStoreGen) return;
+      if (chosenId.value !== atom.id) return;
+      const apps = await resolveAppsForAtom(atom);
+      if (walkSeq !== myWalk || storeGen !== myStoreGen || chosenId.value !== atom.id) return;
+      const first = apps[0];
+      if (first === undefined) {
+        closeOpened();
+        contentState.value = { kind: "no-app", atom };
+        return;
+      }
+      walkWaitTimer = setTimeout(() => {
+        walkWaitTimer = null;
+        if (walkSeq === myWalk && storeGen === myStoreGen && chosenId.value === atom.id && opened.value?.atom.id !== atom.id) {
+          contentState.value = { kind: "waiting", atomId: atom.id };
+        }
+      }, 100);
+      const res = await openEmbedded(first, atom, "read", undefined, () => walkSeq === myWalk && storeGen === myStoreGen && chosenId.value === atom.id);
+      if (walkWaitTimer !== null) {
+        clearTimeout(walkWaitTimer);
+        walkWaitTimer = null;
+      }
+      if (walkSeq !== myWalk || storeGen !== myStoreGen || chosenId.value !== atom.id || "stale" in res) return;
+      if ("ok" in res) {
+        if (opened.value?.atom.id === atom.id) {
+          markDraftState(atom.id, opened.value.draft !== null && opened.value.draft !== undefined);
+        }
+        contentState.value = { kind: "app", atomId: atom.id, app: first };
+      } else if ("unconsented" in res) {
+        closeOpened();
+        contentState.value = { kind: "unconsented", atom, app: first };
+      } else {
+        closeOpened();
+        contentState.value = { kind: "failed", atom, message: res.error };
+      }
+    } finally {
+      if (walkSeq === myWalk) walkTargetId = null;
+    }
+  };
+
+  if (immediate) {
+    void run();
+  } else {
+    walkTimer = setTimeout(() => {
+      walkTimer = null;
+      void run();
+    }, WALK_REST_MS);
+  }
+}
+
+/** Returns adjacent siblings of `chosenId` in the current folder for Previous / Next controls. */
+export function siblingNavOf(list: readonly AtomSeen[]): { prev: AtomSeen | null; next: AtomSeen | null; index: number } {
+  const id = chosenId.value;
+  if (id === null || list.length === 0) return { prev: null, next: null, index: -1 };
+  const idx = list.findIndex(a => a.id === id);
+  if (idx === -1) return { prev: null, next: null, index: -1 };
+  return {
+    prev: idx > 0 ? list[idx - 1]! : null,
+    next: idx < list.length - 1 ? list[idx + 1]! : null,
+    index: idx,
+  };
+}
+
+// ---- Live watch & local MK9 change synchronization ----
+
+/** Finds the next surviving neighbour in `nextOrdered` after `goneId`'s previous position, else previous surviving neighbour. */
+function neighbourAfterRemoval(prevOrdered: readonly AtomSeen[], nextOrdered: readonly AtomSeen[], goneId: string): AtomSeen | null {
+  const oldIdx = prevOrdered.findIndex(a => a.id === goneId);
+  if (oldIdx === -1) return null;
+  for (let i = oldIdx + 1; i < prevOrdered.length; i++) {
+    const cand = nextOrdered.find(a => a.id === prevOrdered[i]!.id);
+    if (cand !== undefined) return cand;
+  }
+  for (let i = oldIdx - 1; i >= 0; i--) {
+    const cand = nextOrdered.find(a => a.id === prevOrdered[i]!.id);
+    if (cand !== undefined) return cand;
+  }
+  return nextOrdered.length > 0 ? nextOrdered[Math.min(oldIdx, nextOrdered.length - 1)]! : null;
+}
+
+/**
+ * Live reading reload: when the atom currently shown for reading receives a new revision,
+ * re-open it in the spare frame and swap once ready (at most once every 2 s) if uninteracted
+ * and shown <= 10 s; otherwise show a calm "This file has changed" + "Show" notice in the bar.
+ * Never runs while editing (FL15 conflict recovery handles that).
+ */
+export function handleReadRevisionUpdate(freshAtom: AtomSeen, confirmedSelfChange = false): void {
+  const cur = opened.value;
+  if (cur === null || cur.embedded !== true || cur.mode !== "read" || cur.atom.id !== freshAtom.id) return;
+  const revChanged = cur.frameRevision !== undefined && freshAtom.revision !== undefined && freshAtom.revision !== cur.frameRevision;
+  const timeChanged =
+    cur.frameUpdatedAt !== undefined && freshAtom.updated_at !== undefined && freshAtom.updated_at !== cur.frameUpdatedAt;
+  const lightSelfChanged = confirmedSelfChange && cur.frameRevision === undefined;
+  if (!revChanged && !timeChanged && !lightSelfChanged) return;
+
+  if (chosenAtom.value?.id === freshAtom.id) {
+    chosenAtom.value = { ...chosenAtom.value, ...freshAtom };
+  }
+
+  if (isFrameFocused()) markFrameInteracted(true);
+  const openedAt = cur.openedAt ?? Date.now();
+  const shownForMs = Date.now() - openedAt;
+  if (wasFrameInteracted() || shownForMs > READ_AUTO_RELOAD_WINDOW_MS) {
+    clearReadReloadTimer();
+    changedWhileReading.value = freshAtom.id;
+    return;
+  }
+
+  const runSwap = async (target: AtomSeen) => {
+    const stillCur = opened.value;
+    if (stillCur === null || stillCur.embedded !== true || stillCur.mode !== "read" || stillCur.atom.id !== target.id) return;
+    if (isFrameFocused()) markFrameInteracted(true);
+    if (wasFrameInteracted() || Date.now() - (stillCur.openedAt ?? openedAt) > READ_AUTO_RELOAD_WINDOW_MS) {
+      changedWhileReading.value = target.id;
+      return;
+    }
+    const myStoreGen = storeGen;
+    lastReadSwap = { atomId: target.id, at: Date.now() };
+    const res = await openEmbedded(
+      stillCur.app,
+      target,
+      "read",
+      undefined,
+      () =>
+        storeGen === myStoreGen &&
+        opened.value?.embedded === true &&
+        opened.value.mode === "read" &&
+        opened.value.atom.id === target.id &&
+        !wasFrameInteracted(),
+      stillCur.openedAt ?? openedAt,
+    );
+    if (storeGen !== myStoreGen) return;
+    if ("ok" in res && opened.value?.atom.id === target.id) {
+      markDraftState(target.id, opened.value.draft !== null && opened.value.draft !== undefined);
+      changedWhileReading.value = null;
+    }
+  };
+
+  const now = Date.now();
+  const elapsed = lastReadSwap !== null && lastReadSwap.atomId === freshAtom.id ? now - lastReadSwap.at : READ_RELOAD_MIN_GAP_MS;
+  if (elapsed >= READ_RELOAD_MIN_GAP_MS && readReloadTimer === null) {
+    void runSwap(freshAtom);
+  } else {
+    pendingReadReloadAtom = freshAtom;
+    if (readReloadTimer === null) {
+      const wait = Math.max(0, READ_RELOAD_MIN_GAP_MS - elapsed);
+      const myStoreGen = storeGen;
+      readReloadTimer = setTimeout(() => {
+        readReloadTimer = null;
+        const target = pendingReadReloadAtom;
+        pendingReadReloadAtom = null;
+        if (storeGen !== myStoreGen || target === null) return;
+        void runSwap(target);
+      }, wait);
+    }
+  }
+}
+
+// Wire lazy hooks from `live-sync-apps.ts` into `atoms-store.ts` without eager imports in Home (SH4).
+atomsStoreHooks.onReadRevision = freshAtom => handleReadRevisionUpdate(freshAtom, true);
+atomsStoreHooks.onEmbeddedGone = atom => {
+  clearReadReloadTimer();
+  const parentId = atom.parent_id ?? way.value.at(-1)?.id ?? null;
+  if (parentId !== null && folderMap.has(parentId)) {
+    void ensureFolderLoaded(parentId, true);
+  }
+  if (chosenId.value === atom.id) {
+    contentState.value = { kind: "no-app", atom };
+  }
+};
+atomsStoreHooks.onEmbeddedAppRevoked = (freshAtom, message) => {
+  clearReadReloadTimer();
+  notice.value = { text: message, tone: "info" };
+  if (chosenId.value === freshAtom.id) {
+    scheduleExplorerContent(freshAtom, true);
+  }
+};
+
+/**
+ * Watch while live: refreshes affected cached folders passively without moving choice or scroll.
+ * Caps native live refreshes at `LIVE_REFRESH_MAX_PAGES` (preserving loaded tail pages beyond the cap),
+ * refreshes only active folders on `reset` (pruning stale inactive cache entries), verifies whether
+ * a missing choice is genuinely gone before moving to its neighbour, and never closes an active
+ * editing frame if its atom is deleted elsewhere (showing a copy-your-text notice instead).
+ */
+onLiveNotice(ev => {
+  if (place.value !== "atoms" || me.value === null) return;
+  // If an app is added/re-enabled while Explorer/Open is showing "no-app" for a file, retry automatically.
+  if ((ev.kind === "reset" || ev.apps) && contentState.value.kind === "no-app") {
+    const target = contentState.value.atom;
+    if (chosenId.value === target.id && !isFolder(target)) {
+      scheduleExplorerContent(target, true);
+    }
+  }
+  const affected: string[] = [];
+  if (ev.kind === "reset") {
+    const active = new Set<string>(expandedIds.value);
+    for (const a of way.value) active.add(a.id);
+    for (const id of [...folderMap.keys()]) {
+      if (active.has(id)) {
+        affected.push(id);
+      } else {
+        folderMap.delete(id);
+        folderGen.delete(id);
+        listedOf.delete(id);
+      }
+    }
+  } else if (ev.atoms && ev.atoms.length > 0) {
+    for (const id of ev.atoms) {
+      if (folderMap.has(id)) affected.push(id);
+    }
+  }
+  for (const folderId of affected) {
+    scheduleRefresh(`atoms-folder:${folderId}`, async () => {
+      const myStoreGen = storeGen;
+      const prev = folderMap.get(folderId);
+      if (prev === undefined || prev.loading || prev.loadingSort || prev.loadingMore) return;
+      const wantSort = needsClientSort(atomsOrder.value);
+      // Sorted folders allow growing up to SORT_MAX_PAGES (10); native folders cap live refresh at LIVE_REFRESH_MAX_PAGES (5).
+      const targetPages = wantSort
+        ? SORT_MAX_PAGES
+        : Math.max(1, Math.min(LIVE_REFRESH_MAX_PAGES, prev.pagesLoaded || 1));
+      const collected: AtomSeen[] = [];
+      const seen = new Set<string>();
+      let cursor: string | null = null;
+      let nextCursor: string | null = null;
+      let pagesRead = 0;
+      for (let p = 0; p < targetPages; p++) {
+        const url: string =
+          cursor === null
+            ? `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light`
+            : `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light&after=${encodeURIComponent(cursor)}`;
+        const res = await api<ChildrenPage>(url, { passive: true });
+        if (storeGen !== myStoreGen || !res.ok || res.data === null) return;
+        pagesRead++;
+        for (const item of res.data.atoms) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id);
+            collected.push(item);
+          }
+        }
+        nextCursor = res.data.next;
+        if (nextCursor === null || (wantSort && collected.length >= SORT_CAP_ATOMS)) break;
+        cursor = nextCursor;
+      }
+      const cur = folderMap.get(folderId);
+      if (storeGen !== myStoreGen || cur === undefined || cur.loadingMore) return;
+
+      // When native refresh hit LIVE_REFRESH_MAX_PAGES on a deeper-scrolled folder, preserve the
+      // already-loaded tail pages beyond page 5 so choice & scroll past page 5 never jump or disappear.
+      let mergedAtoms = collected;
+      let mergedNext = nextCursor;
+      let mergedPages = Math.max(1, pagesRead);
+      if (!wantSort && cur.pagesLoaded > LIVE_REFRESH_MAX_PAGES && nextCursor !== null && collected.length > 0) {
+        const boundary = collected.at(-1)!;
+        const tail: AtomSeen[] = [];
+        for (const old of cur.atoms) {
+          if (!seen.has(old.id) && compareByCodePoint(old, boundary) > 0) {
+            seen.add(old.id);
+            tail.push(old);
+          }
+        }
+        if (tail.length > 0) {
+          mergedAtoms = [...collected, ...tail];
+          mergedNext = cur.next;
+          mergedPages = cur.pagesLoaded;
+        }
+      }
+
+      const prevOrdered = sortAtoms(cur.atoms, atomsOrder.value, cur.tooManyForSort);
+      const nextTooMany = wantSort && mergedNext !== null;
+      const nextOrdered = sortAtoms(mergedAtoms, atomsOrder.value, nextTooMany);
+      const currentChoice = chosenId.value;
+      const wasInThisFolder = currentChoice !== null && prevOrdered.some(a => a.id === currentChoice);
+      const stillInThisFolder = currentChoice !== null ? nextOrdered.find(a => a.id === currentChoice) : undefined;
+
+      // LV6: if a focused row in this folder just disappeared, plan focus recovery to its surviving neighbour (or parent/title).
+      const activeLiveId = (document.activeElement as HTMLElement | null)?.dataset?.liveId ?? null;
+      let recoverFocusId: string | null = null;
+      if (activeLiveId !== null && prevOrdered.some(a => a.id === activeLiveId) && !nextOrdered.some(a => a.id === activeLiveId)) {
+        const nextFocus = neighbourAfterRemoval(prevOrdered, nextOrdered, activeLiveId);
+        recoverFocusId = nextFocus !== null ? nextFocus.id : folderId;
+      }
+
+      putFolderEntry(folderId, {
+        ...cur,
+        atoms: mergedAtoms,
+        next: mergedNext,
+        pagesLoaded: mergedPages,
+        tooManyForSort: nextTooMany,
+        sortLoaded: wantSort ? true : mergedNext === null,
+      });
+      listedOf.set(folderId, mergedAtoms);
+      bumpFolders();
+
+      if (recoverFocusId !== null) {
+        const targetId = recoverFocusId;
+        requestAnimationFrame(() => {
+          const active = document.activeElement;
+          if (active !== null && active !== document.body && active !== document.documentElement) return;
+          const el = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(targetId)}"]`);
+          if (el !== null) el.focus({ preventScroll: true });
+          else focusViewTitle();
+        });
+      }
+
+      if (stillInThisFolder !== undefined) {
+        chosenAtom.value = stillInThisFolder;
+        // W7 downgrade (lost atom.get while still listable): close any open embedded read frame immediately.
+        if (!readable(stillInThisFolder) && opened.value?.embedded === true && opened.value.mode === "read" && opened.value.atom.id === stillInThisFolder.id) {
+          closeOpened();
+          changedWhileReading.value = null;
+          contentState.value = { kind: "no-app", atom: stillInThisFolder };
+          return;
+        }
+        // Trigger live reading frame check if the shown reading file changed while parent folder refreshed.
+        if (opened.value?.embedded === true && opened.value.mode === "read" && opened.value.atom.id === stillInThisFolder.id) {
+          handleReadRevisionUpdate(stillInThisFolder);
+        }
+        return;
+      }
+      if (!wasInThisFolder || currentChoice === null) return;
+
+      // Confirm the chosen atom is actually gone (never jump choice merely because pagination truncated the list).
+      if (nextCursor !== null) {
+        const check = await api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(currentChoice)}`, { passive: true });
+        if (storeGen !== myStoreGen || chosenId.value !== currentChoice) return;
+        if (check.ok && check.data !== null && check.data.parent_id === folderId) {
+          chosenAtom.value = check.data;
+          return;
+        }
+      }
+
+      // If the user is actively editing this atom, never tear down the editor frame or discard what they typed.
+      if (opened.value?.embedded === true && opened.value.mode === "edit" && opened.value.atom.id === currentChoice) {
+        deletedWhileEditing.value = currentChoice;
+        return;
+      }
+
+      const neighbour = neighbourAfterRemoval(prevOrdered, nextOrdered, currentChoice);
+      if (neighbour !== null) {
+        selectAtom(neighbour);
+      } else {
+        chosenId.value = null;
+        chosenAtom.value = null;
+        replaceStepState({ chosen: null });
+        if (opened.value?.embedded === true && opened.value.atom.id === currentChoice) {
+          closeOpened();
+          const folder = way.value.at(-1);
+          contentState.value = folder ? { kind: "folder", atom: folder } : { kind: "idle" };
+        }
+      }
+    });
+  }
+});
+
+// MK9: reflect local make/rename/move/delete immediately in every cached folder, moving choice to neighbour on delete.
+onChange(change => {
+  let touched = false;
+  let deleteNeighbour: AtomSeen | null = null;
+  const currentChoice = chosenId.value;
+  for (const [folderId, entry] of folderMap.entries()) {
+    const prevOrdered =
+      change.kind === "deleted" && currentChoice === change.id && entry.atoms.some(a => a.id === change.id)
+        ? sortAtoms(entry.atoms, atomsOrder.value, entry.tooManyForSort)
+        : null;
+    const nextAtoms = changedList(folderId, entry.atoms, change);
+    if (nextAtoms !== null) {
+      folderMap.set(folderId, { ...entry, atoms: nextAtoms });
+      listedOf.set(folderId, nextAtoms);
+      touched = true;
+      if (change.kind === "deleted" && prevOrdered !== null && deleteNeighbour === null) {
+        const nextOrdered = sortAtoms(nextAtoms, atomsOrder.value, entry.tooManyForSort);
+        deleteNeighbour = neighbourAfterRemoval(prevOrdered, nextOrdered, change.id);
+      }
+    }
+  }
+  if (change.kind === "renamed" && currentChoice === change.atom.id) {
+    chosenAtom.value = change.atom;
+  } else if (change.kind === "deleted" && currentChoice === change.id) {
+    if (deleteNeighbour !== null) {
+      selectAtom(deleteNeighbour);
+    } else {
+      chosenId.value = null;
+      chosenAtom.value = null;
+      replaceStepState({ chosen: null });
+      if (opened.value?.embedded === true && opened.value.atom.id === change.id) {
+        closeOpened();
+        const folder = way.value.at(-1);
+        contentState.value = folder ? { kind: "folder", atom: folder } : { kind: "idle" };
+      }
+    }
+  }
+  if (touched) bumpFolders();
+});
+
+/** Re-fetches visible folders when `tries` bumps ("Try again"). */
+export function retryAtomsLoad(): void {
+  tries.value++;
+  for (const folderId of folderMap.keys()) {
+    const entry = folderMap.get(folderId);
+    if (entry?.failed !== null) void ensureFolderLoaded(folderId, true);
+  }
+}
+
+/** Exposes current store helpers for root check (`mineOnly`). */
+export function atomsAtTop(): boolean {
+  return way.value.length === 0 && !mineOnly.value;
+}

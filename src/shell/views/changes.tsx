@@ -8,7 +8,7 @@ import { stepUpFromGone } from "../address-routes";
 import { api } from "../api";
 import { announce, asShown, focusRow, listedOf, makeFolder, movedBanner, moveInto, nameWrong, newFolderName, remove, rename, sheetOpen, tell, trimmed, useHeld, type Failure } from "../changing";
 import { levels, mineOnly } from "../first-level";
-import { isFolder } from "../kinds";
+import { isFolder, readable } from "../kinds";
 import { nameOf } from "../names";
 import { scrolled } from "../panes";
 import { way, type AtomSeen } from "../state";
@@ -29,7 +29,7 @@ function useFirstPage(id: string | null): { atoms: AtomSeen[]; next: string | nu
     setPage({ of: id, page: null });
     if (id === null) return;
     let gone = false;
-    void api<{ atoms: AtomSeen[]; next: string | null }>(`/api/v1/atoms/${encodeURIComponent(id)}/children`).then(answer => {
+    void api<{ atoms: AtomSeen[]; next: string | null }>(`/api/v1/atoms/${encodeURIComponent(id)}/children?fields=light`).then(answer => {
       if (!gone) setPage({ of: id, page: answer.ok && answer.data !== null ? answer.data : { atoms: [], next: null } });
     });
     return () => {
@@ -126,7 +126,7 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
   const top = at === null ? [levels.value?.mine, ...(levels.value?.others ?? [])].filter((each): each is AtomSeen => each !== undefined && each !== null) : null;
-  const folders = top ?? (page === null ? null : page.atoms.filter(each => isFolder(each) && each.doc !== undefined));
+  const folders = top ?? (page === null ? null : page.atoms.filter(each => isFolder(each) && readable(each)));
   const parent = path.at(-2) ?? null;
   const here = at !== null && parent !== null && at.id === parent.id;
   const inside = at !== null && (at.id === atom.id || trail.some(each => each.id === atom.id));
@@ -225,8 +225,15 @@ export function DeleteSheet({ atom, path, onClose }: { atom: AtomSeen; path: rea
     const next = at === -1 ? null : (siblings[at + 1] ?? siblings[at - 1] ?? null);
     tell({ kind: "deleted", id: atom.id, from: parent?.id ?? "" });
     onClose();
-    // The list it was in, without it: the steps at its address replaced, so that Back does not lead to it.
-    stepUpFromGone({ place: "atoms", id: parent?.id ?? null }, addressOf({ place: "atoms", id: atom.id }), `“${name}” was deleted.`, path.slice(0, -1) as AtomSeen[]);
+    const parentTarget = { place: "atoms" as const, id: parent?.id ?? null };
+    const parentAddress = addressOf(parentTarget);
+    const stayingInParent = parent !== null && location.pathname === parentAddress && way.value.at(-1)?.id === parent.id;
+    if (stayingInParent) {
+      announce(`“${name}” was deleted.`);
+    } else {
+      // The list it was in, without it: the steps at its address replaced, so that Back does not lead to it.
+      stepUpFromGone(parentTarget, addressOf({ place: "atoms", id: atom.id }), `“${name}” was deleted.`, path.slice(0, -1) as AtomSeen[]);
+    }
     focusRow(next);
   };
   if (failure?.gone) return <GoneSheet text={failure.text} path={path} onClose={onClose} />;

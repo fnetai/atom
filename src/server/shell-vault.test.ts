@@ -267,13 +267,16 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     // opens /vault with single EmptyView ("No secrets yet") and focuses off body!
     await p.go(`${origin}/atoms`);
     expect(await p.until(`document.querySelector(".top-bar [aria-label='More']") !== null`)).toBe(true);
+    // Switch to Columns so the first-level System section & nested vault column assertions below run cleanly.
+    await p.evaluate(`document.querySelector('.view-switch-btn[data-view="columns"]')?.click()`);
+    expect(await p.until(`document.querySelector(".atoms-columns") !== null`)).toBe(true);
     expect(await p.press("More")).toBe(true);
     expect(await p.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
     expect(await p.press("Show system atoms")).toBe(true);
     expect(await p.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector('[data-live-id="system:vault"]') !== null`)).toBe(false);
     expect(await p.press("system")).toBe(true);
-    expect(await p.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "vault")`)).toBe(true);
+    expect(await p.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "vault")`)).toBe(true);
     expect(await p.press("vault")).toBe(true);
     expect(await p.until(`document.body.textContent.includes("Protected — nothing in Vault yet")`)).toBe(true);
     expect(await p.press("Open in Vault")).toBe(true);
@@ -482,7 +485,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     // (c) `/atoms/${versionAtomId}` shows NO bound secret name, NO "Not bound", and NO admin run controls!
     await browserSignIn(p, VIEWER);
     await p.go(`${origin}/atoms`);
-    expect(await p.until(`document.querySelector(".atoms-columns") !== null`)).toBe(true);
+    expect(await p.until(`document.querySelector(".atoms-explorer, .atoms-columns") !== null`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector('[data-live-id="system:vault"]') !== null`)).toBe(false);
     await p.evaluate(`document.querySelector(".side-search").click()`);
     expect(await p.until(`document.querySelector(".find-box") !== null`)).toBe(true);
@@ -519,7 +522,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     await p.go(`${origin}/atoms`);
     expect(await p.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
     expect(await p.press("system")).toBe(true);
-    expect(await p.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "vault")`)).toBe(true);
+    expect(await p.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "vault")`)).toBe(true);
     expect(await p.press("vault")).toBe(true);
     expect(await p.until(`[...document.querySelectorAll(".column:last-child .row-title")].some(t => t.textContent === "service_key")`)).toBe(true);
     expect(await p.evaluate<boolean>(`[...document.querySelectorAll(".top-bar button, .inspector button")].some(b => b.textContent?.trim() === "Open in Vault")`)).toBe(true);

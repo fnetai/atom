@@ -36,13 +36,13 @@ export const BASE_CSS = `
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #111214;
-    --surface: #1b1d21;
-    --surface-2: #24272d;
-    --border: #363940;
+    --bg: #1c1c1e;
+    --surface: #242428;
+    --surface-2: #2c2c2e;
+    --border: #38383c;
     --control-border: #858b98;
-    --ink: #f3f4f6;
-    --muted: #a1a7b3;
+    --ink: #f2f2f7;
+    --muted: #a1a1a8;
     --accent: #5da0ff;
     --accent-ink: #0b1220;
     --danger-bg: #3b1316;

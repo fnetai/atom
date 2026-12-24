@@ -88,11 +88,14 @@
   grid-template-columns: minmax(var(--touch), 1fr) minmax(0, max-content) minmax(max-content, 1fr);
   align-items: center;
   gap: var(--space-2);
-  min-height: calc(var(--touch) + var(--space-2));
-  padding: env(safe-area-inset-top) max(var(--space-2), env(safe-area-inset-right)) 0 max(var(--space-2), env(safe-area-inset-left));
+  min-height: calc(var(--touch) + var(--space-4));
+  padding: max(var(--space-2), env(safe-area-inset-top)) max(var(--space-3), env(safe-area-inset-right)) var(--space-2) max(var(--space-3), env(safe-area-inset-left));
   background: color-mix(in srgb, var(--pane) 92%, transparent);
   backdrop-filter: saturate(1.8) blur(1.25rem);
   border-bottom: var(--hairline) solid var(--line);
+}
+.top-bar.back-short .back-label {
+  display: none;
 }
 .top-bar-start {
   justify-self: stretch;
@@ -278,8 +281,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: calc(var(--touch) + var(--space-2));
-  padding: env(safe-area-inset-top) var(--space-3) 0;
+  min-height: calc(var(--touch) + var(--space-4));
+  padding: max(var(--space-2), env(safe-area-inset-top)) var(--space-3) var(--space-2);
   border-bottom: var(--hairline) solid var(--line);
 }
 .side-toggle,
@@ -456,6 +459,67 @@
 }
 .rail [aria-current="page"] .side-badge {
   box-shadow: 0 0 0 0.125rem var(--selected);
+}
+/* Desktop mouse density: sidebar search 32, place rows 36, 14 control text (UX2, UX3). */
+@media (hover: hover) and (pointer: fine) {
+  .side-bar:not(.rail) .side-search {
+    min-height: var(--toolbar-control);
+    font-size: var(--text-control);
+    gap: var(--space-2);
+    padding: 0 var(--space-2);
+  }
+  .side-bar:not(.rail) .side-place {
+    min-height: var(--row-list);
+    font-size: var(--text-control);
+    gap: var(--space-2);
+    padding: 0 var(--space-2);
+  }
+  .side-bar:not(.rail) .side-foot {
+    font-size: var(--text-control);
+  }
+}
+/* Touch rail (tablet): show place words under each sign since touch has no hover tooltip. */
+@media (hover: none), (pointer: coarse) {
+  .side-bar.rail .brand,
+  .side-bar.rail .side-search-label,
+  .side-bar.rail .shortcut,
+  .side-bar.rail .side-foot-rest {
+    display: none;
+  }
+  .side-bar.rail .side-body {
+    padding-inline: var(--space-1);
+    gap: var(--space-3);
+  }
+  .side-bar.rail .side-search {
+    justify-content: center;
+    padding: 0;
+  }
+  .side-bar.rail .side-place {
+    flex-direction: column;
+    justify-content: center;
+    gap: var(--space-1);
+    min-height: calc(var(--touch) + var(--space-2));
+    padding: var(--space-1);
+    text-align: center;
+  }
+  .side-bar.rail .side-place-label {
+    opacity: 1;
+    min-width: 0;
+    max-width: 100%;
+    font-size: var(--text-caption);
+    line-height: 1.15;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .side-bar.rail .side-badge {
+    top: var(--space-1);
+    left: auto;
+    right: var(--space-2);
+  }
+  .side-bar.rail .side-foot {
+    justify-content: center;
+    padding-inline: var(--space-2);
+  }
 }
 /* UX21: a control's name beside it, on hover and on focus: over the view, never opening the rail */
 .hint {
