@@ -1,13 +1,13 @@
 // Part 6a: Settings — shared List-Detail with Updates, Notifications (where supported),
 // Apps, Storage, and Advanced. Every entry says whether it is for you or for this avioos.
 
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go, replacePath, replaceView, syncDocumentTitle, up } from "../address";
 import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
 import { AGENT_WORDS } from "../agent-words";
 import { signOutIfSessionEnded } from "../agents-data";
-import { me, notice, settingsEntry, type SettingsEntryId } from "../state";
+import { chosenApp, me, notice, settingsEntry, type SettingsEntryId } from "../state";
 import { Banner, Button, Empty, Waiting } from "../ui/components";
 import { Toggle } from "../ui/form-controls";
 import { AppIcon, BellIcon, KeyIcon, StorageIcon, UpdateIcon } from "../ui/icons";
@@ -611,19 +611,29 @@ export function Settings() {
                 <Empty>No built-in apps.</Empty>
               ) : (
                 <ul class="ld-card-list" aria-labelledby="settings-apps-builtin">
-                  {builtinApps.map(app => (
-                    <li class="ld-card" key={app.entry} data-app-entry={app.entry}>
-                      <div class="settings-app-head">
-                        <AppTile app={app} />
-                        <div class="ld-card-text">
-                          <span class="ld-card-title">
-                            <bdi dir="auto">{plainShown(asWords(app.name))}</bdi>
-                          </span>
-                          <span class="ld-card-detail">{`Opens ${opensWords(app.opens)}.`}</span>
+                  {builtinApps.map(app => {
+                    const isChosen = chosenApp.value !== null && (chosenApp.value.id === app.entry || chosenApp.value.id === app.id);
+                    return (
+                      <li
+                        class={isChosen ? "ld-card chosen" : "ld-card"}
+                        key={app.entry}
+                        data-app-entry={app.entry}
+                        data-app-id={app.id}
+                        tabIndex={-1}
+                        aria-current={isChosen ? "true" : undefined}
+                      >
+                        <div class="settings-app-head">
+                          <AppTile app={app} />
+                          <div class="ld-card-text">
+                            <span class="ld-card-title">
+                              <bdi dir="auto">{plainShown(asWords(app.name))}</bdi>
+                            </span>
+                            <span class="ld-card-detail">{`Opens ${opensWords(app.opens)}.`}</span>
+                          </div>
                         </div>
-                      </div>
-                    </li>
-                  ))}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </section>
@@ -645,8 +655,16 @@ export function Settings() {
                     const consentedPlaces = [...new Set(consents.map(c => c.place).filter((p): p is string => typeof p === "string" && p !== ""))];
                     const appDisplayName = plainShown(asWords(app.name));
                     const detailSentence = `Opens ${opensWords(app.opens)}. ${permissionsSentence(grantedPerms, "May read the atom you open.", consentedPlaces.length > 0 ? consentedPlaces : null)}`;
+                    const isChosen = chosenApp.value !== null && (chosenApp.value.id === app.entry || chosenApp.value.id === app.id);
                     return (
-                      <li class="ld-card" key={app.entry} data-app-entry={app.entry}>
+                      <li
+                        class={isChosen ? "ld-card chosen" : "ld-card"}
+                        key={app.entry}
+                        data-app-entry={app.entry}
+                        data-app-id={app.id}
+                        tabIndex={-1}
+                        aria-current={isChosen ? "true" : undefined}
+                      >
                         <div class="settings-app-head">
                           <AppTile app={app} />
                           <div class="ld-card-text">
@@ -715,6 +733,11 @@ export function Settings() {
                       : `${storage.drafts.length} unsaved drafts`}
                 </span>
               </div>
+              {storage.drafts.length > 0 ? (
+                <Button kind="plain" onClick={() => go({ place: "home" })}>
+                  Carry on
+                </Button>
+              ) : null}
             </div>
           </>
         ),
@@ -767,6 +790,20 @@ export function Settings() {
   const waitingNotifications = selected === "notifications" && notifState.status === "loading";
   const effectiveSelected: SettingsEntryId | null =
     selected === "notifications" && notifState.status === "loaded" && !showNotifications ? (wide ? "updates" : null) : selected;
+  const chosen = chosenApp.value;
+
+  // SC7: Enter on an app in ⌘K opens Settings › Apps with that app focused and in view (also on repeat selection).
+  useLayoutEffect(() => {
+    if (chosen === null || effectiveSelected !== "apps" || appsState.status !== "loaded") return;
+    const escaped = CSS.escape(chosen.id);
+    const el =
+      document.querySelector<HTMLElement>(`li[data-app-entry="${escaped}"]`) ??
+      document.querySelector<HTMLElement>(`li[data-app-id="${escaped}"]`);
+    if (el !== null) {
+      el.scrollIntoView({ block: "nearest" });
+      el.focus({ preventScroll: true });
+    }
+  }, [chosen?.id, chosen?.seq, effectiveSelected, appsState.status]);
 
   return (
     <>
@@ -775,7 +812,7 @@ export function Settings() {
         placeTitle="Settings"
         entries={entries}
         selectedId={effectiveSelected}
-        deferFocus={waitingNotifications}
+        deferFocus={waitingNotifications || (effectiveSelected === "apps" && chosen !== null)}
         onSelect={(id, replace) =>
           replace
             ? replaceView({ place: "settings", entry: id }, {}, false)

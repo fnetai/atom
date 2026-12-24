@@ -41,7 +41,7 @@ export function AskRow({ ask, state, onClick }: { ask: WaitingItem; state?: "on"
           <span class="row-detail">
             {sub}
             {sub && time ? " · " : ""}
-            {time}
+            {time ? <span class="ask-row-time">{time}</span> : null}
           </span>
         </span>
         <Chevron />

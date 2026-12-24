@@ -8,7 +8,7 @@ import type { RefObject } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { api, currentGuard } from "./api";
 import { Coalescer, MIN_REFRESH_GAP_MS, nextSurvivingId, sameAtom } from "./coalesce";
-import { asking, chosenId, gatewayId, hasSpare, me, opened, place, site, watchedFolderIds, way } from "./state";
+import { asking, chosenId, gatewayId, hasSpare, homeWatchedAtomIds, me, opened, place, site, watchedFolderIds, way } from "./state";
 
 export { Coalescer, nextSurvivingId, sameAtom };
 
@@ -77,8 +77,8 @@ export function computeWatch(): WatchPayload {
     addAtom(open.atom.id);
     apps = true;
   } else if (view === "home") {
-    apps = true;
     addAtom(me.value?.directory);
+    for (const id of homeWatchedAtomIds.value) addAtom(id);
   } else if (view === "atoms") {
     roots = true;
     // Push expanded tree folders BEFORE active way/choice/open so tail-slicing (`MAX_ATOMS = 32`)
@@ -110,7 +110,7 @@ export function computeWatch(): WatchPayload {
   if (roots) payload.roots = true;
   if (apps) payload.apps = true;
   if (me.value !== null) payload.asks = true;
-  if (me.value !== null && open === null && (view === "activity" || view === "you")) payload.activity = true;
+  if (me.value !== null && open === null && (view === "home" || view === "activity" || view === "you")) payload.activity = true;
   return payload;
 }
 

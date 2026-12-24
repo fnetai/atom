@@ -1,10 +1,25 @@
-// AS12 to AS14, SH4: Waiting pagination, deep-link fetch, passive multi-page live refresh, and
-// per-tab in-memory drafts — loaded lazily with Waiting, address-routes, and live-sync.
+// AS12 to AS14, SH4: Waiting loader, pagination, deep-link fetch, passive multi-page live refresh,
+// and per-tab in-memory drafts — loaded lazily with Waiting, address-routes, and live-sync.
 
 import { syncDocumentTitle } from "./address";
-import { api, type Answer } from "./api";
-import { activeAsk, activeAskGone, answerError, asksError, asksList, asksNext, _asks, isHeldCall, waitingId, waitingKey, type WaitingItem } from "./asks";
 import { onSignOutClean } from "./announce";
+import { api, type Answer } from "./api";
+import {
+  activeAsk,
+  activeAskGone,
+  answerError,
+  asksError,
+  asksList,
+  asksNext,
+  homeWaitingHint,
+  isHeldCall,
+  waitingId,
+  waitingKey,
+  _asks,
+  type AskItem,
+  type WaitingItem,
+} from "./asks";
+import { NETWORK_FAILED, SESSION_ENDED } from "./common-words";
 import { me } from "./state";
 import { said } from "./words";
 
@@ -14,8 +29,76 @@ const MAX_REFRESH_PAGES = 5;
 const drafts = new Map<string, Record<string, unknown>>();
 /** Number of pages currently loaded in `asksList` (capped at 5 on passive refresh, AS12). */
 let loadedPages = 1;
+/** Monotonic sequence for local mutations so older in-flight reads cannot resurrect removed items. */
+let mutationSeq = 0;
+/** Recently removed keys with their `mutationSeq`, preventing stale in-flight reads from resurrecting them. */
+const removedAt = new Map<string, number>();
+/** In-flight deduplication promise for initial `loadAsksImpl()`. */
+let inflight: { gen: number; who: string; passive: boolean; promise: Promise<void> } | null = null;
 
 const askKey = (runId: string, leg: number): string => `${runId}:${leg}`;
+
+function markRemoved(key: string): void {
+  mutationSeq++;
+  removedAt.set(key, mutationSeq);
+  if (removedAt.size > 200) {
+    const oldest = removedAt.keys().next().value;
+    if (oldest !== undefined) removedAt.delete(oldest);
+  }
+}
+
+function dropRemoved(items: WaitingItem[], readSeq: number): WaitingItem[] {
+  if (removedAt.size === 0) return items;
+  return items.filter(a => {
+    const seq = removedAt.get(waitingKey(a));
+    if (seq !== undefined && seq > readSeq) return false;
+    if (isHeldCall(a)) {
+      const agSeq = removedAt.get(`agent:${a.agent.id}`);
+      if (agSeq !== undefined && agSeq > readSeq) return false;
+    }
+    return true;
+  });
+}
+
+function sameAsk(a: WaitingItem, b: WaitingItem): boolean {
+  if (isHeldCall(a) || isHeldCall(b)) {
+    return (
+      isHeldCall(a) &&
+      isHeldCall(b) &&
+      a.id === b.id &&
+      a.until === b.until &&
+      a.agent.name === b.agent.name &&
+      a.reason === b.reason &&
+      JSON.stringify(a.touch) === JSON.stringify(b.touch)
+    );
+  }
+  return (
+    a.run.id === b.run.id &&
+    a.leg === b.leg &&
+    a.asked_at === b.asked_at &&
+    a.until === b.until &&
+    a.say === b.say &&
+    a.about?.id === b.about?.id &&
+    a.about?.name === b.about?.name
+  );
+}
+
+/** Preserves object identity for unchanged items so focus/selection never flickers on live refresh (LV6). */
+function mergeAsks(prev: readonly WaitingItem[] | null, next: WaitingItem[]): WaitingItem[] {
+  if (prev === null) return next;
+  const byId = new Map(prev.map(a => [waitingId(a), a]));
+  let changed = prev.length !== next.length;
+  const merged = next.map((item, i) => {
+    const old = byId.get(waitingId(item));
+    if (old !== undefined && sameAsk(old, item)) {
+      if (prev[i] !== old) changed = true;
+      return old;
+    }
+    changed = true;
+    return item;
+  });
+  return changed ? merged : (prev as WaitingItem[]);
+}
 
 export function getAskDraft(runId: string, leg: number): Record<string, unknown> | undefined {
   return drafts.get(askKey(runId, leg));
@@ -46,17 +129,48 @@ function pruneObsoleteDrafts(live: readonly WaitingItem[]): void {
   }
 }
 
-_asks.setHooks({
-  onFirstPage(items, done) {
-    loadedPages = 1;
-    if (done) pruneObsoleteDrafts(items);
-  },
-});
-
 onSignOutClean(() => {
   drafts.clear();
   loadedPages = 1;
+  mutationSeq++;
+  removedAt.clear();
+  inflight = null;
 });
+
+/** AS11: loads the first page (`limit=50`), deduplicated across Waiting and live refresh. */
+export function loadAsksImpl(passive = false): Promise<void> {
+  const who = me.value?.id;
+  if (!who) return Promise.resolve();
+  const myGen = _asks.gen();
+  if (inflight !== null && inflight.gen === myGen && inflight.who === who && (passive || !inflight.passive)) {
+    return inflight.promise;
+  }
+  const readSeq = mutationSeq;
+  const promise = (async () => {
+    const res = await api<{ asks: AskItem[]; next: string | null }>(`/api/v1/me/asks?limit=${_asks.PAGE_LIMIT}`, passive ? { passive: true } : {});
+    if (_asks.gen() !== myGen || me.value?.id !== who) return;
+    if (!res.ok || res.data === null) {
+      if (!passive) {
+        const code = answerError(res);
+        if (code === "network.failed") asksError.value = NETWORK_FAILED;
+        else if (code === "session.ended") asksError.value = SESSION_ENDED;
+        else asksError.value = said(code);
+      }
+      return;
+    }
+    const items = dropRemoved(res.data.asks, readSeq);
+    asksError.value = null;
+    asksList.value = mergeAsks(asksList.value, items);
+    asksNext.value = res.data.next;
+    homeWaitingHint.value = null;
+    loadedPages = 1;
+    if (res.data.next === null) pruneObsoleteDrafts(items);
+  })().finally(() => {
+    if (inflight?.promise === promise) inflight = null;
+  });
+  inflight = { gen: myGen, who, passive, promise };
+  return promise;
+}
 
 /** AS12: loads one more page for `/waiting`'s `Load more` button. */
 export async function loadMoreAsks(): Promise<string | null> {
@@ -64,11 +178,11 @@ export async function loadMoreAsks(): Promise<string | null> {
   const cursor = asksNext.value;
   if (!who || cursor === null) return null;
   const myGen = _asks.gen();
-  const readSeq = _asks.seq();
+  const readSeq = mutationSeq;
   const res = await api<{ asks: WaitingItem[]; next: string | null }>(`/api/v1/me/asks?limit=${_asks.PAGE_LIMIT}&after=${encodeURIComponent(cursor)}`);
   if (_asks.gen() !== myGen || me.value?.id !== who) return null;
   if (!res.ok || res.data === null) return said(answerError(res));
-  const incoming = _asks.dropRemoved(res.data.asks, readSeq);
+  const incoming = dropRemoved(res.data.asks, readSeq);
   const existing = asksList.value ?? [];
   const seen = new Set(existing.map(waitingId));
   const combined = [...existing];
@@ -79,7 +193,7 @@ export async function loadMoreAsks(): Promise<string | null> {
       combined.push(item);
     }
   }
-  _asks.bumpSeq();
+  mutationSeq++;
   loadedPages = Math.min(MAX_REFRESH_PAGES, loadedPages + 1);
   asksList.value = combined;
   asksNext.value = res.data.next;
@@ -107,7 +221,7 @@ export async function fetchAskById(id: string, passive = false): Promise<Waiting
 export async function refreshAsksPassive(who: string): Promise<void> {
   const myGen = _asks.gen();
   if (me.value?.id !== who) return;
-  const readSeq = _asks.seq();
+  const readSeq = mutationSeq;
   const targetPages = Math.max(1, Math.min(loadedPages, MAX_REFRESH_PAGES));
   const collected: WaitingItem[] = [];
   const seen = new Set<string>();
@@ -132,11 +246,11 @@ export async function refreshAsksPassive(who: string): Promise<void> {
   }
 
   // If `loadMoreAsks()` loaded another page while this refresh ran, keep the higher page count and avoid clobbering.
-  const filtered = _asks.dropRemoved(collected, readSeq);
+  const filtered = dropRemoved(collected, readSeq);
   if (loadedPages <= targetPages) {
     loadedPages = Math.max(1, pagesRead);
     asksError.value = null;
-    asksList.value = _asks.mergeAsks(asksList.value, filtered);
+    asksList.value = mergeAsks(asksList.value, filtered);
     asksNext.value = cursor;
     if (cursor === null) pruneObsoleteDrafts(filtered);
   }
@@ -148,7 +262,7 @@ export async function refreshAsksPassive(who: string): Promise<void> {
     const openId = waitingId(open);
     const match = filtered.find(a => waitingKey(a) === openKey);
     if (match !== undefined) {
-      if (!_asks.sameAsk(open, match)) {
+      if (!sameAsk(open, match)) {
         activeAsk.value = match;
         syncDocumentTitle();
       }
@@ -163,16 +277,30 @@ export async function refreshAsksPassive(who: string): Promise<void> {
     if (checked === null || waitingKey(checked) !== openKey) {
       if (!isHeldCall(open)) clearAskDraftsForRun(open.run.id);
       activeAskGone.value = true;
-    } else if (!_asks.sameAsk(open, checked)) {
+    } else if (!sameAsk(open, checked)) {
       activeAsk.value = checked;
       syncDocumentTitle();
     }
   }
 }
 
+/** AG14: immediately removes one held call from the shared list signal after allow/refuse/stale/ended. */
+export function removeHeldCallLocal(id: string): void {
+  markRemoved(`hc:${id}`);
+  const current = asksList.value;
+  if (current !== null) {
+    const next = current.filter(a => !isHeldCall(a) || a.id !== id);
+    if (next.length !== current.length) asksList.value = next;
+  }
+  const hint = homeWaitingHint.value;
+  if (hint !== null && !hint.more && hint.count > 0) {
+    homeWaitingHint.value = { count: Math.max(0, hint.count - 1), more: false };
+  }
+}
+
 /** AS13, AS14: immediately removes a flow ask from the shared list signal after `202` or `404`/`409`. */
 export function removeAskLocal(runId: string, leg: number, clearDraft = true): void {
-  _asks.markRemoved(askKey(runId, leg));
+  markRemoved(askKey(runId, leg));
   if (clearDraft) clearAskDraftsForRun(runId);
   const current = asksList.value;
   if (current === null) return;
@@ -180,18 +308,9 @@ export function removeAskLocal(runId: string, leg: number, clearDraft = true): v
   if (next.length !== current.length) asksList.value = next;
 }
 
-/** AG14: immediately removes one held call from the shared list signal after allow/refuse/stale/ended. */
-export function removeHeldCallLocal(id: string): void {
-  _asks.markRemoved(`hc:${id}`);
-  const current = asksList.value;
-  if (current === null) return;
-  const next = current.filter(a => !isHeldCall(a) || a.id !== id);
-  if (next.length !== current.length) asksList.value = next;
-}
-
 /** AG14: immediately removes all waiting held calls of one agent (after Don't Allow All or Stop agent). */
 export function removeAgentCallsLocal(agentId: string): void {
-  _asks.markRemoved(`agent:${agentId}`);
+  markRemoved(`agent:${agentId}`);
   const current = asksList.value;
   if (current === null) return;
   const next = current.filter(a => !isHeldCall(a) || a.agent.id !== agentId);

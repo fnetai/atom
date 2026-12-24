@@ -7,7 +7,7 @@ import { api, keepGuard } from "./api";
 import { clearApproveId, clearWelcomeToken, isDoorRoute } from "./door-token";
 import { onLiveReconnect, startLive, stopLive } from "./live";
 import { forgetNames } from "./names";
-import { cancelOpeningsIfLoaded, doorRoute, expiredWelcome, forget as forgetState, guestSetup, me, signedOutNotice, teardownFramesIfLoaded, told, unreached } from "./state";
+import { cancelOpeningsIfLoaded, doorRoute, expiredWelcome, forget as forgetState, guestSetup, me, place, signedOutNotice, teardownFramesIfLoaded, told, unreached } from "./state";
 import { SESSION_ENDED } from "./common-words";
 
 let liveSyncMod: typeof import("./live-sync") | null = null;
@@ -165,8 +165,8 @@ export async function start(): Promise<void> {
   if (doorRoute.value === "approve") return;
   await showAddress();
   if (me.value !== null) {
-    // AS11: populate the Waiting badge regardless of landing route (deduplicated with Home's load, SH4).
-    void loadAsks();
+    // AS11: populate the Waiting badge on non-Home landing routes (Home fills `homeWaitingHint` via `/me/home`, SH4).
+    if (place.value !== "home") void loadAsks();
     beginLive();
   }
 }

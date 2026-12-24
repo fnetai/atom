@@ -5,6 +5,7 @@
 import { addressOf, replacePath, syncDocumentTitle } from "./address";
 import { stepUpFromGone, wayTo } from "./address-routes";
 import { api } from "./api";
+import { asksList } from "./asks";
 import { refreshAsksPassive } from "./asks-more";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, sameAtom, scheduleRefresh, type LiveNotice } from "./live";
@@ -124,7 +125,7 @@ function handleNotice(ev: LiveNotice): void {
   const reset = ev.kind === "reset";
   const atomsHit = (id: string | undefined) => id !== undefined && (reset || (ev.atoms?.includes(id) ?? false));
 
-  if (reset || ev.asks) {
+  if ((reset || ev.asks) && (place.value !== "home" || asksList.value !== null)) {
     scheduleRefresh("asks", () => refreshAsksPassive(who));
   }
 
@@ -161,7 +162,7 @@ export function startLiveSync(): void {
   unsubReconnect = onLiveReconnect(reconnect => {
     if (!reconnect) return;
     const who = me.value?.id;
-    if (who) scheduleRefresh("asks", () => refreshAsksPassive(who));
+    if (who && (place.value !== "home" || asksList.value !== null)) scheduleRefresh("asks", () => refreshAsksPassive(who));
   });
 }
 

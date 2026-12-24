@@ -24,7 +24,7 @@ import { onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
 import { MY_ATOMS } from "../names";
 import { signOut } from "../session";
 import { me, notice, stopAllOpen, updateDot, youAgent, youEntry, type YouEntryId } from "../state";
-import { AgentIcon, Avatar, Banner, Button, Chevron, Empty, Pane, SettingsIcon, Waiting } from "../ui/components";
+import { ActivityIcon, AgentIcon, Avatar, Banner, Button, Chevron, Empty, Pane, SettingsIcon, Waiting } from "../ui/components";
 import { Field } from "../ui/field";
 import { AtomKindIcon, PersonIcon, SessionsIcon, ShareIcon } from "../ui/icons";
 import { sideBar } from "../ui/layout";
@@ -947,27 +947,48 @@ function YouPlaces() {
 
   const hasUpdateDot = updateDot.value;
   const phoneFooter = (
-    <li class="ld-phone-item">
-      <button
-        type="button"
-        class="ld-phone-row"
-        data-you-settings="1"
-        aria-label={hasUpdateDot ? "Settings, update ready" : "Settings"}
-        onClick={() => go({ place: "settings", entry: null }, {}, true, "down")}
-      >
-        <span class="ld-entry-icon">
-          <SettingsIcon />
-        </span>
-        <span class="ld-entry-text">
-          <span class="ld-entry-head">
-            <span class="ld-entry-title">Settings</span>
+    <>
+      <li class="ld-phone-item">
+        <button
+          type="button"
+          class="ld-phone-row"
+          data-you-activity="1"
+          aria-label="Activity"
+          onClick={() => go({ place: "activity", tab: "runs", id: null }, {}, true, "down")}
+        >
+          <span class="ld-entry-icon">
+            <ActivityIcon />
           </span>
-          {hasUpdateDot ? <span class="ld-entry-state">Update ready</span> : null}
-        </span>
-        {hasUpdateDot ? <span class="ld-phone-dot" aria-hidden="true" /> : null}
-        <Chevron />
-      </button>
-    </li>
+          <span class="ld-entry-text">
+            <span class="ld-entry-head">
+              <span class="ld-entry-title">Activity</span>
+            </span>
+          </span>
+          <Chevron />
+        </button>
+      </li>
+      <li class="ld-phone-item">
+        <button
+          type="button"
+          class="ld-phone-row"
+          data-you-settings="1"
+          aria-label={hasUpdateDot ? "Settings, update ready" : "Settings"}
+          onClick={() => go({ place: "settings", entry: null }, {}, true, "down")}
+        >
+          <span class="ld-entry-icon">
+            <SettingsIcon />
+          </span>
+          <span class="ld-entry-text">
+            <span class="ld-entry-head">
+              <span class="ld-entry-title">Settings</span>
+            </span>
+            {hasUpdateDot ? <span class="ld-entry-state">Update ready</span> : null}
+          </span>
+          {hasUpdateDot ? <span class="ld-phone-dot" aria-hidden="true" /> : null}
+          <Chevron />
+        </button>
+      </li>
+    </>
   );
 
   return (
@@ -983,7 +1004,6 @@ function YouPlaces() {
             : go({ place: "you", entry: id, agent: null }, {}, !wide, wide ? null : "down")
         }
         onBackToList={() => up({ place: "you", entry: null, agent: null }, true)}
-        phoneRootBack={{ label: "Home", onClick: () => up({ place: "home" }, true) }}
         phoneFooter={phoneFooter}
         topBanner={noticeVal ? <Banner tone={noticeVal.tone}>{noticeVal.text}</Banner> : null}
       />

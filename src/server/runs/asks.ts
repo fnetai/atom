@@ -378,6 +378,238 @@ export async function countWaitingForUser(
   return total;
 }
 
+/** Shared in-transaction ask listing used by both `GET /api/v1/me/asks` and `GET /api/v1/me/home` (AS5, AS6, #297). */
+export async function listAsksInTx(
+  tx: ReadTx,
+  at: Asking,
+  asker: Asker,
+  opts: {
+    limit: number;
+    after: AskCursor | null;
+    aboutFilter: string | null;
+    secrets?: Awaited<ReturnType<typeof out>>;
+    ownDir?: Id | null;
+    /** Optional badge count cap (e.g. 50 for `/me/home`): counts matched items beyond `limit` without formatting them. */
+    countLimit?: number;
+  },
+): Promise<{ asks: JsonObject[]; next: string | null; count: number; countMore: boolean }> {
+  const { limit, after, aboutFilter, countLimit } = opts;
+  const secrets = opts.secrets ?? (await out(tx));
+  const ownDir = opts.ownDir !== undefined ? opts.ownDir : ((await directoryOf(tx, asker.user))?.id ?? null);
+
+  // AS5 (1): if `?about=` is given and the user cannot navigate to it in Atoms, return empty immediately (zero oracle, zero redaction bypass).
+  if (aboutFilter !== null && (await navigableAbout(tx, asker, aboutFilter, ownDir, secrets)) === null) {
+    return { asks: [] as JsonObject[], next: null as string | null, count: 0, countMore: false };
+  }
+
+  // AS5 (2): advance `Runs` memory to this exact store snapshot (multi-Atom read-after-write consistency)
+  // and collect the owner's waiting held calls (AG14) in the same reading.
+  await at.runs.sync(tx);
+  const now = at.now();
+  const sorted = at.runs.sortedAsks();
+  const heldHeaders = await collectWaitingHeldHeaders(tx, asker, now, aboutFilter);
+  let askIdx = after === null ? 0 : firstAskAfter(sorted, after);
+  let heldIdx = after === null ? 0 : firstHeldAfter(heldHeaders, after);
+  const secretIds: Id[] = [];
+  if (heldHeaders.length > 0) {
+    for (const urn of SECRET_FOLDERS) {
+      const place = await tx.placeByUrn(urn);
+      if (place !== null) secretIds.push(place.id);
+    }
+  }
+  const deleteBudget = { pagesLeft: 60, perItemPages: 2 };
+
+  // Per-request caches and budgets.
+  const bounds = await principalBounds(tx);
+  const memberCache = new Map<Id, boolean>();
+  const rolesCache = new Map<string, RunRoles | null>();
+  const lookups = { left: LOOKUPS_AT_MOST };
+  let budgetHit = false;
+
+  const matchCache: MatchCache = {
+    bounds,
+    async isMember(groupId) {
+      const hit = memberCache.get(groupId);
+      if (hit !== undefined) return hit;
+      if (lookups.left <= 0) {
+        budgetHit = true;
+        return false;
+      }
+      lookups.left--;
+      const held = await tx.isMember(asker.user, groupId);
+      memberCache.set(groupId, held);
+      return held;
+    },
+    async rolesOf(entry, version) {
+      const k = `${entry}\0${version}`;
+      if (rolesCache.has(k)) return rolesCache.get(k)!;
+      const v = await readRunRoles(tx, entry, version);
+      rolesCache.set(k, v);
+      return v;
+    },
+  };
+
+  const stopsState = {
+    sources: new Map<Id, boolean>(),
+    versions: new Map<string, boolean>(),
+    stopsLeft: STOPS_AT_MOST,
+    lookups,
+    canCache: new Map<string, boolean>(),
+  };
+
+  const asks: JsonObject[] = [];
+  let bytes = 0;
+  let scanned = 0;
+  let totalCount = 0;
+  let countMore = false;
+  let pageFull = false;
+  let lastScanned: AskCursor | null = null;
+  let lastMatched: AskCursor | null = null;
+  let nextCursor: AskCursor | null = null;
+
+  while (askIdx < sorted.length || heldIdx < heldHeaders.length) {
+    if (scanned >= SCAN_AT_MOST) {
+      if (lastScanned !== null && nextCursor === null) nextCursor = lastScanned;
+      if (countLimit !== undefined && totalCount >= countLimit) countMore = true;
+      break;
+    }
+    const nextAsk = askIdx < sorted.length ? sorted[askIdx]! : null;
+    const nextHeld = heldIdx < heldHeaders.length ? heldHeaders[heldIdx]! : null;
+    const nextAskCur: AskCursor | null = nextAsk === null ? null : { until: nextAsk.until, askedAt: nextAsk.ask!.at, kind: "ask", id: nextAsk.id };
+    const nextHeldCur: AskCursor | null = nextHeld === null ? null : { until: nextHeld.untilMs, askedAt: nextHeld.heldAtMs, kind: "held_call", id: nextHeld.id };
+
+    const takeHeld =
+      nextHeldCur !== null && (nextAskCur === null || compareCursorOrder(nextHeldCur, nextAskCur) < 0);
+
+    if (takeHeld) {
+      heldIdx++;
+      scanned++;
+      if (pageFull || asks.length === limit) {
+        pageFull = true;
+        if (nextCursor === null) nextCursor = lastMatched;
+        if (countLimit === undefined) break;
+        totalCount++;
+        if (totalCount > countLimit) {
+          countMore = true;
+          break;
+        }
+        lastScanned = nextHeldCur;
+        continue;
+      }
+      const atom = await tx.get(nextHeld!.id);
+      const doc = atom === null ? null : parseHeldDoc(atom);
+      if (atom === null || doc === null || doc.state !== "waiting") {
+        lastScanned = nextHeldCur;
+        continue;
+      }
+      const item = await formatHeldAskItem(tx, asker, atom, doc, nextHeld!.agentName, deleteBudget, secretIds);
+      const itemBytes = Buffer.byteLength(JSON.stringify(item));
+      if (asks.length > 0 && bytes + itemBytes > PAGE_BYTES) {
+        pageFull = true;
+        if (nextCursor === null) nextCursor = lastMatched;
+        if (countLimit === undefined) break;
+        totalCount++;
+        if (totalCount > countLimit) {
+          countMore = true;
+          break;
+        }
+        lastScanned = nextHeldCur;
+        continue;
+      }
+      bytes += itemBytes;
+      asks.push(item);
+      totalCount++;
+      lastMatched = nextHeldCur;
+      lastScanned = nextHeldCur;
+      continue;
+    }
+
+    askIdx++;
+    const one = nextAsk!;
+    const oneCur = nextAskCur!;
+    scanned++;
+    if (one.ask === undefined || !waits(one, now) || one.ends <= now) {
+      lastScanned = oneCur;
+      continue;
+    }
+    if (aboutFilter !== null && one.ask.about !== aboutFilter) {
+      lastScanned = oneCur;
+      continue;
+    }
+    // AS5 (4): check dynamic `ask.of` BEFORE calling `stops()`.
+    const matched = await mayAnswerTargets(tx, asker.user, one.entry, one.version, one.ask.of, matchCache);
+    if (budgetHit) {
+      if (lastScanned !== null && nextCursor === null) nextCursor = lastScanned;
+      break;
+    }
+    if (!matched) {
+      lastScanned = oneCur;
+      continue;
+    }
+    const stands = await standsBudgeted(tx, one, stopsState, lastScanned === null);
+    if (stands === null) {
+      if (lastScanned !== null && nextCursor === null) nextCursor = lastScanned;
+      break;
+    }
+    if (!stands) {
+      lastScanned = oneCur;
+      continue;
+    }
+
+    // We already filled the page (`limit` or `PAGE_BYTES`); this next match proves more exist!
+    if (pageFull || asks.length === limit) {
+      pageFull = true;
+      if (nextCursor === null) nextCursor = lastMatched;
+      if (countLimit === undefined) break;
+      totalCount++;
+      if (totalCount > countLimit) {
+        countMore = true;
+        break;
+      }
+      lastScanned = oneCur;
+      continue;
+    }
+
+    // AS5 (6): read full run atom ONLY for matched asks on this page, re-verifying `waits` and `ask`.
+    const atom = await tx.get(one.atom);
+    if (atom === null) {
+      lastScanned = oneCur;
+      continue;
+    }
+    const full = runIn(atom);
+    if (full.ask === undefined || full.asked_at === undefined || !waits(full, now) || full.ends <= now) {
+      lastScanned = oneCur;
+      continue;
+    }
+    const item = await formatAskItem(tx, asker, full, ownDir, secrets);
+    const itemBytes = Buffer.byteLength(JSON.stringify(item));
+    if (asks.length > 0 && bytes + itemBytes > PAGE_BYTES) {
+      pageFull = true;
+      if (nextCursor === null) nextCursor = lastMatched;
+      if (countLimit === undefined) break;
+      totalCount++;
+      if (totalCount > countLimit) {
+        countMore = true;
+        break;
+      }
+      lastScanned = oneCur;
+      continue;
+    }
+    bytes += itemBytes;
+    asks.push(item);
+    totalCount++;
+    lastMatched = oneCur;
+    lastScanned = oneCur;
+  }
+
+  return {
+    asks,
+    next: nextCursor === null ? null : sealAskCursor(at.key, asker.user, aboutFilter ?? "", nextCursor),
+    count: countLimit !== undefined ? Math.min(totalCount, countLimit) : totalCount,
+    countMore,
+  };
+}
+
 /** `GET /api/v1/me/asks` (AS5, AS6). */
 export function listAsks(at: Asking): Handler {
   return async req => {
@@ -408,183 +640,8 @@ export function listAsks(at: Asking): Handler {
       if (after === null) throw new AtomError("page.invalid", "after: invalid cursor");
     }
 
-    const body = await at.kernel.reading(async tx => {
-      const secrets = await out(tx);
-      const ownDir = (await directoryOf(tx, asker.user))?.id ?? null;
-
-      // AS5 (1): if `?about=` is given and the user cannot navigate to it in Atoms, return empty immediately (zero oracle, zero redaction bypass).
-      if (aboutFilter !== null && (await navigableAbout(tx, asker, aboutFilter, ownDir, secrets)) === null) {
-        return { asks: [] as JsonObject[], next: null as string | null };
-      }
-
-      // AS5 (2): advance `Runs` memory to this exact store snapshot (multi-Atom read-after-write consistency)
-      // and collect the owner's waiting held calls (AG14) in the same reading.
-      await at.runs.sync(tx);
-      const now = at.now();
-      const sorted = at.runs.sortedAsks();
-      const heldHeaders = await collectWaitingHeldHeaders(tx, asker, now, aboutFilter);
-      let askIdx = after === null ? 0 : firstAskAfter(sorted, after);
-      let heldIdx = after === null ? 0 : firstHeldAfter(heldHeaders, after);
-      const secretIds: Id[] = [];
-      if (heldHeaders.length > 0) {
-        for (const urn of SECRET_FOLDERS) {
-          const place = await tx.placeByUrn(urn);
-          if (place !== null) secretIds.push(place.id);
-        }
-      }
-      const deleteBudget = { pagesLeft: 60, perItemPages: 2 };
-
-      // Per-request caches and budgets.
-      const bounds = await principalBounds(tx);
-      const memberCache = new Map<Id, boolean>();
-      const rolesCache = new Map<string, RunRoles | null>();
-      const lookups = { left: LOOKUPS_AT_MOST };
-      let budgetHit = false;
-
-      const matchCache: MatchCache = {
-        bounds,
-        async isMember(groupId) {
-          const hit = memberCache.get(groupId);
-          if (hit !== undefined) return hit;
-          if (lookups.left <= 0) {
-            budgetHit = true;
-            return false;
-          }
-          lookups.left--;
-          const held = await tx.isMember(asker.user, groupId);
-          memberCache.set(groupId, held);
-          return held;
-        },
-        async rolesOf(entry, version) {
-          const k = `${entry}\0${version}`;
-          if (rolesCache.has(k)) return rolesCache.get(k)!;
-          const v = await readRunRoles(tx, entry, version);
-          rolesCache.set(k, v);
-          return v;
-        },
-      };
-
-      const stopsState = {
-        sources: new Map<Id, boolean>(),
-        versions: new Map<string, boolean>(),
-        stopsLeft: STOPS_AT_MOST,
-        lookups,
-        canCache: new Map<string, boolean>(),
-      };
-
-      const asks: JsonObject[] = [];
-      let bytes = 0;
-      let scanned = 0;
-      let lastScanned: AskCursor | null = null;
-      let lastMatched: AskCursor | null = null;
-      let nextCursor: AskCursor | null = null;
-
-      while (askIdx < sorted.length || heldIdx < heldHeaders.length) {
-        if (scanned >= SCAN_AT_MOST) {
-          if (lastScanned !== null) nextCursor = lastScanned;
-          break;
-        }
-        const nextAsk = askIdx < sorted.length ? sorted[askIdx]! : null;
-        const nextHeld = heldIdx < heldHeaders.length ? heldHeaders[heldIdx]! : null;
-        const nextAskCur: AskCursor | null = nextAsk === null ? null : { until: nextAsk.until, askedAt: nextAsk.ask!.at, kind: "ask", id: nextAsk.id };
-        const nextHeldCur: AskCursor | null = nextHeld === null ? null : { until: nextHeld.untilMs, askedAt: nextHeld.heldAtMs, kind: "held_call", id: nextHeld.id };
-
-        const takeHeld =
-          nextHeldCur !== null && (nextAskCur === null || compareCursorOrder(nextHeldCur, nextAskCur) < 0);
-
-        if (takeHeld) {
-          heldIdx++;
-          scanned++;
-          if (asks.length === limit) {
-            nextCursor = lastMatched;
-            break;
-          }
-          const atom = await tx.get(nextHeld!.id);
-          const doc = atom === null ? null : parseHeldDoc(atom);
-          if (atom === null || doc === null || doc.state !== "waiting") {
-            lastScanned = nextHeldCur;
-            continue;
-          }
-          const item = await formatHeldAskItem(tx, asker, atom, doc, nextHeld!.agentName, deleteBudget, secretIds);
-          const itemBytes = Buffer.byteLength(JSON.stringify(item));
-          if (asks.length > 0 && bytes + itemBytes > PAGE_BYTES) {
-            nextCursor = lastMatched;
-            break;
-          }
-          bytes += itemBytes;
-          asks.push(item);
-          lastMatched = nextHeldCur;
-          lastScanned = nextHeldCur;
-          continue;
-        }
-
-        askIdx++;
-        const one = nextAsk!;
-        const oneCur = nextAskCur!;
-        scanned++;
-        if (one.ask === undefined || !waits(one, now) || one.ends <= now) {
-          lastScanned = oneCur;
-          continue;
-        }
-        if (aboutFilter !== null && one.ask.about !== aboutFilter) {
-          lastScanned = oneCur;
-          continue;
-        }
-        // AS5 (4): check dynamic `ask.of` BEFORE calling `stops()`.
-        const matched = await mayAnswerTargets(tx, asker.user, one.entry, one.version, one.ask.of, matchCache);
-        if (budgetHit) {
-          if (lastScanned !== null) nextCursor = lastScanned;
-          break;
-        }
-        if (!matched) {
-          lastScanned = oneCur;
-          continue;
-        }
-        const stands = await standsBudgeted(tx, one, stopsState, lastScanned === null);
-        if (stands === null) {
-          if (lastScanned !== null) nextCursor = lastScanned;
-          break;
-        }
-        if (!stands) {
-          lastScanned = oneCur;
-          continue;
-        }
-
-        // We already have `limit` matched asks; this next match proves more exist!
-        if (asks.length === limit) {
-          nextCursor = lastMatched;
-          break;
-        }
-
-        // AS5 (6): read full run atom ONLY for matched asks on this page, re-verifying `waits` and `ask`.
-        const atom = await tx.get(one.atom);
-        if (atom === null) {
-          lastScanned = oneCur;
-          continue;
-        }
-        const full = runIn(atom);
-        if (full.ask === undefined || full.asked_at === undefined || !waits(full, now) || full.ends <= now) {
-          lastScanned = oneCur;
-          continue;
-        }
-        const item = await formatAskItem(tx, asker, full, ownDir, secrets);
-        const itemBytes = Buffer.byteLength(JSON.stringify(item));
-        if (asks.length > 0 && bytes + itemBytes > PAGE_BYTES) {
-          nextCursor = lastMatched;
-          break;
-        }
-        bytes += itemBytes;
-        asks.push(item);
-        lastMatched = oneCur;
-        lastScanned = oneCur;
-      }
-
-      return {
-        asks,
-        next: nextCursor === null ? null : sealAskCursor(at.key, asker.user, aboutFilter ?? "", nextCursor),
-      };
-    });
-    return answer(body);
+    const body = await at.kernel.reading(tx => listAsksInTx(tx, at, asker, { limit, after, aboutFilter }));
+    return answer({ asks: body.asks, next: body.next });
   };
 }
 

@@ -135,21 +135,30 @@ const visit = async (who: string, path: string) => {
 const mineRows = () => page!.evaluate<string[]>(`[...document.querySelectorAll(".home .inset .row-title")].map(t => t.textContent)`);
 
 describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, UX19)", () => {
-  test("UX12 Home: its title from the name, the view's h1, no top bar above it, taking the focus; In My Atoms, of the first page, documents changed last then folders, never one not got, in an inset group; See all only where there is more", async () => {
+  test("UX12 Home: today's date as h1 with no top bar on wide screens, taking focus; Carry on in an inset group omitting unreadable atoms, See all when more; First day when brand new; zero eager /me/prefs or /apps", async () => {
     await size(1280, 800, false);
+    // Seed 7 opened items for ada (6 shown + "See all") plus the unreadable `closed` atom (must be silently omitted).
+    const now = Date.now();
+    await atom!.kernel.recordOpened([
+      { userId: ids.ada!, atomId: ids.closed!, at: now - 100 },
+      { userId: ids.ada!, atomId: ids.bravo!, at: now - 1000 },
+      { userId: ids.ada!, atomId: ids.foxtrot!, at: now - 2000 },
+      { userId: ids.ada!, atomId: ids.delta!, at: now - 3000 },
+      { userId: ids.ada!, atomId: ids.hotel!, at: now - 4000 },
+      { userId: ids.ada!, atomId: ids.echo!, at: now - 5000 },
+      { userId: ids.ada!, atomId: ids.alpha!, at: now - 6000 },
+      { userId: ids.ada!, atomId: ids.charlie!, at: now - 7000 },
+    ]);
     await visit("ada", "/");
-    expect(await page!.until(`document.querySelector(".home-title")?.textContent === "ada’s avioos"`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".home-title")?.textContent?.trim().length > 0`)).toBe(true);
     expect(await page!.evaluate<string>(`document.querySelector(".home-title").tagName`)).toBe("H1");
     // On a wide screen no top bar above Home's title.
     expect(await page!.evaluate<boolean>(`!document.querySelector(".main .top-bar")`)).toBe(true);
     expect(await page!.until(`document.querySelectorAll(".home .inset .row-title").length === 6`)).toBe(true);
-    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".home .section-heading")].map(h => h.textContent)`)).toEqual(["In My Atoms", "Apps"]);
-    // The one ada may list and not get is listed to her without its time: not among them.
-    const listed = (await page!.evaluate<{ name: string; updated_at?: string }[]>(`fetch("/api/v1/atoms/${await directoryOf(ids.ada!)}/children").then(r => r.json()).then(d => d.atoms)`)).find(a => a.name === "closed");
-    expect(listed?.name).toBe("closed");
-    expect(listed?.updated_at).toBeUndefined();
+    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".home .section-heading")].map(h => h.textContent)`)).toEqual(["Carry on"]);
+    // The one ada may list and not get (`closed`) is silently omitted from Carry on.
     expect(await mineRows()).toEqual(["bravo", "foxtrot", "delta", "hotel", "echo", "alpha"]);
-    // Each a row as UX10 draws it, with its time; in an inset group of the pane's colour and radius.
+    // Each a row with its time; in an inset group of the pane's colour and radius.
     expect(await page!.evaluate<number>(`document.querySelectorAll(".home .inset .row .row-detail").length`)).toBe(6);
     const inset = await page!.evaluate<string[]>(`(() => { const i = getComputedStyle(document.querySelector(".home .inset")); const p = document.createElement("span"); p.style.background = "var(--pane)"; p.style.borderRadius = "var(--radius)"; document.body.append(p); const t = getComputedStyle(p); const r = [i.backgroundColor, i.borderTopLeftRadius, t.backgroundColor, t.borderTopLeftRadius]; p.remove(); return r; })()`);
     expect([inset[0], inset[1]]).toEqual([inset[2], inset[3]]);
@@ -163,68 +172,44 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     // Back to Home by its place: its title takes the focus.
     expect(await page!.press("Home")).toBe(true);
     expect(await page!.until(`document.activeElement?.classList.contains("home-title")`)).toBe(true);
-    // See all, where My Atoms holds more than Home shows: one's own directory, written /atoms where My Atoms is all.
+    // See all, where Carry on holds more than Home shows: goes to one's own directory (/atoms where My Atoms is all).
     expect(await page!.until(`document.querySelector(".section-action")?.textContent === "See all"`)).toBe(true);
     expect(await page!.press("See all")).toBe(true);
     expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".crumbs")?.textContent === "My Atoms"`)).toBe(true);
-    // Past the first page: not among them; and for an administrator's first level, See all goes to the directory itself.
-    await visit("many", "/");
-    expect(await page!.until(`document.querySelectorAll(".home .inset .row-title").length === 6`)).toBe(true);
-    expect((await mineRows()).every(name => Number(name.slice(1)) < 100)).toBe(true);
-    const rootsOwn = (await atom!.kernel.byUrn("userdir/root"))!.id;
-    for (let i = 0; i < 7; i++) await atom!.kernel.create({ parent_id: rootsOwn, doc: { name: `root note ${i}`, type: "atom" } });
+
+    // SH4, FL2: Home never eagerly fetches /api/v1/me/prefs or /api/v1/apps (stays within the 4-request Home budget).
     await visit("root", "/");
-    // SH4, FL2: Home never eagerly fetches /api/v1/me/prefs (stays within the 4-request Home budget).
-    expect(await page!.evaluate<boolean>(`performance.getEntriesByType("resource").some(e => e.name.includes("/api/v1/me/prefs"))`)).toBe(false);
-    expect(await page!.until(`document.querySelector(".section-action")?.textContent === "See all"`)).toBe(true);
-    expect(await page!.press("See all")).toBe(true);
-    // FL2: with System hidden by default, My Atoms is all root sees in Atoms so See all lands at /atoms.
-    expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".crumbs")?.textContent === "My Atoms"`)).toBe(true);
-    // Documents first, then folders where fewer than six are not.
-    await visit("mixed", "/");
-    expect(await page!.until(`document.querySelectorAll(".home .inset .row-title").length === 6`)).toBe(true);
-    expect(await mineRows()).toEqual(["three", "two", "one", "F1", "F2", "F3"]);
-    // Only folders: in the store's order, and no See all (no more than shown).
-    await visit("folders", "/");
-    expect(await page!.until(`document.querySelectorAll(".home .inset .row-title").length === 3`)).toBe(true);
-    expect(await mineRows()).toEqual(["Photos", "Recipes", "Work"]);
-    expect(await page!.evaluate<boolean>(`!document.querySelector(".section-action")`)).toBe(true);
-    // Nothing: its line; no apps: its line (UX15).
+    expect(await page!.until(`document.querySelector(".home-title") && !document.querySelector(".waiting")`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`performance.getEntriesByType("resource").some(e => e.name.includes("/api/v1/me/prefs") || e.name.includes("/api/v1/apps"))`)).toBe(false);
+
+    // First day: fresh user with empty own directory, no agent, nothing waiting sees the lazy First day welcome (two cards).
     await visit("fresh", "/");
-    expect(await page!.until(`[...document.querySelectorAll(".home .empty")].some(e => e.textContent === "Nothing is in My Atoms yet.")`)).toBe(true);
-    expect(await page!.evaluate<boolean>(`[...document.querySelectorAll(".home .empty")].some(e => e.textContent === "No apps yet. Apps your administrator adds will be here.")`)).toBe(true);
-    // No directory: no such part.
+    expect(await page!.until(`document.querySelector('[data-home-first="1"]') !== null`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.querySelector(".home-first-title")?.textContent?.trim() ?? ""`)).toBe("This is your place, fresh.");
+    expect(await page!.evaluate<number>(`document.querySelectorAll(".home-first-card").length`)).toBe(2);
+
+    // No directory: calm empty-day Home without Carry on or Apps sections.
     await visit("nodir", "/");
     expect(await page!.until(`document.querySelector(".home-title") && !document.querySelector(".waiting")`)).toBe(true);
-    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".home .section-heading")].map(h => h.textContent)`)).toEqual(["Apps"]);
+    expect(await page!.evaluate<string[]>(`[...document.querySelectorAll(".home .section-heading")].map(h => h.textContent)`)).toEqual([]);
   }, 60_000);
 
-  test("UX12 on a phone the top bar has no title above Home's; an app with no icon, or one that does not load, shows its capital letter on the tile's tint; an app pressed says what to do next", async () => {
+  test("UX12 on a phone Home puts the date and Search on one line with no empty top bar; Settings › Apps shows app letter tiles on the tile tint", async () => {
     await size(390, 844, true);
     try {
       await visit("root", "/");
       expect(await page!.until(`document.querySelector(".home-title")`)).toBe(true);
-      // On a phone a quiet top bar, with no title, until something scrolls under it.
-      expect(await page!.evaluate<boolean>(`!!document.querySelector(".main .top-bar.quiet") && !document.querySelector(".main .top-bar-title")`)).toBe(true);
-      // The apps are listed to who may get their entries (SH7): the root.
-      expect(await page!.until(`document.querySelectorAll(".app .tile.letter").length === 2`)).toBe(true);
-      const tiles = await page!.evaluate<{ name: string; letter: string; ground: string; ink: string }[]>(`[...document.querySelectorAll(".app")].map(a => { const t = a.querySelector(".tile.letter"); const s = getComputedStyle(t); return { name: a.querySelector(".app-name").textContent, letter: t.textContent, ground: s.backgroundColor, ink: s.color }; })`);
+      // UX12: on a phone, date and Search share one row at top (no empty 60px top bar above the date).
+      expect(await page!.evaluate<boolean>(`!document.querySelector(".main .top-bar") && !!document.querySelector('.home-title-row button[aria-label="Search"]')`)).toBe(true);
+      // Apps now live in Settings › Apps (SH7): letter tiles on --tile / --on-tile.
+      await visit("root", "/settings/apps");
+      expect(await page!.until(`document.querySelectorAll(".settings-app-tile").length >= 2`)).toBe(true);
+      const tiles = await page!.evaluate<{ name: string; letter: string; ground: string; ink: string }[]>(
+        `[...document.querySelectorAll('[data-app-entry]')].map(a => { const t = a.querySelector(".settings-app-tile"); const s = getComputedStyle(t); return { name: a.querySelector(".ld-card-title").textContent.trim(), letter: t.textContent.trim(), ground: s.backgroundColor, ink: s.color }; })`,
+      );
       const tokens = await page!.evaluate<{ tile: string; on: string }>(`(() => { const p = document.createElement("span"); p.style.background = "var(--tile)"; p.style.color = "var(--on-tile)"; document.body.append(p); const s = getComputedStyle(p); const r = { tile: s.backgroundColor, on: s.color }; p.remove(); return r; })()`);
-      expect(tiles.map(t => [t.name, t.letter])).toEqual([
-        ["Editor", "E"],
-        ["Viewer", "V"],
-      ]);
+      expect(tiles.some(t => t.name === "Viewer" && t.letter === "V")).toBe(true);
       expect(tiles.every(t => t.ground === tokens.tile && t.ink === tokens.on)).toBe(true);
-      // An app pressed: a sheet titled with its name, saying what to do next, its button and Cancel.
-      expect(await page!.press("Viewer")).toBe(true);
-      expect(await page!.until(`document.querySelector(".sheet .sheet-title")?.textContent === "Viewer"`)).toBe(true);
-      expect(await page!.evaluate<string>(`document.querySelector(".sheet .app-next").textContent`)).toBe("Choose an atom in Atoms, then Open in Viewer.");
-      expect(await page!.press("Cancel")).toBe(true);
-      expect(await page!.until(`!document.querySelector(".sheet")`)).toBe(true);
-      expect(await page!.press("Viewer")).toBe(true);
-      expect(await page!.until(`document.querySelector(".sheet")`)).toBe(true);
-      expect(await page!.press("Go to My Atoms")).toBe(true);
-      expect(await page!.until(`location.pathname === "/atoms" && !document.querySelector(".sheet")`)).toBe(true);
     } finally {
       await size(1280, 800, false);
     }
@@ -274,10 +259,10 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
     const system = await page!.evaluate<string>(`${styleOf}(document.querySelector(".first-level .section-heading"))`);
     expect(await page!.evaluate<boolean>(`(() => { const h = document.querySelector(".first-level .section-heading"); return document.querySelector(\`[aria-labelledby="\${h.id}"]\`) !== null; })()`)).toBe(true);
-    await page!.go(`${origin}/`);
-    expect(await page!.until(`document.querySelectorAll(".home .section-heading").length === 2`)).toBe(true);
+    await visit("ada", "/");
+    expect(await page!.until(`document.querySelectorAll(".home .section-heading").length >= 1`)).toBe(true);
     const home = await page!.evaluate<string[]>(`[...document.querySelectorAll(".home .section-heading")].map(${styleOf})`);
-    expect(home).toEqual([system, system]);
+    expect(new Set(home)).toEqual(new Set([system]));
     // Its style: --text-small, weight 600, --soft, no letter spacing, no capitals.
     const want = await page!.evaluate<string>(`(() => { const p = document.createElement("span"); p.style.fontSize = "var(--text-small)"; p.style.fontWeight = "600"; p.style.color = "var(--soft)"; document.body.append(p); const s = getComputedStyle(p); const r = [s.fontSize, s.fontWeight, s.color, "normal", "none"].join(" "); p.remove(); return r; })()`);
     expect(system).toBe(want);
@@ -554,15 +539,15 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await page!.go(`${origin}/atoms/${ids.none}`);
       expect(await page!.until(`document.querySelector(".inspector .source-part .button") !== null`)).toBe(true);
       expect(await page!.evaluate(toggle)).toEqual(["Show source", "false", false]);
-      // An atom listed and not got (W7): minimal Info (Kind, Path; Type under More), no Content section, no source, no Open in, zero /can or /apps?for= probes.
+      // An atom listed and not got (W7): minimal Info (Kind, Path; Type under More), no Content section, no source, no Open in, zero probes for `closed`.
       await visit("ada", "/atoms");
       expect(await page!.until(`[...document.querySelectorAll(".col-row-name")].some(t => t.textContent === "closed")`)).toBe(true);
-      await page!.evaluate(`performance.clearResourceTimings()`);
       expect(await page!.press("closed")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "closed"`)).toBe(true);
       await nextFrames(page!, 4);
+      const closedEnc = encodeURIComponent(ids.closed!);
       const w7Probes = await page!.evaluate<string[]>(
-        `performance.getEntriesByType("resource").map(e => e.name).filter(u => u.includes("/can/") || u.includes("/apps?for=") || u.includes("/registry/"))`,
+        `performance.getEntriesByType("resource").map(e => e.name).filter(u => u.includes(${JSON.stringify(`/atoms/${closedEnc}`)}) || u.includes(${JSON.stringify(`/apps?for=${closedEnc}`)}) || u.includes("/registry/"))`,
       );
       expect(w7Probes).toEqual([]);
       expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .source-part")`)).toBe(true);

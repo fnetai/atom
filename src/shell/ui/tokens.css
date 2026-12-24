@@ -83,6 +83,7 @@
   --row-pad: 0.75rem;
   /* The sign of a view with nothing in it (UX15) */
   --icon-large: 3.5rem;
+  --icon: 1.375rem;
   --icon-small: 1.125rem;
 
   /* Space and shape */
@@ -114,6 +115,9 @@
   --ld-list-portrait: 20rem;
   --ld-detail-max: 45rem;
   --dot-size: 0.5rem;
+  /* Part 6b: Home two-column desktop layout */
+  --home-max: 66rem;
+  --home-away-width: 21.25rem;
 
   /* Motion (UX4: none where less is asked) */
   --quick: 160ms;

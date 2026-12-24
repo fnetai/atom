@@ -6,13 +6,13 @@
 // way back takes the step the browser's back would, and never adds one.
 
 import { activeAsk, activeAskGone, asksList, loadAsks, waitingId } from "./asks";
-import { waitingTitle } from "./held-copy";
+import { waitingTitle } from "./held-title";
 import { nameOf } from "./names";
 import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { atomsWide, sideBar } from "./ui/layout";
-import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, inspecting, looking, me, notice, opened, pendingFocusChosen, pendingFocusListDetail, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
+import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, inspecting, looking, me, notice, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 
 /** A view an address says. */
@@ -319,7 +319,7 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
   asking.value = null;
   finding.value = false;
   notice.value = null;
-  if (view?.place !== "home") chosenApp.value = null;
+  if (view?.place !== "settings" || view.entry !== "apps") chosenApp.value = null;
   const leavingOpen = atomsOpen.value && step.open !== true;
   if (view?.place !== "atoms" || view.bin === true) {
     chosenId.value = null;
@@ -556,7 +556,7 @@ let pendingFocus = false;
 /** Focuses the active view title once a lazy-loaded view mounts after navigation (UX4, SH4). */
 export function refocusPending(): void {
   if (!pendingFocus) return;
-  if (pendingFocusChosen.value || pendingFocusListDetail.value) {
+  if (pendingFocusChosen.value || pendingFocusListDetail.value || pendingOpenMode.value?.mode === "edit" || opened.value?.mode === "edit") {
     pendingFocus = false;
     return;
   }
@@ -575,7 +575,7 @@ export function refocusPending(): void {
  */
 function shown(first: boolean): void {
   syncDocumentTitle();
-  if (!first && !pendingFocusChosen.value && !pendingFocusListDetail.value) {
+  if (!first && !pendingFocusChosen.value && !pendingFocusListDetail.value && pendingOpenMode.value?.mode !== "edit") {
     pendingFocus = true;
     setTimeout(refocusPending);
   } else {

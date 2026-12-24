@@ -1,0 +1,89 @@
+// MK3, FL12: New file sheet — filled with "Untitled.md" with "Untitled" selected, live kind sentence
+// driven by `inferredFileKindWords` (same function MCP file tools use), and handed off to `onCreated`.
+// Kept in its own tiny module so Home can lazy-load it without pulling the full Atoms store (SH4).
+
+import { useLayoutEffect, useState } from "preact/hooks";
+import { inferredFileKindWords } from "../../shared/file-type";
+import { announce, asShown, makeFile, nameWrong, tell } from "../changing";
+import { nameOf } from "../names";
+import type { AtomSeen } from "../state";
+import { Field } from "../ui/field";
+import { Sheet } from "../ui/sheet";
+
+export function NewFileSheet({
+  folder,
+  onClose,
+  onCreated,
+}: {
+  folder: AtomSeen;
+  onClose: () => void;
+  onCreated: (atom: AtomSeen) => void;
+}) {
+  const [name, setName] = useState("Untitled.md");
+  const [wrong, setWrong] = useState<string | undefined>();
+  const [retry, setRetry] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useLayoutEffect(() => {
+    const input = document.querySelector<HTMLInputElement>("dialog[open] input");
+    if (input !== null) {
+      input.focus();
+      const dot = input.value.lastIndexOf(".");
+      input.setSelectionRange(0, dot > 0 ? dot : input.value.length);
+    }
+  }, []);
+
+  const kindLabel = inferredFileKindWords(name);
+
+  const create = async () => {
+    const problem = nameWrong(name);
+    if (problem !== null) {
+      setWrong(problem);
+      setTimeout(() => document.querySelector<HTMLInputElement>("dialog[open] input")?.focus());
+      return;
+    }
+    setBusy(true);
+    const made = await makeFile(folder, name);
+    setBusy(false);
+    setRetry("failed" in made && made.failed.retry === true);
+    if ("failed" in made) {
+      setWrong(made.failed.text);
+      setTimeout(() => document.querySelector<HTMLInputElement>("dialog[open] input")?.focus());
+      return;
+    }
+    tell({ kind: "made", atom: made.atom, parent: folder.id });
+    announce(`“${asShown(nameOf(made.atom))}” was created.`);
+    onClose();
+    onCreated(made.atom);
+  };
+
+  return (
+    <Sheet
+      title="New file"
+      shown
+      under={`In “${asShown(nameOf(folder))}”`}
+      cancel="Cancel"
+      focus="field"
+      primary={{ label: retry ? "Try again" : "Create", onClick: () => void create(), busy }}
+      onClose={onClose}
+    >
+      <Field
+        label="Name"
+        value={name}
+        error={wrong}
+        autoComplete="off"
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellcheck={false}
+        enterKeyHint="done"
+        onInput={ev => {
+          setName((ev.target as HTMLInputElement).value);
+          setWrong(undefined);
+        }}
+      />
+      <p class="new-file-kind" role="status" aria-live="polite">
+        {`${kindLabel} file`}
+      </p>
+    </Sheet>
+  );
+}

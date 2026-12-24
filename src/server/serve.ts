@@ -115,6 +115,7 @@ const BIN_PATH = /^\/api\/v1\/(me\/bin|bin)(\/|$)/;
 /** #297: Per-user draft and share listings are session-only (`A34`) and refuse `Origin: null` before authentication (including on `OPTIONS`), never setting `ACAO: null`. */
 const ME_DRAFTS_PATH = /^\/api\/v1\/me\/drafts$/;
 const ME_SHARES_PATH = /^\/api\/v1\/me\/shares$/;
+const ME_HOME_PATH = /^\/api\/v1\/me\/home$/;
 /** #297: Draft read/write/delete accepts `Origin: null` strictly for the matching app edit token opened on `:id` alone. */
 const DRAFT_PATH = /^\/api\/v1\/atoms\/([^/]+)\/draft$/;
 
@@ -490,8 +491,9 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     const binPath = fromNowhere && BIN_PATH.test(pathname);
     const meDraftsPath = fromNowhere && ME_DRAFTS_PATH.test(pathname);
     const meSharesPath = fromNowhere && ME_SHARES_PATH.test(pathname);
+    const meHomePath = fromNowhere && ME_HOME_PATH.test(pathname);
     const appSessionPath = fromNowhere && APP_SESSION_PATH.test(pathname);
-    if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath || heldCallPath || prefsPath || protectedPath || binPath || meDraftsPath || meSharesPath || appSessionPath) return failure("request.forged", { Vary: "Origin" });
+    if (askPath || activityPath || vaultPath || updatePath || welcomeApprovalPath || heldCallPath || prefsPath || protectedPath || binPath || meDraftsPath || meSharesPath || meHomePath || appSessionPath) return failure("request.forged", { Vary: "Origin" });
     const draftMatch = fromNowhere ? DRAFT_PATH.exec(pathname) : null;
     let byApp = false;
     if (fromNowhere && !framePath && !watchPath && req.method !== "OPTIONS") {

@@ -1437,9 +1437,29 @@ export default function ActivityView() {
     )
   ) : undefined;
 
+  // Part 6b (UX1): Activity left the phone TabBar; provide a top-left way back ("Home" when opened from Home, else "You").
+  const enteredFromHomeRef = useRef<boolean>(canGoBackTo("/"));
+  const phoneTopBack = !wide
+    ? enteredFromHomeRef.current
+      ? {
+          label: "Home",
+          onClick: () => {
+            if (canGoBackTo("/")) up({ place: "home" }, true);
+            else go({ place: "home" }, {}, true, "up");
+          },
+        }
+      : {
+          label: "You",
+          onClick: () => {
+            if (canGoBackTo("/you")) up({ place: "you", entry: null }, true);
+            else go({ place: "you", entry: null }, {}, true, "up");
+          },
+        }
+    : undefined;
+
   const header = (
     <div class="activity-sticky">
-      <TopBar title="Activity" lead={split} actions={filterControl} search={!wide ? openFind : undefined} />
+      <TopBar title="Activity" lead={split} back={phoneTopBack} actions={filterControl} search={!wide ? openFind : undefined} />
       {showScopeBar ? (
         <div class={split ? "activity-scope lead" : "activity-scope"}>
           <SegmentedControl label="Activity sections" options={segments} value={tab} onChange={selectSegment} />

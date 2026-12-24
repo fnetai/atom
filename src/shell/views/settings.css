@@ -60,3 +60,16 @@
   border: var(--hairline) solid var(--line);
   overflow: hidden;
 }
+
+.ld-card.chosen {
+  background: var(--selected);
+}
+
+.ld-card[tabindex="-1"]:focus {
+  outline: none;
+}
+
+.ld-card[tabindex="-1"]:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: var(--space-1);
+}

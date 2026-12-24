@@ -1,78 +1,154 @@
+/* Part 6b (UX1, UX2, UX4, UX7, UX12): Home — today's date, Waiting for you, Carry on,
+   While you were away, and First day. Tokens and rem only; zero raw colours or px sizes. */
+
 .home {
   width: 100%;
-  max-width: var(--readable);
-  margin: 0 auto;
-  padding: max(var(--space-5), env(safe-area-inset-top)) var(--space-4) var(--space-5);
+  max-width: var(--home-max);
+  margin: 0;
+  padding: max(var(--space-3), env(safe-area-inset-top)) var(--space-4) var(--space-5);
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
 }
+
 .home .banner {
   margin: 0;
 }
+
+/* UX12: phone scrolled bar floats only once the heading scrolls out of view (zero empty space at top). */
+.home-phone-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+}
+
+.home-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.home-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
 .home-title {
   margin: 0;
-  font-size: var(--text-large);
+  font-size: var(--text-title);
   font-weight: 700;
   overflow-wrap: anywhere;
+  min-width: 0;
 }
+
 .home-title:focus {
   outline: none;
 }
+
 .home-title:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: var(--space-1);
 }
-.app-next {
-  margin: 0;
-}
-.apps {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(6rem, 1fr));
-  gap: var(--space-4);
-}
-.app {
-  min-height: var(--touch);
-  border: 0;
-  background: transparent;
-  color: var(--ink);
+
+.home-actions {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-2);
-  border-radius: var(--radius);
 }
-.app.chosen {
-  background: var(--selected);
+
+.home-columns {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
 }
-.app img,
-.app .tile {
-  width: 4rem;
-  height: 4rem;
-  border-radius: var(--radius-large);
+
+.home-main,
+.home-aside {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
 }
-/* UX12: an app with no icon: its letter on a tint, never a blank square */
-.app .tile.letter {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--tile);
-  color: var(--on-tile);
-  font-size: var(--text-title);
+
+/* Single-column main stays a comfortable reading measure while keeping the exact same left edge. */
+.home:not(.has-away) .home-main {
+  max-width: var(--readable);
+}
+
+/* Wide screens (>= 43.75em): large title, date & actions on one header row. */
+@media (min-width: 43.75em) {
+  .home {
+    padding: var(--space-5) var(--space-5);
+  }
+
+  .home-title {
+    font-size: var(--text-large);
+  }
+
+  .home-head {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3) var(--space-4);
+  }
+}
+
+/* Desktop (>= 68.75em): 2 columns when "While you were away" is shown, left-aligned at 1280 and 1920. */
+@media (min-width: 68.75em) {
+  .home.has-away .home-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--home-away-width);
+    gap: var(--space-6);
+    align-items: start;
+  }
+}
+
+/* Carry on rows */
+.home-draft-mark {
+  color: var(--draft-ink);
   font-weight: 600;
 }
-.app-name {
-  max-width: 100%;
-  font-size: var(--text-small);
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+
+/* Quiet footer bar ("All activity" when Away is absent, and quiet day shortcut) */
+.home-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding-top: var(--space-1);
 }
+
+.home-foot .button.quiet {
+  padding-inline: 0;
+}
+
+.home-empty-day {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius);
+  background: var(--pane);
+  border: var(--hairline) solid var(--line);
+}
+
+.home-empty-day-text {
+  margin: 0;
+  color: var(--soft);
+  font-size: var(--text-body);
+}
+
 .home .empty {
   padding: 0;
 }
+
 /* AS14: Home keeps its place itself as "Waiting for you" grows or shrinks, in every browser (Safari
    has no scroll anchoring); the browser's own anchoring would add the same distance again. */
 [data-pane="home"],

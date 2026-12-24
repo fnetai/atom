@@ -325,19 +325,11 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         await check("find");
         await page.evaluate(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`);
         expect(await until(`!document.querySelector(".find-box")`)).toBe(true);
-        // Activity place (AC8): 5th place on both TabBar and SideBar.
-        expect(await press("Activity")).toBe(true);
-        expect(await until(`document.querySelector(".activity-view")`)).toBe(true);
-        expect(await until(`document.title === "Activity \u2013 avioos"`)).toBe(true);
-        expect(await titleFocused()).toBe(true);
-        await check("activity");
         if (size.name === "phone") {
-          // AC8, Part 6a: on a phone, You is in Home's top bar beside Search (`[Search] [Avatar]`).
-          expect(await press("Home")).toBe(true);
-          expect(await until(`document.querySelector(".home-title")`)).toBe(true);
-          expect(await titleFocused()).toBe(true);
+          // Part 6b: on a phone, the 5th tab is You (`Home · Waiting · Atoms · Sites · You`);
+          // Activity is reached from Home's "All activity" or Phone You's Activity row.
           expect(await press("You")).toBe(true);
-          expect(await until(`document.querySelector(".you.ld-phone-list-pane") && document.querySelectorAll(".ld-phone-row").length >= 5`)).toBe(true);
+          expect(await until(`document.querySelector(".you.ld-phone-list-pane") && document.querySelectorAll(".ld-phone-row").length >= 6`)).toBe(true);
           expect(
             await until(
               `["/api/v1/me/ways", "/api/v1/me/sessions", "/api/v1/me/agents"].every(p => performance.getEntriesByType("resource").some(e => e.name.endsWith(p)))`,
@@ -346,6 +338,13 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
           expect(await until(`document.title === "You \u2013 avioos"`)).toBe(true);
           expect(await titleFocused()).toBe(true);
           await check("you");
+          expect(await press("Activity")).toBe(true);
+          expect(await until(`document.querySelector(".activity-view")`)).toBe(true);
+          expect(await until(`document.title === "Activity \u2013 avioos"`)).toBe(true);
+          expect(await titleFocused()).toBe(true);
+          await check("activity");
+          expect(await press("You")).toBe(true);
+          expect(await until(`document.querySelector(".you.ld-phone-list-pane")`)).toBe(true);
           // Open "Who you are" detail step on Phone -> shows name & Remove danger buttons on sign-in ways.
           expect(await press("Who you are")).toBe(true);
           expect(await until(`document.querySelector(".you-name") && document.querySelectorAll(".ld-card .button.danger").length >= 2`)).toBe(true);
@@ -353,6 +352,15 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
           expect(await titleFocused()).toBe(true);
           await check("you-account");
           // Back to You, then Settings list on Phone.
+        } else {
+          // Desktop/tablet sidebar keeps Activity as the 5th place.
+          expect(await press("Activity")).toBe(true);
+          expect(await until(`document.querySelector(".activity-view")`)).toBe(true);
+          expect(await until(`document.title === "Activity \u2013 avioos"`)).toBe(true);
+          expect(await titleFocused()).toBe(true);
+          await check("activity");
+        }
+        if (size.name === "phone") {
           expect(await press("Back to You")).toBe(true);
           expect(await until(`document.querySelector(".you.ld-phone-list-pane")`)).toBe(true);
           expect(await press("Settings")).toBe(true);

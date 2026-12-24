@@ -27,3 +27,13 @@
   overflow-wrap: anywhere;
   font-weight: 500;
 }
+/* AS12: deadline / timing on something asking for an answer must never be truncated: wrap cleanly onto a second line. */
+.ask-row .row-detail {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+.ask-row-time {
+  white-space: nowrap;
+}

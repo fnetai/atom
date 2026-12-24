@@ -1,8 +1,8 @@
 /* The design system's components (UX7): tokens only, rem only, 44 by 44 to touch (UX3). */
 
 .icon {
-  width: 1.375rem;
-  height: 1.375rem;
+  width: var(--icon);
+  height: var(--icon);
   flex: none;
 }
 .icon.small {
@@ -487,8 +487,9 @@
 }
 .rail .side-badge {
   position: absolute;
-  top: var(--space-1);
-  left: calc((var(--touch) - 1.375rem) / 2 + 1rem);
+  top: 0.125rem;
+  left: auto;
+  right: 0.125rem;
   min-width: 1.25rem;
   height: 1.25rem;
   padding: 0 var(--space-1);
@@ -551,7 +552,7 @@
   .side-bar.rail .side-badge {
     top: var(--space-1);
     left: auto;
-    right: var(--space-2);
+    right: 0.125rem;
   }
   .side-bar.rail .side-dot {
     top: var(--space-2);
@@ -1183,9 +1184,10 @@
 /* UX16: a group's head: its heading where what follows begins, and an action at its end */
 .section-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
+  min-height: var(--touch);
 }
 .section-action {
   min-height: var(--touch);
@@ -1207,7 +1209,7 @@
 /* UX16: the heading of a group of rows, one style for all */
 .section-heading {
   margin: 0;
-  padding: var(--space-3) var(--space-4) var(--space-2);
+  padding: var(--space-2) var(--space-4);
   font-size: var(--text-small);
   font-weight: 600;
   color: var(--soft);

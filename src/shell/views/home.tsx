@@ -1,83 +1,230 @@
-// Home: what a person comes back for (UX12): its title, then "In My Atoms", then the apps there
-// are (SH7). An app pressed says what to do next, in a sheet; an app without an icon shows its
-// letter on a tile.
+// Part 6b (UX1, UX12, AS11, AG14, SH4, LV6): Home — today's date, New note & Connect an agent,
+// Waiting for you (lazy), Carry on (up to 6, unsaved drafts winning), While you were away (lazy),
+// and a lazily loaded First day welcome when everything is brand new.
 
 import type { ComponentType } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go } from "../address";
+import { plainShown } from "../announce";
 import { api } from "../api";
-import { asksError, asksList, asksNext, loadAsks, waitingId, waitingKey as itemKey } from "../asks";
-import { isFolder } from "../kinds";
-import { onLiveNotice, scheduleRefresh, useListFocus } from "../live";
-import { apps, chosenApp, me, openFind, type App, type AtomSeen } from "../state";
-import { Avatar, Banner, Empty, IconButton, List, LiveBanner, Pane, SearchIcon, Section, TopBar, Waiting } from "../ui/components";
-import { columns, sideBar } from "../ui/layout";
-import { asWords } from "../wording";
+import { asksList, homeWaitingHint, waitingId, waitingKey as itemKey, type WaitingItem } from "../asks";
 import { NETWORK_FAILED } from "../common-words";
-import { AskRow } from "./ask-row";
-import { AtomRow } from "./atom-row";
+import { isFolder } from "../kinds";
+import { onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
+import { remoteSignOut } from "../session";
+import { homeWatchedAtomIds, me, openFind, pendingOpenMode } from "../state";
+import { Banner, Button, Chevron, DocumentIcon, FolderIcon, IconButton, List, LiveBanner, Pane, SearchIcon, Section, TopBar, Waiting } from "../ui/components";
+import { ensureCss } from "../ui/css";
+import { sideBar } from "../ui/layout";
+import { locale, saidWhen } from "../when";
+import type { HomeAwayGroup, HomeAwayPart } from "./home-away";
+import type { HomeWaitingPart } from "./home-waiting";
 import type { RecoveryMark } from "./recovery-banners";
+import askRowCss from "./ask-row.css" with { type: "file" };
+import homeAwayCss from "./home-away.css" with { type: "file" };
+import homeFirstCss from "./home-first.css" with { type: "file" };
+import homeWaitingCss from "./home-waiting.css" with { type: "file" };
 import "./home.css";
 
-/** How many of one's atoms Home shows. */
-const SHOWN = 6;
-/** AS11: how many waiting asks Home shows before "See all". */
-const ASKS_SHOWN = 3;
-
-/** Home's title: the name one signs in with up to any `@`, then "’s avioos". */
-export const titleOf = (name: string | undefined): string => `${(name ?? "").replace(/@.*/, "")}’s avioos`;
-
-/**
- * UX12: "In My Atoms": of the first page of one's directory, those that are not folders first,
- * changed last (then by name, in the store's order), then folders in the store's order.
- */
-export function chosenOf(atoms: AtomSeen[]): AtomSeen[] {
-  const order = (a: AtomSeen, b: AtomSeen) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-  const documents = atoms.filter(atom => !isFolder(atom) && atom.updated_at !== undefined);
-  documents.sort((a, b) => (a.updated_at! < b.updated_at! ? 1 : a.updated_at! > b.updated_at! ? -1 : order(a, b)));
-  const folders = atoms.filter(atom => isFolder(atom) && atom.updated_at !== undefined);
-  return [...documents, ...folders].slice(0, SHOWN);
+interface HomeCarryOnItem {
+  id: string;
+  name: string;
+  type: string;
+  kind: "draft" | "opened";
+  at: string;
 }
 
-/** The first letter of an app's name, in capitals as the shell's language gives it. */
-const letterOf = (name: string): string => {
-  const first = [...new Intl.Segmenter("en", { granularity: "grapheme" }).segment(name)][0]?.segment ?? "?";
-  return first.toLocaleUpperCase("en");
-};
+interface HomePayload {
+  waiting: { asks: WaitingItem[]; more: boolean; count?: number; count_more?: boolean };
+  carry_on: { items: HomeCarryOnItem[]; more: boolean };
+  away: { groups: HomeAwayGroup[]; more: boolean };
+  start: { can_create: boolean; has_agent: boolean };
+  first_day: boolean;
+}
 
-/** An app's tile: its icon, or its letter on a tint where it has none or it does not load. */
-function Tile({ app }: { app: App }) {
-  const [failed, fail] = useState(false);
-  if (app.icon && !failed) return <img src={app.icon} alt="" onError={() => fail(true)} />;
-  return (
-    <span class="tile letter" aria-hidden="true">
-      {letterOf(app.name)}
-    </span>
-  );
+interface CarryOnPartState {
+  items: HomeCarryOnItem[];
+  more: boolean;
+}
+
+/** Today's date formatted in the shell's English locale with the browser's regional order. */
+export function todayTitle(now = new Date()): string {
+  return new Intl.DateTimeFormat(locale(), { weekday: "long", day: "numeric", month: "long" }).format(now);
+}
+
+/** Local start of yesterday in epoch ms, used for `GET /api/v1/me/home?since=`. */
+function localSinceMs(now = new Date()): number {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+}
+
+const iso = (s: string) => <bdi dir="auto">{plainShown(s)}</bdi>;
+
+type FirstDayComp = typeof import("./home-first").HomeFirstDay;
+type WaitingComp = typeof import("./home-waiting").HomeWaitingSection;
+type AwayComp = typeof import("./home-away").HomeAwaySection;
+type SheetsComp = typeof import("./home-sheets").HomeSheets;
+
+let cachedFirstDay: FirstDayComp | null = null;
+let cachedWaiting: WaitingComp | null = null;
+let cachedAway: AwayComp | null = null;
+let cachedSheets: SheetsComp | null = null;
+
+function useLazyPart<T>(need: boolean, initial: T | null, load: () => Promise<T>): [T | null, boolean, () => void] {
+  const [view, setView] = useState<T | null>(() => initial);
+  const [failed, setFailed] = useState(false);
+  const [tries, setTries] = useState(0);
+  useEffect(() => {
+    if (!need || view !== null) return;
+    let gone = false;
+    setFailed(false);
+    void load().then(
+      comp => {
+        if (!gone) setView(() => comp);
+      },
+      () => {
+        if (!gone) setFailed(true);
+      },
+    );
+    return () => {
+      gone = true;
+    };
+  }, [need, view, tries]);
+  return [view, failed, () => setTries(n => n + 1)];
 }
 
 export function Home() {
   const waitingRef = useRef<HTMLDivElement>(null);
-  const mineRef = useRef<HTMLDivElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
+  const carryRef = useRef<HTMLDivElement>(null);
+  const awayRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const prevWaitingHeight = useRef<number | null>(null);
   const paneRef = useRef<HTMLDivElement | null>(null);
-  const [mine, setMine] = useState<{ shown: AtomSeen[]; more: boolean } | null>(null);
+  const mountedRef = useRef(true);
+  const everReadyRef = useRef(false);
+
+  // LV6: never reorder or drop rows while a pointer or finger is down; buffer passive refreshes until pointerup.
+  const pointerDownRef = useRef(false);
+  const pendingPayloadRef = useRef<HomePayload | null>(null);
+
+  const [waitingPart, setWaitingPart] = useState<HomeWaitingPart>({ asks: [], more: false });
+  const [carryOnPart, setCarryOnPart] = useState<CarryOnPartState>({ items: [], more: false });
+  const [awayPart, setAwayPart] = useState<HomeAwayPart>({ groups: [], more: false });
+  const [startInfo, setStartInfo] = useState<{ can_create: boolean; has_agent: boolean }>({ can_create: false, has_agent: false });
+  const [firstDay, setFirstDay] = useState(false);
+  const [homeError, setHomeError] = useState<string | null>(null);
+  const [loadedOnce, setLoadedOnce] = useState(false);
+  const [sheet, setSheet] = useState<"note" | "agent" | null>(null);
+  const [sheetErr, setSheetErr] = useState<string | null>(null);
+  const [scrolled, setScrolled] = useState(false);
+  const [SheetsView, setSheetsView] = useState<SheetsComp | null>(() => cachedSheets);
+
   const [recState, setRecState] = useState<{
     items: RecoveryMark[];
     platform: string | null;
     local: boolean;
     Comp: ComponentType<{ recoveries: RecoveryMark[]; platform: string | null; local: boolean; onRemove: (id: string) => void }> | null;
   }>({ items: [], platform: null, local: true, Comp: null });
-  const [asked, ask] = useState<App | null>(null);
-  const [sheetFailed, setSheetFailed] = useState<App | null>(null);
-  const [scrolled, setScrolled] = useState(false);
-  const directory = me.value?.directory ?? null;
+
+  const user = me.value;
+  const directory = user?.directory ?? null;
+
+  const applyHomePayload = useCallback((d: HomePayload) => {
+    setHomeError(null);
+    setLoadedOnce(true);
+    setStartInfo(d.start);
+    setFirstDay(Boolean(d.first_day));
+
+    setWaitingPart({ asks: d.waiting.asks, more: d.waiting.more });
+    if (asksList.value === null) {
+      const badgeCount = typeof d.waiting.count === "number" ? d.waiting.count : d.waiting.asks.length;
+      homeWaitingHint.value = { count: badgeCount, more: d.waiting.count_more === true };
+    }
+    setCarryOnPart({ items: d.carry_on.items, more: d.carry_on.more });
+    setAwayPart({ groups: d.away.groups, more: d.away.more });
+
+    // Watch all atoms currently named on Home (<= 6 Carry on + <= 10 Away samples) so nested renames/Bin moves update live.
+    const named: string[] = [];
+    for (const item of d.carry_on.items) {
+      if (!named.includes(item.id)) named.push(item.id);
+    }
+    for (const group of d.away.groups) {
+      for (const a of group.sample) {
+        if (!named.includes(a.id)) named.push(a.id);
+      }
+    }
+    const prevWatched = homeWatchedAtomIds.value;
+    if (named.length !== prevWatched.length || named.some((id, i) => prevWatched[i] !== id)) {
+      homeWatchedAtomIds.value = named;
+    }
+  }, []);
+
+  const flushPendingPayload = useCallback(() => {
+    if (!mountedRef.current || pointerDownRef.current) return;
+    const pending = pendingPayloadRef.current;
+    if (pending === null) return;
+    pendingPayloadRef.current = null;
+    applyHomePayload(pending);
+  }, [applyHomePayload]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const onDown = () => {
+      pointerDownRef.current = true;
+    };
+    const onUp = () => {
+      if (!pointerDownRef.current) return;
+      pointerDownRef.current = false;
+      // Defer flush to a macrotask so any click dispatched after pointerup hits the exact row tapped (LV6).
+      setTimeout(() => flushPendingPayload(), 0);
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onUp, true);
+    return () => {
+      mountedRef.current = false;
+      homeWatchedAtomIds.value = [];
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onUp, true);
+    };
+  }, [flushPendingPayload]);
+
+  const fetchHome = useCallback(async (passive: boolean) => {
+    const who = me.value?.id;
+    if (!who) return;
+    if (!passive) setHomeError(null);
+    const res = await api<HomePayload>(`/api/v1/me/home?since=${localSinceMs()}`, passive ? { passive: true } : {});
+    if (!mountedRef.current || me.value?.id !== who) return;
+    if (!res.ok || res.data === null) {
+      if (passive) return;
+      const code = res.status === 0 ? "network.failed" : (res.data as { error?: string } | null)?.error;
+      let msg: string;
+      if (code === "network.failed") msg = NETWORK_FAILED;
+      else if (code === "session.ended" || code === "session.unknown") {
+        remoteSignOut();
+        return;
+      } else {
+        const { said } = await import("../words");
+        if (!mountedRef.current || me.value?.id !== who) return;
+        msg = said(code);
+      }
+      if (!loadedOnce) setHomeError(msg);
+      return;
+    }
+
+    if (passive && pointerDownRef.current) {
+      pendingPayloadRef.current = res.data;
+      return;
+    }
+    pendingPayloadRef.current = null;
+    applyHomePayload(res.data);
+  }, [applyHomePayload, loadedOnce]);
+
   useEffect(() => {
     const who = me.value?.id ?? null;
     let gone = false;
-    if (asksList.value === null && asksError.value === null) void loadAsks();
+    void fetchHome(false);
+
     if (me.value?.recoveries === true) {
       void api<{ recoveries: RecoveryMark[]; platform?: string; local?: boolean }>("/api/v1/me/recoveries").then(res => {
         if (gone || me.value === null || me.value.id !== who) return;
@@ -96,38 +243,84 @@ export function Home() {
     } else {
       setRecState(prev => (prev.items.length > 0 ? { items: [], platform: null, local: true, Comp: prev.Comp } : prev));
     }
-    void api<{ apps: App[] }>("/api/v1/apps").then(listed => {
-      if (gone || me.value === null || me.value.id !== who) return;
-      apps.value = listed.ok && listed.data ? listed.data.apps : [];
+
+    const unsubNotice = onLiveNotice(ev => {
+      if (ev.kind === "reset") {
+        scheduleRefresh("home", () => fetchHome(true));
+        return;
+      }
+      const watched = homeWatchedAtomIds.value;
+      const atomHit =
+        ev.atoms !== undefined &&
+        ev.atoms.some(id => (directory !== null && id === directory) || watched.includes(id));
+      const relevant = Boolean(ev.asks) || Boolean(ev.activity) || atomHit;
+      if (!relevant) return;
+      scheduleRefresh("home", () => fetchHome(true));
     });
-    if (directory !== null)
-      void api<{ atoms: AtomSeen[]; next?: string | null }>(`/api/v1/atoms/${encodeURIComponent(directory)}/children?fields=light`).then(listed => {
-        if (gone || me.value === null || me.value.id !== who) return;
-        const atoms = listed.ok && listed.data ? listed.data.atoms : [];
-        const next = listed.ok && listed.data ? (listed.data as { next?: string | null }).next : null;
-        setMine({ shown: chosenOf(atoms), more: atoms.length > SHOWN || (next !== null && next !== undefined) });
-      });
-    // LV6, LV7: quietly refresh "In My Atoms" in place when the user's directory changes.
-    const unsub =
-      directory === null
-        ? undefined
-        : onLiveNotice(ev => {
-            if (ev.kind !== "reset" && !(ev.atoms?.includes(directory) ?? false)) return;
-            scheduleRefresh("home:mine", async () => {
-              if (gone || me.value === null || me.value.id !== who) return;
-              const listed = await api<{ atoms: AtomSeen[]; next?: string | null }>(`/api/v1/atoms/${encodeURIComponent(directory)}/children?fields=light`, { passive: true });
-              if (gone || me.value === null || me.value.id !== who || !listed.ok || !listed.data) return;
-              const atoms = listed.data.atoms;
-              const next = listed.data.next;
-              setMine({ shown: chosenOf(atoms), more: atoms.length > SHOWN || (next !== null && next !== undefined) });
-            });
-          });
+    const unsubReconnect = onLiveReconnect(reconnect => {
+      if (!reconnect) return;
+      scheduleRefresh("home", () => fetchHome(true));
+    });
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        scheduleRefresh("home", () => fetchHome(true));
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       gone = true;
-      unsub?.();
+      unsubNotice();
+      unsubReconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [directory]);
-  // On a phone the top bar says the title only once the large one has scrolled under it.
+
+  const showFirstDay =
+    loadedOnce &&
+    firstDay &&
+    waitingPart.asks.length === 0 &&
+    carryOnPart.items.length === 0 &&
+    awayPart.groups.length === 0;
+
+  const showWaiting = !showFirstDay && waitingPart.asks.length > 0;
+  const showCarryOn = !showFirstDay && carryOnPart.items.length > 0;
+  const showAway = !showFirstDay && awayPart.groups.length > 0;
+  const showEmptyDay = loadedOnce && homeError === null && !showFirstDay && !showWaiting && !showCarryOn && !showAway;
+
+  // Lazy-load section views only when needed (SH4: keeps Home entry <= 150 KiB in compiled binary).
+  const [FirstDayView, firstDayFailed, retryFirstDay] = useLazyPart(firstDay, cachedFirstDay, () =>
+    Promise.all([import("./home-first"), ensureCss(homeFirstCss)]).then(([m]) => (cachedFirstDay = m.HomeFirstDay)),
+  );
+  const [WaitingView, waitingFailed, retryWaiting] = useLazyPart(showWaiting, cachedWaiting, () =>
+    Promise.all([import("./home-waiting"), ensureCss(homeWaitingCss, askRowCss)]).then(([m]) => (cachedWaiting = m.HomeWaitingSection)),
+  );
+  const [AwayView, awayFailed, retryAway] = useLazyPart(showAway, cachedAway, () =>
+    Promise.all([import("./home-away"), ensureCss(homeAwayCss)]).then(([m]) => (cachedAway = m.HomeAwaySection)),
+  );
+
+  const openSheet = (kind: "note" | "agent") => {
+    if (kind === "note" && directory === null) return;
+    setSheetErr(null);
+    setSheet(kind);
+    if (cachedSheets !== null) {
+      if (SheetsView === null) setSheetsView(() => cachedSheets);
+      return;
+    }
+    void import("./home-sheets").then(
+      m => {
+        cachedSheets = m.HomeSheets;
+        if (mountedRef.current) setSheetsView(() => m.HomeSheets);
+      },
+      () => {
+        if (mountedRef.current) {
+          setSheet(null);
+          setSheetErr(NETWORK_FAILED);
+        }
+      },
+    );
+  };
+
+  // On a phone the floating scrolled bar appears only once the large date heading scrolls out of view (UX12).
   useEffect(() => {
     const title = titleRef.current;
     if (!title || typeof IntersectionObserver === "undefined") return;
@@ -135,27 +328,29 @@ export function Home() {
     watch.observe(title);
     return () => watch.disconnect();
   }, []);
-  const chosen = chosenApp.value;
-  const known = apps.value;
-  const waitingAll = asksList.value;
-  const waitingErr = asksError.value;
-  const waitingShown = waitingAll ? waitingAll.slice(0, ASKS_SHOWN) : [];
-  const waitingMore = (waitingAll?.length ?? 0) > ASKS_SHOWN || asksNext.value !== null;
-  // Close the app guidance sheet if its app was removed live.
-  useEffect(() => {
-    if (asked !== null && known !== null && !known.some(a => a.id === asked.id)) ask(null);
-  }, [asked, known]);
-  // LV6: recover focus independently within each Home section (never jumping across sections or to document.body).
-  useListFocus(waitingRef, waitingShown.map(waitingId));
-  useListFocus(mineRef, mine?.shown.map(a => a.id) ?? []);
-  useListFocus(listRef, known?.map(a => `app:${a.id}`) ?? []);
-  const title = titleOf(me.value?.name);
+
+  const title = todayTitle();
   const wide = sideBar.value;
-  // UX5, UX12, AS11: one waiting gate for Home (awaits `/me/asks` too so "Waiting for you" never shifts "In My Atoms").
-  const asksSettled = waitingAll !== null || waitingErr !== null;
-  const ready = known !== null && asksSettled && (directory === null || mine !== null);
-  const waitingKey = waitingShown.map(a => itemKey(a)).join("\0");
-  // AS14: anchor scroll across height changes of "Waiting for you" while the person is scrolled down on Home.
+  // Wait for every lazy section the first payload needs (or its load failure) so Carry on never jumps on first paint,
+  // then latch ready so live arrivals on a scrolled Home anchor smoothly without unmounting the page (AS14).
+  const partsReady =
+    homeError !== null ||
+    (loadedOnce &&
+      (showFirstDay
+        ? FirstDayView !== null || firstDayFailed
+        : (!showWaiting || WaitingView !== null || waitingFailed) && (!showAway || AwayView !== null || awayFailed)));
+  if (partsReady) everReadyRef.current = true;
+  const ready = everReadyRef.current || partsReady;
+
+  const openActivity = (tab: "runs" | "agents") => go({ place: "activity", tab, id: null }, {}, true, !wide ? "down" : null);
+
+  // LV6: recover focus independently within each Home section.
+  useListFocus(waitingRef, waitingPart.asks.map(waitingId));
+  useListFocus(carryRef, carryOnPart.items.map(i => `carry:${i.id}`));
+  useListFocus(awayRef, awayPart.groups.map((g, idx) => `away:${g.agent.id}:${idx}`));
+
+  const waitingSig = waitingPart.asks.map(a => itemKey(a)).join("\0");
+  // AS14: anchor scroll across height changes of "Waiting for you" while scrolled down on Home.
   useLayoutEffect(() => {
     if (!ready) {
       prevWaitingHeight.current = null;
@@ -164,48 +359,60 @@ export function Home() {
     const h = waitingRef.current?.offsetHeight ?? 0;
     const prev = prevWaitingHeight.current;
     prevWaitingHeight.current = h;
-    // UX20: against Home's pane where it scrolls on its own (a wide screen), else the page's.
     const pane = sideBar.value ? paneRef.current : null;
     if (prev !== null && prev !== h && (pane ? pane.scrollTop : window.scrollY) > 0) {
       if (pane) pane.scrollBy(0, h - prev);
       else window.scrollBy(0, h - prev);
     }
-  }, [ready, waitingKey, waitingMore, waitingErr]);
-  // SC7: Enter on an app in ⌘K shows Home with that app focused and in view (also on repeat selection).
-  useLayoutEffect(() => {
-    if (chosen === null || known === null) return;
-    const button = listRef.current?.querySelector<HTMLButtonElement>(`button[data-app="${CSS.escape(chosen.id)}"]`);
-    if (button) {
-      button.scrollIntoView({ block: "nearest" });
-      button.focus();
-    }
-  }, [chosen?.id, chosen?.seq, known, mine !== null, asksSettled]);
+  }, [ready, waitingSig, waitingPart.more, WaitingView !== null, waitingFailed]);
+
+  const dropWaitingLocal = useCallback((id: string) => {
+    setWaitingPart(prev => ({ ...prev, asks: prev.asks.filter(a => waitingId(a) !== id) }));
+  }, []);
+
   return (
     <>
-      {/* UX12, AC8: on a wide screen no top bar above Home's title; on a phone a quiet one with [Search] [Avatar] -> /you. */}
-      {wide ? null : (
-        <TopBar
-          title={scrolled ? title : ""}
-          heading={false}
-          quiet={!scrolled}
-          actions={
-            <>
+      {!wide && scrolled ? (
+        <div class="home-phone-bar">
+          <TopBar
+            title={title}
+            heading={false}
+            actions={
               <IconButton label="Search" onClick={openFind}>
                 <SearchIcon />
               </IconButton>
-              <IconButton label={me.value?.name ? `You, ${me.value.name}` : "You"} onClick={() => go({ place: "you" }, {}, true, "down")}>
-                <Avatar name={me.value?.name} compact />
-              </IconButton>
-            </>
-          }
-        />
-      )}
+            }
+          />
+        </div>
+      ) : null}
       <Pane id="home" label={title} main print paneRef={paneRef}>
-        <div class="home">
+        <div class={showAway ? "home has-away" : "home"}>
           <LiveBanner />
-          <h1 class="home-title" tabindex={-1} ref={titleRef}>
-            {title}
-          </h1>
+          <header class="home-head">
+            <div class="home-title-row">
+              <h1 class="home-title" tabindex={-1} ref={titleRef}>
+                {title}
+              </h1>
+              {!wide ? (
+                <IconButton label="Search" onClick={openFind}>
+                  <SearchIcon />
+                </IconButton>
+              ) : null}
+            </div>
+            {ready && homeError === null && !showFirstDay ? (
+              <div class="home-actions">
+                {startInfo.can_create && directory !== null ? (
+                  <Button kind="primary" onClick={() => openSheet("note")}>
+                    New note
+                  </Button>
+                ) : null}
+                <Button kind="plain" onClick={() => openSheet("agent")}>
+                  Connect an agent
+                </Button>
+              </div>
+            ) : null}
+          </header>
+
           {recState.Comp !== null && recState.items.length > 0 ? (
             <recState.Comp
               recoveries={recState.items}
@@ -214,143 +421,158 @@ export function Home() {
               onRemove={id => setRecState(prev => ({ ...prev, items: prev.items.filter(item => item.id !== id) }))}
             />
           ) : null}
+
+          {sheetErr ? <Banner tone="failure">{sheetErr}</Banner> : null}
+
           {!ready ? (
             <Waiting />
+          ) : homeError !== null ? (
+            <Banner tone="failure" action={{ label: "Try again", onClick: () => void fetchHome(false) }}>
+              {homeError}
+            </Banner>
+          ) : showFirstDay ? (
+            FirstDayView ? (
+              <FirstDayView
+                name={user?.name}
+                canCreate={startInfo.can_create && directory !== null}
+                onWriteNote={() => openSheet("note")}
+                onConnectAgent={() => openSheet("agent")}
+                onAllActivity={() => openActivity("runs")}
+              />
+            ) : (
+              <Banner tone="failure" action={{ label: "Try again", onClick: retryFirstDay }}>
+                {NETWORK_FAILED}
+              </Banner>
+            )
           ) : (
-            <>
-              <div ref={waitingRef}>
-                {waitingShown.length > 0 ? (
-                  <Section
-                    id="waiting-heading"
-                    title="Waiting for you"
-                    action={waitingMore ? { label: "See all", onClick: () => go({ place: "waiting", id: null }) } : undefined}
-                  >
-                    <List labelledby="waiting-heading" inset>
-                      {waitingShown.map(ask => {
-                        const id = waitingId(ask);
-                        return (
-                          <AskRow
-                            key={id}
-                            ask={ask}
-                            onClick={() => go({ place: "waiting", id }, {}, true, !columns.value ? "down" : null)}
-                          />
-                        );
-                      })}
-                    </List>
-                  </Section>
-                ) : waitingErr !== null ? (
-                  <Section id="waiting-heading" title="Waiting for you">
-                    <Banner tone="failure" action={{ label: "Try again", onClick: () => void loadAsks() }}>
-                      {waitingErr}
-                    </Banner>
-                  </Section>
+            <div class="home-columns">
+              <div class="home-main">
+                <div ref={waitingRef} data-home-part="waiting">
+                  {WaitingView !== null ? (
+                    <WaitingView
+                      part={waitingPart}
+                      directory={directory}
+                      waitingRef={waitingRef}
+                      pointerDownRef={pointerDownRef}
+                      onRefresh={() => scheduleRefresh("home", () => fetchHome(true))}
+                      onDropLocal={dropWaitingLocal}
+                    />
+                  ) : showWaiting && waitingFailed ? (
+                    <Section
+                      id="waiting-heading"
+                      title="Waiting for you"
+                      action={waitingPart.more ? { label: "See all", onClick: () => go({ place: "waiting", id: null }) } : undefined}
+                    >
+                      <Banner tone="failure" action={{ label: "Try again", onClick: retryWaiting }}>
+                        {NETWORK_FAILED}
+                      </Banner>
+                    </Section>
+                  ) : null}
+                </div>
+
+                {showCarryOn ? (
+                  <div ref={carryRef} data-home-part="carry-on">
+                    <Section
+                      id="carry-on-heading"
+                      title="Carry on"
+                      action={carryOnPart.more && directory !== null ? { label: "See all", onClick: () => go({ place: "atoms", id: directory }) } : undefined}
+                    >
+                      <List labelledby="carry-on-heading" inset>
+                        {carryOnPart.items.map(item => {
+                          const folder = isFolder({ id: item.id, name: item.name, type: item.type });
+                          const when = saidWhen(item.at);
+                          return (
+                            <li class="row-item" key={item.id}>
+                              <button
+                                class="row"
+                                type="button"
+                                data-live-id={`carry:${item.id}`}
+                                data-carry-id={item.id}
+                                onClick={() => {
+                                  if (item.kind === "draft") {
+                                    pendingOpenMode.value = { id: item.id, mode: "edit" };
+                                  }
+                                  go({ place: "atoms", id: item.id });
+                                }}
+                              >
+                                {folder ? <FolderIcon /> : <DocumentIcon />}
+                                <span class="row-text">
+                                  <span class="row-title">{iso(item.name)}</span>
+                                  <span class="row-detail">
+                                    {item.kind === "draft" ? (
+                                      <>
+                                        <span class="home-draft-mark">Unsaved draft</span>
+                                        {when ? ` · ${when}` : null}
+                                      </>
+                                    ) : (
+                                      `Opened${when ? ` ${when}` : ""}`
+                                    )}
+                                  </span>
+                                </span>
+                                <Chevron />
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </List>
+                    </Section>
+                  </div>
+                ) : null}
+
+                {showEmptyDay ? (
+                  <div class="home-empty-day">
+                    <p class="home-empty-day-text">Nothing waiting or open yet today.</p>
+                    <div class="home-foot">
+                      {directory !== null ? (
+                        <Button kind="plain" onClick={() => go({ place: "atoms", id: directory })}>
+                          Open My Atoms
+                        </Button>
+                      ) : null}
+                      <Button kind="quiet" onClick={() => openActivity("runs")}>
+                        All activity
+                      </Button>
+                    </div>
+                  </div>
+                ) : !showAway ? (
+                  <div class="home-foot">
+                    <Button kind="quiet" onClick={() => openActivity("runs")}>
+                      All activity
+                    </Button>
+                  </div>
                 ) : null}
               </div>
-              {directory === null || mine === null ? null : (
-                <div ref={mineRef}>
-                  <Section id="mine-heading" title="In My Atoms" action={mine.more ? { label: "See all", onClick: () => go({ place: "atoms", id: directory }) } : undefined}>
-                    {mine.shown.length === 0 ? (
-                      <Empty>Nothing is in My Atoms yet.</Empty>
-                    ) : (
-                      <List labelledby="mine-heading" inset>
-                        {mine.shown.map(atom => (
-                          <AtomRow key={atom.id} atom={atom} onClick={() => go({ place: "atoms", id: atom.id })} />
-                        ))}
-                      </List>
-                    )}
-                  </Section>
-                </div>
-              )}
-              <Section id="apps-heading" title="Apps">
-                {sheetFailed ? (
-                  <Banner
-                    tone="failure"
-                    action={{
-                      label: "Try again",
-                      onClick: () => {
-                        const retry = sheetFailed;
-                        setSheetFailed(null);
-                        ask(retry);
-                      },
-                    }}
-                  >
-                    {NETWORK_FAILED}
-                  </Banner>
-                ) : null}
-                {known!.length === 0 ? (
-                  <Empty>No apps yet. Apps your administrator adds will be here.</Empty>
-                ) : (
-                  <div class="apps" ref={listRef}>
-                    {known!.map(app => (
-                      <button
-                        key={app.id}
-                        data-app={app.id}
-                        data-live-id={`app:${app.id}`}
-                        class={chosen?.id === app.id ? "app chosen" : "app"}
-                        type="button"
-                        aria-current={chosen?.id === app.id ? "true" : undefined}
-                        title={`${app.scope}/${app.name} ${app.version}`}
-                        aria-label={asWords(app.name)}
-                        onClick={() => {
-                          chosenApp.value = null;
-                          setSheetFailed(null);
-                          ask(app);
-                        }}
-                      >
-                        <Tile app={app} />
-                        <span class="app-name">{asWords(app.name)}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {asked ? (
-                  <LazyAppSheet
-                    app={asked}
-                    directory={directory}
-                    onClose={() => ask(null)}
-                    onFail={() => {
-                      const failed = asked;
-                      ask(null);
-                      setSheetFailed(failed);
-                    }}
-                  />
-                ) : null}
-              </Section>
-            </>
+
+              {showAway ? (
+                AwayView !== null ? (
+                  <AwayView part={awayPart} awayRef={awayRef} />
+                ) : awayFailed ? (
+                  <aside class="home-aside" ref={awayRef} data-home-part="away" aria-label="While you were away">
+                    <Section
+                      id="away-heading"
+                      title="While you were away"
+                      action={{ label: "All activity", onClick: () => openActivity("agents") }}
+                    >
+                      <Banner tone="failure" action={{ label: "Try again", onClick: retryAway }}>
+                        {NETWORK_FAILED}
+                      </Banner>
+                    </Section>
+                  </aside>
+                ) : null
+              ) : null}
+            </div>
           )}
         </div>
       </Pane>
+
+      {sheet !== null && SheetsView !== null ? (
+        <SheetsView
+          kind={sheet}
+          directory={directory}
+          onClose={() => setSheet(null)}
+          onError={setSheetErr}
+          onAgentCreated={() => void fetchHome(true)}
+        />
+      ) : null}
     </>
   );
-}
-
-type AppSheetProps = { app: App; directory: string | null; onClose: () => void };
-let cachedAppSheet: ComponentType<AppSheetProps> | null = null;
-function LazyAppSheet({ onFail, ...props }: AppSheetProps & { onFail: () => void }) {
-  const [Comp, setComp] = useState<ComponentType<AppSheetProps> | null>(() => cachedAppSheet);
-  useEffect(() => {
-    if (cachedAppSheet !== null) return;
-    let gone = false;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        gone = true;
-        props.onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    void import("./home-app-sheet").then(
-      m => {
-        cachedAppSheet = m.HomeAppSheet;
-        if (!gone) setComp(() => m.HomeAppSheet);
-      },
-      () => {
-        if (!gone) onFail();
-      },
-    );
-    return () => {
-      gone = true;
-      window.removeEventListener("keydown", onKey);
-    };
-  }, []);
-  return Comp ? <Comp {...props} /> : <Waiting />;
 }

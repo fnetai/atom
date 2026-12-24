@@ -250,6 +250,21 @@ export interface AgentTrailEntry extends AgentTrailInput {
   bytes: number;
 }
 
+/** #297: metadata-only trail row for `GET /api/v1/me/home` (never reads `was_doc`/`was_config`). */
+export interface AgentTrailLightEntry {
+  seq: number;
+  ownerId: Id;
+  agentId: Id;
+  atomId: Id;
+  kind: AgentTrailKind;
+  atMs: number;
+  at: string;
+  name: string;
+  type: string;
+  parentId: Id | null;
+  atoms: number | null;
+}
+
 export interface AgentTrailLimits {
   maxCount?: number;
   maxBytes?: number;
@@ -342,6 +357,8 @@ export interface KernelReader {
   agentTrailUsage(ownerId: Id, nowMs: number, limits?: AgentTrailLimits): Promise<AgentTrailUsage>;
   /** AG13: newest-first paginated 30-day trail entries for one agent (`seq < afterSeq`). */
   listAgentTrail(agentId: Id, nowMs: number, options?: { afterSeq?: number; limit?: number }): Promise<{ entries: AgentTrailEntry[]; nextSeq: number | null }>;
+  /** #297: newest-first metadata-only trail entries across all of `ownerId`'s agents since `sinceMs` (zero `was_doc`/`was_config` reads). */
+  listOwnerAgentTrailSince(ownerId: Id, sinceMs: number, nowMs: number, limit?: number): Promise<{ entries: AgentTrailLightEntry[]; truncated: boolean }>;
   /** AG13: point lookup of one unexpired `agent_trail` entry by `(agentId, seq)`. */
   getAgentTrailEntry(agentId: Id, seq: number, nowMs: number): Promise<AgentTrailEntry | null>;
   /** AG13: counts distinct post-write revisions recorded by `agentId` on `atomId` in `(afterRevision, upToRevision]`. */
@@ -1237,6 +1254,10 @@ export class SqliteKernel implements Kernel {
 
   listAgentTrail(agentId: Id, nowMs: number, options?: { afterSeq?: number; limit?: number }): Promise<{ entries: AgentTrailEntry[]; nextSeq: number | null }> {
     return this.#readOp(undefined, () => this.#listAgentTrailSync(agentId, nowMs, options));
+  }
+
+  listOwnerAgentTrailSince(ownerId: Id, sinceMs: number, nowMs: number, limit?: number): Promise<{ entries: AgentTrailLightEntry[]; truncated: boolean }> {
+    return this.#readOp(undefined, () => this.#listOwnerAgentTrailSinceSync(ownerId, sinceMs, nowMs, limit));
   }
 
   getAgentTrailEntry(agentId: Id, seq: number, nowMs: number): Promise<AgentTrailEntry | null> {
@@ -2250,6 +2271,46 @@ export class SqliteKernel implements Kernel {
     const slice = hasMore ? rows.slice(0, limit) : rows;
     const entries = slice.map(r => this.#mapAgentTrailRow(r));
     return { entries, nextSeq: hasMore && entries.length > 0 ? entries.at(-1)!.seq : null };
+  }
+
+  #listOwnerAgentTrailSinceSync(
+    ownerId: Id,
+    sinceMs: number,
+    nowMs: number,
+    limit = 500,
+  ): { entries: AgentTrailLightEntry[]; truncated: boolean } {
+    if (!Number.isFinite(sinceMs)) throw new AtomError("input.invalid", "sinceMs: must be a finite number");
+    if (!Number.isFinite(nowMs)) throw new AtomError("input.invalid", "nowMs: must be a finite number");
+    if (!Number.isFinite(limit)) throw new AtomError("input.invalid", "limit: must be a finite number");
+    const cap = Math.max(1, Math.min(1_000, Math.floor(limit)));
+    const cutoff = Math.floor(nowMs) - AGENT_TRAIL_RETENTION_MS;
+    const floor = Math.max(Math.floor(sinceMs), cutoff + 1);
+    const id = text(ownerId, "owner_id");
+    const rows = this.#db
+      .query<any, [string, number, number]>(
+        `select seq, owner_id, agent_id, atom_id, kind, at_ms, at, name, type, parent_id, atoms
+         from agent_trail
+         where owner_id = ? and at_ms >= ?
+         order by at_ms desc, seq desc
+         limit ?`,
+      )
+      .all(id, floor, cap + 1);
+    const truncated = rows.length > cap;
+    const slice = truncated ? rows.slice(0, cap) : rows;
+    const entries: AgentTrailLightEntry[] = slice.map(r => ({
+      seq: Number(r.seq),
+      ownerId: r.owner_id,
+      agentId: r.agent_id,
+      atomId: r.atom_id,
+      kind: r.kind as AgentTrailKind,
+      atMs: Number(r.at_ms),
+      at: r.at,
+      name: r.name,
+      type: r.type,
+      parentId: r.parent_id ?? null,
+      atoms: r.atoms === null || r.atoms === undefined ? null : Number(r.atoms),
+    }));
+    return { entries, truncated };
   }
 
   #getAgentTrailEntrySync(agentId: Id, seq: number, nowMs: number): AgentTrailEntry | null {
@@ -4440,6 +4501,8 @@ export class SqliteKernel implements Kernel {
       subtreeSummary: (id, limit) => this.#readOp(ctx, () => this.#subtreeSummarySync(id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, () => this.#agentTrailUsageSync(ownerId, nowMs, limits)),
       listAgentTrail: (agentId, nowMs, options) => this.#readOp(ctx, () => this.#listAgentTrailSync(agentId, nowMs, options)),
+      listOwnerAgentTrailSince: (ownerId, sinceMs, nowMs, limit) =>
+        this.#readOp(ctx, () => this.#listOwnerAgentTrailSinceSync(ownerId, sinceMs, nowMs, limit)),
       getAgentTrailEntry: (agentId, seq, nowMs) => this.#readOp(ctx, () => this.#getAgentTrailEntrySync(agentId, seq, nowMs)),
       countAgentTrailRevisions: (agentId, atomId, afterRevision, upToRevision) =>
         this.#readOp(ctx, () => this.#countAgentTrailRevisionsSync(agentId, atomId, afterRevision, upToRevision)),
@@ -4503,6 +4566,8 @@ export class SqliteKernel implements Kernel {
       subtreeSummary: (id, limit) => this.#readOp(ctx, () => this.#subtreeSummarySync(id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, () => this.#agentTrailUsageSync(ownerId, nowMs, limits)),
       listAgentTrail: (agentId, nowMs, options) => this.#readOp(ctx, () => this.#listAgentTrailSync(agentId, nowMs, options)),
+      listOwnerAgentTrailSince: (ownerId, sinceMs, nowMs, limit) =>
+        this.#readOp(ctx, () => this.#listOwnerAgentTrailSinceSync(ownerId, sinceMs, nowMs, limit)),
       getAgentTrailEntry: (agentId, seq, nowMs) => this.#readOp(ctx, () => this.#getAgentTrailEntrySync(agentId, seq, nowMs)),
       countAgentTrailRevisions: (agentId, atomId, afterRevision, upToRevision) =>
         this.#readOp(ctx, () => this.#countAgentTrailRevisionsSync(agentId, atomId, afterRevision, upToRevision)),
