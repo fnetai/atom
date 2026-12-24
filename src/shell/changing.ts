@@ -350,7 +350,11 @@ function inOrder(atoms: AtomSeen[]): AtomSeen[] {
 export function focusRow(id: string | null, fallback = ".main .top-bar-title, .main .home-title"): void {
   let tries = 0;
   const look = () => {
-    const row = id === null ? null : document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(id)}"]`);
+    if (id === null) {
+      document.querySelector<HTMLElement>(fallback)?.focus({ preventScroll: true });
+      return;
+    }
+    const row = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(id)}"]`);
     if (row !== null) return row.focus({ preventScroll: false });
     if (++tries < 20) return void setTimeout(look, 25);
     document.querySelector<HTMLElement>(fallback)?.focus({ preventScroll: true });

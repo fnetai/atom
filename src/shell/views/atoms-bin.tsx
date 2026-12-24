@@ -3,16 +3,17 @@
 // "From shared places" (`GET /api/v1/bin`). Supports Restore (naming former_shares),
 // Delete for good, and per-section Empty Bin with confirmation.
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { go, up } from "../address";
 import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
 import { iconKindOf } from "../kinds";
+import { nameOf } from "../names";
 import { openFind, type AtomSeen } from "../state";
 import { Banner, Button, Pane, TopBar, Waiting } from "../ui/components";
 import { Crumbs } from "../ui/crumbs";
 import { EmptyView } from "../ui/empty-view";
-import { AtomKindIcon } from "../ui/icons";
+import { AtomKindIcon, CloseIcon, DotsIcon } from "../ui/icons";
 import { atomsWide, sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { saidWhen } from "../when";
@@ -110,18 +111,150 @@ function daysLeftText(expiresAt: string): string {
   return days === 1 ? "1 day left" : `${days} days left`;
 }
 
+function BinRowMenu({
+  entry,
+  anchorEl,
+  onDelete,
+  onClose,
+}: {
+  entry: BinEntrySeen;
+  anchorEl: HTMLElement | null;
+  onDelete: () => void;
+  onClose: (restoreFocus: boolean) => void;
+}) {
+  const wide = atomsWide.value;
+  const menuRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!wide) {
+      const dlg = dialogRef.current;
+      if (dlg !== null && !dlg.open) dlg.showModal();
+      return;
+    }
+    const menu = menuRef.current;
+    if (menu === null || anchorEl === null) return;
+    const rect = anchorEl.getBoundingClientRect();
+    const mw = menu.offsetWidth || 200;
+    const mh = menu.offsetHeight || 52;
+    const left = Math.max(12, Math.min(rect.right - mw, window.innerWidth - mw - 12));
+    const top = Math.max(12, Math.min(rect.bottom + 4, window.innerHeight - mh - 12));
+    setPos({ left, top });
+    menu.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+  }, [wide, anchorEl]);
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        onClose(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const title = plainShown(entry.name);
+
+  if (!wide) {
+    return (
+      <dialog
+        ref={dialogRef}
+        class="atom-phone-sheet"
+        aria-label={title}
+        onCancel={ev => {
+          ev.preventDefault();
+          onClose(true);
+        }}
+        onClick={ev => {
+          if (ev.target === dialogRef.current) onClose(true);
+        }}
+      >
+        <div class="atom-phone-sheet-head">
+          <div class="atom-phone-sheet-meta">
+            <h2 class="atom-phone-sheet-title">
+              <bdi dir="auto">{title}</bdi>
+            </h2>
+          </div>
+          <button type="button" class="atom-phone-sheet-close" aria-label="Close" onClick={() => onClose(true)}>
+            <CloseIcon />
+          </button>
+        </div>
+        <div class="atom-phone-sheet-group">
+          <button
+            type="button"
+            class="atom-phone-sheet-row danger"
+            data-action="delete-permanent"
+            onClick={() => {
+              onClose(false);
+              onDelete();
+            }}
+          >
+            Delete for good
+          </button>
+        </div>
+      </dialog>
+    );
+  }
+
+  return (
+    <>
+      <div
+        class="atom-menu-backdrop"
+        onClick={() => onClose(true)}
+        onContextMenu={ev => {
+          ev.preventDefault();
+          onClose(true);
+        }}
+      />
+      <div
+        ref={menuRef}
+        class="atom-menu"
+        role="menu"
+        aria-label={`More actions for ${title}`}
+        style={pos !== null ? { left: `${pos.left}px`, top: `${pos.top}px` } : { visibility: "hidden" }}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          class="atom-menu-item danger"
+          data-action="delete-permanent"
+          onClick={() => {
+            onClose(false);
+            onDelete();
+          }}
+        >
+          <span class="atom-menu-label">Delete for good</span>
+        </button>
+      </div>
+    </>
+  );
+}
+
 export function AtomsBin() {
   const wide = atomsWide.value;
   const [mine, setMine] = useState<SectionState>(initialSection);
   const [shared, setShared] = useState<SectionState>(initialSection);
-  const [banner, setBanner] = useState<{ tone: "info" | "failure"; text: string } | null>(null);
+  const [parentNames, setParentNames] = useState<Record<string, string>>({});
+  const fetchedParentsRef = useRef<Set<string>>(new Set());
+  const [banner, setBanner] = useState<{ tone: "info" | "failure"; text: string; showAtomId?: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ scope: BinScope; entry: BinEntrySeen; anchorEl: HTMLElement } | null>(null);
   const [confirm, setConfirm] = useState<
     | { kind: "delete"; scope: BinScope; entry: BinEntrySeen }
     | { kind: "empty"; scope: BinScope }
     | null
   >(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const closeRowMenu = (restoreFocus: boolean) => {
+    const prev = rowMenu;
+    setRowMenu(null);
+    if (restoreFocus && prev?.anchorEl && prev.anchorEl.isConnected) {
+      prev.anchorEl.focus({ preventScroll: true });
+    }
+  };
 
   const loadSection = async (scope: BinScope) => {
     const endpoint = scope === "me" ? "/api/v1/me/bin" : "/api/v1/bin";
@@ -157,6 +290,35 @@ export function AtomsBin() {
     void loadSection("me");
     void loadSection("admin");
   }, []);
+
+  // Passively resolve readable original folder names (`from_parent`); unreadable/missing parents stay omitted.
+  useEffect(() => {
+    const ids = new Set<string>();
+    for (const e of mine.entries) if (e.from_parent) ids.add(e.from_parent);
+    for (const e of shared.entries) if (e.from_parent) ids.add(e.from_parent);
+    const missing = [...ids].filter(id => !fetchedParentsRef.current.has(id));
+    if (missing.length === 0) return;
+    for (const id of missing) fetchedParentsRef.current.add(id);
+    let gone = false;
+    void Promise.all(
+      missing.map(async id => {
+        const res = await api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(id)}`, { passive: true });
+        return res.ok && res.data !== null ? ([id, nameOf(res.data)] as const) : null;
+      }),
+    ).then(results => {
+      if (gone) return;
+      const updates: Record<string, string> = {};
+      for (const pair of results) {
+        if (pair !== null) updates[pair[0]] = pair[1];
+      }
+      if (Object.keys(updates).length > 0) {
+        setParentNames(prev => ({ ...prev, ...updates }));
+      }
+    });
+    return () => {
+      gone = true;
+    };
+  }, [mine.entries, shared.entries]);
 
   const loadMore = async (scope: BinScope) => {
     const cur = scope === "me" ? mine : shared;
@@ -194,7 +356,7 @@ export function AtomsBin() {
     const set = scope === "me" ? setMine : setShared;
     set(s => ({ ...s, entries: s.entries.filter(e => e.id !== entry.id) }));
     const msg = formatFormerSharesNotice(entry.name, res.data);
-    setBanner({ tone: "info", text: msg });
+    setBanner({ tone: "info", text: msg, showAtomId: res.data.atom?.id });
     announce(msg);
   };
 
@@ -265,21 +427,24 @@ export function AtomsBin() {
           </Banner>
         ) : state.entries.length === 0 ? (
           <EmptyView title="Your Bin is empty" sign="atoms">
-            Items you move to the Bin stay here for 30 days.
+            What you delete stays here for 30 days.
           </EmptyView>
         ) : (
           <>
-            <p class="atoms-bin-note">Items stay in the Bin for 30 days before being removed automatically.</p>
+            <p class="atoms-bin-note">What you delete stays here for 30 days.</p>
             <div class="atoms-bin-list" role="list" aria-label={heading}>
               {state.entries.map(entry => {
                 const iconKind = iconKindOf({ id: entry.root_id, name: entry.name, type: entry.root_type });
+                const fromName = entry.from_parent ? parentNames[entry.from_parent] : undefined;
                 const subParts = [
+                  fromName ? `From ${plainShown(fromName)}` : null,
                   `Deleted ${saidWhen(entry.deleted_at)}`,
                   entry.atoms > 1 ? `${entry.atoms} items` : null,
                   daysLeftText(entry.expires_at),
                 ].filter(Boolean);
+                const isMenuOpen = rowMenu?.entry.id === entry.id;
                 return (
-                  <div key={entry.id} class="atoms-bin-row" role="listitem" data-bin-id={entry.id}>
+                  <div key={entry.id} class={isMenuOpen ? "atoms-bin-row menu-open" : "atoms-bin-row"} role="listitem" data-bin-id={entry.id}>
                     <div class="atoms-bin-row-main">
                       <AtomKindIcon kind={iconKind} />
                       <div class="atoms-bin-row-text">
@@ -300,11 +465,14 @@ export function AtomsBin() {
                       </button>
                       <button
                         type="button"
-                        class="atoms-bin-btn danger"
+                        class="atoms-bin-dots"
                         disabled={busyId === entry.id}
-                        onClick={() => setConfirm({ kind: "delete", scope, entry })}
+                        aria-label={`More actions for ${plainShown(entry.name)}`}
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen ? "true" : "false"}
+                        onClick={ev => setRowMenu({ scope, entry, anchorEl: ev.currentTarget as HTMLElement })}
                       >
-                        Delete for good
+                        <DotsIcon />
                       </button>
                     </div>
                   </div>
@@ -333,7 +501,7 @@ export function AtomsBin() {
             <Crumbs
               items={[
                 { key: "atoms", label: "Atoms", onClick: () => go({ place: "atoms", id: null }) },
-                { key: "bin", label: "Bin" },
+                { key: "bin", label: "Bin", current: true },
               ]}
             />
           }
@@ -345,13 +513,32 @@ export function AtomsBin() {
           search={sideBar.value ? undefined : openFind}
         />
       )}
-      {banner !== null ? <Banner tone={banner.tone}>{banner.text}</Banner> : null}
+      {banner !== null ? (
+        <Banner
+          tone={banner.tone}
+          action={
+            banner.showAtomId
+              ? { label: "Show", onClick: () => go({ place: "atoms", id: banner.showAtomId! }) }
+              : undefined
+          }
+        >
+          {banner.text}
+        </Banner>
+      ) : null}
       <Pane id="atoms:bin" label="Bin" main print class="atoms-bin-pane">
         <div class="atoms-bin-inner">
           {renderSection("me", "Your Bin", mine)}
           {renderSection("admin", "From shared places", shared)}
         </div>
       </Pane>
+      {rowMenu !== null ? (
+        <BinRowMenu
+          entry={rowMenu.entry}
+          anchorEl={rowMenu.anchorEl}
+          onDelete={() => setConfirm({ kind: "delete", scope: rowMenu.scope, entry: rowMenu.entry })}
+          onClose={closeRowMenu}
+        />
+      ) : null}
       {confirm !== null ? (
         <Sheet
           title={

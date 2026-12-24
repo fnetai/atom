@@ -1,5 +1,5 @@
 // MK3, MK7, MK8, MK11: unified Atoms action menu (desktop/tablet floating popover & phone bottom sheet),
-// + New menu (New file / New folder), NewFileSheet, BatchMoveSheet, SelectionBar, and Bin Undo toast.
+// + New menu (New file / New folder), NewFileSheet, BatchMoveSheet, and Bin Undo toast.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { inferredFileKindWords } from "../../shared/file-type";
@@ -7,24 +7,21 @@ import {
   actionDialog,
   appLabelOf,
   atomMenu,
-  clearSelection,
   closeAtomMenu,
   executeBatchMove,
-  executeDuplicate,
-  executeMoveToBin,
   executeOpenWith,
   executeUndoBin,
   pauseBinToast,
-  phoneSelectMode,
   resolveActionsForTargets,
   runAtomAction,
-  selectedIds,
+  shouldIgnoreMenuBackdropClick,
   type AtomActionTarget,
   type ResolvedActionGroup,
 } from "../atoms-actions";
 import { openContentMode, selectAtom } from "../atoms-store";
 import { announce, asShown, binToast, focusRow, makeFile, marked, nameWrong, plainShown, tell, useHeld } from "../changing";
 import { levels, mineOnly } from "../first-level";
+import { requestFocusEditFrame } from "../frame-host";
 import { iconKindOf, isFolder, readable } from "../kinds";
 import { nameOf, rowByOf } from "../names";
 import { atomsOpen, way, type AtomSeen } from "../state";
@@ -36,61 +33,6 @@ import { Sheet } from "../ui/sheet";
 import { saidWhen } from "../when";
 import { DeleteSheet, MoveSheet, NewFolderSheet, RenameSheet } from "./changes";
 import { api } from "../api";
-
-/**
- * MK8: touch long-press hook (~500 ms). Cancels if the finger moves more than 10 px or scrolls,
- * and swallows the trailing synthetic click/contextmenu so long-pressing opens the menu cleanly.
- */
-export function useLongPressHandlers(onLongPress: (el: HTMLElement, x: number, y: number) => void) {
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const startRef = useRef<{ x: number; y: number } | null>(null);
-  const firedRef = useRef(false);
-
-  const cancel = () => {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    startRef.current = null;
-  };
-
-  useEffect(() => cancel, []);
-
-  return {
-    onTouchStart: (ev: TouchEvent) => {
-      if (ev.touches.length !== 1) return;
-      const touch = ev.touches[0]!;
-      const el = ev.currentTarget as HTMLElement;
-      firedRef.current = false;
-      startRef.current = { x: touch.clientX, y: touch.clientY };
-      cancel();
-      startRef.current = { x: touch.clientX, y: touch.clientY };
-      timerRef.current = setTimeout(() => {
-        timerRef.current = null;
-        firedRef.current = true;
-        onLongPress(el, touch.clientX, touch.clientY);
-      }, 500);
-    },
-    onTouchMove: (ev: TouchEvent) => {
-      if (startRef.current === null || ev.touches.length !== 1) return;
-      const touch = ev.touches[0]!;
-      const dx = Math.abs(touch.clientX - startRef.current.x);
-      const dy = Math.abs(touch.clientY - startRef.current.y);
-      if (dx > 10 || dy > 10) cancel();
-    },
-    onTouchEnd: () => {
-      cancel();
-    },
-    onTouchCancel: () => {
-      cancel();
-    },
-    didLongPress: () => {
-      if (!firedRef.current) return false;
-      firedRef.current = false;
-      return true;
-    },
-  };
-}
 
 /**
  * MK3, FL12: New file sheet — filled with "Untitled.md" with "Untitled" selected, live kind sentence
@@ -110,16 +52,13 @@ export function NewFileSheet({
   const [retry, setRetry] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      const input = document.querySelector<HTMLInputElement>("dialog[open] input");
-      if (input !== null) {
-        input.focus();
-        const dot = input.value.lastIndexOf(".");
-        input.setSelectionRange(0, dot > 0 ? dot : input.value.length);
-      }
-    });
-    return () => clearTimeout(timer);
+  useLayoutEffect(() => {
+    const input = document.querySelector<HTMLInputElement>("dialog[open] input");
+    if (input !== null) {
+      input.focus();
+      const dot = input.value.lastIndexOf(".");
+      input.setSelectionRange(0, dot > 0 ? dot : input.value.length);
+    }
   }, []);
 
   const kindLabel = inferredFileKindWords(name);
@@ -145,6 +84,7 @@ export function NewFileSheet({
     onClose();
     selectAtom(made.atom, { parentPath });
     atomsOpen.value = true;
+    requestFocusEditFrame(made.atom.id);
     void openContentMode(made.atom, "edit");
   };
 
@@ -515,9 +455,13 @@ function DesktopAtomMenu({
     <>
       <div
         class="atom-menu-backdrop"
-        onClick={() => closeAtomMenu(true)}
+        onClick={() => {
+          if (shouldIgnoreMenuBackdropClick()) return;
+          closeAtomMenu(true);
+        }}
         onContextMenu={ev => {
           ev.preventDefault();
+          if (shouldIgnoreMenuBackdropClick()) return;
           closeAtomMenu(true);
         }}
       />
@@ -616,7 +560,7 @@ function PhoneAtomMenu({
         closeAtomMenu(true);
       }}
       onClick={ev => {
-        if (ev.target === dialogRef.current) closeAtomMenu(true);
+        if (ev.target === dialogRef.current && !shouldIgnoreMenuBackdropClick()) closeAtomMenu(true);
       }}
     >
       <div class="atom-phone-sheet-head">
@@ -681,69 +625,6 @@ function PhoneAtomMenu({
         </div>
       ))}
     </dialog>
-  );
-}
-
-/**
- * Multi-select action bar shown when 2+ items are selected (desktop/tablet) or in Phone Select mode.
- * Resolves only the actions permitted for EVERY selected item.
- */
-export function SelectionBar({ targets }: { targets: readonly AtomActionTarget[] }) {
-  const wide = atomsWide.value;
-  const selSize = selectedIds.value.size;
-  const phoneMode = !wide && phoneSelectMode.value;
-  const [groups, setGroups] = useState<ResolvedActionGroup[]>([]);
-
-  const key = targets.map(t => t.atom.id).join(",");
-  useEffect(() => {
-    if (targets.length < 2 && !phoneMode) {
-      setGroups([]);
-      return;
-    }
-    if (targets.length === 0) {
-      setGroups([]);
-      return;
-    }
-    let gone = false;
-    void resolveActionsForTargets(targets, { showShortcuts: false }).then(g => {
-      if (!gone) setGroups(g);
-    });
-    return () => {
-      gone = true;
-    };
-  }, [key, phoneMode]);
-
-  if (!phoneMode && selSize < 2) return null;
-
-  const actions = groups.flatMap(g => g.items).filter(a => a.id === "duplicate" || a.id === "move" || a.id === "bin");
-
-  return (
-    <div class={wide ? "atoms-selection-bar" : "atoms-selection-bar phone"} role="region" aria-label="Selection">
-      <span class="atoms-selection-count">{`${targets.length} selected`}</span>
-      <div class="atoms-selection-actions">
-        {targets.length > 0
-          ? actions.map(a => (
-              <button
-                key={a.id}
-                type="button"
-                class={a.danger ? "atoms-sel-btn danger" : "atoms-sel-btn"}
-                onClick={() => {
-                  if (a.id === "duplicate") void executeDuplicate(targets);
-                  else if (a.id === "move") {
-                    actionDialog.value =
-                      targets.length === 1 ? { kind: "move", target: targets[0]! } : { kind: "batch-move", targets };
-                  } else if (a.id === "bin") void executeMoveToBin(targets);
-                }}
-              >
-                {a.label}
-              </button>
-            ))
-          : null}
-        <button type="button" class="atoms-sel-btn" onClick={clearSelection}>
-          {wide ? "Cancel" : "Done"}
-        </button>
-      </div>
-    </div>
   );
 }
 

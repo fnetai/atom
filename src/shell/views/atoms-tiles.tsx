@@ -29,6 +29,7 @@ import {
   consumeLongPress,
   endLongPress,
   handleAtomsActionKey,
+  isMenuOpenFor,
   isMultiSelected,
   moveLongPress,
   noteAtomsContainerFocus,
@@ -104,7 +105,7 @@ export function AtomsTiles() {
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.defaultPrevented || event.altKey || event.ctrlKey) return;
     const target = event.target as HTMLElement | null;
     const tile = target?.closest<HTMLElement>("[data-tile-id]");
     if (tile === null || tile === undefined) return;
@@ -112,6 +113,11 @@ export function AtomsTiles() {
     const idx = atoms.findIndex(a => a.id === id);
     if (idx === -1) return;
     const cur = atoms[idx]!;
+    if (event.metaKey) {
+      const targets = targetsForAction(cur, atoms, a => [...path, a]);
+      handleAtomsActionKey(event, targets);
+      return;
+    }
 
     // Estimate columns per row from current tile layout for Up/Down arrow stepping.
     const grid = tile.parentElement;
@@ -226,6 +232,7 @@ export function AtomsTiles() {
                 {atoms.map((atom: AtomSeen, idx: number) => {
                   const multi = isMultiSelected(atom.id);
                   const selected = selSet.size > 0 ? multi : activeId === atom.id;
+                  const menuOpen = isMenuOpenFor(atom.id);
                   const roving = idx === activeIdx || (activeIdx === -1 && idx === 0);
                   const isDir = isFolder(atom);
                   const when = atom.updated_at ? saidWhen(atom.updated_at) : "";
@@ -241,7 +248,7 @@ export function AtomsTiles() {
                   return (
                     <div
                       key={atom.id}
-                      class={selected ? "atom-tile tile-card selected" : "atom-tile tile-card"}
+                      class={`atom-tile tile-card${selected ? " selected" : ""}${menuOpen ? " menu-open" : ""}`}
                       role="option"
                       aria-selected={selected ? "true" : "false"}
                       aria-posinset={idx + 1}

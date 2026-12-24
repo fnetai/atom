@@ -1949,6 +1949,20 @@ export async function mountEditor(opts: {
 
   applyAtom(opts.atom, opts.canEdit, opts.initialDraft);
 
+  // Place caret inside the editor when the frame opens for editing (e.g. New file) or receives window focus while idle.
+  const focusEditorIfIdle = () => {
+    if (disposed || !canEdit) return;
+    const active = doc.activeElement;
+    if (active === null || active === doc.body || active === doc.documentElement) {
+      view.focus();
+    }
+  };
+  const onWinFocus = () => focusEditorIfIdle();
+  win?.addEventListener("focus", onWinFocus);
+  if (opts.canEdit) {
+    focusEditorIfIdle();
+  }
+
   return {
     dispose() {
       // FL15: flush any pending draft before tearing down so `frame.js`'s `pagehide` -> `dispose()`
@@ -1961,6 +1975,7 @@ export async function mountEditor(opts: {
       doc.removeEventListener("pointerdown", onDocPointerDown);
       win?.removeEventListener("keydown", onKeyDown);
       win?.removeEventListener("blur", onBlur);
+      win?.removeEventListener("focus", onWinFocus);
       doc.removeEventListener("visibilitychange", onVisibilityChange);
       win?.removeEventListener("pagehide", onPageHide);
       mq?.removeEventListener("change", onMqChange);

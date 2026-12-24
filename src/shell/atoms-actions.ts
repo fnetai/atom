@@ -1,21 +1,21 @@
 // MK1, MK2, MK7, MK8, MK11: single shared actions module for Atoms.
 // One list of actions, one permission resolver, one multi-select store, one menu/dialog controller,
 // and one Bin/Undo executor — used by all three doors (right click, touch long press, "…"),
-// keyboard shortcuts (F2, Backspace with 500 ms focus-return guard), and the Information panel.
+// keyboard shortcuts (F2, ⌘⌫ on Mac / Delete elsewhere with 500 ms focus-return guard), and the Information panel.
 
 import { signal } from "@preact/signals";
-import { addressOf, go, here } from "./address";
+import { addressOf, go } from "./address";
 import { announce, asShown, binToast, onSignOutClean, plainShown } from "./announce";
 import { ensureFolderLoaded, openAtom, openContentMode, selectAtom } from "./atoms-store";
 import {
   can,
   changeable,
   duplicateAtom,
+  focusRow,
   moveInto,
   moveToBin,
   tell,
   undoBin,
-  type Failure,
 } from "./changing";
 import { isFolder, isProtectedFolder, readable } from "./kinds";
 import { nameOf } from "./names";
@@ -74,7 +74,18 @@ export const atomMenu = signal<AtomMenuState | null>(null);
 /** Active modal sheet triggered by any action door. */
 export const actionDialog = signal<ActionDialogState | null>(null);
 
-// ---- Backspace 500 ms focus-return guard (Draft 7, MK11) ----
+// ---- Platform shortcut helpers & focus-return guard (MK11) ----
+
+/** True on Apple platforms where Move to Bin uses ⌘⌫ instead of Delete. */
+export function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+}
+
+/** Machine-appropriate shortcut hint for Move to Bin in menus. */
+export function binShortcutLabel(): string {
+  return isMacPlatform() ? "⌘⌫" : "Del";
+}
 
 const BACKSPACE_GUARD_MS = 500;
 let lastContainerFocusAt = 0;
@@ -102,8 +113,9 @@ export function clearSelection(): void {
 /** Toggles `atom.id` in multi-select (Cmd/Ctrl+Click or Phone select checkbox). */
 export function toggleMultiSelect(atom: AtomSeen, currentChosenId?: string | null): void {
   const next = new Set(selectedIds.value);
-  if (next.size === 0 && currentChosenId && currentChosenId !== atom.id) {
-    next.add(currentChosenId);
+  const current = chosenId.value ?? currentChosenId;
+  if (next.size === 0 && current && current !== atom.id) {
+    next.add(current);
   }
   if (next.has(atom.id)) {
     next.delete(atom.id);
@@ -153,6 +165,12 @@ export function closeAtomMenu(restoreFocus = false): void {
   if (restoreFocus && prev?.returnFocus && prev.returnFocus.isConnected) {
     prev.returnFocus.focus({ preventScroll: true });
   }
+}
+
+/** True when the floating action menu is currently open for `id`. */
+export function isMenuOpenFor(id: string): boolean {
+  const m = atomMenu.value;
+  return m !== null && m.targets.some(t => t.atom.id === id);
 }
 
 // ---- Undo toast timer (cleaned up on sign-out, DI14) ----
@@ -286,7 +304,7 @@ export async function resolveActionsForTargets(
     if (caps.canBin) {
       groups.push({
         id: "danger",
-        items: [{ id: "bin", label: "Move to Bin", shortcut: shortcuts ? "⌫" : undefined, danger: true }],
+        items: [{ id: "bin", label: "Move to Bin", shortcut: shortcuts ? binShortcutLabel() : undefined, danger: true }],
       });
     }
     return groups;
@@ -305,7 +323,7 @@ export async function resolveActionsForTargets(
   if (allBin) {
     groups.push({
       id: "danger",
-      items: [{ id: "bin", label: "Move to Bin", shortcut: shortcuts ? "⌫" : undefined, danger: true }],
+      items: [{ id: "bin", label: "Move to Bin", shortcut: shortcuts ? binShortcutLabel() : undefined, danger: true }],
     });
   }
   return groups;
@@ -429,6 +447,7 @@ export async function executeMoveToBin(targets: readonly AtomActionTarget[]): Pr
 
   const binned: Array<{ binId: string; name: string; parentId: string | null }> = [];
   const failures: string[] = [];
+  let steppedUpTarget: AtomActionTarget | null = null;
 
   for (const target of targets) {
     const parentId = target.path.at(-2)?.id ?? target.atom.parent_id ?? null;
@@ -436,6 +455,9 @@ export async function executeMoveToBin(targets: readonly AtomActionTarget[]): Pr
     if ("bin" in res) {
       binned.push({ binId: res.bin, name: nameOf(target.atom), parentId });
       tell({ kind: "deleted", id: target.atom.id, from: parentId ?? "" });
+      if (targets.length === 1 && location.pathname === addressOf({ place: "atoms", id: target.atom.id })) {
+        steppedUpTarget = target;
+      }
     } else if ("fallbackPermanent" in res) {
       if (targets.length === 1) {
         clearSelection();
@@ -449,6 +471,20 @@ export async function executeMoveToBin(targets: readonly AtomActionTarget[]): Pr
   }
 
   clearSelection();
+  if (steppedUpTarget !== null) {
+    const parent = steppedUpTarget.path.at(-2) ?? null;
+    const parentTarget = { place: "atoms" as const, id: parent?.id ?? null };
+    const { stepUpFromGone } = await import("./address-routes");
+    stepUpFromGone(
+      parentTarget,
+      addressOf({ place: "atoms", id: steppedUpTarget.atom.id }),
+      `${plainShown(nameOf(steppedUpTarget.atom))} moved to the Bin.`,
+      steppedUpTarget.path.slice(0, -1) as AtomSeen[],
+    );
+  } else if (binned.length > 0) {
+    // MK9: keep keyboard focus on the surviving neighbour row (or the pane when the folder is now empty), never body.
+    focusRow(chosenId.value, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+  }
   if (binned.length > 0) {
     showBinToast(binned);
   }
@@ -494,9 +530,11 @@ export async function executeUndoBin(): Promise<void> {
         ? `Restored “${asShown(nameOf(lastAtom))}”.`
         : `Restored ${restoredCount} items.`;
     announce(msg);
-    if (restoredCount === 1 && lastAtom !== null) {
+    if (lastAtom !== null) {
       chosenId.value = lastAtom.id;
       chosenAtom.value = lastAtom;
+      // MK9: return keyboard focus directly to the restored row once the list draws it.
+      focusRow(lastAtom.id, ".explorer-tree-pane, [data-main], .main .top-bar-title");
     }
   } else if (failures.length > 0) {
     notice.value = { text: `Could not undo: ${failures.join(" · ")}`, tone: "failure" };
@@ -546,20 +584,23 @@ export async function runAtomAction(
 }
 
 /**
- * Keyboard handler for `F2` (Rename) and `Backspace` (Move to Bin, guarded 500 ms after focus return).
+ * Keyboard handler for `F2` (Rename) and Move to Bin (`⌘⌫` on Apple platforms, `Delete` elsewhere,
+ * guarded 500 ms after focus return; plain `Backspace` does nothing; key repeat is ignored).
  * Returns true if the shortcut was consumed.
  */
 export function handleAtomsActionKey(
   ev: KeyboardEvent,
   targets: readonly AtomActionTarget[],
 ): boolean {
-  if (ev.defaultPrevented || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return false;
+  if (ev.defaultPrevented || ev.repeat) return false;
   if (targets.length === 0) return false;
   const el = ev.target as HTMLElement | null;
   if (el !== null && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return false;
   if (document.querySelector("dialog[open]") !== null) return false;
 
-  if (ev.key === "F2" && targets.length === 1) {
+  const noMods = !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
+
+  if (noMods && ev.key === "F2" && targets.length === 1) {
     const t = targets[0]!;
     if (!changeable(t.path) || isProtectedFolder(t.atom, t.path.at(-2))) return false;
     ev.preventDefault();
@@ -569,7 +610,11 @@ export function handleAtomsActionKey(
     return true;
   }
 
-  if (ev.key === "Backspace") {
+  const isBinKey = isMacPlatform()
+    ? ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && ev.key === "Backspace"
+    : noMods && ev.key === "Delete";
+
+  if (isBinKey) {
     if (isBackspaceGuarded()) return false;
     const eligible = targets.filter(t => changeable(t.path) && !isProtectedFolder(t.atom, t.path.at(-2)));
     if (eligible.length !== targets.length) return false;
@@ -582,7 +627,7 @@ export function handleAtomsActionKey(
     return true;
   }
 
-  if (ev.key === "Escape" && selectedIds.value.size > 0) {
+  if (noMods && ev.key === "Escape" && selectedIds.value.size > 0) {
     ev.preventDefault();
     clearSelection();
     return true;
@@ -607,6 +652,9 @@ export function resolveTargetPath(atom: AtomSeen, parentPath: readonly AtomSeen[
 let lpTimer: ReturnType<typeof setTimeout> | null = null;
 let lpStart: { x: number; y: number } | null = null;
 let lpFired = false;
+let lpOpenedAt = 0;
+
+const LP_BACKDROP_GUARD_MS = 650;
 
 export function cancelLongPress(): void {
   if (lpTimer !== null) {
@@ -627,6 +675,7 @@ export function startLongPress(ev: TouchEvent, onFire: (x: number, y: number) =>
   lpTimer = setTimeout(() => {
     lpTimer = null;
     lpFired = true;
+    lpOpenedAt = Date.now();
     onFire(x, y);
   }, 500);
 }
@@ -639,8 +688,12 @@ export function moveLongPress(ev: TouchEvent): void {
   }
 }
 
-export function endLongPress(): void {
+export function endLongPress(ev?: TouchEvent): void {
   cancelLongPress();
+  // Prevent the browser from generating a trailing synthetic click on finger lift after long press opened the menu.
+  if (lpFired && ev !== undefined && ev.cancelable) {
+    ev.preventDefault();
+  }
 }
 
 export function consumeLongPress(): boolean {
@@ -649,11 +702,17 @@ export function consumeLongPress(): boolean {
   return true;
 }
 
+/** True briefly after a touch long press opened a menu so lifting the finger never dismisses it via backdrop click. */
+export function shouldIgnoreMenuBackdropClick(): boolean {
+  return Date.now() - lpOpenedAt < LP_BACKDROP_GUARD_MS;
+}
+
 // Clear all action/menu/selection state cleanly on sign-out (SC3, DI14).
 onSignOutClean(() => {
   clearBinToastTimer();
   cancelLongPress();
   lpFired = false;
+  lpOpenedAt = 0;
   selectedIds.value = new Set();
   selectionAnchorId.value = null;
   phoneSelectMode.value = false;

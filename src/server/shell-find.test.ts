@@ -161,8 +161,8 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
 
     // ARIA combobox + listbox + options structure (and background shell marked inert).
-    // FL4/FL14/FL16: wait for passive admin Vault check in ⌘K Places so optionCount includes Vault + built-in @avioos/editor deterministically.
-    expect(await page!.until(`document.querySelectorAll('#find-listbox [role="option"]').length === 9`)).toBe(true);
+    // FL4/FL14/FL16/MK7: wait for passive admin Vault check in ⌘K Places so optionCount includes Bin + Vault + built-in @avioos/editor deterministically.
+    expect(await page!.until(`document.querySelectorAll('#find-listbox [role="option"]').length === 10`)).toBe(true);
     const aria = await page!.evaluate<{
       dialogRole: string | null;
       modal: string | null;
@@ -207,7 +207,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       controls: "find-listbox",
       activeId: "find-opt-place:home",
       listboxRole: "listbox",
-      optionCount: 9, // Home, Waiting, My Atoms, Atoms, Sites, Activity, Vault + built-in @avioos/editor + viewer app
+      optionCount: 10, // Home, Waiting, My Atoms, Atoms, Sites, Activity, Vault + built-in @avioos/editor + viewer app
       firstSelected: "true",
       secondSelected: "false",
       focused: true,
@@ -429,10 +429,11 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     await key("ArrowDown"); // 1 Waiting
     await key("ArrowDown"); // 2 My Atoms
     await key("ArrowDown"); // 3 Atoms
-    await key("ArrowDown"); // 4 Sites
+    await key("ArrowDown"); // 4 Bin
+    await key("ArrowDown"); // 5 Sites
     expect(await page!.evaluate<string>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBe("find-opt-place:sites");
-    await key("ArrowDown"); // 5 viewer
-    await key("ArrowUp"); // back to 4 Sites
+    await key("ArrowDown"); // 6 Activity
+    await key("ArrowUp"); // back to 5 Sites
     expect(await page!.evaluate<string>(`document.querySelector(".find-input").getAttribute("aria-activedescendant")`)).toBe("find-opt-place:sites");
     await key("Enter");
     expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/sites"`)).toBe(true);

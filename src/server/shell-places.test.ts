@@ -144,8 +144,8 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
   test("UX9, FL2: System roots are hidden by default and revealed per-user via More / ⌘⇧. / You toggle, showing all five seed roots in order", async () => {
     await wide();
     await visit("root", "/atoms");
-    // FL2: by default show_system_atoms is false, so root sees My Atoms + Family and NO System heading.
-    expect(await page!.until(`[...document.querySelectorAll(".first-level .col-row-name")].map(t => t.textContent).join(",") === "My Atoms,Family"`)).toBe(true);
+    // FL2, MK7: by default show_system_atoms is false, so root sees My Atoms + Family + Bin and NO System heading.
+    expect(await page!.until(`[...document.querySelectorAll(".first-level .col-row-name")].map(t => t.textContent).join(",") === "My Atoms,Family,Bin"`)).toBe(true);
     expect(await page!.evaluate<boolean>(`!document.querySelector(".first-level .section-heading")`)).toBe(true);
     // Toggle "Show system atoms" via Columns TopBar More button.
     expect(await page!.press("More")).toBe(true);
@@ -158,8 +158,9 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     expect(system.sort()).toEqual(["gateway", "registry", "system", "triggers", "user.directories"]);
     const first = await rows(".column");
     expect(first.slice(0, 2)).toEqual(["My Atoms", "Family"]);
+    expect(first.at(-1)).toBe("Bin");
     // FL4: duplicate standalone Vault row under System is removed; Vault lives once at system/vault.
-    expect(first.slice(2)).toEqual(roots.atoms.filter(root => root.urn !== null && seeded.includes(root.urn)).map(root => root.name));
+    expect(first.slice(2, -1)).toEqual(roots.atoms.filter(root => root.urn !== null && seeded.includes(root.urn)).map(root => root.name));
     expect(first).not.toContain("Vault");
     // Three of the five are not marked system, and are under System all the same; all five have a folder's sign and a chevron.
     expect(await Promise.all(["gateway", "registry", "triggers"].map(async urn => (await atom!.kernel.byUrn(urn))!.system))).toEqual([false, false, false]);
@@ -180,9 +181,9 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     await page!.go(`${origin}/atoms/${(await atom!.kernel.byUrn("system"))!.id}`);
     expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "rbac")`)).toBe(true);
     expect(await page!.evaluate<string>(`document.querySelector(".crumbs")?.textContent ?? ""`)).toContain("Atoms");
-    // One who lists the registry and may not get it: it is in the personal/shared group, with its icon; System hidden until toggled on.
+    // One who lists the registry and may not get it: it is in the personal/shared group, with its icon; System hidden until toggled on; Bin last.
     await visit("lister", "/atoms");
-    expect(await page!.until(`[...document.querySelectorAll(".first-level .col-row-name")].map(t => t.textContent).join(",") === "registry"`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll(".first-level .col-row-name")].map(t => t.textContent).join(",") === "registry,Bin"`)).toBe(true);
     expect(await page!.press("More")).toBe(true);
     expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Show system atoms")`)).toBe(true);
     expect(await page!.press("Show system atoms")).toBe(true);
@@ -207,10 +208,10 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.evaluate<number>("history.length")).toBe(length + 1);
       await page!.go(`${origin}/atoms/${directory}`);
       expect(await page!.until(`location.pathname === "/atoms" && document.querySelector(".phone-folder-title")?.textContent?.trim() === "My Atoms"`)).toBe(true);
-      // A root shared with the person: the first level, My Atoms and the root, and no System.
+      // A root shared with the person: the first level, My Atoms and the root (plus Bin last), and no System.
       await visit("sharer", "/atoms");
-      expect(await page!.until(`document.querySelectorAll(".phone-atom-name").length === 2`)).toBe(true);
-      expect(await rows()).toEqual(["My Atoms", "Family"]);
+      expect(await page!.until(`document.querySelectorAll(".phone-atom-name").length === 3`)).toBe(true);
+      expect(await rows()).toEqual(["My Atoms", "Family", "Bin"]);
       expect(await page!.evaluate<boolean>(`!document.querySelector(".section-heading")`)).toBe(true);
       // An atom in one's own directory, opened from a link: drawn from My Atoms, nothing above it asked.
       await visit("user", `/atoms/${ids.trip}`);

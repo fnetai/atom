@@ -32,6 +32,7 @@ import {
   consumeLongPress,
   endLongPress,
   handleAtomsActionKey,
+  isMenuOpenFor,
   isMultiSelected,
   moveLongPress,
   noteAtomsContainerFocus,
@@ -107,7 +108,7 @@ export function AtomsList() {
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.defaultPrevented || event.altKey || event.ctrlKey) return;
     const target = event.target as HTMLElement | null;
     const row = target?.closest<HTMLElement>("[data-list-id]");
     if (row === null || row === undefined) return;
@@ -115,6 +116,11 @@ export function AtomsList() {
     const idx = atoms.findIndex(a => a.id === id);
     if (idx === -1) return;
     const cur = atoms[idx]!;
+    if (event.metaKey) {
+      const targets = targetsForAction(cur, atoms, a => [...path, a]);
+      handleAtomsActionKey(event, targets);
+      return;
+    }
 
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -293,6 +299,7 @@ export function AtomsList() {
               renderRow={(atom: AtomSeen, idx: number) => {
                 const multi = isMultiSelected(atom.id);
                 const selected = selSet.size > 0 ? multi : activeId === atom.id;
+                const menuOpen = isMenuOpenFor(atom.id);
                 const roving = idx === activeIdx || (activeIdx === -1 && idx === 0);
                 const isDir = isFolder(atom);
                 const when = atom.updated_at ? saidWhenFully(atom.updated_at) : "";
@@ -309,7 +316,7 @@ export function AtomsList() {
                 };
                 return (
                   <div
-                    class={selected ? "atoms-list-row selected" : "atoms-list-row"}
+                    class={`atoms-list-row${selected ? " selected" : ""}${menuOpen ? " menu-open" : ""}`}
                     role="row"
                     aria-rowindex={idx + 2}
                     aria-selected={selected ? "true" : "false"}

@@ -35,6 +35,7 @@ import {
   consumeLongPress,
   endLongPress,
   handleAtomsActionKey,
+  isMenuOpenFor,
   isMultiSelected,
   moveLongPress,
   noteAtomsContainerFocus,
@@ -291,7 +292,7 @@ export function AtomsExplorer() {
   };
 
   const onTreeKeyDown = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.defaultPrevented || event.altKey || event.ctrlKey) return;
     const target = event.target as HTMLElement | null;
     const item = target?.closest<HTMLElement>("[data-tree-id]");
     if (item === null || item === undefined) return;
@@ -299,6 +300,13 @@ export function AtomsExplorer() {
     const idx = nodes.findIndex(n => n.kind === "atom" && n.atom.id === id);
     if (idx === -1) return;
     const cur = nodes[idx] as TreeAtomNode;
+    if (event.metaKey) {
+      const orderedAtoms = atomEntries.map(n => n.atom);
+      const pathFor = (a: AtomSeen) => atomEntries.find(n => n.atom.id === a.id)?.path ?? cur.path;
+      const targets = targetsForAction(cur.atom, orderedAtoms, pathFor);
+      handleAtomsActionKey(event, targets);
+      return;
+    }
 
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -585,6 +593,7 @@ export function AtomsExplorer() {
                   }
                   const multi = isMultiSelected(node.atom.id);
                   const selected = selCount > 0 ? multi : activeId === node.atom.id;
+                  const menuOpen = isMenuOpenFor(node.atom.id);
                   const roving = idx === activeIdx || (activeIdx === -1 && idx === 0);
                   const underUserDirs = node.parent?.urn === "userdirs";
                   const openRowMenu = (anchor: { x: number; y: number } | { el: HTMLElement }, returnFocus: HTMLElement | null) => {
@@ -597,7 +606,7 @@ export function AtomsExplorer() {
                   };
                   return (
                     <div
-                      class={selected ? "tree-row selected" : "tree-row"}
+                      class={`tree-row${selected ? " selected" : ""}${menuOpen ? " menu-open" : ""}`}
                       role="treeitem"
                       tabIndex={roving ? 0 : -1}
                       aria-level={node.level}

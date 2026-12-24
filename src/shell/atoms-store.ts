@@ -128,6 +128,8 @@ export function showTooManySortNotice(entry: FolderEntry | null | undefined, ord
 
 const folderMap = new Map<string, FolderEntry>();
 const folderGen = new Map<string, number>();
+const folderLoadPromises = new Map<string, Promise<void>>();
+const folderMorePromises = new Map<string, Promise<void>>();
 let storeGen = 0;
 let draftsLoaded = false;
 let draftsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -223,6 +225,9 @@ export function resetAtomsStore(): void {
   }
   folderMap.clear();
   folderGen.clear();
+  folderLoadPromises.clear();
+  folderMorePromises.clear();
+  locateTargetKey = null;
   expandedIds.value = new Set();
   watchedFolderIds.value = [];
   treeFolded.value = false;
@@ -348,6 +353,7 @@ export function syncChosenFromCache(): AtomSeen | null {
 }
 
 let locateChosenSeq = 0;
+let locateTargetKey: string | null = null;
 
 /**
  * When `targetId` is chosen (e.g., restored from history on reload, or opened via direct link
@@ -364,7 +370,10 @@ export async function ensureChosenInFolder(folderId: string, targetId: string): 
     syncChosenFromCache();
     return;
   }
+  const key = `${folderId}:${targetId}`;
+  if (locateTargetKey === key && searchingChosen.value === targetId) return;
   const mySeq = ++locateChosenSeq;
+  locateTargetKey = key;
   const myStoreGen = storeGen;
   searchingChosen.value = targetId;
 
@@ -412,11 +421,18 @@ export async function ensureChosenInFolder(folderId: string, targetId: string): 
       if (entry.next === null || entry.pagesLoaded >= SORT_MAX_PAGES || entry.failed !== null || entry.moreError !== null) {
         break;
       }
+      const prevPages = entry.pagesLoaded;
+      const prevNext = entry.next;
       await loadMoreFolder(folderId);
+      const after = folderMap.get(folderId);
+      if (after === undefined || (after.pagesLoaded === prevPages && after.next === prevNext)) {
+        break;
+      }
     }
   } finally {
-    if (locateChosenSeq === mySeq && searchingChosen.value === targetId) {
-      searchingChosen.value = null;
+    if (locateChosenSeq === mySeq) {
+      if (locateTargetKey === key) locateTargetKey = null;
+      if (searchingChosen.value === targetId) searchingChosen.value = null;
     }
   }
 }
@@ -425,182 +441,205 @@ type ChildrenPage = { atoms: AtomSeen[]; next: string | null; error?: string };
 
 /**
  * Loads page 1 (or up to 10 pages when sorting by Changed/Kind) of `folderId` using `?fields=light`.
- * Never fetches `doc` or `config` for any list.
+ * Never fetches `doc` or `config` for any list. Awaits any already-running load for `folderId`.
  */
-export async function ensureFolderLoaded(folderId: string, force = false): Promise<void> {
+export function ensureFolderLoaded(folderId: string, force = false): Promise<void> {
   const existing = folderMap.get(folderId);
   const needsSortAll = needsClientSort(atomsOrder.value);
-  if (!force && existing !== undefined) {
-    if (existing.loading || existing.loadingSort) return;
-    if (existing.failed === null) {
-      if (!needsSortAll || existing.sortLoaded || existing.next === null || existing.tooManyForSort) return;
+  if (!force) {
+    const running = folderLoadPromises.get(folderId);
+    if (running !== undefined) return running;
+    if (existing !== undefined && existing.failed === null) {
+      if (!needsSortAll || existing.sortLoaded || existing.next === null || existing.tooManyForSort) {
+        return Promise.resolve();
+      }
     }
   }
   const myStoreGen = storeGen;
   const myGen = (folderGen.get(folderId) ?? 0) + 1;
   folderGen.set(folderId, myGen);
 
-  if (needsSortAll) {
-    // Fetch up to 10 light pages sequentially, showing Waiting after 100 ms, then commit once.
-    const baseEntry: FolderEntry = existing ?? {
-      atoms: [],
-      next: null,
-      loading: true,
-      loadingSort: true,
-      loadingMore: false,
-      moreError: null,
-      failed: null,
-      tooManyForSort: false,
-      pagesLoaded: 0,
-      sortLoaded: false,
-    };
-    folderMap.set(folderId, { ...baseEntry, loadingSort: true, failed: null, moreError: null });
-    bumpFolders();
+  const task = (async () => {
+    if (needsSortAll) {
+      // Fetch up to 10 light pages sequentially, showing Waiting after 100 ms, then commit once.
+      const baseEntry: FolderEntry = existing ?? {
+        atoms: [],
+        next: null,
+        loading: true,
+        loadingSort: true,
+        loadingMore: false,
+        moreError: null,
+        failed: null,
+        tooManyForSort: false,
+        pagesLoaded: 0,
+        sortLoaded: false,
+      };
+      folderMap.set(folderId, { ...baseEntry, loadingSort: true, failed: null, moreError: null });
+      bumpFolders();
 
-    const collected: AtomSeen[] = [];
-    const seen = new Set<string>();
-    let cursor: string | null = null;
-    let nextCursor: string | null = null;
-    let pages = 0;
-    for (let page = 0; page < SORT_MAX_PAGES; page++) {
-      const url: string =
-        cursor === null
-          ? `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light`
-          : `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light&after=${encodeURIComponent(cursor)}`;
-      const res = await api<ChildrenPage>(url);
-      if (storeGen !== myStoreGen || folderGen.get(folderId) !== myGen) return;
-      if (!res.ok || res.data === null) {
-        folderMap.set(folderId, {
-          ...baseEntry,
-          loading: false,
-          loadingSort: false,
-          failed: said(res.data?.error),
-        });
-        bumpFolders();
-        return;
-      }
-      pages++;
-      for (const atom of res.data.atoms) {
-        if (!seen.has(atom.id)) {
-          seen.add(atom.id);
-          collected.push(atom);
+      const collected: AtomSeen[] = [];
+      const seen = new Set<string>();
+      let cursor: string | null = null;
+      let nextCursor: string | null = null;
+      let pages = 0;
+      for (let page = 0; page < SORT_MAX_PAGES; page++) {
+        const url: string =
+          cursor === null
+            ? `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light`
+            : `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light&after=${encodeURIComponent(cursor)}`;
+        const res = await api<ChildrenPage>(url);
+        if (storeGen !== myStoreGen || folderGen.get(folderId) !== myGen) return;
+        if (!res.ok || res.data === null) {
+          folderMap.set(folderId, {
+            ...baseEntry,
+            loading: false,
+            loadingSort: false,
+            failed: said(res.data?.error),
+          });
+          bumpFolders();
+          return;
         }
+        pages++;
+        for (const atom of res.data.atoms) {
+          if (!seen.has(atom.id)) {
+            seen.add(atom.id);
+            collected.push(atom);
+          }
+        }
+        nextCursor = res.data.next;
+        if (nextCursor === null || collected.length >= SORT_CAP_ATOMS) break;
+        cursor = nextCursor;
       }
-      nextCursor = res.data.next;
-      if (nextCursor === null || collected.length >= SORT_CAP_ATOMS) break;
-      cursor = nextCursor;
+      const tooMany = nextCursor !== null;
+      const entry: FolderEntry = {
+        atoms: collected,
+        next: nextCursor,
+        loading: false,
+        loadingSort: false,
+        loadingMore: false,
+        moreError: null,
+        failed: null,
+        tooManyForSort: tooMany,
+        pagesLoaded: pages,
+        sortLoaded: true,
+      };
+      putFolderEntry(folderId, entry);
+      listedOf.set(folderId, collected);
+      bumpFolders();
+      syncChosenFromCache();
+      return;
     }
-    const tooMany = nextCursor !== null;
-    const entry: FolderEntry = {
-      atoms: collected,
-      next: nextCursor,
-      loading: false,
+
+    putFolderEntry(folderId, {
+      atoms: existing?.atoms ?? [],
+      next: existing?.next ?? null,
+      loading: existing === undefined || force,
       loadingSort: false,
       loadingMore: false,
       moreError: null,
       failed: null,
-      tooManyForSort: tooMany,
-      pagesLoaded: pages,
-      sortLoaded: true,
-    };
-    putFolderEntry(folderId, entry);
-    listedOf.set(folderId, collected);
-    bumpFolders();
-    syncChosenFromCache();
-    return;
-  }
-
-  putFolderEntry(folderId, {
-    atoms: existing?.atoms ?? [],
-    next: existing?.next ?? null,
-    loading: existing === undefined || force,
-    loadingSort: false,
-    loadingMore: false,
-    moreError: null,
-    failed: null,
-    tooManyForSort: false,
-    pagesLoaded: 0,
-    sortLoaded: false,
-  });
-  bumpFolders();
-
-  const res = await api<ChildrenPage>(`/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light`);
-  if (storeGen !== myStoreGen || folderGen.get(folderId) !== myGen) return;
-  if (!res.ok || res.data === null) {
-    putFolderEntry(folderId, {
-      atoms: [],
-      next: null,
-      loading: false,
-      loadingSort: false,
-      loadingMore: false,
-      moreError: null,
-      failed: said(res.data?.error),
       tooManyForSort: false,
       pagesLoaded: 0,
       sortLoaded: false,
     });
     bumpFolders();
-    return;
-  }
-  const entry: FolderEntry = {
-    atoms: res.data.atoms,
-    next: res.data.next,
-    loading: false,
-    loadingSort: false,
-    loadingMore: false,
-    moreError: null,
-    failed: null,
-    tooManyForSort: false,
-    pagesLoaded: 1,
-    sortLoaded: res.data.next === null,
-  };
-  folderMap.set(folderId, entry);
-  listedOf.set(folderId, entry.atoms);
-  bumpFolders();
-  syncChosenFromCache();
+
+    const res = await api<ChildrenPage>(`/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light`);
+    if (storeGen !== myStoreGen || folderGen.get(folderId) !== myGen) return;
+    if (!res.ok || res.data === null) {
+      putFolderEntry(folderId, {
+        atoms: [],
+        next: null,
+        loading: false,
+        loadingSort: false,
+        loadingMore: false,
+        moreError: null,
+        failed: said(res.data?.error),
+        tooManyForSort: false,
+        pagesLoaded: 0,
+        sortLoaded: false,
+      });
+      bumpFolders();
+      return;
+    }
+    const entry: FolderEntry = {
+      atoms: res.data.atoms,
+      next: res.data.next,
+      loading: false,
+      loadingSort: false,
+      loadingMore: false,
+      moreError: null,
+      failed: null,
+      tooManyForSort: false,
+      pagesLoaded: 1,
+      sortLoaded: res.data.next === null,
+    };
+    folderMap.set(folderId, entry);
+    listedOf.set(folderId, entry.atoms);
+    bumpFolders();
+    syncChosenFromCache();
+  })().finally(() => {
+    if (folderLoadPromises.get(folderId) === task) folderLoadPromises.delete(folderId);
+  });
+
+  folderLoadPromises.set(folderId, task);
+  return task;
 }
 
-/** Loads the next light page for `folderId` (called automatically on scroll near bottom or Load more). */
+/** Loads the next light page for `folderId` (called automatically on scroll near bottom or Load more). Awaits any running load first. */
 export async function loadMoreFolder(folderId: string): Promise<void> {
+  const runningLoad = folderLoadPromises.get(folderId);
+  if (runningLoad !== undefined) await runningLoad;
+  const runningMore = folderMorePromises.get(folderId);
+  if (runningMore !== undefined) return runningMore;
+
   const cur = folderMap.get(folderId);
   if (cur === undefined || cur.loading || cur.loadingSort || cur.loadingMore || cur.next === null) return;
   const cursor = cur.next;
   const myStoreGen = storeGen;
   const myGen = folderGen.get(folderId) ?? 0;
-  folderMap.set(folderId, { ...cur, loadingMore: true, moreError: null });
-  bumpFolders();
 
-  const res = await api<ChildrenPage>(
-    `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light&after=${encodeURIComponent(cursor)}`,
-  );
-  if (storeGen !== myStoreGen || (folderGen.get(folderId) ?? 0) !== myGen) return;
-  const latest = folderMap.get(folderId);
-  if (latest === undefined) return;
-  if (!res.ok || res.data === null) {
-    folderMap.set(folderId, { ...latest, loadingMore: false, moreError: said(res.data?.error) });
+  const task = (async () => {
+    folderMap.set(folderId, { ...cur, loadingMore: true, moreError: null });
     bumpFolders();
-    return;
-  }
-  const seen = new Set(latest.atoms.map(a => a.id));
-  const added = res.data.atoms.filter(a => !seen.has(a.id));
-  const merged = [...latest.atoms, ...added].sort(compareByCodePoint);
-  const nextCursor = res.data.next;
-  // Never flag tooManyForSort when merely paging in native Name ascending order.
-  const wantSort = needsClientSort(atomsOrder.value);
-  const tooMany = wantSort ? latest.tooManyForSort || (merged.length >= SORT_CAP_ATOMS && nextCursor !== null) : false;
-  folderMap.set(folderId, {
-    ...latest,
-    atoms: merged,
-    next: nextCursor,
-    loadingMore: false,
-    moreError: null,
-    pagesLoaded: latest.pagesLoaded + 1,
-    tooManyForSort: tooMany,
-    sortLoaded: nextCursor === null || tooMany,
+
+    const res = await api<ChildrenPage>(
+      `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light&after=${encodeURIComponent(cursor)}`,
+    );
+    if (storeGen !== myStoreGen || (folderGen.get(folderId) ?? 0) !== myGen) return;
+    const latest = folderMap.get(folderId);
+    if (latest === undefined) return;
+    if (!res.ok || res.data === null) {
+      folderMap.set(folderId, { ...latest, loadingMore: false, moreError: said(res.data?.error) });
+      bumpFolders();
+      return;
+    }
+    const seen = new Set(latest.atoms.map(a => a.id));
+    const added = res.data.atoms.filter(a => !seen.has(a.id));
+    const merged = [...latest.atoms, ...added].sort(compareByCodePoint);
+    const nextCursor = res.data.next;
+    // Never flag tooManyForSort when merely paging in native Name ascending order.
+    const wantSort = needsClientSort(atomsOrder.value);
+    const tooMany = wantSort ? latest.tooManyForSort || (merged.length >= SORT_CAP_ATOMS && nextCursor !== null) : false;
+    folderMap.set(folderId, {
+      ...latest,
+      atoms: merged,
+      next: nextCursor,
+      loadingMore: false,
+      moreError: null,
+      pagesLoaded: latest.pagesLoaded + 1,
+      tooManyForSort: tooMany,
+      sortLoaded: nextCursor === null || tooMany,
+    });
+    listedOf.set(folderId, merged);
+    bumpFolders();
+    syncChosenFromCache();
+  })().finally(() => {
+    if (folderMorePromises.get(folderId) === task) folderMorePromises.delete(folderId);
   });
-  listedOf.set(folderId, merged);
-  bumpFolders();
-  syncChosenFromCache();
+
+  folderMorePromises.set(folderId, task);
+  return task;
 }
 
 /** Re-checks loaded folders when the user changes sort order (fetching up to 1,000 items for any order other than Name ascending). */

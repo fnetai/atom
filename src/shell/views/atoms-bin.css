@@ -127,6 +127,47 @@
   outline-offset: calc(-1 * var(--focus-ring));
 }
 
+.atoms-bin-dots {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--toolbar-control);
+  min-height: var(--toolbar-control);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--soft);
+  cursor: pointer;
+}
+
+.atoms-bin-dots:hover:not(:disabled),
+.atoms-bin-row.menu-open .atoms-bin-dots {
+  background: var(--selected);
+  color: var(--ink);
+}
+
+.atoms-bin-dots:disabled {
+  opacity: var(--disabled);
+  cursor: default;
+}
+
+.atoms-bin-dots:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+
+@media (hover: none), (pointer: coarse) {
+  .atoms-bin-btn {
+    min-height: var(--touch);
+  }
+  .atoms-bin-dots {
+    min-width: var(--touch);
+    min-height: var(--touch);
+  }
+}
+
 /* Divider setting Bin apart at the bottom of the first level / Explorer tree */
 .bin-nav-sep {
   height: var(--hairline);

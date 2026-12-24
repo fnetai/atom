@@ -135,15 +135,18 @@ export function Atoms() {
     }
   }, [path]);
 
-  // Keep `chosenAtom` in sync when `chosenId` is restored from history or folders arrive;
-  // if `chosenId` lies past page 1, page forward up to 10 pages and fetch it directly so Explorer opens it immediately.
+  // Keep `chosenAtom` in sync when `chosenId` is restored from history or folders arrive.
   useEffect(() => {
     syncChosenFromCache();
-    const active = path.at(-1);
-    if (cId !== null && active !== undefined && isFolder(active)) {
-      void ensureChosenInFolder(active.id, cId);
+  }, [cId, fVer]);
+
+  // If `chosenId` lies past page 1, page forward up to 10 pages and fetch it directly so Explorer opens it immediately.
+  const activeFolderId = path.at(-1) !== undefined && isFolder(path.at(-1)!) ? path.at(-1)!.id : null;
+  useEffect(() => {
+    if (cId !== null && activeFolderId !== null) {
+      void ensureChosenInFolder(activeFolderId, cId);
     }
-  }, [cId, fVer, path.at(-1)?.id]);
+  }, [cId, activeFolderId]);
 
   if (seeking.value) {
     return (

@@ -33,6 +33,7 @@ import {
   consumeLongPress,
   endLongPress,
   handleAtomsActionKey,
+  isMenuOpenFor,
   isMultiSelected,
   moveLongPress,
   noteAtomsContainerFocus,
@@ -93,13 +94,18 @@ function ColumnKeyNav(
   parentPath: readonly AtomSeen[],
   rowHeight: number,
 ): void {
-  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.shiftKey) return;
   const row = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-col-id]");
   if (row === null || row === undefined || container === null) return;
   const id = row.dataset.colId;
   const idx = items.findIndex(a => a.id === id);
   if (idx === -1) return;
   const cur = items[idx]!;
+  if (event.metaKey) {
+    const targets = targetsForAction(cur, items, a => [...parentPath, a]);
+    handleAtomsActionKey(event, targets);
+    return;
+  }
 
   const stepTo = (nextIdx: number) => {
     const target = items[nextIdx];
@@ -483,6 +489,7 @@ function FolderColumn({
             const multi = isMultiSelected(atom.id);
             const isSelected = selectedIds.value.size > 0 ? multi : activeId === atom.id;
             const isAncestor = !isSelected && ancestorInCol?.id === atom.id;
+            const menuOpen = isMenuOpenFor(atom.id);
             const roving = idx === activeIdx || (activeIdx === -1 && idx === 0);
             const dir = isFolder(atom);
             const locked = isProtectedFolder(atom, parent);
@@ -497,50 +504,56 @@ function FolderColumn({
             };
             return (
               <div
-                class={`col-row${isSelected ? " selected" : isAncestor ? " ancestor" : ""}`}
-                role="option"
-                aria-selected={isSelected ? "true" : "false"}
-                aria-posinset={idx + 1}
-                aria-setsize={entry.next !== null ? -1 : items.length}
-                tabIndex={roving ? 0 : -1}
-                data-col-id={atom.id}
-                data-live-id={atom.id}
-                onClick={ev => {
-                  if (consumeLongPress()) return;
-                  if (ev.metaKey || ev.ctrlKey) {
-                    ev.preventDefault();
-                    toggleMultiSelect(atom, activeId);
-                    return;
-                  }
-                  if (ev.shiftKey) {
-                    ev.preventDefault();
-                    selectRange(items, atom);
-                    return;
-                  }
-                  clearSelection();
-                  chooseInColumn(depth, atom, parentPath);
-                }}
+                class={`col-row-wrap${isSelected ? " selected" : isAncestor ? " ancestor" : ""}${menuOpen ? " menu-open" : ""}`}
                 onContextMenu={ev => {
                   ev.preventDefault();
-                  openRowMenu({ x: ev.clientX, y: ev.clientY }, ev.currentTarget as HTMLElement);
+                  openRowMenu({ x: ev.clientX, y: ev.clientY }, ev.currentTarget.querySelector<HTMLElement>(".col-row"));
                 }}
                 onTouchStart={ev => {
-                  const el = ev.currentTarget as HTMLElement;
-                  startLongPress(ev, (x, y) => openRowMenu({ x, y }, el));
+                  const rowEl = ev.currentTarget.querySelector<HTMLElement>(".col-row");
+                  startLongPress(ev, (x, y) => openRowMenu({ x, y }, rowEl));
                 }}
                 onTouchMove={moveLongPress}
                 onTouchEnd={endLongPress}
                 onTouchCancel={endLongPress}
-                onDblClick={() => {
-                  if (!dir) openAtom(atom, parentPath);
-                }}
               >
-                <AtomKindIcon kind={iconKindOf(atom, parent)} />
-                <span class="col-row-name">
-                  <bdi dir="auto">{plainShown(nameOf(atom, underUserDirs))}</bdi>
-                </span>
-                {locked ? <span class="col-row-tag">Protected</span> : null}
-                {isDraft ? <span class="tree-draft">Draft</span> : null}
+                <button
+                  type="button"
+                  class={`col-row${isSelected ? " selected" : isAncestor ? " ancestor" : ""}`}
+                  role="option"
+                  aria-selected={isSelected ? "true" : "false"}
+                  aria-posinset={idx + 1}
+                  aria-setsize={entry.next !== null ? -1 : items.length}
+                  tabIndex={roving ? 0 : -1}
+                  data-col-id={atom.id}
+                  data-live-id={atom.id}
+                  onClick={ev => {
+                    if (consumeLongPress()) return;
+                    if (ev.metaKey || ev.ctrlKey) {
+                      ev.preventDefault();
+                      toggleMultiSelect(atom, activeId);
+                      return;
+                    }
+                    if (ev.shiftKey) {
+                      ev.preventDefault();
+                      selectRange(items, atom);
+                      return;
+                    }
+                    clearSelection();
+                    chooseInColumn(depth, atom, parentPath);
+                  }}
+                  onDblClick={() => {
+                    if (!dir) openAtom(atom, parentPath);
+                  }}
+                >
+                  <AtomKindIcon kind={iconKindOf(atom, parent)} />
+                  <span class="col-row-name">
+                    <bdi dir="auto">{plainShown(nameOf(atom, underUserDirs))}</bdi>
+                  </span>
+                  {locked ? <span class="col-row-tag">Protected</span> : null}
+                  {isDraft ? <span class="tree-draft">Draft</span> : null}
+                  {dir ? <Chevron /> : null}
+                </button>
                 <button
                   type="button"
                   class="row-dots-btn"
@@ -553,7 +566,6 @@ function FolderColumn({
                 >
                   <DotsIcon />
                 </button>
-                {dir ? <Chevron /> : null}
               </div>
             );
           }}
