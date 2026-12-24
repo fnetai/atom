@@ -267,7 +267,7 @@ export function createAskWatchTracker(): AskWatchTracker {
 
     const notifyOwner = (changeNumber: number, ownerId: Id): void => {
       for (const w of asksWatchers) {
-        if (w.user !== ownerId || changeNumber <= w.since) continue;
+        if (w.user !== ownerId || changeNumber <= (w.asksSince ?? w.since)) continue;
         const dirty = dirties.get(w)!;
         if (!dirty.reset) dirty.asks = true;
       }
@@ -282,7 +282,7 @@ export function createAskWatchTracker(): AskWatchTracker {
 
     const notifyFor = async (changeNumber: number, of: readonly string[], cfgA: RunRoles | undefined, cfgB?: RunRoles | undefined): Promise<void> => {
       for (const w of asksWatchers) {
-        if (changeNumber <= w.since) continue;
+        if (changeNumber <= (w.asksSince ?? w.since)) continue;
         const dirty = dirties.get(w)!;
         if (dirty.reset || dirty.asks) continue;
         const conn = conns.get(w)!;

@@ -49,6 +49,10 @@ export interface WatcherTarget {
   gatewayEntries: Map<Id, GatewayTracked>;
   /** Store change number at which this watcher's paths were recorded; skips `change.number <= since`. */
   since: number;
+  /** AS10: optional per-kind watermark for kept `asks: true` across in-place watch updates (defaults to `since`). */
+  asksSince?: number;
+  /** AC6: optional per-kind watermark for kept `activity: true` across in-place watch updates (defaults to `since`). */
+  activitySince?: number;
   /** MC7: when true, `recordWatched`/`stillReadable`/updates require `atom.get` (`system.get`) and never fall back to `atom.list`-only. */
   getOnly?: boolean;
   /** MC7: when true, `atoms` subscriptions notify only for changes/moves/removals/access-loss of the atom itself, never unrelated child edits. */
