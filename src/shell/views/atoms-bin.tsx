@@ -9,7 +9,7 @@ import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
 import { iconKindOf } from "../kinds";
 import { nameOf } from "../names";
-import { openFind, type AtomSeen } from "../state";
+import { me, openFind, type AtomSeen } from "../state";
 import { Banner, Button, Pane, TopBar, Waiting } from "../ui/components";
 import { Crumbs } from "../ui/crumbs";
 import { EmptyView } from "../ui/empty-view";
@@ -241,6 +241,14 @@ export function AtomsBin() {
   const [shared, setShared] = useState<SectionState>(() => initialSection(false));
   const [parentNames, setParentNames] = useState<Record<string, string>>({});
   const fetchedParentsRef = useRef<Set<string>>(new Set());
+  const inflightParentsRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [banner, setBanner] = useState<{ tone: "info" | "failure"; text: string; showAtomId?: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rowMenu, setRowMenu] = useState<{ scope: BinScope; entry: BinEntrySeen; anchorEl: HTMLElement } | null>(null);
@@ -295,32 +303,37 @@ export function AtomsBin() {
   }, []);
 
   // Passively resolve readable original folder names (`from_parent`); unreadable/missing parents stay omitted.
+  // Only leaving the page (or signing out / changing user) may drop an answer — never a second list arriving —
+  // and an id is marked fetched only when its answer is actually kept.
   useEffect(() => {
+    const who = me.value?.id ?? null;
+    if (who === null) return;
     const ids = new Set<string>();
     for (const e of mine.entries) if (e.from_parent) ids.add(e.from_parent);
     for (const e of shared.entries) if (e.from_parent) ids.add(e.from_parent);
-    const missing = [...ids].filter(id => !fetchedParentsRef.current.has(id));
+    const missing = [...ids].filter(id => !fetchedParentsRef.current.has(id) && !inflightParentsRef.current.has(id));
     if (missing.length === 0) return;
-    for (const id of missing) fetchedParentsRef.current.add(id);
-    let gone = false;
+    for (const id of missing) inflightParentsRef.current.add(id);
     void Promise.all(
       missing.map(async id => {
-        const res = await api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(id)}`, { passive: true });
-        return res.ok && res.data !== null ? ([id, nameOf(res.data)] as const) : null;
+        try {
+          const res = await api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(id)}`, { passive: true });
+          return { id, ok: res.ok && res.data !== null, name: res.ok && res.data !== null ? nameOf(res.data) : null, resolved: res.status !== 0 };
+        } finally {
+          inflightParentsRef.current.delete(id);
+        }
       }),
     ).then(results => {
-      if (gone) return;
+      if (!mountedRef.current || me.value?.id !== who) return;
       const updates: Record<string, string> = {};
-      for (const pair of results) {
-        if (pair !== null) updates[pair[0]] = pair[1];
+      for (const item of results) {
+        if (item.resolved) fetchedParentsRef.current.add(item.id);
+        if (item.ok && item.name !== null) updates[item.id] = item.name;
       }
       if (Object.keys(updates).length > 0) {
         setParentNames(prev => ({ ...prev, ...updates }));
       }
     });
-    return () => {
-      gone = true;
-    };
   }, [mine.entries, shared.entries]);
 
   const loadMore = async (scope: BinScope) => {

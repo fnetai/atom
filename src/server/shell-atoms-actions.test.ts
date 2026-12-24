@@ -521,10 +521,43 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${tmp1}?bin=required`)).status).toBe(200);
     expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${ids.sharedFolder}?bin=required`)).status).toBe(200);
 
-    // Visit /atoms/bin -> verify bold "Bin" crumb, sentence, "From Work" vs omitted for orphan, "Restore" + "…" menu for Delete for good, and "Show" link on Restore banner!
-    await page!.go(`${origin}/atoms/bin`);
-    expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 3`)).toBe(true);
-    expect(await page!.until(`[...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Throwaway1.txt"))?.textContent?.includes("From Work") === true`)).toBe(true);
+    // Deterministic regression test for Bin parent-name race: hold GET /api/v1/bin and GET /api/v1/atoms/<work>
+    // so `/api/v1/bin` resolves while the folder-name fetch started by `/api/v1/me/bin` is still in flight.
+    await page!.go(`${origin}/atoms`);
+    expect(await page!.until(`document.querySelector(".atoms-explorer, .atoms-list-pane") !== null`)).toBe(true);
+    await page!.evaluate(`(() => {
+      const orig = window.fetch;
+      window.__binRace = { parentRequested: false, releaseShared: null, releaseParent: null };
+      window.__restoreBinRace = () => { window.fetch = orig; };
+      window.fetch = (input, init) => {
+        const url = typeof input === "string" ? input : input.url;
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "GET" && url.endsWith("/api/v1/bin")) {
+          return new Promise(resolve => { window.__binRace.releaseShared = () => resolve(orig(input, init)); });
+        }
+        if (method === "GET" && url.includes(${JSON.stringify(`/api/v1/atoms/${ids.work}`)}) && !url.includes("/children")) {
+          window.__binRace.parentRequested = true;
+          return new Promise(resolve => { window.__binRace.releaseParent = () => resolve(orig(input, init)); });
+        }
+        return orig(input, init);
+      };
+    })()`);
+    try {
+      // Navigate to /atoms/bin via ⌘K Places (SPA navigation keeps our window.fetch hook active).
+      await page!.evaluate(`document.querySelector(".side-search").click()`);
+      expect(await page!.until(`document.querySelector(".find-box") !== null`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll('#find-listbox [role="option"]')].find(o => o.querySelector(".row-title")?.textContent?.trim() === "Bin").click()`);
+      expect(await page!.until(`location.pathname === "/atoms/bin" && window.__binRace?.parentRequested === true && typeof window.__binRace?.releaseShared === "function"`)).toBe(true);
+      // Release `/api/v1/bin` WHILE `GET /api/v1/atoms/<work>` is still in flight.
+      await page!.evaluate(`window.__binRace.releaseShared()`);
+      await page!.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))))`);
+      // Now release `GET /api/v1/atoms/<work>` -> "From Work" MUST still appear!
+      await page!.evaluate(`window.__binRace.releaseParent()`);
+      expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 3`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Throwaway1.txt"))?.textContent?.includes("From Work") === true`)).toBe(true);
+    } finally {
+      await page!.evaluate(`window.__restoreBinRace?.()`);
+    }
 
     const binChecks = await page!.evaluate<{
       crumbCurrent: string | null;

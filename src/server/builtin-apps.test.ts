@@ -1720,6 +1720,14 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     return false;
   }
 
+  /** Waits for the OOPIF renderer's `innerWidth` to receive the host iframe's layout width, then reads layout metrics. */
+  async function measureAppFrame<T>(expression: string): Promise<T> {
+    const hostWidth = await page.evaluate<number>(`Math.round(document.querySelector("iframe.app-frame")?.getBoundingClientRect().width ?? 0)`);
+    expect(hostWidth).toBeGreaterThan(0);
+    expect(await untilInAppFrame(`Math.abs(window.innerWidth - ${hostWidth}) <= 2`)).toBe(true);
+    return await evalInAppFrame<T>(expression);
+  }
+
   async function openAtomInShellApp(atomId: Id, enterEdit: boolean): Promise<void> {
     await page.go(`${atom.origin}/atoms/${atomId}`);
     // #297 (SH10, FL14): direct file link opens straight into the Open reading surface with verified built-in editor (no consent sheet).
@@ -1808,7 +1816,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     expect(await untilInAppFrame(`document.querySelector(".status-text")?.textContent === "Saved"`)).toBe(true);
 
     // Desktop (>= 43.75em): split view shows CM6 editor AND collapsible tree simultaneously (`15px` font, compliant control size).
-    const desktopMetrics = await evalInAppFrame<{
+    const desktopMetrics = await measureAppFrame<{
       hasCm: boolean;
       treeVisible: boolean;
       fontSize: string;
@@ -1859,7 +1867,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     await openAtomInShellApp(yamlFileId, true);
     expect(await untilInAppFrame(`document.querySelector(".status-text")?.textContent === "Saved"`)).toBe(true);
 
-    const phoneMetrics = await evalInAppFrame<{
+    const phoneMetrics = await measureAppFrame<{
       fontSize: number;
       treeFontSize: number;
       saveHeight: number;
