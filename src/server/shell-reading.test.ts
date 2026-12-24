@@ -13,7 +13,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, untilLaidOut, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -234,6 +234,7 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     await size(1280, 800, false);
     await visit("fresh", "/atoms");
     expect(await page!.until(`document.querySelector(".column.whole .empty-view .empty-title")?.textContent === "My Atoms is empty"`)).toBe(true);
+    expect(await untilLaidOut(page!, ".empty-view")).toBe(true);
     const box = await page!.evaluate<{ view: number; columns: number; sign: boolean }>(`(() => { const v = document.querySelector(".empty-view").getBoundingClientRect(); const c = document.querySelector(".columns").getBoundingClientRect(); return { view: Math.round(v.width), columns: Math.round(c.width), sign: !!document.querySelector(".empty-view .empty-sign svg") }; })()`);
     expect(box.sign).toBe(true);
     expect(box.view).toBeGreaterThan(box.columns / 2);

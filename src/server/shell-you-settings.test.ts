@@ -26,7 +26,7 @@ import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
 import { makeToken } from "./store/tokens";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 6a: CI has no Chrome to check You & Settings views");
@@ -322,7 +322,7 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
     await p.evaluate(`document.querySelector('.ld-entry[data-entry-id="account"]').focus()`);
     for (const expectedId of ["account", "sessions", "agents", "shares"] as const) {
       expect(await p.until(`document.querySelector('[data-ld-detail="${expectedId}"]') !== null`)).toBe(true);
-      await nextFrames(p);
+      expect(await untilLaidOut(p, ".ld-detail-inner", { frames: 2 })).toBe(true);
       const left = await p.evaluate<number>(`Math.round(document.querySelector(".ld-detail-inner").getBoundingClientRect().left)`);
       youLeftEdges.push(left);
       if (expectedId !== "shares") {
@@ -399,7 +399,7 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
     for (const id of ["updates", "apps", "storage", "advanced"] as const) {
       await p.evaluate(`document.querySelector('.ld-entry[data-entry-id="${id}"]').click()`);
       expect(await p.until(`document.querySelector('[data-ld-detail="${id}"]') !== null`)).toBe(true);
-      await nextFrames(p);
+      expect(await untilLaidOut(p, ".ld-detail-inner", { frames: 2 })).toBe(true);
       settingsLeftEdges.push(await p.evaluate<number>(`Math.round(document.querySelector(".ld-detail-inner").getBoundingClientRect().left)`));
     }
     expect(new Set([...youLeftEdges, ...settingsLeftEdges]).size).toBe(1);
@@ -524,8 +524,7 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
     ] as const) {
       await resize(p, w, h, mobile, "light");
       await p.go(`${origin}/you`);
-      await nextFrames(p);
-      expect(await p.until(mobile ? `document.querySelector(".ld-phone-group") !== null` : `document.querySelector(".ld-split") !== null`)).toBe(true);
+      expect(await untilLaidOut(p, mobile ? ".ld-phone-group" : ".ld-split", { frames: 2 })).toBe(true);
       const overflowYou = await p.evaluate<boolean>(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`);
       expect([w, "you", overflowYou]).toEqual([w, "you", false]);
       if (mobile) {
@@ -533,7 +532,8 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
         const lastRow = await p.evaluate<string>(`[...document.querySelectorAll(".ld-phone-group .ld-entry-title")].at(-1)?.textContent?.trim() ?? ""`);
         expect(lastRow).toBe("Settings");
         await p.evaluate(`[...document.querySelectorAll(".ld-phone-row")].at(-1).click()`);
-        expect(await p.until(`location.pathname === "/settings" && document.querySelector(".settings.ld-phone-list-pane") !== null`)).toBe(true);
+        expect(await p.until(`location.pathname === "/settings"`)).toBe(true);
+        expect(await untilLaidOut(p, ".settings.ld-phone-list-pane", { frames: 2 })).toBe(true);
         const overflowSettings = await p.evaluate<boolean>(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`);
         expect([w, "settings", overflowSettings]).toEqual([w, "settings", false]);
       }

@@ -12,7 +12,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "VT11: CI has no Chrome to check Vault in the shell");
@@ -746,6 +746,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     await setViewport(p, 390, 844, "dark");
     await p.go(`${origin}/vault/service_key`);
     expect(await p.until(`document.querySelector(".vault-title") !== null`)).toBe(true);
+    expect(await untilLaidOut(p, ".vault-ver-row")).toBe(true);
     const phoneMetrics = await p.evaluate<{ overflow: boolean; backLabel: string; minBtnHeight: number; verDirection: string }>(`(() => {
       const buttons = [...document.querySelectorAll("button")].filter(b => b.offsetParent !== null);
       const minBtnHeight = buttons.reduce((min, b) => Math.min(min, b.getBoundingClientRect().height), Infinity);

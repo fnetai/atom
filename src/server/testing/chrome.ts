@@ -214,3 +214,67 @@ export async function nextFrames(page: Page, count = 2): Promise<void> {
     `new Promise(resolve => { let n = ${Math.max(1, Math.floor(count))}; const step = () => (--n <= 0 ? resolve(true) : requestAnimationFrame(step)); requestAnimationFrame(step); })`,
   );
 }
+
+/**
+ * Waits until `selector` exists in `page` and has non-zero laid-out dimensions (plus an optional
+ * animation-frame flush), preventing "exists in DOM, measured before layout" flakes under CI load.
+ */
+export async function untilLaidOut(
+  page: Page,
+  selector: string,
+  opts: { minWidth?: number; minHeight?: number; frames?: number } = {},
+): Promise<boolean> {
+  const minW = opts.minWidth ?? 1;
+  const minH = opts.minHeight ?? 1;
+  const ok = await page.until(
+    `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; const r = el.getBoundingClientRect(); return r.width >= ${minW} && r.height >= ${minH}; })()`,
+  );
+  if (!ok) return false;
+  const frames = opts.frames ?? 1;
+  if (frames > 0) await nextFrames(page, frames);
+  return true;
+}
+
+/**
+ * Waits until `iframe.app-frame` has a non-zero host rect, the OOPIF renderer's `window.innerWidth`
+ * matches that host rect (after async Chromium VisualProperties delivery), and `selector` inside the
+ * app frame has non-zero laid-out dimensions (`getBoundingClientRect`, `clientWidth`, `scrollWidth`).
+ */
+export async function untilFrameLaidOut(
+  page: Page,
+  evalInFrame: <T>(expression: string) => Promise<T>,
+  selector: string,
+  opts: { minWidth?: number; minHeight?: number; timeoutMs?: number } = {},
+): Promise<boolean> {
+  const minW = opts.minWidth ?? 1;
+  const minH = opts.minHeight ?? 1;
+  const timeoutMs = opts.timeoutMs ?? 8_000;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const host = await page.evaluate<{ w: number; dpr: number }>(
+        `(() => { const r = document.querySelector("iframe.app-frame")?.getBoundingClientRect(); return { w: r && r.width > 0 && r.height > 0 ? Math.round(r.width) : 0, dpr: window.devicePixelRatio || 1 }; })()`,
+      );
+      if (host.w > 0) {
+        const ok = await evalInFrame<boolean>(
+          `(() => {
+            if (window.innerWidth <= 0 || window.innerHeight <= 0) return false;
+            const widthMatches =
+              Math.abs(window.innerWidth - ${host.w}) <= 2 ||
+              (${host.dpr} > 1 && Math.abs(window.innerWidth * ${host.dpr} - ${host.w}) <= 2);
+            if (!widthMatches) return false;
+            const el = document.querySelector(${JSON.stringify(selector)});
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            const cwOk = el instanceof HTMLElement ? el.clientWidth >= ${minW} : true;
+            return r.width >= ${minW} && r.height >= ${minH} && cwOk && el.scrollWidth >= ${minW};
+          })()`,
+        );
+        if (ok) return true;
+      }
+    } catch {}
+    // timer-wait: polling interval inside untilFrameLaidOut waiting for OOPIF VisualProperties and element layout
+    await Bun.sleep(25);
+  }
+  return false;
+}

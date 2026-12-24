@@ -16,7 +16,7 @@ import type { HelperRequest, NotificationPermission } from "./notifications/maco
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AG13: CI has no Chrome to check Agents shell views");
@@ -310,6 +310,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(soonPatch.status).toBe(200);
     await p.go(`${origin}/you/agents`);
     expect(await p.until(`document.querySelector('.you-agent-extend button')?.textContent?.trim() === "Extend"`)).toBe(true);
+    expect(await untilLaidOut(p, ".you-agent-extend button")).toBe(true);
     const expiringCheck = await p.evaluate<{ text: string; nested: boolean; btnH: number }>(`(() => {
       const row = document.querySelector(".you-agent-item");
       const btn = row.querySelector(".you-agent-extend button");
@@ -447,7 +448,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(await p.until(`document.querySelectorAll('[role="tab"]').length === 4`)).toBe(true);
     for (const [w, h, mobile] of [[390, 844, true], [820, 1180, false], [1280, 800, false]] as const) {
       await resize(p, w, h, mobile, "light");
-      await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      expect(await untilLaidOut(p, '[role="tab"]', { frames: 2 })).toBe(true);
       const clipped = await p.evaluate<string[]>(`[...document.querySelectorAll('[role="tab"]')].filter(t => t.scrollWidth > t.clientWidth + 1).map(t => t.textContent.trim())`);
       expect([w, clipped]).toEqual([w, []]);
     }
@@ -514,7 +515,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       for (const [w, h, mobile] of [[390, 844, true], [820, 1180, false], [1280, 800, false]] as const) {
         for (const scheme of ["light", "dark"] as const) {
           await resize(p, w, h, mobile, scheme);
-          await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+          expect(await untilLaidOut(p, ".main", { frames: 2 })).toBe(true);
           const overflow = await p.evaluate<boolean>(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`);
           expect([url, w, h, scheme, overflow]).toEqual([url, w, h, scheme, false]);
         }

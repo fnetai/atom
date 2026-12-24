@@ -11,7 +11,7 @@ import { runOf } from "./runs/places";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AS11: CI has no Chrome to check Waiting with");
@@ -1292,6 +1292,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
     await page!.go(`${origin}/waiting`);
     expect(await page!.until(`document.querySelector('[data-live-id="group:${agBurstId}"]')`)).toBe(true);
+    expect(await untilLaidOut(page!, ".held-group-toggle")).toBe(true);
     const groupCheck = await page!.evaluate<{
       text: string;
       nestedButtons: number;

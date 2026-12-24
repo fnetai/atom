@@ -24,7 +24,7 @@ import { docOf as runDocOf } from "./runs/said";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 import { firingsOf, triggersOf } from "./triggers/places";
 
 const chrome = chromeOf();
@@ -383,6 +383,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     await resize(page, 390, 844, true, "light");
     await page.go(`${origin}/`);
     expect(await page.until(`document.querySelector(".tab-bar") && document.querySelector(".home-title")`)).toBe(true);
+    expect(await untilLaidOut(page, ".top-bar-end .avatar.compact")).toBe(true);
     const phoneState = await page.evaluate<{ tabs: string[]; topEnd: string[]; avatarSize: number }>(`(() => {
       const tabs = [...document.querySelectorAll(".tab-bar .tab")].map(b => b.textContent.trim());
       const topBtns = [...document.querySelectorAll(".top-bar-end button")];

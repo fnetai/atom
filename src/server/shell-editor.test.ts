@@ -13,7 +13,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const ADMIN_PASS = "editor-e2e-admin-2026";
 const silentLog: Log = { info() {}, error() {} };
@@ -494,6 +494,8 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         await page.send("Emulation.setTouchEmulationEnabled", vp.isPhone || vp.isTablet ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
         await openRead(mdId);
         expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector('[data-role="preview-content"] h1')?.textContent === "Welcome"`))).toBe(true);
+        expect(await untilLaidOut(page, ".draft-bar-action")).toBe(true);
+        expect(await untilFrameLaidOut(page, evalInAppFrame, '[data-role="preview-content"] p')).toBe(true);
 
         // Shell check: zero horizontal overflow, draft bar with Continue button, compliant Edit height.
         const readShell = await page.evaluate<{
@@ -539,6 +541,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
         // Switch to Edit mode and check zero overflow, Done height, single-row toolbar, LF pill hidden, and compliant control heights!
         await clickEdit();
+        expect(await untilFrameLaidOut(page, evalInAppFrame, "[data-role='save']")).toBe(true);
         const editShell = await page.evaluate<{ overflowX: boolean; doneH: number }>(`(() => {
           const doneBtn = [...document.querySelectorAll(".explorer-bar button, .top-bar button")].find(b => b.textContent.trim() === "Done");
           return {
@@ -708,8 +711,9 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
           "Back to Kitchen renovation 2027",
         );
 
-        const inspectTopBar = async (actionLabel: "Edit" | "Done") =>
-          page.evaluate<{
+        const inspectTopBar = async (actionLabel: "Edit" | "Done") => {
+          expect(await untilLaidOut(page, ".top-bar .top-bar-title")).toBe(true);
+          return page.evaluate<{
             overflowX: boolean;
             backRect: { left: number; right: number; width: number; height: number };
             backLabelDisplay: string;
@@ -740,6 +744,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
               hasReadBar: !!document.querySelector(".phone-read-bar"),
             };
           })()`);
+        };
 
         const readBar = await inspectTopBar("Edit");
         expect(readBar.overflowX).toBe(false);
@@ -1091,6 +1096,8 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
           return d?.text === "start quick-typed";
         }, 6_000),
       ).toBe(true);
+      // Let the triggered reload finish mounting the shell before the next navigation so no late Page.loadEventFired leaks across tests.
+      expect(await page.until(`!!document.querySelector(".explorer-bar, .phone-read-bar, .home-title, .atoms-columns, .atoms-phone-list")`)).toBe(true);
     }
   }, 30_000);
 
@@ -1136,7 +1143,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
       // 1. Phone read mode at 390px: zero broken words/numbers, table scrolls inside itself, zero page overflow.
       await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
       await openRead(tableId);
-      expect(await waitUntil(() => evalInAppFrame<boolean>(`!!document.querySelector(".md-preview table")`))).toBe(true);
+      expect(await untilFrameLaidOut(page, evalInAppFrame, ".md-preview table")).toBe(true);
       const phoneMetrics = await evalInAppFrame<{
         broken: Array<{ text: string; lines: number }>;
         tableScrollW: number;
@@ -1152,7 +1159,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
       await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       expect(await page.until(`!!document.querySelector(".explorer-bar")`)).toBe(true);
       await clickEdit();
-      expect(await waitUntil(() => evalInAppFrame<boolean>(`!!document.querySelector(".md-preview table")`))).toBe(true);
+      expect(await untilFrameLaidOut(page, evalInAppFrame, ".md-preview table")).toBe(true);
       const desktopMetrics = await evalInAppFrame<{
         broken: Array<{ text: string; lines: number }>;
         tableScrollW: number;

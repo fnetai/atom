@@ -31,7 +31,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { SEED, start, type Started } from "./start";
 import { hashOf, keepPassword } from "./store/passwords";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, type Page } from "./testing/chrome";
 
 const tempRoot = mkdtempSync(join(tmpdir(), "atom-builtin-apps-"));
 afterAll(() => rmSync(tempRoot, { recursive: true, force: true }));
@@ -1720,11 +1720,9 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     return false;
   }
 
-  /** Waits for the OOPIF renderer's `innerWidth` to receive the host iframe's layout width, then reads layout metrics. */
-  async function measureAppFrame<T>(expression: string): Promise<T> {
-    const hostWidth = await page.evaluate<number>(`Math.round(document.querySelector("iframe.app-frame")?.getBoundingClientRect().width ?? 0)`);
-    expect(hostWidth).toBeGreaterThan(0);
-    expect(await untilInAppFrame(`Math.abs(window.innerWidth - ${hostWidth}) <= 2`)).toBe(true);
+  /** Waits for the host iframe and OOPIF renderer to lay out `selector` at matching width, then reads layout metrics. */
+  async function measureAppFrame<T>(selector: string, expression: string): Promise<T> {
+    expect(await untilFrameLaidOut(page, evalInAppFrame, selector)).toBe(true);
     return await evalInAppFrame<T>(expression);
   }
 
@@ -1823,7 +1821,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
       toggleWidth: number;
       toggleHeight: number;
       minCtrl: number;
-    }>(`(() => {
+    }>(".tree-toggle", `(() => {
       const toggleRect = document.querySelector(".tree-toggle").getBoundingClientRect();
       return {
         hasCm: !!document.querySelector(".cm-editor"),
@@ -1874,7 +1872,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
       tabHeight: number;
       treeHiddenInitially: boolean;
       bg: string;
-    }>(`({
+    }>("[data-role='save']", `({
       fontSize: parseFloat(getComputedStyle(document.querySelector(".cm-editor")).fontSize),
       treeFontSize: parseFloat(getComputedStyle(document.querySelector("[data-role='pane-tree']")).fontSize),
       saveHeight: document.querySelector("[data-role='save']").getBoundingClientRect().height,

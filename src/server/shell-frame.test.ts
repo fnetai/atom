@@ -9,7 +9,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX20: CI has no Chrome to check the frame with");
@@ -201,6 +201,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     // The first level alone: `.columns` hugs its single column with no dead empty strip before the inspector.
     await page!.go(`${origin}/atoms`);
     expect(await page!.until(`document.querySelector('${pane("column:top")} .col-row')`)).toBe(true);
+    expect(await untilLaidOut(page!, ".inspector-pane")).toBe(true);
     const first = await seen();
     expect(first.columns).toBe(first.pane);
     expect(first.lastLine).toBe("0px");
@@ -725,11 +726,13 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     const firstWord = () => page!.evaluate<number>(`(() => { const crumb = document.querySelector(".main .crumbs .crumb"); return crumb.getBoundingClientRect().left + parseFloat(getComputedStyle(crumb).paddingLeft); })()`);
     await page!.go(`${origin}/atoms/${ids.many}`);
     expect(await page!.until(`document.querySelector(".main .top-bar.lead .crumbs .crumb") && document.querySelector('${pane("column:top")} .col-row')`)).toBe(true);
+    expect(await untilLaidOut(page!, ".main .crumbs .crumb")).toBe(true);
     await page!.evaluate(`document.querySelector(".columns").scrollLeft = 0`);
     expect(Math.abs((await firstWord()) - (await rowsEdge(`${pane("column:top")} .col-row`)))).toBeLessThanOrEqual(8);
     expect(await page!.evaluate<boolean>(`document.querySelector(".main .crumbs").classList.contains("cut")`)).toBe(false);
     await page!.go(`${origin}/sites/${ids.host}`);
     expect(await page!.until(`document.querySelector(".main .top-bar.lead .crumbs .crumb") && document.querySelector('${pane("sites:hosts")} .row')`)).toBe(true);
+    expect(await untilLaidOut(page!, ".main .crumbs .crumb")).toBe(true);
     expect(Math.abs((await firstWord()) - (await rowsEdge(`${pane("sites:hosts")} .row`)))).toBeLessThanOrEqual(2);
     expect(await page!.evaluate<string>(`document.querySelector(".main .crumbs [aria-current='location']").textContent.trim()`)).toBe("frame.localhost");
     await page!.go(`${origin}/atoms/${ids.deep}`);

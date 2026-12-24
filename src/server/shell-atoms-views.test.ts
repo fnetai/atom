@@ -10,7 +10,7 @@ import { TOO_MANY_SORT_SENTENCE } from "../shell/words";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 5a: CI has no Chrome to check the Atoms views with");
@@ -234,6 +234,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
 
     // Wait for `+ New` permission check to settle so top bar width is steady across all 4 views, then measure ⓘ position.
     expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
+    expect(await untilLaidOut(page!, '.top-bar button[aria-label="About"]')).toBe(true);
     const infoLeft = () => page!.evaluate<number>(`Math.round(document.querySelector('.top-bar button[aria-label="About"]').getBoundingClientRect().left)`);
     const leftExplorer = await infoLeft();
 
@@ -241,7 +242,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     for (const viewId of ["list", "tiles", "columns"] as const) {
       await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="${viewId}"]').click()`);
       const sel = viewId === "list" ? ".atoms-list-pane" : viewId === "tiles" ? ".atoms-tiles-pane" : ".atoms-columns";
-      expect(await page!.until(`document.querySelector(${JSON.stringify(sel)}) !== null`)).toBe(true);
+      expect(await untilLaidOut(page!, sel)).toBe(true);
       expect(Math.abs((await infoLeft()) - leftExplorer)).toBeLessThanOrEqual(1);
     }
 
@@ -674,6 +675,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
 
     // 2. Click inside the reading iframe (simulating user interaction), then agent edits to "version three":
     //    must NOT auto-swap; instead shows "This file has changed" + "Show" in the bar, and clicking "Show" updates it!
+    expect(await untilLaidOut(page!, "iframe.app-frame")).toBe(true);
     const rect = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector("iframe.app-frame").getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + 40) }; })()`);
     await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: rect.x, y: rect.y, button: "left", clickCount: 1 });
     await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: rect.x, y: rect.y, button: "left", clickCount: 1 });
