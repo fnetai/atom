@@ -889,7 +889,7 @@ export function leaveOpenSurface(): void {
 }
 
 /** Opens the chosen atom in Explorer right pane (or switches mode to Edit/Read). */
-export async function openContentMode(atom: AtomSeen, mode: OpenMode, explicitApp?: App, consent?: string): Promise<string | null> {
+export async function openContentMode(atom: AtomSeen, mode: OpenMode, explicitApp?: App, consent?: string, initialCaret?: "end"): Promise<string | null> {
   wireFrameInteractionListener();
   clearWalkTimers();
   changedWhileReading.value = null;
@@ -914,7 +914,7 @@ export async function openContentMode(atom: AtomSeen, mode: OpenMode, explicitAp
         contentState.value = { kind: "waiting", atomId: atom.id };
       }
     }, 100);
-    const res = await openEmbedded(app, atom, mode, consent, () => walkSeq === myWalk && storeGen === myStoreGen);
+    const res = await openEmbedded(app, atom, mode, consent, () => walkSeq === myWalk && storeGen === myStoreGen, undefined, initialCaret);
     if (walkWaitTimer !== null) {
       clearTimeout(walkWaitTimer);
       walkWaitTimer = null;
@@ -970,7 +970,7 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
   if (pending !== null && pending.id === atom.id) {
     pendingOpenMode.value = null;
     if (pending.mode === "edit") requestFocusEditFrame(atom.id);
-    void openContentMode(atom, pending.mode);
+    void openContentMode(atom, pending.mode, undefined, undefined, pending.caret);
     return;
   }
   // Never let an automatic mount/effect or debounced read-open clobber an explicit in-flight

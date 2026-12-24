@@ -10,7 +10,7 @@ import { plainShown } from "../announce";
 import { api } from "../api";
 import { askBadge } from "../asks";
 import { levels } from "../first-level";
-import { DIRECTORY, isFolder } from "../kinds";
+import { DIRECTORY, isFolder, kindLabelOf } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
 import { apps, chosenApp, closeFind, focusApp, me, stopAllOpen, takeBeforeFind, type App } from "../state";
@@ -323,7 +323,7 @@ export function Find() {
     for (const atom of foundAtoms) {
       const folder = isFolder({ id: atom.id, name: atom.name, type: atom.type });
       const way = atomWay(atom, userDirs);
-      const kindWord = folder ? "Folder" : "Document";
+      const kindWord = kindLabelOf({ id: atom.id, name: atom.name, type: atom.type });
       const shownTitle = atomTitle(atom);
       const markTitle = (atom.found === "name" || atom.found === "near") && shownTitle === atom.name;
       const reason = FOUND_WORDS[atom.found] ?? FOUND_WORDS.name;

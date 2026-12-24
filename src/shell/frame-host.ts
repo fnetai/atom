@@ -6,6 +6,7 @@
 // created while `document.hidden` is true).
 
 import { api, currentGuard } from "./api";
+import { classifyChunkFailure, registerStaleBuildHooks, updateReloadNeeded } from "./stale-build";
 import { frameLeft, hasSpare, me, opened, registerFrameHooks, type App, type Opened, type OpenMode } from "./state";
 import { asWords } from "./wording";
 
@@ -36,6 +37,35 @@ let hostObserver: ResizeObserver | null = null;
 let spareSeq = 0;
 let listenersWired = false;
 let pendingFocusAtomId: string | null = null;
+let flushSeq = 0;
+const pendingFlushes = new Map<number, (result: { ok: boolean; error?: string }) => void>();
+
+/** P1: flushes any pending draft in the active edit frame before a user-confirmed Reload. */
+async function flushShownDraftForReload(): Promise<{ ok: boolean; error?: string }> {
+  if (shown === null || shown.mode !== "edit" || !shown.delivered || shown.el.contentWindow === null) {
+    return { ok: true };
+  }
+  const id = ++flushSeq;
+  return await new Promise<{ ok: boolean; error?: string }>(resolve => {
+    const timer = setTimeout(() => {
+      pendingFlushes.delete(id);
+      resolve({ ok: false });
+    }, 3_000);
+    pendingFlushes.set(id, result => {
+      clearTimeout(timer);
+      resolve(result);
+    });
+    try {
+      shown!.el.contentWindow!.postMessage({ atom: "flush-draft", id }, "*");
+    } catch {
+      clearTimeout(timer);
+      pendingFlushes.delete(id);
+      resolve({ ok: false });
+    }
+  });
+}
+
+registerStaleBuildHooks({ flushDraft: flushShownDraftForReload });
 
 /** Requests focus on the edit iframe once `atomId` opens in edit mode (e.g. right after New file). */
 export function requestFocusEditFrame(atomId: string): void {
@@ -174,9 +204,30 @@ function findByWindow(source: MessageEventSource | null): FrameEntry | null {
 }
 
 function onWindowMessage(event: MessageEvent): void {
-  if (event.origin !== "null" || event.data?.atom !== "frame" || event.ports.length !== 1) return;
+  if (event.origin !== "null") return;
   const entry = findByWindow(event.source);
   if (entry === null) return;
+  // P1: editor reports a failed lazy CodeMirror/reader chunk import or answers a pre-reload draft flush request.
+  if (event.data?.atom === "chunk-failed") {
+    if (entry === shown) {
+      void classifyChunkFailure().then(kind => {
+        if (kind === "updated") updateReloadNeeded.value = true;
+      });
+    }
+    return;
+  }
+  if (event.data?.atom === "flush-draft-result" && typeof event.data.id === "number") {
+    const resolver = pendingFlushes.get(event.data.id);
+    if (resolver !== undefined) {
+      pendingFlushes.delete(event.data.id);
+      resolver({
+        ok: event.data.ok === true,
+        ...(typeof event.data.error === "string" ? { error: event.data.error } : {}),
+      });
+    }
+    return;
+  }
+  if (event.data?.atom !== "frame" || event.ports.length !== 1) return;
   const port = event.ports[0]!;
   if (entry.state === "retiring") {
     closePort(port);
@@ -370,6 +421,7 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
   const props: Record<string, unknown> = {
     atom: { id: open.atom.id, type: open.atom.type },
     ...(open.mode !== undefined ? { mode: open.mode } : {}),
+    ...(open.initialCaret !== undefined ? { initialCaret: open.initialCaret } : {}),
     token: open.token,
     api: location.origin,
   };

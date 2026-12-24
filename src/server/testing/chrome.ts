@@ -86,7 +86,28 @@ export async function openChrome(chrome: string): Promise<Page> {
     const decoder = new TextDecoder();
     for await (const piece of process_.stderr) said += decoder.decode(piece, { stream: true });
   })();
+  let ended = false;
+  // Best-effort cleanup for normal process exits or uncaught errors where `afterAll` did not run;
+  // does not run on SIGKILL or unhooked termination signals, which still require external cleanup.
+  const onExit = () => {
+    if (ended) return;
+    ended = true;
+    try {
+      process_.kill();
+    } catch {
+      // already exited
+    }
+    try {
+      rmSync(profile, { recursive: true, force: true });
+    } catch {
+      // best effort
+    }
+  };
+  process.once("exit", onExit);
   const end = async () => {
+    if (ended) return;
+    ended = true;
+    process.off("exit", onExit);
     process_.kill();
     await process_.exited;
     rmSync(profile, { recursive: true, force: true });

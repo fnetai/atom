@@ -33,6 +33,7 @@ import {
   isMultiSelected,
   moveLongPress,
   noteAtomsContainerFocus,
+  noteAtomsRowPointerDown,
   openAtomMenu,
   selectRange,
   selectedIds,
@@ -199,6 +200,7 @@ export function AtomsTiles() {
           data-main=""
           data-print=""
           onFocusIn={noteAtomsContainerFocus}
+          onPointerDown={noteAtomsRowPointerDown}
           onKeyDown={ev => {
             if (ev.target === scrollRef.current && ev.key === "ArrowLeft" && path.length > 0) {
               ev.preventDefault();

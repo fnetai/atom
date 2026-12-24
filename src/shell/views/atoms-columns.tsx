@@ -37,6 +37,7 @@ import {
   isMultiSelected,
   moveLongPress,
   noteAtomsContainerFocus,
+  noteAtomsRowPointerDown,
   openAtomMenu,
   openBinPlace,
   selectRange,
@@ -670,7 +671,7 @@ export function AtomsColumns() {
       {anyTooMany ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
       <SelectionBar targets={selectedTargets} />
       {making.sheet}
-      <div class="atoms-columns" onFocusIn={noteAtomsContainerFocus}>
+      <div class="atoms-columns" onFocusIn={noteAtomsContainerFocus} onPointerDown={noteAtomsRowPointerDown}>
         <div class={panelOpen ? "columns" : "columns full"} ref={columnsRef} tabIndex={-1} data-main="last">
           {top ? null : (
             <Pane id="column:top" label="Atoms" class="column">

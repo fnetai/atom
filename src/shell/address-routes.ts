@@ -2,6 +2,7 @@
 // loaded lazily on demand so Home's entry chunk stays well under SH4's 150 KiB budget.
 
 import { addressOf, syncDocumentTitle, _nav, type Step, type View } from "./address";
+import "./names";
 import { api } from "./api";
 import { activeAsk, activeAskGone, asksList, loadAsks } from "./asks";
 import { clearAskDraftsForRun, fetchAskById } from "./asks-more";

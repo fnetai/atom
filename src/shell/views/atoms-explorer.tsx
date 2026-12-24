@@ -39,6 +39,7 @@ import {
   isMultiSelected,
   moveLongPress,
   noteAtomsContainerFocus,
+  noteAtomsRowPointerDown,
   openAtomMenu,
   openBinPlace,
   selectRange,
@@ -234,7 +235,9 @@ export function AtomsExplorer() {
   }, [nodes, activeId, placeEndId]);
 
   const activeNode = activeIdx >= 0 && nodes[activeIdx]?.kind === "atom" ? (nodes[activeIdx] as TreeAtomNode) : null;
-  const displayAtom = chosen ?? activeNode?.atom ?? path.at(-1) ?? null;
+  // R2: when nothing is chosen (`chosen === null`), show the folder one stands in (`path.at(-1)`, matching Columns)
+  // rather than the unselected first child row in `nodes`.
+  const displayAtom = chosen ?? path.at(-1) ?? activeNode?.atom ?? null;
   const displayPath =
     activeNode !== null && displayAtom !== null && activeNode.atom.id === displayAtom.id
       ? activeNode.path
@@ -539,6 +542,7 @@ export function AtomsExplorer() {
             class={canSplit ? "explorer-tree-pane" : "explorer-tree-pane overlay"}
             aria-label="Folders and files"
             onFocusIn={noteAtomsContainerFocus}
+            onPointerDown={noteAtomsRowPointerDown}
           >
             {lv === null || (rootEntry?.loading === true && nodes.length === 0) ? (
               <Waiting />

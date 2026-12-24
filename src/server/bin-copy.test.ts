@@ -745,12 +745,19 @@ describe("#297 Part 2: Bin, Undo, Restore, Copy, and Light Lists", () => {
     expect((await env.kernel.getDraft(env.charlieId, "draft-atom-0"))?.text).toBe("updated");
     expect((await env.kernel.getDraft(env.charlieId, "draft-atom-0"))?.base).toBe("c".repeat(64));
 
-    for (let i = 0; i < OPENED_MAX_PER_USER + 10; i++) {
-      await env.kernel.recordOpened([{ userId: env.charlieId, atomId: `opened-${i}`, at: clockMs + i * 1000 }]);
+    const openedAtomIds: Id[] = [];
+    await env.kernel.transaction(async tx => {
+      for (let i = 0; i < OPENED_MAX_PER_USER + 10; i++) {
+        const made = await tx.create({ parent_id: env.aliceDir, doc: { name: `opened-${i}`, type: "atom" } }, env.aliceId);
+        openedAtomIds.push(made.id);
+      }
+    });
+    for (let i = 0; i < openedAtomIds.length; i++) {
+      await env.kernel.recordOpened([{ userId: env.charlieId, atomId: openedAtomIds[i]!, at: clockMs + i * 1000 }]);
     }
     const openedList = await env.kernel.listOpened(env.charlieId, 100);
     expect(openedList.length).toBe(OPENED_MAX_PER_USER);
-    expect(openedList[0]!.atomId).toBe(`opened-${OPENED_MAX_PER_USER + 9}`);
+    expect(openedList[0]!.atomId).toBe(openedAtomIds[OPENED_MAX_PER_USER + 9]!);
 
     // Bin quota (`409 bin.full` on ?bin=required / MCP / agents; plain REST DELETE falls back to permanent delete `bin: null`).
     const small = await makeServer({ binLimits: { maxEntries: 2, maxBytes: 1024 * 1024 } });

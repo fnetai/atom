@@ -1,12 +1,13 @@
 // The requests of a run (RN6, RN15, AS5 to AS8). A run itself is made by Atom, when a first leg waits.
 
+import type { OpenedTracker } from "../apps/opened";
 import type { Routes } from "../serve";
 import { getMyHome } from "../yours/home";
 import { asked } from "./asked";
 import { answerAsk, getAsk, listAsks, type Asking } from "./asks";
 import { message, type Messaging } from "./message";
 
-export type RunRouting = Messaging & Asking;
+export type RunRouting = Messaging & Asking & { opened?: OpenedTracker };
 
 export function runRoutes(at: RunRouting): Routes {
   return {

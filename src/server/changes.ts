@@ -8,6 +8,7 @@ import { AtomError, type Atom, type AtomChange, type Id, type JsonObject, type N
 import { BIN_MAX_ATOMS, BIN_MAX_BYTES, type BinLimits } from "../kernel/format14";
 import { LOOK_AT_MOST, type AgentTrailLimits, type Kernel, type KernelReader, type KernelWriter, type WriteTx } from "../kernel/kernel";
 import { manifestFor } from "./apps/builtin";
+import type { OpenedTracker } from "./apps/opened";
 import { appCanonicalName } from "./drafts";
 import { askedBy, may, within, type Asker } from "./asker";
 import { administratorsGroup, endAllOf, forgetUser, isAdministrator, KEPT_OF_ADMINISTRATORS } from "./store/users";
@@ -99,6 +100,7 @@ export function changeRoutes(
   log?: Log,
   copyGuard: CopyGuard = openCopyGuard(),
   binLimits?: BinLimits,
+  opened?: OpenedTracker,
 ): Routes {
   const asking = async (req: Request): Promise<Asker> => {
     const asker = await askerOf(req);
@@ -197,6 +199,8 @@ export function changeRoutes(
               `draft cleanup failed after save: atom=${id} app=${pendingReconcile.app} err=${JSON.stringify(err instanceof Error ? err.message : String(err))}`,
             );
           }
+          // R1: saving an edited draft keeps the atom in Carry on as opened even after the draft row is cleared.
+          if (asker.agent === undefined) opened?.record(asker.user, id!, "edit");
         }
         if (res.status < 400 && updatedTrigger !== null) log?.info(`trigger updated: id=${updatedTrigger}`);
         return res;
@@ -215,7 +219,11 @@ export function changeRoutes(
           if (out.removedType === "trigger" && out.removedId !== null) removedTrigger = out.removedId;
           return out.response;
         });
-        if (removedUser !== null) agentReads?.dropOwner(removedUser);
+        if (res.status < 400 && res.status !== 202) opened?.dropAtom(id!);
+        if (removedUser !== null) {
+          agentReads?.dropOwner(removedUser);
+          opened?.dropUser(removedUser);
+        }
         if (res.status < 400 && removedTrigger !== null) log?.info(`trigger removed: id=${removedTrigger}`);
         return res;
       },

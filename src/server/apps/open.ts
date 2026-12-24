@@ -12,6 +12,7 @@ import { consent, consented, needsConsent } from "./consent";
 import { manifestFor, type BuiltinAppSpec } from "./builtin";
 import { appById, isShippedBuiltin, type App } from "./marks";
 import { appsFor } from "./list";
+import type { OpenedTracker } from "./opened";
 import { leaveFrame, openFor, parseFrameUrl, spareFor } from "./tokens";
 
 const READING = ["atom.get", "atom.list"];
@@ -21,6 +22,7 @@ export interface Opening {
   askerOf: AskerOf;
   guard: Guard;
   now?: () => number;
+  opened?: OpenedTracker;
 }
 
 type OpenMode = "read" | "edit";
@@ -163,11 +165,15 @@ export function openApp(at: Opening): Handler {
       return {
         ...made,
         app: app.mark.id,
+        atomId: atom.id,
         canEdit,
         builtin,
         draft: existingDraft === null ? null : { at: new Date(existingDraft.at).toISOString() },
       };
     });
+    // R1: record real session opening AFTER permission checks succeed (never for tokens, agents, MCP, or spare).
+    // Edit openings commit immediately; read openings dwell 3 s and coalesce writes to at most once a minute.
+    at.opened?.record(asker.user, opened.atomId, said.mode);
     return answer({
       frame: `/api/v1/apps/${opened.app}/frames/${opened.key}/`,
       token: opened.token,

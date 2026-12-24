@@ -1100,7 +1100,7 @@ describe("kernel: store", () => {
     const savedDraft = await upgraded.getDraft(owner, notes.id);
     expect(savedDraft?.text).toBe("draft text");
     expect(savedDraft?.base).toBe(sampleSha);
-    expect((await upgraded.listDrafts(owner))[0]?.base).toBe(sampleSha);
+    expect((await upgraded.listDraftMetas(owner))[0]?.base).toBe(sampleSha);
     // Updating existing draft can switch `base` (including to `null` for types without a text hash).
     await upgraded.putDraft({ userId: owner, atomId: notes.id, app: "@avioos/editor", revision: notes.revision + 1, base: null, text: "draft text 2", at: Date.now() + 1 });
     expect((await upgraded.getDraft(owner, notes.id))?.base).toBeNull();
@@ -1147,7 +1147,7 @@ describe("kernel: store", () => {
     expect(existing).not.toBeNull();
     expect(existing!.text).toBe("unsaved format-14 draft");
     expect(existing!.base).toBeNull();
-    expect((await upgraded.listDrafts(owner))[0]?.base).toBeNull();
+    expect((await upgraded.listDraftMetas(owner))[0]?.base).toBeNull();
     expect((await upgraded.listOpened(owner)).map(o => o.atomId)).toEqual([sampleMd.id]);
 
     // Updating the upgraded draft records a non-null `base` hash cleanly.

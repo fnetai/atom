@@ -73,13 +73,14 @@ export async function openEmbedded(
   consent?: string,
   still?: () => boolean,
   preserveOpenedAt?: number,
+  initialCaret?: "end",
 ): Promise<{ ok: true } | { unconsented: true } | { error: string } | { stale: true }> {
   const who = me.value?.id ?? null;
   if (who === null) return { stale: true };
   const seq = ++openSeq;
   const list = way.value.at(-1);
   const back = list !== undefined && list.id !== atom.id ? nameOf(list) : app.builtin === true ? "Info" : nameOf(atom);
-  const res = await openCore(app, atom, back, seq, consent, mode, true, still, preserveOpenedAt);
+  const res = await openCore(app, atom, back, seq, consent, mode, true, still, preserveOpenedAt, initialCaret);
   if (seq !== openSeq || me.value?.id !== who || (still && !still())) return { stale: true };
   return res;
 }
@@ -143,6 +144,7 @@ async function openCore(
   embedded: boolean,
   still?: () => boolean,
   preserveOpenedAt?: number,
+  initialCaret?: "end",
 ): Promise<{ ok: true } | { unconsented: true } | { error: string } | { stale: true }> {
   const who = me.value?.id ?? null;
   if (who === null) return { stale: true };
@@ -196,6 +198,7 @@ async function openCore(
       frameRevision: atom.revision,
       frameUpdatedAt: atom.updated_at,
       openedAt: preserveOpenedAt ?? Date.now(),
+      ...(initialCaret !== undefined ? { initialCaret } : {}),
     };
     return { ok: true };
   }

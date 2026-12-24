@@ -14,7 +14,7 @@ import { checkWelcome, createWelcome, takeWelcome, welcomePasskeyOptions } from 
 import { askerOf, whoAsks } from "./who";
 
 /** `asking` is who asks `/api/v1/me`: Atom's own way, or the one the tests choose. */
-export function signInRoutes(gate: Gate, asking: AskerOf = req => askerOf(gate, req)): Routes {
+export function signInRoutes(gate: Gate, asking: AskerOf = req => askerOf(gate, req), build?: string | (() => string)): Routes {
   return {
     "/api/v1/sign-in/password": { POST: signInWithPassword(gate) },
     "/api/v1/sign-in/step": { POST: signInWithStep(gate) },
@@ -33,6 +33,6 @@ export function signInRoutes(gate: Gate, asking: AskerOf = req => askerOf(gate, 
     "/api/v1/approvals/:id/deny": { POST: denyApproval(gate) },
     "/api/v1/approvals/:id/poll": { POST: pollApproval(gate) },
     "/api/v1/sign-out": { POST: signOut(gate) },
-    "/api/v1/me": { GET: whoAsks(gate, asking) },
+    "/api/v1/me": { GET: whoAsks(gate, asking, build) },
   };
 }

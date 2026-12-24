@@ -440,7 +440,15 @@ export function AtomsPhone() {
           showAbout={folder !== null}
           onAbout={folder !== null ? () => go({ place: "atoms", id: folder.id }, { about: true, chosen: null, open: false, over: nameOf(folder) }) : undefined}
           onSelect={atoms.length > 0 && pApp === null ? () => (phoneSelectMode.value = true) : undefined}
-          onBin={openBinPlace}
+          onBin={
+            pApp === null &&
+            !isWaiting &&
+            failed === null &&
+            ((folder === null && levels.value !== null && showSystemAtoms.value && levels.value.system.length > 0) ||
+              (atoms.length > 0 && (folder === null || (top && path.length <= 1))))
+              ? undefined
+              : openBinPlace
+          }
         />
       ) : null}
       <Pane id={`phone:list:${folder?.id ?? "root"}`} label={title} main print class="atoms-phone-list" paneRef={scrollRef}>

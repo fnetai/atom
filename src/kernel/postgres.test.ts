@@ -1302,7 +1302,6 @@ try {
         const gotDraft = await k2.getDraft(rootUser.id, child1.id);
         expect(gotDraft?.text).toBe(unicodeDraft);
         expect(gotDraft?.base).toBe(sampleBase);
-        expect((await k2.listDrafts(rootUser.id))[0]?.base).toBe(sampleBase);
         const draftMetas = await k2.listDraftMetas(rootUser.id);
         expect(draftMetas.length).toBe(1);
         expect(draftMetas[0]).toMatchObject({ atomId: child1.id, app: "@avioos/editor", base: sampleBase, size: Buffer.byteLength(unicodeDraft, "utf8") });

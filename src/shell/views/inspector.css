@@ -26,7 +26,8 @@
 .field-row {
   position: relative;
   min-height: var(--row-list);
-  padding: var(--space-2) 0;
+  /* R10: share one 16 px left edge with "Info", "More", and action rows in the Inspector panel. */
+  padding: var(--space-2) var(--space-4);
   display: grid;
   grid-template-columns: 7.5rem minmax(0, 1fr);
   align-items: baseline;

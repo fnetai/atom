@@ -6,6 +6,7 @@
 // digest of what they hold, and the page with Atom's own headers. Bun.serve's own routes for
 // a page are not used: they answer whatever the `Host`, and Atom answers by the name asked (GW3).
 
+import { createHash } from "node:crypto";
 import type { HTMLBundle } from "bun";
 import page from "../../shell/index.html";
 
@@ -22,6 +23,8 @@ export const SHELL_POLICY =
 export interface Shell {
   page: Uint8Array;
   files: Map<string, ShellFile>;
+  /** P1: opaque 16-hex build tag derived from bundled asset names + entry page; changes whenever chunk hashes change. */
+  build: string;
 }
 
 const baseOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
@@ -79,7 +82,15 @@ export function shellOf(): Promise<Shell> {
   made ??= (async () => {
     // Built as one program, the import lists the files; run from its code, it names the page alone.
     const { page: index, files } = page.files !== undefined ? await filesBuilt(page as Required<HTMLBundle>) : await filesNow(page.index);
-    return { page: index, files: new Map(files.map(file => [file.name, file])) };
+    const map = new Map(files.map(file => [file.name, file]));
+    const hash = createHash("sha256");
+    hash.update(index);
+    for (const name of [...map.keys()].sort()) {
+      hash.update("\0");
+      hash.update(name);
+    }
+    const build = hash.digest("hex").slice(0, 16);
+    return { page: index, files: map, build };
   })();
   return made;
 }

@@ -7,6 +7,7 @@
 // items are never counted or hinted.
 
 import { AtomError, type Id, type JsonObject } from "../../../contract/model";
+import type { OpenedTracker } from "../apps/opened";
 import { out } from "../atoms";
 import { directoryOf } from "../directory";
 import { listAsksInTx, type Asking } from "../runs/asks";
@@ -80,7 +81,7 @@ function parseSinceMs(raw: string | null, nowMs: number): number {
 }
 
 /** #297 (Part 6b): session-only `GET /api/v1/me/home` (guest -> 401, key/token -> 403). */
-export function getMyHome(at: Asking): Handler {
+export function getMyHome(at: Asking & { opened?: OpenedTracker }): Handler {
   return async req => {
     const asker = await at.askerOf(req);
     if (asker.how === "guest") throw new AtomError("session.unknown");
@@ -132,7 +133,8 @@ export function getMyHome(at: Asking): Handler {
           });
         }
       }
-      for (const o of openedEntries) {
+      const pendingOpened = at.opened?.pendingFor(asker.user) ?? [];
+      for (const o of [...openedEntries, ...pendingOpened]) {
         const prev = carryByAtom.get(o.atomId);
         if (prev === undefined) {
           carryByAtom.set(o.atomId, {

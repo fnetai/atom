@@ -8,8 +8,9 @@ import { appIcon, listApps } from "./list";
 import { letOpen } from "./mark";
 import { chooseApp, forgetMine, myApps } from "./mine";
 import { leaveApp, openApp, spareApp } from "./open";
+import type { OpenedTracker } from "./opened";
 
-export function appRoutes(at: Letting & { now?: () => number }): Routes {
+export function appRoutes(at: Letting & { now?: () => number; opened?: OpenedTracker }): Routes {
   return {
     "/api/v1/registry/:scope/:name/:version/app": { PUT: letOpen(at) },
     "/api/v1/apps": { GET: listApps(at.kernel, at.askerOf) },
