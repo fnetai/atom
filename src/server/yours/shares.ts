@@ -11,6 +11,7 @@ import { out } from "../atoms";
 import { directoryOf } from "../directory";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
+import { administratorsGroup } from "../store/users";
 import { withSession } from "./shared";
 
 export const SHARES_SCAN_LIMIT = 10_000;
@@ -66,9 +67,9 @@ export const listMyShares = (gate: Gate): Handler => async req => {
       inspectedIds.push(p.id);
     }
 
-    const [grants, adminsPlace, authPlace, unauthPlace, viewerPlace, editorPlace, ownerPlace, hidden] = await Promise.all([
+    const [grants, adminsId, authPlace, unauthPlace, viewerPlace, editorPlace, ownerPlace, hidden] = await Promise.all([
       tx.binGrantSnapshot(inspectedIds),
-      tx.placeByUrn("group/administrators"),
+      administratorsGroup(tx),
       tx.placeByUrn("group/authenticated"),
       tx.placeByUrn("group/unauthenticated"),
       tx.placeByUrn("role/viewer"),
@@ -77,7 +78,6 @@ export const listMyShares = (gate: Gate): Handler => async req => {
       out(tx),
     ]);
 
-    const adminsId = adminsPlace?.id ?? null;
     const authId = authPlace?.id ?? null;
     const unauthId = unauthPlace?.id ?? null;
     const builtinRoleNames = new Map<Id, string>();

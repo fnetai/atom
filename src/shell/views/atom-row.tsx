@@ -5,8 +5,7 @@
 import { isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
 import { nameOf } from "../names";
 import type { AtomSeen } from "../state";
-import { Row } from "../ui/components";
-import { VaultIcon } from "../ui/icons";
+import { Row, VaultIcon } from "../ui/components";
 import { saidWhen } from "../when";
 
 export function AtomRow({ atom, parent, state, waiting, tabIndex, onClick }: { atom: AtomSeen; parent?: AtomSeen; state?: "on" | "focus"; waiting?: boolean; tabIndex?: number; onClick: () => void }) {

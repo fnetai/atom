@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Id } from "../../contract/model";
 import { buildReleaseMetadata } from "../../scripts/release/build-release";
+import { unregisterTestBundlesUnder } from "../../scripts/release/build-macos-bundle";
 import { generateTestKeyPair, type TrustRoots } from "../cli/keys";
 import { expectedAssetForTarget, isBundleTarget, RELEASE_TARGETS } from "../cli/release";
 import { buildTestMacBundleZip } from "../cli/testing-zip";
@@ -287,7 +288,10 @@ afterAll(async () => {
     await page?.close();
   } finally {
     await atom?.stop();
-    if (tmpRoot) rmSync(tmpRoot, { recursive: true, force: true });
+    if (tmpRoot) {
+      unregisterTestBundlesUnder(tmpRoot);
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
   }
 });
 

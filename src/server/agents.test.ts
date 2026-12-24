@@ -357,7 +357,7 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
     // What names the group or its members, for the files that need it alone.
     const NARROW: Record<string, string[]> = {
       KEPT_OF_ADMINISTRATORS: ["changes.ts", "seed/check.ts", "signin/setup.ts"],
-      administratorsGroup: ["changes.ts", "agents/holds.ts", "watch/match.ts"],
+      administratorsGroup: ["changes.ts", "agents/holds.ts", "watch/match.ts", "yours/shares.ts"],
     };
     const GUARDED = /administrators/i;
     const leaks = (file: string, source: string): string[] => {

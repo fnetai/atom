@@ -82,7 +82,7 @@ describe("server: what is yours", () => {
     expect(seen.status).toBe(200);
     expect(seen.body.sessions.length).toBeGreaterThanOrEqual(2);
     expect(seen.body.sessions.filter((s: { this: boolean }) => s.this).length).toBe(1);
-    for (const session of seen.body.sessions) expect(Object.keys(session).sort()).toEqual(["began", "ends", "how", "id", "this", "used"]);
+    for (const session of seen.body.sessions) expect(Object.keys(session).sort()).toEqual(["began", "ends", "how", "id", "label", "this", "used"]);
     expect(JSON.stringify(seen.body)).not.toContain(one.cookie.split("=")[1]!);
     expect(JSON.stringify(seen.body)).not.toContain("session/");
     // Another's are not among them.
