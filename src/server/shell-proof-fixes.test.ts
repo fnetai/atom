@@ -686,10 +686,12 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       expect(keptDraft!.text).toContain(uniqueText);
 
       // 3. Expired session (401) on chunk failure -> normal sign-in screen, NOT Reload!
+      // Block /api/v1/watch before loading Home so the test exercises classifyChunkFailure()'s 401 path deterministically without racing live watch 4401.
+      await page.send("Network.setBlockedURLs", { urls: ["*/api/v1/watch*"] });
       await page.go(`${origin}/`);
       expect(await page.until(`document.querySelector("h1.home-title") !== null && [...document.querySelectorAll(".side-place")].some(b => b.textContent.includes("Waiting"))`)).toBe(true);
       await atom.kernel.transaction(tx => endAllOf(tx, adaId, "test ended"));
-      await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
+      await page.send("Network.setBlockedURLs", { urls: ["*.js", "*/api/v1/watch*"] });
       await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.includes("Waiting")).click()`);
       // Wait until remoteSignOut fires (side-bar unmounts) with ZERO update-reload banner, then unblock JS so SignIn renders.
       expect(await page.until(`document.querySelector(".side-bar") === null`)).toBe(true);

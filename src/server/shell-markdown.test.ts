@@ -726,7 +726,8 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
       previewPaneW: number;
       fieldsPaneW: number;
       cmFontPx: number;
-      focusedOutlineStyle: string;
+      programmaticOutlineStyle: string;
+      kbOutlineStyle: string;
       tabDefaultPrevented: boolean;
     }>(`(() => {
       const tabs = document.querySelector('.mode-tabs');
@@ -738,8 +739,15 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
       const cm = document.querySelector('.cm-editor');
       const content = document.querySelector('.cm-content');
       content.focus();
+      const programmaticOutlineStyle = getComputedStyle(cm).outlineStyle;
       const tabEv = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
       content.dispatchEvent(tabEv);
+      // UX4: keyboard Tab arrival into the editor shows the inset accent focus ring (hidden on programmatic focus/tap).
+      previewTab.focus();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      content.focus();
+      cm.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      const kbOutlineStyle = getComputedStyle(cm).outlineStyle;
       return {
         tabsDisplay: getComputedStyle(tabs).display,
         writeTabDisplay: getComputedStyle(writeTab).display,
@@ -750,7 +758,8 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
         previewPaneW: document.querySelector('#md-pane-preview').getBoundingClientRect().width,
         fieldsPaneW: document.querySelector('#md-pane-fields').getBoundingClientRect().width,
         cmFontPx: parseFloat(getComputedStyle(cm).fontSize),
-        focusedOutlineStyle: getComputedStyle(cm).outlineStyle,
+        programmaticOutlineStyle,
+        kbOutlineStyle,
         tabDefaultPrevented: tabEv.defaultPrevented,
       };
     })()`);
@@ -764,7 +773,8 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(desktopLayout.previewPaneW).toBeGreaterThan(200);
     expect(desktopLayout.fieldsPaneW).toBe(0);
     expect(desktopLayout.cmFontPx).toBe(15);
-    expect(desktopLayout.focusedOutlineStyle).not.toBe("none");
+    expect(desktopLayout.programmaticOutlineStyle).toBe("none");
+    expect(desktopLayout.kbOutlineStyle).not.toBe("none");
     expect(desktopLayout.tabDefaultPrevented).toBe(false);
 
     // Direct CodeMirror 6 multiline edit + `Mod-s` shortcut saves byte-exact CRLF + BOM + live Preview update!

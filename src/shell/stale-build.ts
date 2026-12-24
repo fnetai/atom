@@ -1,4 +1,4 @@
-// SH22 (#297): single shared stale-build detector and safe reload flow for all lazy-loaded shell
+// SH22: single shared stale-build detector and safe reload flow for all lazy-loaded shell
 // and editor chunks (`lazyView`, `useLazyPart`, `loadRoutes`, and verified built-in editor chunk failures).
 // - Zero extra requests on normal load (`SH4`): records the opaque `build` tag returned on the
 //   signed-in `GET /api/v1/me` response at boot.

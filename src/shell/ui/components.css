@@ -761,7 +761,7 @@
 .sheet-body {
   min-height: 0;
   overflow-y: auto;
-  /* UX4: keep room inside the scroll box so 2px field focus rings + offset never clip on left/right edges. */
+  /* UX4: keep room inside the scroll box so field focus rings + offset never clip on left/right edges. */
   margin: calc(-1 * var(--space-1));
   padding: var(--space-1);
   display: flex;
