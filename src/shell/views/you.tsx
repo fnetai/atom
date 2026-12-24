@@ -127,7 +127,11 @@ function shareDetailText(recipients: readonly ShareRecipient[]): string {
   return recipients.map(r => `${recipientLabel(r)} (${roleWords(r.role)})`).join(" · ");
 }
 
-function sharesStateLine(shares: readonly SharedAtomItem[], total: number): string {
+function sharesStateLine(shares: readonly SharedAtomItem[], total: number, truncated: boolean): string {
+  if (truncated) {
+    if (total === 0) return "Not fully checked";
+    return `At least ${total.toLocaleString()} ${total === 1 ? "item" : "items"}`;
+  }
   if (total === 0) return "Nothing";
   const itemWord =
     total === 1
@@ -886,7 +890,8 @@ function YouPlaces() {
       id: "shares",
       icon: <ShareIcon />,
       title: "What you share, and with whom",
-      stateLine: sharesState.data !== null ? sharesStateLine(sharesState.data.shares, sharesState.data.total) : "",
+      stateLine:
+        sharesState.data !== null ? sharesStateLine(sharesState.data.shares, sharesState.data.total, sharesState.data.truncated) : "",
       loading: sharesState.status === "loading",
       failed: sharesState.status === "failed",
       onRetry: () => void loadShares(),
@@ -895,12 +900,11 @@ function YouPlaces() {
         sharesState.status === "loading" ? (
           <Waiting />
         ) : sharesState.data === null || sharesState.data.shares.length === 0 ? (
-          <>
+          sharesState.data?.truncated ? (
+            <Empty>Nothing shared among the first {sharesState.data.limit.toLocaleString()} atoms checked.</Empty>
+          ) : (
             <Empty>Nothing in My Atoms is shared with anyone else.</Empty>
-            {sharesState.data?.truncated ? (
-              <p class="ld-note">Checked the first {sharesState.data.limit.toLocaleString()} atoms in My Atoms.</p>
-            ) : null}
-          </>
+          )
         ) : (
           <>
             <ul class="ld-card-list" aria-label="Shared atoms">

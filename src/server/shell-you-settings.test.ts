@@ -305,21 +305,10 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
     // 1. Quiet blue dot on Settings in sidebar (admin with 0.5.0 ready), NO dot for non-admin tested later.
     expect(await p.until(`document.querySelector(".side-settings .side-dot") !== null`)).toBe(true);
 
-    // 2. Open You via sidebar -> person row gets filled active state; `/api/v1/me/shares` is deferred after initial mount burst (rAF).
-    await p.evaluate(`(() => {
-      const orig = window.fetch;
-      window.__fetchLog = [];
-      window.__firstRafDone = false;
-      window.fetch = (input, init) => {
-        const u = typeof input === "string" ? input : input.url;
-        if (u.includes("/api/v1/me/")) window.__fetchLog.push({ url: u, afterRaf: window.__firstRafDone });
-        return orig(input, init);
-      };
-    })()`);
+    // 2. Open You via sidebar -> person row gets filled active state.
     await p.evaluate(`document.querySelector(".side-you").click()`);
     expect(await p.until(`location.pathname === "/you" && document.querySelector('[data-ld-detail="account"]') !== null`)).toBe(true);
     expect(await p.evaluate<string>(`document.querySelector(".side-foot").getAttribute("data-current")`)).toBe("page");
-    await p.evaluate(`window.__firstRafDone = true`);
 
     // 3. Measure identical left edge across all 4 You entries + keyboard navigation:
     //    ArrowDown/Up replace history (never growing history.length); Cmd+Left/Alt+Left are NOT swallowed.
@@ -476,6 +465,51 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
     }
     await p.evaluate(`document.querySelector('[data-ld-detail="shares"] .banner.failure button').click()`);
     expect(await p.until(`document.querySelector('[data-ld-detail="shares"] .empty')?.textContent?.includes("Nothing in My Atoms is shared with anyone else.") ?? false`)).toBe(true);
+
+    // Truncated `/api/v1/me/shares` responses never claim certainty ("Not fully checked" at 0; "At least N items" when > 0).
+    await p.evaluate(`(() => {
+      const orig = window.fetch;
+      window.__restoreSharesMock = () => { window.fetch = orig; };
+      window.__mockSharesBody = { shares: [], total: 0, limit: 10000, truncated: true };
+      window.fetch = (input, init) => {
+        const u = typeof input === "string" ? input : input.url;
+        if (u.includes("/api/v1/me/shares")) {
+          return Promise.resolve(new Response(JSON.stringify(window.__mockSharesBody), { status: 200, headers: { "content-type": "application/json" } }));
+        }
+        return orig(input, init);
+      };
+    })()`);
+    try {
+      // Navigate away and back to You -> Shares via SPA so our fetch mock answers both truncated cases.
+      await p.evaluate(`document.querySelector(".side-settings").click()`);
+      expect(await p.until(`location.pathname === "/settings"`)).toBe(true);
+      await p.evaluate(`document.querySelector(".side-you").click()`);
+      expect(await p.until(`document.querySelector('.ld-entry[data-entry-id="shares"] .ld-entry-state')?.textContent?.trim() === "Not fully checked"`)).toBe(true);
+      await p.evaluate(`document.querySelector('.ld-entry[data-entry-id="shares"]').click()`);
+      expect(await p.until(`document.querySelector('[data-ld-detail="shares"] .empty')?.textContent?.trim() === "Nothing shared among the first 10,000 atoms checked."`)).toBe(true);
+
+      // Case 2: truncated with total > 0 ("At least 998 items" + "and 997 more" + checked-first-10,000 note).
+      await p.evaluate(`(() => {
+        window.__mockSharesBody = {
+          shares: [{ id: "abc123456789", name: "Notes.md", type: "atom.file.markdown", is_directory: false, with: [{ kind: "user", id: "u1", name: "Bob", role: "viewer" }] }],
+          total: 998,
+          limit: 10000,
+          truncated: true,
+        };
+      })()`);
+      await p.evaluate(`document.querySelector(".side-settings").click()`);
+      expect(await p.until(`location.pathname === "/settings"`)).toBe(true);
+      await p.evaluate(`document.querySelector(".side-you").click()`);
+      expect(await p.until(`document.querySelector('.ld-entry[data-entry-id="shares"] .ld-entry-state')?.textContent?.trim() === "At least 998 items"`)).toBe(true);
+      await p.evaluate(`document.querySelector('.ld-entry[data-entry-id="shares"]').click()`);
+      expect(
+        await p.until(
+          `[...document.querySelectorAll('[data-ld-detail="shares"] .ld-note')].map(n => n.textContent?.trim()).join(" | ") === "and 997 more | Checked the first 10,000 atoms in My Atoms."`,
+        ),
+      ).toBe(true);
+    } finally {
+      await p.evaluate(`window.__restoreSharesMock?.()`);
+    }
 
     // Responsive check across all 4 required widths (1280, 1112, 834, 390): zero horizontal overflow, Phone pushes detail step + Settings row in You list.
     for (const [w, h, mobile] of [
