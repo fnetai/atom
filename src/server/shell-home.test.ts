@@ -19,7 +19,7 @@ import { directoryOf } from "./directory";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 6b: CI has no Chrome to check Home");
@@ -56,6 +56,42 @@ async function apiReq(
   } catch {
     return { status: res.status, data: { raw: text } };
   }
+}
+
+async function evalInAppFrame<T>(p: Page, expression: string): Promise<T> {
+  const shownSrc = await p.evaluate<string | null>(`document.querySelector("iframe.app-frame")?.src ?? null`);
+  if (!shownSrc) throw new Error("No shown iframe.app-frame");
+  const { targetInfos } = (await p.send("Target.getTargets")) as {
+    targetInfos: Array<{ targetId: string; type: string; url: string }>;
+  };
+  const target = targetInfos.find(t => t.type === "iframe" && t.url === shownSrc);
+  if (target) {
+    const { sessionId } = (await p.send("Target.attachToTarget", { targetId: target.targetId, flatten: true })) as { sessionId: string };
+    try {
+      const res = (await p.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId)) as {
+        result?: { value: T };
+        exceptionDetails?: { text: string; exception?: { description?: string } };
+      };
+      if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
+      return res.result!.value;
+    } finally {
+      await p.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+    }
+  }
+  const tree = (await p.send("Page.getFrameTree")) as {
+    frameTree: { childFrames?: Array<{ frame: { id: string; url: string } }> };
+  };
+  const frame = (tree.frameTree.childFrames ?? []).find(f => f.frame.url === shownSrc);
+  if (!frame) throw new Error("No iframe found");
+  const world = (await p.send("Page.createIsolatedWorld", { frameId: frame.frame.id, worldName: "probe", grantUniveralAccess: false })) as {
+    executionContextId: number;
+  };
+  const res = (await p.send("Runtime.evaluate", { contextId: world.executionContextId, expression, returnByValue: true, awaitPromise: true })) as {
+    result?: { value: T };
+    exceptionDetails?: { text: string; exception?: { description?: string } };
+  };
+  if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
+  return res.result!.value;
 }
 
 async function setInput(p: Page, selector: string, value: string): Promise<void> {
@@ -227,10 +263,13 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         `document.querySelectorAll('[data-home-part="waiting"] li').length === 3 && document.querySelectorAll('[data-home-part="carry-on"] li').length === 6 && document.querySelectorAll('[data-home-part="away"] li').length === 5`,
       ),
     ).toBe(true);
+    expect(await untilLaidOut(p, '[data-home-part="waiting"] .list')).toBe(true);
+    expect(await untilLaidOut(p, '[data-home-part="away"] .list')).toBe(true);
     const normalLeftX1920 = await p.evaluate<number>(`Math.round(document.querySelector(".home-title").getBoundingClientRect().left)`);
     expect(normalLeftX1920).toBe(firstLeftX1920);
 
     await resize(p, 1280, 860, false, "light");
+    expect(await untilLaidOut(p, '[data-home-part="waiting"] .list', { frames: 2 })).toBe(true);
     const desktopCheck = await p.evaluate<{
       leftX1280: number;
       leftCardTop: number;
@@ -287,6 +326,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
 
     // Tablet (834x1194): inline answer buttons stay >= 44 px tall and >= 12 px apart (UX3).
     await resize(p, 834, 1194, false, "light");
+    expect(await untilLaidOut(p, `[data-held-row="${delHc}"] .home-held-actions .button`, { frames: 2 })).toBe(true);
     const tabletBtns = await p.evaluate<{ h: number; gap: number }>(`(() => {
       const btns = [...document.querySelectorAll('[data-held-row="${delHc}"] .home-held-actions .button')];
       const r0 = btns[0].getBoundingClientRect();
@@ -298,6 +338,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
 
     // 3) Phone (390x844): UX12 date & Search on one row, 44 px buttons, exact text edge alignment, Phone tabs + Phone Activity back button.
     await resize(p, 390, 844, true, "light");
+    expect(await untilLaidOut(p, '.home-title-row button[aria-label="Search"]', { frames: 2 })).toBe(true);
     const phoneCheck = await p.evaluate<{ searchSameRow: boolean; tabs: string[]; timesVisible: boolean; btnH: number; sayX: number; consX: number; btnX: number }>(`(() => {
       const title = document.querySelector(".home-title").getBoundingClientRect();
       const search = document.querySelector('.home-title-row button[aria-label="Search"]').getBoundingClientRect();
@@ -377,6 +418,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
 
     await p.go(`${origin}/`);
     expect(await p.until(`document.querySelectorAll('[data-home-part="waiting"] li').length === 3`)).toBe(true);
+    expect(await untilLaidOut(p, `[data-held-row="${moveHcs[1]}"] .button.primary`, { frames: 2 })).toBe(true);
     expect(await waitingCountOnServer()).toBe(5);
 
     // Double-click ROW 2 (index 1: moveHcs[1]) 60 ms apart with real mouse events -> strictly 1 call answered, row 1 stays untouched at top!
@@ -415,6 +457,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     expect(await waitingCountOnServer()).toBe(4);
 
     // Double-click ROW 1 (index 0: moveHcs[0]) 150 ms apart -> strictly 1 call answered (3 remain)!
+    expect(await untilLaidOut(p, `[data-held-row="${moveHcs[0]}"] .button.primary`, { frames: 2 })).toBe(true);
     const row1Coords = await p.evaluate<{ x: number; y: number }>(`(() => {
       const btn = document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]')[0].querySelector(".button.primary").getBoundingClientRect();
       return { x: Math.round(btn.left + btn.width / 2), y: Math.round(btn.top + btn.height / 2) };
@@ -429,6 +472,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
 
     // Double-click ROW 3 (index 2: moveHcs[4]) 300 ms apart -> strictly 1 call answered (2 remain)!
     expect(await p.until(`document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]').length === 3`)).toBe(true);
+    expect(await untilLaidOut(p, '[data-home-part="waiting"] li[data-held-row]:nth-child(3) .button.primary', { frames: 2 })).toBe(true);
     const row3Coords = await p.evaluate<{ id: string; x: number; y: number }>(`(() => {
       const rows = [...document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]')];
       const btn = rows[2].querySelector(".button.primary").getBoundingClientRect();
@@ -525,5 +569,76 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         `document.querySelector('[data-home-part="waiting"] .banner.failure') === null && document.querySelectorAll('[data-home-part="waiting"] li').length >= 1 && document.querySelector('[data-home-part="away"] .banner.failure') === null && document.querySelectorAll('[data-home-part="away"] li').length >= 1`,
       ),
     ).toBe(true);
+  }, 60_000);
+
+  test("UX12, FL15: New note from freshly loaded Home and Carry on draft open directly in Edit with focused text accepting typing", async () => {
+    const p = page!;
+    const evalFrame = <T>(expr: string) => evalInAppFrame<T>(p, expr);
+    await resize(p, 1280, 800, false, "light");
+
+    // 1) Freshly loaded Home -> New note -> Create -> opens directly in Edit mode, focus inside `.cm-content`, real typing lands in text.
+    const noteName = `Home-New-${Date.now()}.md`;
+    await p.go(`${origin}/`);
+    expect(await untilLaidOut(p, ".home-actions .button.primary")).toBe(true);
+    expect(await p.press("New note")).toBe(true);
+    expect(await p.until(`document.querySelector("dialog[open] input") !== null`)).toBe(true);
+    await setInput(p, "dialog[open] input", noteName);
+    expect(await p.press("Create")).toBe(true);
+
+    expect(await untilLaidOut(p, "iframe.app-frame", { minWidth: 200, minHeight: 100 })).toBe(true);
+    expect(await untilFrameLaidOut(p, evalFrame, ".cm-content")).toBe(true);
+    const editReady = await p.until(`document.activeElement?.classList?.contains("app-frame") === true`);
+    expect(editReady).toBe(true);
+    const newNoteState = await evalFrame<{ mode: string | null; focusedInCm: boolean }>(`({
+      mode: document.querySelector(".app-root")?.getAttribute("data-mode") ?? null,
+      focusedInCm: document.activeElement?.closest?.(".cm-content") !== null,
+    })`);
+    expect(newNoteState).toEqual({ mode: "edit", focusedInCm: true });
+
+    await p.send("Input.insertText", { text: "Typed right after Create" });
+    expect(
+      await p.until(`(() => true)()`),
+    ).toBe(true);
+    const typedNew = await evalFrame<string>(`document.querySelector(".cm-content")?.textContent ?? ""`);
+    expect(typedNew).toContain("Typed right after Create");
+
+    // 2) Freshly loaded Home -> Carry on draft -> opens directly in Edit mode with draft content, focus inside `.cm-content`, real typing lands in text.
+    const draftNote = (
+      await apiReq("POST", "/api/v1/atoms", {
+        cookie: adaCookie,
+        guard: adaGuard,
+        body: { parent_id: adaDir, doc: { name: `Carry-Draft-${Date.now()}.md`, type: "atom.file.markdown", text: "Saved baseline\n" } },
+      })
+    ).data.id as Id;
+    await atom.kernel.putDraft({
+      userId: adaId,
+      atomId: draftNote,
+      app: "@avioos/editor",
+      revision: 1,
+      base: null,
+      text: "Draft ready to resume",
+      at: Date.now() + 60_000,
+    });
+
+    await p.go(`${origin}/`);
+    expect(await untilLaidOut(p, `[data-carry-id="${draftNote}"]`)).toBe(true);
+    expect(await p.evaluate<string>(`document.querySelector('[data-carry-id="${draftNote}"] .home-draft-mark')?.textContent?.trim() ?? ""`)).toBe("Unsaved draft");
+    await p.evaluate(`document.querySelector('[data-carry-id="${draftNote}"]').click()`);
+
+    expect(await untilLaidOut(p, "iframe.app-frame", { minWidth: 200, minHeight: 100 })).toBe(true);
+    expect(await untilFrameLaidOut(p, evalFrame, ".cm-content")).toBe(true);
+    expect(await p.until(`document.activeElement?.classList?.contains("app-frame") === true`)).toBe(true);
+    const draftState = await evalFrame<{ mode: string | null; focusedInCm: boolean; text: string }>(`({
+      mode: document.querySelector(".app-root")?.getAttribute("data-mode") ?? null,
+      focusedInCm: document.activeElement?.closest?.(".cm-content") !== null,
+      text: document.querySelector(".cm-content")?.textContent ?? "",
+    })`);
+    expect(draftState.mode).toBe("edit");
+    expect(draftState.focusedInCm).toBe(true);
+    expect(draftState.text).toContain("Draft ready to resume");
+
+    await p.send("Input.insertText", { text: " and kept typing" });
+    const typedDraft = await evalFrame<string>(`document.querySelector(".cm-content")?.textContent ?? ""`);
+    expect(typedDraft).toContain("and kept typing");
   }, 60_000);
 });
