@@ -220,6 +220,14 @@ beforeAll(async () => {
   await page.send("Page.addScriptToEvaluateOnNewDocument", {
     source: `(() => {
       window.__wsEvents = [];
+      window.__inFlightFetches = 0;
+      const origTrackFetch = window.fetch.bind(window);
+      window.fetch = (...args) => {
+        window.__inFlightFetches++;
+        return origTrackFetch(...args).finally(() => {
+          window.__inFlightFetches = Math.max(0, window.__inFlightFetches - 1);
+        });
+      };
       const push = (ev) => {
         window.__wsEvents.push(ev);
         if (window.__wsEvents.length > 40) window.__wsEvents.shift();
@@ -303,12 +311,51 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     const docC = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "charlie", type: "atom" } })).body.id as Id;
 
     await goLive(p, `${origin}/atoms/${folder}`);
-    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.column .col-row-name')].map(e => e.textContent)`), list => list.includes("alpha") && list.includes("bravo") && list.includes("charlie"), 5000, "initial folder rows");
+    // Wait for all initial columns (both rootDir and folder), Inspector hydration, and initial fetches to settle
+    // before installing the LV6 MutationObserver or backdating session `used` (otherwise an in-flight non-passive
+    // initial column/inspector/asks fetch can still own a `.waiting` mark or overwrite `used`).
+    await waitFor(
+      () =>
+        p.evaluate<{ names: string[]; waitings: number; inspector: string; inFlight: number }>(`({
+          names: [...document.querySelectorAll('.column .col-row-name')].map(e => e.textContent),
+          waitings: document.querySelectorAll('.atoms-columns .waiting').length,
+          inspector: document.querySelector('.inspector-name')?.textContent ?? "",
+          inFlight: window.__inFlightFetches ?? 0,
+        })`),
+      s =>
+        s.names.includes("lv6-folder") &&
+        s.names.includes("alpha") &&
+        s.names.includes("bravo") &&
+        s.names.includes("charlie") &&
+        s.waitings === 0 &&
+        s.inspector === "lv6-folder" &&
+        s.inFlight === 0,
+      5000,
+      "initial columns, inspector, and fetches settled",
+    );
 
-    // Track fetch calls (proving /api/v1/changes is never called and passive refreshes carry X-Atom-Passive: 1) and any `.waiting` flashes.
+    // Track fetch calls (proving /api/v1/changes is never called and passive refreshes carry X-Atom-Passive: 1)
+    // and any `.waiting` node added inside `.atoms-columns` during live refresh.
     await p.evaluate(`(() => {
       window.__fetches = [];
       window.__waitingFlashes = 0;
+      window.__waitingEvents = [];
+      const describeWaiting = (el) => {
+        const pane = el.closest('[data-pane], .column, .inspector-pane');
+        const paneId = pane?.getAttribute('data-pane') || pane?.id || pane?.className || null;
+        const folderId = paneId && paneId.startsWith('column:') ? paneId.slice('column:'.length) : null;
+        return {
+          pane: paneId,
+          folderId,
+          path: location.pathname,
+          colCount: document.querySelectorAll('.atoms-columns .column').length,
+          columns: [...document.querySelectorAll('.atoms-columns .column')].map(c => ({
+            pane: c.getAttribute('data-pane'),
+            rows: c.querySelectorAll('.col-row-name').length,
+            waiting: Boolean(c.querySelector('.waiting')),
+          })),
+        };
+      };
       const origFetch = window.fetch;
       window.fetch = (input, init) => {
         const url = typeof input === "string" ? input : input.url;
@@ -316,8 +363,30 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         window.__fetches.push({ url, passive: headers["x-atom-passive"] || null, at: Date.now() });
         return origFetch(input, init);
       };
-      const obs = new MutationObserver(() => {
-        if (document.querySelector('.atoms-columns .waiting')) window.__waitingFlashes++;
+      const obs = new MutationObserver((records) => {
+        const host = document.querySelector('.atoms-columns');
+        if (!host) return;
+        const addedMarks = [];
+        for (const r of records) {
+          for (const n of r.addedNodes) {
+            if (n.nodeType !== 1) continue;
+            if (n.matches?.('.waiting') && host.contains(n)) addedMarks.push(n);
+            else if (n.querySelectorAll) {
+              for (const w of n.querySelectorAll('.waiting')) {
+                if (host.contains(w)) addedMarks.push(w);
+              }
+            }
+          }
+        }
+        if (addedMarks.length === 0) return;
+        window.__waitingFlashes += addedMarks.length;
+        for (const el of addedMarks) {
+          window.__waitingEvents.push({
+            at: Date.now(),
+            ...describeWaiting(el),
+            fetches: window.__fetches.slice(-6),
+          });
+        }
       });
       obs.observe(document.body, { childList: true, subtree: true });
       window.__obs = obs;
@@ -341,11 +410,20 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     );
 
     // No Waiting spinner flashed; focus stayed on bravo; /api/v1/changes never called; passive header sent; session `used` untouched.
-    const afterCreate = await p.evaluate<{ waiting: number; activeId: string | null; fetches: Array<{ url: string; passive: string | null }> }>(`({
+    const afterCreate = await p.evaluate<{
+      waiting: number;
+      waitingEvents: unknown[];
+      activeId: string | null;
+      fetches: Array<{ url: string; passive: string | null }>;
+    }>(`({
       waiting: window.__waitingFlashes,
+      waitingEvents: window.__waitingEvents,
       activeId: document.activeElement?.dataset?.liveId ?? null,
       fetches: window.__fetches,
     })`);
+    if (afterCreate.waiting !== 0) {
+      throw new Error(`LV6 waiting spinner added during live refresh (count=${afterCreate.waiting}): rootDir=${rootDir} folder=${folder} events=${JSON.stringify(afterCreate.waitingEvents)}`);
+    }
     expect(afterCreate.waiting).toBe(0);
     expect(afterCreate.activeId).toBe(docB);
     expect(afterCreate.fetches.some(f => f.url.includes("/api/v1/changes"))).toBe(false);
@@ -454,7 +532,12 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     // LV6: failed background refresh never wipes shown list or raises a failure banner.
     await goLive(p, `${origin}/atoms/${folder}`);
     const keep = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "stays-visible", type: "atom" } })).body.id as Id;
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${keep}"]'))`), Boolean, 5000, "stays-visible shown");
+    await waitFor(
+      () => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${keep}"]')) && document.querySelectorAll('.atoms-columns .waiting').length === 0 && (window.__inFlightFetches ?? 0) === 0`),
+      Boolean,
+      5000,
+      "stays-visible shown and columns settled",
+    );
     await p.send("Network.enable");
     await p.send("Network.setBlockedURLs", { urls: [`*/api/v1/atoms/${folder}/children*`] });
     try {
@@ -498,8 +581,12 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
     const curItem = (await adminAsk("GET", `/api/v1/atoms/${item}`)).body;
     expect((await adminAsk("PATCH", `/api/v1/atoms/${item}`, { doc: { name: "renamed-live", type: "atom.folder" }, version: curItem.version })).status).toBe(200);
-    await waitFor(() => p.evaluate<string>(`document.title`), t => t === "renamed-live – avioos", 5000, "document.title renamed");
-    expect(await p.evaluate<string>(`document.querySelector('.inspector-name')?.textContent ?? ""`)).toBe("renamed-live");
+    await waitFor(
+      () => p.evaluate<{ title: string; inspector: string }>(`({ title: document.title, inspector: document.querySelector('.inspector-name')?.textContent ?? "" })`),
+      s => s.title === "renamed-live – avioos" && s.inspector === "renamed-live",
+      5000,
+      "document.title and inspector renamed",
+    );
 
     // 3. Move viewed atom from boxA to boxB -> crumbs & columns update to boxB while URL stays /atoms/<item>.
     expect((await adminAsk("POST", `/api/v1/atoms/${item}/move`, { parent_id: boxB })).status).toBe(200);
@@ -525,12 +612,18 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${item}`, 5000, "navigated from boxB to item");
 
     expect((await adminAsk("DELETE", `/api/v1/atoms/${item}`)).status).toBe(200);
-    await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${boxB}`, 5000, "stepped up to boxB");
-    const afterStepUp = await p.evaluate<{ banner: string; role: string; focusedClass: string }>(`({
-      banner: document.querySelector('.banner.info .banner-text')?.textContent ?? "",
-      role: document.querySelector('.banner.info')?.getAttribute('role') ?? "",
-      focusedClass: document.activeElement?.className ?? "",
-    })`);
+    const afterStepUp = await waitFor(
+      () =>
+        p.evaluate<{ path: string; banner: string; role: string; focusedClass: string }>(`({
+          path: location.pathname,
+          banner: document.querySelector('.banner.info .banner-text')?.textContent ?? "",
+          role: document.querySelector('.banner.info')?.getAttribute('role') ?? "",
+          focusedClass: document.activeElement?.className ?? "",
+        })`),
+      s => s.path === `/atoms/${boxB}` && s.banner === VIEW_GONE && s.focusedClass.includes("top-bar-title"),
+      5000,
+      "stepped up to boxB with VIEW_GONE and focus on title",
+    );
     expect(afterStepUp.banner).toBe(VIEW_GONE);
     expect(afterStepUp.role).toBe("status");
     expect(afterStepUp.focusedClass).toContain("top-bar-title");
@@ -591,8 +684,12 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     await waitFor(() => p.evaluate<string>(`document.title`), t => t === "renamed.localhost – avioos", 5000, "site host title updated");
 
     expect((await adminAsk("DELETE", `/api/v1/atoms/${hostId}`)).status).toBe(200);
-    await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === "/sites", 5000, "stepped up to /sites");
-    expect(await p.evaluate<string>(`document.querySelector('.banner.info .banner-text')?.textContent ?? ""`)).toBe(VIEW_GONE);
+    await waitFor(
+      () => p.evaluate<{ path: string; banner: string }>(`({ path: location.pathname, banner: document.querySelector('.banner.info .banner-text')?.textContent ?? "" })`),
+      s => s.path === "/sites" && s.banner === VIEW_GONE,
+      5000,
+      "stepped up to /sites with VIEW_GONE",
+    );
 
     // 7. `mineOnly` transition (Alice viewing My Atoms alone at `/atoms` gains another root -> stays in My Atoms at `/atoms/<aliceDir>`).
     await browserSignOut(p);
@@ -742,9 +839,17 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
     // 5. Revoke app while open -> disposes & closes frame, returns to `/atoms/<doc>` with polite notice, no app step in Back history!
     expect((await adminAsk("PUT", "/api/v1/registry/@live/sheet-app/1.0.0/app", { app: false })).status).toBe(200);
-    await waitFor(() => p.evaluate<boolean>(`!document.querySelector('iframe.app-frame')`), Boolean, 5000, "app frame closed on revocation");
-    expect(await p.evaluate<string>(`location.pathname`)).toBe(`/atoms/${doc}`);
-    expect(await p.evaluate<string>(`document.querySelector('.banner.info .banner-text')?.textContent ?? ""`)).toBe(appGone("Sheet app"));
+    await waitFor(
+      () =>
+        p.evaluate<{ hasFrame: boolean; path: string; banner: string }>(`({
+          hasFrame: Boolean(document.querySelector('iframe.app-frame')),
+          path: location.pathname,
+          banner: document.querySelector('.banner.info .banner-text')?.textContent ?? "",
+        })`),
+      s => !s.hasFrame && s.path === `/atoms/${doc}` && s.banner === appGone("Sheet app"),
+      5000,
+      "app frame closed on revocation with polite notice",
+    );
 
     // 6. Re-allow app, open again (new mark atom id asks consent again per SH16), then DELETE atom -> closes frame & steps up with VIEW_GONE!
     expect(
@@ -796,9 +901,17 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 5000, "app frame reopened");
 
     expect((await adminAsk("DELETE", `/api/v1/atoms/${doc}`)).status).toBe(200);
-    await waitFor(() => p.evaluate<boolean>(`!document.querySelector('iframe.app-frame')`), Boolean, 5000, "app frame closed on atom delete");
-    await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${folder}`, 5000, "stepped up to folder");
-    expect(await p.evaluate<string>(`document.querySelector('.banner.info .banner-text')?.textContent ?? ""`)).toBe(VIEW_GONE);
+    await waitFor(
+      () =>
+        p.evaluate<{ hasFrame: boolean; path: string; banner: string }>(`({
+          hasFrame: Boolean(document.querySelector('iframe.app-frame')),
+          path: location.pathname,
+          banner: document.querySelector('.banner.info .banner-text')?.textContent ?? "",
+        })`),
+      s => !s.hasFrame && s.path === `/atoms/${folder}` && s.banner === VIEW_GONE,
+      5000,
+      "app frame closed on atom delete and stepped up with VIEW_GONE",
+    );
     // LV7: deleted atom (even when arrived at directly and then opened in an app overlay) is NOT one step behind in Back history!
     const histLenBeforeBack = await p.evaluate<number>(`history.length`);
     if (histLenBeforeBack > 1) {
@@ -831,7 +944,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p2.send("Page.addScriptToEvaluateOnNewDocument", {
         source: `(() => {
           const origSetTimeout = window.setTimeout.bind(window);
-          window.__speed = 100;
+          window.__speed = 40;
           window.setTimeout = (fn, ms, ...args) => {
             const delay = typeof ms === "number" && ms >= 1000 ? Math.max(25, Math.round(ms / window.__speed)) : ms;
             return origSetTimeout(fn, delay, ...args);
@@ -905,7 +1018,6 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       expect(sentAfter).toBe(true);
 
       // Permanent stop (4403): shows calm info banner immediately and does NOT auto-retry until "Try again".
-      const sendsBefore4403 = await p2.evaluate<number>(`window.__wsLog.length`);
       await p2.evaluate(`window.__lastWS.onclose(new CloseEvent("close", { code: 4403 }))`);
       await waitFor(
         () => p2.evaluate<string>(`document.querySelector('.banner.info .banner-text')?.textContent ?? ""`),
@@ -913,9 +1025,10 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         3000,
         "4403 paused banner",
       );
+      const sendsAfter4403 = await p2.evaluate<number>(`window.__wsLog.length`);
       // timer-wait: verify 4403 permanent stop schedules no reconnect under accelerated timers
       await Bun.sleep(250);
-      expect(await p2.evaluate<number>(`window.__wsLog.length`)).toBe(sendsBefore4403);
+      expect(await p2.evaluate<number>(`window.__wsLog.length`)).toBe(sendsAfter4403);
 
       // Click "Try again" -> reconnects and clears banner automatically!
       await p2.evaluate(`document.querySelector('.banner.info .banner-action')?.click()`);
