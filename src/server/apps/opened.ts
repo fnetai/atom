@@ -1,4 +1,4 @@
-// #297 (R1, UX12, DI14, A50): records a signed-in person's real atom openings for Home's
+// #297 (SH22, UX12, DI14, A50): records a signed-in person's real atom openings for Home's
 // "Carry on" list (`opened` table, last 50 per user).
 // - Only called from session-authenticated `POST /api/v1/apps/:id/open` (after permission checks)
 //   and draft-reconciling saves — never for tokens, agents, MCP, or spare frames.
@@ -18,13 +18,13 @@ import { AtomError, type Id } from "../../../contract/model";
 import type { Kernel, OpenedEntry } from "../../kernel/kernel";
 import type { Log } from "../serve";
 
-/** R1: dwell window for read openings before another opening ceases to replace them. */
+/** SH22: dwell window for read openings before another opening ceases to replace them. */
 export const OPENED_DWELL_MS = 3_000;
 
-/** R1: at most one store write per `(userId, atomId)` within this window. */
+/** SH22: at most one store write per `(userId, atomId)` within this window. */
 export const OPENED_COALESCE_MS = 60_000;
 
-/** R1: bounded in-memory entry cap for pending reads, queued writes, and coalesce timestamps. */
+/** SH22: bounded in-memory entry cap for pending reads, queued writes, and coalesce timestamps. */
 export const OPENED_MAX_TRACKED = 2_048;
 
 export interface OpenedTrackerOptions {

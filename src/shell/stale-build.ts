@@ -1,5 +1,5 @@
-// P1 (#297): single shared stale-build detector and safe reload flow for all lazy-loaded shell
-// and editor chunks (`lazyView`, `useLazyPart`, `loadRoutes`, and editor iframe chunk failures).
+// SH22 (#297): single shared stale-build detector and safe reload flow for all lazy-loaded shell
+// and editor chunks (`lazyView`, `useLazyPart`, `loadRoutes`, and verified built-in editor chunk failures).
 // - Zero extra requests on normal load (`SH4`): records the opaque `build` tag returned on the
 //   signed-in `GET /api/v1/me` response at boot.
 // - On a lazy-chunk load failure, probes `GET /api/v1/me` passively:
@@ -17,13 +17,15 @@ import { NETWORK_FAILED } from "./common-words";
 export const UPDATED_MESSAGE = "avioos was updated. Reload to go on.";
 export const CHUNK_FAILED_MESSAGE = "Couldn’t load this view. Try again.";
 export const DRAFT_FLUSH_FAILED_MESSAGE = "Your latest changes couldn’t be kept yet. Copy your text or try Reload again.";
+export const DRAFT_TOO_LARGE_MESSAGE = "Draft is too large to keep automatically. Save or copy your text first.";
 
 export type ChunkFailureKind = "updated" | "signed_out" | "failed" | "offline";
+export type DraftFlushResult = { ok: boolean; reason?: "too_large" };
 
 let bootBuild: string | null = null;
 let onSignedOutHandler: (() => void) | null = null;
 let isSignedInCheck: (() => boolean) | null = null;
-let draftFlushHook: (() => Promise<{ ok: boolean; error?: string }>) | null = null;
+let draftFlushHook: (() => Promise<DraftFlushResult>) | null = null;
 
 /** Top-level reload banner state when an out-of-view chunk (routes or editor) hits a stale build. */
 export const updateReloadNeeded = signal(false);
@@ -36,7 +38,7 @@ export const updateReloadBusy = signal(false);
 export function registerStaleBuildHooks(hooks: {
   onSignedOut?: () => void;
   isSignedIn?: () => boolean;
-  flushDraft?: () => Promise<{ ok: boolean; error?: string }>;
+  flushDraft?: () => Promise<DraftFlushResult>;
 }): void {
   if (hooks.onSignedOut !== undefined) onSignedOutHandler = hooks.onSignedOut;
   if (hooks.isSignedIn !== undefined) isSignedInCheck = hooks.isSignedIn;
@@ -103,11 +105,13 @@ export async function reloadAfterUpdate(): Promise<void> {
   try {
     if (draftFlushHook !== null) {
       const flushed = await draftFlushHook();
+      if (isSignedInCheck?.() === false) return;
       if (!flushed.ok) {
-        updateReloadError.value = flushed.error ?? DRAFT_FLUSH_FAILED_MESSAGE;
+        updateReloadError.value = flushed.reason === "too_large" ? DRAFT_TOO_LARGE_MESSAGE : DRAFT_FLUSH_FAILED_MESSAGE;
         return;
       }
     }
+    if (isSignedInCheck?.() === false) return;
     location.reload();
   } finally {
     updateReloadBusy.value = false;

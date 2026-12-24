@@ -66,6 +66,12 @@ function createEditorApp(container: HTMLElement, props: EditorRunProps): { dispo
   const doc = container.ownerDocument;
   ensureStyles(doc);
   const client = createEditorClient(props);
+  let parentOrigin: string | null = null;
+  try {
+    parentOrigin = new URL(props.api).origin;
+  } catch {
+    parentOrigin = null;
+  }
 
   let disposed = false;
   let activeHandle: { dispose(): void } | null = null;
@@ -80,10 +86,12 @@ function createEditorApp(container: HTMLElement, props: EditorRunProps): { dispo
 
   function loadChunk<T>(loader: () => Promise<T>): Promise<T> {
     return loader().catch(err => {
-      try {
-        doc.defaultView?.parent?.postMessage({ atom: "chunk-failed" }, "*");
-      } catch {
-        // ignore cross-frame post failure
+      if (parentOrigin !== null) {
+        try {
+          doc.defaultView?.parent?.postMessage({ atom: "chunk-failed" }, parentOrigin);
+        } catch {
+          // ignore cross-frame post failure
+        }
       }
       throw err;
     });
@@ -148,6 +156,7 @@ function createEditorApp(container: HTMLElement, props: EditorRunProps): { dispo
             canEdit: true,
             draftsEnabled: true,
             initialCaret: props.initialCaret,
+            parentOrigin,
           });
           return;
         }
@@ -174,7 +183,7 @@ function createEditorApp(container: HTMLElement, props: EditorRunProps): { dispo
         // Legacy omitted-mode tokens are not permitted on `/draft` (FL15); open without draft writes.
         const editMod = await loadChunk(() => import("./edit"));
         if (disposed) return;
-        activeHandle = await editMod.mountEditor({ container, client, atom, initialDraft: null, canEdit: true, draftsEnabled: false });
+        activeHandle = await editMod.mountEditor({ container, client, atom, initialDraft: null, canEdit: true, draftsEnabled: false, parentOrigin });
       } catch (err) {
         if (disposed) return;
         clearWait();

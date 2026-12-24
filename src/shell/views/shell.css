@@ -113,9 +113,9 @@ html:has(.shell.wide) {
   top: 0;
   left: 0;
 }
-/* P1: single top-level reload banner when a lazy chunk fails against an updated server build. */
+/* SH22: single top-level reload banner when a lazy chunk fails against an updated server build. */
 .shell-update-banner {
-  padding: var(--space-3) var(--space-4) 0;
+  padding: max(var(--space-3), env(safe-area-inset-top)) var(--space-4) 0;
   flex-shrink: 0;
   position: relative;
   z-index: 2;

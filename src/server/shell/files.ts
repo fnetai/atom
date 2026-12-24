@@ -23,7 +23,7 @@ export const SHELL_POLICY =
 export interface Shell {
   page: Uint8Array;
   files: Map<string, ShellFile>;
-  /** P1: opaque 16-hex build tag derived from bundled asset names + entry page; changes whenever chunk hashes change. */
+  /** SH22, W15: opaque 16-hex build tag derived from bundled asset names + entry page; changes whenever chunk hashes change. */
   build: string;
 }
 

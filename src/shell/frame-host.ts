@@ -18,6 +18,7 @@ interface FrameEntry {
   appId: string;
   appVersion: string;
   entryId?: string;
+  builtin: boolean;
   mode?: OpenMode;
   state: "spare" | "shown" | "retiring";
   el: HTMLIFrameElement;
@@ -38,15 +39,21 @@ let spareSeq = 0;
 let listenersWired = false;
 let pendingFocusAtomId: string | null = null;
 let flushSeq = 0;
-const pendingFlushes = new Map<number, (result: { ok: boolean; error?: string }) => void>();
+const pendingFlushes = new Map<number, (result: { ok: boolean; reason?: "too_large" }) => void>();
 
-/** P1: flushes any pending draft in the active edit frame before a user-confirmed Reload. */
-async function flushShownDraftForReload(): Promise<{ ok: boolean; error?: string }> {
-  if (shown === null || shown.mode !== "edit" || !shown.delivered || shown.el.contentWindow === null) {
+function cancelPendingFlushes(): void {
+  const active = [...pendingFlushes.values()];
+  pendingFlushes.clear();
+  for (const finish of active) finish({ ok: false });
+}
+
+/** SH22, SH11: flushes any pending draft in a verified built-in edit frame before a user-confirmed Reload. */
+async function flushShownDraftForReload(): Promise<{ ok: boolean; reason?: "too_large" }> {
+  if (shown === null || !shown.builtin || shown.mode !== "edit" || !shown.delivered || shown.el.contentWindow === null) {
     return { ok: true };
   }
   const id = ++flushSeq;
-  return await new Promise<{ ok: boolean; error?: string }>(resolve => {
+  return await new Promise<{ ok: boolean; reason?: "too_large" }>(resolve => {
     const timer = setTimeout(() => {
       pendingFlushes.delete(id);
       resolve({ ok: false });
@@ -207,9 +214,9 @@ function onWindowMessage(event: MessageEvent): void {
   if (event.origin !== "null") return;
   const entry = findByWindow(event.source);
   if (entry === null) return;
-  // P1: editor reports a failed lazy CodeMirror/reader chunk import or answers a pre-reload draft flush request.
+  // SH11, SH22: only the active verified built-in frame may report a lazy chunk failure or answer pre-reload flush-draft.
   if (event.data?.atom === "chunk-failed") {
-    if (entry === shown) {
+    if (entry === shown && entry.builtin) {
       void classifyChunkFailure().then(kind => {
         if (kind === "updated") updateReloadNeeded.value = true;
       });
@@ -217,12 +224,14 @@ function onWindowMessage(event: MessageEvent): void {
     return;
   }
   if (event.data?.atom === "flush-draft-result" && typeof event.data.id === "number") {
+    if (entry !== shown || !entry.builtin) return;
     const resolver = pendingFlushes.get(event.data.id);
     if (resolver !== undefined) {
       pendingFlushes.delete(event.data.id);
+      const reason = event.data.reason === "too_large" ? "too_large" : undefined;
       resolver({
         ok: event.data.ok === true,
-        ...(typeof event.data.error === "string" ? { error: event.data.error } : {}),
+        ...(reason !== undefined ? { reason } : {}),
       });
     }
     return;
@@ -267,6 +276,7 @@ function createIframeEntry(
     appId: string;
     appVersion: string;
     entryId?: string;
+    builtin: boolean;
     mode?: OpenMode;
     state: "spare" | "shown";
     title: string;
@@ -282,6 +292,7 @@ function createIframeEntry(
     appId: init.appId,
     appVersion: init.appVersion,
     entryId: init.entryId,
+    builtin: init.builtin,
     mode: init.mode,
     state: init.state,
     el,
@@ -380,6 +391,7 @@ export async function warmSpare(app: App): Promise<void> {
       appId: app.id,
       appVersion: app.version,
       entryId: app.entry,
+      builtin: true,
       state: "spare",
       title: asWords(app.name),
       pendingProps: null,
@@ -418,10 +430,11 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
   frameLeft.value = null;
   retireOrRemoveShown(false);
 
+  const isBuiltin = open.builtin === true;
   const props: Record<string, unknown> = {
     atom: { id: open.atom.id, type: open.atom.type },
     ...(open.mode !== undefined ? { mode: open.mode } : {}),
-    ...(open.initialCaret !== undefined ? { initialCaret: open.initialCaret } : {}),
+    ...(isBuiltin && open.initialCaret !== undefined ? { initialCaret: open.initialCaret } : {}),
     token: open.token,
     api: location.origin,
   };
@@ -431,6 +444,7 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
     const adopted = spare;
     setSpare(null);
     adopted.state = "shown";
+    adopted.builtin = isBuiltin;
     adopted.mode = open.mode;
     adopted.el.title = title;
     shown = adopted;
@@ -450,6 +464,7 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
       appId: open.app.id,
       appVersion: open.app.version,
       entryId: open.app.entry,
+      builtin: isBuiltin,
       mode: open.mode,
       state: "shown",
       title,
@@ -482,6 +497,7 @@ export function retireShown(): void {
 
 /** SH8, SH16, LV7: immediately removes the shown and retiring frames (and matching spare) on revocation or atom removal. */
 export function closeShownImmediate(): void {
+  cancelPendingFlushes();
   pendingFocusAtomId = null;
   const revokedAppId = shown?.appId ?? null;
   if (shown !== null) {
@@ -560,6 +576,7 @@ function onShellPageHide(): void {
 
 /** Immediately tears down every frame (shown, retiring, spare) on sign-out or user switch. */
 export function teardownFramesSync(): void {
+  cancelPendingFlushes();
   spareSeq++;
   pendingFocusAtomId = null;
   if (shown !== null) {

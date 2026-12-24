@@ -6,7 +6,7 @@ export type EditorFileKind = "markdown" | "json" | "yaml" | "text";
 export interface EditorRunProps {
   atom: { id: string; type: string };
   mode?: "read" | "edit";
-  /** R5: optional initial caret placement (`"end"` when resuming a draft from Home Carry on). */
+  /** UX12, SH11: optional initial caret placement (`"end"` when resuming a draft from Home Carry on). */
   initialCaret?: "end";
   token: string;
   api: string;

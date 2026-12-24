@@ -60,7 +60,7 @@ export interface Opened {
   frameUpdatedAt?: string;
   /** Timestamp (ms) when this frame was opened (used for the 10-second auto-reload window while reading). */
   openedAt?: number;
-  /** R5: optional initial caret placement (`"end"` when resuming a draft from Home Carry on). */
+  /** UX12, SH11: optional initial caret placement (`"end"` when resuming a draft from Home Carry on). */
   initialCaret?: "end";
 }
 

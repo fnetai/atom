@@ -171,7 +171,7 @@ export function openApp(at: Opening): Handler {
         draft: existingDraft === null ? null : { at: new Date(existingDraft.at).toISOString() },
       };
     });
-    // R1: record real session opening AFTER permission checks succeed (never for tokens, agents, MCP, or spare).
+    // SH22: record real session opening AFTER permission checks succeed (never for tokens, agents, MCP, or spare).
     // Edit openings commit immediately; read openings dwell 3 s and coalesce writes to at most once a minute.
     at.opened?.record(asker.user, opened.atomId, said.mode);
     return answer({

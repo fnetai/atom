@@ -1,6 +1,6 @@
-// #297 (R1, P1, UX12, DI14, A50): server & storage tests for automatic `opened` recording
+// #297 (SH22, W15, UX12, DI14, A50): server & storage tests for automatic `opened` recording
 // (read dwell, edit immediate, 60 s coalesce, bounded memory, zero idle timers, pending Home read,
-// clean stop flush, session-only boundary, SQLite + PostgreSQL A50 existence guard) and P1
+// clean stop flush, session-only boundary, SQLite + PostgreSQL A50 existence guard) and SH22/W15
 // signed-in-only opaque shell build tag on `GET /api/v1/me`.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -15,7 +15,7 @@ import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { makeToken } from "./store/tokens";
 
-describe("R1: openOpenedTracker unit invariants (dwell, edit, coalesce, bound, errors, DI14, A50)", () => {
+describe("SH22: openOpenedTracker unit invariants (dwell, edit, coalesce, bound, errors, DI14, A50)", () => {
   function makeStubKernel(opts?: { fail?: () => Error | null }) {
     const writes: OpenedEntry[][] = [];
     const kernel = {
@@ -147,7 +147,7 @@ describe("R1: openOpenedTracker unit invariants (dwell, edit, coalesce, bound, e
   });
 });
 
-describe("R1 & P1: HTTP session recording, token/spare exclusion, and signed-in-only build tag", () => {
+describe("SH22 & W15: HTTP session recording, token/spare exclusion, and signed-in-only build tag", () => {
   let atom: Started;
   let adaId: Id;
   let adaDir: Id;
@@ -236,7 +236,7 @@ describe("R1 & P1: HTTP session recording, token/spare exclusion, and signed-in-
     await atom.stop();
   });
 
-  test("P1: build tag is emitted ONLY on signed-in session GET /api/v1/me (never guest, token, agent, or /health)", async () => {
+  test("SH22/W15: build tag is emitted ONLY on signed-in session GET /api/v1/me (never guest, token, agent, or /health)", async () => {
     const health = (await (await fetch(`${atom.origin}/health`)).json()) as Record<string, unknown>;
     expect("build" in health).toBe(false);
 
@@ -255,7 +255,7 @@ describe("R1 & P1: HTTP session recording, token/spare exclusion, and signed-in-
     expect(sessionMe.build as string).toMatch(/^[0-9a-f]{16}$/);
   });
 
-  test("R1: POST /spare never records; session /open (read + edit) appears immediately on Home and persists after dwell; draft-reconciling save records", async () => {
+  test("SH22: POST /spare never records; session /open (read + edit) appears immediately on Home and persists after dwell; draft-reconciling save records", async () => {
     // 1. POST /spare never records an opening.
     const spareRes = await postJson(`/api/v1/apps/${editorAppId}/spare`, {}, adaCookie, adaGuard);
     expect(spareRes.status).toBe(200);
@@ -273,8 +273,13 @@ describe("R1 & P1: HTTP session recording, token/spare exclusion, and signed-in-
     expect(homeImmediate.carry_on.items.map(i => [i.id, i.kind])).toEqual([[noteAId, "opened"]]);
 
     // Wait past 250 ms dwell and verify NoteA persisted in the store's `opened` table.
-    await Bun.sleep(320);
-    const storedAfterRead = await atom.kernel.reading(tx => tx.listOpened(adaId, 10));
+    const dwellDeadline = Date.now() + 2_000;
+    let storedAfterRead = await atom.kernel.reading(tx => tx.listOpened(adaId, 10));
+    while (!storedAfterRead.some(r => r.atomId === noteAId) && Date.now() < dwellDeadline) {
+      // timer-wait: poll until 250 ms read dwell flushes asynchronously to the store
+      await Bun.sleep(25);
+      storedAfterRead = await atom.kernel.reading(tx => tx.listOpened(adaId, 10));
+    }
     expect(storedAfterRead.map(r => r.atomId)).toEqual([noteAId]);
 
     // 3. Session edit /open on NoteB commits immediately without dwell.
@@ -329,12 +334,17 @@ describe("R1 & P1: HTTP session recording, token/spare exclusion, and signed-in-
 });
 
 function defineA50ParitySuite(label: string, createStore: () => Promise<{ storePath: string; cleanup: () => Promise<void> }>) {
-  describe(`R1 A50 existence-guard parity (${label})`, () => {
+  describe(`SH22 A50 existence-guard parity (${label})`, () => {
     test("recordOpened refuses to resurrect deleted atom or deleted user; pending tracker entries drop cleanly", async () => {
       const { storePath, cleanup } = await createStore();
       let setupCode = "";
       const srv = await start(
-        readSettings({ AVIOOS_STORE: storePath, AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0" }),
+        readSettings({
+          AVIOOS_STORE: storePath,
+          AVIOOS_LISTEN: "127.0.0.1",
+          AVIOOS_PORT: "0",
+          ...(storePath.startsWith("postgres") ? { AVIOOS_KEY: "0123456789abcdef".repeat(4) } : {}),
+        }),
         {
           info: msg => {
             if (msg.startsWith("the setup code: ")) setupCode = msg.slice("the setup code: ".length).trim();
@@ -415,7 +425,7 @@ defineA50ParitySuite("SQLite", async () => ({
 
 const PG_URL = process.env.AVIOOS_TEST_POSTGRES?.trim() ?? "";
 
-describe.skipIf(!PG_URL)("R1 A50 PostgreSQL parity", () => {
+describe.skipIf(!PG_URL)("SH22 A50 PostgreSQL parity", () => {
   defineA50ParitySuite("PostgreSQL", async () => {
     const dbName = `atom_r1_${randomBytes(6).toString("hex")}`;
     const admin = new SQL(parsePostgresUrl(PG_URL));

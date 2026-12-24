@@ -235,7 +235,7 @@ export function AtomsExplorer() {
   }, [nodes, activeId, placeEndId]);
 
   const activeNode = activeIdx >= 0 && nodes[activeIdx]?.kind === "atom" ? (nodes[activeIdx] as TreeAtomNode) : null;
-  // R2: when nothing is chosen (`chosen === null`), show the folder one stands in (`path.at(-1)`, matching Columns)
+  // UX10: when nothing is chosen (`chosen === null`), show the folder one stands in (`path.at(-1)`, matching Columns)
   // rather than the unselected first child row in `nodes`.
   const displayAtom = chosen ?? path.at(-1) ?? activeNode?.atom ?? null;
   const displayPath =

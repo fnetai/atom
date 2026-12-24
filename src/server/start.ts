@@ -128,7 +128,7 @@ export interface Started extends Serving {
   heldCalls: HeldCalls;
   /** AG13, DI14: approximate daily agent read counter (0 timers at idle). */
   agentReads: AgentReads;
-  /** R1, DI14: buffered session opening recorder for Home Carry on (0 timers at idle). */
+  /** SH22, DI14: buffered session opening recorder for Home Carry on (0 timers at idle). */
   opened: OpenedTracker;
   /** AG15, DI14: macOS local notification controller (0 timers at idle; no-op outside local Mac profiles). */
   notifications: MacNotifications;
@@ -161,9 +161,9 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   mcp?: Omit<McpOptions, "kernel" | "log" | "searchRate">;
   /** For tests: AG17 agent rate clock and limit overrides. */
   agents?: AgentRateOptions;
-  /** For tests: R1 opened-tracking dwell/coalesce/cap overrides. */
+  /** For tests: SH22 opened-tracking dwell/coalesce/cap overrides. */
   opened?: Pick<OpenedTrackerOptions, "dwellMs" | "coalesceMs" | "maxTracked">;
-  /** For tests: P1 override for the opaque signed-in shell build tag. */
+  /** For tests: SH22/W15 override for the opaque signed-in shell build tag. */
   shellBuild?: string | (() => string);
   /** For tests: AG9/AG10 held-calls sweeper timing and interleaving hooks. */
   heldCalls?: { lookMs?: number; beforeStartRun?: (heldCallId: string) => void | Promise<void> };
@@ -464,7 +464,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       flushMs: options.agentTrail?.readsFlushMs,
     });
     cleanup.push(() => agentReads.stop());
-    // R1, DI14: buffered session opening tracker for Home Carry on (0 timers at idle).
+    // SH22, DI14: buffered session opening tracker for Home Carry on (0 timers at idle).
     const openedTracker = openOpenedTracker({
       kernel,
       log,

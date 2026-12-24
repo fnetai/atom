@@ -92,7 +92,7 @@ const ROW_POINTER_WINDOW_MS = 100;
 let lastContainerFocusAt = 0;
 let lastRowPointerDownAt = 0;
 
-/** R4: a person's own pointerdown on an Atoms row ends the post-focus `⌘⌫` safety guard immediately. */
+/** MK11: a person's own pointerdown on an Atoms row ends the post-focus `⌘⌫` safety guard immediately. */
 export function noteAtomsRowPointerDown(ev: PointerEvent): void {
   const target = ev.target as HTMLElement | null;
   if (target?.closest('[role="treeitem"], [role="option"], [role="row"], .col-row, .atoms-list-row, .tile-card, .tree-row')) {
@@ -725,6 +725,7 @@ onSignOutClean(() => {
   clearBinToastTimer();
   binToastPaused = false;
   lastContainerFocusAt = 0;
+  lastRowPointerDownAt = 0;
   cancelLongPress();
   lpFired = false;
   lpOpenedAt = 0;

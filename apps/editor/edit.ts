@@ -66,7 +66,7 @@ const editorTheme = EditorView.theme({
     fontFamily: "var(--font-mono)",
     fontSize: "1.0625rem",
   },
-  // R8: suppress default browser/CM focus box on programmatic `.focus()` and touch taps;
+  // UX4: suppress default browser/CM focus box on programmatic `.focus()` and touch taps;
   // keyboard Tab arrival shows the inset accent ring via `[data-kb-focus="true"]` below.
   "&.cm-focused": {
     outline: "none",
@@ -177,9 +177,11 @@ export async function mountEditor(opts: {
   canEdit: boolean;
   draftsEnabled?: boolean;
   initialCaret?: "end";
+  parentOrigin?: string | null;
 }): Promise<{ dispose(): void }> {
   const { container, client } = opts;
   const draftsEnabled = opts.draftsEnabled !== false;
+  const parentOrigin = opts.parentOrigin ?? null;
   const doc = container.ownerDocument;
   const win = doc.defaultView;
   ensureEditStyles(doc);
@@ -188,10 +190,12 @@ export async function mountEditor(opts: {
   // Lazily load only the language and companion modules needed for this exact file kind.
   const loadEditChunk = <T>(loader: () => Promise<T>): Promise<T> =>
     loader().catch(err => {
-      try {
-        win?.parent?.postMessage({ atom: "chunk-failed" }, "*");
-      } catch {
-        // ignore cross-frame post failure
+      if (parentOrigin !== null) {
+        try {
+          win?.parent?.postMessage({ atom: "chunk-failed" }, parentOrigin);
+        } catch {
+          // ignore cross-frame post failure
+        }
       }
       throw err;
     });
@@ -1961,13 +1965,14 @@ export async function mountEditor(opts: {
   const onMqChange = () => syncMdPanes();
   mq?.addEventListener("change", onMqChange);
 
-  // P1: flush any pending draft before a shell-confirmed Reload, reporting whether it was safely kept.
+  // SH11, SH22: flush any pending draft before a shell-confirmed Reload, reporting status to the parent shell origin alone.
   const onParentMessage = (event: MessageEvent) => {
+    if (parentOrigin === null || event.source !== win?.parent || event.origin !== parentOrigin) return;
     if (event.data?.atom !== "flush-draft" || typeof event.data.id !== "number") return;
     const reqId = event.data.id as number;
-    const reply = (ok: boolean, error?: string) => {
+    const reply = (ok: boolean, reason?: "too_large") => {
       try {
-        win?.parent?.postMessage({ atom: "flush-draft-result", id: reqId, ok, ...(error !== undefined ? { error } : {}) }, "*");
+        win?.parent?.postMessage({ atom: "flush-draft-result", id: reqId, ok, ...(reason !== undefined ? { reason } : {}) }, parentOrigin);
       } catch {
         // ignore
       }
@@ -1978,7 +1983,7 @@ export async function mountEditor(opts: {
     }
     const wire = currentWireText();
     if (utf8ByteLength(wire) > DRAFT_MAX_BYTES) {
-      reply(false, "Draft is too large to keep automatically. Save or copy your text first.");
+      reply(false, "too_large");
       return;
     }
     clearDraftTimer();
@@ -1998,8 +2003,8 @@ export async function mountEditor(opts: {
   };
   win?.addEventListener("message", onParentMessage);
 
-  // R8: track Tab-key focus modality so programmatic Edit open / touch tap shows only the blinking
-  // caret while keyboard Tab arrival into the editor displays the clear inset accent ring (UX4).
+  // UX4: track Tab-key focus modality so programmatic Edit open / touch tap shows only the blinking
+  // caret while keyboard Tab arrival into the editor displays the clear inset accent ring.
   let lastKeyWasTab = false;
   const onCaptureKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Tab") lastKeyWasTab = true;
@@ -2023,7 +2028,7 @@ export async function mountEditor(opts: {
 
   applyAtom(opts.atom, opts.canEdit, opts.initialDraft);
 
-  // R5: when resuming a draft from Home Carry on, place the caret at the end and scroll it into view.
+  // UX12: when resuming a draft from Home Carry on, place the caret at the end and scroll it into view.
   if (opts.canEdit && opts.initialCaret === "end") {
     const end = view.state.doc.length;
     view.dispatch({ selection: { anchor: end }, scrollIntoView: true });

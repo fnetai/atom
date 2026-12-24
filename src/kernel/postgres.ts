@@ -1486,12 +1486,12 @@ export class PostgresKernel implements Kernel {
           await pg`SELECT pg_advisory_xact_lock(hashtext('opened:' || ${uid}))`;
         }
         for (const e of ordered) {
-          // A50: never resurrect rows for removed users or atoms when a pending flush races with removal.
+          // A50: FOR KEY SHARE serializes against concurrent atom/user deletion so an in-flight flush never resurrects a removed row.
           await pg`
             INSERT INTO opened (user_id, atom_id, at)
             SELECT ${e.userId}, ${e.atomId}, ${e.at}
-            WHERE EXISTS (SELECT 1 FROM atom WHERE id = ${e.userId} AND type = 'atom.user')
-              AND EXISTS (SELECT 1 FROM atom WHERE id = ${e.atomId})
+            WHERE EXISTS (SELECT 1 FROM atom WHERE id = ${e.userId} AND type = 'atom.user' FOR KEY SHARE)
+              AND EXISTS (SELECT 1 FROM atom WHERE id = ${e.atomId} FOR KEY SHARE)
             ON CONFLICT (user_id, atom_id) DO UPDATE SET at = GREATEST(opened.at, EXCLUDED.at)
           `;
         }
@@ -2924,18 +2924,6 @@ export class PostgresKernel implements Kernel {
     `;
     const removed = Number(cnt?.n ?? 0);
 
-    // #297: permanent deletes remove drafts and opened rows; moves to Bin keep them for Undo/Restore.
-    if (!keepDraftsAndOpened) {
-      await pg`
-        DELETE FROM draft
-        WHERE atom_id IN (SELECT id FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper}))
-      `;
-      await pg`
-        DELETE FROM opened
-        WHERE atom_id IN (SELECT id FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper}))
-      `;
-    }
-
     const lists = await this.#placeByUrnRowPg(pg, "rbac");
     if (lists && !isAtOrUnder(lists.path, row.path)) {
       const govLists = await pg<{ id: string; path: string }[]>`
@@ -2979,7 +2967,17 @@ export class PostgresKernel implements Kernel {
       ws.typesTouched = true;
     }
     await this.#unindexBelowPg(pg, ws, row.path, lower, upper);
-    await pg`DELETE FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper})`;
+    // A50: delete `atom` rows before `draft`/`opened` so lock order matches `recordOpened` (`atom FOR KEY SHARE -> opened`) with zero deadlocks or resurrections.
+    const removedRows = await pg<{ id: string }[]>`
+      DELETE FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper}) RETURNING id
+    `;
+    if (!keepDraftsAndOpened && removedRows.length > 0) {
+      for (let i = 0; i < removedRows.length; i += 1000) {
+        const ids = removedRows.slice(i, i + 1000).map(r => r.id);
+        await pg`DELETE FROM draft WHERE atom_id = ANY(${pg.array(ids, "TEXT")})`;
+        await pg`DELETE FROM opened WHERE atom_id = ANY(${pg.array(ids, "TEXT")})`;
+      }
+    }
     await this.#changedPg(pg, ws, "removed", { ...row, updated_at: later(row.updated_at) }, maker, { atoms: removed });
     return removed;
   }
@@ -4080,6 +4078,8 @@ export class PostgresKernel implements Kernel {
 
   async #clearUserDraftsAndOpenedPg(pg: TransactionSQL, userId: Id): Promise<void> {
     const uid = text(userId, "user_id");
+    // A50: serialize against concurrent `recordOpened` for this user until user deletion commits.
+    await pg`SELECT pg_advisory_xact_lock(hashtext('opened:' || ${uid}))`;
     await pg`DELETE FROM draft WHERE user_id = ${uid}`;
     await pg`DELETE FROM opened WHERE user_id = ${uid}`;
   }

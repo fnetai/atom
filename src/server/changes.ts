@@ -199,7 +199,7 @@ export function changeRoutes(
               `draft cleanup failed after save: atom=${id} app=${pendingReconcile.app} err=${JSON.stringify(err instanceof Error ? err.message : String(err))}`,
             );
           }
-          // R1: saving an edited draft keeps the atom in Carry on as opened even after the draft row is cleared.
+          // SH22: saving an edited draft keeps the atom in Carry on as opened even after the draft row is cleared.
           if (asker.agent === undefined) opened?.record(asker.user, id!, "edit");
         }
         if (res.status < 400 && updatedTrigger !== null) log?.info(`trigger updated: id=${updatedTrigger}`);

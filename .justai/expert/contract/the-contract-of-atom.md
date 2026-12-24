@@ -92,7 +92,7 @@ what, the snapshot. It is not the reference for its HTTP API, which is not carri
 | [The triggers](the-triggers.md) | TR1 to TR14 | `src/server/triggers.test.ts` |
 | [The triggers by a change](the-triggers-by-a-change.md) | TR15 to TR24 | `src/server/triggers-by-change.test.ts` |
 | [The runs that wait](the-runs-that-wait.md) | RN1 to RN19 | `src/server/runs.test.ts` |
-| [The shell and its apps](the-shell-and-its-apps.md) | SH1 to SH21 | `src/server/apps.test.ts`, `src/server/shell.test.ts`, `src/server/one-program.test.ts`, `src/server/shell-reading.test.ts`, `src/server/shell-live.test.ts` |
+| [The shell and its apps](the-shell-and-its-apps.md) | SH1 to SH22 | `src/server/apps.test.ts`, `src/server/opened.test.ts`, `src/server/shell.test.ts`, `src/server/one-program.test.ts`, `src/server/shell-reading.test.ts`, `src/server/shell-live.test.ts`, `src/server/shell-proof-fixes.test.ts` |
 | [The shell's screens](the-shell-screens.md) | SC1 to SC13 | `src/kernel/find.test.ts`, `src/kernel/fold.test.ts`, `src/server/names.test.ts`, `src/server/search.test.ts`, `src/server/shell.test.ts`, `src/server/shell-addresses.test.ts`, `src/server/shell-sites.test.ts`, `src/server/shell-find.test.ts`, `src/server/shell-reading.test.ts` |
 | [Live updates](the-live-updates.md) | LV1 to LV10 | `src/server/watch.test.ts`, `src/server/one-program.test.ts`, `src/server/shell-live.test.ts` |
 | [The shell changes atoms](the-shell-changes-atoms.md) | MK1 to MK13 | `src/server/shell-changes.test.ts`, `src/server/shell-design.test.ts` |

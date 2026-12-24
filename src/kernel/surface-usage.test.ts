@@ -1,4 +1,4 @@
-// R1: guards against dead public methods on the store interface (`KernelReader`, `ReadTx`,
+// #297: guards against dead public methods on the store interface (`KernelReader`, `ReadTx`,
 // `KernelWriter`, `Kernel`). Every method on those interfaces must either have at least one
 // caller in non-test product code under `src/` or appear in `ALLOWED_NO_PRODUCT_CALLER` with an
 // explicit reason.
@@ -65,7 +65,7 @@ function collectProductFiles(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-describe("store interface surface usage (R1)", () => {
+describe("store interface surface usage (#297)", () => {
   test("every public method on KernelReader / ReadTx / KernelWriter / Kernel has a non-test product caller or an explicit allow-list reason", () => {
     const kernelSrc = readFileSync(KERNEL_TS, "utf8");
     const methods = extractInterfaceMethods(kernelSrc, ["KernelReader", "ReadTx", "KernelWriter", "Kernel"]);

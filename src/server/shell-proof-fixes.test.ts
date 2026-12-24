@@ -1,9 +1,9 @@
 // #297 post-proof-run Chrome end-to-end tests covering:
-// - R1: front-door opening in Atoms and New note -> Save -> Done -> Home Carry on (zero manual recordOpened)
-// - P1: stale-build chunk failure -> single "avioos was updated. Reload to go on." + Reload lands on same place;
+// - SH22 (openings): front-door opening in Atoms and New note -> Save -> Done -> Home Carry on (zero manual recordOpened)
+// - SH22 (stale-build): stale-build chunk failure -> single "avioos was updated. Reload to go on." + Reload lands on same place;
 //       401 on /api/v1/me -> normal sign-in screen (not Reload);
 //       unsaved editor draft flushed to server before Reload so zero typed text is lost
-// - R2..R12: Explorer unselected folder display, Bin in … sheet (desktop & conditional phone),
+// - UX4, UX10, UX12, UX14, MK7, MK11, SC7, FL16: Explorer unselected folder display, Bin in … sheet (desktop & conditional phone),
 //            pointerdown clears 500 ms ⌘⌫ guard while programmatic focus keeps it,
 //            Home Carry-on draft caret at end scrolled into view vs Edit from reading at start,
 //            GFM task list zero bullets in read & split preview,
@@ -95,7 +95,7 @@ async function signIn(page: Page, origin: string): Promise<void> {
   await untilLaidOut(page, "h1.home-title");
 }
 
-describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R12)", () => {
+describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX10, UX12, UX14, MK7, MK11, SC7, FL16)", () => {
   let atom: Started;
   let page: Page;
   let origin: string;
@@ -192,7 +192,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
       })
     ).id as Id;
 
-    // Put an unsaved draft on LongDraft.md so it shows in Home Carry on for R5.
+    // Put an unsaved draft on LongDraft.md so it shows in Home Carry on for UX12 caret-at-end check.
     const longAtom = (await atom.kernel.reading(tx => tx.get(longDraftId)))!;
     const putDraft = await fetch(`${origin}/api/v1/atoms/${longDraftId}/draft`, {
       method: "PUT",
@@ -215,17 +215,17 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     await atom?.stop();
   });
 
-  test("R12, R7, R1: Home New note sheet title + unclipped focus ring + Save -> Done -> Home shows note in Carry on", async () => {
+  test("UX12, UX4, SH22: Home New note sheet title + unclipped focus ring + Save -> Done -> Home shows note in Carry on", async () => {
     await page.go(`${origin}/`);
     expect(await page.until(`document.querySelector(".home-actions") !== null`)).toBe(true);
 
-    // R12: Home opens "New note" sheet (NOT "New file").
+    // UX12: Home opens "New note" sheet (NOT "New file").
     expect(await page.press("New note")).toBe(true);
     expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
     const title = await page.evaluate<string>(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() ?? ""`);
     expect(title).toBe("New note");
 
-    // R7: .sheet-body has breathing room so the focused input outline is not clipped against its scrollport edges.
+    // UX4: .sheet-body has breathing room so the focused input outline is not clipped against its scrollport edges.
     const ringRoom = await page.evaluate<{ leftGap: number; rightGap: number; topGap: number }>(`(() => {
       const body = document.querySelector("dialog[open] .sheet-body");
       const input = document.querySelector("dialog[open] input");
@@ -238,7 +238,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     expect(ringRoom.rightGap).toBeGreaterThanOrEqual(3);
     expect(ringRoom.topGap).toBeGreaterThanOrEqual(3);
 
-    // Create "Journal.md", type text, Save, Done, go Home -> R1 Carry on shows Journal.md as Opened.
+    // Create "Journal.md", type text, Save, Done, go Home -> SH22 Carry on shows Journal.md as Opened.
     await page.evaluate(`(() => {
       const input = document.querySelector("dialog[open] input");
       const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
@@ -286,7 +286,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Home").click()`);
     expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
 
-    // R1: Journal.md appears in Carry on as "Opened ..." WITHOUT any manual recordOpened call.
+    // SH22: Journal.md appears in Carry on as "Opened ..." WITHOUT any manual recordOpened call.
     const foundJournal = await waitUntil(async () =>
       page.evaluate<boolean>(`[...document.querySelectorAll("[data-home-part='carry-on'] .row")].some(r => r.textContent.includes("Journal.md") && r.textContent.includes("Opened"))`),
     );
@@ -300,7 +300,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     }
   }, 30_000);
 
-  test("R5 & R8: Home Carry-on draft opens with caret at end scrolled into view and no focus ring until Tab; Edit from reading starts at top", async () => {
+  test("UX12 & UX4: Home Carry-on draft opens with caret at end scrolled into view and no focus ring until Tab; Edit from reading starts at top", async () => {
     await page.go(`${origin}/`);
     expect(await page.until(`document.querySelector('[data-carry-id="${longDraftId}"]') !== null`)).toBe(true);
 
@@ -314,17 +314,17 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
       }),
     ).toBe(true);
 
-    // R5: caret is at the very end of the draft and scrolled into view.
+    // UX12: caret is at the very end of the draft and scrolled into view (strictly checking selection anchor, not full doc).
     const endState = await evalInAppFrame<{ atEnd: boolean; scrollTop: number; kbFocus: string | null }>(
       page,
       `(() => {
         const cm = document.querySelector(".cm-editor");
         const scroller = document.querySelector(".cm-scroller");
         const sel = document.getSelection();
-        const text = document.querySelector(".cm-content")?.textContent ?? "";
         const anchorText = sel?.anchorNode?.textContent ?? "";
+        const anchorAtEnd = anchorText.includes("Draft ending line here") && (sel?.anchorOffset ?? 0) === anchorText.length;
         return {
-          atEnd: anchorText.includes("Draft ending line here") || text.endsWith("Draft ending line here"),
+          atEnd: anchorAtEnd,
           scrollTop: scroller?.scrollTop ?? 0,
           kbFocus: cm?.getAttribute("data-kb-focus") ?? null,
         };
@@ -333,10 +333,10 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     expect(endState.atEnd).toBe(true);
     expect(endState.scrollTop).toBeGreaterThan(50);
 
-    // R8: initial open (programmatic focus) must NOT show keyboard focus ring (`data-kb-focus` absent).
+    // UX4: initial open (programmatic focus) must NOT show keyboard focus ring (`data-kb-focus` absent).
     expect(endState.kbFocus).toBeNull();
 
-    // R8: real keyboard Tab into the editor sets `data-kb-focus="true"`; pointerdown clears it.
+    // UX4: real keyboard Tab into the editor sets `data-kb-focus="true"`; pointerdown clears it.
     const frameRect = await page.evaluate<{ x: number; y: number; w: number; h: number }>(`(() => {
       const r = document.querySelector('iframe[data-frame-state="shown"]').getBoundingClientRect();
       return { x: r.left, y: r.top, w: r.width, h: r.height };
@@ -395,7 +395,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     );
     expect(afterPointer).toBeNull();
 
-    // Done -> wait for Read mode -> click Edit from reading -> R5: caret starts at top (scrollTop === 0).
+    // Done -> wait for Read mode -> click Edit from reading -> UX12: caret starts at top (scrollTop === 0).
     await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Done").click()`);
     expect(
       await waitUntil(async () =>
@@ -415,22 +415,22 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     expect(fromReadingScroll).toBe(0);
   }, 30_000);
 
-  test("R2, R3, R6, R9, R10, R11, R12, R4, R1-read: Atoms Explorer/List/Phone, task bullets, Inspector alignment, ⌘K Markdown, pointerdown ⌘⌫", async () => {
+  test("UX10, MK7, FL16, UX14, SC7, MK11, SH22: Atoms Explorer/List/Phone, task bullets, Inspector alignment, ⌘K Markdown, pointerdown ⌘⌫", async () => {
     // Go to Atoms root (Explorer default on desktop).
     await page.go(`${origin}/atoms/${adaDir}`);
     expect(await page.until(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
     await untilLaidOut(page, ".atoms-explorer");
 
-    // R2: with nothing selected in Explorer, right-hand pane shows the current folder ("My Atoms"), NOT an unselected first child.
-    const r2 = await page.evaluate<{ title: string; hasFrame: boolean }>(`(() => ({
+    // UX10: with nothing selected in Explorer, right-hand pane shows the current folder ("My Atoms"), NOT an unselected first child.
+    const explorerInit = await page.evaluate<{ title: string; hasFrame: boolean }>(`(() => ({
       title: document.querySelector(".explorer-content .explorer-title")?.textContent?.trim() ?? "",
       hasFrame: document.querySelector('iframe[data-frame-state="shown"]') !== null,
     }))()`);
-    expect(r2.title).toContain("My Atoms");
-    expect(r2.title).not.toContain("Journal.md");
-    expect(r2.hasFrame).toBe(false);
+    expect(explorerInit.title).toContain("My Atoms");
+    expect(explorerInit.title).not.toContain("Journal.md");
+    expect(explorerInit.hasFrame).toBe(false);
 
-    // R12: Atoms + New -> New file still opens "New file" sheet (not "New note").
+    // UX12: Atoms + New -> New file still opens "New file" sheet (not "New note").
     expect(await page.until(`document.querySelector('button[aria-label="New"]:not([disabled])') !== null`)).toBe(true);
     await page.evaluate(`document.querySelector('button[aria-label="New"]').click()`);
     expect(await page.until(`[...document.querySelectorAll("[role='menuitem'], dialog[open] button")].some(b => b.textContent.includes("New file"))`)).toBe(true);
@@ -441,7 +441,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     await page.press("Cancel");
     expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
-    // R3 & R9: open … options sheet on desktop -> separate Bin group + "Order by Last changed".
+    // MK7 & UX10: open … options sheet on desktop -> separate Bin group + "Order by Last changed".
     await page.evaluate(`document.querySelector('button[aria-label="More"]')?.click()`);
     expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
     const optsText = await page.evaluate<string>(`document.querySelector("dialog[open]")?.textContent ?? ""`);
@@ -452,7 +452,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     await page.evaluate(`document.querySelector('dialog[open] button[aria-label="Close"], dialog[open] .sheet-close')?.click() || document.querySelector("dialog[open]")?.close()`);
     expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
-    // R6 & R1-read: click Tasks.md in Explorer -> check GFM task list has list-style-type: none in read AND split preview, and Tasks.md appears in Home Carry on!
+    // FL16 & SH22: click Tasks.md in Explorer -> check GFM task list has list-style-type: none in read AND split preview, and Tasks.md appears in Home Carry on!
     await page.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem'], .explorer-row")].find(el => el.textContent.includes("Tasks.md")).click()`);
     expect(
       await waitUntil(async () => {
@@ -476,7 +476,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     expect(readListStyle.taskStyle).toBe("none");
     expect(readListStyle.normalStyle).not.toBe("none");
 
-    // R6 also holds in Edit mode's live Markdown split preview.
+    // FL16 also holds in Edit mode's live Markdown split preview.
     await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Edit").click()`);
     expect(
       await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") !== null && document.querySelector(".md-preview .md-check") !== null`)),
@@ -494,7 +494,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
       await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") === null && document.querySelector(".md-preview .md-check") !== null`)),
     ).toBe(true);
 
-    // R10: open Info panel (ⓘ) -> verify "Info" heading text, .field-row dt, "More" text, and action row text share ONE exact left edge.
+    // UX14: open Info panel (ⓘ) -> verify "Info" heading text, .field-row dt, "More" text, and action row text share ONE exact left edge.
     await page.evaluate(`document.querySelector('button[aria-label="About"]')?.click()`);
     expect(await page.until(`document.querySelector(".inspector .field-row dt") !== null`)).toBe(true);
     const edges = await page.evaluate<{ infoLeft: number; fieldLeft: number; moreLeft: number; actionLeft: number }>(`(() => {
@@ -523,7 +523,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     expect(Math.abs(edges.fieldLeft - edges.moreLeft)).toBeLessThanOrEqual(1);
     if (edges.actionLeft > 0) expect(Math.abs(edges.fieldLeft - edges.actionLeft)).toBeLessThanOrEqual(1);
 
-    // R11: open ⌘K and search "Tasks.md" -> shows "Markdown" (not "Document").
+    // SC7: open ⌘K and search "Tasks.md" -> shows "Markdown" (not "Document").
     await page.evaluate(`document.querySelector('.side-search, button[aria-label^="Search"]')?.click()`);
     expect(await page.until(`document.querySelector('input[role="combobox"]') !== null`)).toBe(true);
     await page.evaluate(`(() => {
@@ -541,7 +541,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     expect(await page.until(`document.querySelector('input[role="combobox"]') === null`)).toBe(true);
 
-    // R1-read verification: go Home and see Tasks.md in Carry on!
+    // SH22 read verification: go Home and see Tasks.md in Carry on!
     await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Home").click()`);
     expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
     expect(
@@ -550,7 +550,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
       ),
     ).toBe(true);
 
-    // R4: in List view, clicking QuickBin.md directly with pointerdown + immediate ⌘⌫ / Delete moves it to Bin WITHOUT waiting 500 ms!
+    // MK11: in List view, clicking QuickBin.md directly with pointerdown + immediate ⌘⌫ / Delete moves it to Bin WITHOUT waiting 500 ms!
     await page.go(`${origin}/atoms/${adaDir}`);
     expect(await page.until(`document.querySelector('button[aria-label="List"]') !== null`)).toBe(true);
     await page.evaluate(`document.querySelector('button[aria-label="List"]').click()`);
@@ -566,7 +566,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: rowPos.x, y: rowPos.y, button: "left", clickCount: 1 });
     await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: rowPos.x, y: rowPos.y, button: "left", clickCount: 1 });
     // Immediately fire Move-to-Bin shortcut (⌘⌫ on Mac, Delete elsewhere) on the focused row.
-    const r4Dbg = await page.evaluate<string>(`(() => {
+    const binShortcutDbg = await page.evaluate<string>(`(() => {
       const mac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
       const row = [...document.querySelectorAll(".atoms-list-row")].find(r => r.textContent.includes("QuickBin.md"));
       const target = document.activeElement?.closest?.("[data-list-id]") ? document.activeElement : row;
@@ -583,9 +583,9 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     const binned = await waitUntil(async () =>
       page.evaluate<boolean>(`document.body.textContent.includes("moved to the Bin") && document.body.textContent.includes("Undo")`),
     );
-    if (!binned) throw new Error(`R4 Move-to-Bin did not fire immediately after pointerdown: ${r4Dbg}`);
+    if (!binned) throw new Error(`MK11 Move-to-Bin did not fire immediately after pointerdown: ${binShortcutDbg}`);
 
-    // R3 phone conditional check: at 390x844, root folder already shows inline Bin (so … sheet omits Bin),
+    // MK7 phone conditional check: at 390x844, root folder already shows inline Bin (so … sheet omits Bin),
     // while subfolder Notes does NOT show inline Bin (so … sheet includes Bin).
     await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await page.go(`${origin}/atoms/${adaDir}`);
@@ -603,106 +603,109 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (R1, P1, R2–R
     expect(await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`)).toBe(true);
     await page.evaluate(`document.querySelector('dialog[open] button[aria-label="Close"], dialog[open] .sheet-close')?.click() || document.querySelector("dialog[open]")?.close()`);
 
-    // Restore desktop viewport for P1 tests.
+    // Restore desktop viewport for stale-build tests.
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   }, 45_000);
 
-  test("P1: stale-build chunk 404 shows single Reload banner and lands in same place; unsaved editor draft flushes before Reload; 401 signs out", async () => {
+  test("SH22: stale-build chunk 404 shows single Reload banner and lands in same place; unsaved editor draft flushes before Reload; 401 signs out", async () => {
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await page.send("Network.enable");
+    try {
+      // 1. Stale build on lazy view (Sites): block JS chunks + flip server build -> ONE Reload banner -> unblock + click Reload -> lands on /sites.
+      currentBuild = "1111111111111111";
+      await page.go(`${origin}/`);
+      expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
 
-    // 1. Stale build on lazy view (Sites): block JS chunks + flip server build -> ONE Reload banner -> unblock + click Reload -> lands on /sites.
-    currentBuild = "1111111111111111";
-    await page.go(`${origin}/`);
-    expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
+      currentBuild = "2222222222222222";
+      await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
+      await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Sites").click()`);
 
-    currentBuild = "2222222222222222";
-    await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
-    await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Sites").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelectorAll("[data-update-reload='1']").length === 1 && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
+        ),
+      ).toBe(true);
+      // Verify strictly ONE Reload button and zero auto-reload (still same window load).
+      const reloadCount = await page.evaluate<number>(`[...document.querySelectorAll("button")].filter(b => b.textContent.trim() === "Reload").length`);
+      expect(reloadCount).toBe(1);
 
-    expect(
-      await waitUntil(async () =>
-        page.evaluate<boolean>(`document.querySelectorAll("[data-update-reload='1']").length === 1 && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
-      ),
-    ).toBe(true);
-    // Verify strictly ONE Reload button and zero auto-reload (still same window load).
-    const reloadCount = await page.evaluate<number>(`[...document.querySelectorAll("button")].filter(b => b.textContent.trim() === "Reload").length`);
-    expect(reloadCount).toBe(1);
+      // Unblock JS and click Reload -> browser reloads and lands on /sites.
+      await page.send("Network.setBlockedURLs", { urls: [] });
+      await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Reload").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`location.pathname === "/sites" && document.querySelector("[data-update-reload='1']") === null && document.querySelector("h1")?.textContent?.includes("Sites") === true`),
+        ),
+      ).toBe(true);
 
-    // Unblock JS and click Reload -> browser reloads and lands on /sites.
-    await page.send("Network.setBlockedURLs", { urls: [] });
-    await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Reload").click()`);
-    expect(
-      await waitUntil(async () =>
-        page.evaluate<boolean>(`location.pathname === "/sites" && document.querySelector("[data-update-reload='1']") === null && document.querySelector("h1")?.textContent?.includes("Sites") === true`),
-      ),
-    ).toBe(true);
+      // 2. Unsaved editor draft preserved across SH22 Reload!
+      await page.go(`${origin}/atoms/${subChildId}`);
+      expect(
+        await waitUntil(async () => {
+          const shown = await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`);
+          if (!shown) return false;
+          return await evalInAppFrame<boolean>(page, `document.querySelector(".md-preview") !== null`);
+        }),
+      ).toBe(true);
+      await page.press("Edit");
+      expect(
+        await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") !== null`)),
+      ).toBe(true);
 
-    // 2. Unsaved editor draft preserved across P1 Reload!
-    await page.go(`${origin}/atoms/${subChildId}`);
-    expect(
-      await waitUntil(async () => {
-        const shown = await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`);
-        if (!shown) return false;
-        return await evalInAppFrame<boolean>(page, `document.querySelector(".md-preview") !== null`);
-      }),
-    ).toBe(true);
-    await page.press("Edit");
-    expect(
-      await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") !== null`)),
-    ).toBe(true);
+      // Type brand-new text (before the 500 ms draft debounce timer fires) and immediately trigger stale-build update via ⌘K chunk block!
+      const uniqueText = "KEPT_BEFORE_UPDATE_RELOAD_98765";
+      currentBuild = "3333333333333333";
+      await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
+      await evalInAppFrame(
+        page,
+        `(() => {
+          const cm = document.querySelector(".cm-content");
+          cm.focus();
+          document.execCommand("insertText", false, ${JSON.stringify(uniqueText)});
+        })()`,
+      );
+      // Trigger stale-build detection via clicking Search while editor is open with unsaved text.
+      await page.evaluate(`document.querySelector('.side-search, button[aria-label^="Search"]')?.click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelector("[data-update-reload='1']") !== null && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
+        ),
+      ).toBe(true);
 
-    // Type brand-new text (before the 500 ms draft debounce timer fires) and immediately trigger stale-build update via ⌘K chunk block!
-    const uniqueText = "KEPT_BEFORE_UPDATE_RELOAD_98765";
-    currentBuild = "3333333333333333";
-    await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
-    await evalInAppFrame(
-      page,
-      `(() => {
-        const cm = document.querySelector(".cm-content");
-        cm.focus();
-        document.execCommand("insertText", false, ${JSON.stringify(uniqueText)});
-      })()`,
-    );
-    // Trigger stale-build detection via clicking Vault or Search while editor is open with unsaved text.
-    await page.evaluate(`document.querySelector('.side-search, button[aria-label^="Search"]')?.click()`);
-    expect(
-      await waitUntil(async () =>
-        page.evaluate<boolean>(`document.querySelector("[data-update-reload='1']") !== null && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
-      ),
-    ).toBe(true);
+      // Unblock JS and click Reload -> reloadAfterUpdate() MUST flush the editor draft BEFORE location.reload()!
+      await page.send("Network.setBlockedURLs", { urls: [] });
+      await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Reload").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelector("[data-update-reload='1']") === null && location.pathname.includes("${subChildId}")`),
+        ),
+      ).toBe(true);
+      // Verify the server received and kept the draft text!
+      const keptDraft = await atom.kernel.reading(tx => tx.getDraft(adaId, subChildId, "@avioos/editor"));
+      expect(keptDraft).not.toBeNull();
+      expect(keptDraft!.text).toContain(uniqueText);
 
-    // Unblock JS and click Reload -> reloadAfterUpdate() MUST flush the editor draft BEFORE location.reload()!
-    await page.send("Network.setBlockedURLs", { urls: [] });
-    await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Reload").click()`);
-    expect(
-      await waitUntil(async () =>
-        page.evaluate<boolean>(`document.querySelector("[data-update-reload='1']") === null && location.pathname.includes("${subChildId}")`),
-      ),
-    ).toBe(true);
-    // Verify the server received and kept the draft text!
-    const keptDraft = await atom.kernel.reading(tx => tx.getDraft(adaId, subChildId, "@avioos/editor"));
-    expect(keptDraft).not.toBeNull();
-    expect(keptDraft!.text).toContain(uniqueText);
-
-    // 3. Expired session (401) on chunk failure -> normal sign-in screen, NOT Reload!
-    await page.go(`${origin}/`);
-    expect(await page.until(`document.querySelector("h1.home-title") !== null && [...document.querySelectorAll(".side-place")].some(b => b.textContent.includes("Waiting"))`)).toBe(true);
-    await atom.kernel.transaction(tx => endAllOf(tx, adaId, "test ended"));
-    await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
-    await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.includes("Waiting")).click()`);
-    // Wait until remoteSignOut fires (side-bar unmounts) with ZERO update-reload banner, then unblock JS so SignIn renders.
-    expect(await page.until(`document.querySelector(".side-bar") === null`)).toBe(true);
-    expect(await page.evaluate<boolean>(`document.querySelector("[data-update-reload='1']") === null`)).toBe(true);
-    await page.send("Network.setBlockedURLs", { urls: [] });
-    expect(
-      await waitUntil(async () =>
-        page.evaluate<boolean>(`(() => {
-          const retry = [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Try again");
-          if (retry) retry.click();
-          return document.querySelector("[data-update-reload='1']") === null && document.body.textContent.includes("Sign in");
-        })()`),
-      ),
-    ).toBe(true);
+      // 3. Expired session (401) on chunk failure -> normal sign-in screen, NOT Reload!
+      await page.go(`${origin}/`);
+      expect(await page.until(`document.querySelector("h1.home-title") !== null && [...document.querySelectorAll(".side-place")].some(b => b.textContent.includes("Waiting"))`)).toBe(true);
+      await atom.kernel.transaction(tx => endAllOf(tx, adaId, "test ended"));
+      await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
+      await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.includes("Waiting")).click()`);
+      // Wait until remoteSignOut fires (side-bar unmounts) with ZERO update-reload banner, then unblock JS so SignIn renders.
+      expect(await page.until(`document.querySelector(".side-bar") === null`)).toBe(true);
+      expect(await page.evaluate<boolean>(`document.querySelector("[data-update-reload='1']") === null`)).toBe(true);
+      await page.send("Network.setBlockedURLs", { urls: [] });
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`(() => {
+            const retry = [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Try again");
+            if (retry) retry.click();
+            return document.querySelector("[data-update-reload='1']") === null && document.body.textContent.includes("Sign in");
+          })()`),
+        ),
+      ).toBe(true);
+    } finally {
+      await page.send("Network.setBlockedURLs", { urls: [] }).catch(() => {});
+    }
   }, 45_000);
 });
