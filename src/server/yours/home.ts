@@ -49,17 +49,14 @@ export interface HomeResponse {
     more: boolean;
     count: number;
     count_more: boolean;
-    error?: string;
   };
   carry_on: {
     items: HomeCarryOnItem[];
     more: boolean;
-    error?: string;
   };
   away: {
     groups: HomeAwayGroup[];
     more: boolean;
-    error?: string;
   };
   start: {
     can_create: boolean;
@@ -296,14 +293,11 @@ export function getMyHome(at: Asking): Handler {
       if (trailRes.truncated && !brokeEarly && groups.length > 0) {
         awayMore = true;
         const oldestScannedMs = trailRes.entries.at(-1)!.atMs;
-        let markedAny = false;
         for (const g of groups) {
           if (g.oldestAtMs - oldestScannedMs <= HOME_AWAY_GROUP_GAP_MS) {
             g.countMore = true;
-            markedAny = true;
           }
         }
-        if (!markedAny) groups.at(-1)!.countMore = true;
       }
 
       const awayGroups: HomeAwayGroup[] = groups.map(g => {

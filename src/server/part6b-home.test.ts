@@ -412,7 +412,7 @@ describe("Part 6b: GET /api/v1/me/home doors, security, and live filtering", () 
         fileIds.push(f.id);
       }
     }, bobId);
-    const now = Date.now();
+    const now = Date.now() - 55 * 60_000;
     for (let i = 0; i < 12; i++) {
       const atMs = now - (12 - i) * 60_000;
       await atom.kernel.recordAgentTrail({
@@ -453,7 +453,7 @@ describe("Part 6b: GET /api/v1/me/home doors, security, and live filtering", () 
         bulkIds.push(f.id);
       }
     }, bobId);
-    const tBase = Date.now();
+    const tBase = Date.now() - 45 * 60_000;
     await atom.kernel.transaction(async tx => {
       for (let i = 0; i < 550; i++) {
         const atMs = tBase - (550 - i) * 50;
@@ -487,6 +487,51 @@ describe("Part 6b: GET /api/v1/me/home doors, security, and live filtering", () 
     expect(truncBody.away.groups[0]!.agent.name).toBe("Agent One");
     expect(truncBody.away.groups[0]!.count).toBe(500);
     expect(truncBody.away.groups[0]!.count_more).toBe(true);
+
+    // A closed group (> 30 min newer than the 500-row scan edge) has an exact count and must NOT get count_more: true!
+    // Remove the 550 bulk files (making those 550 older trail entries unreadable), leaving Agent Two's recent closed group intact.
+    await atom.kernel.transaction(async tx => {
+      for (const id of bulkIds) await tx.remove(id);
+    }, bobId);
+    const recentFileIds: Id[] = [];
+    await atom.kernel.transaction(async tx => {
+      for (let i = 0; i < 3; i++) {
+        const f = await tx.create({ parent_id: dir.id, doc: { name: `Exact-${i}.md`, type: "atom.file.markdown", text: "e" } });
+        recentFileIds.push(f.id);
+      }
+    }, bobId);
+    const tExact = Date.now() - 5_000;
+    for (let i = 0; i < 3; i++) {
+      const atMs = tExact + i * 1000;
+      await atom.kernel.recordAgentTrail({
+        ownerId: bobId,
+        agentId: a2.id,
+        atomId: recentFileIds[i]!,
+        kind: "created",
+        atMs,
+        at: new Date(atMs).toISOString(),
+        allowedBy: null,
+        revision: 1,
+        name: `Exact-${i}.md`,
+        type: "atom.file.markdown",
+        parentId: dir.id,
+        fromParent: null,
+        atoms: null,
+        wasDoc: null,
+        wasConfig: null,
+        wasUrn: null,
+      });
+    }
+    const exactRes = await fetch(`${atom.origin}/api/v1/me/home?since=${tBase - 24 * 3600_000}`, { headers: { cookie: bobCookie } });
+    expect(exactRes.status).toBe(200);
+    const exactBody = (await exactRes.json()) as {
+      away: { groups: Array<{ agent: { name: string }; verb: string; count: number; count_more?: boolean }>; more: boolean };
+    };
+    expect(exactBody.away.more).toBe(true);
+    expect(exactBody.away.groups.length).toBe(1);
+    expect(exactBody.away.groups[0]!.agent.name).toBe("Agent Two");
+    expect(exactBody.away.groups[0]!.count).toBe(3);
+    expect(exactBody.away.groups[0]!.count_more).toBeUndefined();
   });
 });
 

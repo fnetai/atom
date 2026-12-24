@@ -36,7 +36,7 @@ function awaySentence(group: HomeAwayGroup) {
   if (group.count_more === true) {
     return (
       <>
-        {who} {group.verb} more than {group.count.toLocaleString("en")} atoms
+        {who} {group.verb} at least {group.count.toLocaleString("en")} {group.count === 1 ? "atom" : "atoms"}
       </>
     );
   }
