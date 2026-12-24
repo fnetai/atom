@@ -7,13 +7,13 @@
 
 import { activeAsk, activeAskGone, asksList, loadAsks, waitingId } from "./asks";
 import { waitingTitle } from "./held-title";
-import { nameOf } from "./names";
 import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { atomsWide, sideBar } from "./ui/layout";
-import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, inspecting, looking, me, notice, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
+import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, inspecting, looking, me, nameHooks, notice, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
 import { NETWORK_FAILED } from "./common-words";
+import { chunkFailureMessage, classifyChunkFailure } from "./stale-build";
 
 /** A view an address says. */
 export type View =
@@ -295,7 +295,12 @@ async function loadRoutes(now: number, who: string | null, first: boolean, finis
     pendingFocus = false;
     seeking.value = false;
     onFail?.();
-    notice.value = { text: NETWORK_FAILED, tone: "failure" };
+    const kind = await classifyChunkFailure();
+    if (now !== showing || me.value?.id !== who || kind === "signed_out" || kind === "updated") {
+      finish(first);
+      return null;
+    }
+    notice.value = { text: chunkFailureMessage(kind), tone: "failure" };
     finish(first);
     return null;
   }
@@ -544,10 +549,10 @@ export function syncDocumentTitle(): void {
               : atomsBin.value
                 ? "Bin"
                 : atomsOpen.value && chosenAtom.value !== null
-                  ? nameOf(chosenAtom.value)
+                  ? (nameHooks.nameOf?.(chosenAtom.value) ?? (me.value?.directory === chosenAtom.value.id ? "My Atoms" : chosenAtom.value.name))
                   : last === undefined
                     ? "Atoms"
-                    : nameOf(last);
+                    : (nameHooks.nameOf?.(last) ?? (me.value?.directory === last.id ? "My Atoms" : last.name));
   document.title = `${name} – avioos`;
 }
 

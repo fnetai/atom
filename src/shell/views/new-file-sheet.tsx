@@ -12,10 +12,12 @@ import { Sheet } from "../ui/sheet";
 
 export function NewFileSheet({
   folder,
+  title = "New file",
   onClose,
   onCreated,
 }: {
   folder: AtomSeen;
+  title?: string;
   onClose: () => void;
   onCreated: (atom: AtomSeen) => void;
 }) {
@@ -59,7 +61,7 @@ export function NewFileSheet({
 
   return (
     <Sheet
-      title="New file"
+      title={title}
       shown
       under={`In “${asShown(nameOf(folder))}”`}
       cancel="Cancel"

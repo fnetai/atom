@@ -27,6 +27,7 @@ import { yourRoutes } from "./yours/routes";
 import { openHeldCalls, type HeldCalls } from "./agents/held";
 import { heldCallRoutes } from "./agents/held-answer";
 import { openAgentReads, type AgentReads } from "./agents/reads";
+import { openOpenedTracker, type OpenedTracker, type OpenedTrackerOptions } from "./apps/opened";
 import { agentRoutes } from "./agents/routes";
 import type { Archives } from "./registry/asked";
 import { openFiles, type Files } from "./registry/files/folder";
@@ -127,6 +128,8 @@ export interface Started extends Serving {
   heldCalls: HeldCalls;
   /** AG13, DI14: approximate daily agent read counter (0 timers at idle). */
   agentReads: AgentReads;
+  /** SH22, DI14: buffered session opening recorder for Home Carry on (0 timers at idle). */
+  opened: OpenedTracker;
   /** AG15, DI14: macOS local notification controller (0 timers at idle; no-op outside local Mac profiles). */
   notifications: MacNotifications;
   /** PT1: in-memory process records (live + last 100 ended; zero OS PIDs or host paths). */
@@ -158,6 +161,10 @@ export interface StartOptions extends Omit<ServeOptions, "watch" | "mcp"> {
   mcp?: Omit<McpOptions, "kernel" | "log" | "searchRate">;
   /** For tests: AG17 agent rate clock and limit overrides. */
   agents?: AgentRateOptions;
+  /** For tests: SH22 opened-tracking dwell/coalesce/cap overrides. */
+  opened?: Pick<OpenedTrackerOptions, "dwellMs" | "coalesceMs" | "maxTracked">;
+  /** For tests: SH22 override for the served shell entry page (simulating a server upgrade). */
+  shellPage?: (page: Uint8Array) => Uint8Array;
   /** For tests: AG9/AG10 held-calls sweeper timing and interleaving hooks. */
   heldCalls?: { lookMs?: number; beforeStartRun?: (heldCallId: string) => void | Promise<void> };
   /** For tests: AG13 agent trail cap overrides and read-counter flush interval. */
@@ -457,6 +464,14 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       flushMs: options.agentTrail?.readsFlushMs,
     });
     cleanup.push(() => agentReads.stop());
+    // SH22, DI14: buffered session opening tracker for Home Carry on (0 timers at idle).
+    const openedTracker = openOpenedTracker({
+      kernel,
+      log,
+      now: clock,
+      ...options.opened,
+    });
+    cleanup.push(() => openedTracker.stop());
     // AG15, DI14: macOS local notification controller (0 timers at idle; local SQLite owner-only).
     const notifications = openMacNotifications({
       kernel,
@@ -475,9 +490,20 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
     const searchRate = new SearchRate(options.flows?.now);
     // #297: shared 1-at-a-time per-user copy guard across REST `/api/v1/atoms/:id/copy` and MCP `atom_copy`.
     const copyGuard = openCopyGuard();
+    // SH1: the shell, made once in a process: its files under the names the bundler gave them.
+    const baseShell = await shellOf();
+    const shell =
+      options.shellPage !== undefined
+        ? {
+            files: baseShell.files,
+            get page() {
+              return options.shellPage!(baseShell.page);
+            },
+          }
+        : baseShell;
     const routes = merged(
       atomRoutes(kernel, asking, agentReads),
-      changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker), clock, options.agentTrail?.limits, agentReads, log, copyGuard, options.binLimits),
+      changeRoutes(kernel, asking, gateway, (req, asker) => guarded(gate, req, asker), clock, options.agentTrail?.limits, agentReads, log, copyGuard, options.binLimits, openedTracker),
       binRoutes({ kernel, askerOf: asking, gateway, guard: (req, asker) => guarded(gate, req, asker), now: clock }),
       draftRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), now: clock }),
       signInRoutes(gate, asking),
@@ -489,7 +515,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       // TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14).
       triggerRoutes(kernel, asking, options.flows?.now ?? (() => Date.now()), LONGEST_FIRING_MS),
       recordRoutes(kernel, asking),
-      runRoutes({ kernel, key: key.key, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), runs, now: clock }),
+      runRoutes({ kernel, key: key.key, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), runs, now: clock, opened: openedTracker }),
       activityRoutes({
         kernel,
         key: key.key,
@@ -534,7 +560,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
         passiveAskerOf: passiveAsking,
         guard: (req, asker) => guarded(gate, req, asker),
       }),
-      appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked, now: clock }),
+      appRoutes({ kernel, askerOf: asking, guard: (req, asker) => guarded(gate, req, asker), archives, proof: (req, user, body) => proven(gate, req, user, body), unpacked, now: clock, opened: openedTracker }),
       protectedRoutes({ kernel, key: key.key, askerOf: asking, now: options.flows?.now ?? clock }),
       searchRoutes(kernel, asking, (req, asker) => guarded(gate, req, asker), options.flows?.now, searchRate, agentReads),
       options.routes ?? {},
@@ -552,8 +578,6 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       now: clock,
       agentReads,
     });
-    // SH1: the shell, made once in a process: its files under the names the bundler gave them.
-    const shell = await shellOf();
     // LV1, LV2: live-updates WebSocket hub; uses read-only asker resolution (passive = true, never writes `used`).
     const watch = openWatch({
       kernel,
@@ -650,6 +674,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       processStateSync,
       heldCalls,
       agentReads,
+      opened: openedTracker,
       notifications,
       processLedger,
       treeFollower,
@@ -669,6 +694,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
           serving.stop(settings.shutdownSeconds * 1000),
         ]);
         await agentReads.stop();
+        await openedTracker.stop();
         // F6: when Atom stops, every process is ended.
         flowStopped = true;
         stopFlowLifecycle();

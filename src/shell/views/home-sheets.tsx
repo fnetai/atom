@@ -4,6 +4,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { go } from "../address";
 import { NETWORK_FAILED } from "../common-words";
+import { chunkFailureMessage, classifyChunkFailure } from "../stale-build";
 import { DIRECTORY } from "../kinds";
 import { MY_ATOMS } from "../names";
 import { pendingOpenMode, type AtomSeen } from "../state";
@@ -48,10 +49,12 @@ export function HomeSheets({
           if (!gone) setNewFileView(() => mod.NewFileSheet);
         },
         () => {
-          if (!gone) {
-            onClose();
-            onError(NETWORK_FAILED);
-          }
+          void classifyChunkFailure().then(k => {
+            if (!gone && k !== "signed_out") {
+              onClose();
+              onError(chunkFailureMessage(k));
+            }
+          });
         },
       );
       return () => {
@@ -86,6 +89,7 @@ export function HomeSheets({
     return (
       <NewFileView
         folder={folder}
+        title="New note"
         onClose={onClose}
         onCreated={made => {
           pendingOpenMode.value = { id: made.id, mode: "edit" };

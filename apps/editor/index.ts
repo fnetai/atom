@@ -66,6 +66,12 @@ function createEditorApp(container: HTMLElement, props: EditorRunProps): { dispo
   const doc = container.ownerDocument;
   ensureStyles(doc);
   const client = createEditorClient(props);
+  let parentOrigin: string | null = null;
+  try {
+    parentOrigin = new URL(props.api).origin;
+  } catch {
+    parentOrigin = null;
+  }
 
   let disposed = false;
   let activeHandle: { dispose(): void } | null = null;
@@ -76,6 +82,19 @@ function createEditorApp(container: HTMLElement, props: EditorRunProps): { dispo
       clearTimeout(waitTimer);
       waitTimer = null;
     }
+  }
+
+  function loadChunk<T>(loader: () => Promise<T>): Promise<T> {
+    return loader().catch(err => {
+      if (parentOrigin !== null) {
+        try {
+          doc.defaultView?.parent?.postMessage({ atom: "chunk-failed" }, parentOrigin);
+        } catch {
+          // ignore cross-frame post failure
+        }
+      }
+      throw err;
+    });
   }
 
   function start(): void {
@@ -101,20 +120,20 @@ function createEditorApp(container: HTMLElement, props: EditorRunProps): { dispo
           // Fast read path: fetch atom in parallel with ONLY the lightweight reader chunk (zero CodeMirror!).
           const readerPromise =
             hintedKind === "markdown"
-              ? import("./read-markdown")
+              ? loadChunk(() => import("./read-markdown"))
               : hintedKind === "json" || hintedKind === "yaml"
-                ? import("./read-structured")
+                ? loadChunk(() => import("./read-structured"))
                 : Promise.resolve(null);
           const [atom, readerMod] = await Promise.all([client.fetchAtom(), readerPromise]);
           if (disposed) return;
           clearWait();
           const kind = fileKindForType(atom.type);
           if (kind === "markdown") {
-            const mod = readerMod && "mountReadMarkdown" in readerMod ? readerMod : await import("./read-markdown");
+            const mod = readerMod && "mountReadMarkdown" in readerMod ? readerMod : await loadChunk(() => import("./read-markdown"));
             if (disposed) return;
             activeHandle = mod.mountReadMarkdown(container, atom);
           } else if (kind === "json" || kind === "yaml") {
-            const mod = readerMod && "mountReadStructured" in readerMod ? readerMod : await import("./read-structured");
+            const mod = readerMod && "mountReadStructured" in readerMod ? readerMod : await loadChunk(() => import("./read-structured"));
             if (disposed) return;
             activeHandle = mod.mountReadStructured(container, atom, kind);
           } else {
@@ -126,10 +145,19 @@ function createEditorApp(container: HTMLElement, props: EditorRunProps): { dispo
         if (props.mode === "edit") {
           // Edit path: load atom, draft, and lazy CodeMirror editor chunk in parallel.
           // A failed draft read throws into `mountLoadError` so the editor never opens over an unread draft.
-          const [atom, draft, editMod] = await Promise.all([client.fetchAtom(), client.getDraft(), import("./edit")]);
+          const [atom, draft, editMod] = await Promise.all([client.fetchAtom(), client.getDraft(), loadChunk(() => import("./edit"))]);
           if (disposed) return;
           clearWait();
-          activeHandle = await editMod.mountEditor({ container, client, atom, initialDraft: draft, canEdit: true, draftsEnabled: true });
+          activeHandle = await editMod.mountEditor({
+            container,
+            client,
+            atom,
+            initialDraft: draft,
+            canEdit: true,
+            draftsEnabled: true,
+            initialCaret: props.initialCaret,
+            parentOrigin,
+          });
           return;
         }
 
@@ -140,11 +168,11 @@ function createEditorApp(container: HTMLElement, props: EditorRunProps): { dispo
         if (!canEdit) {
           const kind = fileKindForType(atom.type);
           if (kind === "markdown") {
-            const mod = await import("./read-markdown");
+            const mod = await loadChunk(() => import("./read-markdown"));
             if (disposed) return;
             activeHandle = mod.mountReadMarkdown(container, atom);
           } else if (kind === "json" || kind === "yaml") {
-            const mod = await import("./read-structured");
+            const mod = await loadChunk(() => import("./read-structured"));
             if (disposed) return;
             activeHandle = mod.mountReadStructured(container, atom, kind);
           } else {
@@ -153,9 +181,9 @@ function createEditorApp(container: HTMLElement, props: EditorRunProps): { dispo
           return;
         }
         // Legacy omitted-mode tokens are not permitted on `/draft` (FL15); open without draft writes.
-        const editMod = await import("./edit");
+        const editMod = await loadChunk(() => import("./edit"));
         if (disposed) return;
-        activeHandle = await editMod.mountEditor({ container, client, atom, initialDraft: null, canEdit: true, draftsEnabled: false });
+        activeHandle = await editMod.mountEditor({ container, client, atom, initialDraft: null, canEdit: true, draftsEnabled: false, parentOrigin });
       } catch (err) {
         if (disposed) return;
         clearWait();

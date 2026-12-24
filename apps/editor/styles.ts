@@ -83,6 +83,13 @@ const MARKDOWN_CSS = `
   margin-top: 0.25rem;
 }
 
+/* FL16: drop the list bullet on GFM task-list items in both reading and preview. */
+.md-preview li:has(> .md-check),
+.md-preview li:has(> p > .md-check) {
+  list-style: none;
+  margin-left: -1.25rem;
+}
+
 .md-preview blockquote {
   padding: 0.25rem 0 0.25rem 1rem;
   border-left: 3px solid var(--control-border);

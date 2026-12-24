@@ -17,7 +17,7 @@ import {
   selectAtom,
   switchAtomsView,
 } from "../atoms-store";
-import { actionDialog } from "../atoms-actions";
+import { actionDialog, openBinPlace } from "../atoms-actions";
 import { makeableIn, marked, plainShown, sheetOpen, focusRow, useHeld } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
@@ -36,6 +36,7 @@ import { Banner, Button, Empty, IconButton, InfoIcon, List, LiveBanner, Pane, Ro
 import { Crumbs, type Crumb } from "../ui/crumbs";
 import { EmptyView } from "../ui/empty-view";
 import {
+  BinIcon,
   ColumnsViewIcon,
   DotsIcon,
   ExplorerViewIcon,
@@ -282,7 +283,7 @@ export function AtomsOptionsSheet({
     return `${base} (${order.dir === "asc" ? "A–Z" : "Z–A"})`;
   };
   const changedLabel =
-    order.by === "changed" ? `Changed (${order.dir === "desc" ? "newest first" : "oldest first"})` : "Changed";
+    order.by === "changed" ? `Order by Last changed (${order.dir === "desc" ? "newest first" : "oldest first"})` : "Order by Last changed";
   return (
     <Sheet title="Options" cancel="Cancel" onClose={onClose}>
       <List label="Order by" inset>
@@ -311,11 +312,22 @@ export function AtomsOptionsSheet({
           }}
         />
       </List>
+      {onBin ? (
+        <List label="Bin" inset>
+          <Row
+            title="Bin"
+            icon={<BinIcon />}
+            onClick={() => {
+              onClose();
+              onBin();
+            }}
+          />
+        </List>
+      ) : null}
       <List label="Atoms options" inset>
         {onSelect ? (
           <Row
             title="Select"
-            action="accent"
             onClick={() => {
               onClose();
               onSelect();
@@ -331,18 +343,8 @@ export function AtomsOptionsSheet({
             }}
           />
         ) : null}
-        {onBin ? (
-          <Row
-            title="Bin"
-            onClick={() => {
-              onClose();
-              onBin();
-            }}
-          />
-        ) : null}
         <Row
           title={shown ? "Hide system atoms" : "Show system atoms"}
-          action="accent"
           onClick={() => {
             onClose();
             void setShowSystemAtoms(!shown);
@@ -503,7 +505,7 @@ export function AtomsBar({
           </div>
         }
       />
-      {optionsOpen ? <AtomsOptionsSheet onClose={() => setOptionsOpen(false)} /> : null}
+      {optionsOpen ? <AtomsOptionsSheet onClose={() => setOptionsOpen(false)} onBin={openBinPlace} /> : null}
       {newMenuEl !== null ? (
         <LazyNewItemMenu
           anchorEl={newMenuEl}

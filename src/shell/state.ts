@@ -60,6 +60,8 @@ export interface Opened {
   frameUpdatedAt?: string;
   /** Timestamp (ms) when this frame was opened (used for the 10-second auto-reload window while reading). */
   openedAt?: number;
+  /** UX12, SH11: optional initial caret placement (`"end"` when resuming a draft from Home Carry on). */
+  initialCaret?: "end";
 }
 
 export type PlaceId = "home" | "waiting" | "atoms" | "sites" | "activity" | "vault" | "you" | "settings";
@@ -96,7 +98,7 @@ export const pendingFocusChosen = signal(false);
 /** Requests the newly mounted AtomsBar to keep keyboard focus on the activated view-switcher button. */
 export const pendingFocusViewBtn = signal<string | null>(null);
 /** Requests Atoms to open a specific atom directly in Edit (or Read) mode once mounted (e.g. Home New note / unsaved draft). */
-export const pendingOpenMode = signal<{ id: string; mode: OpenMode } | null>(null);
+export const pendingOpenMode = signal<{ id: string; mode: OpenMode; caret?: "end" } | null>(null);
 /** LV3, UX1: folder IDs currently expanded in Explorer so live watch covers visible tree folders. */
 export const watchedFolderIds = signal<string[]>([]);
 /** The host open in Sites (SC4, SC5): null when none is open. */
@@ -228,6 +230,9 @@ export interface AtomsStoreHooks {
 }
 export const atomsStoreHooks: AtomsStoreHooks = {};
 
+/** Lazy hooks registered by `names.ts` so Home never eagerly pulls `names.ts`/`kinds.ts` (SH4). */
+export const nameHooks: { nameOf?: (atom: AtomSeen) => string; forget?: () => void } = {};
+
 /** Tracks whether the user clicked or tabbed into the active embedded reading iframe since it opened. */
 let frameInteracted = false;
 export function markFrameInteracted(yes: boolean): void {
@@ -241,6 +246,7 @@ export function wasFrameInteracted(): boolean {
 export function forget(): void {
   frameHooks.cancelOpenings?.();
   frameHooks.teardown?.();
+  nameHooks.forget?.();
   me.value = null;
   place.value = "home";
   way.value = [];

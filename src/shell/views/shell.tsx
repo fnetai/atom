@@ -15,6 +15,7 @@ import { asking, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice
 import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { ensureCss } from "../ui/css";
 import { NETWORK_FAILED } from "../common-words";
+import { chunkFailureMessage, classifyChunkFailure, reloadAfterUpdate, UPDATED_MESSAGE, updateReloadBusy, updateReloadError, updateReloadNeeded, type ChunkFailureKind } from "../stale-build";
 import { chooseRail, rail, sideBar } from "../ui/layout";
 import { scrollKeys } from "../panes";
 import { Home } from "./home";
@@ -53,14 +54,14 @@ function lazyView<P extends object = Record<string, never>>(
   let pending: Promise<ComponentType<P>> | null = null;
   return function LazyView(props: P) {
     const [Comp, setComp] = useState<ComponentType<P> | null>(() => cached);
-    const [failed, setFailed] = useState(false);
+    const [failKind, setFailKind] = useState<ChunkFailureKind | null>(null);
     const [attempt, setAttempt] = useState(0);
     useEffect(() => {
       if (cached !== null) {
         if (Comp === null) setComp(() => cached);
         return;
       }
-      setFailed(false);
+      setFailKind(null);
       pending ??= Promise.all([load(), ensureCss(...styles)])
         .then(([comp]) => {
           cached = comp;
@@ -85,8 +86,11 @@ function lazyView<P extends object = Record<string, never>>(
             setTimeout(() => {
               if (before !== null && before.isConnected) before.focus();
             });
+            void classifyChunkFailure();
           } else {
-            setFailed(true);
+            void classifyChunkFailure().then(kind => {
+              if (!gone && kind !== "signed_out") setFailKind(kind);
+            });
           }
         },
       );
@@ -99,10 +103,19 @@ function lazyView<P extends object = Record<string, never>>(
     }, [Comp]);
     if (Comp !== null) return <Comp {...props} />;
     if (quiet) return null;
-    if (failed) {
+    if (failKind !== null) {
+      if (failKind === "updated" && !unreachedWrap) return null;
+      const tone = failKind === "updated" && updateReloadError.value === null ? "info" : "failure";
       const banner = (
-        <Banner tone="failure" action={{ label: "Try again", onClick: () => setAttempt(a => a + 1) }}>
-          {NETWORK_FAILED}
+        <Banner
+          tone={tone}
+          action={
+            failKind === "updated"
+              ? { label: updateReloadBusy.value ? "Reloading…" : "Reload", onClick: () => void reloadAfterUpdate() }
+              : { label: "Try again", onClick: () => setAttempt(a => a + 1) }
+          }
+        >
+          {chunkFailureMessage(failKind)}
         </Banner>
       );
       return unreachedWrap ? <main class="unreached">{banner}</main> : banner;
@@ -132,7 +145,9 @@ const StopAllAgents = lazyView(
   "quiet",
   () => {
     stopAllOpen.value = false;
-    notice.value = { text: NETWORK_FAILED, tone: "failure" };
+    void classifyChunkFailure().then(k => {
+      if (k !== "signed_out" && k !== "updated") notice.value = { text: chunkFailureMessage(k), tone: "failure" };
+    });
   },
 );
 
@@ -318,6 +333,16 @@ export function Shell() {
           />
         ) : null}
         <main class="main">
+          {updateReloadNeeded.value ? (
+            <div class="shell-update-banner" data-update-reload="1">
+              <Banner
+                tone={updateReloadError.value !== null ? "failure" : "info"}
+                action={{ label: updateReloadBusy.value ? "Reloading…" : "Reload", onClick: () => void reloadAfterUpdate() }}
+              >
+                {updateReloadError.value ?? UPDATED_MESSAGE}
+              </Banner>
+            </div>
+          ) : null}
           {view}
           <div class="frame-host" data-frame-host="1" />
         </main>

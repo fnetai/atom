@@ -88,13 +88,25 @@ export function binShortcutLabel(): string {
 }
 
 const BACKSPACE_GUARD_MS = 500;
+const ROW_POINTER_WINDOW_MS = 100;
 let lastContainerFocusAt = 0;
+let lastRowPointerDownAt = 0;
 
-/** Records when keyboard focus enters an Atoms list/tree/columns/tiles container from outside. */
+/** MK11: a person's own pointerdown on an Atoms row ends the post-focus `⌘⌫` safety guard immediately. */
+export function noteAtomsRowPointerDown(ev: PointerEvent): void {
+  const target = ev.target as HTMLElement | null;
+  if (target?.closest('[role="treeitem"], [role="option"], [role="row"], .col-row, .atoms-list-row, .tile-card, .tree-row')) {
+    lastRowPointerDownAt = Date.now();
+    lastContainerFocusAt = 0;
+  }
+}
+
+/** Records when keyboard focus enters an Atoms list/tree/columns/tiles container from outside (skipping row clicks). */
 export function noteAtomsContainerFocus(ev: FocusEvent): void {
   const container = ev.currentTarget as HTMLElement | null;
   const from = ev.relatedTarget as Node | null;
   if (container !== null && from !== null && container.contains(from)) return;
+  if (Date.now() - lastRowPointerDownAt < ROW_POINTER_WINDOW_MS) return;
   lastContainerFocusAt = Date.now();
 }
 
@@ -713,6 +725,7 @@ onSignOutClean(() => {
   clearBinToastTimer();
   binToastPaused = false;
   lastContainerFocusAt = 0;
+  lastRowPointerDownAt = 0;
   cancelLongPress();
   lpFired = false;
   lpOpenedAt = 0;

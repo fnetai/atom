@@ -9,7 +9,7 @@ import { plainShown } from "../announce";
 import { api } from "../api";
 import { asksList, homeWaitingHint, waitingId, waitingKey as itemKey, type WaitingItem } from "../asks";
 import { NETWORK_FAILED } from "../common-words";
-import { isFolder } from "../kinds";
+import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from "../stale-build";
 import { onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
 import { remoteSignOut } from "../session";
 import { homeWatchedAtomIds, me, openFind, pendingOpenMode } from "../state";
@@ -69,27 +69,30 @@ let cachedWaiting: WaitingComp | null = null;
 let cachedAway: AwayComp | null = null;
 let cachedSheets: SheetsComp | null = null;
 
-function useLazyPart<T>(need: boolean, initial: T | null, load: () => Promise<T>): [T | null, boolean, () => void] {
+function useLazyPart<T>(need: boolean, initial: T | null, load: () => Promise<T>): [T | null, ChunkFailureKind | null, () => void] {
   const [view, setView] = useState<T | null>(() => initial);
-  const [failed, setFailed] = useState(false);
+  const [failKind, setFailKind] = useState<ChunkFailureKind | null>(null);
   const [tries, setTries] = useState(0);
   useEffect(() => {
     if (!need || view !== null) return;
     let gone = false;
-    setFailed(false);
+    setFailKind(null);
     void load().then(
       comp => {
         if (!gone) setView(() => comp);
       },
       () => {
-        if (!gone) setFailed(true);
+        if (gone) return;
+        void classifyChunkFailure().then(kind => {
+          if (!gone && kind !== "signed_out") setFailKind(kind);
+        });
       },
     );
     return () => {
       gone = true;
     };
   }, [need, view, tries]);
-  return [view, failed, () => setTries(n => n + 1)];
+  return [view, failKind, () => setTries(n => n + 1)];
 }
 
 export function Home() {
@@ -312,10 +315,11 @@ export function Home() {
         if (mountedRef.current) setSheetsView(() => m.HomeSheets);
       },
       () => {
-        if (mountedRef.current) {
+        void classifyChunkFailure().then(k => {
+          if (!mountedRef.current) return;
           setSheet(null);
-          setSheetErr(NETWORK_FAILED);
-        }
+          if (k !== "signed_out" && k !== "updated") setSheetErr(chunkFailureMessage(k));
+        });
       },
     );
   };
@@ -337,8 +341,8 @@ export function Home() {
     homeError !== null ||
     (loadedOnce &&
       (showFirstDay
-        ? FirstDayView !== null || firstDayFailed
-        : (!showWaiting || WaitingView !== null || waitingFailed) && (!showAway || AwayView !== null || awayFailed)));
+        ? FirstDayView !== null || firstDayFailed !== null
+        : (!showWaiting || WaitingView !== null || waitingFailed !== null) && (!showAway || AwayView !== null || awayFailed !== null)));
   if (partsReady) everReadyRef.current = true;
   const ready = everReadyRef.current || partsReady;
 
@@ -439,9 +443,9 @@ export function Home() {
                 onConnectAgent={() => openSheet("agent")}
                 onAllActivity={() => openActivity("runs")}
               />
-            ) : (
+            ) : firstDayFailed === "updated" ? null : (
               <Banner tone="failure" action={{ label: "Try again", onClick: retryFirstDay }}>
-                {NETWORK_FAILED}
+                {chunkFailureMessage(firstDayFailed!)}
               </Banner>
             )
           ) : (
@@ -457,14 +461,14 @@ export function Home() {
                       onRefresh={() => scheduleRefresh("home", () => fetchHome(true))}
                       onDropLocal={dropWaitingLocal}
                     />
-                  ) : showWaiting && waitingFailed ? (
+                  ) : showWaiting && waitingFailed !== null && waitingFailed !== "updated" ? (
                     <Section
                       id="waiting-heading"
                       title="Waiting for you"
                       action={waitingPart.more ? { label: "See all", onClick: () => go({ place: "waiting", id: null }) } : undefined}
                     >
                       <Banner tone="failure" action={{ label: "Try again", onClick: retryWaiting }}>
-                        {NETWORK_FAILED}
+                        {chunkFailureMessage(waitingFailed)}
                       </Banner>
                     </Section>
                   ) : null}
@@ -479,7 +483,17 @@ export function Home() {
                     >
                       <List labelledby="carry-on-heading" inset>
                         {carryOnPart.items.map(item => {
-                          const folder = isFolder({ id: item.id, name: item.name, type: item.type });
+                          const folder =
+                            item.type === "atom.folder" ||
+                            item.type === "atom.user.directory" ||
+                            item.type.endsWith(".folder") ||
+                            item.type === "gateway" ||
+                            item.type === "registry" ||
+                            item.type === "triggers" ||
+                            item.type === "vault" ||
+                            item.type === "agents" ||
+                            item.type === "held" ||
+                            item.type === "runs";
                           const when = saidWhen(item.at);
                           return (
                             <li class="row-item" key={item.id}>
@@ -490,7 +504,7 @@ export function Home() {
                                 data-carry-id={item.id}
                                 onClick={() => {
                                   if (item.kind === "draft") {
-                                    pendingOpenMode.value = { id: item.id, mode: "edit" };
+                                    pendingOpenMode.value = { id: item.id, mode: "edit", caret: "end" };
                                   }
                                   go({ place: "atoms", id: item.id });
                                 }}
@@ -545,7 +559,7 @@ export function Home() {
               {showAway ? (
                 AwayView !== null ? (
                   <AwayView part={awayPart} awayRef={awayRef} />
-                ) : awayFailed ? (
+                ) : awayFailed !== null && awayFailed !== "updated" ? (
                   <aside class="home-aside" ref={awayRef} data-home-part="away" aria-label="While you were away">
                     <Section
                       id="away-heading"
@@ -553,7 +567,7 @@ export function Home() {
                       action={{ label: "All activity", onClick: () => openActivity("agents") }}
                     >
                       <Banner tone="failure" action={{ label: "Try again", onClick: retryAway }}>
-                        {NETWORK_FAILED}
+                        {chunkFailureMessage(awayFailed)}
                       </Banner>
                     </Section>
                   </aside>

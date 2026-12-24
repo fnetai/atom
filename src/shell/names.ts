@@ -6,7 +6,7 @@
 import { signal } from "@preact/signals";
 import { api } from "./api";
 import { DIRECTORY } from "./kinds";
-import { me, type AtomSeen } from "./state";
+import { me, nameHooks, type AtomSeen } from "./state";
 
 export const MY_ATOMS = "My Atoms";
 
@@ -172,3 +172,6 @@ export function forgetNames(): void {
   directories = null;
   mayGetUsers = null;
 }
+
+nameHooks.nameOf = nameOf;
+nameHooks.forget = forgetNames;

@@ -1,0 +1,1101 @@
+// #297 post-proof-run Chrome end-to-end tests covering:
+// - SH22 (openings): front-door opening in Atoms and New note -> Save -> Done -> Home Carry on (zero manual recordOpened)
+// - SH22 (stale-build): stale-build chunk failure -> single "avioos was updated. Reload to go on." + Reload lands on same place;
+//       401 on /api/v1/me -> normal sign-in screen (not Reload);
+//       unsaved editor draft flushed to server before Reload so zero typed text is lost
+// - UX4, UX10, UX12, UX14, MK7, MK11, SC7, FL16: Explorer unselected folder display, Bin in … sheet (desktop & conditional phone),
+//            pointerdown clears 500 ms ⌘⌫ guard while programmatic focus keeps it,
+//            Home Carry-on draft caret at end scrolled into view vs Edit from reading at start,
+//            GFM task list zero bullets in read & split preview,
+//            .sheet-body unclipped focus ring,
+//            editor focus ring keyboard-only (Tab sets data-kb-focus, click/open clears it),
+//            "Order by Last changed" wording,
+//            Inspector single left edge across Info/fields/More/actions,
+//            ⌘K Markdown kind label,
+//            Home "New note" vs Atoms "New file" sheet title.
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Id } from "../../contract/model";
+import { directoryOf } from "./directory";
+import type { Log } from "./serve";
+import { readSettings } from "./settings";
+import { start, type Started } from "./start";
+import { endAllOf } from "./store/users";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+
+const chrome = chromeOf();
+requireChromeInCi(chrome, "#297 proof-run fixes: CI has no Chrome");
+const log: Log = { info: () => {}, error: () => {} };
+
+const ADA = { name: "Ada", password: "ada-proof-fixes-password-123" };
+const CPU_THROTTLE = Math.max(1, Number(process.env.AVIOOS_TEST_CPU_THROTTLE ?? "1") || 1);
+
+async function shownFrameSrc(p: Page): Promise<string | null> {
+  return p.evaluate<string | null>(`document.querySelector('iframe[data-frame-state="shown"]')?.src ?? null`);
+}
+
+async function waitForNewShownFrame(p: Page, prevSrc: string | null): Promise<boolean> {
+  return waitUntil(async () => {
+    const src = await shownFrameSrc(p);
+    return src !== null && src !== prevSrc;
+  });
+}
+
+async function evalInAppFrame<T>(p: Page, expression: string): Promise<T> {
+  const shownSrc = await p.evaluate<string | null>(`document.querySelector('iframe[data-frame-state="shown"]')?.src ?? null`);
+  if (!shownSrc) throw new Error("No shown app iframe");
+  const { targetInfos } = (await p.send("Target.getTargets")) as {
+    targetInfos: Array<{ targetId: string; type: string; url: string }>;
+  };
+  const target = targetInfos.find(t => t.type === "iframe" && t.url === shownSrc);
+  if (target) {
+    const { sessionId } = (await p.send("Target.attachToTarget", { targetId: target.targetId, flatten: true })) as { sessionId: string };
+    try {
+      const res = (await p.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId)) as {
+        result?: { value: T };
+        exceptionDetails?: { text: string; exception?: { description?: string } };
+      };
+      if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
+      return res.result!.value;
+    } finally {
+      await p.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+    }
+  }
+  const tree = (await p.send("Page.getFrameTree")) as {
+    frameTree: { childFrames?: Array<{ frame: { id: string; url: string } }> };
+  };
+  const frame = (tree.frameTree.childFrames ?? []).find(f => f.frame.url === shownSrc);
+  if (!frame) throw new Error("No iframe found in frameTree");
+  const world = (await p.send("Page.createIsolatedWorld", { frameId: frame.frame.id, worldName: "probe", grantUniveralAccess: false })) as {
+    executionContextId: number;
+  };
+  const res = (await p.send("Runtime.evaluate", { contextId: world.executionContextId, expression, returnByValue: true, awaitPromise: true })) as {
+    result?: { value: T };
+    exceptionDetails?: { text: string; exception?: { description?: string } };
+  };
+  if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
+  return res.result!.value;
+}
+
+async function waitUntil(fn: () => Promise<boolean>, timeoutMs = 8000): Promise<boolean> {
+  const effectiveTimeout = CPU_THROTTLE > 1 ? Math.max(timeoutMs, timeoutMs * 2) : timeoutMs;
+  const deadline = Date.now() + effectiveTimeout;
+  while (Date.now() < deadline) {
+    try {
+      if (await fn()) return true;
+    } catch {}
+    // timer-wait: polling interval for Chrome/server state convergence
+    await Bun.sleep(40);
+  }
+  return false;
+}
+
+async function signIn(page: Page, origin: string): Promise<void> {
+  await page.go(`${origin}/`);
+  await showPasswordSignIn(page);
+  await page.evaluate(`(() => {
+    const set = (el, v) => {
+      const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      d.call(el, v);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const [u, p] = document.querySelectorAll("input");
+    set(u, ${JSON.stringify(ADA.name)});
+    set(p, ${JSON.stringify(ADA.password)});
+    document.querySelector('button[type="submit"]').click();
+  })()`);
+  expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
+  await untilLaidOut(page, "h1.home-title");
+}
+
+describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX10, UX12, UX14, MK7, MK11, SC7, FL16)", () => {
+  let atom: Started;
+  let page: Page;
+  let origin: string;
+  let adaId: Id;
+  let adaDir: Id;
+  let adaCookie: string;
+  let adaGuard: string;
+  let simulatedUpgradeHash: string | null = null;
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+
+  let tasksMdId: Id;
+  let longDraftId: Id;
+  let clickBinId: Id;
+  let subFolderId: Id;
+  let subChildId: Id;
+
+  const postJson = async (path: string, body: unknown) => {
+    const res = await fetch(`${origin}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin, cookie: adaCookie, "x-atom-guard": adaGuard },
+      body: JSON.stringify(body),
+    });
+    expect(res.status).toBeLessThan(300);
+    return (await res.json()) as Record<string, unknown>;
+  };
+
+  beforeAll(async () => {
+    let setupCode = "";
+    atom = await start(
+      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0" }),
+      {
+        info: msg => {
+          if (msg.startsWith("the setup code: ")) setupCode = msg.slice("the setup code: ".length).trim();
+        },
+        error: () => {},
+      },
+      {
+        terminal: true,
+        opened: { dwellMs: 300, coalesceMs: 60_000 },
+        shellPage: basePage => {
+          if (simulatedUpgradeHash === null) return basePage;
+          const html = decoder.decode(basePage);
+          const next = html.replace(/\/chunk-[a-z0-9]{8}\.js/, `/chunk-${simulatedUpgradeHash}.js`);
+          return encoder.encode(next);
+        },
+      },
+    );
+    origin = atom.origin;
+
+    const su = await fetch(`${origin}/api/v1/setup`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ code: setupCode, name: ADA.name, password: ADA.password }),
+    });
+    expect(su.status).toBe(201);
+    adaCookie = su.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+    const suBody = (await su.json()) as { user: { id: Id }; guard: string };
+    adaId = suBody.user.id;
+    adaGuard = suBody.guard;
+    adaDir = (await atom.kernel.reading(tx => directoryOf(tx, adaId)))!.id;
+
+    // Seed Markdown atoms (including GFM task list + long multi-line file + subfolder)
+    tasksMdId = (
+      await postJson("/api/v1/atoms", {
+        parent_id: adaDir,
+        doc: {
+          name: "Tasks.md",
+          type: "atom.file.markdown",
+          text: "# Checklist\n\n- [ ] Buy milk\n- [x] Ship fixes\n- Normal bullet\n",
+        },
+      })
+    ).id as Id;
+
+    const longText = Array.from({ length: 60 }, (_, i) => `Line ${i + 1}: body content for scrolling caret test.`).join("\n") + "\n";
+    longDraftId = (
+      await postJson("/api/v1/atoms", {
+        parent_id: adaDir,
+        doc: { name: "LongDraft.md", type: "atom.file.markdown", text: longText },
+      })
+    ).id as Id;
+
+    clickBinId = (
+      await postJson("/api/v1/atoms", {
+        parent_id: adaDir,
+        doc: { name: "QuickBin.md", type: "atom.file.markdown", text: "delete me\n" },
+      })
+    ).id as Id;
+
+    subFolderId = (
+      await postJson("/api/v1/atoms", {
+        parent_id: adaDir,
+        doc: { name: "Notes", type: "atom.folder" },
+      })
+    ).id as Id;
+
+    subChildId = (
+      await postJson("/api/v1/atoms", {
+        parent_id: subFolderId,
+        doc: { name: "Inside.md", type: "atom.file.markdown", text: "# Inside\n" },
+      })
+    ).id as Id;
+
+    // Put an unsaved draft on LongDraft.md so it shows in Home Carry on for UX12 caret-at-end check.
+    const longAtom = (await atom.kernel.reading(tx => tx.get(longDraftId)))!;
+    const putDraft = await fetch(`${origin}/api/v1/atoms/${longDraftId}/draft`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", origin, cookie: adaCookie, "x-atom-guard": adaGuard },
+      body: JSON.stringify({
+        text: `${longText}Draft ending line here`,
+        revision: longAtom.revision,
+        app: "@avioos/editor",
+      }),
+    });
+    expect(putDraft.status).toBe(200);
+
+    page = await openChrome(chrome!);
+    if (CPU_THROTTLE > 1) {
+      await page.send("Emulation.setCPUThrottlingRate", { rate: CPU_THROTTLE });
+    }
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await signIn(page, origin);
+  }, 60_000);
+
+  afterAll(async () => {
+    await page?.close();
+    await atom?.stop();
+  });
+
+  test("UX12, UX4, SH22: Home New note sheet title + unclipped focus ring + Save -> Done -> Home shows note in Carry on", async () => {
+    await page.go(`${origin}/`);
+    expect(await page.until(`document.querySelector(".home-actions") !== null`)).toBe(true);
+
+    // UX12: Home opens "New note" sheet (NOT "New file").
+    expect(await page.press("New note")).toBe(true);
+    expect(await page.until(`document.querySelector("dialog[open] .sheet-title") !== null && document.querySelector("dialog[open] input") !== null`)).toBe(true);
+    await untilLaidOut(page, "dialog[open] .sheet-body");
+    const title = await page.evaluate<string>(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() ?? ""`);
+    expect(title).toBe("New note");
+
+    // UX4: .sheet-body has breathing room so the focused input outline is not clipped against its scrollport edges.
+    let ringRoom = { leftGap: -1, rightGap: -1, topGap: -1 };
+    expect(
+      await waitUntil(async () => {
+        ringRoom = await page.evaluate<{ leftGap: number; rightGap: number; topGap: number }>(`(() => {
+          const body = document.querySelector("dialog[open] .sheet-body");
+          const input = document.querySelector("dialog[open] input");
+          if (!body || !input) return { leftGap: -1, rightGap: -1, topGap: -1 };
+          input.focus();
+          const br = body.getBoundingClientRect();
+          const ir = input.getBoundingClientRect();
+          return { leftGap: ir.left - br.left, rightGap: br.right - ir.right, topGap: ir.top - br.top };
+        })()`);
+        return ringRoom.leftGap >= 3 && ringRoom.rightGap >= 3 && ringRoom.topGap >= 3;
+      }),
+    ).toBe(true);
+    expect(ringRoom.leftGap).toBeGreaterThanOrEqual(3);
+    expect(ringRoom.rightGap).toBeGreaterThanOrEqual(3);
+    expect(ringRoom.topGap).toBeGreaterThanOrEqual(3);
+
+    // Create "Journal.md", type text, Save, Done, go Home -> SH22 Carry on shows Journal.md as Opened.
+    await page.evaluate(`(() => {
+      const input = document.querySelector("dialog[open] input");
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      set.call(input, "Journal.md");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    expect(await page.until(`document.querySelector("dialog[open] input")?.value === "Journal.md"`)).toBe(true);
+    await page.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+
+    expect(
+      await waitUntil(async () => {
+        const shown = await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`);
+        if (!shown) return false;
+        return await evalInAppFrame<boolean>(page, `(() => { const cm = document.querySelector(".cm-content"); return cm !== null && cm.getBoundingClientRect().height > 0; })()`);
+      }),
+    ).toBe(true);
+
+    // Type into CodeMirror and press Save, then Done.
+    await evalInAppFrame(
+      page,
+      `(() => {
+        const cm = document.querySelector(".cm-content");
+        cm.focus();
+        document.execCommand("insertText", false, "# Journal\\nWritten from Home\\n");
+      })()`,
+    );
+    expect(
+      await waitUntil(async () =>
+        evalInAppFrame<boolean>(page, `(() => { const b = [...document.querySelectorAll("button")].find(x => x.textContent.trim() === "Save"); return b != null && !b.disabled; })()`),
+      ),
+    ).toBe(true);
+    await evalInAppFrame(
+      page,
+      `[...document.querySelectorAll("button")].find(x => x.textContent.trim() === "Save").click()`,
+    );
+    expect(
+      await waitUntil(async () =>
+        evalInAppFrame<boolean>(page, `(() => { const b = [...document.querySelectorAll("button")].find(x => x.textContent.trim() === "Save"); return b != null && b.disabled; })()`),
+      ),
+    ).toBe(true);
+
+    // Click Done in the shell bar, then go Home via sidebar.
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Done" && !b.disabled)`),
+      ),
+    ).toBe(true);
+    expect(await page.press("Done")).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Home")`)).toBe(true);
+    await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Home").click()`);
+    expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
+
+    // SH22: Journal.md appears in Carry on as "Opened ..." WITHOUT any manual recordOpened call.
+    const foundJournal = await waitUntil(async () =>
+      page.evaluate<boolean>(`[...document.querySelectorAll("[data-home-part='carry-on'] .row")].some(r => r.textContent.includes("Journal.md") && r.textContent.includes("Opened"))`),
+    );
+    if (!foundJournal) {
+      const dbg = await page.evaluate<string>(`JSON.stringify({
+        url: location.pathname,
+        rows: [...document.querySelectorAll("[data-home-part='carry-on'] .row")].map(r => r.textContent.trim()),
+        body: document.body.textContent.slice(0, 300),
+      })`);
+      throw new Error(`Journal.md missing from Carry on: ${dbg}`);
+    }
+  }, 30_000);
+
+  test("UX12 & UX4: Home Carry-on draft opens with caret at end scrolled into view and no focus ring until Tab; Edit from reading starts at top", async () => {
+    await page.go(`${origin}/`);
+    expect(await page.until(`document.querySelector('[data-carry-id="${longDraftId}"]') !== null`)).toBe(true);
+
+    // Click LongDraft.md draft row from Home Carry on.
+    await page.evaluate(`document.querySelector('[data-carry-id="${longDraftId}"]').click()`);
+    expect(
+      await waitUntil(async () => {
+        const shown = await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`);
+        if (!shown) return false;
+        return await evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") !== null`);
+      }),
+    ).toBe(true);
+
+    // UX12: wait for CodeMirror's initial measure/scroll frame to settle so the caret is at the very end
+    // of the draft AND the active line is inside the visible scroller viewport (never relying on a single frame-0 read).
+    type CaretViewState = { atEnd: boolean; activeLineInView: boolean; scrollTop: number; kbFocus: string | null };
+    let endState: CaretViewState = { atEnd: false, activeLineInView: false, scrollTop: 0, kbFocus: null };
+    const settledAtEnd = await waitUntil(async () => {
+      endState = await evalInAppFrame<CaretViewState>(
+        page,
+        `(() => {
+          const cm = document.querySelector(".cm-editor");
+          const scroller = document.querySelector(".cm-scroller");
+          const sel = document.getSelection();
+          const anchorNode = sel?.anchorNode ?? null;
+          const anchorText = anchorNode?.textContent ?? "";
+          const anchorAtEnd = anchorText.includes("Draft ending line here") && (sel?.anchorOffset ?? 0) === anchorText.length;
+          const anchorEl = anchorNode?.nodeType === 1 ? anchorNode : anchorNode?.parentElement ?? null;
+          const activeLine = anchorEl?.closest?.(".cm-line") ?? document.querySelector(".cm-activeLine");
+          let activeLineInView = false;
+          if (scroller && activeLine) {
+            const sr = scroller.getBoundingClientRect();
+            const lr = activeLine.getBoundingClientRect();
+            activeLineInView = lr.height > 0 && sr.height > 0 && lr.top >= sr.top - 1 && lr.bottom <= sr.bottom + 1;
+          }
+          return {
+            atEnd: anchorAtEnd,
+            activeLineInView,
+            scrollTop: scroller?.scrollTop ?? 0,
+            kbFocus: cm?.getAttribute("data-kb-focus") ?? null,
+          };
+        })()`,
+      );
+      return endState.atEnd && endState.activeLineInView && endState.scrollTop > 0;
+    });
+    expect(settledAtEnd).toBe(true);
+    expect(endState.atEnd).toBe(true);
+    expect(endState.activeLineInView).toBe(true);
+    expect(endState.scrollTop).toBeGreaterThan(0);
+
+    // UX4: initial open (programmatic focus) must NOT show keyboard focus ring (`data-kb-focus` absent).
+    expect(endState.kbFocus).toBeNull();
+
+    // UX4: real keyboard Tab into the editor sets `data-kb-focus="true"`; pointerdown clears it.
+    const frameRect = await page.evaluate<{ x: number; y: number; w: number; h: number }>(`(() => {
+      const r = document.querySelector('iframe[data-frame-state="shown"]').getBoundingClientRect();
+      return { x: r.left, y: r.top, w: r.width, h: r.height };
+    })()`);
+    // Focus the Markdown view switcher button ("Write" / "Split") inside the editor iframe without focusing .cm-content,
+    // then press real Tab via CDP until .cm-editor becomes .cm-focused.
+    let btnPos = { x: 0, y: 0, text: "" };
+    expect(
+      await waitUntil(async () => {
+        btnPos = await evalInAppFrame<{ x: number; y: number; text: string }>(
+          page,
+          `(() => {
+            const b = [...document.querySelectorAll("button")].find(x => {
+              if (x.disabled) return false;
+              const t = x.textContent.trim();
+              if (!t || t === "Discard" || t === "Save") return false;
+              const r = x.getBoundingClientRect();
+              return r.width > 0 && r.height > 0;
+            });
+            if (!b) return { x: 0, y: 0, text: "" };
+            const r = b.getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: b.textContent.trim() };
+          })()`,
+        );
+        return btnPos.text.length > 0 && btnPos.x > 0 && btnPos.y > 0;
+      }),
+    ).toBe(true);
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: frameRect.x + btnPos.x, y: frameRect.y + btnPos.y, button: "left", clickCount: 1 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: frameRect.x + btnPos.x, y: frameRect.y + btnPos.y, button: "left", clickCount: 1 });
+    // Ensure focus is on the toolbar button (not .cm-content) before pressing Tab.
+    expect(
+      await waitUntil(async () =>
+        evalInAppFrame<boolean>(
+          page,
+          `(() => {
+            const b = [...document.querySelectorAll("button")].find(x => x.textContent.trim() === ${JSON.stringify(btnPos.text)});
+            b?.focus();
+            return document.querySelector(".cm-editor")?.classList.contains("cm-focused") === false;
+          })()`,
+        ),
+      ),
+    ).toBe(true);
+    let afterTab: string | null = null;
+    for (let i = 0; i < 12; i++) {
+      await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      const st = await evalInAppFrame<{ inEditor: boolean; kb: string | null }>(
+        page,
+        `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+          const ed = document.querySelector(".cm-editor");
+          const inEditor = ed !== null && (ed.contains(document.activeElement) || ed.classList.contains("cm-focused"));
+          resolve({ inEditor, kb: ed?.getAttribute("data-kb-focus") ?? null });
+        })))`,
+      );
+      if (st.inEditor) {
+        afterTab = st.kb;
+        break;
+      }
+    }
+    expect(afterTab).toBe("true");
+
+    // Clicking back inside .cm-content clears `data-kb-focus`.
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: frameRect.x + frameRect.w / 2, y: frameRect.y + frameRect.h / 2, button: "left", clickCount: 1 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: frameRect.x + frameRect.w / 2, y: frameRect.y + frameRect.h / 2, button: "left", clickCount: 1 });
+    expect(
+      await waitUntil(async () =>
+        evalInAppFrame<boolean>(page, `document.querySelector(".cm-editor")?.getAttribute("data-kb-focus") === null`),
+      ),
+    ).toBe(true);
+
+    // Done -> wait for Read mode -> click Edit from reading -> UX12: caret starts at top (scrollTop === 0, first line in view).
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Done" && !b.disabled)`),
+      ),
+    ).toBe(true);
+    const prevEditSrc = await shownFrameSrc(page);
+    await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Done").click()`);
+    expect(await waitForNewShownFrame(page, prevEditSrc)).toBe(true);
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Edit" && !b.disabled)`),
+      ),
+    ).toBe(true);
+    expect(
+      await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".md-preview") !== null`)),
+    ).toBe(true);
+    const prevReadSrc = await shownFrameSrc(page);
+    await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Edit").click()`);
+    expect(await waitForNewShownFrame(page, prevReadSrc)).toBe(true);
+    expect(
+      await waitUntil(async () =>
+        evalInAppFrame<boolean>(page, `(() => { const cm = document.querySelector(".cm-content"); return cm !== null && cm.getBoundingClientRect().height > 0; })()`),
+      ),
+    ).toBe(true);
+    // Wait two animation frames so CodeMirror's initial measure/scroll pass has completed before asserting top position.
+    const fromReadingState = await evalInAppFrame<{ scrollTop: number; firstLineInView: boolean; atEnd: boolean }>(
+      page,
+      `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const scroller = document.querySelector(".cm-scroller");
+        const firstLine = document.querySelector(".cm-line");
+        const sel = document.getSelection();
+        const anchorText = sel?.anchorNode?.textContent ?? "";
+        let firstLineInView = false;
+        if (scroller && firstLine) {
+          const sr = scroller.getBoundingClientRect();
+          const lr = firstLine.getBoundingClientRect();
+          firstLineInView = lr.height > 0 && sr.height > 0 && lr.top >= sr.top - 1 && lr.bottom <= sr.bottom + 1;
+        }
+        resolve({
+          scrollTop: scroller?.scrollTop ?? -1,
+          firstLineInView,
+          atEnd: anchorText.includes("Draft ending line here"),
+        });
+      })))`,
+    );
+    expect(fromReadingState.scrollTop).toBe(0);
+    expect(fromReadingState.firstLineInView).toBe(true);
+    expect(fromReadingState.atEnd).toBe(false);
+  }, 30_000);
+
+  test("UX10, MK7, FL16, UX14, SC7, MK11, SH22: Atoms Explorer/List/Phone, task bullets, Inspector alignment, ⌘K Markdown, pointerdown ⌘⌫", async () => {
+    // Go to Atoms root (Explorer default on desktop).
+    await page.go(`${origin}/atoms/${adaDir}`);
+    expect(await page.until(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
+    await untilLaidOut(page, ".atoms-explorer");
+
+    // UX10: with nothing selected in Explorer, right-hand pane shows the current folder ("My Atoms"), NOT an unselected first child.
+    let explorerInit = { title: "", hasFrame: false };
+    expect(
+      await waitUntil(async () => {
+        explorerInit = await page.evaluate<{ title: string; hasFrame: boolean }>(`(() => ({
+          title: document.querySelector(".explorer-content .explorer-title")?.textContent?.trim() ?? "",
+          hasFrame: document.querySelector('iframe[data-frame-state="shown"]') !== null,
+        }))()`);
+        return explorerInit.title.length > 0;
+      }),
+    ).toBe(true);
+    expect(explorerInit.title).toContain("My Atoms");
+    expect(explorerInit.title).not.toContain("Journal.md");
+    expect(explorerInit.hasFrame).toBe(false);
+
+    // UX12: Atoms + New -> New file still opens "New file" sheet (not "New note").
+    expect(await page.until(`document.querySelector('button[aria-label="New"]:not([disabled])') !== null`)).toBe(true);
+    await page.evaluate(`document.querySelector('button[aria-label="New"]').click()`);
+    expect(await page.until(`[...document.querySelectorAll("[role='menuitem'], dialog[open] button")].some(b => b.textContent.includes("New file"))`)).toBe(true);
+    await page.evaluate(`[...document.querySelectorAll("[role='menuitem'], dialog[open] button")].find(b => b.textContent.includes("New file")).click()`);
+    expect(await page.until(`document.querySelector("dialog[open] .sheet-title") !== null`)).toBe(true);
+    const atomsSheetTitle = await page.evaluate<string>(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() ?? ""`);
+    expect(atomsSheetTitle).toBe("New file");
+    expect(await page.press("Cancel")).toBe(true);
+    expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+
+    // MK7 & UX10: open … options sheet on desktop -> separate Bin group + "Order by Last changed" + uniform row style & height across all groups.
+    expect(await page.until(`document.querySelector('button[aria-label="More"]') !== null`)).toBe(true);
+    await page.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
+    expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+    let desktopRowStyles = { colors: [] as string[], heights: [] as number[], hasActionClass: false, count: 0 };
+    expect(
+      await waitUntil(async () => {
+        desktopRowStyles = await page.evaluate<{ colors: string[]; heights: number[]; hasActionClass: boolean; count: number }>(`(() => {
+          const rows = [...document.querySelectorAll("dialog[open] .row")];
+          return {
+            colors: [...new Set(rows.map(r => getComputedStyle(r).color))],
+            heights: [...new Set(rows.map(r => Math.round(r.getBoundingClientRect().height)))],
+            hasActionClass: rows.some(r => r.classList.contains("action")),
+            count: rows.length,
+          };
+        })()`);
+        return desktopRowStyles.count >= 5 && desktopRowStyles.heights.every(h => h > 0);
+      }),
+    ).toBe(true);
+    const optsText = await page.evaluate<string>(`document.querySelector("dialog[open]")?.textContent ?? ""`);
+    expect(optsText).toContain("Order by Last changed");
+    expect(optsText).toContain("Bin");
+    const hasSeparateBinList = await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`);
+    expect(hasSeparateBinList).toBe(true);
+    expect(desktopRowStyles.hasActionClass).toBe(false);
+    expect(desktopRowStyles.colors.length).toBe(1);
+    expect(desktopRowStyles.heights.length).toBe(1);
+    await page.evaluate(`document.querySelector('dialog[open] button[aria-label="Close"], dialog[open] .sheet-close')?.click() || document.querySelector("dialog[open]")?.close()`);
+    expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+
+    // FL16 & SH22: click Tasks.md in Explorer -> check GFM task list has list-style-type: none in read AND split preview, and Tasks.md appears in Home Carry on!
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-tree [role='treeitem'], .explorer-row")].some(el => el.textContent.includes("Tasks.md"))`),
+      ),
+    ).toBe(true);
+    await page.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem'], .explorer-row")].find(el => el.textContent.includes("Tasks.md")).click()`);
+    expect(
+      await waitUntil(async () => {
+        const shown = await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`);
+        if (!shown) return false;
+        return await evalInAppFrame<boolean>(page, `(() => { const items = [...document.querySelectorAll(".md-preview li")]; return items.some(li => li.querySelector(".md-check") !== null) && items.some(li => li.querySelector(".md-check") === null); })()`);
+      }),
+    ).toBe(true);
+    const readListStyle = await evalInAppFrame<{ taskStyle: string; normalStyle: string }>(
+      page,
+      `(() => {
+        const items = [...document.querySelectorAll(".md-preview li")];
+        const taskLi = items.find(li => li.querySelector(".md-check") !== null);
+        const normalLi = items.find(li => li.querySelector(".md-check") === null);
+        return {
+          taskStyle: getComputedStyle(taskLi).listStyleType,
+          normalStyle: getComputedStyle(normalLi).listStyleType,
+        };
+      })()`,
+    );
+    expect(readListStyle.taskStyle).toBe("none");
+    expect(readListStyle.normalStyle).not.toBe("none");
+
+    // FL16 also holds in Edit mode's live Markdown split preview.
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Edit" && !b.disabled)`),
+      ),
+    ).toBe(true);
+    const prevTasksReadSrc = await shownFrameSrc(page);
+    await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Edit").click()`);
+    expect(await waitForNewShownFrame(page, prevTasksReadSrc)).toBe(true);
+    expect(
+      await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") !== null && document.querySelector(".md-preview .md-check") !== null`)),
+    ).toBe(true);
+    const previewListStyle = await evalInAppFrame<string>(
+      page,
+      `(() => {
+        const taskLi = [...document.querySelectorAll(".md-preview li")].find(li => li.querySelector(".md-check") !== null);
+        return getComputedStyle(taskLi).listStyleType;
+      })()`,
+    );
+    expect(previewListStyle).toBe("none");
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Done" && !b.disabled)`),
+      ),
+    ).toBe(true);
+    const prevTasksEditSrc = await shownFrameSrc(page);
+    await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Done").click()`);
+    expect(await waitForNewShownFrame(page, prevTasksEditSrc)).toBe(true);
+    expect(
+      await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") === null && document.querySelector(".md-preview .md-check") !== null`)),
+    ).toBe(true);
+
+    // UX14: open Info panel (ⓘ) -> verify "Info" heading text, .field-row dt, "More" text, and action row text share ONE exact left edge.
+    expect(await page.until(`document.querySelector('button[aria-label="About"]') !== null`)).toBe(true);
+    await page.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
+    expect(await page.until(`document.querySelector(".inspector .field-row dt") !== null`)).toBe(true);
+    await untilLaidOut(page, ".inspector");
+    let edges = { infoLeft: -1, fieldLeft: -1, moreLeft: -1, actionLeft: -1 };
+    expect(
+      await waitUntil(async () => {
+        edges = await page.evaluate<{ infoLeft: number; fieldLeft: number; moreLeft: number; actionLeft: number }>(`(() => {
+          const textLeft = el => {
+            if (!el) return -1;
+            const r = el.getBoundingClientRect();
+            const pl = parseFloat(getComputedStyle(el).paddingLeft) || 0;
+            return Math.round(r.left + pl);
+          };
+          const panel = document.querySelector(".atoms-info-pane .inspector, .inspector");
+          if (!panel) return { infoLeft: -1, fieldLeft: -1, moreLeft: -1, actionLeft: -1 };
+          const infoH = [...panel.querySelectorAll(".section-heading, h2, h3")].find(el => el.textContent.trim() === "Info");
+          const dt = panel.querySelector(".field-row dt");
+          const moreBtn = [...panel.querySelectorAll("button")].find(el => el.textContent.trim() === "More");
+          const action = panel.querySelector(".row");
+          return {
+            infoLeft: textLeft(infoH),
+            fieldLeft: dt ? Math.round(dt.getBoundingClientRect().left) : -1,
+            moreLeft: textLeft(moreBtn),
+            actionLeft: textLeft(action),
+          };
+        })()`);
+        return edges.fieldLeft > 0 && edges.infoLeft > 0 && edges.moreLeft > 0;
+      }),
+    ).toBe(true);
+    expect(Math.abs(edges.fieldLeft - edges.infoLeft)).toBeLessThanOrEqual(1);
+    expect(Math.abs(edges.fieldLeft - edges.moreLeft)).toBeLessThanOrEqual(1);
+    if (edges.actionLeft > 0) expect(Math.abs(edges.fieldLeft - edges.actionLeft)).toBeLessThanOrEqual(1);
+
+    // SC7: open ⌘K and search "Tasks.md" -> shows "Markdown" (not "Document").
+    expect(await page.until(`document.querySelector('.side-search, button[aria-label^="Search"]') !== null`)).toBe(true);
+    await page.evaluate(`document.querySelector('.side-search, button[aria-label^="Search"]').click()`);
+    expect(await page.until(`document.querySelector('input[role="combobox"]') !== null`)).toBe(true);
+    await page.evaluate(`(() => {
+      const input = document.querySelector('input[role="combobox"]');
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      set.call(input, "Tasks");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`[...document.querySelectorAll('[role="option"]')].some(o => o.textContent.includes("Tasks.md") && o.textContent.includes("Markdown"))`),
+      ),
+    ).toBe(true);
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    expect(await page.until(`document.querySelector('input[role="combobox"]') === null`)).toBe(true);
+
+    // SH22 read verification: go Home and see Tasks.md in Carry on!
+    expect(await page.until(`[...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Home")`)).toBe(true);
+    await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Home").click()`);
+    expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`[...document.querySelectorAll("[data-home-part='carry-on'] .row")].some(r => r.textContent.includes("Tasks.md") && r.textContent.includes("Opened"))`),
+      ),
+    ).toBe(true);
+
+    // MK11: in List view, clicking QuickBin.md directly with pointerdown + immediate ⌘⌫ / Delete moves it to Bin WITHOUT waiting 500 ms!
+    await page.go(`${origin}/atoms/${adaDir}`);
+    expect(await page.until(`document.querySelector('button[aria-label="List"]') !== null`)).toBe(true);
+    await page.evaluate(`document.querySelector('button[aria-label="List"]').click()`);
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`(() => {
+          const row = [...document.querySelectorAll(".atoms-list-row")].find(r => r.textContent.includes("QuickBin.md"));
+          return row !== undefined && row.getBoundingClientRect().height > 0;
+        })()`),
+      ),
+    ).toBe(true);
+
+    // Real pointer click on QuickBin.md row, then immediate platform Move-to-Bin shortcut (< 100 ms later).
+    const rowPos = await page.evaluate<{ x: number; y: number }>(`(() => {
+      const row = [...document.querySelectorAll(".atoms-list-row")].find(r => r.textContent.includes("QuickBin.md"));
+      row.scrollIntoView({ block: "center" });
+      const r = row.getBoundingClientRect();
+      return { x: r.left + 40, y: r.top + r.height / 2 };
+    })()`);
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: rowPos.x, y: rowPos.y, button: "left", clickCount: 1 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: rowPos.x, y: rowPos.y, button: "left", clickCount: 1 });
+    // Immediately fire Move-to-Bin shortcut (⌘⌫ on Mac, Delete elsewhere) on the focused row.
+    const binShortcutDbg = await page.evaluate<string>(`(() => {
+      const mac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+      const row = [...document.querySelectorAll(".atoms-list-row")].find(r => r.textContent.includes("QuickBin.md"));
+      const target = document.activeElement?.closest?.("[data-list-id]") ? document.activeElement : row;
+      const ev = new KeyboardEvent("keydown", {
+        key: mac ? "Backspace" : "Delete",
+        metaKey: mac,
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(ev);
+      return JSON.stringify({ mac, active: document.activeElement?.className ?? "", targetClass: target?.className ?? "", prevented: ev.defaultPrevented });
+    })()`);
+    // QuickBin.md should move to Bin immediately (Undo toast appears)!
+    const binned = await waitUntil(async () =>
+      page.evaluate<boolean>(`document.body.textContent.includes("moved to the Bin") && document.body.textContent.includes("Undo")`),
+    );
+    if (!binned) throw new Error(`MK11 Move-to-Bin did not fire immediately after pointerdown: ${binShortcutDbg}`);
+
+    // MK7 phone conditional check: at 390x844, root folder already shows inline Bin (so … sheet omits Bin),
+    // while subfolder Notes does NOT show inline Bin (so … sheet includes Bin).
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await page.go(`${origin}/atoms/${adaDir}`);
+    expect(await page.until(`document.querySelector(".atoms-phone-list") !== null && document.querySelector('button[aria-label="More"]') !== null`)).toBe(true);
+    await page.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
+    expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+    expect(await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`)).toBe(false);
+    await page.evaluate(`document.querySelector('dialog[open] button[aria-label="Close"], dialog[open] .sheet-close')?.click() || document.querySelector("dialog[open]")?.close()`);
+    expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+
+    await page.go(`${origin}/atoms/${subFolderId}`);
+    expect(await page.until(`document.body.textContent.includes("Inside.md") && document.querySelector('button[aria-label="More"]') !== null`)).toBe(true);
+    await page.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
+    expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+    expect(await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`)).toBe(true);
+    // Phone options sheet: Select, About, and Show system atoms all share one uniform row style and height.
+    let phoneRowStyles = { colors: [] as string[], heights: [] as number[], hasActionClass: false, count: 0 };
+    expect(
+      await waitUntil(async () => {
+        phoneRowStyles = await page.evaluate<{ colors: string[]; heights: number[]; hasActionClass: boolean; count: number }>(`(() => {
+          const rows = [...document.querySelectorAll("dialog[open] .row")];
+          return {
+            colors: [...new Set(rows.map(r => getComputedStyle(r).color))],
+            heights: [...new Set(rows.map(r => Math.round(r.getBoundingClientRect().height)))],
+            hasActionClass: rows.some(r => r.classList.contains("action")),
+            count: rows.length,
+          };
+        })()`);
+        return phoneRowStyles.count >= 7 && phoneRowStyles.heights.every(h => h > 0);
+      }),
+    ).toBe(true);
+    expect(phoneRowStyles.count).toBeGreaterThanOrEqual(7);
+    expect(phoneRowStyles.hasActionClass).toBe(false);
+    expect(phoneRowStyles.colors.length).toBe(1);
+    expect(phoneRowStyles.heights.length).toBe(1);
+    await page.evaluate(`document.querySelector('dialog[open] button[aria-label="Close"], dialog[open] .sheet-close')?.click() || document.querySelector("dialog[open]")?.close()`);
+    expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+
+    // Restore desktop viewport for stale-build tests.
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  }, 45_000);
+
+  test("SH22: stale-build chunk 404 shows calm info Reload banner (signed in, signed out -> sign in, and while signed out); unsaved editor draft flushes before Reload (failure tone only on flush error); 401 signs out", async () => {
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.send("Network.enable");
+    let step3ProbeScriptId: string | null = null;
+    try {
+      // 1. Stale build on lazy view (Sites) while signed in: calm info tone + ONE Reload -> lands on /sites.
+      simulatedUpgradeHash = null;
+      await page.go(`${origin}/`);
+      expect(await page.until(`document.querySelector("h1.home-title") !== null && [...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Sites")`)).toBe(true);
+
+      simulatedUpgradeHash = "upg11111";
+      await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
+      await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Sites").click()`);
+
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelectorAll("[data-update-reload='1']").length === 1 && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
+        ),
+      ).toBe(true);
+      // Verify calm `info` tone (NOT failure/red) and strictly ONE Reload button.
+      const bannerInfo = await page.evaluate<{ isInfo: boolean; isFailure: boolean; reloadCount: number }>(`(() => {
+        const b = document.querySelector("[data-update-reload='1'] .banner");
+        return {
+          isInfo: b?.classList.contains("info") === true,
+          isFailure: b?.classList.contains("failure") === true,
+          reloadCount: [...document.querySelectorAll("button")].filter(x => x.textContent.trim() === "Reload").length,
+        };
+      })()`);
+      expect(bannerInfo).toEqual({ isInfo: true, isFailure: false, reloadCount: 1 });
+
+      // Unblock JS, restore served page, and click Reload -> browser reloads and lands on /sites.
+      simulatedUpgradeHash = null;
+      await page.send("Network.setBlockedURLs", { urls: [] });
+      await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Reload").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`location.pathname === "/sites" && document.querySelector("[data-update-reload='1']") === null && document.querySelector("h1")?.textContent?.includes("Sites") === true`),
+        ),
+      ).toBe(true);
+
+      // 2. Unsaved editor draft preserved across SH22 Reload (and switches to failure tone if PUT /draft fails)!
+      await page.go(`${origin}/atoms/${subChildId}`);
+      expect(
+        await waitUntil(async () => {
+          const shown = await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`);
+          if (!shown) return false;
+          return await evalInAppFrame<boolean>(page, `document.querySelector(".md-preview") !== null`);
+        }),
+      ).toBe(true);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Edit" && !b.disabled)`),
+        ),
+      ).toBe(true);
+      const prevReadSrc = await shownFrameSrc(page);
+      expect(await page.press("Edit")).toBe(true);
+      expect(await waitForNewShownFrame(page, prevReadSrc)).toBe(true);
+      expect(
+        await waitUntil(async () =>
+          evalInAppFrame<boolean>(page, `(() => { const cm = document.querySelector(".cm-content"); return cm !== null && cm.getBoundingClientRect().height > 0; })()`),
+        ),
+      ).toBe(true);
+
+      const uniqueText = "KEPT_BEFORE_UPDATE_RELOAD_98765";
+      await evalInAppFrame(
+        page,
+        `(() => {
+          const cm = document.querySelector(".cm-content");
+          cm.focus();
+          document.execCommand("insertText", false, ${JSON.stringify(uniqueText)});
+        })()`,
+      );
+      // Confirm editor actually marked the buffer dirty before triggering the stale-build chunk failure.
+      expect(
+        await waitUntil(async () =>
+          evalInAppFrame<boolean>(page, `(() => { const b = [...document.querySelectorAll("button")].find(x => x.textContent.trim() === "Save"); return b != null && !b.disabled; })()`),
+        ),
+      ).toBe(true);
+      simulatedUpgradeHash = "upg22222";
+      await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
+      expect(await page.until(`document.querySelector('.side-search, button[aria-label^="Search"]') !== null`)).toBe(true);
+      await page.evaluate(`document.querySelector('.side-search, button[aria-label^="Search"]').click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelector("[data-update-reload='1'] .banner.info") !== null && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
+        ),
+      ).toBe(true);
+
+      // First press Reload while PUT /draft fails inside the editor iframe -> holds reload and switches banner to `failure` tone!
+      await evalInAppFrame(
+        page,
+        `(() => {
+          window.__origFetch = window.fetch;
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.endsWith("/draft") && init?.method === "PUT") {
+              return new Response(JSON.stringify({ error: "store.busy" }), { status: 503, headers: { "content-type": "application/json" } });
+            }
+            return window.__origFetch(input, init);
+          };
+        })()`,
+      );
+      await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Reload").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelector("[data-update-reload='1'] .banner.failure") !== null && document.body.textContent.includes("couldn’t be kept")`),
+        ),
+      ).toBe(true);
+
+      // Restore iframe fetch, unblock network, restore served page, and press Reload -> flushes draft and reloads cleanly!
+      await evalInAppFrame(page, `if (window.__origFetch) window.fetch = window.__origFetch;`);
+      simulatedUpgradeHash = null;
+      await page.send("Network.setBlockedURLs", { urls: [] });
+      await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Reload").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelector("[data-update-reload='1']") === null && location.pathname.includes("${subChildId}")`),
+        ),
+      ).toBe(true);
+      const keptDraft = await atom.kernel.reading(tx => tx.getDraft(adaId, subChildId, "@avioos/editor"));
+      expect(keptDraft).not.toBeNull();
+      expect(keptDraft!.text).toContain(uniqueText);
+
+      // 3. Expired session (401) on chunk failure -> normal sign-in screen, NOT Reload (even if server also updated)!
+      // Quiet the live watch socket (preventing both 4401 push and 1006 -> /api/v1/me reconnect polling)
+      // and track all window.fetch requests so we end the session ONLY after Home + background fetches settle completely.
+      const added = (await page.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const OrigWS = window.WebSocket;
+          window.WebSocket = class QuietWatchSocket extends EventTarget {
+            static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+            CONNECTING = 0; OPEN = 1; CLOSING = 2; CLOSED = 3;
+            readyState = 1;
+            bufferedAmount = 0;
+            extensions = "";
+            protocol = "";
+            binaryType = "blob";
+            onopen = null; onmessage = null; onerror = null; onclose = null;
+            constructor(url, protocols) {
+              if (String(url).includes("/api/v1/watch")) {
+                super();
+                this.url = String(url);
+                queueMicrotask(() => {
+                  const ev = new Event("open");
+                  if (typeof this.onopen === "function") this.onopen(ev);
+                  this.dispatchEvent(ev);
+                });
+                return;
+              }
+              return new OrigWS(url, protocols);
+            }
+            send() {}
+            close() { this.readyState = 3; }
+          };
+          const origFetch = window.fetch.bind(window);
+          window.__testInFlight = 0;
+          window.__testFetchDone = [];
+          window.__testMeCalls = [];
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            window.__testInFlight++;
+            try {
+              const res = await origFetch(input, init);
+              window.__testFetchDone.push({ url, status: res.status });
+              if (url.includes("/api/v1/me") && !url.includes("/api/v1/me/")) {
+                let guest = false;
+                try {
+                  const body = await res.clone().json();
+                  guest = body?.guest === true;
+                } catch {}
+                window.__testMeCalls.push({ status: res.status, guest });
+              }
+              return res;
+            } finally {
+              window.__testInFlight--;
+            }
+          };
+        })()`,
+      })) as { identifier: string };
+      step3ProbeScriptId = added.identifier;
+
+      simulatedUpgradeHash = null;
+      await page.send("Network.setBlockedURLs", { urls: [] });
+      await page.go(`${origin}/`);
+      // Wait until Home content AND every initial background request (/api/v1/me, /api/v1/me/home, /api/v1/system/update) have completely finished.
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`(() => {
+            const hasTitle = document.querySelector("h1.home-title") !== null;
+            const hasCarryOn = document.querySelector("[data-home-part='carry-on']") !== null;
+            const hasWaiting = [...document.querySelectorAll(".side-place")].some(b => b.textContent.includes("Waiting"));
+            const done = window.__testFetchDone || [];
+            const homeDone = done.some(x => x.url.includes("/api/v1/me/home"));
+            const updateDone = done.some(x => x.url.includes("/api/v1/system/update"));
+            return hasTitle && hasCarryOn && hasWaiting && homeDone && updateDone && window.__testInFlight === 0;
+          })()`),
+        ),
+      ).toBe(true);
+
+      // End the session only after Home is quiescent; assert no stray request signed the page out before our click.
+      await atom.kernel.transaction(tx => endAllOf(tx, adaId, "test ended"));
+      const preClick = await page.evaluate<{ hasSideBar: boolean; hasWaiting: boolean; inFlight: number; meCalls: number }>(`(() => {
+        performance.clearResourceTimings();
+        return {
+          hasSideBar: document.querySelector(".side-bar") !== null,
+          hasWaiting: [...document.querySelectorAll(".side-place")].some(b => b.textContent.includes("Waiting")),
+          inFlight: window.__testInFlight ?? -1,
+          meCalls: (window.__testMeCalls || []).length,
+        };
+      })()`);
+      expect(preClick.hasSideBar).toBe(true);
+      expect(preClick.hasWaiting).toBe(true);
+      expect(preClick.inFlight).toBe(0);
+
+      // An expired session on a refused lazy .js chunk MUST sign out (never Reload).
+      await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
+      await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.includes("Waiting")).click()`);
+      expect(await page.until(`document.querySelector(".side-bar") === null`)).toBe(true);
+      expect(await page.evaluate<boolean>(`document.querySelector("[data-update-reload='1']") === null`)).toBe(true);
+
+      // Prove a .js chunk request was REALLY refused and that classifyChunkFailure() checked /api/v1/me after the click.
+      const step3Proof = await page.evaluate<{ refusedJs: string[]; newMeCalls: Array<{ status: number; guest: boolean }> }>(`(() => {
+        const refusedJs = performance
+          .getEntriesByType("resource")
+          .filter(r => r.name.endsWith(".js") && r.responseStatus === 0)
+          .map(r => r.name);
+        return {
+          refusedJs,
+          newMeCalls: (window.__testMeCalls || []).slice(${preClick.meCalls}),
+        };
+      })()`);
+      expect(step3Proof.refusedJs.length).toBeGreaterThan(0);
+      expect(step3Proof.newMeCalls.some(c => c.status === 401 || c.guest === true)).toBe(true);
+
+      // Clean up the step-3 new-document probe script before reloading Sign in and continuing to steps 4 & 5.
+      await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: step3ProbeScriptId });
+      step3ProbeScriptId = null;
+      simulatedUpgradeHash = null;
+      await page.send("Network.setBlockedURLs", { urls: [] });
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`(() => {
+            const retry = [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Try again");
+            if (retry) retry.click();
+            return document.querySelector("[data-update-reload='1']") === null && document.body.textContent.includes("Sign in");
+          })()`),
+        ),
+      ).toBe(true);
+
+      // 4. Signed-out page opened BEFORE update -> server updated -> user signs in on that SAME page -> opens Atoms -> calm info Reload!
+      simulatedUpgradeHash = null;
+      await page.go(`${origin}/`);
+      await showPasswordSignIn(page);
+      // Server upgrades while user sits on the signed-out page.
+      simulatedUpgradeHash = "upg33333";
+      await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
+      await page.evaluate(`(() => {
+        const set = (el, v) => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+        const [u, p] = document.querySelectorAll("input");
+        set(u, ${JSON.stringify(ADA.name)});
+        set(p, ${JSON.stringify(ADA.password)});
+        document.querySelector('button[type="submit"]').click();
+      })()`);
+      expect(await page.until(`document.querySelector("h1.home-title") !== null && [...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Atoms")`)).toBe(true);
+      await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Atoms").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelector("[data-update-reload='1'] .banner.info") !== null && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
+        ),
+      ).toBe(true);
+      simulatedUpgradeHash = null;
+      await page.send("Network.setBlockedURLs", { urls: [] });
+      await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Reload").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`location.pathname.startsWith("/atoms") && document.querySelector("[data-update-reload='1']") === null && document.querySelector(".atoms-explorer, .atoms-list-pane") !== null`),
+        ),
+      ).toBe(true);
+
+      // 5. Lazy chunk fails while STILL signed out after an update -> calm info Reload (not dead-end Try again) -> Reload recovers Sign in!
+      await atom.kernel.transaction(tx => endAllOf(tx, adaId, "test signed out"));
+      simulatedUpgradeHash = null;
+      // Load entry shell while /api/v1/me is momentarily unreachable so the lazy SignIn chunk is not fetched yet.
+      await page.send("Network.setBlockedURLs", { urls: ["*/api/v1/me*"] });
+      await page.go(`${origin}/`);
+      expect(await page.until(`document.querySelector("main.unreached") !== null && [...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Try again")`)).toBe(true);
+      // Now simulate server upgrade while still signed out: unblock /api/v1/me, block lazy JS chunks, and retry -> SignIn chunk fails -> calm info Reload!
+      simulatedUpgradeHash = "upg44444";
+      await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
+      await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Try again").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelector("main.unreached .banner.info") !== null && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
+        ),
+      ).toBe(true);
+      simulatedUpgradeHash = null;
+      await page.send("Network.setBlockedURLs", { urls: [] });
+      await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Reload").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelector("main.unreached") === null && document.body.textContent.includes("Sign in")`),
+        ),
+      ).toBe(true);
+    } finally {
+      if (step3ProbeScriptId !== null) {
+        await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: step3ProbeScriptId }).catch(() => {});
+      }
+      simulatedUpgradeHash = null;
+      await page.send("Network.setBlockedURLs", { urls: [] }).catch(() => {});
+    }
+  }, 45_000);
+});

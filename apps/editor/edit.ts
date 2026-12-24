@@ -66,9 +66,13 @@ const editorTheme = EditorView.theme({
     fontFamily: "var(--font-mono)",
     fontSize: "1.0625rem",
   },
+  // UX4: suppress default browser/CM focus box on programmatic `.focus()` and touch taps;
+  // keyboard Tab arrival shows the inset accent ring via `[data-kb-focus="true"]` below.
   "&.cm-focused": {
-    outline: "2px solid var(--accent)",
-    outlineOffset: "-2px",
+    outline: "none",
+  },
+  ".cm-content:focus, .cm-content:focus-visible": {
+    outline: "none",
   },
   ".cm-scroller": {
     overflow: "auto",
@@ -107,10 +111,10 @@ const editorTheme = EditorView.theme({
 });
 
 const EDIT_RESPONSIVE_CSS = `
-.md-editor-host .cm-editor.cm-focused,
-.md-editor-host .cm-editor:focus-within,
-.editor-pane .cm-editor.cm-focused,
-.editor-pane .cm-editor:focus-within {
+.md-editor-host .cm-editor.cm-focused[data-kb-focus="true"],
+.md-editor-host .cm-editor:focus-within[data-kb-focus="true"],
+.editor-pane .cm-editor.cm-focused[data-kb-focus="true"],
+.editor-pane .cm-editor:focus-within[data-kb-focus="true"] {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -172,24 +176,38 @@ export async function mountEditor(opts: {
   initialDraft: DraftRecord | null;
   canEdit: boolean;
   draftsEnabled?: boolean;
+  initialCaret?: "end";
+  parentOrigin?: string | null;
 }): Promise<{ dispose(): void }> {
   const { container, client } = opts;
   const draftsEnabled = opts.draftsEnabled !== false;
+  const parentOrigin = opts.parentOrigin ?? null;
   const doc = container.ownerDocument;
   const win = doc.defaultView;
   ensureEditStyles(doc);
   const kind = fileKindForType(opts.atom.type);
 
   // Lazily load only the language and companion modules needed for this exact file kind.
+  const loadEditChunk = <T>(loader: () => Promise<T>): Promise<T> =>
+    loader().catch(err => {
+      if (parentOrigin !== null) {
+        try {
+          win?.parent?.postMessage({ atom: "chunk-failed" }, parentOrigin);
+        } catch {
+          // ignore cross-frame post failure
+        }
+      }
+      throw err;
+    });
   const [langExts, mdMods, structuredMod] = await Promise.all([
-    loadKindLanguage(kind),
+    loadEditChunk(() => loadKindLanguage(kind)),
     kind === "markdown"
-      ? Promise.all([import("./sanitize"), import("./frontmatter"), import("./styles")]).then(([san, fm, sty]) => {
+      ? loadEditChunk(() => Promise.all([import("./sanitize"), import("./frontmatter"), import("./styles")])).then(([san, fm, sty]) => {
           sty.ensureMarkdownStyles(doc);
           return { san, fm };
         })
       : Promise.resolve(null),
-    kind === "json" || kind === "yaml" ? import("./structured") : Promise.resolve(null),
+    kind === "json" || kind === "yaml" ? loadEditChunk(() => import("./structured")) : Promise.resolve(null),
   ]);
 
   const mdRenderer = mdMods !== null && win !== null ? mdMods.san.createMarkdownRenderer(win) : null;
@@ -1947,13 +1965,87 @@ export async function mountEditor(opts: {
   const onMqChange = () => syncMdPanes();
   mq?.addEventListener("change", onMqChange);
 
+  // SH11, SH22: flush any pending draft before a shell-confirmed Reload, reporting status to the parent shell origin alone.
+  const onParentMessage = (event: MessageEvent) => {
+    if (parentOrigin === null || event.source !== win?.parent || event.origin !== parentOrigin) return;
+    if (event.data?.atom !== "flush-draft" || typeof event.data.id !== "number") return;
+    const reqId = event.data.id as number;
+    const reply = (ok: boolean, reason?: "too_large") => {
+      try {
+        win?.parent?.postMessage({ atom: "flush-draft-result", id: reqId, ok, ...(reason !== undefined ? { reason } : {}) }, parentOrigin);
+      } catch {
+        // ignore
+      }
+    };
+    if (disposed || !draftsEnabled || !canEdit || !isDirty()) {
+      reply(true);
+      return;
+    }
+    const wire = currentWireText();
+    if (utf8ByteLength(wire) > DRAFT_MAX_BYTES) {
+      reply(false, "too_large");
+      return;
+    }
+    clearDraftTimer();
+    clearDraftRetryTimer();
+    const rev = hasUnresolvedConflict ? draftRevision : loadedAtom.revision;
+    const base = hasUnresolvedConflict ? draftBase : baseSha;
+    void client
+      .putDraft({ text: wire, revision: rev, base })
+      .then(outcome => {
+        if (outcome.kind === "ok") {
+          hasServerDraft = true;
+          lastFlushedKey = `${rev}:${base ?? ""}:${wire}`;
+          reply(true);
+        } else if (outcome.kind === "too_large") {
+          reply(false, "too_large");
+        } else {
+          reply(false);
+        }
+      })
+      .catch(() => {
+        reply(false);
+      });
+  };
+  win?.addEventListener("message", onParentMessage);
+
+  // UX4: track Tab-key focus modality so programmatic Edit open / touch tap shows only the blinking
+  // caret while keyboard Tab arrival into the editor displays the clear inset accent ring.
+  let lastKeyWasTab = false;
+  const onCaptureKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Tab") lastKeyWasTab = true;
+  };
+  const onCapturePointerDown = () => {
+    lastKeyWasTab = false;
+    delete view.dom.dataset.kbFocus;
+  };
+  const onEditorFocusIn = () => {
+    if (lastKeyWasTab) view.dom.dataset.kbFocus = "true";
+    else delete view.dom.dataset.kbFocus;
+    lastKeyWasTab = false;
+  };
+  const onEditorFocusOut = () => {
+    delete view.dom.dataset.kbFocus;
+  };
+  doc.addEventListener("keydown", onCaptureKeyDown, true);
+  doc.addEventListener("pointerdown", onCapturePointerDown, true);
+  view.dom.addEventListener("focusin", onEditorFocusIn);
+  view.dom.addEventListener("focusout", onEditorFocusOut);
+
   applyAtom(opts.atom, opts.canEdit, opts.initialDraft);
+
+  // UX12: when resuming a draft from Home Carry on, place the caret at the end and scroll it into view.
+  if (opts.canEdit && opts.initialCaret === "end") {
+    const end = view.state.doc.length;
+    view.dispatch({ selection: { anchor: end }, scrollIntoView: true });
+  }
 
   // Place caret inside the editor when the frame opens for editing (e.g. New file) or receives window focus while idle.
   const focusEditorIfIdle = () => {
     if (disposed || !canEdit) return;
     const active = doc.activeElement;
     if (active === null || active === doc.body || active === doc.documentElement) {
+      if (!lastKeyWasTab) delete view.dom.dataset.kbFocus;
       view.focus();
     }
   };
@@ -1973,6 +2065,11 @@ export async function mountEditor(opts: {
       clearDraftTimer();
       clearDraftRetryTimer();
       doc.removeEventListener("pointerdown", onDocPointerDown);
+      doc.removeEventListener("keydown", onCaptureKeyDown, true);
+      doc.removeEventListener("pointerdown", onCapturePointerDown, true);
+      view.dom.removeEventListener("focusin", onEditorFocusIn);
+      view.dom.removeEventListener("focusout", onEditorFocusOut);
+      win?.removeEventListener("message", onParentMessage);
       win?.removeEventListener("keydown", onKeyDown);
       win?.removeEventListener("blur", onBlur);
       win?.removeEventListener("focus", onWinFocus);

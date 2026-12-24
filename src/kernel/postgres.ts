@@ -1306,10 +1306,6 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#getDraftPg(pg, userId, atomId, app));
   }
 
-  listDrafts(userId: Id, limit?: number): Promise<DraftEntry[]> {
-    return this.#readOp(undefined, pg => this.#listDraftsPg(pg, userId, limit));
-  }
-
   listDraftMetas(userId: Id, limit?: number): Promise<DraftMeta[]> {
     return this.#readOp(undefined, pg => this.#listDraftMetasPg(pg, userId, limit));
   }
@@ -1490,9 +1486,12 @@ export class PostgresKernel implements Kernel {
           await pg`SELECT pg_advisory_xact_lock(hashtext('opened:' || ${uid}))`;
         }
         for (const e of ordered) {
+          // A50: FOR KEY SHARE serializes against concurrent atom/user deletion so an in-flight flush never resurrects a removed row.
           await pg`
             INSERT INTO opened (user_id, atom_id, at)
-            VALUES (${e.userId}, ${e.atomId}, ${e.at})
+            SELECT ${e.userId}, ${e.atomId}, ${e.at}
+            WHERE EXISTS (SELECT 1 FROM atom WHERE id = ${e.userId} AND type = 'atom.user' FOR KEY SHARE)
+              AND EXISTS (SELECT 1 FROM atom WHERE id = ${e.atomId} FOR KEY SHARE)
             ON CONFLICT (user_id, atom_id) DO UPDATE SET at = GREATEST(opened.at, EXCLUDED.at)
           `;
         }
@@ -2393,7 +2392,6 @@ export class PostgresKernel implements Kernel {
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#binUsagePg(pg, ownerId, nowMs)),
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, pg => this.#getDraftPg(pg, userId, atomId, app)),
-      listDrafts: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftsPg(pg, userId, limit)),
       listDraftMetas: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftMetasPg(pg, userId, limit)),
       listOpened: (userId, limit) => this.#readOp(ctx, pg => this.#listOpenedPg(pg, userId, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
@@ -2458,7 +2456,6 @@ export class PostgresKernel implements Kernel {
       binUsage: (ownerId, nowMs) => this.#readOp(ctx, pg => this.#binUsagePg(pg, ownerId, nowMs)),
       binAtomIds: (ownerIds, atomIds, nowMs) => this.#readOp(ctx, pg => this.#binAtomIdsPg(pg, ownerIds, atomIds, nowMs)),
       getDraft: (userId, atomId, app) => this.#readOp(ctx, pg => this.#getDraftPg(pg, userId, atomId, app)),
-      listDrafts: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftsPg(pg, userId, limit)),
       listDraftMetas: (userId, limit) => this.#readOp(ctx, pg => this.#listDraftMetasPg(pg, userId, limit)),
       listOpened: (userId, limit) => this.#readOp(ctx, pg => this.#listOpenedPg(pg, userId, limit)),
       isMember: (user_id, group_id) => this.#readOp(ctx, pg => this.#isMemberPublicPg(pg, user_id, group_id)),
@@ -2927,18 +2924,6 @@ export class PostgresKernel implements Kernel {
     `;
     const removed = Number(cnt?.n ?? 0);
 
-    // #297: permanent deletes remove drafts and opened rows; moves to Bin keep them for Undo/Restore.
-    if (!keepDraftsAndOpened) {
-      await pg`
-        DELETE FROM draft
-        WHERE atom_id IN (SELECT id FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper}))
-      `;
-      await pg`
-        DELETE FROM opened
-        WHERE atom_id IN (SELECT id FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper}))
-      `;
-    }
-
     const lists = await this.#placeByUrnRowPg(pg, "rbac");
     if (lists && !isAtOrUnder(lists.path, row.path)) {
       const govLists = await pg<{ id: string; path: string }[]>`
@@ -2982,7 +2967,17 @@ export class PostgresKernel implements Kernel {
       ws.typesTouched = true;
     }
     await this.#unindexBelowPg(pg, ws, row.path, lower, upper);
-    await pg`DELETE FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper})`;
+    // A50: delete `atom` rows before `draft`/`opened` so lock order matches `recordOpened` (`atom FOR KEY SHARE -> opened`) with zero deadlocks or resurrections.
+    const removedRows = await pg<{ id: string }[]>`
+      DELETE FROM atom WHERE path = ${row.path} OR (path > ${lower} AND path < ${upper}) RETURNING id
+    `;
+    if (!keepDraftsAndOpened && removedRows.length > 0) {
+      for (let i = 0; i < removedRows.length; i += 1000) {
+        const ids = removedRows.slice(i, i + 1000).map(r => r.id);
+        await pg`DELETE FROM draft WHERE atom_id = ANY(${pg.array(ids, "TEXT")})`;
+        await pg`DELETE FROM opened WHERE atom_id = ANY(${pg.array(ids, "TEXT")})`;
+      }
+    }
     await this.#changedPg(pg, ws, "removed", { ...row, updated_at: later(row.updated_at) }, maker, { atoms: removed });
     return removed;
   }
@@ -4083,6 +4078,8 @@ export class PostgresKernel implements Kernel {
 
   async #clearUserDraftsAndOpenedPg(pg: TransactionSQL, userId: Id): Promise<void> {
     const uid = text(userId, "user_id");
+    // A50: serialize against concurrent `recordOpened` for this user until user deletion commits.
+    await pg`SELECT pg_advisory_xact_lock(hashtext('opened:' || ${uid}))`;
     await pg`DELETE FROM draft WHERE user_id = ${uid}`;
     await pg`DELETE FROM opened WHERE user_id = ${uid}`;
   }
@@ -4401,19 +4398,6 @@ export class PostgresKernel implements Kernel {
           `;
     if (!row) return null;
     return { userId: row.user_id, atomId: row.atom_id, app: row.app, revision: Number(row.revision), base: row.base ?? null, text: row.text, at: Number(row.at) };
-  }
-
-  async #listDraftsPg(pg: TransactionSQL, userId: Id, limit = DRAFT_MAX_PER_USER): Promise<DraftEntry[]> {
-    const uid = text(userId, "user_id");
-    const cap = Math.max(1, Math.min(DRAFT_MAX_PER_USER, Math.floor(limit)));
-    const rows = await pg<{ user_id: string; atom_id: string; app: string; revision: number | string; base: string | null; text: string; at: number | string }[]>`
-      SELECT user_id, atom_id, app, revision, base, text, at
-      FROM draft
-      WHERE user_id = ${uid}
-      ORDER BY at DESC
-      LIMIT ${cap}
-    `;
-    return rows.map(r => ({ userId: r.user_id, atomId: r.atom_id, app: r.app, revision: Number(r.revision), base: r.base ?? null, text: r.text, at: Number(r.at) }));
   }
 
   async #listDraftMetasPg(pg: TransactionSQL, userId: Id, limit = DRAFT_MAX_PER_USER): Promise<DraftMeta[]> {

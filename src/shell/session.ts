@@ -6,8 +6,8 @@ import { forgetTrail, showAddress } from "./address";
 import { api, keepGuard } from "./api";
 import { clearApproveId, clearWelcomeToken, isDoorRoute } from "./door-token";
 import { onLiveReconnect, startLive, stopLive } from "./live";
-import { forgetNames } from "./names";
 import { cancelOpeningsIfLoaded, doorRoute, expiredWelcome, forget as forgetState, guestSetup, me, place, signedOutNotice, teardownFramesIfLoaded, told, unreached } from "./state";
+import { clearStaleBuild, registerStaleBuildHooks } from "./stale-build";
 import { SESSION_ENDED } from "./common-words";
 
 let liveSyncMod: typeof import("./live-sync") | null = null;
@@ -73,8 +73,8 @@ function forget(): void {
   keepGuard(null);
   clearWelcomeToken();
   clearApproveId();
+  clearStaleBuild();
   forgetState();
-  forgetNames();
   forgetTrail();
   forgetShellNotices();
   forgetAsks();
@@ -106,6 +106,8 @@ export function remoteSignOut(): void {
   refreshGuestSetup();
 }
 
+registerStaleBuildHooks({ onSignedOut: remoteSignOut, isSignedIn: () => me.value !== null });
+
 /**
  * Who is signed in, asked of Atom: another user than the one drawn for keeps nothing of the one
  * before. Once someone is signed in, the view the address says is shown (SC3): who opened a link
@@ -128,8 +130,8 @@ export async function start(): Promise<void> {
       stopLive();
       endLiveSync();
       keepGuard(null);
+      clearStaleBuild();
       forgetState();
-      forgetNames();
       forgetTrail();
       forgetShellNotices();
       forgetAsks();

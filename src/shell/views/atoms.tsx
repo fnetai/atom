@@ -22,6 +22,7 @@ import { closeOpened } from "../opening";
 import { atomsView } from "../prefs";
 import { atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, inspecting, openFind, opened, seeking, way } from "../state";
 import { Banner, TopBar, Waiting } from "../ui/components";
+import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from "../stale-build";
 import { atomsWide, sideBar } from "../ui/layout";
 import { NETWORK_FAILED } from "../common-words";
 import { actionDialog, atomMenu } from "../atoms-actions";
@@ -33,14 +34,14 @@ function lazyPart(load: () => Promise<ComponentType>): ComponentType {
   let pending: Promise<ComponentType> | null = null;
   return function LazyAtomsPart() {
     const [Comp, setComp] = useState<ComponentType | null>(() => cached);
-    const [failed, setFailed] = useState(false);
+    const [failKind, setFailKind] = useState<ChunkFailureKind | null>(null);
     const [attempt, setAttempt] = useState(0);
     useEffect(() => {
       if (cached !== null) {
         if (Comp === null) setComp(() => cached);
         return;
       }
-      setFailed(false);
+      setFailKind(null);
       pending ??= load().then(
         c => {
           cached = c;
@@ -57,7 +58,10 @@ function lazyPart(load: () => Promise<ComponentType>): ComponentType {
           if (!gone) setComp(() => c);
         },
         () => {
-          if (!gone) setFailed(true);
+          if (gone) return;
+          void classifyChunkFailure().then(kind => {
+            if (!gone && kind !== "signed_out") setFailKind(kind);
+          });
         },
       );
       return () => {
@@ -67,10 +71,11 @@ function lazyPart(load: () => Promise<ComponentType>): ComponentType {
     useEffect(() => {
       if (Comp !== null) refocusPending();
     }, [Comp]);
-    if (failed) {
+    if (failKind !== null) {
+      if (failKind === "updated") return null;
       return (
         <Banner tone="failure" action={{ label: "Try again", onClick: () => setAttempt(a => a + 1) }}>
-          {NETWORK_FAILED}
+          {chunkFailureMessage(failKind)}
         </Banner>
       );
     }
