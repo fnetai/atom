@@ -6,7 +6,7 @@
 // way back takes the step the browser's back would, and never adds one.
 
 import { activeAsk, activeAskGone, asksList, loadAsks, waitingId } from "./asks";
-import { waitingTitle } from "./held-copy";
+import { waitingTitle } from "./held-title";
 import { nameOf } from "./names";
 import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";

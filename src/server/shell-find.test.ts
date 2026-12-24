@@ -254,8 +254,8 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     try {
       for (const path of ["/", "/waiting", "/atoms", "/sites", "/activity", "/you"]) {
         await page!.go(`${origin}${path}`);
-        expect(await page!.until(`document.querySelector('.top-bar button[aria-label="Search"]')`)).toBe(true);
-        await page!.evaluate(`document.querySelector('.top-bar button[aria-label="Search"]').click()`);
+        expect(await page!.until(`document.querySelector('button[aria-label="Search"]')`)).toBe(true);
+        await page!.evaluate(`document.querySelector('button[aria-label="Search"]').click()`);
         expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
         await page!.press("Cancel");
         expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
@@ -280,7 +280,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
 
     await as("root");
     await page!.go(origin);
-    expect(await page!.until(`document.querySelector(".side-search") && document.querySelector(".app")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".side-search") && document.querySelector(".home-title")`)).toBe(true);
 
     // Instrument fetch on the page to verify 120 ms debounce and abort of in-flight search requests.
     await page!.evaluate(`(() => {
@@ -412,7 +412,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     await typeInFind("viewer");
     expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Viewer")`)).toBe(true);
     await key("Enter");
-    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/" && document.querySelector(".app.chosen .app-name")?.textContent?.trim() === "Viewer"`)).toBe(true);
+    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/settings/apps" && document.querySelector(".ld-card.chosen .ld-card-title")?.textContent?.trim() === "Viewer"`)).toBe(true);
     expect(await page!.evaluate<boolean>(`document.activeElement?.classList.contains("chosen") ?? false`)).toBe(true);
 
     // Repeat selection of the same app while already on Home still focuses it.
@@ -421,7 +421,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     await typeInFind("viewer");
     expect(await page!.until(`[...document.querySelectorAll('[role="option"] .row-title')].some(e => e.textContent.trim() === "Viewer")`)).toBe(true);
     await key("Enter");
-    expect(await page!.until(`!document.querySelector(".find-box") && document.activeElement?.classList.contains("chosen")`)).toBe(true);
+    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/settings/apps" && document.activeElement?.classList.contains("chosen")`)).toBe(true);
 
     // ArrowDown / ArrowUp navigation and Enter on a place (`Sites`), plus mouse click on an option (`Home`).
     await page!.evaluate(`document.querySelector(".side-search").click()`);
@@ -442,7 +442,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     await page!.evaluate(`document.querySelector(".side-search").click()`);
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
     await page!.evaluate(`document.getElementById("find-opt-place:home").click()`);
-    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/"`)).toBe(true);
+    expect(await page!.until(`!document.querySelector(".find-box") && location.pathname === "/" && !document.querySelector(".home .waiting") && (document.querySelector(".home-title") || document.querySelector(".home-first"))`)).toBe(true);
 
     // SC7: nothing of a search kept in browser storage or the URL (the side bar's choice may be there, UX21).
     const kept = await page!.evaluate<{ stored: string; search: string }>(
@@ -473,7 +473,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
   test("SC7 what is shown as chosen stays chosen while the list changes around it; other words, Clear, and the chosen item going away choose the first", async () => {
     await as("root");
     await page!.go(origin);
-    expect(await page!.until(`document.querySelector(".side-search") && document.querySelector(".app")`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".side-search") && document.querySelector(".home-title")`)).toBe(true);
     // The agents' answer is held back until it is let go, so that `Stop all agents` comes late, between the places and the apps; and, when told to, a search's.
     const HOLD = `(() => {
       const real = window.fetch.bind(window);
@@ -609,9 +609,9 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 480, deviceScaleFactor: 2, mobile: true });
       try {
         await page!.go(origin);
-        expect(await page!.until(`document.querySelector('.top-bar button[aria-label="Search"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelector('button[aria-label="Search"]')`)).toBe(true);
         await page!.evaluate(HOLD);
-        await page!.evaluate(`document.querySelector('.top-bar button[aria-label="Search"]').click()`);
+        await page!.evaluate(`document.querySelector('button[aria-label="Search"]').click()`);
         expect(await page!.until(`document.querySelector(".find-box") && window.heldBack.agents !== null`)).toBe(true);
         await typeInFind("all");
         expect(await page!.until(`${titles}.includes("Allotment 12")`)).toBe(true);

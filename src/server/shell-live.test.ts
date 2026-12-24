@@ -522,12 +522,11 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     })`);
     expect(frozenFind.value).toBe("note");
     expect(frozenFind.titles).not.toContain("Note book");
-    // Close and reopen ⌘K -> fresh apps appear.
+    // Close and reopen ⌘K after navigating to Atoms (where `apps` is watched) -> fresh apps appear in Settings › Apps and next ⌘K open.
     await p.evaluate(`([...document.querySelectorAll('.find-bar button')].find(b => b.textContent === "Cancel"))?.click()`);
     await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.find-box')`), Boolean, 3000, "find closed");
-    // Navigate to Home so `apps` is watched and refreshed, then verify Note book appears on Home AND next ⌘K open.
-    await goLive(p, `${origin}/`);
-    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.app-name')].map(e => e.textContent)`), list => list.includes("Note book"), 5000, "Home shows Note book");
+    await goLive(p, `${origin}/settings/apps`);
+    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('[data-app-entry] .ld-card-title')].map(e => e.textContent.trim())`), list => list.includes("Note book"), 5000, "Settings Apps shows Note book");
 
     // LV6: failed background refresh never wipes shown list or raises a failure banner.
     await goLive(p, `${origin}/atoms/${folder}`);
@@ -560,13 +559,14 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     const p = page!;
     await resize(p, 1280, 800, false);
 
-    // 1. Home live updates ("In My Atoms" + "Apps").
-    await goLive(p, `${origin}/`);
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.home-title'))`), Boolean, 5000, "Home loaded");
+    // 1. Home live updates ("Carry on" renames live when watched directory changes).
     const homeDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "home-live-doc", type: "atom" } })).body.id as Id;
-    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.home .row-title')].map(e => e.textContent)`), list => list.includes("home-live-doc"), 5000, "Home In My Atoms live");
-    await publishApp("home-live-app");
-    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('.app-name')].map(e => e.textContent)`), list => list.includes("Home live app"), 5000, "Home Apps live");
+    await atom!.kernel.recordOpened([{ userId: adminId, atomId: homeDoc, at: Date.now() }]);
+    await goLive(p, `${origin}/`);
+    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('[data-home-part="carry-on"] .row-title')].map(e => e.textContent.trim())`), list => list.includes("home-live-doc"), 5000, "Home Carry on loaded");
+    const curHomeDoc = (await adminAsk("GET", `/api/v1/atoms/${homeDoc}`)).body;
+    expect((await adminAsk("PATCH", `/api/v1/atoms/${homeDoc}`, { doc: { name: "home-live-renamed", type: "atom" }, version: curHomeDoc.version })).status).toBe(200);
+    await waitFor(() => p.evaluate<string[]>(`[...document.querySelectorAll('[data-home-part="carry-on"] .row-title')].map(e => e.textContent.trim())`), list => list.includes("home-live-renamed"), 5000, "Home Carry on live rename");
 
     // 2. Atoms folder rename -> updates top bar, crumbs, inspector, and document.title.
     const boxA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "box-a", type: "atom.folder" } })).body.id as Id;

@@ -3,6 +3,7 @@
 // all of an agent's waiting calls (`POST /api/v1/me/agents/:id/refuse-waiting`).
 
 import { AtomError, type Id, type Json, type JsonObject } from "../../../contract/model";
+import type { BinLimits } from "../../kernel/format14";
 import type { AgentTrailLimits, Kernel, WriteTx } from "../../kernel/kernel";
 import { type Asker, asAllowedAgent, askedBy, may } from "../asker";
 import type { AskerOf } from "../atoms";
@@ -50,6 +51,7 @@ export interface HeldRoutesAt {
   flowSeconds: number;
   heldCalls: HeldCalls;
   agentTrailLimits?: AgentTrailLimits;
+  binLimits?: BinLimits;
 }
 
 /** AG9: read one held call for an agent (shared by REST `GET /api/v1/held-calls/:id`, MCP `held_call_get`, and `held-call://<id>`). */
@@ -343,7 +345,7 @@ async function executeOneAnswer(
       }
       try {
         const removed = await tx.transaction(async subTx => {
-          const res = await removeAtom(subTx, agentAsker, atomId, undefined, { now, limits: at.agentTrailLimits });
+          const res = await removeAtom(subTx, agentAsker, atomId, undefined, { now, limits: at.agentTrailLimits }, { binLimits: at.binLimits });
           if ("status" in res) throw new AtomError("store.failed", "allowed delete must not re-hold");
           return res;
         }, askedBy(agentAsker));

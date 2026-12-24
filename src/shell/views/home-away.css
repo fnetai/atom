@@ -1,0 +1,43 @@
+/* Part 6b (H5): Home "While you were away" row styles, lazily loaded only when Away is shown. */
+
+.home-away-row {
+  height: auto;
+  min-height: var(--row);
+  padding-top: var(--space-3);
+  padding-bottom: var(--space-3);
+  align-items: flex-start;
+}
+
+.home-away-row .icon.kind {
+  color: var(--soft);
+  margin-top: var(--space-1);
+}
+
+.home-away-row .chevron {
+  align-self: center;
+}
+
+.home-away-say {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+
+.home-away-samples {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  color: var(--soft);
+}
+
+.home-away-time {
+  display: block;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  color: var(--soft);
+}

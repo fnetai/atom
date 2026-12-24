@@ -483,7 +483,7 @@ export async function start(settings: StartSettings, log: Log, options: StartOpt
       signInRoutes(gate, asking),
       yourRoutes(gate, asking),
       agentRoutes(gate, clock, gateway, agentReads),
-      heldCallRoutes({ gate, askerOf: asking, gateway, flows, runs, flowSeconds: settings.flowSeconds, heldCalls, agentTrailLimits: options.agentTrail?.limits }),
+      heldCallRoutes({ gate, askerOf: asking, gateway, flows, runs, flowSeconds: settings.flowSeconds, heldCalls, agentTrailLimits: options.agentTrail?.limits, binLimits: options.binLimits }),
       registryRoutes(kernel, asking, archives, (req, asker) => guarded(gate, req, asker), log),
       gatewayRoutes(kernel, asking, unpacked, flows, gateway.names),
       // TR10: the longest a firing may take on any Atom of the store: unpacking and loading its file, and the longest run the settings let (F6, F10, F14).

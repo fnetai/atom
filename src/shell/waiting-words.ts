@@ -2,8 +2,8 @@
 // Waiting. Tested by `src/server/shell-words.test.ts` (never says "held call", "hold rule",
 // "token", "allowing", "Atom", "Touch ID", "Face ID", or failure codes).
 
-import { HELD_DELETE_CONSEQUENCE, HELD_DONT_ALLOW, heldCallPrimaryLabel } from "./held-copy";
-export { heldCallPrimaryLabel };
+import { HELD_DONT_ALLOW, heldCallPrimaryLabel, heldDeleteConsequence } from "./held-copy";
+export { heldCallPrimaryLabel, heldDeleteConsequence };
 
 export const WAITING_WORDS = {
   emptyTitle: "Nothing is waiting for you",
@@ -13,7 +13,8 @@ export const WAITING_WORDS = {
   requestRefusedAll: (n: number) => (n === 1 ? "You didn’t allow 1 request." : `You didn’t allow ${n} requests.`),
   requestStoppedAgent: (name: string) => `Stopped ${name}.`,
   requestGone: "This request is no longer waiting.",
-  deleteConsequence: HELD_DELETE_CONSEQUENCE,
+  deleteConsequenceOne: "It goes to the Bin for 30 days.",
+  deleteConsequenceMany: "They go to the Bin for 30 days.",
   dontAllow: HELD_DONT_ALLOW,
   dontAllowAll: "Don’t Allow All",
   showRequests: "Show requests",

@@ -370,11 +370,11 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(await page!.until(`document.querySelector(".empty-title")?.textContent?.trim() === "Nothing is waiting for you"`)).toBe(true);
     expect(await page!.evaluate<string>(`document.title`)).toBe("Waiting – avioos");
 
-    // Phone (390x844) shows 5 tabs with Waiting 2nd.
+    // Phone (390x844) shows 5 tabs (`Home · Waiting · Atoms · Sites · You`) with Waiting 2nd (Part 6b).
     await resize(page!, 390, 844, true, "light");
     expect(await page!.until(`document.querySelectorAll(".tab").length === 5`)).toBe(true);
     const phoneTabs = await page!.evaluate<string[]>(`[...document.querySelectorAll(".tab")].map(b => b.textContent.trim())`);
-    expect(phoneTabs).toEqual(["Home", "Waiting", "Atoms", "Sites", "Activity"]);
+    expect(phoneTabs).toEqual(["Home", "Waiting", "Atoms", "Sites", "You"]);
 
     // Create 4 asks for Alice with staggered deadlines.
     const now = Date.now();
@@ -386,7 +386,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     // Reload Home on desktop (dark) and verify <= 4 API requests (SH4), 3 rows + "See all", badge != --danger, and dark active halo.
     await resize(page!, 1280, 800, false, "dark");
     await page!.go(`${origin}/`);
-    expect(await page!.until(`document.querySelector("#waiting-heading") && document.querySelector("#mine-heading")`)).toBe(true);
+    expect(await page!.until(`document.querySelector("#waiting-heading") !== null`)).toBe(true);
     const homeCheck = await page!.evaluate<{
       apiCount: number;
       headings: string[];
@@ -430,7 +430,6 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     })()`);
     expect(homeCheck.apiCount).toBeLessThanOrEqual(4);
     expect(homeCheck.headings.indexOf("Waiting for you")).toBe(0);
-    expect(homeCheck.headings.indexOf("In My Atoms")).toBeGreaterThan(0);
     expect(homeCheck.waitingRows).toBe(3);
     expect(homeCheck.firstRowTitle).toBe("Urgent invoice");
     expect(homeCheck.hasSeeAll).toBe(true);
@@ -924,7 +923,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(await page!.until(`document.querySelector("#waiting-heading") && document.querySelectorAll(".side-place")[1]?.querySelector(".side-badge")?.textContent?.trim() === "1"`)).toBe(true);
     // Scroll anchored downward by the height of the newly inserted "Waiting for you" section!
     // By the section's height and no more: neither left unanchored nor anchored twice (the browser's and the shell's).
-    const grew = await page!.evaluate<number>(`document.querySelector("#waiting-heading").closest(".home > *").offsetHeight`);
+    const grew = await page!.evaluate<number>(`document.querySelector('[data-home-part="waiting"]').offsetHeight`);
     expect(grew).toBeGreaterThan(40);
     const moved = (await page!.evaluate<number>(`document.querySelector('.main [data-pane="home"]').scrollTop`)) - scrollBefore;
     expect(Math.abs(moved - grew)).toBeLessThanOrEqual(2);
@@ -1168,7 +1167,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     })`);
     expect(detailCheck.title).toContain("Code Agent wants to delete");
     expect(detailCheck.docTitle).not.toContain("SENTINEL_DEL_REASON");
-    expect(detailCheck.consequence).toBe(WAITING_WORDS.deleteConsequence);
+    expect(detailCheck.consequence).toBe(WAITING_WORDS.deleteConsequenceMany);
     expect(detailCheck.primary).toBe("Delete 7 Atoms");
     expect(detailCheck.reasonLabel).toBe("Code Agent says");
     expect(detailCheck.reasonText).toContain("Clean up old invoices");

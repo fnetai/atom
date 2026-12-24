@@ -8,9 +8,10 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { canGoBackTo, replacePath, show, syncDocumentTitle, up } from "../address";
 import { api } from "../api";
-import { activeAsk, activeAskGone, answerError, asksList, submitHeldCallAnswer, waitingId, type HeldCallItem, type HeldTouchDiff, type HeldTouchPair } from "../asks";
+import { activeAsk, activeAskGone, answerError, asksList, waitingId, type HeldCallItem, type HeldTouchDiff, type HeldTouchPair } from "../asks";
 import { removeAgentCallsLocal } from "../asks-more";
 import { announce, plainShown } from "../announce";
+import { submitHeldCallAnswer } from "../held-answer";
 import { heldAtomLabel, heldCallSentence, heldCallSentenceParts } from "../held-copy";
 import { isFolder } from "../kinds";
 import { focusViewTitle, nextSurvivingId } from "../live";
@@ -21,7 +22,7 @@ import { Field } from "../ui/field";
 import { sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { listMyWays } from "../vault-data";
-import { heldCallPrimaryLabel, WAITING_WORDS } from "../waiting-words";
+import { heldCallPrimaryLabel, heldDeleteConsequence, WAITING_WORDS } from "../waiting-words";
 import { getPasskeyResponse, webAuthnSupported, type RequestOptionsJson } from "../webauthn";
 import { saidUntilFully, saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";
@@ -139,7 +140,7 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
         ) : desc > 0 || t.descendants_more ? (
           <p class="held-muted">{t.descendants_more && desc >= 10_000 ? WAITING_WORDS.andMoreThanCap : WAITING_WORDS.andMore(desc)}</p>
         ) : null}
-        <p class="held-consequence">{WAITING_WORDS.deleteConsequence}</p>
+        <p class="held-consequence">{heldDeleteConsequence(item)}</p>
       </div>
     );
   }

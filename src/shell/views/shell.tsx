@@ -18,8 +18,8 @@ import { NETWORK_FAILED } from "../common-words";
 import { chooseRail, rail, sideBar } from "../ui/layout";
 import { scrollKeys } from "../panes";
 import { Home } from "./home";
-import "./ask-row.css";
 import "./shell.css";
+import askRowCss from "./ask-row.css" with { type: "file" };
 import doorCss from "../ui/door.css" with { type: "file" };
 import activityCss from "./activity.css" with { type: "file" };
 import agentsCss from "./agents.css" with { type: "file" };
@@ -114,7 +114,7 @@ function lazyView<P extends object = Record<string, never>>(
 const SignIn = lazyView<ComponentProps<typeof import("./sign-in").SignIn>>(() => import("./sign-in").then(m => m.SignIn), [doorCss], "unreached");
 const Welcome = lazyView<ComponentProps<typeof import("./welcome").Welcome>>(() => import("./welcome").then(m => m.Welcome), [doorCss], "unreached");
 const Approve = lazyView(() => import("./approve").then(m => m.Approve), [doorCss, proofFieldsCss], "unreached");
-const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [waitingCss]);
+const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [waitingCss, askRowCss]);
 const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [atomsCss, atomsViewsCss, atomsMenuCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss]);
 const Sites = lazyView(() => import("./sites").then(m => m.Sites), [sitesCss]);
 const ActivityView = lazyView(() => import("./activity").then(m => m.default), [activityCss, inspectorCss, agentsCss]);

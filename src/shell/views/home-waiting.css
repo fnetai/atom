@@ -1,0 +1,61 @@
+/* Part 6b (H7): Home inline held-call Waiting rows. Lazily loaded only when Waiting has items. */
+
+.home-held-item {
+  display: flex;
+  flex-direction: column;
+  background: var(--pane);
+}
+
+.home-held-item + .home-held-item,
+.row-item + .home-held-item,
+.home-held-item + .row-item {
+  border-top: var(--hairline) solid var(--line);
+}
+
+/* H7: truthful 30-day Bin consequence line matching /waiting/<id> wording and calm tone. */
+.home-held-consequence {
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-2) calc(var(--space-4) + var(--icon-small) + var(--space-3));
+  font-size: var(--text-small);
+  color: var(--soft);
+}
+
+.home-held-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-4) var(--space-3) calc(var(--space-4) + var(--icon-small) + var(--space-3));
+}
+
+.home-held-actions .button {
+  min-height: var(--toolbar-control);
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-control);
+}
+
+/* H7: calm in-place status after inline answer or concurrent elsewhere-answer (preserves row height). */
+.home-held-settled {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  color: var(--soft);
+  font-size: var(--text-small);
+}
+
+.home-held-settled.failure {
+  color: var(--danger);
+}
+
+.home-held-settled-text {
+  margin: 0;
+}
+
+.home-held-settled .button.quiet {
+  padding-inline: var(--space-2);
+  min-height: var(--toolbar-control);
+  font-size: var(--text-small);
+}
