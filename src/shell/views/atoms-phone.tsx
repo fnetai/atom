@@ -23,7 +23,7 @@ import {
   siblingNavOf,
 } from "../atoms-store";
 import { plainShown } from "../changing";
-import { detachBox, mountOpened } from "../frame-host";
+import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
 import { levels, mineOnly } from "../first-level";
 import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
 import { MY_ATOMS, nameOf, rowByOf } from "../names";
@@ -112,6 +112,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     if (open === null) return;
     setBusy(true);
     setFailure("");
+    requestFocusEditFrame(atom.id);
     const err = await openContentMode(atom, "edit", open.app);
     setBusy(false);
     if (err) setFailure(err);
@@ -123,7 +124,20 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     setFailure("");
     const err = await openContentMode(atom, "read", open.app);
     setBusy(false);
-    if (err) setFailure(err);
+    if (err) {
+      setFailure(err);
+      return;
+    }
+    let tries = 0;
+    const focusEdit = () => {
+      const btn = document.querySelector<HTMLButtonElement>(".phone-read-bar .phone-edit-pill:not(:disabled)");
+      if (btn !== null) {
+        btn.focus({ preventScroll: true });
+        return;
+      }
+      if (++tries < 12) requestAnimationFrame(focusEdit);
+    };
+    requestAnimationFrame(focusEdit);
   };
 
   const openAgain = async () => {
@@ -507,30 +521,14 @@ export function AtomsPhone() {
             windowScroll
             onNearEnd={folder !== null && entry !== null && entry.next !== null ? () => void loadMoreFolder(folder.id) : undefined}
             footer={
-              <>
-                {entry !== null && entry.next !== null && folder !== null ? (
-                  <div class="atoms-more">
-                    {entry.moreError ? <Banner tone="failure">{entry.moreError}</Banner> : null}
-                    <Button kind="plain" busy={entry.loadingMore} onClick={() => void loadMoreFolder(folder.id)}>
-                      Load more
-                    </Button>
-                  </div>
-                ) : null}
-                {folder === null || (top && path.length <= 1) ? (
-                  <>
-                    <hr class="bin-nav-sep" />
-                    <button type="button" class="phone-atom-row" data-bin-nav="" onClick={openBinPlace}>
-                      <BinIcon />
-                      <span class="phone-atom-text">
-                        <span class="phone-atom-title">
-                          <span class="phone-atom-name">Bin</span>
-                        </span>
-                      </span>
-                      <Chevron />
-                    </button>
-                  </>
-                ) : null}
-              </>
+              entry !== null && entry.next !== null && folder !== null ? (
+                <div class="atoms-more">
+                  {entry.moreError ? <Banner tone="failure">{entry.moreError}</Banner> : null}
+                  <Button kind="plain" busy={entry.loadingMore} onClick={() => void loadMoreFolder(folder.id)}>
+                    Load more
+                  </Button>
+                </div>
+              ) : null
             }
             renderRow={(atom: AtomSeen) => {
               const dir = isFolder(atom);
@@ -608,6 +606,20 @@ export function AtomsPhone() {
             }}
           />
         )}
+        {pApp === null && !isWaiting && failed === null && atoms.length > 0 && !(folder === null && levels.value !== null && showSystemAtoms.value && levels.value.system.length > 0) && (folder === null || (top && path.length <= 1)) ? (
+          <>
+            <hr class="bin-nav-sep" />
+            <button type="button" class="phone-atom-row" data-bin-nav="" onClick={openBinPlace}>
+              <BinIcon />
+              <span class="phone-atom-text">
+                <span class="phone-atom-title">
+                  <span class="phone-atom-name">Bin</span>
+                </span>
+              </span>
+              <Chevron />
+            </button>
+          </>
+        ) : null}
       </Pane>
       <SelectionBar targets={selectedTargets} />
     </>

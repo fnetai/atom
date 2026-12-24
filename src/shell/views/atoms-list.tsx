@@ -340,7 +340,9 @@ export function AtomsList() {
                     }}
                     onContextMenu={ev => {
                       ev.preventDefault();
-                      openRowMenu({ x: ev.clientX, y: ev.clientY }, ev.currentTarget as HTMLElement);
+                      const rowEl = ev.currentTarget as HTMLElement;
+                      const anchor = ev.clientX === 0 && ev.clientY === 0 ? { el: rowEl } : { x: ev.clientX, y: ev.clientY };
+                      openRowMenu(anchor, rowEl);
                     }}
                     onTouchStart={ev => {
                       const el = ev.currentTarget as HTMLElement;

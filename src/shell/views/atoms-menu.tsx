@@ -1,6 +1,7 @@
 // MK3, MK7, MK8, MK11: unified Atoms action menu (desktop/tablet floating popover & phone bottom sheet),
 // + New menu (New file / New folder), NewFileSheet, BatchMoveSheet, and Bin Undo toast.
 
+import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { inferredFileKindWords } from "../../shared/file-type";
 import {
@@ -12,8 +13,10 @@ import {
   executeOpenWith,
   executeUndoBin,
   pauseBinToast,
+  phoneSelectMode,
   resolveActionsForTargets,
   runAtomAction,
+  selectedIds,
   shouldIgnoreMenuBackdropClick,
   type AtomActionTarget,
   type ResolvedActionGroup,
@@ -381,7 +384,7 @@ export function NewItemMenu({
 }
 
 /**
- * MK8: Desktop/Tablet floating popover menu (`m.png`) rendered from the single resolved action list.
+ * MK8: Desktop/Tablet floating popover menu rendered from the single resolved action list.
  */
 function DesktopAtomMenu({
   targets,
@@ -524,7 +527,7 @@ function DesktopAtomMenu({
 }
 
 /**
- * MK8: Phone bottom action sheet (`PhoneMenu.png`) rendered from the exact same resolved action list.
+ * MK8: Phone bottom action sheet rendered from the exact same resolved action list.
  */
 function PhoneAtomMenu({
   targets,
@@ -578,7 +581,7 @@ function PhoneAtomMenu({
       {groups.map(group => (
         <div key={group.id} class="atom-phone-sheet-group">
           {group.items.map(item => (
-            <div key={item.id}>
+            <Fragment key={item.id}>
               <button
                 type="button"
                 class={item.danger ? "atom-phone-sheet-row danger" : "atom-phone-sheet-row"}
@@ -620,7 +623,7 @@ function PhoneAtomMenu({
                     : null}
                 </>
               ) : null}
-            </div>
+            </Fragment>
           ))}
         </div>
       ))}
@@ -629,15 +632,18 @@ function PhoneAtomMenu({
 }
 
 /**
- * MK7, MK11: Dark floating Undo toast (`bin.png`) shown immediately after Move to Bin succeeds.
+ * MK7, MK11: Dark floating Undo toast shown immediately after Move to Bin succeeds.
+ * Stacks cleanly above the floating multi-select bar whenever both are shown simultaneously.
  */
 export function BinUndoToast() {
   const toast = binToast.value;
   if (toast === null) return null;
   const wide = atomsWide.value;
+  const selectionBarVisible = (!wide && phoneSelectMode.value) || selectedIds.value.size >= 2;
+  const cls = `bin-toast${wide ? "" : " phone"}${selectionBarVisible ? " stacked" : ""}`;
   return (
     <div
-      class={wide ? "bin-toast" : "bin-toast phone"}
+      class={cls}
       role="status"
       aria-live="polite"
       onMouseEnter={() => pauseBinToast(true)}

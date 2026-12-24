@@ -1,7 +1,7 @@
 /* MK3, MK7, MK8, MK11, UX2, UX3, UX7: shared styles for desktop/tablet context menu,
    phone action sheet, + New popover, multi-select bar, and Bin Undo toast. */
 
-/* ---- Desktop & Tablet floating context menu (m.png) ---- */
+/* ---- Desktop & Tablet floating context menu ---- */
 .atom-menu-backdrop {
   position: fixed;
   inset: 0;
@@ -39,10 +39,14 @@
   cursor: pointer;
 }
 
-.atom-menu-item:hover,
+.atom-menu-item:hover {
+  background: var(--selected);
+}
+
 .atom-menu-item:focus-visible {
   background: var(--selected);
-  outline: none;
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
 }
 
 .atom-menu-item.danger {
@@ -84,7 +88,7 @@
   border: 0;
 }
 
-/* ---- Phone bottom action sheet (PhoneMenu.png) ---- */
+/* ---- Phone bottom action sheet ---- */
 .atom-phone-sheet {
   position: fixed;
   inset: auto 0 0 0;
@@ -199,10 +203,14 @@
   font-size: var(--text-control);
 }
 
-.atom-phone-sheet-row:active,
+.atom-phone-sheet-row:active {
+  background: var(--selected);
+}
+
 .atom-phone-sheet-row:focus-visible {
   background: var(--selected);
-  outline: none;
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
 }
 
 /* ---- Row "…" action trigger (Door 3) ---- */
@@ -361,7 +369,7 @@
   outline-offset: calc(-1 * var(--focus-ring));
 }
 
-/* ---- Bin Undo toast (bin.png) ---- */
+/* ---- Bin Undo toast ---- */
 .bin-toast {
   position: fixed;
   inset-inline-start: var(--space-4);
@@ -379,6 +387,10 @@
   font-size: var(--text-control);
 }
 
+.bin-toast.stacked {
+  bottom: calc(var(--space-4) + var(--touch) + var(--space-4));
+}
+
 .shell.wide .bin-toast {
   inset-inline-start: calc(var(--side-width) + var(--space-4));
 }
@@ -392,6 +404,10 @@
   inset-inline-end: var(--space-3);
   bottom: calc(var(--touch) + var(--space-4) + env(safe-area-inset-bottom, 0px));
   justify-content: space-between;
+}
+
+.bin-toast.phone.stacked {
+  bottom: calc(2 * var(--touch) + var(--space-6) + var(--space-4) + env(safe-area-inset-bottom, 0px));
 }
 
 .bin-toast-text {
@@ -476,6 +492,11 @@
   background: transparent;
 }
 
+.tree-bin-foot {
+  flex: none;
+  padding: 0 var(--space-2) var(--space-2);
+}
+
 .tree-bin-row {
   width: 100%;
   border: 0;
@@ -528,11 +549,16 @@
   cursor: pointer;
 }
 
-.phone-row-dots:active,
+.phone-row-dots:active {
+  background: var(--selected);
+  color: var(--ink);
+}
+
 .phone-row-dots:focus-visible {
   background: var(--selected);
   color: var(--ink);
-  outline: none;
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
 }
 
 .phone-select-box {

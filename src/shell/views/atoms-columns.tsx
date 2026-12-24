@@ -504,10 +504,13 @@ function FolderColumn({
             };
             return (
               <div
+                role="presentation"
                 class={`col-row-wrap${isSelected ? " selected" : isAncestor ? " ancestor" : ""}${menuOpen ? " menu-open" : ""}`}
                 onContextMenu={ev => {
                   ev.preventDefault();
-                  openRowMenu({ x: ev.clientX, y: ev.clientY }, ev.currentTarget.querySelector<HTMLElement>(".col-row"));
+                  const rowEl = ev.currentTarget.querySelector<HTMLElement>(".col-row");
+                  const anchor = ev.clientX === 0 && ev.clientY === 0 && rowEl !== null ? { el: rowEl } : { x: ev.clientX, y: ev.clientY };
+                  openRowMenu(anchor, rowEl);
                 }}
                 onTouchStart={ev => {
                   const rowEl = ev.currentTarget.querySelector<HTMLElement>(".col-row");
@@ -557,7 +560,7 @@ function FolderColumn({
                 <button
                   type="button"
                   class="row-dots-btn"
-                  aria-label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
+                  aria-hidden="true"
                   tabIndex={-1}
                   onClick={ev => {
                     ev.stopPropagation();

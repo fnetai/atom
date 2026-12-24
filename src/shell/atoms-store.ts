@@ -448,7 +448,15 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
   const needsSortAll = needsClientSort(atomsOrder.value);
   if (!force) {
     const running = folderLoadPromises.get(folderId);
-    if (running !== undefined) return running;
+    if (running !== undefined) {
+      if (!needsSortAll) return running;
+      return running.then(() => {
+        const after = folderMap.get(folderId);
+        if (after === undefined || (after.failed === null && !after.sortLoaded && after.next !== null && !after.tooManyForSort)) {
+          return ensureFolderLoaded(folderId, false);
+        }
+      });
+    }
     if (existing !== undefined && existing.failed === null) {
       if (!needsSortAll || existing.sortLoaded || existing.next === null || existing.tooManyForSort) {
         return Promise.resolve();
@@ -802,6 +810,13 @@ export function selectAtom(atom: AtomSeen, opts?: { immediate?: boolean; parentF
   const prevEditId = opened.value?.embedded === true && opened.value.mode === "edit" && opened.value.atom.id !== atom.id ? opened.value.atom.id : null;
   if (prevEditId !== null) notifyLeftEditFrame(prevEditId);
 
+  const prevChosenId = chosenId.value;
+  const onOwnFileAddress =
+    prevChosenId !== null &&
+    prevChosenId !== atom.id &&
+    typeof location !== "undefined" &&
+    location.pathname === addressOf({ place: "atoms", id: prevChosenId });
+
   // If selecting inside a different folder in the Explorer tree, update `way` AND replace location.pathname
   // (never push) so a browser reload restores the exact folder and chosen atom.
   if (opts?.parentPath !== undefined) {
@@ -809,8 +824,14 @@ export function selectAtom(atom: AtomSeen, opts?: { immediate?: boolean; parentF
     const nextEnd = opts.parentPath.at(-1)?.id ?? null;
     if (curEnd !== nextEnd) {
       way.value = [...opts.parentPath];
-      replacePath(addressOf({ place: "atoms", id: nextEnd }));
+      replacePath(addressOf({ place: "atoms", id: onOwnFileAddress ? atom.id : nextEnd }));
+    } else if (onOwnFileAddress) {
+      replacePath(addressOf({ place: "atoms", id: atom.id }));
     }
+  } else if (onOwnFileAddress) {
+    // Direct file link (`/atoms/<fileId>`): Previous/Next replaces the address with the neighbour's own URL
+    // without pushing a Back step, so reload and URL copy match the file shown.
+    replacePath(addressOf({ place: "atoms", id: atom.id }));
   }
   chosenId.value = atom.id;
   chosenAtom.value = atom;

@@ -836,6 +836,116 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     expect(await page!.until(`[...document.querySelectorAll('dialog.atom-phone-sheet[open] button')].some(b => b.textContent?.trim() === "Open with")`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll('dialog.atom-phone-sheet[open] button')].find(b => b.textContent?.trim() === "Open with").click()`);
     expect(await page!.until(`document.querySelectorAll('dialog.atom-phone-sheet[open] [data-action="open-with"]').length === 2`)).toBe(true);
-    await page!.evaluate(`document.querySelector('.atom-phone-sheet-close').click()`);
+    await page!.evaluate(`document.querySelector('dialog.atom-phone-sheet[open] .atom-phone-sheet-close').click()`);
   }, 45_000);
+
+  test("Direct-link Previous/Next replaces URL and survives reload (desktop & phone); Edit/Done focus; Undo toast + Selection bar never overlap; Bin Restore recovers focus & Bin nav sits outside tree/list", async () => {
+    await setEnv(1280, 800, false);
+    await signInAs(rootToken);
+    expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+
+    // 1. Desktop direct link `/atoms/<shopping>` -> Previous -> URL becomes `/atoms/<plan>` (replaceState) -> reload keeps Plan.md!
+    await page!.go(`${origin}/atoms/${ids.shopping}`);
+    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "Shopping.txt" && document.querySelector('button[aria-label="Previous"]:not(:disabled)') !== null`)).toBe(true);
+    const histLenBefore = await page!.evaluate<number>(`history.length`);
+    await page!.evaluate(`document.querySelector('button[aria-label="Previous"]').click()`);
+    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${ids.plan}"`)).toBe(true);
+    expect(await page!.evaluate<number>(`history.length`)).toBe(histLenBefore);
+    await page!.send("Page.reload", {});
+    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${ids.plan}"`)).toBe(true);
+
+    // 2. Phone direct link `/atoms/<shopping>` -> Previous -> URL becomes `/atoms/<plan>` -> reload keeps Plan.md!
+    await setEnv(390, 844, true);
+    await page!.go(`${origin}/atoms/${ids.shopping}`);
+    expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent?.trim() === "Shopping.txt" && document.querySelector('.phone-nav-btn.prev:not(:disabled)') !== null`)).toBe(true);
+    await page!.evaluate(`document.querySelector('.phone-nav-btn.prev').click()`);
+    expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${ids.plan}"`)).toBe(true);
+    await page!.send("Page.reload", {});
+    expect(await page!.until(`document.querySelector(".top-bar-title")?.textContent?.trim() === "Plan.md" && location.pathname === "/atoms/${ids.plan}"`)).toBe(true);
+
+    // 3. Edit and Done focus (opened from List): Edit puts caret in editor, Done returns focus to Edit button (never body)!
+    await setEnv(1280, 800, false);
+    expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list" })).status).toBe(200);
+    await page!.go(`${origin}/atoms/${ids.work}`);
+    expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Plan.md"))`)).toBe(true);
+    await page!.evaluate(`(() => {
+      const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
+      row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+    })()`);
+    expect(await page!.until(`[...document.querySelectorAll('.explorer-action-btn')].some(b => b.textContent.trim() === "Edit" && !b.disabled)`)).toBe(true);
+    expect(await page!.press("Edit")).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll('.explorer-action-btn')].some(b => b.textContent.trim() === "Done") && document.activeElement === document.querySelector('iframe.app-frame')`)).toBe(true);
+    let cmActive = false;
+    const cmDeadline = Date.now() + 8000;
+    while (Date.now() < cmDeadline) {
+      try {
+        cmActive = await evalInAppFrame<boolean>(`!!document.activeElement?.classList?.contains("cm-content")`);
+        if (cmActive) break;
+      } catch {}
+      // timer-wait: polling interval waiting for lazy CodeMirror editor inside sandboxed iframe to focus
+      await Bun.sleep(50);
+    }
+    expect(cmActive).toBe(true);
+    expect(await page!.press("Done")).toBe(true);
+    expect(
+      await page!.until(
+        `document.activeElement !== document.body && document.activeElement?.classList?.contains("explorer-action-btn") && document.activeElement?.textContent?.trim() === "Edit"`,
+      ),
+    ).toBe(true);
+
+    // 4. Undo toast + floating Selection bar simultaneously: zero overlap (`toast.bottom <= bar.top`)!
+    const extra1 = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: ids.work, doc: { name: "OverlapVictim.txt", type: "atom.file.text", text: "v" } })).body!.id as Id;
+    await page!.evaluate(`document.querySelector('.explorer-back')?.click()`);
+    expect(await page!.until(`document.querySelector('.atoms-list-row') !== null`)).toBe(true);
+    await page!.send("Page.reload", {});
+    expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("OverlapVictim.txt"))`)).toBe(true);
+    await page!.evaluate(`(() => {
+      const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("OverlapVictim.txt"));
+      const rc = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
+    })()`);
+    expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
+    await page!.evaluate(`document.querySelector('[role="menu"] [data-action="bin"]').click()`);
+    expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
+    await page!.evaluate(`(() => {
+      const r1 = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
+      const r2 = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Budget.yaml"));
+      r1.click();
+      r2.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+    })()`);
+    expect(await page!.until(`document.querySelector('.atoms-selection-bar') !== null && document.querySelector('.bin-toast.stacked') !== null`)).toBe(true);
+    const rects = await page!.evaluate<{ toastBottom: number; barTop: number }>(`(() => {
+      const t = document.querySelector('.bin-toast').getBoundingClientRect();
+      const b = document.querySelector('.atoms-selection-bar').getBoundingClientRect();
+      return { toastBottom: t.bottom, barTop: b.top };
+    })()`);
+    expect(rects.toastBottom).toBeLessThanOrEqual(rects.barTop);
+
+    // 5. Bin Restore moves keyboard focus to next surviving entry's Restore button (never document.body)!
+    const extra2 = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: ids.work, doc: { name: "BinFocus2.txt", type: "atom.file.text", text: "2" } })).body!.id as Id;
+    expect((await apiAs(rootToken, "DELETE", `/api/v1/atoms/${extra2}?bin=required`)).status).toBe(200);
+    await page!.go(`${origin}/atoms/bin`);
+    expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 2`)).toBe(true);
+    await page!.evaluate(`(() => {
+      const btn = document.querySelector('.atoms-bin-row .atoms-bin-btn');
+      btn.focus();
+      btn.click();
+    })()`);
+    expect(
+      await page!.until(
+        `document.activeElement !== document.body && document.activeElement?.classList?.contains("atoms-bin-btn") && document.activeElement?.textContent?.trim() === "Restore"`,
+      ),
+    ).toBe(true);
+    await apiAs(rootToken, "DELETE", "/api/v1/me/bin");
+    const maybe1 = await atom!.kernel.get(extra1);
+    if (maybe1) await atom!.kernel.remove(extra1);
+    const maybe2 = await atom!.kernel.get(extra2);
+    if (maybe2) await atom!.kernel.remove(extra2);
+
+    // 6. WAI-ARIA: Bin nav button sits cleanly outside `[role="tree"]` in Explorer!
+    expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer" })).status).toBe(200);
+    await page!.go(`${origin}/atoms/${ids.work}`);
+    expect(await page!.until(`document.querySelector('[data-bin-nav]') !== null && document.querySelector('[role="tree"]') !== null`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`document.querySelector('[role="tree"]').contains(document.querySelector('[data-bin-nav]'))`)).toBe(false);
+  }, 60_000);
 });

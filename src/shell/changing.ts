@@ -371,6 +371,7 @@ export const marked = signal<string | null>(null);
 /** Forgets all of the changes asked and made for who was signed in: nothing of one user is drawn for the next (SC3). */
 export function forgetChanges(): void {
   asked.clear();
+  knownHeld.clear();
   listedOf.clear();
   movedBanner.value = null;
   announced.value = null;

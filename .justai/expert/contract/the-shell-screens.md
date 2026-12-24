@@ -56,6 +56,7 @@ queries:
   - "command palette"
   - "FTS5 trigram"
   - "/atoms/<id>"
+  - "/atoms/bin"
   - "/sites"
   - "/sites/<id>"
   - "src/shell/views/sites.tsx"

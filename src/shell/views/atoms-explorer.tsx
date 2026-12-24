@@ -557,16 +557,6 @@ export function AtomsExplorer() {
                 onNearEnd={onTreeNearEnd}
                 onVisibleRangeChange={onTreeVisibleRangeChange}
                 onKeyDown={onTreeKeyDown}
-                footer={
-                  <>
-                    <hr class="bin-nav-sep" />
-                    <button type="button" class="tree-row tree-bin-row" data-bin-nav="" onClick={openBinPlace}>
-                      <span class="tree-twisty-spacer" aria-hidden="true" />
-                      <BinIcon />
-                      <span class="tree-name">Bin</span>
-                    </button>
-                  </>
-                }
                 renderRow={(node, idx) => {
                   if (node.kind === "loading") {
                     return (
@@ -636,7 +626,9 @@ export function AtomsExplorer() {
                       }}
                       onContextMenu={ev => {
                         ev.preventDefault();
-                        openRowMenu({ x: ev.clientX, y: ev.clientY }, ev.currentTarget as HTMLElement);
+                        const rowEl = ev.currentTarget as HTMLElement;
+                        const anchor = ev.clientX === 0 && ev.clientY === 0 ? { el: rowEl } : { x: ev.clientX, y: ev.clientY };
+                        openRowMenu(anchor, rowEl);
                       }}
                       onTouchStart={ev => {
                         const el = ev.currentTarget as HTMLElement;
@@ -668,7 +660,7 @@ export function AtomsExplorer() {
                       <button
                         type="button"
                         class="row-dots-btn"
-                        aria-label={`More actions for ${plainShown(nameOf(node.atom, underUserDirs))}`}
+                        aria-hidden="true"
                         tabIndex={-1}
                         onClick={ev => {
                           ev.stopPropagation();
@@ -682,6 +674,14 @@ export function AtomsExplorer() {
                 }}
               />
             )}
+            <div class="tree-bin-foot">
+              <hr class="bin-nav-sep" />
+              <button type="button" class="tree-row tree-bin-row" data-bin-nav="" onClick={openBinPlace}>
+                <span class="tree-twisty-spacer" aria-hidden="true" />
+                <BinIcon />
+                <span class="tree-name">Bin</span>
+              </button>
+            </div>
           </aside>
         ) : null}
         <AtomsContent

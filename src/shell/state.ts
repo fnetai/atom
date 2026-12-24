@@ -233,6 +233,7 @@ export function forget(): void {
   chosenId.value = null;
   chosenAtom.value = null;
   atomsOpen.value = false;
+  atomsBin.value = false;
   deletedWhileEditing.value = null;
   changedWhileReading.value = null;
   embeddedExplorerActive.value = false;

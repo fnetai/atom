@@ -22,7 +22,7 @@ import { said } from "../words";
 interface BinEntrySeen {
   id: string;
   owner_id: string | null;
-  was_owner: boolean;
+  was_owner: string | null;
   by: string | null;
   from_parent: string | null;
   name: string;
@@ -72,13 +72,13 @@ interface SectionState {
   allowed: boolean;
 }
 
-const initialSection = (): SectionState => ({
+const initialSection = (allowed = true): SectionState => ({
   loading: true,
   loadingMore: false,
   entries: [],
   next: null,
   failed: null,
-  allowed: true,
+  allowed,
 });
 
 function formatFormerSharesNotice(name: string, res: RestoreResponse): string {
@@ -92,7 +92,7 @@ function formatFormerSharesNotice(name: string, res: RestoreResponse): string {
     const names: string[] = [];
     const seen = new Set<string>();
     for (const s of shares) {
-      const label = s.principal_name ? plainShown(s.principal_name) : s.kind === "group" ? "a group" : "someone";
+      const label = s.principal_name ? asShown(s.principal_name) : s.kind === "group" ? "a group" : "someone";
       if (!seen.has(label)) {
         seen.add(label);
         names.push(label);
@@ -214,6 +214,9 @@ function BinRowMenu({
         role="menu"
         aria-label={`More actions for ${title}`}
         style={pos !== null ? { left: `${pos.left}px`, top: `${pos.top}px` } : { visibility: "hidden" }}
+        onKeyDown={ev => {
+          if (ev.key === "Tab") onClose(true);
+        }}
       >
         <button
           type="button"
@@ -234,8 +237,8 @@ function BinRowMenu({
 
 export function AtomsBin() {
   const wide = atomsWide.value;
-  const [mine, setMine] = useState<SectionState>(initialSection);
-  const [shared, setShared] = useState<SectionState>(initialSection);
+  const [mine, setMine] = useState<SectionState>(() => initialSection(true));
+  const [shared, setShared] = useState<SectionState>(() => initialSection(false));
   const [parentNames, setParentNames] = useState<Record<string, string>>({});
   const fetchedParentsRef = useRef<Set<string>>(new Set());
   const [banner, setBanner] = useState<{ tone: "info" | "failure"; text: string; showAtomId?: string } | null>(null);
@@ -261,7 +264,7 @@ export function AtomsBin() {
     const set = scope === "me" ? setMine : setShared;
     set(s => ({ ...s, loading: true, failed: null }));
     const res = await api<BinListResponse>(endpoint, scope === "admin" ? { passive: true } : {});
-    if (scope === "admin" && (res.status === 403 || res.status === 404)) {
+    if (scope === "admin" && (!res.ok || res.data === null)) {
       set({ loading: false, loadingMore: false, entries: [], next: null, failed: null, allowed: false });
       return;
     }
@@ -353,11 +356,25 @@ export function AtomsBin() {
       setBanner({ tone: "failure", text: said(res.data?.error) });
       return;
     }
+    const cur = scope === "me" ? mine : shared;
+    const idx = cur.entries.findIndex(e => e.id === entry.id);
+    const remaining = cur.entries.filter(e => e.id !== entry.id);
+    const nextFocusId = remaining[idx]?.id ?? remaining[idx - 1]?.id ?? null;
     const set = scope === "me" ? setMine : setShared;
     set(s => ({ ...s, entries: s.entries.filter(e => e.id !== entry.id) }));
     const msg = formatFormerSharesNotice(entry.name, res.data);
     setBanner({ tone: "info", text: msg, showAtomId: res.data.atom?.id });
     announce(msg);
+    requestAnimationFrame(() => {
+      if (nextFocusId !== null) {
+        const nextBtn = document.querySelector<HTMLElement>(`[data-bin-id="${CSS.escape(nextFocusId)}"] .atoms-bin-btn`);
+        if (nextBtn !== null) {
+          nextBtn.focus({ preventScroll: true });
+          return;
+        }
+      }
+      document.querySelector<HTMLElement>(".main .top-bar-title, .atoms-bin-pane")?.focus({ preventScroll: true });
+    });
   };
 
   const confirmDelete = async () => {
@@ -402,7 +419,7 @@ export function AtomsBin() {
   };
 
   const renderSection = (scope: BinScope, heading: string, state: SectionState) => {
-    if (scope === "admin" && (!state.allowed || (!state.loading && state.entries.length === 0 && state.failed === null))) {
+    if (scope === "admin" && (!state.allowed || state.loading || (state.entries.length === 0 && state.failed === null))) {
       return null;
     }
     return (
@@ -436,12 +453,16 @@ export function AtomsBin() {
               {state.entries.map(entry => {
                 const iconKind = iconKindOf({ id: entry.root_id, name: entry.name, type: entry.root_type });
                 const fromName = entry.from_parent ? parentNames[entry.from_parent] : undefined;
-                const subParts = [
-                  fromName ? `From ${plainShown(fromName)}` : null,
-                  `Deleted ${saidWhen(entry.deleted_at)}`,
-                  entry.atoms > 1 ? `${entry.atoms} items` : null,
-                  daysLeftText(entry.expires_at),
-                ].filter(Boolean);
+                const tailParts = wide
+                  ? [
+                      `Deleted ${saidWhen(entry.deleted_at)}`,
+                      entry.atoms > 1 ? `${entry.atoms} items` : null,
+                      daysLeftText(entry.expires_at),
+                    ].filter((p): p is string => p !== null)
+                  : [
+                      entry.atoms > 1 ? `${entry.atoms} items` : null,
+                      daysLeftText(entry.expires_at),
+                    ].filter((p): p is string => p !== null);
                 const isMenuOpen = rowMenu?.entry.id === entry.id;
                 return (
                   <div key={entry.id} class={isMenuOpen ? "atoms-bin-row menu-open" : "atoms-bin-row"} role="listitem" data-bin-id={entry.id}>
@@ -451,7 +472,17 @@ export function AtomsBin() {
                         <span class="atoms-bin-row-name">
                           <bdi dir="auto">{plainShown(entry.name)}</bdi>
                         </span>
-                        <span class="atoms-bin-row-meta">{subParts.join(" · ")}</span>
+                        <span class="atoms-bin-row-meta">
+                          {fromName ? (
+                            <>
+                              {"From "}
+                              <bdi dir="auto">{plainShown(fromName)}</bdi>
+                              {tailParts.length > 0 ? ` · ${tailParts.join(" · ")}` : null}
+                            </>
+                          ) : (
+                            tailParts.join(" · ")
+                          )}
+                        </span>
                       </div>
                     </div>
                     <div class="atoms-bin-row-actions">

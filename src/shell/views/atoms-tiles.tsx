@@ -273,7 +273,9 @@ export function AtomsTiles() {
                       }}
                       onContextMenu={ev => {
                         ev.preventDefault();
-                        openTileMenu({ x: ev.clientX, y: ev.clientY }, ev.currentTarget as HTMLElement);
+                        const tileEl = ev.currentTarget as HTMLElement;
+                        const anchor = ev.clientX === 0 && ev.clientY === 0 ? { el: tileEl } : { x: ev.clientX, y: ev.clientY };
+                        openTileMenu(anchor, tileEl);
                       }}
                       onTouchStart={ev => {
                         const el = ev.currentTarget as HTMLElement;
@@ -293,7 +295,7 @@ export function AtomsTiles() {
                         <button
                           type="button"
                           class="row-dots-btn tile-dots-btn"
-                          aria-label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
+                          aria-hidden="true"
                           tabIndex={-1}
                           onClick={ev => {
                             ev.stopPropagation();

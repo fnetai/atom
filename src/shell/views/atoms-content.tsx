@@ -18,7 +18,7 @@ import {
   siblingNavOf,
 } from "../atoms-store";
 import { plainShown } from "../changing";
-import { detachBox, mountOpened } from "../frame-host";
+import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
 import { isFolder } from "../kinds";
 import { nameOf, rowByOf } from "../names";
 import { openIn } from "../opening";
@@ -103,6 +103,7 @@ export function AtomsContent({
     if (atom === null || open === null) return;
     setBusy(true);
     setFailure("");
+    requestFocusEditFrame(atom.id);
     const err = await openContentMode(atom, "edit", open.app);
     setBusy(false);
     if (err) setFailure(err);
@@ -114,7 +115,22 @@ export function AtomsContent({
     setFailure("");
     const err = await openContentMode(atom, "read", open.app);
     setBusy(false);
-    if (err) setFailure(err);
+    if (err) {
+      setFailure(err);
+      return;
+    }
+    let tries = 0;
+    const focusEdit = () => {
+      const btn = [...document.querySelectorAll<HTMLButtonElement>(".explorer-bar .explorer-action-btn")].find(
+        b => b.textContent?.trim() === "Edit" && !b.disabled,
+      );
+      if (btn !== undefined) {
+        btn.focus({ preventScroll: true });
+        return;
+      }
+      if (++tries < 12) requestAnimationFrame(focusEdit);
+    };
+    requestAnimationFrame(focusEdit);
   };
 
   const openAgain = async () => {

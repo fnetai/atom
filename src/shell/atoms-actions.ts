@@ -20,7 +20,7 @@ import {
 import { isFolder, isProtectedFolder, readable } from "./kinds";
 import { nameOf } from "./names";
 import { openIn, resolveAppsForAtom } from "./opening";
-import { atomsOpen, chosenAtom, chosenId, notice, way, type App, type AtomSeen } from "./state";
+import { atomsOpen, chosenAtom, chosenId, me, notice, way, type App, type AtomSeen } from "./state";
 import { atomsWide } from "./ui/layout";
 import { asWords } from "./wording";
 
@@ -211,7 +211,7 @@ function showBinToast(entries: ReadonlyArray<{ binId: string; name: string; pare
   if (entries.length === 0) return;
   const text =
     entries.length === 1
-      ? `${plainShown(entries[0]!.name)} moved to the Bin.`
+      ? `${asShown(entries[0]!.name)} moved to the Bin.`
       : `${entries.length} items moved to the Bin.`;
   binToast.value = { text, entries, seq: ++binToastSeq };
   announce(text);
@@ -478,7 +478,7 @@ export async function executeMoveToBin(targets: readonly AtomActionTarget[]): Pr
     stepUpFromGone(
       parentTarget,
       addressOf({ place: "atoms", id: steppedUpTarget.atom.id }),
-      `${plainShown(nameOf(steppedUpTarget.atom))} moved to the Bin.`,
+      `${asShown(nameOf(steppedUpTarget.atom))} moved to the Bin.`,
       steppedUpTarget.path.slice(0, -1) as AtomSeen[],
     );
   } else if (binned.length > 0) {
@@ -599,13 +599,14 @@ export function handleAtomsActionKey(
   if (document.querySelector("dialog[open]") !== null) return false;
 
   const noMods = !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
+  const who = me.value?.id ?? null;
 
   if (noMods && ev.key === "F2" && targets.length === 1) {
     const t = targets[0]!;
     if (!changeable(t.path) || isProtectedFolder(t.atom, t.path.at(-2))) return false;
     ev.preventDefault();
     void can(t.atom.id, "atom.edit").then(ok => {
-      if (ok) actionDialog.value = { kind: "rename", target: t };
+      if (ok && me.value?.id === who) actionDialog.value = { kind: "rename", target: t };
     });
     return true;
   }
@@ -622,7 +623,7 @@ export function handleAtomsActionKey(
     void Promise.all(
       targets.map(async t => (await can(t.atom.id, "atom.delete")) && (await can(t.atom.id, "atom.share"))),
     ).then(okList => {
-      if (okList.every(Boolean)) void executeMoveToBin(targets);
+      if (okList.every(Boolean) && me.value?.id === who) void executeMoveToBin(targets);
     });
     return true;
   }
@@ -710,6 +711,8 @@ export function shouldIgnoreMenuBackdropClick(): boolean {
 // Clear all action/menu/selection state cleanly on sign-out (SC3, DI14).
 onSignOutClean(() => {
   clearBinToastTimer();
+  binToastPaused = false;
+  lastContainerFocusAt = 0;
   cancelLongPress();
   lpFired = false;
   lpOpenedAt = 0;
