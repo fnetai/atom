@@ -28,6 +28,7 @@ requireChromeInCi(chrome, "#297 proof-run fixes: CI has no Chrome");
 const log: Log = { info: () => {}, error: () => {} };
 
 const ADA = { name: "Ada", password: "ada-proof-fixes-password-123" };
+const CPU_THROTTLE = Math.max(1, Number(process.env.AVIOOS_TEST_CPU_THROTTLE ?? "1") || 1);
 
 async function shownFrameSrc(p: Page): Promise<string | null> {
   return p.evaluate<string | null>(`document.querySelector('iframe[data-frame-state="shown"]')?.src ?? null`);
@@ -77,7 +78,8 @@ async function evalInAppFrame<T>(p: Page, expression: string): Promise<T> {
 }
 
 async function waitUntil(fn: () => Promise<boolean>, timeoutMs = 8000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
+  const effectiveTimeout = CPU_THROTTLE > 1 ? Math.max(timeoutMs, timeoutMs * 2) : timeoutMs;
+  const deadline = Date.now() + effectiveTimeout;
   while (Date.now() < deadline) {
     try {
       if (await fn()) return true;
@@ -224,6 +226,9 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(putDraft.status).toBe(200);
 
     page = await openChrome(chrome!);
+    if (CPU_THROTTLE > 1) {
+      await page.send("Emulation.setCPUThrottlingRate", { rate: CPU_THROTTLE });
+    }
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await signIn(page, origin);
   }, 60_000);
@@ -239,19 +244,27 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
 
     // UX12: Home opens "New note" sheet (NOT "New file").
     expect(await page.press("New note")).toBe(true);
-    expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+    expect(await page.until(`document.querySelector("dialog[open] .sheet-title") !== null && document.querySelector("dialog[open] input") !== null`)).toBe(true);
+    await untilLaidOut(page, "dialog[open] .sheet-body");
     const title = await page.evaluate<string>(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() ?? ""`);
     expect(title).toBe("New note");
 
     // UX4: .sheet-body has breathing room so the focused input outline is not clipped against its scrollport edges.
-    const ringRoom = await page.evaluate<{ leftGap: number; rightGap: number; topGap: number }>(`(() => {
-      const body = document.querySelector("dialog[open] .sheet-body");
-      const input = document.querySelector("dialog[open] input");
-      input.focus();
-      const br = body.getBoundingClientRect();
-      const ir = input.getBoundingClientRect();
-      return { leftGap: ir.left - br.left, rightGap: br.right - ir.right, topGap: ir.top - br.top };
-    })()`);
+    let ringRoom = { leftGap: -1, rightGap: -1, topGap: -1 };
+    expect(
+      await waitUntil(async () => {
+        ringRoom = await page.evaluate<{ leftGap: number; rightGap: number; topGap: number }>(`(() => {
+          const body = document.querySelector("dialog[open] .sheet-body");
+          const input = document.querySelector("dialog[open] input");
+          if (!body || !input) return { leftGap: -1, rightGap: -1, topGap: -1 };
+          input.focus();
+          const br = body.getBoundingClientRect();
+          const ir = input.getBoundingClientRect();
+          return { leftGap: ir.left - br.left, rightGap: br.right - ir.right, topGap: ir.top - br.top };
+        })()`);
+        return ringRoom.leftGap >= 3 && ringRoom.rightGap >= 3 && ringRoom.topGap >= 3;
+      }),
+    ).toBe(true);
     expect(ringRoom.leftGap).toBeGreaterThanOrEqual(3);
     expect(ringRoom.rightGap).toBeGreaterThanOrEqual(3);
     expect(ringRoom.topGap).toBeGreaterThanOrEqual(3);
@@ -270,7 +283,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       await waitUntil(async () => {
         const shown = await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`);
         if (!shown) return false;
-        return await evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") !== null`);
+        return await evalInAppFrame<boolean>(page, `(() => { const cm = document.querySelector(".cm-content"); return cm !== null && cm.getBoundingClientRect().height > 0; })()`);
       }),
     ).toBe(true);
 
@@ -299,8 +312,13 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     ).toBe(true);
 
     // Click Done in the shell bar, then go Home via sidebar.
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Done" && !b.disabled)`),
+      ),
+    ).toBe(true);
     expect(await page.press("Done")).toBe(true);
-    expect(await page.until(`[...document.querySelectorAll(".side-place")].some(b => b.textContent.includes("Home"))`)).toBe(true);
+    expect(await page.until(`[...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Home")`)).toBe(true);
     await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Home").click()`);
     expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
 
@@ -332,24 +350,42 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       }),
     ).toBe(true);
 
-    // UX12: caret is at the very end of the draft and scrolled into view (strictly checking selection anchor, not full doc).
-    const endState = await evalInAppFrame<{ atEnd: boolean; scrollTop: number; kbFocus: string | null }>(
-      page,
-      `(() => {
-        const cm = document.querySelector(".cm-editor");
-        const scroller = document.querySelector(".cm-scroller");
-        const sel = document.getSelection();
-        const anchorText = sel?.anchorNode?.textContent ?? "";
-        const anchorAtEnd = anchorText.includes("Draft ending line here") && (sel?.anchorOffset ?? 0) === anchorText.length;
-        return {
-          atEnd: anchorAtEnd,
-          scrollTop: scroller?.scrollTop ?? 0,
-          kbFocus: cm?.getAttribute("data-kb-focus") ?? null,
-        };
-      })()`,
-    );
+    // UX12: wait for CodeMirror's initial measure/scroll frame to settle so the caret is at the very end
+    // of the draft AND the active line is inside the visible scroller viewport (never relying on a single frame-0 read).
+    type CaretViewState = { atEnd: boolean; activeLineInView: boolean; scrollTop: number; kbFocus: string | null };
+    let endState: CaretViewState = { atEnd: false, activeLineInView: false, scrollTop: 0, kbFocus: null };
+    const settledAtEnd = await waitUntil(async () => {
+      endState = await evalInAppFrame<CaretViewState>(
+        page,
+        `(() => {
+          const cm = document.querySelector(".cm-editor");
+          const scroller = document.querySelector(".cm-scroller");
+          const sel = document.getSelection();
+          const anchorNode = sel?.anchorNode ?? null;
+          const anchorText = anchorNode?.textContent ?? "";
+          const anchorAtEnd = anchorText.includes("Draft ending line here") && (sel?.anchorOffset ?? 0) === anchorText.length;
+          const anchorEl = anchorNode?.nodeType === 1 ? anchorNode : anchorNode?.parentElement ?? null;
+          const activeLine = anchorEl?.closest?.(".cm-line") ?? document.querySelector(".cm-activeLine");
+          let activeLineInView = false;
+          if (scroller && activeLine) {
+            const sr = scroller.getBoundingClientRect();
+            const lr = activeLine.getBoundingClientRect();
+            activeLineInView = lr.height > 0 && sr.height > 0 && lr.top >= sr.top - 1 && lr.bottom <= sr.bottom + 1;
+          }
+          return {
+            atEnd: anchorAtEnd,
+            activeLineInView,
+            scrollTop: scroller?.scrollTop ?? 0,
+            kbFocus: cm?.getAttribute("data-kb-focus") ?? null,
+          };
+        })()`,
+      );
+      return endState.atEnd && endState.activeLineInView && endState.scrollTop > 0;
+    });
+    expect(settledAtEnd).toBe(true);
     expect(endState.atEnd).toBe(true);
-    expect(endState.scrollTop).toBeGreaterThan(50);
+    expect(endState.activeLineInView).toBe(true);
+    expect(endState.scrollTop).toBeGreaterThan(0);
 
     // UX4: initial open (programmatic focus) must NOT show keyboard focus ring (`data-kb-focus` absent).
     expect(endState.kbFocus).toBeNull();
@@ -361,41 +397,53 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     })()`);
     // Focus the Markdown view switcher button ("Write" / "Split") inside the editor iframe without focusing .cm-content,
     // then press real Tab via CDP until .cm-editor becomes .cm-focused.
-    const btnPos = await evalInAppFrame<{ x: number; y: number; text: string }>(
-      page,
-      `(() => {
-        const b = [...document.querySelectorAll("button")].find(x => !x.disabled && x.textContent.trim() !== "Discard" && x.textContent.trim() !== "Save");
-        const r = b.getBoundingClientRect();
-        return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: b.textContent.trim() };
-      })()`,
-    );
+    let btnPos = { x: 0, y: 0, text: "" };
+    expect(
+      await waitUntil(async () => {
+        btnPos = await evalInAppFrame<{ x: number; y: number; text: string }>(
+          page,
+          `(() => {
+            const b = [...document.querySelectorAll("button")].find(x => {
+              if (x.disabled) return false;
+              const t = x.textContent.trim();
+              if (!t || t === "Discard" || t === "Save") return false;
+              const r = x.getBoundingClientRect();
+              return r.width > 0 && r.height > 0;
+            });
+            if (!b) return { x: 0, y: 0, text: "" };
+            const r = b.getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: b.textContent.trim() };
+          })()`,
+        );
+        return btnPos.text.length > 0 && btnPos.x > 0 && btnPos.y > 0;
+      }),
+    ).toBe(true);
     await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: frameRect.x + btnPos.x, y: frameRect.y + btnPos.y, button: "left", clickCount: 1 });
     await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: frameRect.x + btnPos.x, y: frameRect.y + btnPos.y, button: "left", clickCount: 1 });
     // Ensure focus is on the toolbar button (not .cm-content) before pressing Tab.
-    const beforeTab = await evalInAppFrame<{ focused: boolean; active: string; btnText: string }>(
-      page,
-      `(() => {
-        const b = [...document.querySelectorAll("button")].find(x => x.textContent.trim() === ${JSON.stringify(btnPos.text)});
-        b?.focus();
-        return {
-          focused: document.querySelector(".cm-editor")?.classList.contains("cm-focused") === true,
-          active: document.activeElement?.tagName + ":" + (document.activeElement?.textContent?.trim() ?? ""),
-          btnText: ${JSON.stringify(btnPos.text)},
-        };
-      })()`,
-    );
-    expect(beforeTab.focused).toBe(false);
+    expect(
+      await waitUntil(async () =>
+        evalInAppFrame<boolean>(
+          page,
+          `(() => {
+            const b = [...document.querySelectorAll("button")].find(x => x.textContent.trim() === ${JSON.stringify(btnPos.text)});
+            b?.focus();
+            return document.querySelector(".cm-editor")?.classList.contains("cm-focused") === false;
+          })()`,
+        ),
+      ),
+    ).toBe(true);
     let afterTab: string | null = null;
     for (let i = 0; i < 12; i++) {
       await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
       await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
       const st = await evalInAppFrame<{ inEditor: boolean; kb: string | null }>(
         page,
-        `(() => {
+        `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
           const ed = document.querySelector(".cm-editor");
           const inEditor = ed !== null && (ed.contains(document.activeElement) || ed.classList.contains("cm-focused"));
-          return { inEditor, kb: ed?.getAttribute("data-kb-focus") ?? null };
-        })()`,
+          resolve({ inEditor, kb: ed?.getAttribute("data-kb-focus") ?? null });
+        })))`,
       );
       if (st.inEditor) {
         afterTab = st.kb;
@@ -407,13 +455,18 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     // Clicking back inside .cm-content clears `data-kb-focus`.
     await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: frameRect.x + frameRect.w / 2, y: frameRect.y + frameRect.h / 2, button: "left", clickCount: 1 });
     await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: frameRect.x + frameRect.w / 2, y: frameRect.y + frameRect.h / 2, button: "left", clickCount: 1 });
-    const afterPointer = await evalInAppFrame<string | null>(
-      page,
-      `document.querySelector(".cm-editor")?.getAttribute("data-kb-focus") ?? null`,
-    );
-    expect(afterPointer).toBeNull();
+    expect(
+      await waitUntil(async () =>
+        evalInAppFrame<boolean>(page, `document.querySelector(".cm-editor")?.getAttribute("data-kb-focus") === null`),
+      ),
+    ).toBe(true);
 
-    // Done -> wait for Read mode -> click Edit from reading -> UX12: caret starts at top (scrollTop === 0).
+    // Done -> wait for Read mode -> click Edit from reading -> UX12: caret starts at top (scrollTop === 0, first line in view).
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Done" && !b.disabled)`),
+      ),
+    ).toBe(true);
     const prevEditSrc = await shownFrameSrc(page);
     await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Done").click()`);
     expect(await waitForNewShownFrame(page, prevEditSrc)).toBe(true);
@@ -430,11 +483,33 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(await waitForNewShownFrame(page, prevReadSrc)).toBe(true);
     expect(
       await waitUntil(async () =>
-        evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") !== null`),
+        evalInAppFrame<boolean>(page, `(() => { const cm = document.querySelector(".cm-content"); return cm !== null && cm.getBoundingClientRect().height > 0; })()`),
       ),
     ).toBe(true);
-    const fromReadingScroll = await evalInAppFrame<number>(page, `document.querySelector(".cm-scroller")?.scrollTop ?? -1`);
-    expect(fromReadingScroll).toBe(0);
+    // Wait two animation frames so CodeMirror's initial measure/scroll pass has completed before asserting top position.
+    const fromReadingState = await evalInAppFrame<{ scrollTop: number; firstLineInView: boolean; atEnd: boolean }>(
+      page,
+      `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const scroller = document.querySelector(".cm-scroller");
+        const firstLine = document.querySelector(".cm-line");
+        const sel = document.getSelection();
+        const anchorText = sel?.anchorNode?.textContent ?? "";
+        let firstLineInView = false;
+        if (scroller && firstLine) {
+          const sr = scroller.getBoundingClientRect();
+          const lr = firstLine.getBoundingClientRect();
+          firstLineInView = lr.height > 0 && sr.height > 0 && lr.top >= sr.top - 1 && lr.bottom <= sr.bottom + 1;
+        }
+        resolve({
+          scrollTop: scroller?.scrollTop ?? -1,
+          firstLineInView,
+          atEnd: anchorText.includes("Draft ending line here"),
+        });
+      })))`,
+    );
+    expect(fromReadingState.scrollTop).toBe(0);
+    expect(fromReadingState.firstLineInView).toBe(true);
+    expect(fromReadingState.atEnd).toBe(false);
   }, 30_000);
 
   test("UX10, MK7, FL16, UX14, SC7, MK11, SH22: Atoms Explorer/List/Phone, task bullets, Inspector alignment, ⌘K Markdown, pointerdown ⌘⌫", async () => {
@@ -444,10 +519,16 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     await untilLaidOut(page, ".atoms-explorer");
 
     // UX10: with nothing selected in Explorer, right-hand pane shows the current folder ("My Atoms"), NOT an unselected first child.
-    const explorerInit = await page.evaluate<{ title: string; hasFrame: boolean }>(`(() => ({
-      title: document.querySelector(".explorer-content .explorer-title")?.textContent?.trim() ?? "",
-      hasFrame: document.querySelector('iframe[data-frame-state="shown"]') !== null,
-    }))()`);
+    let explorerInit = { title: "", hasFrame: false };
+    expect(
+      await waitUntil(async () => {
+        explorerInit = await page.evaluate<{ title: string; hasFrame: boolean }>(`(() => ({
+          title: document.querySelector(".explorer-content .explorer-title")?.textContent?.trim() ?? "",
+          hasFrame: document.querySelector('iframe[data-frame-state="shown"]') !== null,
+        }))()`);
+        return explorerInit.title.length > 0;
+      }),
+    ).toBe(true);
     expect(explorerInit.title).toContain("My Atoms");
     expect(explorerInit.title).not.toContain("Journal.md");
     expect(explorerInit.hasFrame).toBe(false);
@@ -460,25 +541,33 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(await page.until(`document.querySelector("dialog[open] .sheet-title") !== null`)).toBe(true);
     const atomsSheetTitle = await page.evaluate<string>(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() ?? ""`);
     expect(atomsSheetTitle).toBe("New file");
-    await page.press("Cancel");
+    expect(await page.press("Cancel")).toBe(true);
     expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
     // MK7 & UX10: open … options sheet on desktop -> separate Bin group + "Order by Last changed" + uniform row style & height across all groups.
-    await page.evaluate(`document.querySelector('button[aria-label="More"]')?.click()`);
+    expect(await page.until(`document.querySelector('button[aria-label="More"]') !== null`)).toBe(true);
+    await page.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
     expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
+    let desktopRowStyles = { colors: [] as string[], heights: [] as number[], hasActionClass: false, count: 0 };
+    expect(
+      await waitUntil(async () => {
+        desktopRowStyles = await page.evaluate<{ colors: string[]; heights: number[]; hasActionClass: boolean; count: number }>(`(() => {
+          const rows = [...document.querySelectorAll("dialog[open] .row")];
+          return {
+            colors: [...new Set(rows.map(r => getComputedStyle(r).color))],
+            heights: [...new Set(rows.map(r => Math.round(r.getBoundingClientRect().height)))],
+            hasActionClass: rows.some(r => r.classList.contains("action")),
+            count: rows.length,
+          };
+        })()`);
+        return desktopRowStyles.count >= 5 && desktopRowStyles.heights.every(h => h > 0);
+      }),
+    ).toBe(true);
     const optsText = await page.evaluate<string>(`document.querySelector("dialog[open]")?.textContent ?? ""`);
     expect(optsText).toContain("Order by Last changed");
     expect(optsText).toContain("Bin");
     const hasSeparateBinList = await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`);
     expect(hasSeparateBinList).toBe(true);
-    const desktopRowStyles = await page.evaluate<{ colors: string[]; heights: number[]; hasActionClass: boolean }>(`(() => {
-      const rows = [...document.querySelectorAll("dialog[open] .row")];
-      return {
-        colors: [...new Set(rows.map(r => getComputedStyle(r).color))],
-        heights: [...new Set(rows.map(r => Math.round(r.getBoundingClientRect().height)))],
-        hasActionClass: rows.some(r => r.classList.contains("action")),
-      };
-    })()`);
     expect(desktopRowStyles.hasActionClass).toBe(false);
     expect(desktopRowStyles.colors.length).toBe(1);
     expect(desktopRowStyles.heights.length).toBe(1);
@@ -486,12 +575,17 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
     // FL16 & SH22: click Tasks.md in Explorer -> check GFM task list has list-style-type: none in read AND split preview, and Tasks.md appears in Home Carry on!
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-tree [role='treeitem'], .explorer-row")].some(el => el.textContent.includes("Tasks.md"))`),
+      ),
+    ).toBe(true);
     await page.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem'], .explorer-row")].find(el => el.textContent.includes("Tasks.md")).click()`);
     expect(
       await waitUntil(async () => {
         const shown = await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`);
         if (!shown) return false;
-        return await evalInAppFrame<boolean>(page, `document.querySelector(".md-preview .md-check") !== null`);
+        return await evalInAppFrame<boolean>(page, `(() => { const items = [...document.querySelectorAll(".md-preview li")]; return items.some(li => li.querySelector(".md-check") !== null) && items.some(li => li.querySelector(".md-check") === null); })()`);
       }),
     ).toBe(true);
     const readListStyle = await evalInAppFrame<{ taskStyle: string; normalStyle: string }>(
@@ -510,7 +604,14 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(readListStyle.normalStyle).not.toBe("none");
 
     // FL16 also holds in Edit mode's live Markdown split preview.
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Edit" && !b.disabled)`),
+      ),
+    ).toBe(true);
+    const prevTasksReadSrc = await shownFrameSrc(page);
     await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Edit").click()`);
+    expect(await waitForNewShownFrame(page, prevTasksReadSrc)).toBe(true);
     expect(
       await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") !== null && document.querySelector(".md-preview .md-check") !== null`)),
     ).toBe(true);
@@ -522,42 +623,56 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       })()`,
     );
     expect(previewListStyle).toBe("none");
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Done" && !b.disabled)`),
+      ),
+    ).toBe(true);
+    const prevTasksEditSrc = await shownFrameSrc(page);
     await page.evaluate(`[...document.querySelectorAll(".explorer-bar button")].find(b => b.textContent.trim() === "Done").click()`);
+    expect(await waitForNewShownFrame(page, prevTasksEditSrc)).toBe(true);
     expect(
       await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") === null && document.querySelector(".md-preview .md-check") !== null`)),
     ).toBe(true);
 
     // UX14: open Info panel (ⓘ) -> verify "Info" heading text, .field-row dt, "More" text, and action row text share ONE exact left edge.
-    await page.evaluate(`document.querySelector('button[aria-label="About"]')?.click()`);
+    expect(await page.until(`document.querySelector('button[aria-label="About"]') !== null`)).toBe(true);
+    await page.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
     expect(await page.until(`document.querySelector(".inspector .field-row dt") !== null`)).toBe(true);
-    const edges = await page.evaluate<{ infoLeft: number; fieldLeft: number; moreLeft: number; actionLeft: number }>(`(() => {
-      const textLeft = el => {
-        if (!el) return -1;
-        const r = el.getBoundingClientRect();
-        const pl = parseFloat(getComputedStyle(el).paddingLeft) || 0;
-        return Math.round(r.left + pl);
-      };
-      const panel = document.querySelector(".atoms-info-pane .inspector, .inspector");
-      const infoH = [...panel.querySelectorAll(".section-heading, h2, h3")].find(el => el.textContent.trim() === "Info");
-      const dt = panel.querySelector(".field-row dt");
-      const moreBtn = [...panel.querySelectorAll("button")].find(el => el.textContent.trim() === "More");
-      const action = panel.querySelector(".row");
-      return {
-        infoLeft: textLeft(infoH),
-        fieldLeft: dt ? Math.round(dt.getBoundingClientRect().left) : -1,
-        moreLeft: textLeft(moreBtn),
-        actionLeft: textLeft(action),
-      };
-    })()`);
-    expect(edges.fieldLeft).toBeGreaterThan(0);
-    expect(edges.infoLeft).toBeGreaterThan(0);
-    expect(edges.moreLeft).toBeGreaterThan(0);
+    await untilLaidOut(page, ".inspector");
+    let edges = { infoLeft: -1, fieldLeft: -1, moreLeft: -1, actionLeft: -1 };
+    expect(
+      await waitUntil(async () => {
+        edges = await page.evaluate<{ infoLeft: number; fieldLeft: number; moreLeft: number; actionLeft: number }>(`(() => {
+          const textLeft = el => {
+            if (!el) return -1;
+            const r = el.getBoundingClientRect();
+            const pl = parseFloat(getComputedStyle(el).paddingLeft) || 0;
+            return Math.round(r.left + pl);
+          };
+          const panel = document.querySelector(".atoms-info-pane .inspector, .inspector");
+          if (!panel) return { infoLeft: -1, fieldLeft: -1, moreLeft: -1, actionLeft: -1 };
+          const infoH = [...panel.querySelectorAll(".section-heading, h2, h3")].find(el => el.textContent.trim() === "Info");
+          const dt = panel.querySelector(".field-row dt");
+          const moreBtn = [...panel.querySelectorAll("button")].find(el => el.textContent.trim() === "More");
+          const action = panel.querySelector(".row");
+          return {
+            infoLeft: textLeft(infoH),
+            fieldLeft: dt ? Math.round(dt.getBoundingClientRect().left) : -1,
+            moreLeft: textLeft(moreBtn),
+            actionLeft: textLeft(action),
+          };
+        })()`);
+        return edges.fieldLeft > 0 && edges.infoLeft > 0 && edges.moreLeft > 0;
+      }),
+    ).toBe(true);
     expect(Math.abs(edges.fieldLeft - edges.infoLeft)).toBeLessThanOrEqual(1);
     expect(Math.abs(edges.fieldLeft - edges.moreLeft)).toBeLessThanOrEqual(1);
     if (edges.actionLeft > 0) expect(Math.abs(edges.fieldLeft - edges.actionLeft)).toBeLessThanOrEqual(1);
 
     // SC7: open ⌘K and search "Tasks.md" -> shows "Markdown" (not "Document").
-    await page.evaluate(`document.querySelector('.side-search, button[aria-label^="Search"]')?.click()`);
+    expect(await page.until(`document.querySelector('.side-search, button[aria-label^="Search"]') !== null`)).toBe(true);
+    await page.evaluate(`document.querySelector('.side-search, button[aria-label^="Search"]').click()`);
     expect(await page.until(`document.querySelector('input[role="combobox"]') !== null`)).toBe(true);
     await page.evaluate(`(() => {
       const input = document.querySelector('input[role="combobox"]');
@@ -575,6 +690,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(await page.until(`document.querySelector('input[role="combobox"]') === null`)).toBe(true);
 
     // SH22 read verification: go Home and see Tasks.md in Carry on!
+    expect(await page.until(`[...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Home")`)).toBe(true);
     await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Home").click()`);
     expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
     expect(
@@ -587,7 +703,14 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     await page.go(`${origin}/atoms/${adaDir}`);
     expect(await page.until(`document.querySelector('button[aria-label="List"]') !== null`)).toBe(true);
     await page.evaluate(`document.querySelector('button[aria-label="List"]').click()`);
-    expect(await page.until(`document.querySelector(".atoms-list-pane") !== null && document.body.textContent.includes("QuickBin.md")`)).toBe(true);
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`(() => {
+          const row = [...document.querySelectorAll(".atoms-list-row")].find(r => r.textContent.includes("QuickBin.md"));
+          return row !== undefined && row.getBoundingClientRect().height > 0;
+        })()`),
+      ),
+    ).toBe(true);
 
     // Real pointer click on QuickBin.md row, then immediate platform Move-to-Bin shortcut (< 100 ms later).
     const rowPos = await page.evaluate<{ x: number; y: number }>(`(() => {
@@ -623,32 +746,39 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await page.go(`${origin}/atoms/${adaDir}`);
     expect(await page.until(`document.querySelector(".atoms-phone-list") !== null && document.querySelector('button[aria-label="More"]') !== null`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="More"]')?.click()`);
+    await page.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
     expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
     expect(await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`)).toBe(false);
     await page.evaluate(`document.querySelector('dialog[open] button[aria-label="Close"], dialog[open] .sheet-close')?.click() || document.querySelector("dialog[open]")?.close()`);
     expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
     await page.go(`${origin}/atoms/${subFolderId}`);
-    expect(await page.until(`document.body.textContent.includes("Inside.md")`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="More"]')?.click()`);
+    expect(await page.until(`document.body.textContent.includes("Inside.md") && document.querySelector('button[aria-label="More"]') !== null`)).toBe(true);
+    await page.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
     expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
     expect(await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`)).toBe(true);
     // Phone options sheet: Select, About, and Show system atoms all share one uniform row style and height.
-    const phoneRowStyles = await page.evaluate<{ colors: string[]; heights: number[]; hasActionClass: boolean; count: number }>(`(() => {
-      const rows = [...document.querySelectorAll("dialog[open] .row")];
-      return {
-        colors: [...new Set(rows.map(r => getComputedStyle(r).color))],
-        heights: [...new Set(rows.map(r => Math.round(r.getBoundingClientRect().height)))],
-        hasActionClass: rows.some(r => r.classList.contains("action")),
-        count: rows.length,
-      };
-    })()`);
+    let phoneRowStyles = { colors: [] as string[], heights: [] as number[], hasActionClass: false, count: 0 };
+    expect(
+      await waitUntil(async () => {
+        phoneRowStyles = await page.evaluate<{ colors: string[]; heights: number[]; hasActionClass: boolean; count: number }>(`(() => {
+          const rows = [...document.querySelectorAll("dialog[open] .row")];
+          return {
+            colors: [...new Set(rows.map(r => getComputedStyle(r).color))],
+            heights: [...new Set(rows.map(r => Math.round(r.getBoundingClientRect().height)))],
+            hasActionClass: rows.some(r => r.classList.contains("action")),
+            count: rows.length,
+          };
+        })()`);
+        return phoneRowStyles.count >= 7 && phoneRowStyles.heights.every(h => h > 0);
+      }),
+    ).toBe(true);
     expect(phoneRowStyles.count).toBeGreaterThanOrEqual(7);
     expect(phoneRowStyles.hasActionClass).toBe(false);
     expect(phoneRowStyles.colors.length).toBe(1);
     expect(phoneRowStyles.heights.length).toBe(1);
     await page.evaluate(`document.querySelector('dialog[open] button[aria-label="Close"], dialog[open] .sheet-close')?.click() || document.querySelector("dialog[open]")?.close()`);
+    expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
     // Restore desktop viewport for stale-build tests.
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -657,11 +787,12 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
   test("SH22: stale-build chunk 404 shows calm info Reload banner (signed in, signed out -> sign in, and while signed out); unsaved editor draft flushes before Reload (failure tone only on flush error); 401 signs out", async () => {
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await page.send("Network.enable");
+    let step3ProbeScriptId: string | null = null;
     try {
       // 1. Stale build on lazy view (Sites) while signed in: calm info tone + ONE Reload -> lands on /sites.
       simulatedUpgradeHash = null;
       await page.go(`${origin}/`);
-      expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
+      expect(await page.until(`document.querySelector("h1.home-title") !== null && [...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Sites")`)).toBe(true);
 
       simulatedUpgradeHash = "upg11111";
       await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
@@ -702,16 +833,21 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
           return await evalInAppFrame<boolean>(page, `document.querySelector(".md-preview") !== null`);
         }),
       ).toBe(true);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`[...document.querySelectorAll(".explorer-bar button")].some(b => b.textContent.trim() === "Edit" && !b.disabled)`),
+        ),
+      ).toBe(true);
       const prevReadSrc = await shownFrameSrc(page);
-      await page.press("Edit");
+      expect(await page.press("Edit")).toBe(true);
       expect(await waitForNewShownFrame(page, prevReadSrc)).toBe(true);
       expect(
-        await waitUntil(async () => evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") !== null`)),
+        await waitUntil(async () =>
+          evalInAppFrame<boolean>(page, `(() => { const cm = document.querySelector(".cm-content"); return cm !== null && cm.getBoundingClientRect().height > 0; })()`),
+        ),
       ).toBe(true);
 
       const uniqueText = "KEPT_BEFORE_UPDATE_RELOAD_98765";
-      simulatedUpgradeHash = "upg22222";
-      await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
       await evalInAppFrame(
         page,
         `(() => {
@@ -720,7 +856,16 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
           document.execCommand("insertText", false, ${JSON.stringify(uniqueText)});
         })()`,
       );
-      await page.evaluate(`document.querySelector('.side-search, button[aria-label^="Search"]')?.click()`);
+      // Confirm editor actually marked the buffer dirty before triggering the stale-build chunk failure.
+      expect(
+        await waitUntil(async () =>
+          evalInAppFrame<boolean>(page, `(() => { const b = [...document.querySelectorAll("button")].find(x => x.textContent.trim() === "Save"); return b != null && !b.disabled; })()`),
+        ),
+      ).toBe(true);
+      simulatedUpgradeHash = "upg22222";
+      await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
+      expect(await page.until(`document.querySelector('.side-search, button[aria-label^="Search"]') !== null`)).toBe(true);
+      await page.evaluate(`document.querySelector('.side-search, button[aria-label^="Search"]').click()`);
       expect(
         await waitUntil(async () =>
           page.evaluate<boolean>(`document.querySelector("[data-update-reload='1'] .banner.info") !== null && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
@@ -762,15 +907,121 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       expect(keptDraft).not.toBeNull();
       expect(keptDraft!.text).toContain(uniqueText);
 
-      // 3. Expired session (401) on chunk failure -> normal sign-in screen, NOT Reload!
-      await page.send("Network.setBlockedURLs", { urls: ["*/api/v1/watch*"] });
+      // 3. Expired session (401) on chunk failure -> normal sign-in screen, NOT Reload (even if server also updated)!
+      // Quiet the live watch socket (preventing both 4401 push and 1006 -> /api/v1/me reconnect polling)
+      // and track all window.fetch requests so we end the session ONLY after Home + background fetches settle completely.
+      const added = (await page.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const OrigWS = window.WebSocket;
+          window.WebSocket = class QuietWatchSocket extends EventTarget {
+            static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+            CONNECTING = 0; OPEN = 1; CLOSING = 2; CLOSED = 3;
+            readyState = 1;
+            bufferedAmount = 0;
+            extensions = "";
+            protocol = "";
+            binaryType = "blob";
+            onopen = null; onmessage = null; onerror = null; onclose = null;
+            constructor(url, protocols) {
+              if (String(url).includes("/api/v1/watch")) {
+                super();
+                this.url = String(url);
+                queueMicrotask(() => {
+                  const ev = new Event("open");
+                  if (typeof this.onopen === "function") this.onopen(ev);
+                  this.dispatchEvent(ev);
+                });
+                return;
+              }
+              return new OrigWS(url, protocols);
+            }
+            send() {}
+            close() { this.readyState = 3; }
+          };
+          const origFetch = window.fetch.bind(window);
+          window.__testInFlight = 0;
+          window.__testFetchDone = [];
+          window.__testMeCalls = [];
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            window.__testInFlight++;
+            try {
+              const res = await origFetch(input, init);
+              window.__testFetchDone.push({ url, status: res.status });
+              if (url.includes("/api/v1/me") && !url.includes("/api/v1/me/")) {
+                let guest = false;
+                try {
+                  const body = await res.clone().json();
+                  guest = body?.guest === true;
+                } catch {}
+                window.__testMeCalls.push({ status: res.status, guest });
+              }
+              return res;
+            } finally {
+              window.__testInFlight--;
+            }
+          };
+        })()`,
+      })) as { identifier: string };
+      step3ProbeScriptId = added.identifier;
+
+      simulatedUpgradeHash = null;
+      await page.send("Network.setBlockedURLs", { urls: [] });
       await page.go(`${origin}/`);
-      expect(await page.until(`document.querySelector("h1.home-title") !== null && [...document.querySelectorAll(".side-place")].some(b => b.textContent.includes("Waiting"))`)).toBe(true);
+      // Wait until Home content AND every initial background request (/api/v1/me, /api/v1/me/home, /api/v1/system/update) have completely finished.
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`(() => {
+            const hasTitle = document.querySelector("h1.home-title") !== null;
+            const hasCarryOn = document.querySelector("[data-home-part='carry-on']") !== null;
+            const hasWaiting = [...document.querySelectorAll(".side-place")].some(b => b.textContent.includes("Waiting"));
+            const done = window.__testFetchDone || [];
+            const homeDone = done.some(x => x.url.includes("/api/v1/me/home"));
+            const updateDone = done.some(x => x.url.includes("/api/v1/system/update"));
+            return hasTitle && hasCarryOn && hasWaiting && homeDone && updateDone && window.__testInFlight === 0;
+          })()`),
+        ),
+      ).toBe(true);
+
+      // End the session only after Home is quiescent; assert no stray request signed the page out before our click.
       await atom.kernel.transaction(tx => endAllOf(tx, adaId, "test ended"));
-      await page.send("Network.setBlockedURLs", { urls: ["*.js", "*/api/v1/watch*"] });
+      const preClick = await page.evaluate<{ hasSideBar: boolean; hasWaiting: boolean; inFlight: number; meCalls: number }>(`(() => {
+        performance.clearResourceTimings();
+        return {
+          hasSideBar: document.querySelector(".side-bar") !== null,
+          hasWaiting: [...document.querySelectorAll(".side-place")].some(b => b.textContent.includes("Waiting")),
+          inFlight: window.__testInFlight ?? -1,
+          meCalls: (window.__testMeCalls || []).length,
+        };
+      })()`);
+      expect(preClick.hasSideBar).toBe(true);
+      expect(preClick.hasWaiting).toBe(true);
+      expect(preClick.inFlight).toBe(0);
+
+      // An expired session on a refused lazy .js chunk MUST sign out (never Reload).
+      await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
       await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.includes("Waiting")).click()`);
       expect(await page.until(`document.querySelector(".side-bar") === null`)).toBe(true);
       expect(await page.evaluate<boolean>(`document.querySelector("[data-update-reload='1']") === null`)).toBe(true);
+
+      // Prove a .js chunk request was REALLY refused and that classifyChunkFailure() checked /api/v1/me after the click.
+      const step3Proof = await page.evaluate<{ refusedJs: string[]; newMeCalls: Array<{ status: number; guest: boolean }> }>(`(() => {
+        const refusedJs = performance
+          .getEntriesByType("resource")
+          .filter(r => r.name.endsWith(".js") && r.responseStatus === 0)
+          .map(r => r.name);
+        return {
+          refusedJs,
+          newMeCalls: (window.__testMeCalls || []).slice(${preClick.meCalls}),
+        };
+      })()`);
+      expect(step3Proof.refusedJs.length).toBeGreaterThan(0);
+      expect(step3Proof.newMeCalls.some(c => c.status === 401 || c.guest === true)).toBe(true);
+
+      // Clean up the step-3 new-document probe script before reloading Sign in and continuing to steps 4 & 5.
+      await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: step3ProbeScriptId });
+      step3ProbeScriptId = null;
+      simulatedUpgradeHash = null;
       await page.send("Network.setBlockedURLs", { urls: [] });
       expect(
         await waitUntil(async () =>
@@ -799,7 +1050,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
         set(p, ${JSON.stringify(ADA.password)});
         document.querySelector('button[type="submit"]').click();
       })()`);
-      expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
+      expect(await page.until(`document.querySelector("h1.home-title") !== null && [...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Atoms")`)).toBe(true);
       await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Atoms").click()`);
       expect(
         await waitUntil(async () =>
@@ -821,7 +1072,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       // Load entry shell while /api/v1/me is momentarily unreachable so the lazy SignIn chunk is not fetched yet.
       await page.send("Network.setBlockedURLs", { urls: ["*/api/v1/me*"] });
       await page.go(`${origin}/`);
-      expect(await page.until(`document.querySelector("main.unreached") !== null && document.body.textContent.includes("Try again")`)).toBe(true);
+      expect(await page.until(`document.querySelector("main.unreached") !== null && [...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Try again")`)).toBe(true);
       // Now simulate server upgrade while still signed out: unblock /api/v1/me, block lazy JS chunks, and retry -> SignIn chunk fails -> calm info Reload!
       simulatedUpgradeHash = "upg44444";
       await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
@@ -840,6 +1091,9 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
         ),
       ).toBe(true);
     } finally {
+      if (step3ProbeScriptId !== null) {
+        await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: step3ProbeScriptId }).catch(() => {});
+      }
       simulatedUpgradeHash = null;
       await page.send("Network.setBlockedURLs", { urls: [] }).catch(() => {});
     }
