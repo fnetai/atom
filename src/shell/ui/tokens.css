@@ -83,6 +83,7 @@
   --row-pad: 0.75rem;
   /* The sign of a view with nothing in it (UX15) */
   --icon-large: 3.5rem;
+  --icon: 1.375rem;
   --icon-small: 1.125rem;
 
   /* Space and shape */

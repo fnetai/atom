@@ -1,14 +1,15 @@
-// #297 (Part 6b): Chrome end-to-end tests for Home (`/`), First day, Phone tabs, and H1–H7 & H9:
-// - H1: identical left edge on First day and Normal day at 1280 and 1920
-// - H2: phone date & Search on one line at top with zero empty top bar
-// - H3: single "All activity" link (in Away heading when shown, quiet footer when absent)
-// - H4: true Waiting badge count (1..50 and 50+) without extra /me/asks fetch; rail fits "50+" unclipped
-// - H5: deadline times wrap cleanly on Waiting rows; Away timestamps sit on their own uncut line
-// - H6: equal heading height so desktop left & right cards align at the exact same y
-// - H7: truthful 30-day Bin consequence on delete rows ("It goes..." / "They go...") in normal tone,
-//       proof-required delete routes to /waiting/<id>, inline non-proof answer preserves row height & blocks
-//       double-tap from reaching the next row, concurrent elsewhere-answer settles calmly without jumping
-// - H9: live passive refresh buffered while pointer/finger is down and flushed after pointerup
+// #297 (Part 6b): Chrome end-to-end tests for Home (`/`), First day, Phone tabs (UX1, UX4, UX12, AS11, AG14, LV6, SH4):
+// - Left alignment: identical left edge on First day and Normal day at 1280 and 1920
+// - Phone header: date & Search on one line at top with zero empty top bar
+// - Activity entry: single "All activity" link (in Away heading when shown, quiet footer when absent)
+// - Waiting badge: true count (1..50 and 50+) without extra /me/asks fetch; rail fits "50+" unclipped
+// - Timestamps: deadline times wrap cleanly on Waiting rows; Away timestamps sit on their own uncut line
+// - Column alignment: equal heading height so desktop left & right cards align at the exact same y
+// - Inline Waiting (AG14, UX4): truthful 30-day Bin consequence on delete rows ("It goes..." / "They go...") in normal tone,
+//   contextual accessible labels on repeated buttons, proof-required delete routes to /waiting/<id>, inline non-proof answer
+//   preserves row height & keyboard focus (never dropping to document.body) and blocks double-tap from reaching the next row,
+//   concurrent elsewhere-answer settles calmly without jumping
+// - Pointer-down stability (LV6): live passive refresh buffered while pointer/finger is down and flushed after pointerup
 // - Navigation flows: New note -> Edit, Carry on draft -> Edit, Storage Unsaved drafts -> Carry on,
 //   Phone tabs (`Home · Waiting · Atoms · Sites · You`) + Phone You `Activity` row, per-part failure recovery.
 
@@ -110,8 +111,8 @@ afterAll(async () => {
   }
 });
 
-describe.skipIf(chrome === null)("Part 6b: Home in Chrome (First day, Normal/Full day, H1–H7, H9, Phone tabs)", () => {
-  test("First day -> Normal/Full day geometry (H1–H6), inline H7 & pointer-down H9, and navigation flows", async () => {
+describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11, AG14, LV6, SH4)", () => {
+  test("First day -> Normal/Full day geometry, inline AG14 & UX4 focus, pointer-down LV6 stability, and navigation flows", async () => {
     const p = page!;
     await resize(p, 1280, 860, false, "light");
     await p.go(`${origin}/`);
@@ -195,7 +196,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (First day, Normal/Ful
       moveHcs.push(String((r.data.held_call as { id: string }).id));
     }
 
-    // 6 away groups spaced 45 min apart -> 5 shown + "All activity" in heading only (H3).
+    // 6 away groups spaced 45 min apart -> 5 shown + "All activity" in heading only (UX12).
     for (let i = 0; i < 6; i++) {
       const atMs = now - (i + 1) * 45 * 60_000;
       await atom.kernel.recordAgentTrail({
@@ -218,9 +219,14 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (First day, Normal/Ful
       });
     }
 
-    // Check 1920 left edge matches First day (H1), then 1280 geometry (H1, H3, H4, H5, H6, H7 copy, SH4 <= 4 requests).
+    // Check 1920 left edge matches First day, then 1280 geometry, true Waiting badge,Bin copy, and SH4 <= 4 requests.
     await p.go(`${origin}/`);
-    expect(await p.until(`document.querySelectorAll('[data-home-part="waiting"] li').length === 3`)).toBe(true);
+    // Wait atomically for all 3 lazily-loaded sections (Waiting, Carry on, Away) to render before measuring geometry.
+    expect(
+      await p.until(
+        `document.querySelectorAll('[data-home-part="waiting"] li').length === 3 && document.querySelectorAll('[data-home-part="carry-on"] li').length === 6 && document.querySelectorAll('[data-home-part="away"] li').length === 5`,
+      ),
+    ).toBe(true);
     const normalLeftX1920 = await p.evaluate<number>(`Math.round(document.querySelector(".home-title").getBoundingClientRect().left)`);
     expect(normalLeftX1920).toBe(firstLeftX1920);
 
@@ -267,27 +273,69 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (First day, Normal/Ful
     expect(desktopCheck.awayCount).toBe(5);
     expect(desktopCheck.awayTimesCount).toBe(5);
 
-    // 3) Phone (390x844): H2 date & Search on one row, H5 wrapped deadline readable, Phone tabs + You Activity row.
+    // Leading-edge alignment: Bin consequence line and inline action buttons start at the exact x of `.ask-row-say`.
+    const align1280 = await p.evaluate<{ sayX: number; consX: number; btnX: number }>(`(() => {
+      const row = document.querySelector('[data-held-row="${delHc}"]');
+      return {
+        sayX: Math.round(row.querySelector(".ask-row-say").getBoundingClientRect().left),
+        consX: Math.round(row.querySelector(".home-held-consequence").getBoundingClientRect().left),
+        btnX: Math.round(row.querySelector(".home-held-actions .button").getBoundingClientRect().left),
+      };
+    })()`);
+    expect(Math.abs(align1280.consX - align1280.sayX)).toBeLessThanOrEqual(1);
+    expect(Math.abs(align1280.btnX - align1280.sayX)).toBeLessThanOrEqual(1);
+
+    // Tablet (834x1194): inline answer buttons stay >= 44 px tall and >= 12 px apart (UX3).
+    await resize(p, 834, 1194, false, "light");
+    const tabletBtns = await p.evaluate<{ h: number; gap: number }>(`(() => {
+      const btns = [...document.querySelectorAll('[data-held-row="${delHc}"] .home-held-actions .button')];
+      const r0 = btns[0].getBoundingClientRect();
+      const r1 = btns[1].getBoundingClientRect();
+      return { h: Math.round(r0.height), gap: Math.round(r1.left - r0.right) };
+    })()`);
+    expect(tabletBtns.h).toBeGreaterThanOrEqual(44);
+    expect(tabletBtns.gap).toBeGreaterThanOrEqual(12);
+
+    // 3) Phone (390x844): UX12 date & Search on one row, 44 px buttons, exact text edge alignment, Phone tabs + Phone Activity back button.
     await resize(p, 390, 844, true, "light");
-    const phoneCheck = await p.evaluate<{ searchSameRow: boolean; tabs: string[]; timesVisible: boolean }>(`(() => {
+    const phoneCheck = await p.evaluate<{ searchSameRow: boolean; tabs: string[]; timesVisible: boolean; btnH: number; sayX: number; consX: number; btnX: number }>(`(() => {
       const title = document.querySelector(".home-title").getBoundingClientRect();
       const search = document.querySelector('.home-title-row button[aria-label="Search"]').getBoundingClientRect();
       const times = [...document.querySelectorAll(".ask-row-time")];
+      const row = document.querySelector('[data-held-row="${delHc}"]');
       return {
         searchSameRow: Math.abs((title.top + title.height / 2) - (search.top + search.height / 2)) <= 8,
         tabs: [...document.querySelectorAll(".tab")].map(b => b.textContent.trim().replace(/^\\d+\\+?/, "")),
         timesVisible: times.length > 0 && times.every(t => t.scrollWidth <= t.clientWidth + 1),
+        btnH: Math.round(row.querySelector(".home-held-actions .button").getBoundingClientRect().height),
+        sayX: Math.round(row.querySelector(".ask-row-say").getBoundingClientRect().left),
+        consX: Math.round(row.querySelector(".home-held-consequence").getBoundingClientRect().left),
+        btnX: Math.round(row.querySelector(".home-held-actions .button").getBoundingClientRect().left),
       };
     })()`);
     expect(phoneCheck.searchSameRow).toBe(true);
     expect(phoneCheck.tabs).toEqual(["Home", "Waiting", "Atoms", "Sites", "You"]);
     expect(phoneCheck.timesVisible).toBe(true);
+    expect(phoneCheck.btnH).toBeGreaterThanOrEqual(44);
+    expect(Math.abs(phoneCheck.consX - phoneCheck.sayX)).toBeLessThanOrEqual(1);
+    expect(Math.abs(phoneCheck.btnX - phoneCheck.sayX)).toBeLessThanOrEqual(1);
 
-    // Phone You -> Activity row opens /activity.
+    // Phone Home -> "All activity" -> Activity has top-left back button labeled "Home" returning to "/".
+    await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "All activity").click()`);
+    expect(await p.until(`location.pathname.startsWith("/activity") && document.querySelector(".top-bar .back")?.textContent?.includes("Home")`)).toBe(true);
+    await p.evaluate(`document.querySelector(".top-bar .back").click()`);
+    expect(await p.until(`location.pathname === "/" && document.querySelector(".home-title") !== null`)).toBe(true);
+
+    // Phone You -> Activity row -> Activity has top-left back button labeled "You" returning to "/you".
     await p.evaluate(`[...document.querySelectorAll(".tab")].find(b => b.textContent.includes("You")).click()`);
     expect(await p.until(`document.querySelector('[data-you-activity="1"]') !== null`)).toBe(true);
     await p.evaluate(`document.querySelector('[data-you-activity="1"]').click()`);
-    expect(await p.until(`location.pathname.startsWith("/activity")`)).toBe(true);
+    expect(await p.until(`location.pathname.startsWith("/activity") && document.querySelector(".top-bar .back")?.textContent?.includes("You")`)).toBe(true);
+    await p.evaluate(`document.querySelector(".top-bar .back").click()`);
+    expect(await p.until(`location.pathname === "/you"`)).toBe(true);
+    // Direct URL visit to /activity on phone also shows "You" as its top-left back button.
+    await p.go(`${origin}/activity`);
+    expect(await p.until(`location.pathname === "/activity" && document.querySelector(".top-bar .back")?.textContent?.includes("You")`)).toBe(true);
 
     // 4) Settings › Storage -> Unsaved drafts "Carry on" links back to Home, and clicking the draft opens Edit mode!
     await resize(p, 1280, 860, false, "light");
@@ -296,82 +344,186 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (First day, Normal/Ful
     await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Carry on").click()`);
     expect(await p.until(`location.pathname === "/" && document.querySelector('[data-carry-id="${notes[0]}"]') !== null`)).toBe(true);
 
-    // 5) H7: Proof-required delete button on Home opens /waiting/<delHc>; non-proof Move locks row height in place
-    // so rapid double-tap cannot hit the next row; concurrent elsewhere-answer settles calmly without jumping.
+    // 5) AG14 & UX4: contextual button labels, proof-required delete opens /waiting/<delHc>, real mouse double-clicks
+    // on rows 1, 2, and 3 (at 60 ms, 150 ms, 300 ms) answer strictly ONE call on the server without shifting neighbours,
+    // keyboard Enter moves focus to the replacement row button (never body or an answer button), and held-refresh
+    // concurrent elsewhere-answer settles pinned at its exact slot without jumping.
     expect(await p.until(`document.querySelector('[data-held-row="${delHc}"] .button.danger') !== null`)).toBe(true);
+    const delBtnLabels = await p.evaluate<{ primary: string; secondary: string }>(`(() => {
+      const row = document.querySelector('[data-held-row="${delHc}"]');
+      return {
+        primary: row.querySelector(".button.danger")?.getAttribute("aria-label") ?? "",
+        secondary: row.querySelector(".button.plain")?.getAttribute("aria-label") ?? "",
+      };
+    })()`);
+    expect(delBtnLabels.primary).toContain("wants to delete");
+    expect(delBtnLabels.secondary).toContain("Don’t Allow:");
     await p.evaluate(`document.querySelector('[data-held-row="${delHc}"] .button.danger').click()`);
     expect(await p.until(`location.pathname === "/waiting/${delHc}" && document.querySelector(".held-consequence")?.textContent?.trim() === "They go to the Bin for 30 days."`)).toBe(true);
 
-    // Return to Home and answer moveHcs[0] inline -> row locks height in place with "Allowed." (zero buttons for a double-tap to hit).
-    await p.go(`${origin}/`);
-    expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[0]}"]') !== null`)).toBe(true);
-    const beforeH = await p.evaluate<number>(`document.querySelector('[data-held-row="${moveHcs[0]}"]').offsetHeight`);
-    await p.evaluate(`document.querySelector('[data-held-row="${moveHcs[0]}"] .button.primary').click()`);
-    expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[0]}"][data-held-settled="1"]')?.textContent?.includes("Allowed.")`)).toBe(true);
-    const settledState = await p.evaluate<{ h: number; buttons: number }>(`(() => {
-      const row = document.querySelector('[data-held-row="${moveHcs[0]}"]');
-      return { h: row.offsetHeight, buttons: row.querySelectorAll("button").length };
-    })()`);
-    expect(settledState.h).toBeGreaterThanOrEqual(beforeH - 2);
-    expect(settledState.buttons).toBe(0);
-    // After the 650ms settle window, the answered row clears cleanly and next waiting item slides in.
-    expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[0]}"]') === null`)).toBe(true);
+    // Clear the proof-required delete via API and seed 5 fresh non-proof moves (A..E) so rows 1, 2, 3 are all non-proof moves.
+    expect((await apiReq("POST", `/api/v1/held-calls/${delHc}/answer`, { cookie: adaCookie, guard: adaGuard, body: { answer: "refuse" } })).status).toBe(200);
+    const moveE = await mk(adaDir, "Move-E.md");
+    const rE = await apiReq("POST", `/api/v1/atoms/${moveE}/move`, { bearer: agKey, body: { parent_id: archiveDir } });
+    expect(rE.status).toBe(202);
+    moveHcs.push(String((rE.data.held_call as { id: string }).id));
+    expect(moveHcs.length).toBe(5);
 
-    // Concurrent answer elsewhere on moveHcs[1] BEFORE user clicks its inline button -> calm in-place settled status without jumping!
-    expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[1]}"]') !== null`)).toBe(true);
-    const concurrentAns = await apiReq("POST", `/api/v1/held-calls/${moveHcs[1]}/answer`, {
+    const mouseClickAt = async (x: number, y: number) => {
+      await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+      await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+    };
+    const waitingCountOnServer = async () => ((await apiReq("GET", "/api/v1/me/asks", { cookie: adaCookie })).data.asks as unknown[]).length;
+
+    await p.go(`${origin}/`);
+    expect(await p.until(`document.querySelectorAll('[data-home-part="waiting"] li').length === 3`)).toBe(true);
+    expect(await waitingCountOnServer()).toBe(5);
+
+    // Double-click ROW 2 (index 1: moveHcs[1]) 60 ms apart with real mouse events -> strictly 1 call answered, row 1 stays untouched at top!
+    const beforeRow2 = await p.evaluate<{ row0Top: number; row1Top: number; x: number; y: number }>(`(() => {
+      const rows = [...document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]')];
+      const btn = rows[1].querySelector(".button.primary").getBoundingClientRect();
+      return {
+        row0Top: Math.round(rows[0].getBoundingClientRect().top),
+        row1Top: Math.round(rows[1].getBoundingClientRect().top),
+        x: Math.round(btn.left + btn.width / 2),
+        y: Math.round(btn.top + btn.height / 2),
+      };
+    })()`);
+    await mouseClickAt(beforeRow2.x, beforeRow2.y);
+    // timer-wait: simulate rapid 60 ms human double-tap on row 2's Move button
+    await Bun.sleep(60);
+    await mouseClickAt(beforeRow2.x, beforeRow2.y);
+    expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[1]}"][data-held-settled="1"]')?.textContent?.includes("Allowed.")`)).toBe(true);
+    // Settled row 2 stays pinned at index 1 (never jumps to index 0) and row 1 stays at exact same Y!
+    const whileSettledRow2 = await p.evaluate<{ ids: string[]; row0Top: number; row1Top: number; settledButtons: number }>(`(() => {
+      const rows = [...document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]')];
+      return {
+        ids: rows.map(r => r.getAttribute("data-held-row")),
+        row0Top: Math.round(rows[0].getBoundingClientRect().top),
+        row1Top: Math.round(rows[1].getBoundingClientRect().top),
+        settledButtons: rows[1].querySelectorAll("button").length,
+      };
+    })()`);
+    expect(whileSettledRow2.ids[0]).toBe(moveHcs[0]);
+    expect(whileSettledRow2.ids[1]).toBe(moveHcs[1]);
+    expect(Math.abs(whileSettledRow2.row0Top - beforeRow2.row0Top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(whileSettledRow2.row1Top - beforeRow2.row1Top)).toBeLessThanOrEqual(1);
+    expect(whileSettledRow2.settledButtons).toBe(0);
+    // Wait for settle window to finish and verify on server strictly 1 call was answered (4 remain)!
+    expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[1]}"]') === null`)).toBe(true);
+    expect(await waitingCountOnServer()).toBe(4);
+
+    // Double-click ROW 1 (index 0: moveHcs[0]) 150 ms apart -> strictly 1 call answered (3 remain)!
+    const row1Coords = await p.evaluate<{ x: number; y: number }>(`(() => {
+      const btn = document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]')[0].querySelector(".button.primary").getBoundingClientRect();
+      return { x: Math.round(btn.left + btn.width / 2), y: Math.round(btn.top + btn.height / 2) };
+    })()`);
+    await mouseClickAt(row1Coords.x, row1Coords.y);
+    // timer-wait: simulate 150 ms double-tap on row 1's Move button
+    await Bun.sleep(150);
+    await mouseClickAt(row1Coords.x, row1Coords.y);
+    expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[0]}"][data-held-settled="1"]') !== null`)).toBe(true);
+    expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[0]}"]') === null`)).toBe(true);
+    expect(await waitingCountOnServer()).toBe(3);
+
+    // Double-click ROW 3 (index 2: moveHcs[4]) 300 ms apart -> strictly 1 call answered (2 remain)!
+    expect(await p.until(`document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]').length === 3`)).toBe(true);
+    const row3Coords = await p.evaluate<{ id: string; x: number; y: number }>(`(() => {
+      const rows = [...document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]')];
+      const btn = rows[2].querySelector(".button.primary").getBoundingClientRect();
+      return { id: rows[2].getAttribute("data-held-row"), x: Math.round(btn.left + btn.width / 2), y: Math.round(btn.top + btn.height / 2) };
+    })()`);
+    await mouseClickAt(row3Coords.x, row3Coords.y);
+    // timer-wait: simulate 300 ms double-tap on row 3's Move button
+    await Bun.sleep(300);
+    await mouseClickAt(row3Coords.x, row3Coords.y);
+    expect(await p.until(`document.querySelector('[data-held-row="${row3Coords.id}"][data-held-settled="1"]') !== null`)).toBe(true);
+    expect(await p.until(`document.querySelector('[data-held-row="${row3Coords.id}"]') === null`)).toBe(true);
+    expect(await waitingCountOnServer()).toBe(2);
+
+    // Keyboard Enter on row 1 (moveHcs[2]) -> focus recovers to replacement row button (moveHcs[3]'s `.row.ask-row`, NEVER body or answer button)!
+    expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[2]}"] .button.primary') !== null`)).toBe(true);
+    await p.evaluate(`document.querySelector('[data-held-row="${moveHcs[2]}"] .button.primary').focus()`);
+    await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+    await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[2]}"]') === null && document.activeElement?.matches?.('button.row.ask-row[data-live-id="${moveHcs[3]}"]')`)).toBe(true);
+
+    // Concurrent answer elsewhere on moveHcs[3] with passive Home refresh held so the check ALWAYS runs (never skipped)!
+    await p.evaluate(`(() => {
+      const orig = window.fetch.bind(window);
+      window.__holdHome = true;
+      window.__unholdHome = () => { window.__holdHome = false; window.fetch = orig; };
+      window.fetch = (input, init) => {
+        const url = typeof input === "string" ? input : String(input);
+        const passive = init?.headers?.["x-atom-passive"] === "1" || init?.headers?.["X-Atom-Passive"] === "1";
+        if (window.__holdHome && url.includes("/api/v1/me/home") && passive) {
+          return new Promise(() => {});
+        }
+        return orig(input, init);
+      };
+    })()`);
+    const concurrentAns = await apiReq("POST", `/api/v1/held-calls/${moveHcs[3]}/answer`, {
       cookie: adaCookie,
       guard: adaGuard,
       body: { answer: "refuse" },
     });
     expect(concurrentAns.status).toBe(200);
-    // Immediately click inline Move on moveHcs[1] (if live refresh hasn't removed it yet) OR verify live update:
-    const stillVisible = await p.evaluate<boolean>(`document.querySelector('[data-held-row="${moveHcs[1]}"] .button.primary') !== null`);
-    if (stillVisible) {
-      await p.evaluate(`document.querySelector('[data-held-row="${moveHcs[1]}"] .button.primary').click()`);
-      expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[1]}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.")`)).toBe(true);
-      await p.evaluate(`document.querySelector('[data-held-row="${moveHcs[1]}"] button').click()`);
-    }
+    await p.evaluate(`document.querySelector('[data-held-row="${moveHcs[3]}"] .button.primary').click()`);
+    expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[3]}"][data-held-settled="1"]')?.textContent?.includes("This request is no longer waiting.")`)).toBe(true);
+    await p.evaluate(`window.__unholdHome()`);
+    await p.evaluate(`document.querySelector('[data-held-row="${moveHcs[3]}"] button').click()`);
+    expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[3]}"]') === null`)).toBe(true);
 
-    // 6) H9: While pointerdown is active on Home, a live directory rename does NOT mutate rows until pointerup!
+    // 6) Live updates on Home for nested atoms (rename + Bin move without reload) + pointer-down stability (LV6)!
+    const subFolder = await mk(adaDir, "Projects", "atom.folder");
+    const nestedNote = await mk(subFolder, "Nested-Plan.md");
+    const nestedBinNote = await mk(subFolder, "Nested-Drop.md");
+    const tNest = Date.now();
+    await atom.kernel.recordOpened([
+      { userId: adaId, atomId: nestedNote, at: tNest + 5000 },
+      { userId: adaId, atomId: nestedBinNote, at: tNest + 4000 },
+    ]);
+    await p.go(`${origin}/`);
+    expect(await p.until(`document.querySelector('[data-carry-id="${nestedNote}"] .row-title')?.textContent?.trim() === "Nested-Plan.md" && document.querySelector('[data-carry-id="${nestedBinNote}"]') !== null`)).toBe(true);
+
+    // Rename nested atom -> Home updates live without reload!
+    expect((await apiReq("PATCH", `/api/v1/atoms/${nestedNote}`, { cookie: adaCookie, guard: adaGuard, body: { doc: { name: "Nested-Plan-v2.md", type: "atom.file.markdown", text: "# v2\n" } } })).status).toBe(200);
+    expect(await p.until(`document.querySelector('[data-carry-id="${nestedNote}"] .row-title')?.textContent?.trim() === "Nested-Plan-v2.md"`)).toBe(true);
+    // Move second nested atom to Bin -> disappears live from Home without reload!
+    expect((await apiReq("DELETE", `/api/v1/atoms/${nestedBinNote}?bin=required`, { cookie: adaCookie, guard: adaGuard })).status).toBe(200);
+    expect(await p.until(`document.querySelector('[data-carry-id="${nestedBinNote}"]') === null`)).toBe(true);
+
+    // Pointer-down deferral: while pointerdown is held, a live rename does NOT mutate rows until pointerup!
     await p.evaluate(`window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`);
-    const curN1 = await apiReq("GET", `/api/v1/atoms/${notes[0]}`, { cookie: adaCookie });
-    expect(curN1.status).toBe(200);
-    const ren = await apiReq("PATCH", `/api/v1/atoms/${notes[0]}`, {
-      cookie: adaCookie,
-      guard: adaGuard,
-      body: { doc: { name: "Note-1-Renamed.md", type: "atom.file.markdown", text: "# Note-1.md\n" } },
-    });
-    expect(ren.status).toBe(200);
+    expect((await apiReq("PATCH", `/api/v1/atoms/${nestedNote}`, { cookie: adaCookie, guard: adaGuard, body: { doc: { name: "Nested-Plan-v3.md", type: "atom.file.markdown", text: "# v3\n" } } })).status).toBe(200);
     // timer-wait: allow WebSocket live notice + passive /api/v1/me/home fetch to arrive while pointerdown is held
     await Bun.sleep(600);
-    expect(await p.evaluate<string>(`document.querySelector('[data-carry-id="${notes[0]}"] .row-title')?.textContent?.trim() ?? ""`)).toBe("Note-1.md");
+    expect(await p.evaluate<string>(`document.querySelector('[data-carry-id="${nestedNote}"] .row-title')?.textContent?.trim() ?? ""`)).toBe("Nested-Plan-v2.md");
     await p.evaluate(`window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }))`);
-    expect(await p.until(`document.querySelector('[data-carry-id="${notes[0]}"] .row-title')?.textContent?.trim() === "Note-1-Renamed.md"`)).toBe(true);
+    expect(await p.until(`document.querySelector('[data-carry-id="${nestedNote}"] .row-title')?.textContent?.trim() === "Nested-Plan-v3.md"`)).toBe(true);
 
-    // 7) Per-part failure: Waiting fails with failure banner + Try again while Carry on & Away still render cleanly!
-    await p.evaluate(`(() => {
-      const orig = window.fetch.bind(window);
-      window.__failOnce = true;
-      window.fetch = async (input, init) => {
-        const res = await orig(input, init);
-        const url = typeof input === "string" ? input : String(input);
-        if (window.__failOnce && url.includes("/api/v1/me/home")) {
-          window.__failOnce = false;
-          const data = await res.clone().json();
-          data.waiting = { asks: [], more: false, count: 0, count_more: false, error: "Could not load waiting requests." };
-          return new Response(JSON.stringify(data), { status: 200, headers: { "content-type": "application/json" } });
-        }
-        return res;
-      };
-    })()`);
-    // Trigger a refresh via clicking Home in sidebar or reloading? Re-trigger via navigating away & back so fetch interceptor stays installed!
-    await p.evaluate(`document.querySelectorAll(".side-place")[3].click()`); // Sites
-    expect(await p.until(`location.pathname === "/sites"`)).toBe(true);
-    await p.evaluate(`document.querySelectorAll(".side-place")[0].click()`); // Home
-    expect(await p.until(`document.querySelector('[data-home-part="waiting"] .banner.failure') !== null && document.querySelectorAll('[data-home-part="carry-on"] li').length === 6 && document.querySelectorAll('[data-home-part="away"] li').length === 5`)).toBe(true);
-    // Click Try again on Waiting -> recovers cleanly!
+    // 7) Blocked lazy scripts: Waiting and Away render their section headings ("All activity" intact) + "Try again", and recover once unblocked!
+    const moveF = await mk(adaDir, "Move-F.md");
+    expect((await apiReq("POST", `/api/v1/atoms/${moveF}/move`, { bearer: agKey, body: { parent_id: archiveDir } })).status).toBe(202);
+    await p.send("Network.enable");
+    await p.send("Network.setBlockedURLs", { urls: ["*home-waiting*", "*home-away*"] });
+    try {
+      await p.go(`${origin}/`);
+      expect(
+        await p.until(
+          `document.querySelector('[data-home-part="waiting"] .section-heading')?.textContent === "Waiting for you" && document.querySelector('[data-home-part="waiting"] .banner.failure') !== null && document.querySelector('[data-home-part="away"] .section-heading')?.textContent === "While you were away" && document.querySelector('[data-home-part="away"] .banner.failure') !== null && document.querySelector('[data-home-part="away"] .section-action')?.textContent === "All activity"`,
+        ),
+      ).toBe(true);
+    } finally {
+      await p.send("Network.setBlockedURLs", { urls: [] });
+    }
     await p.evaluate(`document.querySelector('[data-home-part="waiting"] .banner-action').click()`);
-    expect(await p.until(`document.querySelector('[data-home-part="waiting"] .banner.failure') === null && document.querySelectorAll('[data-home-part="waiting"] li').length >= 1`)).toBe(true);
+    await p.evaluate(`document.querySelector('[data-home-part="away"] .banner-action').click()`);
+    expect(
+      await p.until(
+        `document.querySelector('[data-home-part="waiting"] .banner.failure') === null && document.querySelectorAll('[data-home-part="waiting"] li').length >= 1 && document.querySelector('[data-home-part="away"] .banner.failure') === null && document.querySelectorAll('[data-home-part="away"] li').length >= 1`,
+      ),
+    ).toBe(true);
   }, 60_000);
 });

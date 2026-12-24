@@ -337,7 +337,7 @@ afterAll(async () => {
 });
 
 describe("Activity in the shell (AC8 to AC12)", () => {
-  test("AC8 AC9 navigation parity, phone Home [Search] [Avatar] -> /you, ⌘K, non-admin empty, and ARIA SegmentedControl light & dark", async () => {
+  test("AC8 AC9 navigation parity, phone TabBar -> You -> Activity, ⌘K, non-admin empty, and ARIA SegmentedControl light & dark", async () => {
     if (!page) return;
 
     // 1. Plain non-admin (0 runs, 0 triggers): whole Activity empty, NO scope bar, NO Filter button, /activity/processes -> silent /activity.
@@ -379,31 +379,31 @@ describe("Activity in the shell (AC8 to AC12)", () => {
     const viewerTabs = await page.evaluate<string[]>(`[...document.querySelectorAll('[role="tab"]')].map(t => t.textContent.trim())`);
     expect(viewerTabs).toEqual(["Runs", "Triggers"]);
 
-    // 3. Phone (390x844): 5-place TabBar (`Home · Waiting · Atoms · Sites · Activity`), Home TopBar `[Search] [Avatar]` -> `/you` + `‹ Home`.
+    // 3. Phone (390x844): 5-place TabBar (`Home · Waiting · Atoms · Sites · You`), Home Search button on date row, You -> Activity -> `‹ You`.
     await resize(page, 390, 844, true, "light");
     await page.go(`${origin}/`);
     expect(await page.until(`document.querySelector(".tab-bar") && document.querySelector(".home-title")`)).toBe(true);
-    expect(await untilLaidOut(page, ".top-bar-end .avatar.compact")).toBe(true);
-    const phoneState = await page.evaluate<{ tabs: string[]; topEnd: string[]; avatarSize: number }>(`(() => {
+    expect(await untilLaidOut(page, '.home-title-row button[aria-label="Search"]')).toBe(true);
+    const phoneState = await page.evaluate<{ tabs: string[]; hasSearch: boolean; hasAvatar: boolean }>(`(() => {
       const tabs = [...document.querySelectorAll(".tab-bar .tab")].map(b => b.textContent.trim());
-      const topBtns = [...document.querySelectorAll(".top-bar-end button")];
-      const av = document.querySelector(".top-bar-end .avatar.compact");
       return {
         tabs,
-        topEnd: topBtns.map(b => b.getAttribute("aria-label") || ""),
-        avatarSize: av ? Math.round(av.getBoundingClientRect().width) : 0,
+        hasSearch: !!document.querySelector('.home-title-row button[aria-label="Search"]'),
+        hasAvatar: !!document.querySelector(".top-bar-end .avatar.compact"),
       };
     })()`);
-    expect(phoneState.tabs).toEqual(["Home", "Waiting", "Atoms", "Sites", "Activity"]);
-    expect(phoneState.topEnd).toEqual(["Search", `You, ${VIEWER.name}`]);
-    expect(phoneState.avatarSize).toBe(32);
+    expect(phoneState.tabs).toEqual(["Home", "Waiting", "Atoms", "Sites", "You"]);
+    expect(phoneState.hasSearch).toBe(true);
+    expect(phoneState.hasAvatar).toBe(false);
 
-    // Tap Avatar -> /you with ‹ Home back button and TabBar visible with no aria-current="page".
-    await page.evaluate(`document.querySelector('.top-bar-end button[aria-label^="You"]').click()`);
-    expect(await page.until(`location.pathname === "/you" && document.querySelector(".you")`)).toBe(true);
-    expect(await page.evaluate<boolean>(`!!document.querySelector('.top-bar .back[aria-label="Back to Home"]') && !!document.querySelector(".tab-bar") && !document.querySelector('.tab-bar [aria-current="page"]')`)).toBe(true);
+    // Tap You tab -> /you -> open Activity -> phone TopBar has `‹ You` back button returning to /you.
+    await page.evaluate(`[...document.querySelectorAll(".tab-bar .tab")].find(b => b.textContent.trim() === "You").click()`);
+    expect(await page.until(`location.pathname === "/you" && !!document.querySelector('[data-you-activity="1"]')`)).toBe(true);
+    expect(await page.evaluate<boolean>(`document.querySelector('.tab-bar [aria-current="page"]')?.textContent?.trim() === "You"`)).toBe(true);
+    await page.evaluate(`document.querySelector('[data-you-activity="1"]').click()`);
+    expect(await page.until(`location.pathname === "/activity" && !!document.querySelector('.top-bar .back[aria-label="Back to You"]')`)).toBe(true);
     await page.evaluate(`document.querySelector('.top-bar .back').click()`);
-    expect(await page.until(`location.pathname === "/" && document.querySelector(".home-title")`)).toBe(true);
+    expect(await page.until(`location.pathname === "/you" && !!document.querySelector('[data-you-activity="1"]')`)).toBe(true);
 
     // 4. Admin on desktop (1280x800), light & dark: 4-segment SegmentedControl ARIA + keyboard navigation (focus stays on tab!) + --ground/--raised contrast.
     await resize(page, 1280, 800, false, "dark");

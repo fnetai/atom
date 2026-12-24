@@ -3582,8 +3582,11 @@ export class PostgresKernel implements Kernel {
     nowMs: number,
     limit = 500,
   ): Promise<{ entries: AgentTrailLightEntry[]; truncated: boolean }> {
+    if (!Number.isFinite(sinceMs)) throw new AtomError("input.invalid", "sinceMs: must be a finite number");
+    if (!Number.isFinite(nowMs)) throw new AtomError("input.invalid", "nowMs: must be a finite number");
+    if (!Number.isFinite(limit)) throw new AtomError("input.invalid", "limit: must be a finite number");
     const cap = Math.max(1, Math.min(1_000, Math.floor(limit)));
-    const cutoff = nowMs - AGENT_TRAIL_RETENTION_MS;
+    const cutoff = Math.floor(nowMs) - AGENT_TRAIL_RETENTION_MS;
     const floor = Math.max(Math.floor(sinceMs), cutoff + 1);
     const id = text(ownerId, "owner_id");
     const rows = await pg<any[]>`

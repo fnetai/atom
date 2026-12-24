@@ -7,7 +7,6 @@
 // items are never counted or hinted.
 
 import { AtomError, type Id, type JsonObject } from "../../../contract/model";
-import { agentOf } from "../agents/kept";
 import { out } from "../atoms";
 import { directoryOf } from "../directory";
 import { listAsksInTx, type Asking } from "../runs/asks";
@@ -40,6 +39,7 @@ export interface HomeAwayGroup {
   verb: "created" | "changed" | "moved";
   at: string;
   count: number;
+  count_more?: boolean;
   sample: HomeAwayAtom[];
 }
 
@@ -159,36 +159,36 @@ export function getMyHome(at: Asking): Handler {
         }
       }
 
-      // 3. Collect all candidate atom IDs (from Carry on + Away trail) and agent IDs for one batched metadata+permission pass.
+      // 3. Collect all candidate atom IDs (from Carry on + Away trail) for one batched metadata+permission pass.
       const candidateAtomIds = new Set<Id>();
       for (const id of carryByAtom.keys()) candidateAtomIds.add(id);
-      const agentIds = new Set<Id>();
       for (const e of trailRes.entries) {
         candidateAtomIds.add(e.atomId);
-        agentIds.add(e.agentId);
       }
 
       const atomIdList = [...candidateAtomIds];
       const ownerAgentsFolderPromise =
         agentsRoot !== null ? tx.childPlace(agentsRoot.id, asker.user) : Promise.resolve(null);
 
-      const [placesMap, permsMap, canCreate, dirChildProbe, ownerAgentsFolder, agentEntries] = await Promise.all([
+      const [placesMap, permsMap, canCreate, dirChildProbe, ownerAgentsFolder] = await Promise.all([
         atomIdList.length > 0 ? tx.places(atomIdList) : Promise.resolve(new Map()),
         atomIdList.length > 0 ? tx.canMany(asker.user, ["atom.get"], atomIdList) : Promise.resolve(new Map()),
         ownDir !== null ? tx.can(asker.user, "atom.create", ownDir.id) : Promise.resolve(false),
         ownDir !== null ? tx.placesOfChildren(ownDir.id, 1) : Promise.resolve([]),
         ownerAgentsFolderPromise,
-        Promise.all([...agentIds].map(async id => [id, await agentOf(tx, id)] as const)),
       ]);
+
+      // AG1 caps live agents per owner at 32; one bounded read resolves both `hasAgent` and all live agent names.
       const agentNames = new Map<Id, string>();
-      for (const [id, found] of agentEntries) {
-        if (found !== null && found.owner.id === asker.user && typeof found.agent.doc.label === "string" && found.agent.doc.label !== "") {
-          agentNames.set(id, found.agent.doc.label);
+      const ownerAgents =
+        ownerAgentsFolder !== null ? (await tx.children(ownerAgentsFolder.id, { limit: 64 })).atoms : [];
+      for (const agentAtom of ownerAgents) {
+        if (typeof agentAtom.doc.label === "string" && agentAtom.doc.label !== "") {
+          agentNames.set(agentAtom.id, agentAtom.doc.label);
         }
       }
 
-      const hasAgent =
-        ownerAgentsFolder !== null && (await tx.placesOfChildren(ownerAgentsFolder.id, 1)).length > 0;
+      const hasAgent = ownerAgents.length > 0;
       const dirEmpty = ownDir === null || dirChildProbe.length === 0;
 
       // Helper: live readable check (exists in live `atom` -> excludes permanent deletes & Bin, holds `atom.get`, outside W14 secret folders).
@@ -236,7 +236,7 @@ export function getMyHome(at: Asking): Handler {
         });
       }
 
-      // Build While you were away groups (grouped by agent & 30-min proximity window, <= 5 groups,
+      // Build While you were away groups (grouped per agent within a 30-min proximity window, <= 5 groups,
       // every named atom checked against live permissions & live existence).
       interface WorkingGroup {
         agentId: Id;
@@ -246,30 +246,33 @@ export function getMyHome(at: Asking): Handler {
         kinds: Set<string>;
         atomIds: Set<Id>;
         sample: HomeAwayAtom[];
+        countMore: boolean;
       }
       const groups: WorkingGroup[] = [];
       let awayMore = false;
+      let brokeEarly = false;
 
       for (const e of trailRes.entries) {
         const atom = await resolveReadableAtom(e.atomId);
         if (atom === null) continue;
-        const lastGroup = groups.at(-1);
-        const sameGroup =
-          lastGroup !== undefined &&
-          lastGroup.agentId === e.agentId &&
-          lastGroup.oldestAtMs - e.atMs <= HOME_AWAY_GROUP_GAP_MS;
-        if (sameGroup) {
-          lastGroup.oldestAtMs = Math.min(lastGroup.oldestAtMs, e.atMs);
-          lastGroup.kinds.add(e.kind);
-          if (!lastGroup.atomIds.has(atom.id)) {
-            lastGroup.atomIds.add(atom.id);
-            if (lastGroup.sample.length < 2) lastGroup.sample.push(atom);
-          }
-        } else {
-          if (groups.length >= HOME_AWAY_LIMIT) {
-            awayMore = true;
+        // Merge into the newest group of the same agent within 30 minutes (not only the last group,
+        // so two agents working concurrently stay cleanly grouped instead of fragmenting into single lines).
+        let targetGroup: WorkingGroup | undefined;
+        for (let i = groups.length - 1; i >= 0; i--) {
+          const g = groups[i]!;
+          if (g.agentId === e.agentId) {
+            if (g.oldestAtMs - e.atMs <= HOME_AWAY_GROUP_GAP_MS) targetGroup = g;
             break;
           }
+        }
+        if (targetGroup !== undefined) {
+          targetGroup.oldestAtMs = Math.min(targetGroup.oldestAtMs, e.atMs);
+          targetGroup.kinds.add(e.kind);
+          if (!targetGroup.atomIds.has(atom.id)) {
+            targetGroup.atomIds.add(atom.id);
+            if (targetGroup.sample.length < 2) targetGroup.sample.push(atom);
+          }
+        } else if (groups.length < HOME_AWAY_LIMIT) {
           groups.push({
             agentId: e.agentId,
             agentName: agentNames.get(e.agentId) ?? "An agent",
@@ -278,11 +281,29 @@ export function getMyHome(at: Asking): Handler {
             kinds: new Set([e.kind]),
             atomIds: new Set([atom.id]),
             sample: [atom],
+            countMore: false,
           });
+        } else {
+          awayMore = true;
+          // Once every existing group's 30-minute window has closed, no later row can merge into them.
+          const oldestOpen = groups.reduce((min, g) => Math.min(min, g.oldestAtMs), Infinity);
+          if (oldestOpen - e.atMs > HOME_AWAY_GROUP_GAP_MS) {
+            brokeEarly = true;
+            break;
+          }
         }
       }
-      if (!awayMore && trailRes.truncated && groups.length >= HOME_AWAY_LIMIT) {
+      if (trailRes.truncated && !brokeEarly && groups.length > 0) {
         awayMore = true;
+        const oldestScannedMs = trailRes.entries.at(-1)!.atMs;
+        let markedAny = false;
+        for (const g of groups) {
+          if (g.oldestAtMs - oldestScannedMs <= HOME_AWAY_GROUP_GAP_MS) {
+            g.countMore = true;
+            markedAny = true;
+          }
+        }
+        if (!markedAny) groups.at(-1)!.countMore = true;
       }
 
       const awayGroups: HomeAwayGroup[] = groups.map(g => {
@@ -297,6 +318,7 @@ export function getMyHome(at: Asking): Handler {
           verb,
           at: g.at,
           count: g.atomIds.size,
+          ...(g.countMore ? { count_more: true } : {}),
           sample: g.sample,
         };
       });

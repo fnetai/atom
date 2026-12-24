@@ -15,7 +15,7 @@
   margin: 0;
 }
 
-/* H2: phone scrolled bar floats only once the heading scrolls out of view (zero empty space at top). */
+/* UX12: phone scrolled bar floats only once the heading scrolls out of view (zero empty space at top). */
 .home-phone-bar {
   position: fixed;
   top: 0;

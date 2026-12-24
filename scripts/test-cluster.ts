@@ -47,7 +47,7 @@ async function main(): Promise<void> {
   const testTargets =
     extraArgs.length > 0
       ? extraArgs
-      : ["src/kernel/postgres.test.ts", "src/server/bin-copy.test.ts", "src/server/part6a-server.test.ts", "src/server/cluster.test.ts", "scripts/cluster/rehearsal.test.ts"];
+      : ["src/kernel/postgres.test.ts", "src/server/bin-copy.test.ts", "src/server/part6a-server.test.ts", "src/server/part6b-home.test.ts", "src/server/cluster.test.ts", "scripts/cluster/rehearsal.test.ts"];
 
   // Allow reusing an explicitly provided PostgreSQL URL if the caller already has one running.
   if (process.env.AVIOOS_TEST_POSTGRES && process.env.AVIOOS_TEST_POSTGRES.trim() !== "") {

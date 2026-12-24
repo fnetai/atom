@@ -1,4 +1,4 @@
-/* Part 6b (H7): Home inline held-call Waiting rows. Lazily loaded only when Waiting has items. */
+/* Part 6b (AG14, UX3, UX4): Home inline held-call Waiting rows. Lazily loaded only when Waiting has items. */
 
 .home-held-item {
   display: flex;
@@ -12,10 +12,10 @@
   border-top: var(--hairline) solid var(--line);
 }
 
-/* H7: truthful 30-day Bin consequence line matching /waiting/<id> wording and calm tone. */
+/* Truthful 30-day Bin consequence line aligned to the exact leading edge of `.row-text`. */
 .home-held-consequence {
-  margin: 0;
-  padding: 0 var(--space-4) var(--space-2) calc(var(--space-4) + var(--icon-small) + var(--space-3));
+  margin-block: 0 var(--space-2);
+  margin-inline: calc(var(--space-4) + var(--icon) + var(--space-3)) var(--space-4);
   font-size: var(--text-small);
   color: var(--soft);
 }
@@ -24,17 +24,30 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
-  padding: 0 var(--space-4) var(--space-3) calc(var(--space-4) + var(--icon-small) + var(--space-3));
+  gap: var(--space-3);
+  padding-block: 0 var(--space-3);
+  padding-inline: calc(var(--space-4) + var(--icon) + var(--space-3)) var(--space-4);
 }
 
+/* UX3: full 44 px touch targets on phones and tablets; tightened only on desktop fine pointers. */
 .home-held-actions .button {
-  min-height: var(--toolbar-control);
-  padding: var(--space-1) var(--space-3);
+  min-height: var(--touch);
+  padding: var(--space-2) var(--space-4);
   font-size: var(--text-control);
 }
 
-/* H7: calm in-place status after inline answer or concurrent elsewhere-answer (preserves row height). */
+@media (min-width: 68.75em) and (hover: hover) and (pointer: fine) {
+  .home-held-actions {
+    gap: var(--space-2);
+  }
+
+  .home-held-actions .button {
+    min-height: var(--toolbar-control);
+    padding: var(--space-1) var(--space-3);
+  }
+}
+
+/* Calm in-place status after inline answer or concurrent elsewhere-answer (preserves row height). */
 .home-held-settled {
   flex: 1 1 auto;
   display: flex;
@@ -44,6 +57,15 @@
   padding: var(--space-3) var(--space-4);
   color: var(--soft);
   font-size: var(--text-small);
+}
+
+.home-held-settled:focus {
+  outline: none;
+}
+
+.home-held-settled:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
 }
 
 .home-held-settled.failure {
@@ -56,6 +78,12 @@
 
 .home-held-settled .button.quiet {
   padding-inline: var(--space-2);
-  min-height: var(--toolbar-control);
+  min-height: var(--touch);
   font-size: var(--text-small);
+}
+
+@media (min-width: 68.75em) and (hover: hover) and (pointer: fine) {
+  .home-held-settled .button.quiet {
+    min-height: var(--toolbar-control);
+  }
 }

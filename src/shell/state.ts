@@ -117,6 +117,8 @@ export const youAgentTitle = signal<string | null>(null);
 export const youEntry = signal<YouEntryId | null>(null);
 /** Part 6a: selected entry under Settings (`/settings/<entry>`), null on `/settings`. */
 export const settingsEntry = signal<SettingsEntryId | null>(null);
+/** Part 6b: atom IDs currently named on Home (Carry on + Away samples, <= 16) watched for live rename/Bin updates. */
+export const homeWatchedAtomIds = signal<string[]>([]);
 /** Part 6a: requests ListDetail to move keyboard focus to the active entry after reload or Back. */
 export const pendingFocusListDetail = signal(false);
 /** Part 6a: quiet update dot on Settings (administrators only while an update waits). */
@@ -251,6 +253,7 @@ export function forget(): void {
   embeddedExplorerActive.value = false;
   pendingFocusChosen.value = false;
   pendingFocusViewBtn.value = null;
+  homeWatchedAtomIds.value = [];
   pendingOpenMode.value = null;
   frameInteracted = false;
   watchedFolderIds.value = [];

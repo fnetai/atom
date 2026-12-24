@@ -462,6 +462,7 @@ export async function listAsksInTx(
   let scanned = 0;
   let totalCount = 0;
   let countMore = false;
+  let pageFull = false;
   let lastScanned: AskCursor | null = null;
   let lastMatched: AskCursor | null = null;
   let nextCursor: AskCursor | null = null;
@@ -483,7 +484,8 @@ export async function listAsksInTx(
     if (takeHeld) {
       heldIdx++;
       scanned++;
-      if (asks.length === limit) {
+      if (pageFull || asks.length === limit) {
+        pageFull = true;
         if (nextCursor === null) nextCursor = lastMatched;
         if (countLimit === undefined) break;
         totalCount++;
@@ -503,13 +505,15 @@ export async function listAsksInTx(
       const item = await formatHeldAskItem(tx, asker, atom, doc, nextHeld!.agentName, deleteBudget, secretIds);
       const itemBytes = Buffer.byteLength(JSON.stringify(item));
       if (asks.length > 0 && bytes + itemBytes > PAGE_BYTES) {
-        nextCursor = lastMatched;
+        pageFull = true;
+        if (nextCursor === null) nextCursor = lastMatched;
         if (countLimit === undefined) break;
         totalCount++;
         if (totalCount > countLimit) {
           countMore = true;
           break;
         }
+        lastScanned = nextHeldCur;
         continue;
       }
       bytes += itemBytes;
@@ -552,8 +556,9 @@ export async function listAsksInTx(
       continue;
     }
 
-    // We already have `limit` matched asks; this next match proves more exist!
-    if (asks.length === limit) {
+    // We already filled the page (`limit` or `PAGE_BYTES`); this next match proves more exist!
+    if (pageFull || asks.length === limit) {
+      pageFull = true;
       if (nextCursor === null) nextCursor = lastMatched;
       if (countLimit === undefined) break;
       totalCount++;
@@ -579,13 +584,15 @@ export async function listAsksInTx(
     const item = await formatAskItem(tx, asker, full, ownDir, secrets);
     const itemBytes = Buffer.byteLength(JSON.stringify(item));
     if (asks.length > 0 && bytes + itemBytes > PAGE_BYTES) {
-      nextCursor = lastMatched;
+      pageFull = true;
+      if (nextCursor === null) nextCursor = lastMatched;
       if (countLimit === undefined) break;
       totalCount++;
       if (totalCount > countLimit) {
         countMore = true;
         break;
       }
+      lastScanned = oneCur;
       continue;
     }
     bytes += itemBytes;
@@ -634,7 +641,7 @@ export function listAsks(at: Asking): Handler {
     }
 
     const body = await at.kernel.reading(tx => listAsksInTx(tx, at, asker, { limit, after, aboutFilter }));
-    return answer(body);
+    return answer({ asks: body.asks, next: body.next });
   };
 }
 

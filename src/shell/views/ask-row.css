@@ -27,7 +27,7 @@
   overflow-wrap: anywhere;
   font-weight: 500;
 }
-/* H5: deadline / timing on something asking for an answer must never be truncated: wrap cleanly onto a second line. */
+/* AS12: deadline / timing on something asking for an answer must never be truncated: wrap cleanly onto a second line. */
 .ask-row .row-detail {
   white-space: normal;
   overflow: visible;

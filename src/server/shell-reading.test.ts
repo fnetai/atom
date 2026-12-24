@@ -199,7 +199,7 @@ describe.skipIf(chrome === null)("the shell's second reading (UX12, UX15, UX16, 
     try {
       await visit("root", "/");
       expect(await page!.until(`document.querySelector(".home-title")`)).toBe(true);
-      // H2: on a phone, date and Search share one row at top (no empty 60px top bar above the date).
+      // UX12: on a phone, date and Search share one row at top (no empty 60px top bar above the date).
       expect(await page!.evaluate<boolean>(`!document.querySelector(".main .top-bar") && !!document.querySelector('.home-title-row button[aria-label="Search"]')`)).toBe(true);
       // Apps now live in Settings › Apps (SH7): letter tiles on --tile / --on-tile.
       await visit("root", "/settings/apps");

@@ -1,4 +1,4 @@
-// Part 6b (UX1, UX12, AS11, AG14, SH4): Home — today's date, New note & Connect an agent,
+// Part 6b (UX1, UX12, AS11, AG14, SH4, LV6): Home — today's date, New note & Connect an agent,
 // Waiting for you (lazy), Carry on (up to 6, unsaved drafts winning), While you were away (lazy),
 // and a lazily loaded First day welcome when everything is brand new.
 
@@ -12,7 +12,7 @@ import { NETWORK_FAILED } from "../common-words";
 import { isFolder } from "../kinds";
 import { onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
 import { remoteSignOut } from "../session";
-import { me, openFind, pendingOpenMode } from "../state";
+import { homeWatchedAtomIds, me, openFind, pendingOpenMode } from "../state";
 import { Banner, Button, Chevron, DocumentIcon, FolderIcon, IconButton, List, LiveBanner, Pane, SearchIcon, Section, TopBar, Waiting } from "../ui/components";
 import { ensureCss } from "../ui/css";
 import { sideBar } from "../ui/layout";
@@ -35,21 +35,16 @@ interface HomeCarryOnItem {
 }
 
 interface HomePayload {
-  waiting: { asks: WaitingItem[]; more: boolean; count?: number; count_more?: boolean; error?: string };
-  carry_on: { items: HomeCarryOnItem[]; more: boolean; error?: string };
-  away: { groups: HomeAwayGroup[]; more: boolean; error?: string };
+  waiting: { asks: WaitingItem[]; more: boolean; count?: number; count_more?: boolean };
+  carry_on: { items: HomeCarryOnItem[]; more: boolean };
+  away: { groups: HomeAwayGroup[]; more: boolean };
   start: { can_create: boolean; has_agent: boolean };
   first_day: boolean;
 }
 
-type PartStatus = "loading" | "loaded" | "failed";
-type HomePartName = "waiting" | "carry_on" | "away";
-
 interface CarryOnPartState {
-  status: PartStatus;
   items: HomeCarryOnItem[];
   more: boolean;
-  error: string | null;
 }
 
 /** Today's date formatted in the shell's English locale with the browser's regional order. */
@@ -74,6 +69,29 @@ let cachedWaiting: WaitingComp | null = null;
 let cachedAway: AwayComp | null = null;
 let cachedSheets: SheetsComp | null = null;
 
+function useLazyPart<T>(need: boolean, initial: T | null, load: () => Promise<T>): [T | null, boolean, () => void] {
+  const [view, setView] = useState<T | null>(() => initial);
+  const [failed, setFailed] = useState(false);
+  const [tries, setTries] = useState(0);
+  useEffect(() => {
+    if (!need || view !== null) return;
+    let gone = false;
+    setFailed(false);
+    void load().then(
+      comp => {
+        if (!gone) setView(() => comp);
+      },
+      () => {
+        if (!gone) setFailed(true);
+      },
+    );
+    return () => {
+      gone = true;
+    };
+  }, [need, view, tries]);
+  return [view, failed, () => setTries(n => n + 1)];
+}
+
 export function Home() {
   const waitingRef = useRef<HTMLDivElement>(null);
   const carryRef = useRef<HTMLDivElement>(null);
@@ -82,14 +100,15 @@ export function Home() {
   const prevWaitingHeight = useRef<number | null>(null);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
+  const everReadyRef = useRef(false);
 
-  // H9: never reorder or drop rows while a pointer or finger is down; buffer passive refreshes until pointerup.
+  // LV6: never reorder or drop rows while a pointer or finger is down; buffer passive refreshes until pointerup.
   const pointerDownRef = useRef(false);
   const pendingPayloadRef = useRef<HomePayload | null>(null);
 
-  const [waitingPart, setWaitingPart] = useState<HomeWaitingPart>({ status: "loading", asks: [], more: false, error: null });
-  const [carryOnPart, setCarryOnPart] = useState<CarryOnPartState>({ status: "loading", items: [], more: false, error: null });
-  const [awayPart, setAwayPart] = useState<HomeAwayPart>({ status: "loading", groups: [], more: false, error: null });
+  const [waitingPart, setWaitingPart] = useState<HomeWaitingPart>({ asks: [], more: false });
+  const [carryOnPart, setCarryOnPart] = useState<CarryOnPartState>({ items: [], more: false });
+  const [awayPart, setAwayPart] = useState<HomeAwayPart>({ groups: [], more: false });
   const [startInfo, setStartInfo] = useState<{ can_create: boolean; has_agent: boolean }>({ can_create: false, has_agent: false });
   const [firstDay, setFirstDay] = useState(false);
   const [homeError, setHomeError] = useState<string | null>(null);
@@ -97,10 +116,6 @@ export function Home() {
   const [sheet, setSheet] = useState<"note" | "agent" | null>(null);
   const [sheetErr, setSheetErr] = useState<string | null>(null);
   const [scrolled, setScrolled] = useState(false);
-
-  const [FirstDayView, setFirstDayView] = useState<FirstDayComp | null>(() => cachedFirstDay);
-  const [WaitingView, setWaitingView] = useState<WaitingComp | null>(() => cachedWaiting);
-  const [AwayView, setAwayView] = useState<AwayComp | null>(() => cachedAway);
   const [SheetsView, setSheetsView] = useState<SheetsComp | null>(() => cachedSheets);
 
   const [recState, setRecState] = useState<{
@@ -119,26 +134,27 @@ export function Home() {
     setStartInfo(d.start);
     setFirstDay(Boolean(d.first_day));
 
-    if (d.waiting.error) {
-      setWaitingPart({ status: "failed", asks: [], more: false, error: d.waiting.error });
-    } else {
-      setWaitingPart({ status: "loaded", asks: d.waiting.asks, more: d.waiting.more, error: null });
-      if (asksList.value === null) {
-        const badgeCount = typeof d.waiting.count === "number" ? d.waiting.count : d.waiting.asks.length;
-        homeWaitingHint.value = { count: badgeCount, more: d.waiting.count_more === true };
+    setWaitingPart({ asks: d.waiting.asks, more: d.waiting.more });
+    if (asksList.value === null) {
+      const badgeCount = typeof d.waiting.count === "number" ? d.waiting.count : d.waiting.asks.length;
+      homeWaitingHint.value = { count: badgeCount, more: d.waiting.count_more === true };
+    }
+    setCarryOnPart({ items: d.carry_on.items, more: d.carry_on.more });
+    setAwayPart({ groups: d.away.groups, more: d.away.more });
+
+    // Watch all atoms currently named on Home (<= 6 Carry on + <= 10 Away samples) so nested renames/Bin moves update live.
+    const named: string[] = [];
+    for (const item of d.carry_on.items) {
+      if (!named.includes(item.id)) named.push(item.id);
+    }
+    for (const group of d.away.groups) {
+      for (const a of group.sample) {
+        if (!named.includes(a.id)) named.push(a.id);
       }
     }
-
-    if (d.carry_on.error) {
-      setCarryOnPart({ status: "failed", items: [], more: false, error: d.carry_on.error });
-    } else {
-      setCarryOnPart({ status: "loaded", items: d.carry_on.items, more: d.carry_on.more, error: null });
-    }
-
-    if (d.away.error) {
-      setAwayPart({ status: "failed", groups: [], more: false, error: d.away.error });
-    } else {
-      setAwayPart({ status: "loaded", groups: d.away.groups, more: d.away.more, error: null });
+    const prevWatched = homeWatchedAtomIds.value;
+    if (named.length !== prevWatched.length || named.some((id, i) => prevWatched[i] !== id)) {
+      homeWatchedAtomIds.value = named;
     }
   }, []);
 
@@ -158,7 +174,7 @@ export function Home() {
     const onUp = () => {
       if (!pointerDownRef.current) return;
       pointerDownRef.current = false;
-      // Defer flush to a macrotask so any click dispatched after pointerup hits the exact row tapped (H9).
+      // Defer flush to a macrotask so any click dispatched after pointerup hits the exact row tapped (LV6).
       setTimeout(() => flushPendingPayload(), 0);
     };
     window.addEventListener("pointerdown", onDown, true);
@@ -166,16 +182,17 @@ export function Home() {
     window.addEventListener("pointercancel", onUp, true);
     return () => {
       mountedRef.current = false;
+      homeWatchedAtomIds.value = [];
       window.removeEventListener("pointerdown", onDown, true);
       window.removeEventListener("pointerup", onUp, true);
       window.removeEventListener("pointercancel", onUp, true);
     };
   }, [flushPendingPayload]);
 
-  const fetchHome = useCallback(async (passive: boolean, retryOnly?: HomePartName) => {
+  const fetchHome = useCallback(async (passive: boolean) => {
     const who = me.value?.id;
     if (!who) return;
-    if (!passive && retryOnly === undefined) setHomeError(null);
+    if (!passive) setHomeError(null);
     const res = await api<HomePayload>(`/api/v1/me/home?since=${localSinceMs()}`, passive ? { passive: true } : {});
     if (!mountedRef.current || me.value?.id !== who) return;
     if (!res.ok || res.data === null) {
@@ -191,10 +208,7 @@ export function Home() {
         if (!mountedRef.current || me.value?.id !== who) return;
         msg = said(code);
       }
-      if (retryOnly === "waiting") setWaitingPart(prev => ({ ...prev, status: "failed", error: msg }));
-      else if (retryOnly === "carry_on") setCarryOnPart(prev => ({ ...prev, status: "failed", error: msg }));
-      else if (retryOnly === "away") setAwayPart(prev => ({ ...prev, status: "failed", error: msg }));
-      else if (!loadedOnce) setHomeError(msg);
+      if (!loadedOnce) setHomeError(msg);
       return;
     }
 
@@ -231,11 +245,15 @@ export function Home() {
     }
 
     const unsubNotice = onLiveNotice(ev => {
-      const relevant =
-        ev.kind === "reset" ||
-        Boolean(ev.asks) ||
-        Boolean(ev.activity) ||
-        (directory !== null && (ev.atoms?.includes(directory) ?? false));
+      if (ev.kind === "reset") {
+        scheduleRefresh("home", () => fetchHome(true));
+        return;
+      }
+      const watched = homeWatchedAtomIds.value;
+      const atomHit =
+        ev.atoms !== undefined &&
+        ev.atoms.some(id => (directory !== null && id === directory) || watched.includes(id));
+      const relevant = Boolean(ev.asks) || Boolean(ev.activity) || atomHit;
       if (!relevant) return;
       scheduleRefresh("home", () => fetchHome(true));
     });
@@ -243,64 +261,42 @@ export function Home() {
       if (!reconnect) return;
       scheduleRefresh("home", () => fetchHome(true));
     });
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        scheduleRefresh("home", () => fetchHome(true));
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       gone = true;
       unsubNotice();
       unsubReconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [directory]);
 
   const showFirstDay =
     loadedOnce &&
     firstDay &&
-    waitingPart.status === "loaded" &&
     waitingPart.asks.length === 0 &&
-    carryOnPart.status === "loaded" &&
     carryOnPart.items.length === 0 &&
-    awayPart.status === "loaded" &&
     awayPart.groups.length === 0;
 
-  const showWaiting = !showFirstDay && (waitingPart.status === "failed" || waitingPart.asks.length > 0);
-  const showCarryOn = !showFirstDay && (carryOnPart.status === "failed" || carryOnPart.items.length > 0);
-  const showAway = !showFirstDay && (awayPart.status === "failed" || awayPart.groups.length > 0);
+  const showWaiting = !showFirstDay && waitingPart.asks.length > 0;
+  const showCarryOn = !showFirstDay && carryOnPart.items.length > 0;
+  const showAway = !showFirstDay && awayPart.groups.length > 0;
   const showEmptyDay = loadedOnce && homeError === null && !showFirstDay && !showWaiting && !showCarryOn && !showAway;
 
   // Lazy-load section views only when needed (SH4: keeps Home entry <= 150 KiB in compiled binary).
-  useEffect(() => {
-    if (!firstDay || cachedFirstDay !== null) return;
-    let gone = false;
-    void Promise.all([import("./home-first"), ensureCss(homeFirstCss)]).then(([m]) => {
-      cachedFirstDay = m.HomeFirstDay;
-      if (!gone && mountedRef.current) setFirstDayView(() => m.HomeFirstDay);
-    });
-    return () => {
-      gone = true;
-    };
-  }, [firstDay]);
-
-  useEffect(() => {
-    if (!showWaiting || cachedWaiting !== null) return;
-    let gone = false;
-    void Promise.all([import("./home-waiting"), ensureCss(homeWaitingCss, askRowCss)]).then(([m]) => {
-      cachedWaiting = m.HomeWaitingSection;
-      if (!gone && mountedRef.current) setWaitingView(() => m.HomeWaitingSection);
-    });
-    return () => {
-      gone = true;
-    };
-  }, [showWaiting]);
-
-  useEffect(() => {
-    if (!showAway || cachedAway !== null) return;
-    let gone = false;
-    void Promise.all([import("./home-away"), ensureCss(homeAwayCss)]).then(([m]) => {
-      cachedAway = m.HomeAwaySection;
-      if (!gone && mountedRef.current) setAwayView(() => m.HomeAwaySection);
-    });
-    return () => {
-      gone = true;
-    };
-  }, [showAway]);
+  const [FirstDayView, firstDayFailed, retryFirstDay] = useLazyPart(firstDay, cachedFirstDay, () =>
+    Promise.all([import("./home-first"), ensureCss(homeFirstCss)]).then(([m]) => (cachedFirstDay = m.HomeFirstDay)),
+  );
+  const [WaitingView, waitingFailed, retryWaiting] = useLazyPart(showWaiting, cachedWaiting, () =>
+    Promise.all([import("./home-waiting"), ensureCss(homeWaitingCss, askRowCss)]).then(([m]) => (cachedWaiting = m.HomeWaitingSection)),
+  );
+  const [AwayView, awayFailed, retryAway] = useLazyPart(showAway, cachedAway, () =>
+    Promise.all([import("./home-away"), ensureCss(homeAwayCss)]).then(([m]) => (cachedAway = m.HomeAwaySection)),
+  );
 
   const openSheet = (kind: "note" | "agent") => {
     if (kind === "note" && directory === null) return;
@@ -324,7 +320,7 @@ export function Home() {
     );
   };
 
-  // On a phone the floating scrolled bar appears only once the large date heading scrolls out of view (H2).
+  // On a phone the floating scrolled bar appears only once the large date heading scrolls out of view (UX12).
   useEffect(() => {
     const title = titleRef.current;
     if (!title || typeof IntersectionObserver === "undefined") return;
@@ -335,7 +331,18 @@ export function Home() {
 
   const title = todayTitle();
   const wide = sideBar.value;
-  const ready = loadedOnce || homeError !== null;
+  // Wait for every lazy section the first payload needs (or its load failure) so Carry on never jumps on first paint,
+  // then latch ready so live arrivals on a scrolled Home anchor smoothly without unmounting the page (AS14).
+  const partsReady =
+    homeError !== null ||
+    (loadedOnce &&
+      (showFirstDay
+        ? FirstDayView !== null || firstDayFailed
+        : (!showWaiting || WaitingView !== null || waitingFailed) && (!showAway || AwayView !== null || awayFailed)));
+  if (partsReady) everReadyRef.current = true;
+  const ready = everReadyRef.current || partsReady;
+
+  const openActivity = (tab: "runs" | "agents") => go({ place: "activity", tab, id: null }, {}, true, !wide ? "down" : null);
 
   // LV6: recover focus independently within each Home section.
   useListFocus(waitingRef, waitingPart.asks.map(waitingId));
@@ -357,7 +364,7 @@ export function Home() {
       if (pane) pane.scrollBy(0, h - prev);
       else window.scrollBy(0, h - prev);
     }
-  }, [ready, waitingSig, waitingPart.more, waitingPart.status, WaitingView !== null]);
+  }, [ready, waitingSig, waitingPart.more, WaitingView !== null, waitingFailed]);
 
   const dropWaitingLocal = useCallback((id: string) => {
     setWaitingPart(prev => ({ ...prev, asks: prev.asks.filter(a => waitingId(a) !== id) }));
@@ -392,7 +399,7 @@ export function Home() {
                 </IconButton>
               ) : null}
             </div>
-            {loadedOnce && !showFirstDay ? (
+            {ready && homeError === null && !showFirstDay ? (
               <div class="home-actions">
                 {startInfo.can_create && directory !== null ? (
                   <Button kind="primary" onClick={() => openSheet("note")}>
@@ -430,10 +437,12 @@ export function Home() {
                 canCreate={startInfo.can_create && directory !== null}
                 onWriteNote={() => openSheet("note")}
                 onConnectAgent={() => openSheet("agent")}
-                onAllActivity={() => go({ place: "activity", tab: "runs", id: null })}
+                onAllActivity={() => openActivity("runs")}
               />
             ) : (
-              <Waiting />
+              <Banner tone="failure" action={{ label: "Try again", onClick: retryFirstDay }}>
+                {NETWORK_FAILED}
+              </Banner>
             )
           ) : (
             <div class="home-columns">
@@ -445,10 +454,19 @@ export function Home() {
                       directory={directory}
                       waitingRef={waitingRef}
                       pointerDownRef={pointerDownRef}
-                      onRetry={() => void fetchHome(false, "waiting")}
                       onRefresh={() => scheduleRefresh("home", () => fetchHome(true))}
                       onDropLocal={dropWaitingLocal}
                     />
+                  ) : showWaiting && waitingFailed ? (
+                    <Section
+                      id="waiting-heading"
+                      title="Waiting for you"
+                      action={waitingPart.more ? { label: "See all", onClick: () => go({ place: "waiting", id: null }) } : undefined}
+                    >
+                      <Banner tone="failure" action={{ label: "Try again", onClick: retryWaiting }}>
+                        {NETWORK_FAILED}
+                      </Banner>
+                    </Section>
                   ) : null}
                 </div>
 
@@ -459,50 +477,44 @@ export function Home() {
                       title="Carry on"
                       action={carryOnPart.more && directory !== null ? { label: "See all", onClick: () => go({ place: "atoms", id: directory }) } : undefined}
                     >
-                      {carryOnPart.status === "failed" ? (
-                        <Banner tone="failure" action={{ label: "Try again", onClick: () => void fetchHome(false, "carry_on") }}>
-                          {carryOnPart.error ?? NETWORK_FAILED}
-                        </Banner>
-                      ) : (
-                        <List labelledby="carry-on-heading" inset>
-                          {carryOnPart.items.map(item => {
-                            const folder = isFolder({ id: item.id, name: item.name, type: item.type });
-                            const when = saidWhen(item.at);
-                            return (
-                              <li class="row-item" key={item.id}>
-                                <button
-                                  class="row"
-                                  type="button"
-                                  data-live-id={`carry:${item.id}`}
-                                  data-carry-id={item.id}
-                                  onClick={() => {
-                                    if (item.kind === "draft") {
-                                      pendingOpenMode.value = { id: item.id, mode: "edit" };
-                                    }
-                                    go({ place: "atoms", id: item.id });
-                                  }}
-                                >
-                                  {folder ? <FolderIcon /> : <DocumentIcon />}
-                                  <span class="row-text">
-                                    <span class="row-title">{iso(item.name)}</span>
-                                    <span class="row-detail">
-                                      {item.kind === "draft" ? (
-                                        <>
-                                          <span class="home-draft-mark">Unsaved draft</span>
-                                          {when ? ` · ${when}` : null}
-                                        </>
-                                      ) : (
-                                        `Opened${when ? ` ${when}` : ""}`
-                                      )}
-                                    </span>
+                      <List labelledby="carry-on-heading" inset>
+                        {carryOnPart.items.map(item => {
+                          const folder = isFolder({ id: item.id, name: item.name, type: item.type });
+                          const when = saidWhen(item.at);
+                          return (
+                            <li class="row-item" key={item.id}>
+                              <button
+                                class="row"
+                                type="button"
+                                data-live-id={`carry:${item.id}`}
+                                data-carry-id={item.id}
+                                onClick={() => {
+                                  if (item.kind === "draft") {
+                                    pendingOpenMode.value = { id: item.id, mode: "edit" };
+                                  }
+                                  go({ place: "atoms", id: item.id });
+                                }}
+                              >
+                                {folder ? <FolderIcon /> : <DocumentIcon />}
+                                <span class="row-text">
+                                  <span class="row-title">{iso(item.name)}</span>
+                                  <span class="row-detail">
+                                    {item.kind === "draft" ? (
+                                      <>
+                                        <span class="home-draft-mark">Unsaved draft</span>
+                                        {when ? ` · ${when}` : null}
+                                      </>
+                                    ) : (
+                                      `Opened${when ? ` ${when}` : ""}`
+                                    )}
                                   </span>
-                                  <Chevron />
-                                </button>
-                              </li>
-                            );
-                          })}
-                        </List>
-                      )}
+                                </span>
+                                <Chevron />
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </List>
                     </Section>
                   </div>
                 ) : null}
@@ -516,26 +528,36 @@ export function Home() {
                           Open My Atoms
                         </Button>
                       ) : null}
-                      <Button kind="quiet" onClick={() => go({ place: "activity", tab: "runs", id: null })}>
+                      <Button kind="quiet" onClick={() => openActivity("runs")}>
                         All activity
                       </Button>
                     </div>
                   </div>
                 ) : !showAway ? (
                   <div class="home-foot">
-                    <Button kind="quiet" onClick={() => go({ place: "activity", tab: "runs", id: null })}>
+                    <Button kind="quiet" onClick={() => openActivity("runs")}>
                       All activity
                     </Button>
                   </div>
                 ) : null}
               </div>
 
-              {showAway && AwayView !== null ? (
-                <AwayView
-                  part={awayPart}
-                  awayRef={awayRef}
-                  onRetry={() => void fetchHome(false, "away")}
-                />
+              {showAway ? (
+                AwayView !== null ? (
+                  <AwayView part={awayPart} awayRef={awayRef} />
+                ) : awayFailed ? (
+                  <aside class="home-aside" ref={awayRef} data-home-part="away" aria-label="While you were away">
+                    <Section
+                      id="away-heading"
+                      title="While you were away"
+                      action={{ label: "All activity", onClick: () => openActivity("agents") }}
+                    >
+                      <Banner tone="failure" action={{ label: "Try again", onClick: retryAway }}>
+                        {NETWORK_FAILED}
+                      </Banner>
+                    </Section>
+                  </aside>
+                ) : null
               ) : null}
             </div>
           )}

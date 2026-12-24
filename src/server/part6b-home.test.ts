@@ -1,12 +1,13 @@
 // #297 (Part 6b): server tests for `GET /api/v1/me/home` — session-only auth (401 guest, 403 key/token),
 // pre-auth Origin: null refusal, `?since=` validation & clamping, single reading tx, zero user-atom `doc` reads,
 // live W3/W14/Bin omission for Carry on & While you were away, draft-wins ordering, Waiting true badge count up to 50,
-// and H8 < 50 ms performance benchmark with 10,000 agent_trail rows + 50 openings + 50 drafts on both SQLite and PostgreSQL.
+// `listOwnerAgentTrailSince` SQLite/PG edge-case parity, and < 50 ms performance benchmark with 10,000 agent_trail rows + 50 openings + 50 drafts.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SQL } from "bun";
 import { randomBytes } from "node:crypto";
-import type { Id } from "../../contract/model";
+import { AtomError, type Id } from "../../contract/model";
+import { AGENT_TRAIL_RETENTION_MS } from "../kernel/kernel";
 import { parsePostgresUrl } from "../kernel/pg-url";
 import { makeAgent } from "./agents/agents";
 import { directoryOf } from "./directory";
@@ -378,12 +379,121 @@ describe("Part 6b: GET /api/v1/me/home doors, security, and live filtering", () 
       await srv.stop();
     }
   });
+
+  test("Away groups concurrently alternating agents per-agent within 30 min and marks count_more when 500-row scan truncates", async () => {
+    const dir = (await atom.kernel.reading(tx => directoryOf(tx, bobId)))!;
+    const a1 = await atom.kernel.transaction(
+      tx =>
+        makeAgent(tx, bobId, {
+          label: "Agent One",
+          description: "First",
+          permissions: ["atom.get", "atom.edit"],
+          atoms: [dir.id],
+          until: Date.now() + 7 * 86400_000,
+        }),
+      bobId,
+    );
+    const a2 = await atom.kernel.transaction(
+      tx =>
+        makeAgent(tx, bobId, {
+          label: "Agent Two",
+          description: "Second",
+          permissions: ["atom.get", "atom.edit"],
+          atoms: [dir.id],
+          until: Date.now() + 7 * 86400_000,
+        }),
+      bobId,
+    );
+    // 12 alternating writes within 12 minutes across 2 agents -> must merge into 2 groups of 6 (NOT 5 groups of 1!).
+    const fileIds: Id[] = [];
+    await atom.kernel.transaction(async tx => {
+      for (let i = 0; i < 12; i++) {
+        const f = await tx.create({ parent_id: dir.id, doc: { name: `Alt-${i}.md`, type: "atom.file.markdown", text: "hi" } });
+        fileIds.push(f.id);
+      }
+    }, bobId);
+    const now = Date.now();
+    for (let i = 0; i < 12; i++) {
+      const atMs = now - (12 - i) * 60_000;
+      await atom.kernel.recordAgentTrail({
+        ownerId: bobId,
+        agentId: i % 2 === 0 ? a1.id : a2.id,
+        atomId: fileIds[i]!,
+        kind: "created",
+        atMs,
+        at: new Date(atMs).toISOString(),
+        allowedBy: null,
+        revision: 1,
+        name: `Alt-${i}.md`,
+        type: "atom.file.markdown",
+        parentId: dir.id,
+        fromParent: null,
+        atoms: null,
+        wasDoc: null,
+        wasConfig: null,
+        wasUrn: null,
+      });
+    }
+    const altRes = await fetch(`${atom.origin}/api/v1/me/home?since=${now - 24 * 3600_000}`, { headers: { cookie: bobCookie } });
+    expect(altRes.status).toBe(200);
+    const altBody = (await altRes.json()) as {
+      away: { groups: Array<{ agent: { name: string }; verb: string; count: number; count_more?: boolean }>; more: boolean };
+    };
+    expect(altBody.away.groups.length).toBe(2);
+    expect(altBody.away.groups.map(g => [g.agent.name, g.verb, g.count, g.count_more ?? false])).toEqual([
+      ["Agent Two", "created", 6, false],
+      ["Agent One", "created", 6, false],
+    ]);
+
+    // Now seed 550 distinct created files by Agent One within 10 min -> 500-row scan truncates -> `count_more: true` & `more: true`!
+    const bulkIds: Id[] = [];
+    await atom.kernel.transaction(async tx => {
+      for (let i = 0; i < 550; i++) {
+        const f = await tx.create({ parent_id: dir.id, doc: { name: `Bulk-${String(i).padStart(3, "0")}.md`, type: "atom.file.markdown", text: "b" } });
+        bulkIds.push(f.id);
+      }
+    }, bobId);
+    const tBase = Date.now();
+    await atom.kernel.transaction(async tx => {
+      for (let i = 0; i < 550; i++) {
+        const atMs = tBase - (550 - i) * 50;
+        await tx.recordAgentTrail({
+          ownerId: bobId,
+          agentId: a1.id,
+          atomId: bulkIds[i]!,
+          kind: "created",
+          atMs,
+          at: new Date(atMs).toISOString(),
+          allowedBy: null,
+          revision: 1,
+          name: `Bulk-${String(i).padStart(3, "0")}.md`,
+          type: "atom.file.markdown",
+          parentId: dir.id,
+          fromParent: null,
+          atoms: null,
+          wasDoc: null,
+          wasConfig: null,
+          wasUrn: null,
+        });
+      }
+    }, bobId);
+    const truncRes = await fetch(`${atom.origin}/api/v1/me/home?since=${tBase - 24 * 3600_000}`, { headers: { cookie: bobCookie } });
+    expect(truncRes.status).toBe(200);
+    const truncBody = (await truncRes.json()) as {
+      away: { groups: Array<{ agent: { name: string }; verb: string; count: number; count_more?: boolean }>; more: boolean };
+    };
+    expect(truncBody.away.more).toBe(true);
+    expect(truncBody.away.groups.length).toBe(1);
+    expect(truncBody.away.groups[0]!.agent.name).toBe("Agent One");
+    expect(truncBody.away.groups[0]!.count).toBe(500);
+    expect(truncBody.away.groups[0]!.count_more).toBe(true);
+  });
 });
 
-/** H8: < 50 ms on BOTH SQLite and PostgreSQL with 10,000 trail entries + 50 openings + 50 drafts, single tx, zero user-atom doc reads. */
+/** < 50 ms performance budget + `listOwnerAgentTrailSince` edge-case parity on BOTH SQLite and PostgreSQL. */
 function defineHomePerfSuite(label: string, setup: () => Promise<{ storePath: string; cleanup: () => Promise<void> }>) {
-  describe(`Part 6b (${label}): H8 GET /api/v1/me/home with 10,000 trail entries + 50 openings + 50 drafts`, () => {
-    test("answers in < 50 ms in one reading tx with zero user-atom doc reads", async () => {
+  describe(`Part 6b (${label}): GET /api/v1/me/home performance (10k trail + 50 openings + 50 drafts) & listOwnerAgentTrailSince parity`, () => {
+    test("answers in < 50 ms in one reading tx with zero user-atom doc reads and enforces listOwnerAgentTrailSince bounds/parity", async () => {
       const { storePath, cleanup } = await setup();
       let setupCode = "";
       const srv = await start(
@@ -523,13 +633,15 @@ function defineHomePerfSuite(label: string, setup: () => Promise<{ storePath: st
         expect(warm.status).toBe(200);
         const warmBody = (await warm.json()) as {
           carry_on: { items: unknown[]; more: boolean };
-          away: { groups: Array<{ agent: { name: string } }>; more: boolean };
+          away: { groups: Array<{ agent: { name: string }; count_more?: boolean }>; more: boolean };
           first_day: boolean;
         };
         expect(warmBody.first_day).toBe(false);
         expect(warmBody.carry_on.items.length).toBe(6);
         expect(warmBody.carry_on.more).toBe(true);
-        expect(warmBody.away.groups.length).toBe(5);
+        // Two alternating agents within 30 minutes merge into 2 per-agent groups, both marked truncated from the 500-row scan.
+        expect(warmBody.away.groups.length).toBe(2);
+        expect(warmBody.away.groups.every(g => g.count_more === true)).toBe(true);
         expect(warmBody.away.more).toBe(true);
         expect(readUserDocs).toEqual([]);
         // Auth (`askerOf`) + `getMyHome`'s single `kernel.reading` transaction.
@@ -537,6 +649,82 @@ function defineHomePerfSuite(label: string, setup: () => Promise<{ storePath: st
 
         // Restore unwrapped kernel before timing so proxy adds zero overhead.
         (srv.kernel as unknown as { reading: typeof srv.kernel.reading }).reading = origReading;
+
+        // Direct `listOwnerAgentTrailSince` parity checks (retention boundary, truncation, multi-owner isolation, numeric validation).
+        const expiredAt = now - AGENT_TRAIL_RETENTION_MS; // exact cutoff -> excluded (floor = cutoff + 1)
+        const keptAt = expiredAt + 1;
+        await srv.kernel.recordAgentTrail({
+          ownerId: "other-owner-id",
+          agentId: agentAId,
+          atomId: noteIds[0]!,
+          kind: "updated",
+          atMs: expiredAt,
+          at: new Date(expiredAt).toISOString(),
+          allowedBy: null,
+          revision: 1,
+          name: "Expired.md",
+          type: "atom.file.markdown",
+          parentId: dir.id,
+          fromParent: null,
+          atoms: null,
+          wasDoc: null,
+          wasConfig: null,
+          wasUrn: null,
+        });
+        await srv.kernel.recordAgentTrail({
+          ownerId: "other-owner-id",
+          agentId: agentAId,
+          atomId: noteIds[1]!,
+          kind: "updated",
+          atMs: keptAt,
+          at: new Date(keptAt).toISOString(),
+          allowedBy: null,
+          revision: 1,
+          name: "KeptBoundary.md",
+          type: "atom.file.markdown",
+          parentId: dir.id,
+          fromParent: null,
+          atoms: null,
+          wasDoc: null,
+          wasConfig: null,
+          wasUrn: null,
+        });
+        await srv.kernel.recordAgentTrail({
+          ownerId: "other-owner-id",
+          agentId: agentBId,
+          atomId: noteIds[2]!,
+          kind: "created",
+          atMs: now - 1000,
+          at: new Date(now - 1000).toISOString(),
+          allowedBy: null,
+          revision: 1,
+          name: "OtherOwner.md",
+          type: "atom.file.markdown",
+          parentId: dir.id,
+          fromParent: null,
+          atoms: null,
+          wasDoc: null,
+          wasConfig: null,
+          wasUrn: null,
+        });
+        // Truncation + fractional sinceMs/nowMs flooring + owner isolation parity across SQLite and PostgreSQL:
+        const truncRes = await srv.kernel.listOwnerAgentTrailSince(user.id, 0.7, now + 0.9, 5);
+        expect(truncRes.truncated).toBe(true);
+        expect(truncRes.entries.length).toBe(5);
+        expect(truncRes.entries.every(e => e.ownerId === user.id)).toBe(true);
+        // Retention floor excludes exact 30d cutoff (`Expired.md`) while keeping `cutoff + 1` (`KeptBoundary.md`):
+        const otherRes = await srv.kernel.listOwnerAgentTrailSince("other-owner-id", 0, now, 10);
+        expect(otherRes.truncated).toBe(false);
+        expect(otherRes.entries.map(e => e.name)).toEqual(["OtherOwner.md", "KeptBoundary.md"]);
+        // Non-finite numeric inputs throw `input.invalid` identically on both backends:
+        await expect(srv.kernel.listOwnerAgentTrailSince(user.id, Number.NaN, now, 10)).rejects.toBeInstanceOf(AtomError);
+        await expect(srv.kernel.listOwnerAgentTrailSince(user.id, 0, Number.POSITIVE_INFINITY, 10)).rejects.toBeInstanceOf(AtomError);
+        await expect(srv.kernel.listOwnerAgentTrailSince(user.id, 0, now, Number.NaN)).rejects.toBeInstanceOf(AtomError);
+
+        // Verify `GET /api/v1/me/asks` keeps strict `{ asks, next }` wire shape (no internal `count`/`countMore` keys).
+        const asksRes = await fetch(`${srv.origin}/api/v1/me/asks`, { headers: { cookie } });
+        expect(asksRes.status).toBe(200);
+        expect(Object.keys((await asksRes.json()) as Record<string, unknown>).sort()).toEqual(["asks", "next"]);
 
         const samples: number[] = [];
         for (let k = 0; k < 5; k++) {
@@ -566,7 +754,7 @@ defineHomePerfSuite("SQLite", async () => ({
 
 const PG_URL = process.env.AVIOOS_TEST_POSTGRES?.trim() ?? "";
 
-describe.skipIf(!PG_URL)("Part 6b: PostgreSQL H8 benchmark parity", () => {
+describe.skipIf(!PG_URL)("Part 6b: PostgreSQL performance & listOwnerAgentTrailSince parity", () => {
   defineHomePerfSuite("PostgreSQL", async () => {
     const dbName = `atom_p6b_${randomBytes(6).toString("hex")}`;
     const admin = new SQL(parsePostgresUrl(PG_URL));
