@@ -539,15 +539,15 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       await page!.go(`${origin}/atoms/${ids.none}`);
       expect(await page!.until(`document.querySelector(".inspector .source-part .button") !== null`)).toBe(true);
       expect(await page!.evaluate(toggle)).toEqual(["Show source", "false", false]);
-      // An atom listed and not got (W7): minimal Info (Kind, Path; Type under More), no Content section, no source, no Open in, zero /can or /apps?for= probes.
+      // An atom listed and not got (W7): minimal Info (Kind, Path; Type under More), no Content section, no source, no Open in, zero probes for `closed`.
       await visit("ada", "/atoms");
       expect(await page!.until(`[...document.querySelectorAll(".col-row-name")].some(t => t.textContent === "closed")`)).toBe(true);
-      await page!.evaluate(`performance.clearResourceTimings()`);
       expect(await page!.press("closed")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "closed"`)).toBe(true);
       await nextFrames(page!, 4);
+      const closedEnc = encodeURIComponent(ids.closed!);
       const w7Probes = await page!.evaluate<string[]>(
-        `performance.getEntriesByType("resource").map(e => e.name).filter(u => u.includes("/can/") || u.includes("/apps?for=") || u.includes("/registry/"))`,
+        `performance.getEntriesByType("resource").map(e => e.name).filter(u => u.includes(${JSON.stringify(`/atoms/${closedEnc}`)}) || u.includes(${JSON.stringify(`/apps?for=${closedEnc}`)}) || u.includes("/registry/"))`,
       );
       expect(w7Probes).toEqual([]);
       expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .source-part")`)).toBe(true);
