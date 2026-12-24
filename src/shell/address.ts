@@ -242,6 +242,18 @@ export function go(view: View, step: Step = {}, focus = true, direction: Move | 
   });
 }
 
+/** Replaces the current history step with `view` without pushing a new Back entry (e.g. arrow-key browsing in List-Detail). */
+export function replaceView(view: View, step: Step = {}, focus = false): void {
+  settle();
+  const address = addressOf(view);
+  const now = stepOf(history.state);
+  const next: Step = { ...now, ...step };
+  history.replaceState(next, "", address);
+  current = stepOf(history.state);
+  recordTrail(current.pos ?? position, address, current);
+  void show(view, step, focus);
+}
+
 /**
  * Goes up, to a view above the one shown: back, where the shell came from there, so that the
  * browser's back and the shell's agree; else the step shown now becomes that view.
@@ -549,7 +561,7 @@ export function refocusPending(): void {
     return;
   }
   const target =
-    document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title, .main .ld-title") ??
+    document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title") ??
     document.querySelector<HTMLElement>(".main h1.top-bar-title");
   if (target) {
     pendingFocus = false;

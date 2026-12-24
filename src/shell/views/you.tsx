@@ -4,8 +4,8 @@
 
 import type { ComponentType } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { go, up } from "../address";
-import { announce, plainShown } from "../announce";
+import { go, replaceView, up } from "../address";
+import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
 import { AGENT_WORDS, isExpiringWithinDays } from "../agent-words";
 import {
@@ -113,13 +113,13 @@ function roleWords(role: string): string {
   if (role === "viewer") return "can read";
   if (role === "editor") return "can edit";
   if (role === "owner") return "can manage";
-  return plainShown(role);
+  return asShown(role);
 }
 
 function recipientLabel(r: ShareRecipient): string {
   if (r.builtin === "authenticated") return "Everyone signed in";
   if (r.builtin === "unauthenticated") return "Anyone";
-  if (r.name !== null && r.name !== "") return plainShown(r.name);
+  if (r.name !== null && r.name !== "") return asShown(r.name);
   return r.kind === "group" ? "A group" : "A person";
 }
 
@@ -127,14 +127,15 @@ function shareDetailText(recipients: readonly ShareRecipient[]): string {
   return recipients.map(r => `${recipientLabel(r)} (${roleWords(r.role)})`).join(" · ");
 }
 
-function sharesStateLine(shares: readonly SharedAtomItem[]): string {
-  if (shares.length === 0) return "Nothing";
+function sharesStateLine(shares: readonly SharedAtomItem[], total: number): string {
+  if (total === 0) return "Nothing";
   const itemWord =
-    shares.length === 1
-      ? shares[0]!.is_directory || isFolder({ id: shares[0]!.id, name: shares[0]!.name, type: shares[0]!.type })
+    total === 1
+      ? shares[0] !== undefined && (shares[0].is_directory || isFolder({ id: shares[0].id, name: shares[0].name, type: shares[0].type }))
         ? "1 folder"
         : "1 item"
-      : `${shares.length} items`;
+      : `${total.toLocaleString()} items`;
+  if (total > shares.length) return itemWord;
 
   const seen = new Map<string, { kind: "user" | "group"; label: string | null }>();
   let unnamedIdx = 0;
@@ -150,7 +151,7 @@ function sharesStateLine(shares: readonly SharedAtomItem[]): string {
         label = "anyone";
       } else if (r.name !== null && r.name !== "") {
         key = `${r.kind}:name:${r.name}`;
-        label = plainShown(r.name);
+        label = asShown(r.name);
       } else {
         key = `${r.kind}:anon:${++unnamedIdx}`;
         label = null;
@@ -199,7 +200,7 @@ function agentPlacesText(agent: AgentSummary, myDir: string | null): string {
     return n === 1 ? "1 place" : `${n} places`;
   }
   if (agent.places === null) return "Everything you can read";
-  const names = agent.places.shown.map(p => (myDir !== null && p.id === myDir ? MY_ATOMS : plainShown(p.name)));
+  const names = agent.places.shown.map(p => (myDir !== null && p.id === myDir ? MY_ATOMS : asShown(p.name)));
   const hidden = agent.places.hidden;
   if (names.length === 0) {
     if (hidden === 0) return "No places";
@@ -266,7 +267,7 @@ function RemoveWaySheet({
   const [error, setError] = useState("");
 
   const label =
-    way.kind === "password" ? "your password" : way.kind === "passkey" ? `passkey "${plainShown(way.name || "Passkey")}"` : plainShown(way.name || "this provider");
+    way.kind === "password" ? "your password" : way.kind === "passkey" ? `passkey "${asShown(way.name || "Passkey")}"` : asShown(way.name || "this provider");
 
   const confirm = async () => {
     setIssue(undefined);
@@ -433,7 +434,7 @@ function YouPlaces() {
 
   const [waysState, setWaysState] = useState<LoadState<WayItem[]>>({ status: "loading", data: null });
   const [sessionsState, setSessionsState] = useState<LoadState<SessionItem[]>>({ status: "loading", data: null });
-  const [sharesState, setSharesState] = useState<LoadState<{ shares: SharedAtomItem[]; truncated: boolean; limit: number }>>({
+  const [sharesState, setSharesState] = useState<LoadState<{ shares: SharedAtomItem[]; total: number; truncated: boolean; limit: number }>>({
     status: "loading",
     data: null,
   });
@@ -512,7 +513,7 @@ function YouPlaces() {
     const who = me.value?.id;
     if (!who) return;
     setSharesState(prev => (prev.status === "loaded" ? prev : { status: "loading", data: null }));
-    const res = await api<{ shares: SharedAtomItem[]; truncated: boolean; limit: number; error?: string }>("/api/v1/me/shares", {
+    const res = await api<{ shares: SharedAtomItem[]; total: number; truncated: boolean; limit: number; error?: string }>("/api/v1/me/shares", {
       passive: true,
     });
     if (!mountedRef.current || me.value?.id !== who) return;
@@ -575,6 +576,9 @@ function YouPlaces() {
     if (sessionBusyId !== null || endingOthers) return;
     const who = me.value?.id;
     if (!who) return;
+    const removedIdx = otherSessions.findIndex(s => s.id === id);
+    const nextSessionId =
+      removedIdx >= 0 ? (otherSessions[removedIdx + 1]?.id ?? otherSessions[removedIdx - 1]?.id ?? null) : null;
     setSessionBusyId(id);
     setSessionErr("");
     const res = await api<{ ended?: number; error?: string }>(`/api/v1/me/sessions/${encodeURIComponent(id)}`, {
@@ -594,6 +598,16 @@ function YouPlaces() {
       prev.status === "loaded" && prev.data !== null ? { status: "loaded", data: prev.data.filter(s => s.id !== id) } : prev,
     );
     announce("Signed out of that browser.");
+    setTimeout(() => {
+      const target =
+        (nextSessionId !== null
+          ? document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(nextSessionId)}"] button`)
+          : null) ??
+        document.querySelector<HTMLElement>('[data-ld-detail="sessions"] [data-session-id] button') ??
+        document.querySelector<HTMLElement>('[data-ld-detail="sessions"] .ld-detail-title') ??
+        document.querySelector<HTMLElement>(".main h1.top-bar-title");
+      target?.focus({ preventScroll: true });
+    });
   };
 
   const endOtherSessions = async () => {
@@ -619,6 +633,12 @@ function YouPlaces() {
       prev.status === "loaded" && prev.data !== null ? { status: "loaded", data: prev.data.filter(s => s.this) } : prev,
     );
     announce("Signed out everywhere else.");
+    setTimeout(() => {
+      const heading =
+        document.querySelector<HTMLElement>('[data-ld-detail="sessions"] .ld-detail-title') ??
+        document.querySelector<HTMLElement>(".main h1.top-bar-title");
+      heading?.focus({ preventScroll: true });
+    });
   };
 
   const signInWays = (waysState.data ?? []).filter(w => w.kind === "passkey" || w.kind === "password" || w.kind === "provider");
@@ -643,7 +663,7 @@ function YouPlaces() {
   const agentsLoading = agents === null && agentsErr === null;
   const agentsFailed = agents === null && agentsErr !== null;
 
-  const accountLine = user ? (user.admin ? `${plainShown(user.name)}, an administrator` : plainShown(user.name)) : "";
+  const accountLine = user ? (user.admin ? `${asShown(user.name)}, an administrator` : asShown(user.name)) : "";
 
   const entries: ListDetailEntry<YouEntryId>[] = [
     {
@@ -706,7 +726,11 @@ function YouPlaces() {
                         {detail ? <span class="ld-card-detail">{detail}</span> : null}
                       </div>
                       {canRemoveAlone ? (
-                        <Button kind="danger" onClick={() => setRemovingWay(way)}>
+                        <Button
+                          kind="danger"
+                          label={way.kind === "password" ? "Remove password" : `Remove ${title}`}
+                          onClick={() => setRemovingWay(way)}
+                        >
                           Remove
                         </Button>
                       ) : null}
@@ -754,7 +778,12 @@ function YouPlaces() {
                       <span class="ld-card-detail">{`${howWords(s.how)} · Last used ${saidWhen(s.used)}`}</span>
                     </div>
                     {!s.this ? (
-                      <Button kind="plain" busy={sessionBusyId === s.id} onClick={() => void endOneSession(s.id)}>
+                      <Button
+                        kind="plain"
+                        label={`Sign out ${plainShown(s.label || "A browser")}`}
+                        busy={sessionBusyId === s.id}
+                        onClick={() => void endOneSession(s.id)}
+                      >
                         Sign out
                       </Button>
                     ) : null}
@@ -857,7 +886,7 @@ function YouPlaces() {
       id: "shares",
       icon: <ShareIcon />,
       title: "What you share, and with whom",
-      stateLine: sharesState.data !== null ? sharesStateLine(sharesState.data.shares) : "",
+      stateLine: sharesState.data !== null ? sharesStateLine(sharesState.data.shares, sharesState.data.total) : "",
       loading: sharesState.status === "loading",
       failed: sharesState.status === "failed",
       onRetry: () => void loadShares(),
@@ -901,6 +930,9 @@ function YouPlaces() {
                 );
               })}
             </ul>
+            {sharesState.data.total > sharesState.data.shares.length ? (
+              <p class="ld-note">and {(sharesState.data.total - sharesState.data.shares.length).toLocaleString()} more</p>
+            ) : null}
             {sharesState.data.truncated ? (
               <p class="ld-note">Checked the first {sharesState.data.limit.toLocaleString()} atoms in My Atoms.</p>
             ) : null}
@@ -941,7 +973,11 @@ function YouPlaces() {
         placeTitle="You"
         entries={entries}
         selectedId={selected}
-        onSelect={id => go({ place: "you", entry: id, agent: null }, {}, !wide, wide ? null : "down")}
+        onSelect={(id, replace) =>
+          replace
+            ? replaceView({ place: "you", entry: id, agent: null }, {}, false)
+            : go({ place: "you", entry: id, agent: null }, {}, !wide, wide ? null : "down")
+        }
         onBackToList={() => up({ place: "you", entry: null, agent: null }, true)}
         phoneRootBack={{ label: "Home", onClick: () => up({ place: "home" }, true) }}
         phoneFooter={phoneFooter}

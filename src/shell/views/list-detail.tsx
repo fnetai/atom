@@ -8,7 +8,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import { openFind, pendingFocusListDetail } from "../state";
-import { Banner, Chevron, LiveBanner, Pane, TopBar } from "../ui/components";
+import { Banner, Chevron, LiveBanner, Pane, TopBar, Waiting } from "../ui/components";
 import { sideBar } from "../ui/layout";
 
 export interface ListDetailEntry<K extends string> {
@@ -44,16 +44,19 @@ export function ListDetail<K extends string>({
   phoneRootBack,
   phoneFooter,
   topBanner,
+  deferFocus = false,
 }: {
   placeId: "you" | "settings";
   placeTitle: string;
   entries: readonly ListDetailEntry<K>[];
   selectedId: K | null;
-  onSelect: (id: K) => void;
+  onSelect: (id: K, replace?: boolean) => void;
   onBackToList: () => void;
   phoneRootBack?: { label: string; onClick: () => void };
   phoneFooter?: ComponentChildren;
   topBanner?: ComponentChildren;
+  /** When true, an entry named in the URL is still resolving (e.g. conditional Notifications); hold focus recovery and phone fallback until loaded. */
+  deferFocus?: boolean;
 }) {
   const wide = sideBar.value;
   const listRef = useRef<HTMLUListElement>(null);
@@ -62,7 +65,7 @@ export function ListDetail<K extends string>({
 
   const active: ListDetailEntry<K> | null =
     selectedId !== null
-      ? (entries.find(e => e.id === selectedId) ?? (wide ? (entries[0] ?? null) : null))
+      ? (entries.find(e => e.id === selectedId) ?? (wide && !deferFocus ? (entries[0] ?? null) : null))
       : wide
         ? (entries[0] ?? null)
         : null;
@@ -72,17 +75,18 @@ export function ListDetail<K extends string>({
   // Reload & Back focus recovery matching Part 5a Atoms place-focus rule.
   const wantFocus = pendingFocusListDetail.value;
   useEffect(() => {
-    if (!wide || !wantFocus || activeId === null) return;
+    if (!wide || !wantFocus || deferFocus || activeId === null) return;
     pendingFocusListDetail.value = false;
     const btn = listRef.current?.querySelector<HTMLButtonElement>(`.ld-entry[data-entry-id="${CSS.escape(activeId)}"]`);
     btn?.focus({ preventScroll: true });
-  }, [wide, wantFocus, activeId]);
+  }, [wide, wantFocus, deferFocus, activeId]);
 
-  // Phone detail Escape shortcut -> Back to list (when no dialog or text field is active).
+  // Phone detail Escape shortcut -> Back to list (when no dialog, modifier key, or text field is active).
   useEffect(() => {
     if (wide || active === null) return;
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key !== "Escape") return;
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
       if (document.querySelector("dialog[open]") !== null) return;
       if (isEditableTarget(ev.target)) return;
       ev.preventDefault();
@@ -113,12 +117,13 @@ export function ListDetail<K extends string>({
 
   const onListKeyDown = (ev: KeyboardEvent, index: number) => {
     if (entries.length === 0) return;
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
     if (ev.key === "ArrowDown") {
       ev.preventDefault();
       const nextIdx = Math.min(entries.length - 1, index + 1);
       const next = entries[nextIdx]!;
       if (wide) {
-        if (next.id !== activeId) onSelect(next.id);
+        if (next.id !== activeId) onSelect(next.id, true);
       }
       focusEntry(next.id);
       return;
@@ -128,7 +133,7 @@ export function ListDetail<K extends string>({
       const prevIdx = Math.max(0, index - 1);
       const prev = entries[prevIdx]!;
       if (wide) {
-        if (prev.id !== activeId) onSelect(prev.id);
+        if (prev.id !== activeId) onSelect(prev.id, true);
       }
       focusEntry(prev.id);
       return;
@@ -136,14 +141,14 @@ export function ListDetail<K extends string>({
     if (ev.key === "Home") {
       ev.preventDefault();
       const first = entries[0]!;
-      if (wide && first.id !== activeId) onSelect(first.id);
+      if (wide && first.id !== activeId) onSelect(first.id, true);
       focusEntry(first.id);
       return;
     }
     if (ev.key === "End") {
       ev.preventDefault();
       const last = entries[entries.length - 1]!;
-      if (wide && last.id !== activeId) onSelect(last.id);
+      if (wide && last.id !== activeId) onSelect(last.id, true);
       focusEntry(last.id);
       return;
     }
@@ -151,16 +156,17 @@ export function ListDetail<K extends string>({
       ev.preventDefault();
       const chosen = entries[index]!;
       if (wide) {
-        if (chosen.id !== activeId) onSelect(chosen.id);
+        if (chosen.id !== activeId) onSelect(chosen.id, false);
         setTimeout(() => focusDetail());
       } else {
-        onSelect(chosen.id);
+        onSelect(chosen.id, false);
       }
     }
   };
 
   const onDetailKeyDown = (ev: KeyboardEvent) => {
     if (!wide || activeId === null) return;
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
     if (ev.key !== "Escape" && ev.key !== "ArrowLeft") return;
     if (document.querySelector("dialog[open]") !== null) return;
     if (isEditableTarget(ev.target)) return;
@@ -192,6 +198,19 @@ export function ListDetail<K extends string>({
     );
   }
 
+  // Phone: while a conditional entry named in the URL is still resolving, keep a calm Waiting surface so the list does not flash before pushing detail.
+  if (!wide && deferFocus && active === null) {
+    return (
+      <>
+        <TopBar title={placeTitle} back={phoneRootBack} search={openFind} />
+        <LiveBanner />
+        <Pane id={placeId} label={placeTitle} main print class={`${placeId} ld-phone-detail-pane`}>
+          <Waiting />
+        </Pane>
+      </>
+    );
+  }
+
   // Phone: entries list
   if (!wide) {
     return (
@@ -207,7 +226,7 @@ export function ListDetail<K extends string>({
                   type="button"
                   class="ld-phone-row"
                   data-entry-id={entry.id}
-                  onClick={() => onSelect(entry.id)}
+                  onClick={() => onSelect(entry.id, false)}
                   onKeyDown={ev => onListKeyDown(ev, idx)}
                 >
                   <span class="ld-entry-icon">{entry.icon}</span>
@@ -249,7 +268,7 @@ export function ListDetail<K extends string>({
                     data-entry-id={entry.id}
                     aria-current={isCurrent ? "page" : undefined}
                     tabIndex={isCurrent ? 0 : -1}
-                    onClick={() => onSelect(entry.id)}
+                    onClick={() => onSelect(entry.id, false)}
                     onKeyDown={ev => onListKeyDown(ev, idx)}
                   >
                     <span class="ld-entry-icon">{entry.icon}</span>

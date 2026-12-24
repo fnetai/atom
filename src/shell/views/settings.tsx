@@ -2,8 +2,8 @@
 // Apps, Storage, and Advanced. Every entry says whether it is for you or for this avioos.
 
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { go, up } from "../address";
-import { announce, plainShown } from "../announce";
+import { go, replacePath, replaceView, syncDocumentTitle, up } from "../address";
+import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
 import { AGENT_WORDS } from "../agent-words";
 import { signOutIfSessionEnded } from "../agents-data";
@@ -69,6 +69,7 @@ interface KeyItem {
   id: string;
   name: string;
   permissions: string[];
+  atoms: string[] | null;
   ends: string;
   made?: string | null;
 }
@@ -116,7 +117,7 @@ function opensTypeWord(type: string): string {
     case "atom.folder":
       return "folders";
     default:
-      return type.startsWith("atom.file.") ? type.slice(10) : plainShown(type);
+      return type.startsWith("atom.file.") ? asShown(type.slice(10)) : asShown(type);
   }
 }
 
@@ -133,8 +134,14 @@ function opensWords(opens: readonly string[]): string {
   return joinAnd(words);
 }
 
-/** Natural-English capability sentence for apps and keys (e.g. "May read and change your atoms."). */
-function permissionsSentence(perms: readonly string[], emptyFallback = "May read the atom you open."): string {
+/** Natural-English capability sentence for apps and keys (e.g. "May read and change your atoms." or "May read 1 place you chose."). */
+function permissionsSentence(
+  perms: readonly string[],
+  emptyFallback = "May read the atom you open.",
+  atoms: readonly string[] | null = null,
+): string {
+  const atomTarget =
+    atoms !== null && atoms.length > 0 ? (atoms.length === 1 ? "1 place you chose" : `${atoms.length} places you chose`) : "your atoms";
   if (perms.length === 0) return emptyFallback;
   const set = new Set(perms);
   const atomVerbs: string[] = [];
@@ -144,7 +151,7 @@ function permissionsSentence(perms: readonly string[], emptyFallback = "May read
   if (set.has("atom.share")) atomVerbs.push("share");
 
   const clauses: string[] = [];
-  if (atomVerbs.length > 0) clauses.push(`${joinAnd(atomVerbs)} your atoms`);
+  if (atomVerbs.length > 0) clauses.push(`${joinAnd(atomVerbs)} ${atomTarget}`);
 
   const sysVerbs: string[] = [];
   if (set.has("system.get") || set.has("system.list")) sysVerbs.push("read");
@@ -173,7 +180,7 @@ function permissionsSentence(perms: readonly string[], emptyFallback = "May read
     ) {
       continue;
     }
-    clauses.push(`use ${plainShown(p)}`);
+    clauses.push(`use ${asShown(p)}`);
   }
 
   if (clauses.length === 0) return emptyFallback;
@@ -373,7 +380,22 @@ export function Settings() {
       return;
     }
     announce("Stopped allowing app.");
-    void loadApps();
+    const hadFocus = document.activeElement instanceof HTMLElement && document.activeElement.closest(`[data-app-entry="${CSS.escape(app.entry)}"]`) !== null;
+    await loadApps();
+    if (!mountedRef.current || me.value?.id !== who) return;
+    if (hadFocus || document.activeElement === document.body) {
+      setTimeout(() => {
+        const nextBtn = document.querySelector<HTMLElement>('[data-ld-detail="apps"] button.danger');
+        if (nextBtn) {
+          nextBtn.focus({ preventScroll: true });
+          return;
+        }
+        const heading =
+          document.querySelector<HTMLElement>('[data-ld-detail="apps"] .ld-detail-title') ??
+          document.querySelector<HTMLElement>(".main h1.top-bar-title");
+        heading?.focus({ preventScroll: true });
+      });
+    }
   };
 
   const removeKey = async (id: string): Promise<string | null> => {
@@ -403,18 +425,31 @@ export function Settings() {
     updateState.status === "loaded" && upd !== null
       ? isAdmin && upd.available
         ? `${upd.available.version} is ready`
-        : isAdmin && upd.notice === "release.expired"
-          ? "Could not check"
-          : isAdmin
-            ? "Up to date"
-            : upd.current
-              ? `avioos ${upd.current}`
-              : "Up to date"
+        : isAdmin && upd.updates_off
+          ? "Updates off"
+          : isAdmin && upd.notice === "release.expired"
+            ? "Could not check"
+            : isAdmin && !upd.checked_at
+              ? "Could not check"
+              : isAdmin
+                ? "Up to date"
+                : upd.current
+                  ? `avioos ${upd.current}`
+                  : "avioos"
       : "";
 
   // Notifications state line (entry omitted completely when unsupported)
   const notif = notifState.data;
   const showNotifications = notifState.status === "loaded" && notif?.supported === true;
+
+  // Replace `/settings/notifications` URL & title cleanly when notifications are unsupported on this system.
+  useEffect(() => {
+    if (selected !== "notifications" || notifState.status !== "loaded" || showNotifications) return;
+    const fallbackEntry: SettingsEntryId | null = wide ? "updates" : null;
+    settingsEntry.value = fallbackEntry;
+    replacePath(fallbackEntry ? `/settings/${fallbackEntry}` : "/settings");
+    syncDocumentTitle();
+  }, [selected, notifState.status, showNotifications, wide]);
   const notifLine =
     notif?.enabled && notif.permission === "denied"
       ? "Blocked in System Settings"
@@ -507,7 +542,13 @@ export function Settings() {
                   <p class="ld-note">Updates are installed by whoever looks after this avioos.</p>
                 ) : (
                   <>
-                    <p class="ld-note">Up to date.</p>
+                    <p class="ld-note">
+                      {upd?.updates_off
+                        ? "Updates are turned off."
+                        : upd?.checked_at
+                          ? "Up to date."
+                          : "Could not check for updates."}
+                    </p>
                     {upd?.notice === "release.expired" ? <Banner tone="info">{FRESHNESS_NOTICE_TEXT}</Banner> : null}
                     {upd?.notice === "system.too_old" && upd.message ? <Banner tone="info">{upd.message}</Banner> : null}
                   </>
@@ -601,20 +642,27 @@ export function Settings() {
                     const hasChoice = (appsState.data?.chosen ?? []).some(c => c.app === app.entry || markIds.has(c.app));
                     const allowed = consents.length > 0 || hasChoice;
                     const grantedPerms = [...new Set([...consents.flatMap(c => c.grants), ...app.grants])];
-                    const detailSentence = `Opens ${opensWords(app.opens)}. ${permissionsSentence(grantedPerms)}`;
+                    const consentedPlaces = [...new Set(consents.map(c => c.place).filter((p): p is string => typeof p === "string" && p !== ""))];
+                    const appDisplayName = plainShown(asWords(app.name));
+                    const detailSentence = `Opens ${opensWords(app.opens)}. ${permissionsSentence(grantedPerms, "May read the atom you open.", consentedPlaces.length > 0 ? consentedPlaces : null)}`;
                     return (
                       <li class="ld-card" key={app.entry} data-app-entry={app.entry}>
                         <div class="settings-app-head">
                           <AppTile app={app} />
                           <div class="ld-card-text">
                             <span class="ld-card-title">
-                              <bdi dir="auto">{plainShown(asWords(app.name))}</bdi>
+                              <bdi dir="auto">{appDisplayName}</bdi>
                             </span>
                             <span class="ld-card-detail">{detailSentence}</span>
                           </div>
                         </div>
                         {allowed ? (
-                          <Button kind="danger" busy={revokingAppId === app.entry} onClick={() => void stopAllowingApp(app)}>
+                          <Button
+                            kind="danger"
+                            label={`Stop allowing ${appDisplayName}`}
+                            busy={revokingAppId === app.entry}
+                            onClick={() => void stopAllowingApp(app)}
+                          >
                             Stop allowing
                           </Button>
                         ) : null}
@@ -700,10 +748,10 @@ export function Settings() {
                         <bdi dir="auto">{plainShown(k.name)}</bdi>
                       </span>
                       <span class="ld-card-detail">
-                        {`${permissionsSentence(k.permissions, "Has custom permissions.")} Works until ${formatDate(k.ends)}.`}
+                        {`${permissionsSentence(k.permissions, "Has custom permissions.", k.atoms)} Works until ${formatDate(k.ends)}.`}
                       </span>
                     </div>
-                    <Button kind="danger" onClick={() => setRemovingKey(k)}>
+                    <Button kind="danger" label={`Remove key ${plainShown(k.name)}`} onClick={() => setRemovingKey(k)}>
                       Remove
                     </Button>
                   </li>
@@ -716,6 +764,7 @@ export function Settings() {
   ];
 
   // If `/settings/notifications` was opened on a system without notifications, fall back cleanly to Updates once loaded.
+  const waitingNotifications = selected === "notifications" && notifState.status === "loading";
   const effectiveSelected: SettingsEntryId | null =
     selected === "notifications" && notifState.status === "loaded" && !showNotifications ? (wide ? "updates" : null) : selected;
 
@@ -726,7 +775,12 @@ export function Settings() {
         placeTitle="Settings"
         entries={entries}
         selectedId={effectiveSelected}
-        onSelect={id => go({ place: "settings", entry: id }, {}, !wide, wide ? null : "down")}
+        deferFocus={waitingNotifications}
+        onSelect={(id, replace) =>
+          replace
+            ? replaceView({ place: "settings", entry: id }, {}, false)
+            : go({ place: "settings", entry: id }, {}, !wide, wide ? null : "down")
+        }
         onBackToList={() => up({ place: "settings", entry: null }, true)}
         phoneRootBack={{ label: "You", onClick: () => up({ place: "you", entry: null, agent: null }, true) }}
         topBanner={noticeVal ? <Banner tone={noticeVal.tone}>{noticeVal.text}</Banner> : null}

@@ -1,19 +1,20 @@
 // #297 (Part 6a): `GET /api/v1/me/shares` — session-only, read-only list of atoms in the caller's
 // own directory shared with someone else (other than the caller and the built-in administrators).
-// Scans at most 10,000 grant-listed atoms under the caller's directory (`SHARES_SCAN_LIMIT`),
-// reporting `truncated: true` if stopped at that bound. Every named atom requires live `atom.get`
-// + `atom.share` (W3, W14, W16), and non-builtin principal names are returned only where readable.
+// Inspects at most 10,000 atoms in the caller's directory (`SHARES_SCAN_LIMIT`, counting the
+// directory itself + descendants via bounded `scanPlacesAs`), reporting `truncated: true` if
+// stopped at that bound. Every named atom requires live `atom.get` + `atom.share` (W3, W14, W16),
+// and non-builtin principal/role names are resolved via metadata-only batched `places` + `canMany`
+// (never loading `doc`/`config` blobs and never exceeding `getMany`'s 1,000-ID cap).
 
 import type { Id } from "../../../contract/model";
-import { may } from "../asker";
-import { readable } from "../atoms";
+import { out } from "../atoms";
 import { directoryOf } from "../directory";
 import { answer, type Handler } from "../serve";
 import type { Gate } from "../signin/gate";
-import { adminGroupId } from "../store/users";
 import { withSession } from "./shared";
 
 export const SHARES_SCAN_LIMIT = 10_000;
+export const SHARES_RESPONSE_LIMIT = 200;
 
 export interface ShareRecipient {
   kind: "user" | "group";
@@ -30,11 +31,12 @@ export interface SharedAtomSummary {
   with: ShareRecipient[];
 }
 
-const BUILTIN_ROLE_NAMES: Record<string, string> = {
-  "role/viewer": "viewer",
-  "role/editor": "editor",
-  "role/owner": "owner",
-};
+interface PlaceMeta {
+  id: Id;
+  name: string;
+  type: string;
+  path: Id[];
+}
 
 /** #297 (Part 6a): session-only list of atoms the caller shares inside their own directory. */
 export const listMyShares = (gate: Gate): Handler => async req => {
@@ -43,20 +45,48 @@ export const listMyShares = (gate: Gate): Handler => async req => {
   return kernel.reading(async tx => {
     const dir = await directoryOf(tx, asker.user);
     if (dir === null) {
-      return answer({ shares: [], truncated: false, limit: SHARES_SCAN_LIMIT });
+      return answer({ shares: [], total: 0, truncated: false, limit: SHARES_SCAN_LIMIT });
     }
 
-    const listed = await tx.listedBelow(dir.id, SHARES_SCAN_LIMIT);
-    const truncated = listed.length >= SHARES_SCAN_LIMIT;
-    const bounded = listed;
-    if (bounded.length === 0) {
-      return answer({ shares: [], truncated, limit: SHARES_SCAN_LIMIT });
+    // Bounded scan of the caller's directory + up to 9,999 descendants (10,000 atoms inspected total).
+    const maxDescendants = SHARES_SCAN_LIMIT - 1;
+    const scan = await tx.scanPlacesAs(asker.user, dir.id, {
+      permission: "atom.list",
+      order: "path",
+      limit: maxDescendants,
+      maxVisited: maxDescendants,
+    });
+    const truncated = scan.truncated;
+
+    const placeById = new Map<Id, PlaceMeta>();
+    placeById.set(dir.id, { id: dir.id, name: dir.name, type: dir.type, path: dir.path });
+    const inspectedIds: Id[] = [dir.id];
+    for (const p of scan.places) {
+      placeById.set(p.id, { id: p.id, name: p.name, type: p.type, path: p.path.split("/") });
+      inspectedIds.push(p.id);
     }
 
-    const [grants, adminsId] = await Promise.all([tx.binGrantSnapshot(bounded), adminGroupId(tx)]);
+    const [grants, adminsPlace, authPlace, unauthPlace, viewerPlace, editorPlace, ownerPlace, hidden] = await Promise.all([
+      tx.binGrantSnapshot(inspectedIds),
+      tx.placeByUrn("group/administrators"),
+      tx.placeByUrn("group/authenticated"),
+      tx.placeByUrn("group/unauthenticated"),
+      tx.placeByUrn("role/viewer"),
+      tx.placeByUrn("role/editor"),
+      tx.placeByUrn("role/owner"),
+      out(tx),
+    ]);
+
+    const adminsId = adminsPlace?.id ?? null;
+    const authId = authPlace?.id ?? null;
+    const unauthId = unauthPlace?.id ?? null;
+    const builtinRoleNames = new Map<Id, string>();
+    if (viewerPlace !== null) builtinRoleNames.set(viewerPlace.id, "viewer");
+    if (editorPlace !== null) builtinRoleNames.set(editorPlace.id, "editor");
+    if (ownerPlace !== null) builtinRoleNames.set(ownerPlace.id, "owner");
+
     const grantsByAtom = new Map<Id, typeof grants>();
-    const principalIds = new Set<Id>();
-    const roleIds = new Set<Id>();
+    const extraIds = new Set<Id>();
 
     for (const g of grants) {
       if (g.kind !== "user" && g.kind !== "group") continue;
@@ -68,95 +98,95 @@ export const listMyShares = (gate: Gate): Handler => async req => {
         grantsByAtom.set(g.atomId, list);
       }
       list.push(g);
-      principalIds.add(g.principalId);
-      if (g.roleId !== "") roleIds.add(g.roleId);
+      if (g.principalId !== authId && g.principalId !== unauthId) {
+        extraIds.add(g.principalId);
+      }
+      if (g.roleId !== "" && !builtinRoleNames.has(g.roleId)) {
+        extraIds.add(g.roleId);
+      }
     }
 
     if (grantsByAtom.size === 0) {
-      return answer({ shares: [], truncated, limit: SHARES_SCAN_LIMIT });
+      return answer({ shares: [], total: 0, truncated, limit: SHARES_SCAN_LIMIT });
     }
 
     const candidateAtomIds = [...grantsByAtom.keys()];
-    const [candidateAtoms, extraAtoms] = await Promise.all([
-      tx.getMany(candidateAtomIds),
-      tx.getMany([...principalIds, ...roleIds]),
+    const extraIdList = [...extraIds];
+    const [atomPerms, extraPlaces, extraPerms] = await Promise.all([
+      tx.canMany(asker.user, ["atom.get", "atom.share"], candidateAtomIds),
+      extraIdList.length > 0 ? tx.places(extraIdList) : Promise.resolve(new Map()),
+      extraIdList.length > 0 ? tx.canMany(asker.user, ["atom.get"], extraIdList) : Promise.resolve(new Map()),
     ]);
-    const atomById = new Map(candidateAtoms.map(a => [a.id, a]));
-    const extraById = new Map(extraAtoms.map(a => [a.id, a]));
 
-    const principalCache = new Map<Id, { name: string | null; builtin?: "authenticated" | "unauthenticated" }>();
-    const resolvePrincipal = async (id: Id): Promise<{ name: string | null; builtin?: "authenticated" | "unauthenticated" }> => {
-      const cached = principalCache.get(id);
-      if (cached !== undefined) return cached;
-      const atom = extraById.get(id) ?? null;
-      if (atom === null) {
-        const res = { name: null };
-        principalCache.set(id, res);
-        return res;
+    const extraReachable = new Map<Id, string | null>();
+    const resolveReadableName = async (id: Id): Promise<string | null> => {
+      if (extraReachable.has(id)) return extraReachable.get(id)!;
+      const p = extraPlaces.get(id) ?? null;
+      if (p === null) {
+        extraReachable.set(id, null);
+        return null;
       }
-      if (atom.urn === "group/authenticated") {
-        const res = { name: null, builtin: "authenticated" as const };
-        principalCache.set(id, res);
-        return res;
+      const held = extraPerms.get(id);
+      if (!held || !held.has("atom.get")) {
+        extraReachable.set(id, null);
+        return null;
       }
-      if (atom.urn === "group/unauthenticated") {
-        const res = { name: null, builtin: "unauthenticated" as const };
-        principalCache.set(id, res);
-        return res;
+      const meta: PlaceMeta = { id: p.id, name: p.name, type: p.type, path: p.path.split("/") };
+      if (await hidden.ofReach(meta)) {
+        extraReachable.set(id, null);
+        return null;
       }
-      const seen = await readable(tx, asker, atom);
-      const res = { name: seen !== null ? seen.name : null };
-      principalCache.set(id, res);
-      return res;
-    };
-
-    const roleCache = new Map<Id, string>();
-    const resolveRole = async (id: Id): Promise<string> => {
-      if (id === "") return "custom";
-      const cached = roleCache.get(id);
-      if (cached !== undefined) return cached;
-      const atom = extraById.get(id) ?? null;
-      let label = "custom";
-      if (atom !== null) {
-        if (atom.urn !== null && atom.urn in BUILTIN_ROLE_NAMES) {
-          label = BUILTIN_ROLE_NAMES[atom.urn]!;
-        } else {
-          const seen = await readable(tx, asker, atom);
-          if (seen !== null) label = seen.name;
-        }
-      }
-      roleCache.set(id, label);
-      return label;
+      extraReachable.set(id, p.name);
+      return p.name;
     };
 
     const shares: SharedAtomSummary[] = [];
     for (const atomId of candidateAtomIds) {
-      const raw = atomById.get(atomId) ?? null;
-      if (raw === null) continue;
-      // W3, W14, W16: only name atoms the caller may currently read and share.
-      const seen = await readable(tx, asker, raw);
-      if (seen === null) continue;
-      if (!(await may(tx, asker, "atom.share", seen.id))) continue;
+      const meta = placeById.get(atomId) ?? null;
+      if (meta === null) continue;
+      // W3, W14, W16: only name atoms the caller may currently read and share (and never under secret folders).
+      const held = atomPerms.get(atomId);
+      if (!held || !held.has("atom.get") || !held.has("atom.share")) continue;
+      if (await hidden.ofReach(meta)) continue;
 
       const rows = grantsByAtom.get(atomId)!;
       const recipients: ShareRecipient[] = [];
       for (const g of rows) {
         if (g.kind !== "user" && g.kind !== "group") continue;
-        const principal = await resolvePrincipal(g.principalId);
-        const role = await resolveRole(g.roleId);
+        let principalName: string | null = null;
+        let builtin: "authenticated" | "unauthenticated" | undefined;
+        if (authId !== null && g.principalId === authId) {
+          builtin = "authenticated";
+        } else if (unauthId !== null && g.principalId === unauthId) {
+          builtin = "unauthenticated";
+        } else {
+          principalName = await resolveReadableName(g.principalId);
+        }
+
+        let role = "custom";
+        if (g.roleId !== "") {
+          const builtinRole = builtinRoleNames.get(g.roleId);
+          if (builtinRole !== undefined) {
+            role = builtinRole;
+          } else {
+            const roleName = await resolveReadableName(g.roleId);
+            if (roleName !== null) role = roleName;
+          }
+        }
+
         recipients.push({
           kind: g.kind,
-          name: principal.name,
-          ...(principal.builtin !== undefined ? { builtin: principal.builtin } : {}),
+          name: principalName,
+          ...(builtin !== undefined ? { builtin } : {}),
           role,
         });
       }
       if (recipients.length === 0) continue;
       shares.push({
-        id: seen.id,
-        name: seen.name,
-        type: seen.type,
-        is_directory: seen.id === dir.id,
+        id: meta.id,
+        name: meta.name,
+        type: meta.type,
+        is_directory: meta.id === dir.id,
         with: recipients,
       });
     }
@@ -167,6 +197,8 @@ export const listMyShares = (gate: Gate): Handler => async req => {
       return cmp !== 0 ? cmp : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
 
-    return answer({ shares, truncated, limit: SHARES_SCAN_LIMIT });
+    const total = shares.length;
+    const page = total > SHARES_RESPONSE_LIMIT ? shares.slice(0, SHARES_RESPONSE_LIMIT) : shares;
+    return answer({ shares: page, total, truncated, limit: SHARES_SCAN_LIMIT });
   });
 };

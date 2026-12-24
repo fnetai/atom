@@ -3,7 +3,10 @@
 // GET /api/v1/me/agents readable places, and GET /api/v1/me/tokens excluding app frame tokens.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { SQL } from "bun";
+import { randomBytes } from "node:crypto";
 import type { Id } from "../../contract/model";
+import { parsePostgresUrl } from "../kernel/pg-url";
 import { makeAgent } from "./agents/agents";
 import { directoryOf } from "./directory";
 import { archive } from "./registry/files/testing";
@@ -20,6 +23,11 @@ describe("Part 6a: sessionLabelFromUserAgent", () => {
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.86 Safari/537.36",
       ),
     ).toBe("Chrome on macOS");
+    expect(
+      sessionLabelFromUserAgent(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+      ),
+    ).toBe("Safari on a Mac or iPad");
     expect(
       sessionLabelFromUserAgent(
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
@@ -168,7 +176,7 @@ describe("Part 6a: server doors (sessions, /me admin, /me/shares, /me/agents pla
     expect(sessions.find(s => s.id === legacy.session.id)?.label).toBe("A browser");
     expect(sessions.find(s => s.id === iphone.session.id)?.label).toBe("Safari on iPhone");
 
-    // Threat 4: Bob cannot end Ada's session (404), and Ada cannot end without guard (403).
+    // A30, W11: Bob cannot end Ada's session (404), and Ada cannot end without guard (403).
     const bobDel = await fetch(`${atom.origin}/api/v1/me/sessions/${iphone.session.id}`, {
       method: "DELETE",
       headers: { origin: atom.origin, cookie: bobCookie, "x-atom-guard": bobGuard },
@@ -196,19 +204,28 @@ describe("Part 6a: server doors (sessions, /me admin, /me/shares, /me/agents pla
     });
   });
 
-  test("GET /api/v1/me/shares is session-only, lists shared atoms with readable recipients, and hides unreadable ones", async () => {
-    // Guest & token refused
+  test("GET /api/v1/me/shares is session-only, refuses Origin: null pre-auth, lists shared atoms with readable recipients, and hides unreadable ones", async () => {
+    // Guest, token, and Origin: null (GET + OPTIONS, never emitting ACAO: null) refused.
     expect((await fetch(`${atom.origin}/api/v1/me/shares`)).status).toBe(401);
     const tok = await atom.kernel.transaction(tx => makeToken(tx, adaId, { label: "t", permissions: ["atom.get", "atom.list"], atoms: null, days: 7 }), adaId);
     expect((await fetch(`${atom.origin}/api/v1/me/shares`, { headers: { authorization: `Bearer ${tok.token}` } })).status).toBe(401);
+    for (const method of ["OPTIONS", "GET"] as const) {
+      const nullRes = await fetch(`${atom.origin}/api/v1/me/shares`, {
+        method,
+        headers: { origin: "null", cookie: adaCookie },
+      });
+      expect(nullRes.status).toBe(403);
+      expect(nullRes.headers.get("access-control-allow-origin")).toBeNull();
+    }
 
     // Initially nothing shared
     const empty = (await (await fetch(`${atom.origin}/api/v1/me/shares`, { headers: { cookie: adaCookie } })).json()) as {
       shares: unknown[];
+      total: number;
       truncated: boolean;
       limit: number;
     };
-    expect(empty).toEqual({ shares: [], truncated: false, limit: 10_000 });
+    expect(empty).toEqual({ shares: [], total: 0, truncated: false, limit: 10_000 });
 
     // Create shared folder + shared file in Ada's directory
     const folder = (await (await postJson("/api/v1/atoms", { parent_id: adaDir, doc: { name: "SharedFolder", type: "atom.folder" } }, adaCookie, adaGuard)).json()) as { id: Id };
@@ -225,11 +242,13 @@ describe("Part 6a: server doors (sessions, /me admin, /me/shares, /me/agents pla
 
     const listed = (await (await fetch(`${atom.origin}/api/v1/me/shares`, { headers: { cookie: adaCookie } })).json()) as {
       shares: Array<{ id: Id; name: string; with: Array<{ kind: string; name: string | null; builtin?: string; role: string }> }>;
+      total: number;
       truncated: boolean;
       limit: number;
     };
     expect(listed.truncated).toBe(false);
     expect(listed.limit).toBe(10_000);
+    expect(listed.total).toBe(2);
     expect(listed.shares.length).toBe(2);
     expect(listed.shares.find(s => s.id === folder.id)?.with).toEqual([{ kind: "user", name: "Bob", role: "editor" }]);
     expect(listed.shares.find(s => s.id === note.id)?.with).toEqual([{ kind: "group", name: null, builtin: "authenticated", role: "viewer" }]);
@@ -307,6 +326,13 @@ describe("Part 6a: server doors (sessions, /me admin, /me/shares, /me/agents pla
     ).json()) as { tokens: Array<{ name: string }> };
     expect(adminSignInView.tokens.some(t => t.name === "app")).toBe(true);
 
+    // The app token also fails pre-auth on GET /api/v1/me/shares with Origin: null (403, no ACAO: null).
+    const nullAppShares = await fetch(`${atom.origin}/api/v1/me/shares`, {
+      headers: { origin: "null", authorization: `Bearer ${openedBody.token}` },
+    });
+    expect(nullAppShares.status).toBe(403);
+    expect(nullAppShares.headers.get("access-control-allow-origin")).toBeNull();
+
     // The app token works before ending all keys and fails with 401 after `DELETE /api/v1/me/tokens`.
     expect(
       (await fetch(`${atom.origin}/api/v1/atoms/${note.id}`, { headers: { authorization: `Bearer ${openedBody.token}` } })).status,
@@ -319,5 +345,105 @@ describe("Part 6a: server doors (sessions, /me admin, /me/shares, /me/agents pla
     expect(
       (await fetch(`${atom.origin}/api/v1/atoms/${note.id}`, { headers: { authorization: `Bearer ${openedBody.token}` } })).status,
     ).toBe(401);
+  });
+});
+
+function defineLargeSharesSuite(
+  backend: string,
+  makeStore: () => Promise<{ storePath: string; cleanup: () => Promise<void> }>,
+): void {
+  describe(`Part 6a (${backend}): GET /api/v1/me/shares > 1,000 shared atoms`, () => {
+    test("returns 200 sorted shares + total=1001 without hitting PAGE_LIMIT", async () => {
+      const { storePath, cleanup } = await makeStore();
+      let setupCode = "";
+      const srv = await start(
+        readSettings({ AVIOOS_STORE: storePath, AVIOOS_KEY: "44".repeat(32), AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0", AVIOOS_UPDATES: "no" }),
+        {
+          info: msg => {
+            if (msg.startsWith("the setup code: ")) setupCode = msg.slice("the setup code: ".length).trim();
+          },
+          error: () => {},
+        },
+        { terminal: true },
+      );
+      try {
+        const su = await fetch(`${srv.origin}/api/v1/setup`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: srv.origin },
+          body: JSON.stringify({ code: setupCode, name: "Ada", password: "ada-secret-password-1" }),
+        });
+        expect(su.status).toBe(201);
+        const cookie = su.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+        const { user } = (await su.json()) as { user: { id: Id } };
+        const dir = (await srv.kernel.reading(tx => directoryOf(tx, user.id)))!;
+        const rbac = (await srv.kernel.reading(tx => tx.byUrn("rbac")))!;
+        const adminsGroup = (await srv.kernel.reading(tx => tx.byUrn("group/administrators")))!;
+        const authGroup = (await srv.kernel.reading(tx => tx.byUrn("group/authenticated")))!;
+        const ownerRole = (await srv.kernel.reading(tx => tx.byUrn("role/owner")))!;
+        const viewer = (await srv.kernel.reading(tx => tx.byUrn("role/viewer")))!;
+
+        // Create 1,001 shared atoms in reverse alphabetical order so sorting before cutting is verified.
+        await srv.kernel.transaction(async tx => {
+          for (let i = 1001; i >= 1; i--) {
+            const name = `Item-${String(i).padStart(4, "0")}`;
+            const atom = await tx.create({ parent_id: dir.id, doc: { name, type: "atom" } });
+            const list = await tx.create({ parent_id: rbac.id, doc: { name: atom.id, type: "atom.rbac" } });
+            await tx.create({ parent_id: list.id, doc: { name: adminsGroup.id, type: "atom.rbac.group", role_id: ownerRole.id } });
+            await tx.create({ parent_id: list.id, doc: { name: authGroup.id, type: "atom.rbac.group", role_id: viewer.id } });
+          }
+        }, user.id);
+
+        const res = await fetch(`${srv.origin}/api/v1/me/shares`, { headers: { cookie } });
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as {
+          shares: Array<{ id: Id; name: string }>;
+          total: number;
+          truncated: boolean;
+          limit: number;
+        };
+        expect(body.total).toBe(1001);
+        expect(body.truncated).toBe(false);
+        expect(body.limit).toBe(10_000);
+        expect(body.shares.length).toBe(200);
+        expect(body.shares[0]!.name).toBe("Item-0001");
+        expect(body.shares[199]!.name).toBe("Item-0200");
+      } finally {
+        await srv.stop();
+        await cleanup();
+      }
+    }, 60_000);
+  });
+}
+
+defineLargeSharesSuite("SQLite", async () => ({
+  storePath: ":memory:",
+  cleanup: async () => {},
+}));
+
+const PG_URL = process.env.AVIOOS_TEST_POSTGRES?.trim() ?? "";
+
+describe.skipIf(!PG_URL)("Part 6a: PostgreSQL large-shares parity", () => {
+  defineLargeSharesSuite("PostgreSQL", async () => {
+    const dbName = `atom_p6a_${randomBytes(6).toString("hex")}`;
+    const admin = new SQL(parsePostgresUrl(PG_URL));
+    try {
+      await admin.unsafe(`CREATE DATABASE "${dbName}" ENCODING 'UTF8'`);
+    } finally {
+      await admin.close();
+    }
+    const u = new URL(PG_URL);
+    u.pathname = `/${dbName}`;
+    return {
+      storePath: u.toString(),
+      cleanup: async () => {
+        const cleanup = new SQL(parsePostgresUrl(PG_URL));
+        try {
+          await cleanup.unsafe(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${dbName}' AND pid <> pg_backend_pid()`);
+          await cleanup.unsafe(`DROP DATABASE IF EXISTS "${dbName}"`);
+        } finally {
+          await cleanup.close();
+        }
+      },
+    };
   });
 });

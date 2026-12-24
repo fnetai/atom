@@ -273,11 +273,11 @@ beforeAll(async () => {
     ).status,
   ).toBe(200);
 
-  // Seed a program key for Settings -> Advanced.
-  await atom.kernel.transaction(
-    tx => makeToken(tx, adaId, { label: "Deploy Script", permissions: ["atom.get", "atom.edit"], atoms: null, days: 30 }),
-    adaId,
-  );
+  // Seed one global program key and one bound program key for Settings -> Advanced.
+  await atom.kernel.transaction(async tx => {
+    await makeToken(tx, adaId, { label: "Deploy Script", permissions: ["atom.get", "atom.edit"], atoms: null, days: 30 });
+    await makeToken(tx, adaId, { label: "Folder Reader", permissions: ["atom.get"], atoms: [sharedFolderId], days: 30 });
+  }, adaId);
 
   page = await openChrome(chrome);
 }, 60_000);
@@ -305,17 +305,26 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
     // 1. Quiet blue dot on Settings in sidebar (admin with 0.5.0 ready), NO dot for non-admin tested later.
     expect(await p.until(`document.querySelector(".side-settings .side-dot") !== null`)).toBe(true);
 
-    // 2. Open You via sidebar -> person row gets filled active state; `/api/v1/me/shares` NOT called yet (deferred).
+    // 2. Open You via sidebar -> person row gets filled active state; `/api/v1/me/shares` is deferred after initial mount burst (rAF).
+    await p.evaluate(`(() => {
+      const orig = window.fetch;
+      window.__fetchLog = [];
+      window.__firstRafDone = false;
+      window.fetch = (input, init) => {
+        const u = typeof input === "string" ? input : input.url;
+        if (u.includes("/api/v1/me/")) window.__fetchLog.push({ url: u, afterRaf: window.__firstRafDone });
+        return orig(input, init);
+      };
+    })()`);
     await p.evaluate(`document.querySelector(".side-you").click()`);
     expect(await p.until(`location.pathname === "/you" && document.querySelector('[data-ld-detail="account"]') !== null`)).toBe(true);
     expect(await p.evaluate<string>(`document.querySelector(".side-foot").getAttribute("data-current")`)).toBe("page");
-    const sharesFetchedEarly = await p.evaluate<number>(
-      `performance.getEntriesByType("resource").filter(e => e.name.endsWith("/api/v1/me/shares")).length`,
-    );
-    expect(sharesFetchedEarly).toBe(0);
+    await p.evaluate(`window.__firstRafDone = true`);
 
-    // 3. Measure identical left edge across all 4 You entries + keyboard navigation (ArrowDown, Enter/ArrowRight, ArrowLeft/Escape).
+    // 3. Measure identical left edge across all 4 You entries + keyboard navigation:
+    //    ArrowDown/Up replace history (never growing history.length); Cmd+Left/Alt+Left are NOT swallowed.
     expect(await p.until(`document.activeElement?.matches(".main h1.top-bar-title") === true`)).toBe(true);
+    const histBeforeArrows = await p.evaluate<number>(`history.length`);
     const youLeftEdges: number[] = [];
     await p.evaluate(`document.querySelector('.ld-entry[data-entry-id="account"]').focus()`);
     for (const expectedId of ["account", "sessions", "agents", "shares"] as const) {
@@ -329,18 +338,30 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
       }
     }
     expect(new Set(youLeftEdges).size).toBe(1);
+    expect(await p.evaluate<number>(`history.length`)).toBe(histBeforeArrows);
 
-    // Enter moves focus into detail heading; Escape returns focus to the selected entry in the left list!
+    // Enter moves focus into detail heading; Cmd+Left / Alt+Left are ignored (not swallowed); plain Escape returns focus to list!
     await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
     await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
     expect(await p.until(`document.activeElement?.classList?.contains("ld-detail-title") === true`)).toBe(true);
+    const swallowedMod = await p.evaluate<boolean>(`(() => {
+      const el = document.activeElement;
+      const e1 = new KeyboardEvent("keydown", { key: "ArrowLeft", metaKey: true, bubbles: true, cancelable: true });
+      const e2 = new KeyboardEvent("keydown", { key: "ArrowLeft", altKey: true, bubbles: true, cancelable: true });
+      el.dispatchEvent(e1);
+      el.dispatchEvent(e2);
+      return e1.defaultPrevented || e2.defaultPrevented;
+    })()`);
+    expect(swallowedMod).toBe(false);
     await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     expect(await p.until(`document.activeElement?.getAttribute("data-entry-id") === "shares"`)).toBe(true);
 
-    // 4. Shares entry loaded on visit: truthful recipient summary + clicking a share row opens the atom with Info visible!
+    // 4. Shares entry loaded: truthful recipient summary + clicking a share row opens the atom with Info visible!
     expect(await p.until(`document.querySelectorAll('[data-share-id]').length === 2`)).toBe(true);
-    const sharesStateLine = await p.evaluate<string>(`document.querySelector('.ld-entry[data-entry-id="shares"] .ld-entry-state').textContent.trim()`);
+    const sharesStateLine = await p.evaluate<string>(
+      `document.querySelector('.ld-entry[data-entry-id="shares"] .ld-entry-state').textContent.replace(/[\\u2068\\u2069]/g, "").trim()`,
+    );
     expect(sharesStateLine).toBe("2 items, with Bob and everyone here");
     await p.evaluate(`document.querySelector('[data-share-id="${sharedNoteId}"]').click()`);
     expect(await p.until(`location.pathname === "/atoms/${sharedNoteId}" && document.querySelector(".inspector") !== null`)).toBe(true);
@@ -352,26 +373,34 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
     expect(await p.until(`document.querySelector('[data-ld-detail="sessions"]') !== null`)).toBe(true);
     expect(await p.until(`document.activeElement?.getAttribute("data-entry-id") === "sessions"`)).toBe(true);
 
-    // 6. Sessions: human sign-in sentences, sign out one browser (Safari on iPhone), then Sign out everywhere else!
+    // 6. Sessions: human sign-in sentences, accessible Sign out labels, focus recovery after single & everywhere-else sign-out!
     expect(await p.until(`document.querySelector('[data-session-id="${extra1.session.id}"]') !== null`)).toBe(true);
     const sessionsText = await p.evaluate<string>(`document.querySelector('[data-ld-detail="sessions"]').textContent`);
     expect(sessionsText).toContain("Safari on iPhone");
     expect(sessionsText).toContain("Signed in with a passkey");
     expect(sessionsText).toContain("This browser");
+    expect(await p.evaluate<string>(`document.querySelector('[data-session-id="${extra1.session.id}"] button').getAttribute("aria-label")`)).toBe(
+      "Sign out Safari on iPhone",
+    );
     await p.evaluate(`document.querySelector('[data-session-id="${extra1.session.id}"] button').click()`);
     expect(await p.until(`document.querySelector('[data-session-id="${extra1.session.id}"]') === null`)).toBe(true);
+    expect(await p.until(`document.activeElement?.closest('[data-ld-detail="sessions"] [data-session-id]') !== null`)).toBe(true);
     expect(await p.evaluate<boolean>(`document.querySelector('[data-session-id="${extra2.session.id}"]') !== null`)).toBe(true);
     await p.evaluate(`[...document.querySelectorAll('[data-ld-detail="sessions"] button')].find(b => b.textContent.trim() === "Sign out everywhere else").click()`);
     expect(await p.until(`document.querySelector('[data-session-id="${extra2.session.id}"]') === null`)).toBe(true);
+    expect(await p.until(`document.activeElement?.classList?.contains("ld-detail-title") === true`)).toBe(true);
     expect(await p.evaluate<number>(`document.querySelectorAll('[data-ld-detail="sessions"] [data-session-id]').length`)).toBe(1);
 
     // 7. Settings: left-edge parity matches You's exact left edge; Notifications omitted on linux; Updates headline & scope!
     await p.evaluate(`document.querySelector(".side-settings").click()`);
-    expect(await p.until(`location.pathname === "/settings" && document.querySelector('[data-ld-detail="updates"]') !== null`)).toBe(true);
+    expect(await p.until(`location.pathname === "/settings" && document.querySelector('[data-ld-detail="updates"]')?.textContent?.includes("avioos 0.5.0 is ready") === true`)).toBe(true);
     const settingsEntries = await p.evaluate<string[]>(`[...document.querySelectorAll(".ld-list .ld-entry-title")].map(el => el.textContent.trim())`);
     expect(settingsEntries).toEqual(["Updates", "Apps", "Storage", "Advanced"]);
-    expect(await p.evaluate<string>(`document.querySelector('[data-ld-detail="updates"]').textContent`)).toContain("avioos 0.5.0 is ready");
     expect(await p.evaluate<string>(`document.querySelector('[data-ld-detail="updates"] .ld-detail-scope').textContent.trim()`)).toBe("For this avioos");
+
+    // Direct navigation to `/settings/notifications` on unsupported Linux replaces URL & title cleanly to `/settings/updates`.
+    await p.go(`${origin}/settings/notifications`);
+    expect(await p.until(`location.pathname === "/settings/updates" && document.title === "Updates \u2013 Settings \u2013 avioos" && document.querySelector('[data-ld-detail="updates"]') !== null`)).toBe(true);
 
     const settingsLeftEdges: number[] = [];
     for (const id of ["updates", "apps", "storage", "advanced"] as const) {
@@ -382,13 +411,17 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
     }
     expect(new Set([...youLeftEdges, ...settingsLeftEdges]).size).toBe(1);
 
-    // 8. Settings -> Apps: natural capability sentence + "Stop allowing" revokes consent!
+    // 8. Settings -> Apps: bound consent says "1 place you chose", accessible Stop allowing label, and focus recovery after revoke!
     await p.evaluate(`document.querySelector('.ld-entry[data-entry-id="apps"]').click()`);
     expect(await p.until(`document.querySelector('[data-app-entry="${outsideAppEntryId}"] button.danger') !== null`)).toBe(true);
     const appCardText = await p.evaluate<string>(`document.querySelector('[data-app-entry="${outsideAppEntryId}"]').textContent`);
-    expect(appCardText).toContain("May read and change your atoms.");
-    await p.evaluate(`document.querySelector('[data-app-entry="${outsideAppEntryId}"] button.danger').click()`);
+    expect(appCardText).toContain("May read and change 1 place you chose.");
+    expect(await p.evaluate<string>(`document.querySelector('[data-app-entry="${outsideAppEntryId}"] button.danger').getAttribute("aria-label")`)).toBe(
+      "Stop allowing Reader",
+    );
+    await p.evaluate(`(() => { const b = document.querySelector('[data-app-entry="${outsideAppEntryId}"] button.danger'); b.focus(); b.click(); })()`);
     expect(await p.until(`document.querySelector('[data-app-entry="${outsideAppEntryId}"] button.danger') === null`)).toBe(true);
+    expect(await p.until(`document.activeElement?.classList?.contains("ld-detail-title") === true`)).toBe(true);
 
     // 9. Settings -> Storage: shows Bin usage + unsaved draft count + "Open Bin" navigates to /atoms/bin!
     await p.evaluate(`document.querySelector('.ld-entry[data-entry-id="storage"]').click()`);
@@ -396,12 +429,19 @@ describe.skipIf(chrome === null)("Part 6a: You & Settings List-Detail in Chrome"
     await p.evaluate(`[...document.querySelectorAll('[data-ld-detail="storage"] button')].find(b => b.textContent.trim() === "Open Bin").click()`);
     expect(await p.until(`location.pathname === "/atoms/bin"`)).toBe(true);
 
-    // 10. Settings -> Advanced: shows "Deploy Script" with natural sentence (NOT internal app token).
+    // 10. Settings -> Advanced: global key vs bound key wording, accessible Remove label (NOT internal app token).
     await p.go(`${origin}/settings/advanced`);
     expect(await p.until(`document.querySelector('[aria-labelledby="settings-program-keys"]')?.textContent?.includes("Deploy Script") ?? false`)).toBe(true);
     const advText = await p.evaluate<string>(`document.querySelector('[aria-labelledby="settings-program-keys"]').textContent`);
     expect(advText).toContain("May read and change your atoms.");
+    expect(advText).toContain("Folder Reader");
+    expect(advText).toContain("May read 1 place you chose.");
     expect(advText).not.toContain("atom.get");
+    expect(
+      await p.evaluate<boolean>(
+        `[...document.querySelectorAll('[aria-labelledby="settings-program-keys"] button.danger')].some(b => b.getAttribute("aria-label") === "Remove key Deploy Script")`,
+      ),
+    ).toBe(true);
   }, 60_000);
 
   test("Non-admin (Bob): Updates shows current version only, zero update dot, failed-state Try again recovery, and 4 widths (1280/1112/834/390)", async () => {

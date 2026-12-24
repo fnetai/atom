@@ -264,11 +264,14 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
         headers: { cookie: adminCookie, "x-atom-passive": "1" },
       });
       expect(passiveGet.status).toBe(200);
-      expect(await passiveGet.json()).toEqual({
+      const passiveBody = (await passiveGet.json()) as Record<string, unknown>;
+      expect(typeof passiveBody.checked_at).toBe("string");
+      expect(passiveBody).toMatchObject({
         current: "1.0.0",
         can_update: true,
         available: { version: "2.0.0", channel: "stable", changes: "What changed in 2.0.0" },
       });
+      expect("updates_off" in passiveBody).toBe(false);
 
       // 3. Create a non-admin user -> GET /api/v1/system/update returns ONLY `{ current, can_update: false }`
       //    without triggering a feed check or revealing `available`, `notice`, `message`, or `managed` (DI9).
@@ -316,7 +319,9 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
       const { token: unboundTok } = (await unboundTokRes.json()) as { token: string };
       const tokGet = await fetch(`${base}/api/v1/system/update`, { headers: { authorization: `Bearer ${unboundTok}` } });
       expect(tokGet.status).toBe(200);
-      expect(await tokGet.json()).toEqual({
+      const tokBody = (await tokGet.json()) as Record<string, unknown>;
+      expect(typeof tokBody.checked_at).toBe("string");
+      expect(tokBody).toMatchObject({
         current: "1.0.0",
         can_update: false,
         available: { version: "2.0.0", channel: "stable", changes: "What changed in 2.0.0" },
@@ -403,8 +408,10 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
         const { guard } = (await su.json()) as { guard: string };
         const getScenario = await fetch(`${a.origin}/api/v1/system/update`, { headers: { cookie } });
         expect(getScenario.status).toBe(200);
-        const scenarioBody = (await getScenario.json()) as { can_update: boolean; managed?: string };
+        const scenarioBody = (await getScenario.json()) as { can_update: boolean; checked_at: string | null; updates_off?: boolean; managed?: string };
         expect(scenarioBody.can_update).toBe(false);
+        expect(scenarioBody.checked_at).toBeNull();
+        expect(scenarioBody.updates_off).toBe(true);
         if (scenario.name === "homebrew") {
           expect(scenarioBody.managed).toBe("homebrew");
         }
@@ -475,7 +482,9 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
       const cookie = su.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
       const res = await fetch(`${atom.origin}/api/v1/system/update`, { headers: { cookie } });
       expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({
+      const resBody = (await res.json()) as Record<string, unknown>;
+      expect(typeof resBody.checked_at).toBe("string");
+      expect(resBody).toMatchObject({
         current: "2.0.0",
         can_update: true,
         available: null,
@@ -550,7 +559,9 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
 
       const getRes = await fetch(`${atom.origin}/api/v1/system/update`, { headers: { cookie } });
       expect(getRes.status).toBe(200);
-      expect(await getRes.json()).toEqual({
+      const getBody = (await getRes.json()) as Record<string, unknown>;
+      expect(typeof getBody.checked_at).toBe("string");
+      expect(getBody).toMatchObject({
         current: "1.0.0",
         can_update: true,
         available: null,
@@ -684,6 +695,65 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
       }
       // Sibling profile (`work`) restarts first, asking Atom's own profile (`default`) last.
       expect(restartedUnits).toEqual([systemdUnitName("work"), systemdUnitName("default")]);
+    } finally {
+      await atom.stop();
+    }
+  });
+
+  test("DI9 (#297): GET /api/v1/system/update distinguishes checked, off, and offline (failed) states for admins", async () => {
+    const home = join(tmpRoot, "srv-offline-home");
+    const binDir = join(home, "bin");
+    mkdirSync(binDir, { recursive: true, mode: 0o755 });
+    const execPath = join(binDir, "avioos");
+    writeFileSync(execPath, "#!/bin/sh\necho v1\n", { mode: 0o755 });
+    const env = { HOME: home, XDG_DATA_HOME: join(home, "d"), XDG_CONFIG_HOME: join(home, "c"), USER: "tester" };
+
+    const rk = generateTestKeyPair();
+    const fk = generateTestKeyPair();
+    const ok = generateTestKeyPair();
+    const roots: TrustRoots = { release: rk.publicHex, freshness: fk.publicHex, offline: ok.publicHex };
+    writeFeedUrl(env, "linux", "https://updates.avioos.test");
+
+    const logs: string[] = [];
+    const atom = await start(
+      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "yes" }),
+      { info: m => logs.push(m), error: m => logs.push(m) },
+      {
+        terminal: true,
+        updates: {
+          env,
+          platform: "linux",
+          target: "linux-x64",
+          execPath,
+          version: { version: "1.0.0", channel: "stable", commit: "abc1234" },
+          roots,
+          fetchBytes: async () => {
+            throw new Error("network unreachable");
+          },
+          isHomebrew: false,
+          isManaged: false,
+          scheduleMs: 3_600_000,
+        },
+      },
+    );
+    try {
+      const code = logs.find(l => l.startsWith("the setup code: "))!.slice("the setup code: ".length).trim();
+      const su = await fetch(`${atom.origin}/api/v1/setup`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: atom.origin },
+        body: JSON.stringify({ code, name: "admin@test.local", password: "admin-password-1234" }),
+      });
+      const cookie = su.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+      const res = await fetch(`${atom.origin}/api/v1/system/update`, { headers: { cookie } });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body).toEqual({
+        current: "1.0.0",
+        can_update: true,
+        available: null,
+        checked_at: null,
+      });
+      expect("updates_off" in body).toBe(false);
     } finally {
       await atom.stop();
     }

@@ -255,11 +255,16 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
             can_update: false,
           });
         }
+        const updatesOff = !at.settings.updates || !readUpdatesEnabled(env, platform);
         let result: UpdateCheckResult;
-        try {
-          result = await at.updates.check();
-        } catch {
+        if (updatesOff) {
           result = { available: null, verified: null, checkedAt: null, fromCache: true };
+        } else {
+          try {
+            result = await at.updates.check();
+          } catch {
+            result = { available: null, verified: null, checkedAt: null, fromCache: true };
+          }
         }
         const homebrew = opts.isHomebrew ?? isHomebrewPath(execPath, env);
         const managed = opts.isManaged ?? (isManagedInstall(env) || (!at.settings.keyInEnvironment && !at.settings.updates));
@@ -273,6 +278,8 @@ export function updateRoutes(at: UpdateRoutesAt): Routes {
           current: ver.version,
           can_update: canUpdate,
           available: result.available,
+          checked_at: result.checkedAt,
+          ...(updatesOff ? { updates_off: true } : {}),
           ...(result.notice !== undefined ? { notice: result.notice, message: result.message } : {}),
           ...(homebrew ? { managed: "homebrew" as const } : {}),
         });

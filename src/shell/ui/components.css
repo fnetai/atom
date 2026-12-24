@@ -446,7 +446,7 @@
 }
 .rail .side-foot {
   margin: var(--space-2) var(--space-2) var(--space-3);
-  padding: 0;
+  padding: var(--space-1);
   background: transparent;
 }
 .rail .side-you[aria-current="page"] {
@@ -561,7 +561,7 @@
   .side-bar.rail .side-foot {
     justify-content: center;
     margin: var(--space-2) var(--space-1) var(--space-3);
-    padding: 0;
+    padding: var(--space-1);
   }
 }
 /* UX21: a control's name beside it, on hover and on focus: over the view, never opening the rail */

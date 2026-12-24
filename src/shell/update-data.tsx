@@ -17,6 +17,8 @@ export interface SystemUpdateInfo {
   current?: string;
   can_update?: boolean;
   available?: { version: string; channel: string; changes: string } | null;
+  checked_at?: string | null;
+  updates_off?: boolean;
   notice?: "release.expired" | "system.too_old";
   message?: string;
   managed?: "homebrew";
@@ -79,7 +81,7 @@ export function useSystemUpdateState(enabled = true): UpdateLoadState {
     cachedStatus.value = "loading";
     const ctrl = new AbortController();
     void fetchSystemUpdate(ctrl.signal).then(res => {
-      if (ctrl.signal.aborted) return;
+      if (ctrl.signal.aborted || me.value?.id !== userId) return;
       cachedForUser = userId;
       if (res.ok && res.data !== null) {
         cachedDenied = false;

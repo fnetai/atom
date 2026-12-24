@@ -37,6 +37,8 @@ export function sessionLabelFromUserAgent(ua: string | null | undefined): string
   const sample = trimmed.slice(0, 512);
   const family = browserFamily(sample);
   const system = systemName(sample);
+  // iPadOS Safari sends a Macintosh User-Agent by default, so Safari + macOS cannot tell a Mac from an iPad.
+  if (family === "Safari" && system === "macOS") return "Safari on a Mac or iPad";
   if (family !== null && system !== null) return `${family} on ${system}`;
   if (family !== null) return family;
   if (system !== null) return `Browser on ${system}`;
