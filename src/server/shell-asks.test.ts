@@ -220,7 +220,7 @@ async function browserSignIn(p: Page, creds: { name: string; password: string })
 }
 
 async function browserSignOut(p: Page): Promise<void> {
-  await p.go(`${origin}/you`);
+  await p.go(`${origin}/you/account`);
   expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Sign out")`)).toBe(true);
   expect(await p.press("Sign out")).toBe(true);
   expect(await p.until(`document.querySelector(".sign-in")`)).toBe(true);
@@ -351,8 +351,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
     // 0 asks: Waiting is 2nd in SideBar, no badge, aria-label="Waiting", Home hides "Waiting for you".
     const emptyDesktop = await page!.evaluate<{ places: string[]; waitingLabel: string | null; hasBadge: boolean; homeHeadings: string[] }>(`(() => {
-      const places = [...document.querySelectorAll(".side-place")].map(b => b.textContent.trim());
-      const w = document.querySelectorAll(".side-place")[1];
+      const places = [...document.querySelectorAll(".side-places .side-place")].map(b => b.textContent.trim());
+      const w = document.querySelectorAll(".side-places .side-place")[1];
       return {
         places,
         waitingLabel: w?.getAttribute("aria-label") ?? null,

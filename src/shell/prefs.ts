@@ -173,6 +173,7 @@ export async function setShowSystemAtoms(next: boolean): Promise<boolean> {
     }
     const saved = res.data.show_system_atoms === true;
     applyPrefsData(res.data);
+    if (notice.value?.tone === "failure") notice.value = null;
     announce(saved ? "System atoms shown." : "System atoms hidden.");
     // FL2: toggling OFF while viewing a system atom navigates calmly to `/atoms` without stranding an orphan history entry or stale overlay step.
     if (place.value === "atoms") {

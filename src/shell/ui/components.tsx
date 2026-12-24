@@ -325,24 +325,24 @@ export function SideBar({
             </button>
           ))}
         </div>
+        {settings ? (
+          <div class="side-settings-wrap">
+            <button
+              class="side-place side-settings"
+              type="button"
+              aria-label={settings.dot ? "Settings, update ready" : "Settings"}
+              aria-current={settings.current ? "page" : undefined}
+              onClick={settings.onClick}
+              {...named(settings.dot ? "Settings — update ready" : "Settings")}
+            >
+              <SettingsIcon />
+              <span class="side-place-label side-words">Settings</span>
+              {settings.dot ? <span class="side-dot" aria-hidden="true" /> : null}
+            </button>
+          </div>
+        ) : null}
       </div>
-      {settings ? (
-        <div class="side-settings-wrap">
-          <button
-            class="side-place side-settings"
-            type="button"
-            aria-label={settings.dot ? "Settings, update ready" : "Settings"}
-            aria-current={settings.current ? "page" : undefined}
-            onClick={settings.onClick}
-            {...named(settings.dot ? "Settings — update ready" : "Settings")}
-          >
-            <SettingsIcon />
-            <span class="side-place-label side-words">Settings</span>
-            {settings.dot ? <span class="side-dot" aria-hidden="true" /> : null}
-          </button>
-        </div>
-      ) : null}
-      <div class="side-foot">
+      <div class="side-foot" data-current={you.current ? "page" : undefined}>
         <button class="side-you" type="button" aria-label={`You, ${you.name}`} aria-current={you.current ? "page" : undefined} onClick={you.onClick} {...named(`You, ${you.name}`)}>
           <Avatar name={you.name} />
         </button>

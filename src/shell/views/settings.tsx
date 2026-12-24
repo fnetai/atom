@@ -15,7 +15,7 @@ import { sideBar } from "../ui/layout";
 import { FRESHNESS_NOTICE_TEXT, retrySystemUpdate, UpdateSheet, useSystemUpdateState } from "../update-data";
 import { locale } from "../when";
 import { asWords } from "../wording";
-import { permissionWords, said } from "../words";
+import { said } from "../words";
 import { ListDetail, type ListDetailEntry } from "./list-detail";
 import { RemoveKeySheet } from "./remove-key-sheet";
 
@@ -120,10 +120,64 @@ function opensTypeWord(type: string): string {
   }
 }
 
+function joinAnd(items: readonly string[]): string {
+  if (items.length === 0) return "";
+  if (items.length === 1) return items[0]!;
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
 function opensWords(opens: readonly string[]): string {
   if (opens.length === 0) return "atoms";
   const words = [...new Set(opens.map(opensTypeWord))];
-  return words.join(", ");
+  return joinAnd(words);
+}
+
+/** Natural-English capability sentence for apps and keys (e.g. "May read and change your atoms."). */
+function permissionsSentence(perms: readonly string[], emptyFallback = "May read the atom you open."): string {
+  if (perms.length === 0) return emptyFallback;
+  const set = new Set(perms);
+  const atomVerbs: string[] = [];
+  if (set.has("atom.get") || set.has("atom.list")) atomVerbs.push("read");
+  if (set.has("atom.create") || set.has("atom.edit")) atomVerbs.push("change");
+  if (set.has("atom.delete")) atomVerbs.push("delete");
+  if (set.has("atom.share")) atomVerbs.push("share");
+
+  const clauses: string[] = [];
+  if (atomVerbs.length > 0) clauses.push(`${joinAnd(atomVerbs)} your atoms`);
+
+  const sysVerbs: string[] = [];
+  if (set.has("system.get") || set.has("system.list")) sysVerbs.push("read");
+  if (set.has("system.edit") || set.has("system.delete")) sysVerbs.push("change");
+  if (sysVerbs.length > 0) clauses.push(`${joinAnd(sysVerbs)} system settings`);
+
+  if (set.has("flow.run")) clauses.push("run flows");
+  if (set.has("address.open")) clauses.push("open addresses");
+  if (set.has("app.grant")) clauses.push("manage apps");
+
+  for (const p of set) {
+    if (
+      p === "atom.get" ||
+      p === "atom.list" ||
+      p === "atom.create" ||
+      p === "atom.edit" ||
+      p === "atom.delete" ||
+      p === "atom.share" ||
+      p === "system.get" ||
+      p === "system.list" ||
+      p === "system.edit" ||
+      p === "system.delete" ||
+      p === "flow.run" ||
+      p === "address.open" ||
+      p === "app.grant"
+    ) {
+      continue;
+    }
+    clauses.push(`use ${plainShown(p)}`);
+  }
+
+  if (clauses.length === 0) return emptyFallback;
+  return `May ${joinAnd(clauses)}.`;
 }
 
 function letterOf(name: string): string {
@@ -426,34 +480,38 @@ export function Settings() {
           <Waiting />
         ) : (
           <div class="settings-version-card">
-            <p class="settings-version-line">{upd?.current ? `avioos ${upd.current}` : "avioos"}</p>
-            {!isAdmin ? (
-              <p class="ld-note">An administrator installs updates.</p>
+            {isAdmin && upd?.available ? (
+              <>
+                <p class="settings-version-line">{`avioos ${upd.available.version} is ready`}</p>
+                <p class="ld-note">
+                  {upd.current ? `You have ${upd.current}.` : "An update is ready."}
+                  {upd.managed === "homebrew" ? " Run brew upgrade avioos, then avioos start." : ""}
+                </p>
+                {upd.available.changes.trim() !== "" ? <p class="settings-changes">{upd.available.changes}</p> : null}
+                {upd.managed === "homebrew" || upd.can_update ? (
+                  <div class="ld-actions">
+                    <Button kind={upd.managed === "homebrew" ? "plain" : "primary"} onClick={() => setUpdating(true)}>
+                      {upd.managed === "homebrew" ? "What’s new" : "Update"}
+                    </Button>
+                  </div>
+                ) : (
+                  <p class="ld-note">This avioos is updated where it is hosted.</p>
+                )}
+                {upd.notice === "release.expired" ? <Banner tone="info">{FRESHNESS_NOTICE_TEXT}</Banner> : null}
+                {upd.notice === "system.too_old" && upd.message ? <Banner tone="info">{upd.message}</Banner> : null}
+              </>
             ) : (
               <>
-                {upd?.available ? (
-                  <>
-                    <p class="ld-note">
-                      {upd.managed === "homebrew"
-                        ? `avioos ${upd.available.version} is ready — run brew upgrade avioos, then avioos start.`
-                        : `avioos ${upd.available.version} is ready.`}
-                    </p>
-                    {upd.available.changes.trim() !== "" ? <p class="settings-changes">{upd.available.changes}</p> : null}
-                    {upd.managed === "homebrew" || upd.can_update ? (
-                      <div class="ld-actions">
-                        <Button kind={upd.managed === "homebrew" ? "plain" : "primary"} onClick={() => setUpdating(true)}>
-                          {upd.managed === "homebrew" ? "What’s new" : "Update"}
-                        </Button>
-                      </div>
-                    ) : (
-                      <p class="ld-note">This avioos is updated where it is hosted.</p>
-                    )}
-                  </>
+                <p class="settings-version-line">{upd?.current ? `avioos ${upd.current}` : "avioos"}</p>
+                {!isAdmin ? (
+                  <p class="ld-note">Updates are installed by whoever looks after this avioos.</p>
                 ) : (
-                  <p class="ld-note">Up to date.</p>
+                  <>
+                    <p class="ld-note">Up to date.</p>
+                    {upd?.notice === "release.expired" ? <Banner tone="info">{FRESHNESS_NOTICE_TEXT}</Banner> : null}
+                    {upd?.notice === "system.too_old" && upd.message ? <Banner tone="info">{upd.message}</Banner> : null}
+                  </>
                 )}
-                {upd?.notice === "release.expired" ? <Banner tone="info">{FRESHNESS_NOTICE_TEXT}</Banner> : null}
-                {upd?.notice === "system.too_old" && upd.message ? <Banner tone="info">{upd.message}</Banner> : null}
               </>
             )}
           </div>
@@ -520,7 +578,7 @@ export function Settings() {
                           <span class="ld-card-title">
                             <bdi dir="auto">{plainShown(asWords(app.name))}</bdi>
                           </span>
-                          <span class="ld-card-detail">Opens {opensWords(app.opens)}</span>
+                          <span class="ld-card-detail">{`Opens ${opensWords(app.opens)}.`}</span>
                         </div>
                       </div>
                     </li>
@@ -543,17 +601,16 @@ export function Settings() {
                     const hasChoice = (appsState.data?.chosen ?? []).some(c => c.app === app.entry || markIds.has(c.app));
                     const allowed = consents.length > 0 || hasChoice;
                     const grantedPerms = [...new Set([...consents.flatMap(c => c.grants), ...app.grants])];
-                    const permLine =
-                      grantedPerms.length > 0 ? grantedPerms.map(permissionWords).join(", ") : "Reads the atom you open";
+                    const detailSentence = `Opens ${opensWords(app.opens)}. ${permissionsSentence(grantedPerms)}`;
                     return (
                       <li class="ld-card" key={app.entry} data-app-entry={app.entry}>
                         <div class="settings-app-head">
                           <AppTile app={app} />
                           <div class="ld-card-text">
                             <span class="ld-card-title">
-                              <bdi dir="auto">{plainShown(app.name)}</bdi>
+                              <bdi dir="auto">{plainShown(asWords(app.name))}</bdi>
                             </span>
-                            <span class="ld-card-detail">{`Opens ${opensWords(app.opens)} · ${permLine}`}</span>
+                            <span class="ld-card-detail">{detailSentence}</span>
                           </div>
                         </div>
                         {allowed ? (
@@ -623,7 +680,7 @@ export function Settings() {
       loading: keysState.status === "loading",
       failed: keysState.status === "failed",
       onRetry: () => void loadKeys(),
-      sentence: "Keys let scripts and command-line programs act on your behalf without your browser session.",
+      sentence: "Keys let scripts and command-line programs reach your atoms without signing in from a browser.",
       renderDetail: () =>
         keysState.status === "loading" || keys === null ? (
           <Waiting />
@@ -643,7 +700,7 @@ export function Settings() {
                         <bdi dir="auto">{plainShown(k.name)}</bdi>
                       </span>
                       <span class="ld-card-detail">
-                        {`${k.permissions.map(permissionWords).join(", ")} · Works until ${formatDate(k.ends)}`}
+                        {`${permissionsSentence(k.permissions, "Has custom permissions.")} Works until ${formatDate(k.ends)}.`}
                       </span>
                     </div>
                     <Button kind="danger" onClick={() => setRemovingKey(k)}>
@@ -669,7 +726,7 @@ export function Settings() {
         placeTitle="Settings"
         entries={entries}
         selectedId={effectiveSelected}
-        onSelect={id => go({ place: "settings", entry: id }, {}, false, wide ? null : "down")}
+        onSelect={id => go({ place: "settings", entry: id }, {}, !wide, wide ? null : "down")}
         onBackToList={() => up({ place: "settings", entry: null }, true)}
         phoneRootBack={{ label: "You", onClick: () => up({ place: "you", entry: null, agent: null }, true) }}
         topBanner={noticeVal ? <Banner tone={noticeVal.tone}>{noticeVal.text}</Banner> : null}

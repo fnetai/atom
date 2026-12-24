@@ -17,11 +17,12 @@ import { own, withSession } from "./shared";
 const TOKEN_DAYS = 90;
 
 /** A32, A33, A35: a user's tokens that are on, as their names, what they may do, and when. */
-export async function tokensOf(kernel: KernelReader, user: Id) {
+export async function tokensOf(kernel: KernelReader, user: Id, includeAppTokens = false) {
   const off = (await kernel.get(user))?.doc.off === true;
   return (await everyOne(kernel, "tokens", user, TOKEN))
-    // AG5, SH10: an agent's keys are listed with its agent, and an app's opening token is internal to its frame.
-    .filter(token => !off && tokenEndedAt(token) === null && typeof token.doc.agent !== "string" && typeof token.doc.app !== "string")
+    // AG5, SH10: an agent's keys are listed with its agent; internal app opening tokens are omitted
+    // from the user's own Keys for programs list unless explicitly requested (e.g. admin inspection).
+    .filter(token => !off && tokenEndedAt(token) === null && typeof token.doc.agent !== "string" && (includeAppTokens || typeof token.doc.app !== "string"))
     .map(shownToken);
 }
 

@@ -1,7 +1,9 @@
 // DI9, DI10: `/api/v1/system/update` routes and daily installation-wide update checker.
-// - `GET /api/v1/system/update`: active administrator (session or unbound token naming `system.get`),
-//   honors `X-Atom-Passive: 1`, returns `{ available: null | { version, channel, changes } }` (and
-//   optional `notice: "release.expired"`). Never exposes version or update status on `/health`.
+// - `GET /api/v1/system/update`: active administrator (session or unbound token naming `system.get`)
+//   receives `{ current, can_update, available: null | { version, channel, changes } }` (plus optional
+//   `notice`/`message`/`managed`); non-administrator sessions receive strictly `{ current, can_update: false }`
+//   without triggering a feed check; guests and other tokens are refused (`403`). Honors `X-Atom-Passive: 1`.
+//   Never exposes version or update status on `/health`.
 // - `POST /api/v1/system/update`: active administrator session ONLY (no tokens), with `X-Atom-Guard`
 //   and A27 proof in the same request; refused with `409 update.homebrew`, `409 update.managed`, or
 //   `409 update.remote` when not a self-updatable loopback-only installation; answers `202` and

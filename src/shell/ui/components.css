@@ -410,7 +410,7 @@
 }
 .side-settings-wrap {
   flex: none;
-  padding: var(--space-1) var(--space-3) 0;
+  margin-top: auto;
   display: flex;
   flex-direction: column;
 }
@@ -435,8 +435,23 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-3);
+  margin: var(--space-2) var(--space-3) var(--space-3);
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-1);
+  border-radius: var(--radius-small);
   overflow: hidden;
+}
+.side-foot[data-current="page"] {
+  background: var(--selected);
+  font-weight: 600;
+}
+.rail .side-foot {
+  margin: var(--space-2) var(--space-2) var(--space-3);
+  padding: 0;
+  background: transparent;
+}
+.rail .side-you[aria-current="page"] {
+  background: var(--selected);
+  border-radius: var(--radius-small);
 }
 .side-foot-rest {
   flex: 1;
@@ -538,9 +553,6 @@
     left: auto;
     right: var(--space-2);
   }
-  .side-bar.rail .side-settings-wrap {
-    padding-inline: var(--space-1);
-  }
   .side-bar.rail .side-dot {
     top: var(--space-2);
     left: auto;
@@ -548,7 +560,8 @@
   }
   .side-bar.rail .side-foot {
     justify-content: center;
-    padding-inline: var(--space-2);
+    margin: var(--space-2) var(--space-1) var(--space-3);
+    padding: 0;
   }
 }
 /* UX21: a control's name beside it, on hover and on focus: over the view, never opening the rail */

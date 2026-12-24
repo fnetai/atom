@@ -189,7 +189,9 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
     const { dir: relDir } = makeFeed("srv-2-0-0", "2.0.0", rk, fk, feedBase);
     writeFeedUrl(env, "linux", feedBase);
 
+    let fetchCalls = 0;
     const fetchBytes = async (url: string): Promise<Uint8Array> => {
+      fetchCalls++;
       if (url.endsWith("/release.json")) return new Uint8Array(readFileSync(join(relDir, "release.json")));
       if (url.endsWith("/release.json.sig")) return new Uint8Array(readFileSync(join(relDir, "release.json.sig")));
       if (url.endsWith("/fresh.json")) return new Uint8Array(readFileSync(join(relDir, "fresh.json")));
@@ -262,8 +264,14 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
         headers: { cookie: adminCookie, "x-atom-passive": "1" },
       });
       expect(passiveGet.status).toBe(200);
+      expect(await passiveGet.json()).toEqual({
+        current: "1.0.0",
+        can_update: true,
+        available: { version: "2.0.0", channel: "stable", changes: "What changed in 2.0.0" },
+      });
 
-      // 3. Create a non-admin user -> GET /api/v1/system/update refused with 403 permission.denied.
+      // 3. Create a non-admin user -> GET /api/v1/system/update returns ONLY `{ current, can_update: false }`
+      //    without triggering a feed check or revealing `available`, `notice`, `message`, or `managed` (DI9).
       const usersAtom = (await (await fetch(`${base}/api/v1/urn/users`, { headers: { cookie: adminCookie } })).json()) as { id: string };
       const bobRes = await fetch(`${base}/api/v1/atoms`, {
         method: "POST",
@@ -283,11 +291,15 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
         body: JSON.stringify({ name: "bob@test.local", password: "bob-password-1234" }),
       });
       const bobCookie = bobSignIn.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
+      const callsBeforeBob = fetchCalls;
       const bobGet = await fetch(`${base}/api/v1/system/update`, { headers: { cookie: bobCookie } });
-      expect(bobGet.status).toBe(403);
-      expect(((await bobGet.json()) as { error: string }).error).toBe("permission.denied");
+      expect(bobGet.status).toBe(200);
+      const bobBody = (await bobGet.json()) as Record<string, unknown>;
+      expect(Object.keys(bobBody).sort()).toEqual(["can_update", "current"]);
+      expect(bobBody).toEqual({ current: "1.0.0", can_update: false });
+      expect(fetchCalls).toBe(callsBeforeBob);
 
-      // 4. Create an atom-bound admin token naming `system.get` -> refused 403; unbound `system.get` token -> allowed 200!
+      // 4. Create an atom-bound admin token naming `system.get` -> refused 403; unbound `system.get` token -> allowed 200 with can_update: false!
       const boundTokRes = await fetch(`${base}/api/v1/me/tokens`, {
         method: "POST",
         headers: { "content-type": "application/json", origin: base, cookie: adminCookie, "x-atom-guard": adminGuard },
@@ -305,6 +317,8 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
       const tokGet = await fetch(`${base}/api/v1/system/update`, { headers: { authorization: `Bearer ${unboundTok}` } });
       expect(tokGet.status).toBe(200);
       expect(await tokGet.json()).toEqual({
+        current: "1.0.0",
+        can_update: false,
         available: { version: "2.0.0", channel: "stable", changes: "What changed in 2.0.0" },
       });
 
@@ -387,10 +401,12 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
         });
         const cookie = su.headers.getSetCookie().map(c => c.split(";")[0]!).join("; ");
         const { guard } = (await su.json()) as { guard: string };
+        const getScenario = await fetch(`${a.origin}/api/v1/system/update`, { headers: { cookie } });
+        expect(getScenario.status).toBe(200);
+        const scenarioBody = (await getScenario.json()) as { can_update: boolean; managed?: string };
+        expect(scenarioBody.can_update).toBe(false);
         if (scenario.name === "homebrew") {
-          const getHb = await fetch(`${a.origin}/api/v1/system/update`, { headers: { cookie } });
-          expect(getHb.status).toBe(200);
-          expect((await getHb.json()) as { managed?: string }).toMatchObject({ managed: "homebrew" });
+          expect(scenarioBody.managed).toBe("homebrew");
         }
         const res = await fetch(`${a.origin}/api/v1/system/update`, {
           method: "POST",
@@ -421,7 +437,9 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
     const { dir: relDir } = makeFeed("srv-older-1-0-0", "1.0.0", rk, fk, feedBase);
     writeFeedUrl(env, "linux", feedBase);
 
+    let fetchCalls = 0;
     const fetchBytes = async (url: string): Promise<Uint8Array> => {
+      fetchCalls++;
       if (url.endsWith("/release.json")) return new Uint8Array(readFileSync(join(relDir, "release.json")));
       if (url.endsWith("/release.json.sig")) return new Uint8Array(readFileSync(join(relDir, "release.json.sig")));
       throw new Error(`404 ${url}`);
@@ -458,6 +476,8 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
       const res = await fetch(`${atom.origin}/api/v1/system/update`, { headers: { cookie } });
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({
+        current: "2.0.0",
+        can_update: true,
         available: null,
         notice: "release.expired",
         message: RELEASE_EXPIRED_MESSAGE,
@@ -531,6 +551,8 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
       const getRes = await fetch(`${atom.origin}/api/v1/system/update`, { headers: { cookie } });
       expect(getRes.status).toBe(200);
       expect(await getRes.json()).toEqual({
+        current: "1.0.0",
+        can_update: true,
         available: null,
         notice: "system.too_old",
         message: expectedMsg,
@@ -595,7 +617,9 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
     const { dir: relDir } = makeFeed("srv-restart-2-0-0", "2.0.0", rk, fk, feedBase);
     writeFeedUrl(env, "linux", feedBase);
 
+    let fetchCalls = 0;
     const fetchBytes = async (url: string): Promise<Uint8Array> => {
+      fetchCalls++;
       if (url.endsWith("/release.json")) return new Uint8Array(readFileSync(join(relDir, "release.json")));
       if (url.endsWith("/release.json.sig")) return new Uint8Array(readFileSync(join(relDir, "release.json.sig")));
       if (url.endsWith("/fresh.json")) return new Uint8Array(readFileSync(join(relDir, "fresh.json")));

@@ -332,21 +332,46 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
         expect(await titleFocused()).toBe(true);
         await check("activity");
         if (size.name === "phone") {
-          // AC8: on a phone, You is in Home's top bar beside Search (`[Search] [Avatar]`).
+          // AC8, Part 6a: on a phone, You is in Home's top bar beside Search (`[Search] [Avatar]`).
           expect(await press("Home")).toBe(true);
           expect(await until(`document.querySelector(".home-title")`)).toBe(true);
           expect(await titleFocused()).toBe(true);
           expect(await press("You")).toBe(true);
-          expect(await until(`document.querySelector(".you") && document.querySelector(".you-name")`)).toBe(true);
+          expect(await until(`document.querySelector(".you.ld-phone-list-pane") && document.querySelectorAll(".ld-phone-row").length >= 5`)).toBe(true);
           expect(
             await until(
-              `["/api/v1/me/ways", "/api/v1/me/tokens", "/api/v1/system/notifications"].every(p => performance.getEntriesByType("resource").some(e => e.name.endsWith(p)))`,
+              `["/api/v1/me/ways", "/api/v1/me/sessions", "/api/v1/me/agents"].every(p => performance.getEntriesByType("resource").some(e => e.name.endsWith(p)))`,
             ),
           ).toBe(true);
-          expect(await until(`document.querySelectorAll(".you-list-item .button.danger").length >= 3`)).toBe(true);
           expect(await until(`document.title === "You \u2013 avioos"`)).toBe(true);
           expect(await titleFocused()).toBe(true);
           await check("you");
+          // Open "Who you are" detail step on Phone -> shows name & Remove danger buttons on sign-in ways.
+          expect(await press("Who you are")).toBe(true);
+          expect(await until(`document.querySelector(".you-name") && document.querySelectorAll(".ld-card .button.danger").length >= 2`)).toBe(true);
+          expect(await until(`document.title === "Who you are \u2013 You \u2013 avioos"`)).toBe(true);
+          expect(await titleFocused()).toBe(true);
+          await check("you-account");
+          // Back to You, then Settings list on Phone.
+          expect(await press("Back to You")).toBe(true);
+          expect(await until(`document.querySelector(".you.ld-phone-list-pane")`)).toBe(true);
+          expect(await press("Settings")).toBe(true);
+          expect(await until(`document.querySelector(".settings.ld-phone-list-pane") && document.querySelectorAll(".ld-phone-row").length >= 4`)).toBe(true);
+          expect(await until(`document.title === "Settings \u2013 avioos"`)).toBe(true);
+          expect(await titleFocused()).toBe(true);
+          await check("settings");
+        } else {
+          // Wide screens (tablet & desktop): check You and Settings split List-Detail views.
+          expect(await page.evaluate<boolean>(`(() => { const b = document.querySelector(".side-you"); if (!b) return false; b.click(); return true; })()`)).toBe(true);
+          expect(await until(`document.querySelector('.ld-split[data-ld-place="you"]') && document.querySelector(".you-name")`)).toBe(true);
+          expect(await until(`document.title === "You \u2013 avioos"`)).toBe(true);
+          expect(await titleFocused()).toBe(true);
+          await check("you");
+          expect(await page.evaluate<boolean>(`(() => { const b = document.querySelector(".side-settings"); if (!b) return false; b.click(); return true; })()`)).toBe(true);
+          expect(await until(`document.querySelector('.ld-split[data-ld-place="settings"]') && document.querySelector('[data-ld-detail="updates"]')`)).toBe(true);
+          expect(await until(`document.title === "Settings \u2013 avioos"`)).toBe(true);
+          expect(await titleFocused()).toBe(true);
+          await check("settings");
         }
         // UX4: where less motion is asked, the shell moves in no time.
         await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }, { name: "prefers-reduced-motion", value: "reduce" }] });

@@ -88,24 +88,24 @@ function isSameLocalDay(iso: string | null): boolean {
 
 function howWords(how: string): string {
   switch (how) {
-    case "password":
-      return "Password";
-    case "passkey":
-      return "Passkey";
-    case "provider":
-      return "Sign-in provider";
     case "setup":
-      return "Setup";
+      return "Signed in when avioos was set up";
+    case "password":
+      return "Signed in with a password";
+    case "passkey":
+      return "Signed in with a passkey";
+    case "provider":
+      return "Signed in with a sign-in provider";
     case "welcome":
-      return "Welcome link";
+      return "Signed in with a welcome link";
     case "recover":
-      return "Recovery link";
+      return "Signed in with a recovery link";
     case "password+app":
-      return "Password and authenticator app";
+      return "Signed in with a password and authenticator app";
     case "password+recovery":
-      return "Password and recovery code";
+      return "Signed in with a password and recovery code";
     default:
-      return how || "Browser";
+      return "Signed in";
   }
 }
 
@@ -129,28 +129,57 @@ function shareDetailText(recipients: readonly ShareRecipient[]): string {
 
 function sharesStateLine(shares: readonly SharedAtomItem[]): string {
   if (shares.length === 0) return "Nothing";
-  const uniquePeople = new Set<string>();
-  let hasGroup = false;
+  const itemWord =
+    shares.length === 1
+      ? shares[0]!.is_directory || isFolder({ id: shares[0]!.id, name: shares[0]!.name, type: shares[0]!.type })
+        ? "1 folder"
+        : "1 item"
+      : `${shares.length} items`;
+
+  const seen = new Map<string, { kind: "user" | "group"; label: string | null }>();
+  let unnamedIdx = 0;
   for (const s of shares) {
     for (const r of s.with) {
-      if (r.kind === "group") hasGroup = true;
-      uniquePeople.add(`${r.kind}:${r.builtin ?? r.name ?? "other"}`);
+      let key: string;
+      let label: string | null = null;
+      if (r.builtin === "authenticated") {
+        key = "group:authenticated";
+        label = "everyone here";
+      } else if (r.builtin === "unauthenticated") {
+        key = "group:unauthenticated";
+        label = "anyone";
+      } else if (r.name !== null && r.name !== "") {
+        key = `${r.kind}:name:${r.name}`;
+        label = plainShown(r.name);
+      } else {
+        key = `${r.kind}:anon:${++unnamedIdx}`;
+        label = null;
+      }
+      if (!seen.has(key)) seen.set(key, { kind: r.kind, label });
     }
   }
-  if (shares.length === 1) {
-    const first = shares[0]!;
-    const itemWord = first.is_directory || isFolder({ id: first.id, name: first.name, type: first.type }) ? "1 folder" : "1 item";
-    const count = first.with.length;
-    if (count === 1) {
-      const only = first.with[0]!;
-      if (only.builtin === "authenticated") return `${itemWord}, with everyone here`;
-      if (only.builtin === "unauthenticated") return `${itemWord}, with anyone`;
-      return `${itemWord}, with ${only.kind === "group" ? "1 group" : "1 person"}`;
+
+  const all = [...seen.values()];
+  // Up to two recipients with readable names: name them directly (e.g. "2 items, with Bob and everyone here").
+  if (all.length > 0 && all.length <= 2 && all.every(x => x.label !== null)) {
+    const names = all.map(x => x.label!);
+    // Put named people before broad groups ("Bob and everyone here") for natural reading.
+    if (all.length === 2 && all[0]!.kind === "group" && all[1]!.kind === "user") {
+      names.reverse();
     }
-    return `${itemWord}, with ${count} ${hasGroup ? "people and groups" : "people"}`;
+    return names.length === 1 ? `${itemWord}, with ${names[0]}` : `${itemWord}, with ${names[0]} and ${names[1]}`;
   }
-  const n = uniquePeople.size;
-  return `${shares.length} items, with ${n} ${hasGroup ? (n === 1 ? "group" : "people and groups") : n === 1 ? "person" : "people"}`;
+
+  let people = 0;
+  let groups = 0;
+  for (const entry of all) {
+    if (entry.kind === "user") people++;
+    else groups++;
+  }
+  const parts: string[] = [];
+  if (people > 0) parts.push(people === 1 ? "1 person" : `${people} people`);
+  if (groups > 0) parts.push(groups === 1 ? "1 group" : `${groups} groups`);
+  return parts.length > 0 ? `${itemWord}, with ${parts.join(" and ")}` : itemWord;
 }
 
 function agentsStateLine(agents: readonly AgentSummary[]): string {
@@ -712,7 +741,7 @@ function YouPlaces() {
           <>
             {sessionErr ? <Banner tone="failure">{sessionErr}</Banner> : null}
             {orderedSessions.length === 0 ? (
-              <Empty>No active browser sessions.</Empty>
+              <Empty>Not signed in on any browser.</Empty>
             ) : (
               <ul class="ld-card-list" aria-label="Signed-in browsers">
                 {orderedSessions.map(s => (
@@ -912,7 +941,7 @@ function YouPlaces() {
         placeTitle="You"
         entries={entries}
         selectedId={selected}
-        onSelect={id => go({ place: "you", entry: id, agent: null }, {}, false, wide ? null : "down")}
+        onSelect={id => go({ place: "you", entry: id, agent: null }, {}, !wide, wide ? null : "down")}
         onBackToList={() => up({ place: "you", entry: null, agent: null }, true)}
         phoneRootBack={{ label: "Home", onClick: () => up({ place: "home" }, true) }}
         phoneFooter={phoneFooter}

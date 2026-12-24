@@ -406,7 +406,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
     }
   }, 45_000);
 
-  test("FL2: ⌘⇧. toggles System on macOS (US QWERTY '>' + Period), ignored on Linux and inside inputs/sheets/⌘K; Stack More and You Toggle persist per user", async () => {
+  test("FL2: ⌘⇧. toggles System on macOS (US QWERTY '>' + Period), ignored on Linux and inside inputs/sheets/⌘K; Stack More persists per user (not duplicated in You/Settings)", async () => {
     const ua = await page!.evaluate<string>("navigator.userAgent");
     try {
       await wide();
@@ -451,15 +451,23 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       expect(await page!.until(`document.querySelector(".find-box") === null`)).toBe(true);
       expect(await page!.evaluate<boolean>(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
 
-      // Toggle OFF via You › Preferences › Show system atoms Toggle.
+      // Part 6a: Show system atoms lives in Atoms's own menu + ⌘⇧. only (no duplicate switch in You or Settings).
       await page!.go(`${origin}/you`);
-      expect(await page!.until(`document.querySelector("#you-show-system-atoms")?.getAttribute("aria-checked") === "true"`)).toBe(true);
-      await page!.evaluate(`document.querySelector("#you-show-system-atoms").click()`);
-      expect(await page!.until(`document.querySelector("#you-show-system-atoms")?.getAttribute("aria-checked") === "false"`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.ld-split[data-ld-place="you"]') !== null`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.querySelector("#you-show-system-atoms") === null`)).toBe(true);
+      await page!.go(`${origin}/settings`);
+      expect(await page!.until(`document.querySelector('.ld-split[data-ld-place="settings"]') !== null`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.querySelector("#you-show-system-atoms") === null`)).toBe(true);
 
-      // Offline/failed PUT /api/v1/me/prefs in Atoms surfaces a failure banner (not silent) and leaves no stale prefsError on You after recovery.
+      // Toggle OFF via Atoms More sheet.
       await page!.go(`${origin}/atoms`);
-      expect(await page!.until(`document.querySelector(".first-level") !== null`)).toBe(true);
+      expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System"`)).toBe(true);
+      expect(await page!.press("More")).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent === "Hide system atoms")`)).toBe(true);
+      expect(await page!.press("Hide system atoms")).toBe(true);
+      expect(await page!.until(`!document.querySelector(".first-level .section-heading")`)).toBe(true);
+
+      // Offline/failed PUT /api/v1/me/prefs in Atoms surfaces a failure banner (not silent) and recovers cleanly once unblocked.
       await page!.send("Network.enable");
       await page!.send("Network.setBlockedURLs", { urls: ["*/api/v1/me/prefs"] });
       try {
@@ -468,9 +476,10 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       } finally {
         await page!.send("Network.setBlockedURLs", { urls: [] });
       }
-      await page!.go(`${origin}/you`);
-      expect(await page!.until(`document.querySelector("#you-show-system-atoms") !== null && !document.querySelector("#you-show-system-atoms").disabled`)).toBe(true);
-      expect(await page!.evaluate<boolean>(`!document.querySelector("#you-preferences .field-error, #you-preferences .toggle-error")`)).toBe(true);
+      await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
+      expect(await page!.until(`document.querySelector(".first-level .section-heading")?.textContent === "System" && document.querySelector(".banner.failure") === null`)).toBe(true);
+      await page!.evaluate(`dispatchEvent(new KeyboardEvent("keydown", { key: ">", code: "Period", metaKey: true, shiftKey: true, bubbles: true }))`);
+      expect(await page!.until(`!document.querySelector(".first-level .section-heading")`)).toBe(true);
 
       // Phone list: More button on /atoms first level AND inside My Atoms toggles System cleanly.
       await phone();

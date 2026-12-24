@@ -346,7 +346,7 @@ describe("Activity in the shell (AC8 to AC12)", () => {
 
     // Home makes zero /api/v1/activity/* requests (AC8, SH4).
     const desktopNav = await page.evaluate<{ places: string[]; activityBadge: boolean }>(`(() => {
-      const btns = [...document.querySelectorAll(".side-place")];
+      const btns = [...document.querySelectorAll(".side-places .side-place")];
       const act = btns.find(b => b.textContent.trim() === "Activity");
       return { places: btns.map(b => b.textContent.trim().replace(/\\d+\\+?$/, "").trim()), activityBadge: !!act?.querySelector(".side-badge") };
     })()`);

@@ -158,14 +158,14 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     await resize(p, 1280, 800, false, "light");
     await browserSignIn(p, ALICE);
 
-    await p.go(`${origin}/you`);
+    await p.go(`${origin}/you/agents`);
     expect(
       await p.until(
-        `document.querySelector("#you-agents") !== null && document.querySelector("#you-program-keys") !== null && document.querySelector(".you").textContent.includes(${JSON.stringify(AGENT_WORDS.noAgents)})`,
+        `document.querySelector('[data-ld-detail="agents"]') !== null && document.querySelector(".you").textContent.includes(${JSON.stringify(AGENT_WORDS.noAgents)})`,
       ),
     ).toBe(true);
-    const sectionTitles = await p.evaluate<string[]>(`[...document.querySelectorAll(".you-sections .section-heading")].map(el => el.textContent.trim())`);
-    expect(sectionTitles).toEqual(["Signing in", "Preferences", "Agents", "Keys for programs"]);
+    const entryTitles = await p.evaluate<string[]>(`[...document.querySelectorAll(".ld-list .ld-entry-title")].map(el => el.textContent.trim())`);
+    expect(entryTitles).toEqual(["Who you are", "Where you are signed in", "Who works for you", "What you share, and with whom"]);
 
     // Install clipboard stub to verify Copy key & Copy settings for MCP host (never includes key!).
     await p.evaluate(`(() => {
@@ -177,7 +177,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     })()`);
 
     // 1. Create agent walk-through with single A27 proof + default first key.
-    await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === ${JSON.stringify(AGENT_WORDS.newAgent)}).click()`);
+    await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Connect an agent").click()`);
     expect(await p.until(`document.querySelector("dialog[open] #agent-create-name") !== null`)).toBe(true);
     await setInput(p, "dialog[open] #agent-create-name", "Code Agent");
     await setInput(p, "dialog[open] #agent-create-desc", "Helps organize notes");
@@ -227,8 +227,8 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(await p.evaluate<string>(`window.__agentKeyTa.value`)).toBe("");
 
     // 3. Open agent detail page `/you/agents/<id>`, test blur/beforeprint/pagehide/⌘K wipe triggers on New key.
-    expect(await p.until(`document.querySelector(".you-agent-link") !== null`)).toBe(true);
-    await p.evaluate(`document.querySelector(".you-agent-link").click()`);
+    expect(await p.until(`document.querySelector(".you-agent-item .ld-link-row") !== null`)).toBe(true);
+    await p.evaluate(`document.querySelector(".you-agent-item .ld-link-row").click()`);
     expect(await p.until(`location.pathname.startsWith("/you/agents/") && document.querySelector(".agent-title") !== null`)).toBe(true);
     const agentId = (await p.evaluate<string>(`location.pathname`)).slice("/you/agents/".length);
     expect(await p.evaluate<string>(`document.title`)).toBe("Code Agent – You – avioos");
@@ -300,7 +300,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
     expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".agent-pill")?.textContent?.trim() === "Active"`)).toBe(true);
 
-    // 6. 7-day expiring agent row on /you shows "Stops working …" + sibling Extend button (>= 44 px, zero nested buttons).
+    // 6. 7-day expiring agent row on /you/agents shows "Stops working …" + sibling Extend button (>= 44 px, zero nested buttons).
     const soonUntil = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
     const soonPatch = await apiReq("PATCH", `/api/v1/me/agents/${agentId}`, {
       cookie: aliceCookie,
@@ -308,11 +308,11 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       body: { until: soonUntil },
     });
     expect(soonPatch.status).toBe(200);
-    await p.go(`${origin}/you`);
-    expect(await p.until(`document.querySelector('.you-agent-actions button')?.textContent?.trim() === "Extend"`)).toBe(true);
+    await p.go(`${origin}/you/agents`);
+    expect(await p.until(`document.querySelector('.you-agent-extend button')?.textContent?.trim() === "Extend"`)).toBe(true);
     const expiringCheck = await p.evaluate<{ text: string; nested: boolean; btnH: number }>(`(() => {
-      const row = document.querySelector(".you-agent-row");
-      const btn = row.querySelector(".you-agent-actions button");
+      const row = document.querySelector(".you-agent-item");
+      const btn = row.querySelector(".you-agent-extend button");
       return {
         text: row.textContent ?? "",
         nested: row.querySelector("button button") !== null,
@@ -324,11 +324,11 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(expiringCheck.btnH).toBeGreaterThanOrEqual(43.5);
 
     // Click sibling Extend -> submits with proof and removes Extend button!
-    await p.evaluate(`document.querySelector(".you-agent-actions button").click()`);
+    await p.evaluate(`document.querySelector(".you-agent-extend button").click()`);
     expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
     await setInput(p, "dialog[open] #vault-proof-password", ALICE.password);
     await p.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
-    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".you-agent-actions button") === null`)).toBe(true);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".you-agent-extend button") === null`)).toBe(true);
   }, 60_000);
 
   test("Activity › Agents: segment visibility, approximate reads, diff + Put back (200 & 409), W3 & admin redaction, live removal step-up", async () => {
@@ -507,8 +507,8 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     // Key MUST still work because Enter closed Cancel instead of stopping!
     expect((await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: rtlToken })).status).toBe(200);
 
-    // 2. Responsive check across 3 viewports × light & dark on /you and /activity/agents/<rtlId> (zero overflow, RTL isolated).
-    for (const url of [`${origin}/you`, `${origin}/you/agents/${rtlId}`, `${origin}/activity/agents/${rtlId}`]) {
+    // 2. Responsive check across 3 viewports × light & dark on /you/agents and /activity/agents/<rtlId> (zero overflow, RTL isolated).
+    for (const url of [`${origin}/you/agents`, `${origin}/you/agents/${rtlId}`, `${origin}/activity/agents/${rtlId}`]) {
       await p.go(url);
       expect(await p.until(`document.body.textContent.includes("وكيل البرمجة")`)).toBe(true);
       for (const [w, h, mobile] of [[390, 844, true], [820, 1180, false], [1280, 800, false]] as const) {
@@ -521,7 +521,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       }
     }
 
-    // 3. #161: You › Keys for programs AND You › Agents key row Remove both open RemoveKeySheet with #160 safety.
+    // 3. #161, Part 6a: Settings › Advanced › Keys for programs AND You › Agents key row Remove both open RemoveKeySheet with #160 safety.
     await resize(p, 1280, 800, false, "light");
     const progKeyRes = await apiReq("POST", "/api/v1/me/tokens", {
       cookie: aliceCookie,
@@ -531,10 +531,10 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(progKeyRes.status).toBe(201);
     const progToken = String(progKeyRes.data.token);
 
-    // 3a. You › Keys for programs › Remove opens confirmation sheet; Enter closes without removing; explicit Remove ends key!
-    await p.go(`${origin}/you`);
-    expect(await p.until(`document.querySelector('[aria-labelledby="you-program-keys"] .you-list-title')?.textContent?.includes("CI Deploy") ?? false`)).toBe(true);
-    await p.evaluate(`document.querySelector('[aria-labelledby="you-program-keys"] button.danger').click()`);
+    // 3a. Settings › Advanced › Keys for programs › Remove opens confirmation sheet; Enter closes without removing; explicit Remove ends key!
+    await p.go(`${origin}/settings/advanced`);
+    expect(await p.until(`document.querySelector('[aria-labelledby="settings-program-keys"] .ld-card-title')?.textContent?.includes("CI Deploy") ?? false`)).toBe(true);
+    await p.evaluate(`document.querySelector('[aria-labelledby="settings-program-keys"] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() === "Remove key “CI Deploy”?"`)).toBe(true);
     expect(await p.evaluate<string>(`document.querySelector("dialog[open] .sheet-words")?.textContent?.trim() ?? ""`)).toBe("Programs using it stop working now.");
     expect(await p.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("Cancel");
@@ -544,7 +544,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(await p.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
     expect((await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: progToken })).status).toBe(200);
 
-    await p.evaluate(`document.querySelector('[aria-labelledby="you-program-keys"] button.danger').click()`);
+    await p.evaluate(`document.querySelector('[aria-labelledby="settings-program-keys"] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open] button.danger") !== null`)).toBe(true);
     // Network failure keeps RemoveKeySheet open with an inline failure banner; retrying then succeeds!
     await p.evaluate(`(() => {
@@ -563,7 +563,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(await p.until(`document.querySelector("dialog[open] .banner.failure") !== null`)).toBe(true);
     expect((await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: progToken })).status).toBe(200);
     await p.evaluate(`document.querySelector("dialog[open] button.danger").click()`);
-    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector('ul[aria-labelledby="you-program-keys"]') === null`)).toBe(true);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector('ul[aria-labelledby="settings-program-keys"]') === null`)).toBe(true);
     expect((await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: progToken })).status).toBe(401);
 
     // 3b. You › Agents › Agent detail › Keys › Remove uses the exact same confirmation sheet!
@@ -593,13 +593,13 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     expect(freshKeyRes.status).toBe(201);
     const freshRtlToken = String(freshKeyRes.data.token);
 
-    // 4. Stop all agents from You › Agents foot (no proof) -> stops both agents and revokes keys immediately!
-    await p.go(`${origin}/you`);
-    expect(await p.until(`document.querySelector(".you-agents-foot button") !== null`)).toBe(true);
-    await p.evaluate(`document.querySelector(".you-agents-foot button").click()`);
+    // 4. Stop all agents from You › Agents actions (no proof) -> stops both agents and revokes keys immediately!
+    await p.go(`${origin}/you/agents`);
+    expect(await p.until(`[...document.querySelectorAll('[data-ld-detail="agents"] .ld-actions button')].some(b => b.textContent.trim() === ${JSON.stringify(AGENT_WORDS.stopAllButton)})`)).toBe(true);
+    await p.evaluate(`[...document.querySelectorAll('[data-ld-detail="agents"] .ld-actions button')].find(b => b.textContent.trim() === ${JSON.stringify(AGENT_WORDS.stopAllButton)}).click()`);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.includes("Stop all 2 agents?") ?? false`)).toBe(true);
     await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
-    expect(await p.until(`document.querySelector("dialog[open]") === null && document.querySelector(".you-agents-foot") === null`)).toBe(true);
+    expect(await p.until(`document.querySelector("dialog[open]") === null && ![...document.querySelectorAll('[data-ld-detail="agents"] .ld-actions button')].some(b => b.textContent.trim() === ${JSON.stringify(AGENT_WORDS.stopAllButton)})`)).toBe(true);
     // Key now fails with 401 token.ended!
     const afterStop = await apiReq("GET", `/api/v1/atoms/${aliceDir}`, { bearer: freshRtlToken });
     expect(afterStop.status).toBe(401);
@@ -746,32 +746,32 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       expect(helperCalls.some(c => c.op === "request")).toBe(true);
       expect(helperCalls.some(c => c.op === "notify" && c.count === 1 && c.profile === "maclocal")).toBe(true);
 
-      // 2. Navigate to /you -> You › Notifications section shows "Notify me on this Mac" switch ON!
-      await p.go(`${macOrigin}/you`);
-      expect(await p.until(`document.querySelector("#you-notify-mac") !== null`)).toBe(true);
-      expect(await p.evaluate<string>(`document.querySelector("#you-notify-mac")?.getAttribute("aria-checked")`)).toBe("true");
+      // 2. Navigate to /settings/notifications -> Notifications section shows "Notify me on this Mac" switch ON!
+      await p.go(`${macOrigin}/settings/notifications`);
+      expect(await p.until(`document.querySelector("#settings-notify-mac") !== null`)).toBe(true);
+      expect(await p.evaluate<string>(`document.querySelector("#settings-notify-mac")?.getAttribute("aria-checked")`)).toBe("true");
       expect(await p.evaluate<boolean>(`document.body.textContent.includes(${JSON.stringify(AGENT_WORDS.notifyOnThisMac)})`)).toBe(true);
 
-      // 3. Toggle switch OFF via keyboard Space -> retains focus on #you-notify-mac, calls clear-all, aria-checked="false"!
+      // 3. Toggle switch OFF via keyboard Space -> retains focus on #settings-notify-mac, calls clear-all, aria-checked="false"!
       helperCalls.length = 0;
-      await p.evaluate(`document.querySelector("#you-notify-mac").focus()`);
+      await p.evaluate(`document.querySelector("#settings-notify-mac").focus()`);
       await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " });
       await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
-      expect(await p.until(`document.querySelector("#you-notify-mac")?.getAttribute("aria-checked") === "false"`)).toBe(true);
-      expect(await p.evaluate<string>(`document.activeElement?.id`)).toBe("you-notify-mac");
+      expect(await p.until(`document.querySelector("#settings-notify-mac")?.getAttribute("aria-checked") === "false"`)).toBe(true);
+      expect(await p.evaluate<string>(`document.activeElement?.id`)).toBe("settings-notify-mac");
       expect(helperCalls).toEqual([{ op: "clear-all" }]);
 
-      // 3a. #201: With notifications OFF in avioos and an item waiting, Waiting shows the quiet off hint
-      // with "Manage in You" (navigating to /you) and "OK" (dismissing with UX4 focus recovery to top-bar-title)!
+      // 3a. #201, Part 6a: With notifications OFF in avioos and an item waiting, Waiting shows the quiet off hint
+      // with "Manage in Settings" (navigating to /settings/notifications) and "OK" (dismissing with UX4 focus recovery to top-bar-title)!
       await p.go(`${macOrigin}/waiting`);
       expect(
         await p.until(`document.querySelector('.banner.info[role="status"]')?.textContent?.includes(${JSON.stringify(WAITING_WORDS.notifyOff)}) ?? false`),
       ).toBe(true);
       expect(
-        await p.evaluate<boolean>(`[...document.querySelectorAll(".banner.info .banner-action")].some(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyManageInYou)})`),
+        await p.evaluate<boolean>(`[...document.querySelectorAll(".banner.info .banner-action")].some(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyManageInSettings)})`),
       ).toBe(true);
-      await p.evaluate(`[...document.querySelectorAll(".banner.info .banner-action")].find(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyManageInYou)}).click()`);
-      expect(await p.until(`location.pathname === "/you" && document.querySelector("#you-notify-mac") !== null`)).toBe(true);
+      await p.evaluate(`[...document.querySelectorAll(".banner.info .banner-action")].find(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyManageInSettings)}).click()`);
+      expect(await p.until(`location.pathname === "/settings/notifications" && document.querySelector("#settings-notify-mac") !== null`)).toBe(true);
 
       // Return to /waiting, dismiss the off hint with "OK" -> banner closes and focus recovers to .top-bar-title!
       await p.go(`${macOrigin}/waiting`);
@@ -786,29 +786,29 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       expect(await p.until(`document.querySelector(".banner.info") === null`)).toBe(true);
       expect(await p.until(`document.activeElement?.classList?.contains("top-bar-title") === true`)).toBe(true);
 
-      // Navigate back to /you for 3b & 4.
-      await p.go(`${macOrigin}/you`);
-      expect(await p.until(`document.querySelector("#you-notify-mac") !== null`)).toBe(true);
+      // Navigate back to /settings/notifications for 3b & 4.
+      await p.go(`${macOrigin}/settings/notifications`);
+      expect(await p.until(`document.querySelector("#settings-notify-mac") !== null`)).toBe(true);
 
       // 3b. #188: Toggle switch ON when macOS helper fails `request` -> stays aria-checked="false",
-      // displays plain-English error under #you-notify-mac-error, and keeps focus on #you-notify-mac!
+      // displays plain-English error under #settings-notify-mac-error, and keeps focus on #settings-notify-mac!
       perm = "not_asked";
       failNextRequest = true;
-      await p.evaluate(`document.querySelector("#you-notify-mac").focus()`);
+      await p.evaluate(`document.querySelector("#settings-notify-mac").focus()`);
       await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " });
       await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
       expect(
-        await p.until(`document.querySelector("#you-notify-mac-error")?.textContent?.includes(${JSON.stringify(AGENT_WORDS.notifyRequestFailed)}) ?? false`),
+        await p.until(`document.querySelector("#settings-notify-mac-error")?.textContent?.includes(${JSON.stringify(AGENT_WORDS.notifyRequestFailed)}) ?? false`),
       ).toBe(true);
-      expect(await p.evaluate<string>(`document.querySelector("#you-notify-mac")?.getAttribute("aria-checked")`)).toBe("false");
-      expect(await p.evaluate<string>(`document.activeElement?.id`)).toBe("you-notify-mac");
+      expect(await p.evaluate<string>(`document.querySelector("#settings-notify-mac")?.getAttribute("aria-checked")`)).toBe("false");
+      expect(await p.evaluate<string>(`document.activeElement?.id`)).toBe("settings-notify-mac");
 
       // 4. Toggle switch ON when macOS permission is denied -> clears error, shows calm System Settings note & zero overflow on phone dark!
       denyNextRequest = true;
-      await p.evaluate(`document.querySelector("#you-notify-mac").click()`);
+      await p.evaluate(`document.querySelector("#settings-notify-mac").click()`);
       expect(
         await p.until(
-          `document.querySelector("#you-notify-mac")?.getAttribute("aria-checked") === "true" && (document.querySelector("#you-notify-mac-error")?.textContent?.trim() ?? "") === ""`,
+          `document.querySelector("#settings-notify-mac")?.getAttribute("aria-checked") === "true" && (document.querySelector("#settings-notify-mac-error")?.textContent?.trim() ?? "") === ""`,
         ),
       ).toBe(true);
       expect(
@@ -819,14 +819,14 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       expect(await p.evaluate<boolean>(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`)).toBe(false);
 
       // 4a. #201: Reload /waiting on phone dark with enabled=true & permission="denied" ->
-      // shows single denied hint banner (no "Manage in You" detour, no duplicate notice), zero overflow, and "OK" recovers focus!
+      // shows single denied hint banner (no "Manage in Settings" detour, no duplicate notice), zero overflow, and "OK" recovers focus!
       await p.go(`${macOrigin}/waiting`);
       expect(
         await p.until(`document.querySelector('.banner.info[role="status"]')?.textContent?.includes(${JSON.stringify(WAITING_WORDS.notifyDenied)}) ?? false`),
       ).toBe(true);
       expect(await p.evaluate<number>(`document.querySelectorAll(".banner.info").length`)).toBe(1);
       expect(
-        await p.evaluate<boolean>(`[...document.querySelectorAll(".banner.info .banner-action")].some(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyManageInYou)})`),
+        await p.evaluate<boolean>(`[...document.querySelectorAll(".banner.info .banner-action")].some(el => el.textContent.trim() === ${JSON.stringify(WAITING_WORDS.notifyManageInSettings)})`),
       ).toBe(false);
       await p.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
       expect(await p.evaluate<boolean>(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`)).toBe(false);

@@ -74,7 +74,7 @@ export const WAITING_WORDS = {
   notifyTryAgain: "Try again",
   notifyNotNow: "Not now",
   notifyOk: "OK",
-  notifyManageInYou: "Manage in You",
+  notifyManageInSettings: "Manage in Settings",
   notifyOff: "Notifications are off for this Mac. Turn them on in You › Notifications.",
   notifyEnabled: "Notifications are on for this Mac.",
   notifyDenied: "Notifications for avioos are turned off in System Settings › Notifications.",

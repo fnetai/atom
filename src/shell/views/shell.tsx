@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import type { ComponentProps, ComponentType } from "preact";
 import mark from "../../../assets/atom-mark.svg";
 import { go as goTo, refocusPending } from "../address";
+import { api } from "../api";
 import { askBadge } from "../asks";
 import { signOut, start } from "../session";
 import { asking, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
@@ -213,6 +214,20 @@ export function Shell() {
   }, [signedIn]);
   // UX20: the keys that scroll scroll the view's main pane where the focus is on its title or on nothing.
   useLayoutEffect(() => (signedIn ? scrollKeys() : undefined), [signedIn]);
+  // DI9: administrators see a quiet dot on Settings whenever a verified update waits (zero requests for non-admins, zero extra bundle in Home).
+  const adminId = me.value?.admin === true ? me.value.id : null;
+  useEffect(() => {
+    if (adminId === null) {
+      updateDot.value = false;
+      return;
+    }
+    const ctrl = new AbortController();
+    void api<{ available?: unknown }>("/api/v1/system/update", { passive: true, signal: ctrl.signal }).then(res => {
+      if (ctrl.signal.aborted || me.value?.id !== adminId) return;
+      updateDot.value = res.ok && res.data !== null && res.data.available !== null && res.data.available !== undefined;
+    });
+    return () => ctrl.abort();
+  }, [adminId]);
   // UX5: until Atom has said who is signed in, neither the way to sign in nor a view: waiting, after
   // 100 ms; and where Atom cannot be reached, that, with a way to try again.
   if (!told.value)
