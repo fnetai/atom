@@ -12,7 +12,7 @@ import { api } from "../api";
 import { askBadge } from "../asks";
 import { signOut, start } from "../session";
 import { asking, atomsOpen, chosenApp, closeFind, doorRoute, finding, me, notice, opened, openFind, place, stopAllOpen, takeBeforeFind, told, unreached, updateDot, type PlaceId } from "../state";
-import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
+import { ActivityIcon, AtomsIcon, Banner, Button, HomeIcon, PersonIcon, SideBar, SitesIcon, TabBar, Waiting, WaitingIcon, type Place } from "../ui/components";
 import { ensureCss } from "../ui/css";
 import { NETWORK_FAILED } from "../common-words";
 import { chooseRail, rail, sideBar } from "../ui/layout";
@@ -138,7 +138,7 @@ const StopAllAgents = lazyView(
 
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const go = (to: PlaceId) => () => {
-  if (to === "home") chosenApp.value = null;
+  if (to !== "settings") chosenApp.value = null;
   goTo(
     to === "atoms"
       ? { place: "atoms", id: null }
@@ -263,6 +263,10 @@ export function Shell() {
     { id: "sites", label: "Sites", icon: <SitesIcon />, current: place.value === "sites" && opened.value === null, onClick: go("sites") },
     { id: "activity", label: "Activity", icon: <ActivityIcon />, current: place.value === "activity" && opened.value === null, onClick: go("activity") },
   ];
+  const phonePlaces: Place[] = [
+    ...places.slice(0, 4),
+    { id: "you", label: "You", icon: <PersonIcon />, current: (place.value === "you" || place.value === "settings") && opened.value === null, onClick: go("you") },
+  ];
   const railed = rail.value;
   const standaloneApp = opened.value !== null && opened.value.embedded !== true;
   const view =
@@ -317,7 +321,7 @@ export function Shell() {
           {view}
           <div class="frame-host" data-frame-host="1" />
         </main>
-        {wide || opened.value?.mode === "edit" || (place.value === "atoms" && atomsOpen.value) ? null : <TabBar places={places} />}
+        {wide || opened.value?.mode === "edit" || (place.value === "atoms" && atomsOpen.value) ? null : <TabBar places={phonePlaces} />}
       </div>
       {asking.value !== null ? <Consent {...asking.value} /> : null}
       {finding.value ? <Find /> : null}

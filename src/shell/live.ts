@@ -77,7 +77,6 @@ export function computeWatch(): WatchPayload {
     addAtom(open.atom.id);
     apps = true;
   } else if (view === "home") {
-    apps = true;
     addAtom(me.value?.directory);
   } else if (view === "atoms") {
     roots = true;
@@ -110,7 +109,7 @@ export function computeWatch(): WatchPayload {
   if (roots) payload.roots = true;
   if (apps) payload.apps = true;
   if (me.value !== null) payload.asks = true;
-  if (me.value !== null && open === null && (view === "activity" || view === "you")) payload.activity = true;
+  if (me.value !== null && open === null && (view === "home" || view === "activity" || view === "you")) payload.activity = true;
   return payload;
 }
 

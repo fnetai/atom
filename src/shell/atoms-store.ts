@@ -10,7 +10,7 @@ import { onSignOutClean } from "./announce";
 import { api } from "./api";
 import { changedList, listedOf, marked, onChange } from "./changing";
 import { levels, mineOnly } from "./first-level";
-import { RETIRE_MS } from "./frame-host";
+import { RETIRE_MS, requestFocusEditFrame } from "./frame-host";
 import { isFolder, isProtectedFolder, kindLabelOf, readable } from "./kinds";
 import { focusViewTitle, onLiveNotice, scheduleRefresh } from "./live";
 import { nameOf } from "./names";
@@ -30,6 +30,7 @@ import {
   opened,
   pendingFocusChosen,
   pendingFocusViewBtn,
+  pendingOpenMode,
   place,
   tries,
   wasFrameInteracted,
@@ -965,9 +966,16 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
     contentState.value = { kind: "no-app", atom };
     return;
   }
+  const pending = pendingOpenMode.value;
+  if (pending !== null && pending.id === atom.id) {
+    pendingOpenMode.value = null;
+    if (pending.mode === "edit") requestFocusEditFrame(atom.id);
+    void openContentMode(atom, pending.mode);
+    return;
+  }
   // Never let an automatic mount/effect or debounced read-open clobber an explicit in-flight
-  // `openContentMode` for the same atom (e.g. New file opening in Edit mode while AtomsOpenSurface
-  // or PhoneRead mounts), or duplicate an already-in-flight read open for the same atom.
+  // `openContentMode` for the same atom (e.g. New file or Carry on draft opening in Edit mode
+  // while AtomsOpenSurface or PhoneRead mounts), or duplicate an already-in-flight read open.
   if (walkTarget !== null && walkTarget.id === atom.id) {
     if (walkTarget.explicit || !immediate || walkTimer === null) {
       return;

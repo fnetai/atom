@@ -114,6 +114,9 @@
   --ld-list-portrait: 20rem;
   --ld-detail-max: 45rem;
   --dot-size: 0.5rem;
+  /* Part 6b: Home two-column desktop layout */
+  --home-max: 66rem;
+  --home-away-width: 21.25rem;
 
   /* Motion (UX4: none where less is asked) */
   --quick: 160ms;

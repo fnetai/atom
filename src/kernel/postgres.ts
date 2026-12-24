@@ -47,6 +47,7 @@ import type {
   AgentReadBatch,
   AgentReadDay,
   AgentTrailEntry,
+  AgentTrailLightEntry,
   AgentTrailInput,
   AgentTrailKind,
   AgentTrailLimits,
@@ -1233,6 +1234,10 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#listAgentTrailPg(pg, agentId, nowMs, options));
   }
 
+  listOwnerAgentTrailSince(ownerId: Id, sinceMs: number, nowMs: number, limit?: number): Promise<{ entries: AgentTrailLightEntry[]; truncated: boolean }> {
+    return this.#readOp(undefined, pg => this.#listOwnerAgentTrailSincePg(pg, ownerId, sinceMs, nowMs, limit));
+  }
+
   getAgentTrailEntry(agentId: Id, seq: number, nowMs: number): Promise<AgentTrailEntry | null> {
     return this.#readOp(undefined, pg => this.#getAgentTrailEntryPg(pg, agentId, seq, nowMs));
   }
@@ -2370,6 +2375,8 @@ export class PostgresKernel implements Kernel {
       subtreeSummary: (id, limit) => this.#readOp(ctx, pg => this.#subtreeSummaryPg(pg, id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, pg => this.#agentTrailUsagePg(pg, ownerId, nowMs, limits)),
       listAgentTrail: (agentId, nowMs, options) => this.#readOp(ctx, pg => this.#listAgentTrailPg(pg, agentId, nowMs, options)),
+      listOwnerAgentTrailSince: (ownerId, sinceMs, nowMs, limit) =>
+        this.#readOp(ctx, pg => this.#listOwnerAgentTrailSincePg(pg, ownerId, sinceMs, nowMs, limit)),
       getAgentTrailEntry: (agentId, seq, nowMs) => this.#readOp(ctx, pg => this.#getAgentTrailEntryPg(pg, agentId, seq, nowMs)),
       countAgentTrailRevisions: (agentId, atomId, afterRevision, upToRevision) =>
         this.#readOp(ctx, pg => this.#countAgentTrailRevisionsPg(pg, agentId, atomId, afterRevision, upToRevision)),
@@ -2433,6 +2440,8 @@ export class PostgresKernel implements Kernel {
       subtreeSummary: (id, limit) => this.#readOp(ctx, pg => this.#subtreeSummaryPg(pg, id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, pg => this.#agentTrailUsagePg(pg, ownerId, nowMs, limits)),
       listAgentTrail: (agentId, nowMs, options) => this.#readOp(ctx, pg => this.#listAgentTrailPg(pg, agentId, nowMs, options)),
+      listOwnerAgentTrailSince: (ownerId, sinceMs, nowMs, limit) =>
+        this.#readOp(ctx, pg => this.#listOwnerAgentTrailSincePg(pg, ownerId, sinceMs, nowMs, limit)),
       getAgentTrailEntry: (agentId, seq, nowMs) => this.#readOp(ctx, pg => this.#getAgentTrailEntryPg(pg, agentId, seq, nowMs)),
       countAgentTrailRevisions: (agentId, atomId, afterRevision, upToRevision) =>
         this.#readOp(ctx, pg => this.#countAgentTrailRevisionsPg(pg, agentId, atomId, afterRevision, upToRevision)),
@@ -3564,6 +3573,42 @@ export class PostgresKernel implements Kernel {
     const slice = hasMore ? rows.slice(0, limit) : rows;
     const entries = slice.map(r => this.#mapAgentTrailRowPg(r));
     return { entries, nextSeq: hasMore && entries.length > 0 ? entries.at(-1)!.seq : null };
+  }
+
+  async #listOwnerAgentTrailSincePg(
+    pg: TransactionSQL,
+    ownerId: Id,
+    sinceMs: number,
+    nowMs: number,
+    limit = 500,
+  ): Promise<{ entries: AgentTrailLightEntry[]; truncated: boolean }> {
+    const cap = Math.max(1, Math.min(1_000, Math.floor(limit)));
+    const cutoff = nowMs - AGENT_TRAIL_RETENTION_MS;
+    const floor = Math.max(Math.floor(sinceMs), cutoff + 1);
+    const id = text(ownerId, "owner_id");
+    const rows = await pg<any[]>`
+      SELECT seq, owner_id, agent_id, atom_id, kind, at_ms, at, name, type, parent_id, atoms
+      FROM agent_trail
+      WHERE owner_id = ${id} AND at_ms >= ${floor}
+      ORDER BY at_ms DESC, seq DESC
+      LIMIT ${cap + 1}
+    `;
+    const truncated = rows.length > cap;
+    const slice = truncated ? rows.slice(0, cap) : rows;
+    const entries: AgentTrailLightEntry[] = slice.map(r => ({
+      seq: Number(r.seq),
+      ownerId: r.owner_id,
+      agentId: r.agent_id,
+      atomId: r.atom_id,
+      kind: r.kind as AgentTrailKind,
+      atMs: Number(r.at_ms),
+      at: r.at,
+      name: r.name,
+      type: r.type,
+      parentId: r.parent_id ?? null,
+      atoms: r.atoms === null || r.atoms === undefined ? null : Number(r.atoms),
+    }));
+    return { entries, truncated };
   }
 
   async #getAgentTrailEntryPg(pg: TransactionSQL, agentId: Id, seq: number, nowMs: number): Promise<AgentTrailEntry | null> {

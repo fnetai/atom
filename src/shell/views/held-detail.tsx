@@ -8,8 +8,8 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { canGoBackTo, replacePath, show, syncDocumentTitle, up } from "../address";
 import { api } from "../api";
-import { activeAsk, activeAskGone, answerError, asksList, waitingId, type HeldCallItem, type HeldTouchDiff, type HeldTouchPair } from "../asks";
-import { removeAgentCallsLocal, removeHeldCallLocal } from "../asks-more";
+import { activeAsk, activeAskGone, answerError, asksList, submitHeldCallAnswer, waitingId, type HeldCallItem, type HeldTouchDiff, type HeldTouchPair } from "../asks";
+import { removeAgentCallsLocal } from "../asks-more";
 import { announce, plainShown } from "../announce";
 import { heldAtomLabel, heldCallSentence, heldCallSentenceParts } from "../held-copy";
 import { isFolder } from "../kinds";
@@ -477,33 +477,27 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
   };
 
   const submitAnswer = async (choice: "allow" | "refuse", proofBody: { proof?: string; current?: string; code?: string } = {}) => {
-    const who = me.value?.id;
     const idsBefore = (asksList.value ?? []).map(waitingId);
     const nextFocusId = nextSurvivingId(id, idsBefore, idsBefore.filter(x => x !== id));
 
-    const res = await api<{ outcome?: string; failure?: string; error?: string }>(
-      `/api/v1/held-calls/${encodeURIComponent(id)}/answer`,
-      { method: "POST", body: { answer: choice, ...proofBody } },
-    );
-
-    if (!who || me.value?.id !== who) return;
+    const outcome = await submitHeldCallAnswer(id, choice, proofBody);
+    if (outcome === null) return;
     const stillOpen = mountedRef.current && activeAsk.value !== null && waitingId(activeAsk.value) === id;
 
-    if (res.ok) {
-      removeHeldCallLocal(id);
+    if (outcome.kind === "allowed" || outcome.kind === "refused" || outcome.kind === "failed") {
       if (mountedRef.current) {
         setSubmitting(null);
         setShowPassword(false);
         setPassword("");
         setTotp("");
       }
-      if (choice === "refuse") {
+      if (outcome.kind === "refused") {
         announce(WAITING_WORDS.requestRefused);
         if (stillOpen) leaveAfterAction(nextFocusId);
         return;
       }
-      if (res.data?.outcome === "failed") {
-        if (stillOpen) setEndedBanner(said(res.data.failure));
+      if (outcome.kind === "failed") {
+        if (stillOpen) setEndedBanner(said(outcome.failure));
         return;
       }
       announce(WAITING_WORDS.requestAllowed);
@@ -511,21 +505,19 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
       return;
     }
 
-    const code = answerError(res);
-    if (res.status === 401 && (code === "session.ended" || code === "session.unknown")) {
+    if (outcome.kind === "session_ended") {
       remoteSignOut();
       return;
     }
-    if (res.status === 401 && (code === "sign_in.again" || code === "sign_in.step_required")) {
+    if (outcome.kind === "needs_proof") {
       if (stillOpen) {
         setSubmitting(null);
         setShowPassword(true);
-        setProofError(said(code));
+        setProofError(said(outcome.code));
       }
       return;
     }
-    if (res.status === 409 && code === "held_call.stale") {
-      removeHeldCallLocal(id);
+    if (outcome.kind === "stale") {
       if (stillOpen) {
         setSubmitting(null);
         clearConfirmSecrets();
@@ -533,8 +525,7 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
       }
       return;
     }
-    if (res.status === 404 || res.status === 410) {
-      removeHeldCallLocal(id);
+    if (outcome.kind === "gone") {
       if (stillOpen) {
         setSubmitting(null);
         clearConfirmSecrets();
@@ -544,7 +535,7 @@ export function HeldDetail({ item, split, listRef }: { item: HeldCallItem; split
     }
     if (stillOpen) {
       setSubmitting(null);
-      setTopError(said(code));
+      setTopError(said(outcome.code));
     }
   };
 

@@ -95,6 +95,8 @@ export const embeddedExplorerActive = signal(false);
 export const pendingFocusChosen = signal(false);
 /** Requests the newly mounted AtomsBar to keep keyboard focus on the activated view-switcher button. */
 export const pendingFocusViewBtn = signal<string | null>(null);
+/** Requests Atoms to open a specific atom directly in Edit (or Read) mode once mounted (e.g. Home New note / unsaved draft). */
+export const pendingOpenMode = signal<{ id: string; mode: OpenMode } | null>(null);
 /** LV3, UX1: folder IDs currently expanded in Explorer so live watch covers visible tree folders. */
 export const watchedFolderIds = signal<string[]>([]);
 /** The host open in Sites (SC4, SC5): null when none is open. */
@@ -249,6 +251,7 @@ export function forget(): void {
   embeddedExplorerActive.value = false;
   pendingFocusChosen.value = false;
   pendingFocusViewBtn.value = null;
+  pendingOpenMode.value = null;
   frameInteracted = false;
   watchedFolderIds.value = [];
   site.value = null;

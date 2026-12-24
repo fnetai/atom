@@ -163,15 +163,8 @@ export function BinIcon({ large }: { large?: boolean } = {}) {
   );
 }
 
-/** Part 6a: entry signs for You and Settings (lazy-loaded, zero bytes in Home). */
-export function PersonIcon() {
-  return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="1.75" />
-      <path d="M4.5 20a7.5 7.5 0 0 1 15 0" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
-    </svg>
-  );
-}
+/** Part 6a/6b: PersonIcon lives in components.tsx so Phone TabBar does not pull icons.tsx into Home. */
+export { PersonIcon } from "./components";
 
 export function SessionsIcon() {
   return (

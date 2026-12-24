@@ -3,7 +3,8 @@
 
 import { syncDocumentTitle } from "./address";
 import { api, type Answer } from "./api";
-import { activeAsk, activeAskGone, answerError, asksError, asksList, asksNext, _asks, isHeldCall, waitingId, waitingKey, type WaitingItem } from "./asks";
+import { activeAsk, activeAskGone, answerError, asksError, asksList, asksNext, _asks, isHeldCall, removeHeldCallLocal, waitingId, waitingKey, type WaitingItem } from "./asks";
+export { removeHeldCallLocal };
 import { onSignOutClean } from "./announce";
 import { me } from "./state";
 import { said } from "./words";
@@ -177,15 +178,6 @@ export function removeAskLocal(runId: string, leg: number, clearDraft = true): v
   const current = asksList.value;
   if (current === null) return;
   const next = current.filter(a => isHeldCall(a) || a.run.id !== runId);
-  if (next.length !== current.length) asksList.value = next;
-}
-
-/** AG14: immediately removes one held call from the shared list signal after allow/refuse/stale/ended. */
-export function removeHeldCallLocal(id: string): void {
-  _asks.markRemoved(`hc:${id}`);
-  const current = asksList.value;
-  if (current === null) return;
-  const next = current.filter(a => !isHeldCall(a) || a.id !== id);
   if (next.length !== current.length) asksList.value = next;
 }
 

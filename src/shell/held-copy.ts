@@ -112,3 +112,28 @@ export function heldCallSubline(i: HeldCallItem, d?: string | null): string {
 export function waitingTitle(i: HeldCallItem | { kind?: "ask"; say: string }, d?: string | null): string {
   return i.kind === "held_call" ? heldCallSentence(i, d) : i.say;
 }
+
+/** AG14: secondary button wording shared by Waiting and Home held-call rows. */
+export const HELD_DONT_ALLOW = "Don’t Allow";
+
+/** AG14: primary action button wording naming the act ("Delete 4 Atoms", "Delete", "Move", etc.). */
+export function heldCallPrimaryLabel(item: HeldCallItem): string {
+  switch (item.action) {
+    case "delete": {
+      const desc = item.touch.descendants ?? 0;
+      if (item.touch.descendants_more) return "Delete Atoms";
+      const total = 1 + desc;
+      return total === 1 ? "Delete" : `Delete ${total.toLocaleString("en")} Atoms`;
+    }
+    case "move":
+      return "Move";
+    case "create":
+      return "Create";
+    case "update":
+      return "Update";
+    case "run":
+      return "Run";
+    case "message":
+      return "Send Message";
+  }
+}

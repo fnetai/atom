@@ -98,6 +98,8 @@ export const asksList = signal<AskItem[] | null>(null);
 export const asksNext = signal<string | null>(null);
 /** Non-null when the initial `/me/asks` load failed (Home stays usable for Atoms & Apps, AS11). */
 export const asksError = signal<string | null>(null);
+/** Lightweight Waiting badge hint populated by `GET /api/v1/me/home` so Home never fires `/me/asks` on mount (SH4). */
+export const homeWaitingHint = signal<{ count: number; more: boolean } | null>(null);
 /** Currently open ask on `/waiting/<id>` (populated from list or deep-link `GET /me/asks/<id>`). */
 export const activeAsk = signal<AskItem | null>(null);
 /** True when the open ask on `/waiting/<id>` disappeared live or returned 404/409 (non-yanking, AS14). */
@@ -127,14 +129,20 @@ function dropRemoved(items: WaitingItem[], readSeq: number): WaitingItem[] {
   });
 }
 
-/** AS11: badge text, accessible nav label, and ⌘K detail from the shared asks signal. */
+/** AS11: badge text, accessible nav label, and ⌘K detail from the shared asks signal (or Home's hint before `/me/asks` loads). */
 export function askBadge(): { badge?: string; ariaLabel: string; findDetail?: string } {
   const list = asksList.value;
-  if (list === null || list.length === 0) return { ariaLabel: "Waiting" };
-  const more = asksNext.value !== null || list.length > PAGE_LIMIT;
-  if (more) return { badge: "50+", ariaLabel: "Waiting, 50 or more", findDetail: "50+ waiting" };
-  const n = list.length;
-  return { badge: String(n), ariaLabel: `Waiting, ${n}`, findDetail: `${n} waiting` };
+  if (list !== null) {
+    if (list.length === 0) return { ariaLabel: "Waiting" };
+    const more = asksNext.value !== null || list.length > PAGE_LIMIT;
+    if (more) return { badge: "50+", ariaLabel: "Waiting, 50 or more", findDetail: "50+ waiting" };
+    const n = list.length;
+    return { badge: String(n), ariaLabel: `Waiting, ${n}`, findDetail: `${n} waiting` };
+  }
+  const hint = homeWaitingHint.value;
+  if (hint === null || hint.count <= 0) return { ariaLabel: "Waiting" };
+  if (hint.more) return { badge: `${hint.count}+`, ariaLabel: `Waiting, more than ${hint.count}`, findDetail: `${hint.count}+ waiting` };
+  return { badge: String(hint.count), ariaLabel: `Waiting, ${hint.count}`, findDetail: `${hint.count} waiting` };
 }
 
 function sameAsk(a: WaitingItem, b: WaitingItem): boolean {
@@ -195,6 +203,7 @@ export function loadAsks(passive = false): Promise<void> {
     asksError.value = null;
     asksList.value = mergeAsks(asksList.value, items);
     asksNext.value = res.data.next;
+    homeWaitingHint.value = null;
     hooks?.onFirstPage(items, res.data.next === null);
   })().finally(() => {
     if (inflight?.promise === promise) inflight = null;
@@ -225,6 +234,70 @@ export const _asks = {
   },
 };
 
+/** AG14: immediately removes one held call from the shared list signal after allow/refuse/stale/ended. */
+export function removeHeldCallLocal(id: string): void {
+  _asks.markRemoved(`hc:${id}`);
+  const current = asksList.value;
+  if (current !== null) {
+    const next = current.filter(a => !isHeldCall(a) || a.id !== id);
+    if (next.length !== current.length) asksList.value = next;
+  }
+  const hint = homeWaitingHint.value;
+  if (hint !== null && hint.count > 0) {
+    homeWaitingHint.value = { count: Math.max(0, hint.count - 1), more: hint.more };
+  }
+}
+
+export type HeldCallAnswerOutcome =
+  | { kind: "allowed" }
+  | { kind: "refused" }
+  | { kind: "failed"; failure?: string }
+  | { kind: "session_ended" }
+  | { kind: "needs_proof"; code: string }
+  | { kind: "stale" }
+  | { kind: "gone" }
+  | { kind: "error"; code?: string };
+
+/**
+ * Shared submission path for answering a held call from Waiting (`/waiting/<id>`) or Home.
+ * Keeps double-submit semantics, status handling, and local removal identical across both views.
+ */
+export async function submitHeldCallAnswer(
+  id: string,
+  choice: "allow" | "refuse",
+  proofBody: { proof?: string; current?: string; code?: string } = {},
+): Promise<HeldCallAnswerOutcome | null> {
+  const who = me.value?.id;
+  if (!who) return null;
+  const res = await api<{ outcome?: string; failure?: string; error?: string }>(
+    `/api/v1/held-calls/${encodeURIComponent(id)}/answer`,
+    { method: "POST", body: { answer: choice, ...proofBody } },
+  );
+  if (me.value?.id !== who) return null;
+  if (res.ok) {
+    removeHeldCallLocal(id);
+    if (choice === "refuse") return { kind: "refused" };
+    if (res.data?.outcome === "failed") return { kind: "failed", failure: res.data.failure };
+    return { kind: "allowed" };
+  }
+  const code = answerError(res);
+  if (res.status === 401 && (code === "session.ended" || code === "session.unknown")) {
+    return { kind: "session_ended" };
+  }
+  if (res.status === 401 && (code === "sign_in.again" || code === "sign_in.step_required")) {
+    return { kind: "needs_proof", code };
+  }
+  if (res.status === 409 && code === "held_call.stale") {
+    removeHeldCallLocal(id);
+    return { kind: "stale" };
+  }
+  if (res.status === 404 || res.status === 410) {
+    removeHeldCallLocal(id);
+    return { kind: "gone" };
+  }
+  return { kind: "error", code };
+}
+
 /** AS13, SC3: forgets all asks state on sign-out or user switch (drafts cleared via `onSignOutClean`). */
 export function forgetAsks(): void {
   gen++;
@@ -233,6 +306,7 @@ export function forgetAsks(): void {
   asksList.value = null;
   asksNext.value = null;
   asksError.value = null;
+  homeWaitingHint.value = null;
   activeAsk.value = null;
   activeAskGone.value = false;
   inflight = null;

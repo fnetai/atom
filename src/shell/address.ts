@@ -319,7 +319,7 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
   asking.value = null;
   finding.value = false;
   notice.value = null;
-  if (view?.place !== "home") chosenApp.value = null;
+  if (view?.place !== "settings" || view.entry !== "apps") chosenApp.value = null;
   const leavingOpen = atomsOpen.value && step.open !== true;
   if (view?.place !== "atoms" || view.bin === true) {
     chosenId.value = null;

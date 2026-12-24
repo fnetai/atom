@@ -313,8 +313,8 @@ export function Find() {
         detail: app.scope,
         icon: app.icon ? <img class="find-app-icon" src={app.icon} alt="" /> : <AppIcon />,
         open: () => {
-          focusApp(app.id);
-          go({ place: "home" }, {}, false);
+          focusApp(app.entry ?? app.id);
+          go({ place: "settings", entry: "apps" }, {}, false);
         },
       });
     }

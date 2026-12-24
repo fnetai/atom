@@ -808,3 +808,13 @@ export function VaultIcon({ plain }: { plain?: boolean } = {}) {
     </svg>
   );
 }
+
+/** Part 6b: person sign for Phone's You tab and You's account entry (shared so Phone TabBar stays in Home's chunk). */
+export function PersonIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M4.5 20a7.5 7.5 0 0 1 15 0" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+    </svg>
+  );
+}

@@ -1,3 +1,6 @@
+/* Part 6b (UX1, UX2, UX4, UX7, UX12): Home — today's date, Waiting for you, Carry on,
+   While you were away, and First day. Tokens and rem only; zero raw colours or px sizes. */
+
 .home {
   width: 100%;
   max-width: var(--readable);
@@ -7,72 +10,252 @@
   flex-direction: column;
   gap: var(--space-5);
 }
+
+.home.has-away {
+  max-width: var(--home-max);
+}
+
 .home .banner {
   margin: 0;
 }
+
+.home-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+}
+
 .home-title {
   margin: 0;
   font-size: var(--text-large);
   font-weight: 700;
   overflow-wrap: anywhere;
 }
+
 .home-title:focus {
   outline: none;
 }
+
 .home-title:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: var(--space-1);
 }
-.app-next {
-  margin: 0;
-}
-.apps {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(6rem, 1fr));
-  gap: var(--space-4);
-}
-.app {
-  min-height: var(--touch);
-  border: 0;
-  background: transparent;
-  color: var(--ink);
+
+.home-actions {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-2);
-  border-radius: var(--radius);
 }
-.app.chosen {
-  background: var(--selected);
+
+.home-columns {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
 }
-.app img,
-.app .tile {
-  width: 4rem;
-  height: 4rem;
-  border-radius: var(--radius-large);
+
+.home-main,
+.home-aside {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
 }
-/* UX12: an app with no icon: its letter on a tint, never a blank square */
-.app .tile.letter {
-  display: inline-flex;
+
+/* Desktop (>= 68.75em): 2 columns when "While you were away" is shown. */
+@media (min-width: 68.75em) {
+  .home {
+    padding: var(--space-5) var(--space-5);
+  }
+
+  .home.has-away .home-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--home-away-width);
+    gap: var(--space-6);
+    align-items: start;
+  }
+}
+
+/* Waiting held-call row with inline Allow / Don't Allow actions (never nested inside a button). */
+.home-held-item {
+  display: flex;
+  flex-direction: column;
+  background: var(--pane);
+}
+
+.home-held-item + .home-held-item,
+.row-item + .home-held-item,
+.home-held-item + .row-item {
+  border-top: var(--hairline) solid var(--line);
+}
+
+.home-held-actions {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  background: var(--tile);
-  color: var(--on-tile);
-  font-size: var(--text-title);
+  gap: var(--space-2);
+  padding: 0 var(--space-4) var(--space-3) calc(var(--space-4) + var(--icon-small) + var(--space-3));
+}
+
+.home-held-actions .button {
+  min-height: var(--toolbar-control);
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-control);
+}
+
+/* Carry on rows */
+.home-draft-mark {
+  color: var(--draft-ink);
   font-weight: 600;
 }
-.app-name {
-  max-width: 100%;
-  font-size: var(--text-small);
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+
+/* While you were away rows */
+.home-away-row {
+  height: auto;
+  min-height: var(--row);
+  padding-top: var(--space-3);
+  padding-bottom: var(--space-3);
+  align-items: flex-start;
 }
+
+.home-away-row .icon.kind {
+  color: var(--soft);
+  margin-top: var(--space-1);
+}
+
+.home-away-row .chevron {
+  align-self: center;
+}
+
+.home-away-say {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+
+.home-away-more {
+  margin-top: var(--space-1);
+  display: flex;
+  justify-content: flex-start;
+}
+
+.home-away-more .button.quiet,
+.home-foot .button.quiet {
+  padding-inline: 0;
+}
+
+/* Quiet footer bar ("All activity" when Away is absent, and quiet day shortcut) */
+.home-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding-top: var(--space-1);
+}
+
+.home-empty-day {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius);
+  background: var(--pane);
+  border: var(--hairline) solid var(--line);
+}
+
+.home-empty-day-text {
+  margin: 0;
+  color: var(--soft);
+  font-size: var(--text-body);
+}
+
+/* First day view (lazy home-first.tsx) */
+.home-first {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.home-first-intro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.home-first-title {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.home-first-lead {
+  margin: 0;
+  font-size: var(--text-body);
+  color: var(--soft);
+  line-height: var(--line-height);
+}
+
+.home-first-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+@media (min-width: 43.75em) {
+  .home-first-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.home-first-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius);
+  background: var(--pane);
+  border: var(--hairline) solid var(--line);
+}
+
+.home-first-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--accent-ink);
+}
+
+.home-first-card-title {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.home-first-card-body {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+  line-height: var(--line-height);
+  flex: 1 1 auto;
+}
+
+.home-first-card-action {
+  display: flex;
+  justify-content: flex-start;
+  padding-top: var(--space-1);
+}
+
 .home .empty {
   padding: 0;
 }
+
 /* AS14: Home keeps its place itself as "Waiting for you" grows or shrinks, in every browser (Safari
    has no scroll anchoring); the browser's own anchoring would add the same distance again. */
 [data-pane="home"],

@@ -2,29 +2,8 @@
 // Waiting. Tested by `src/server/shell-words.test.ts` (never says "held call", "hold rule",
 // "token", "allowing", "Atom", "Touch ID", "Face ID", or failure codes).
 
-import type { HeldCallItem } from "./held-copy";
-
-/** AG14: primary action button wording naming the act ("Delete 4 Atoms", "Delete", "Move", etc.). */
-export function heldCallPrimaryLabel(item: HeldCallItem): string {
-  switch (item.action) {
-    case "delete": {
-      const desc = item.touch.descendants ?? 0;
-      if (item.touch.descendants_more) return "Delete Atoms";
-      const total = 1 + desc;
-      return total === 1 ? "Delete" : `Delete ${total.toLocaleString("en")} Atoms`;
-    }
-    case "move":
-      return "Move";
-    case "create":
-      return "Create";
-    case "update":
-      return "Update";
-    case "run":
-      return "Run";
-    case "message":
-      return "Send Message";
-  }
-}
+import { HELD_DONT_ALLOW, heldCallPrimaryLabel } from "./held-copy";
+export { heldCallPrimaryLabel };
 
 export const WAITING_WORDS = {
   emptyTitle: "Nothing is waiting for you",
@@ -35,7 +14,7 @@ export const WAITING_WORDS = {
   requestStoppedAgent: (name: string) => `Stopped ${name}.`,
   requestGone: "This request is no longer waiting.",
   deleteConsequence: "Deleted atoms can’t be brought back.",
-  dontAllow: "Don’t Allow",
+  dontAllow: HELD_DONT_ALLOW,
   dontAllowAll: "Don’t Allow All",
   showRequests: "Show requests",
   hideRequests: "Hide requests",
