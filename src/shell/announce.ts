@@ -26,11 +26,19 @@ export function announce(text: string): void {
 /** MK6: what a moved atom's Banner says and shows, while its address is the one it was said at. */
 export const movedBanner = signal<{ text: string; at: string; show: () => void } | null>(null);
 
+/** MK7, MK11: Undo toast shown after Move to Bin succeeds (`DELETE /api/v1/atoms/:id?bin=required`). */
+export interface BinToastState {
+  text: string;
+  entries: ReadonlyArray<{ binId: string; name: string; parentId: string | null }>;
+  seq: number;
+}
+export const binToast = signal<BinToastState | null>(null);
+
 /**
  * Which change sheet is open, and for which atom: kept beside the views, so that a view drawn
  * again (a live update, a list asked anew) does not close a sheet a person is typing in.
  */
-export const sheetOpen = signal<{ sheet: "more" | "new" | "rename" | "move" | "delete"; of: string } | null>(null);
+export const sheetOpen = signal<{ sheet: "more" | "new" | "new-file" | "rename" | "move" | "delete"; of: string } | null>(null);
 
 const cleanups = new Set<() => void>();
 
@@ -42,6 +50,7 @@ export function onSignOutClean(fn: () => void): void {
 /** Clears shared shell-level notice signals and invokes any registered lazy-module cleanups on sign-out (SC3). */
 export function forgetShellNotices(): void {
   movedBanner.value = null;
+  binToast.value = null;
   announced.value = null;
   sheetOpen.value = null;
   for (const fn of cleanups) fn();

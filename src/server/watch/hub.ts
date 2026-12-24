@@ -237,8 +237,19 @@ export function openWatch(options: WatchOptions): WatchHub {
   let pingCount = 0;
   let ticking: Promise<void> | null = null;
   let tickQueued = false;
+  let followerTail: Promise<void> = Promise.resolve();
   let reaping: Promise<void> | null = null;
   let reapQueued = false;
+
+  /** Serializes follower passes (`runTickLocked`) and `handleWatch` state transitions so PG concurrent readings never observe half-swapped watcher state. */
+  function withFollowerLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = followerTail;
+    let release!: () => void;
+    followerTail = new Promise<void>(r => {
+      release = r;
+    });
+    return prev.then(fn).finally(release);
+  }
   /** CL10: last observed `MAX(updated_at)` on PostgreSQL `process_state` (seeded/checked only while an active-admin `activity: true` watcher is open). */
   let lastProcessStateUpdatedAt: number | null | undefined = undefined;
   /** Cached folder ids for zero-query in-memory revocation detection in `onCommit`. */
@@ -617,8 +628,8 @@ export function openWatch(options: WatchOptions): WatchHub {
     return run;
   }
 
-  /** LV9, LV10: one follower pass inside a single `kernel.reading`, before any socket writes. */
-  async function runTick(): Promise<void> {
+  /** LV9, LV10: one follower pass inside a single `kernel.reading`, before any socket writes. Must be called under `withFollowerLock`. */
+  async function runTickLocked(): Promise<void> {
     if (stopped || allConns.size === 0) return;
     const dead: ConnData[] = [];
     const stalled: ConnData[] = [];
@@ -744,7 +755,7 @@ export function openWatch(options: WatchOptions): WatchHub {
     const run = (async () => {
       do {
         tickQueued = false;
-        await runTick();
+        await withFollowerLock(runTickLocked);
       } while (tickQueued && !stopped && allConns.size > 0);
     })().finally(() => {
       ticking = null;
@@ -865,122 +876,293 @@ export function openWatch(options: WatchOptions): WatchHub {
     uTimes.push(t);
     watchTimesByUser.set(conn.user, uTimes);
 
-    let live = false;
-    let ackPayload = "";
-    let isReset = false;
-    let ackLast = 0;
+    const nextRoots = watchRaw.roots === true;
+    const nextApps = watchRaw.apps === true;
+    const nextAsks = watchRaw.asks === true;
+    const nextActivity = watchRaw.activity === true;
 
-    try {
-      await kernel.reading(async tx => {
-        if (authFolderIds === null) await refreshAuthFolderIds(tx);
-        live = await stillLive(tx, conn);
-        if (!live) return;
+    await withFollowerLock(async () => {
+      if (stopped || conn.closed) return;
 
-        // Replace watched set in place (LV3, AS10, AC6).
-        conn.atoms = new Set(atoms);
-        conn.subtrees = new Set(subtrees);
-        conn.roots = watchRaw.roots === true;
-        conn.apps = watchRaw.apps === true;
-        conn.asks = watchRaw.asks === true;
-        conn.activity = watchRaw.activity === true;
-        conn.hasWatchedOnce = true;
-
-        // Clear any pending notices from the previous watched set.
-        conn.pending = emptyDirty();
-        if (conn.flushTimer !== null) {
-          clearTimeout(conn.flushTimer);
-          conn.flushTimer = null;
-        }
-        clearActivityPending(conn);
-
-        const head = await tx.changes(0, 1);
-        const last = head.last;
-        ackLast = last;
-        const folders = await foldersOf(tx);
-        const allReadable = await recordWatched(tx, conn, folders);
-        conn.since = last;
-
-        // LV9: 0 -> 1 watchers seeds follower position from this reading's `last`.
-        if (activeWatchers.size === 0) position = last;
-        activeWatchers.add(conn);
-        // AS10, LV9: seed ask routing snapshot 0 -> 1 at `last`, clear 1 -> 0.
-        if (conn.asks && !askTracker.active) await askTracker.seed(tx, last);
-        else if (!conn.asks && askTracker.active && !hasAsksWatchers()) askTracker.clear();
-        // AC6, LV9, CL10: enable activity tracker 0 -> 1 at `last`, clear 1 -> 0; seed PostgreSQL `process_state` watermark for admins.
-        if (conn.activity && !activityTracker.active) {
-          activityTracker.seed(last);
-          if (kernel.processState !== null && (await isActiveAdministrator(tx, conn))) {
-            lastProcessStateUpdatedAt = await kernel.processState.maxUpdatedAt(t);
-          }
-        } else if (conn.activity && kernel.processState !== null && lastProcessStateUpdatedAt === undefined && (await isActiveAdministrator(tx, conn))) {
-          lastProcessStateUpdatedAt = await kernel.processState.maxUpdatedAt(t);
-        } else if (!conn.activity && activityTracker.active && !hasActivityWatchers()) {
-          activityTracker.clear();
-          lastProcessStateUpdatedAt = undefined;
-        }
-
-        const cursor = sealCursor(key, conn.user, last);
-
-        if (afterRaw === undefined) {
-          ackPayload = JSON.stringify({ kind: "ready", cursor });
-          return;
-        }
-
-        // LV3: when `after` is given and any watched atom/subtree is not currently readable, reset.
-        if (!allReadable) {
-          isReset = true;
-          ackPayload = JSON.stringify({ kind: "reset", cursor });
-          return;
-        }
-
-        const unsealed = unsealCursor(key, conn.user, afterRaw);
-        if (unsealed === null || unsealed.number > last || last - unsealed.number > unsealed.cap) {
-          isReset = true;
-          ackPayload = JSON.stringify({ kind: "reset", cursor });
-          return;
-        }
-        if (unsealed.number === last) {
-          ackPayload = JSON.stringify({ kind: "ready", cursor });
-          return;
-        }
-
-        const catchup = await tx.changes(unsealed.number, CATCHUP_MAX);
-        if (catchup.missed || (catchup.changes.length === 0 && last > unsealed.number)) {
-          isReset = true;
-          ackPayload = JSON.stringify({ kind: "reset", cursor });
-          return;
-        }
-
-        // Evaluate `(unsealed.number, last]` against the newly registered watched set.
-        conn.since = unsealed.number;
-        const matched = await matchChanges(tx, catchup.changes, [conn], folders, newGlobalBudget());
-        conn.since = last;
-        const dirty = matched.get(conn);
-        if (dirty === undefined || !isDirty(dirty)) {
-          ackPayload = JSON.stringify({ kind: "ready", cursor });
-        } else {
-          isReset = dirty.reset;
-          ackPayload = noticeJson(dirty, cursor);
-        }
-      });
-    } catch (error) {
-      handleStoreError(error);
-      // ST11: never leave a client hanging indefinitely waiting for an ack on transient store.busy.
-      if (!conn.closed && error instanceof AtomError && error.code === "store.busy") {
-        closeConn(conn, CLOSE_RATE_OR_SLOW, "store busy");
+      // Drain any un-ticked store changes into `conn.pending` / `conn.activityPending` while serialized
+      // against `runTickLocked`, so in-flight changes on kept targets (including asks/activity) are
+      // processed before staging the updated watched set.
+      const hadOverlapBeforeTick =
+        conn.hasWatchedOnce &&
+        activeWatchers.has(conn) &&
+        (atoms.some(id => conn.atoms.has(id)) ||
+          subtrees.some(id => conn.subtrees.has(id)) ||
+          (conn.roots && nextRoots) ||
+          (conn.apps && nextApps) ||
+          (conn.asks && nextAsks) ||
+          (conn.activity && nextActivity));
+      if (hadOverlapBeforeTick) {
+        await runTickLocked();
+        if (stopped || conn.closed) return;
       }
-      return;
-    }
 
-    if (stopped || conn.closed) return;
-    if (!live) {
-      closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
-      return;
-    }
-    ensureLookTimer();
-    conn.pendingCursorNumber = Math.max(conn.pendingCursorNumber, ackLast);
-    sendOrBackpressure(conn, ackPayload, isReset);
-    watchCount++;
+      const wasActive = conn.hasWatchedOnce && activeWatchers.has(conn);
+      const staged: WatcherTarget = {
+        user: conn.user,
+        agent: conn.agent,
+        scope: conn.scope,
+        atoms: new Set(atoms),
+        subtrees: new Set(subtrees),
+        roots: nextRoots,
+        apps: nextApps,
+        asks: nextAsks,
+        activity: nextActivity,
+        paths: new Map(),
+        gatewayEntries: new Map(),
+        since: 0,
+        getOnly: conn.getOnly,
+        selfOnly: conn.selfOnly,
+        hidden: conn.hidden,
+      };
+
+      let live = false;
+      let ackPayload = "";
+      let isReset = false;
+      let ackLast = 0;
+      let carryDirty = emptyDirty();
+      let carryCursor = 0;
+      let carryActivity = false;
+      let carryActivityFromStore = false;
+      let carryActivityFromPool = false;
+      let carryActivityCursor = 0;
+      let nextAsksSince = 0;
+      let nextActivitySince = 0;
+      let seedActivityAt: number | null = null;
+      let stagedProcessStateUpdatedAt: number | null | undefined = undefined;
+      let updateProcessState = false;
+
+      try {
+        await kernel.reading(async tx => {
+          if (authFolderIds === null) await refreshAuthFolderIds(tx);
+          live = await stillLive(tx, conn);
+          if (!live) return;
+
+          const head = await tx.changes(0, 1);
+          const last = head.last;
+          ackLast = last;
+          const folders = await foldersOf(tx);
+
+          // Preserve already-queued notices strictly for targets kept across this in-place update;
+          // drop notices for removed targets. Never mutate `conn` until this reading succeeds.
+          carryDirty = emptyDirty();
+          carryCursor = conn.pendingCursorNumber;
+          if (wasActive && afterRaw === undefined) {
+            if (conn.pending.reset) {
+              if (hasTargets(staged)) carryDirty.reset = true;
+            } else {
+              for (const id of conn.pending.atoms) {
+                if (staged.atoms.has(id)) carryDirty.atoms.add(id);
+              }
+              for (const id of conn.pending.subtrees) {
+                if (staged.subtrees.has(id)) carryDirty.subtrees.add(id);
+              }
+              if (conn.pending.roots && staged.roots) carryDirty.roots = true;
+              if (conn.pending.apps && staged.apps) carryDirty.apps = true;
+              if (conn.pending.asks && staged.asks) carryDirty.asks = true;
+            }
+            if (conn.activityPending && staged.activity && !carryDirty.reset) {
+              carryActivity = true;
+              carryActivityFromStore = conn.activityFromStore;
+              carryActivityFromPool = conn.activityFromPool;
+              carryActivityCursor = conn.activityCursorNumber;
+            }
+          }
+
+          // Catch up non-tracker kept targets for any changes committed between the last follower tick
+          // and `last`. Kept `asks`/`activity` preserve their per-kind watermark so the next `runTickLocked`
+          // delivers `(position, last]` with full AS10/AC6 target filtering (and zero extra reads here).
+          const fromNum = Math.max(conn.since, position ?? conn.since);
+          if (wasActive && afterRaw === undefined && !carryDirty.reset) {
+            const keptAtoms = new Set(atoms.filter(id => conn.atoms.has(id)));
+            const keptSubtrees = new Set(subtrees.filter(id => conn.subtrees.has(id)));
+            const keptRoots = conn.roots && staged.roots;
+            const keptApps = conn.apps && staged.apps;
+            const hasKeptNonTracker = keptAtoms.size > 0 || keptSubtrees.size > 0 || keptRoots || keptApps;
+            if (hasKeptNonTracker && last > fromNum) {
+              if (last - fromNum > CATCHUP_MAX) {
+                carryDirty.reset = true;
+              } else {
+                const gap = await tx.changes(fromNum, CATCHUP_MAX);
+                if (
+                  gap.missed ||
+                  (gap.changes.length === 0 && last > fromNum) ||
+                  (gap.changes.length > 0 && gap.changes.at(-1)!.number < last)
+                ) {
+                  carryDirty.reset = true;
+                } else if (gap.changes.length > 0) {
+                  const keptPaths = new Map<Id, Id[]>();
+                  for (const [id, p] of conn.paths) {
+                    if (keptAtoms.has(id) || keptSubtrees.has(id)) keptPaths.set(id, p);
+                  }
+                  const keptGateway = new Map(
+                    [...conn.gatewayEntries].filter(([id]) => keptSubtrees.has(id)),
+                  );
+                  const keptTarget: WatcherTarget = {
+                    user: conn.user,
+                    agent: conn.agent,
+                    scope: conn.scope,
+                    atoms: keptAtoms,
+                    subtrees: keptSubtrees,
+                    roots: keptRoots,
+                    apps: keptApps,
+                    asks: false,
+                    activity: false,
+                    paths: keptPaths,
+                    gatewayEntries: keptGateway,
+                    since: fromNum,
+                    getOnly: conn.getOnly,
+                    selfOnly: conn.selfOnly,
+                    hidden: conn.hidden,
+                  };
+                  const matched = await matchChanges(tx, gap.changes, [keptTarget], folders, newGlobalBudget());
+                  const gapDirty = matched.get(keptTarget);
+                  if (gapDirty !== undefined && isDirty(gapDirty)) {
+                    mergeDirty(carryDirty, gapDirty);
+                    carryCursor = Math.max(carryCursor, last);
+                  }
+                }
+              }
+            }
+          }
+
+          const allReadable = await recordWatched(tx, staged, folders);
+          staged.since = last;
+          const prevAsksSince = conn.asksSince ?? conn.since;
+          const prevActivitySince = conn.activitySince ?? conn.since;
+          nextAsksSince =
+            wasActive && afterRaw === undefined && conn.asks && staged.asks
+              ? Math.max(prevAsksSince, position ?? prevAsksSince)
+              : last;
+          nextActivitySince =
+            wasActive && afterRaw === undefined && conn.activity && staged.activity
+              ? Math.max(prevActivitySince, position ?? prevActivitySince)
+              : last;
+
+          const cursor = sealCursor(key, conn.user, last);
+
+          if (afterRaw === undefined) {
+            ackPayload = JSON.stringify({ kind: "ready", cursor });
+          } else if (!allReadable) {
+            // LV3: when `after` is given and any watched atom/subtree is not currently readable, reset.
+            isReset = true;
+            ackPayload = JSON.stringify({ kind: "reset", cursor });
+          } else {
+            const unsealed = unsealCursor(key, conn.user, afterRaw);
+            if (unsealed === null || unsealed.number > last || last - unsealed.number > unsealed.cap) {
+              isReset = true;
+              ackPayload = JSON.stringify({ kind: "reset", cursor });
+            } else if (unsealed.number === last) {
+              ackPayload = JSON.stringify({ kind: "ready", cursor });
+            } else {
+              const catchup = await tx.changes(unsealed.number, CATCHUP_MAX);
+              if (catchup.missed || (catchup.changes.length === 0 && last > unsealed.number)) {
+                isReset = true;
+                ackPayload = JSON.stringify({ kind: "reset", cursor });
+              } else {
+                // Evaluate `(unsealed.number, last]` against the newly registered watched set.
+                staged.since = unsealed.number;
+                const matched = await matchChanges(tx, catchup.changes, [staged], folders, newGlobalBudget());
+                staged.since = last;
+                const dirty = matched.get(staged);
+                if (dirty === undefined || !isDirty(dirty)) {
+                  ackPayload = JSON.stringify({ kind: "ready", cursor });
+                } else {
+                  isReset = dirty.reset;
+                  ackPayload = noticeJson(dirty, cursor);
+                }
+              }
+            }
+          }
+
+          // Prepare tracker seeding only after all fallible reads above have succeeded.
+          if (staged.activity && !activityTracker.active) {
+            seedActivityAt = last;
+            if (kernel.processState !== null && (await isActiveAdministrator(tx, conn))) {
+              stagedProcessStateUpdatedAt = await kernel.processState.maxUpdatedAt(t);
+              updateProcessState = true;
+            }
+          } else if (staged.activity && kernel.processState !== null && lastProcessStateUpdatedAt === undefined && (await isActiveAdministrator(tx, conn))) {
+            stagedProcessStateUpdatedAt = await kernel.processState.maxUpdatedAt(t);
+            updateProcessState = true;
+          }
+          if (staged.asks && !askTracker.active) {
+            await askTracker.seed(tx, last);
+          }
+        });
+      } catch (error) {
+        handleStoreError(error);
+        // ST11: never leave a client hanging indefinitely waiting for an ack on transient store.busy.
+        if (!conn.closed && error instanceof AtomError && error.code === "store.busy") {
+          closeConn(conn, CLOSE_RATE_OR_SLOW, "store busy");
+        }
+        return;
+      }
+
+      if (stopped || conn.closed) {
+        if (askTracker.active && !hasAsksWatchers()) askTracker.clear();
+        return;
+      }
+      if (!live) {
+        if (askTracker.active && !hasAsksWatchers()) askTracker.clear();
+        closeConn(conn, CLOSE_SESSION_ENDED, "session ended");
+        return;
+      }
+
+      // Commit the staged watcher swap synchronously after the reading succeeds (zero partial mutation on error).
+      conn.atoms = staged.atoms;
+      conn.subtrees = staged.subtrees;
+      conn.roots = staged.roots;
+      conn.apps = staged.apps;
+      conn.asks = staged.asks;
+      conn.activity = staged.activity;
+      conn.paths = staged.paths;
+      conn.gatewayEntries = staged.gatewayEntries;
+      conn.since = ackLast;
+      conn.asksSince = nextAsksSince;
+      conn.activitySince = nextActivitySince;
+      conn.hasWatchedOnce = true;
+
+      // LV9: 0 -> 1 watchers seeds follower position from this reading's `last`.
+      if (activeWatchers.size === 0) position = ackLast;
+      activeWatchers.add(conn);
+
+      // AS10, AC6, LV9, CL10: finalize tracker transitions cleanly.
+      if (!conn.asks && askTracker.active && !hasAsksWatchers()) askTracker.clear();
+      if (seedActivityAt !== null && !activityTracker.active) activityTracker.seed(seedActivityAt);
+      if (updateProcessState) lastProcessStateUpdatedAt = stagedProcessStateUpdatedAt;
+      if (!conn.activity && activityTracker.active && !hasActivityWatchers()) {
+        activityTracker.clear();
+        lastProcessStateUpdatedAt = undefined;
+      }
+
+      // Replace pending timers/state cleanly; preserved notices re-queue right after `ready`.
+      conn.pending = emptyDirty();
+      if (conn.flushTimer !== null) {
+        clearTimeout(conn.flushTimer);
+        conn.flushTimer = null;
+      }
+      clearActivityPending(conn);
+
+      ensureLookTimer();
+      conn.pendingCursorNumber = Math.max(conn.pendingCursorNumber, ackLast);
+      sendOrBackpressure(conn, ackPayload, isReset);
+      if (!conn.closed && isDirty(carryDirty)) {
+        queueDirty(conn, carryDirty, Math.max(carryCursor, ackLast));
+      }
+      if (!conn.closed && carryActivity && !carryDirty.reset && !conn.pending.reset && conn.activity) {
+        conn.activityPending = true;
+        conn.activityFromStore = conn.activityFromStore || carryActivityFromStore;
+        conn.activityFromPool = conn.activityFromPool || carryActivityFromPool;
+        conn.activityCursorNumber = Math.max(conn.activityCursorNumber, carryActivityCursor, ackLast);
+        scheduleActivityFlush(conn);
+      }
+      watchCount++;
+    });
   }
 
   async function handleMessage(ws: ServerWebSocket<ConnData>, raw: string | Buffer): Promise<void> {

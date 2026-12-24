@@ -590,9 +590,11 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate<boolean>(`!!document.querySelector(".side-bar.rail")`)).toBe(true);
     await key("Escape", "Escape", 27);
     expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
-    // A sheet open (New folder): the key does nothing.
-    expect(await page!.until(`document.querySelector('.main .top-bar button[aria-label="New folder"]')`)).toBe(true);
-    await page!.evaluate(`document.querySelector('.main .top-bar button[aria-label="New folder"]').click()`);
+    // A sheet open (New folder via + New menu): the key does nothing.
+    expect(await page!.until(`document.querySelector('.main .top-bar button[aria-label="New"]')`)).toBe(true);
+    await page!.evaluate(`document.querySelector('.main .top-bar button[aria-label="New"]').click()`);
+    expect(await page!.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent.trim() === "New folder")`)).toBe(true);
+    await page!.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New folder").click()`);
     expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
     await key("s", "KeyS", 83, 2 | 4);
     await nextFrames(page!);

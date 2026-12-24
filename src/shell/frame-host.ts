@@ -35,6 +35,12 @@ let boxObserver: ResizeObserver | null = null;
 let hostObserver: ResizeObserver | null = null;
 let spareSeq = 0;
 let listenersWired = false;
+let pendingFocusAtomId: string | null = null;
+
+/** Requests focus on the edit iframe once `atomId` opens in edit mode (e.g. right after New file). */
+export function requestFocusEditFrame(atomId: string): void {
+  pendingFocusAtomId = atomId;
+}
 
 function ensureHost(): HTMLElement | null {
   if (typeof document === "undefined") return null;
@@ -58,9 +64,29 @@ function deliverProps(entry: FrameEntry, port: MessagePort, props: Record<string
   entry.delivered = true;
   entry.readyPort = null;
   entry.pendingProps = null;
+  const atomId = (props.atom as { id?: string } | undefined)?.id ?? null;
+  const shouldFocus =
+    entry === shown &&
+    entry.mode === "edit" &&
+    pendingFocusAtomId !== null &&
+    atomId === pendingFocusAtomId;
+  if (shouldFocus) pendingFocusAtomId = null;
+  const focusFrame = () => {
+    if (shouldFocus && shown === entry && entry.el.isConnected) {
+      entry.el.focus({ preventScroll: true });
+      entry.el.contentWindow?.focus();
+    }
+  };
   // SH11: close the shell's end once the frame page confirms receipt.
-  port.onmessage = () => closePort(port);
+  port.onmessage = () => {
+    closePort(port);
+    focusFrame();
+  };
   port.postMessage(props);
+  focusFrame();
+  if (shouldFocus) {
+    requestAnimationFrame(focusFrame);
+  }
 }
 
 function syncGeometry(target: FrameEntry | null = shown): void {
@@ -404,6 +430,7 @@ export function retireShown(): void {
 
 /** SH8, SH16, LV7: immediately removes the shown and retiring frames (and matching spare) on revocation or atom removal. */
 export function closeShownImmediate(): void {
+  pendingFocusAtomId = null;
   const revokedAppId = shown?.appId ?? null;
   if (shown !== null) {
     retireOrRemoveShown(true);
@@ -455,6 +482,7 @@ function detachEntryForPageHide(entry: FrameEntry): void {
 /** Releases frames on real tab pagehide without cutting off an active edit frame's own pagehide draft flush. */
 function onShellPageHide(): void {
   spareSeq++;
+  pendingFocusAtomId = null;
   if (shown !== null) {
     const s = shown;
     shown = null;
@@ -481,6 +509,7 @@ function onShellPageHide(): void {
 /** Immediately tears down every frame (shown, retiring, spare) on sign-out or user switch. */
 export function teardownFramesSync(): void {
   spareSeq++;
+  pendingFocusAtomId = null;
   if (shown !== null) {
     const s = shown;
     shown = null;

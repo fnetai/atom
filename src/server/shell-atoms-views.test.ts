@@ -233,7 +233,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(fetchedNonChosen).toEqual([]);
 
     // Wait for `+ New` permission check to settle so top bar width is steady across all 4 views, then measure ⓘ position.
-    expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New folder"]') !== null`)).toBe(true);
+    expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
     const infoLeft = () => page!.evaluate<number>(`Math.round(document.querySelector('.top-bar button[aria-label="About"]').getBoundingClientRect().left)`);
     const leftExplorer = await infoLeft();
 
@@ -497,18 +497,16 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect((await adminAsk("DELETE", `/api/v1/atoms/${editVictim}`)).status).toBe(200);
     expect(await page!.until(`(document.querySelector(".banner.failure")?.textContent ?? "").includes("This file was deleted. Copy your text before leaving.") && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
 
-    // 4. Local delete via Inspector moves choice to surviving neighbour.
+    // 4. Local Move to Bin via Inspector moves choice to surviving neighbour and shows Undo toast.
     const localVictim = (await adminAsk("POST", "/api/v1/atoms", { parent_id: ids.notes, doc: { name: "aaa-local-victim.md", type: "atom.file.markdown", text: "local" } })).body.id as Id;
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "aaa-local-victim.md")`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-local-victim.md").click()`);
     expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "aaa-local-victim.md"`)).toBe(true);
     await page!.evaluate(`document.querySelector('.top-bar button[aria-label="About"]').click()`);
-    expect(await page!.until(`[...document.querySelectorAll(".atoms-info-pane .row.action")].some(r => r.textContent?.trim() === "Delete")`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll(".atoms-info-pane .row.action")].find(r => r.textContent?.trim() === "Delete").click()`);
-    expect(await page!.until(`[...document.querySelectorAll("dialog[open] button")].some(b => b.textContent?.trim() === "Delete" && !b.disabled)`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent?.trim() === "Delete").click()`);
-    expect(await page!.until(`!document.querySelector("dialog[open]") && document.querySelector(".explorer-title")?.textContent?.trim() !== "aaa-local-victim.md" && document.querySelector('[role="treeitem"].selected') !== null`)).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll(".atoms-info-pane .row.action")].some(r => r.textContent?.trim() === "Move to Bin")`)).toBe(true);
+    await page!.evaluate(`[...document.querySelectorAll(".atoms-info-pane .row.action")].find(r => r.textContent?.trim() === "Move to Bin").click()`);
+    expect(await page!.until(`document.querySelector(".bin-toast .bin-toast-undo") !== null && document.querySelector(".explorer-title")?.textContent?.trim() !== "aaa-local-victim.md" && document.querySelector('[role="treeitem"].selected') !== null`)).toBe(true);
     expect(await atom!.kernel.get(localVictim)).toBeNull();
   }, 60_000);
 

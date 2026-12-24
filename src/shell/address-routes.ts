@@ -8,7 +8,7 @@ import { clearAskDraftsForRun, fetchAskById } from "./asks-more";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
-import { activity, activityTitle, asking, atomsOpen, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, opened, seeking, site, way, type AtomSeen } from "./state";
+import { activity, activityTitle, asking, atomsBin, atomsOpen, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, opened, seeking, site, way, type AtomSeen } from "./state";
 import { ASK_LINK_GONE, LINK_GONE, said } from "./words";
 
 /**
@@ -96,8 +96,26 @@ export async function showSiteDetail(id: string, now: number, who: string | null
   finish(first);
 }
 
-/** UX9, SC1, SC2: loads Atoms' first level and/or the way to an atom for `/atoms` and `/atoms/<id>`. */
-export async function showAtoms(view: { place: "atoms"; id: string | null }, step: Step, now: number, who: string | null, first: boolean, finish: (skipFocus: boolean) => void): Promise<void> {
+/** UX9, SC1, SC2: loads Atoms' first level and/or the way to an atom for `/atoms`, `/atoms/bin`, and `/atoms/<id>`. */
+export async function showAtoms(view: { place: "atoms"; id: string | null; bin?: boolean }, step: Step, now: number, who: string | null, first: boolean, finish: (skipFocus: boolean) => void): Promise<void> {
+  if (view.bin === true) {
+    atomsBin.value = true;
+    way.value = [];
+    chosenId.value = null;
+    chosenAtom.value = null;
+    atomsOpen.value = false;
+    if (levels.value === null) {
+      seeking.value = true;
+      await firstLevel();
+      if (!_nav.isCurrent(now) || me.value?.id !== who) return;
+      _nav.clearPendingFocus();
+      seeking.value = false;
+    }
+    if (addressOf(view) !== location.pathname) history.replaceState(history.state, "", addressOf(view));
+    finish(first);
+    return;
+  }
+  atomsBin.value = false;
   // UX9: Atoms' first level, asked anew where it is shown, and once before an atom of it; the way
   // to that atom asked with it, not after it (UX5).
   let early: Promise<AtomSeen[] | null | "unreachable"> | undefined;

@@ -27,12 +27,29 @@ import { atomsOrder } from "../prefs";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel, useProtectedChildren } from "../protected";
 import { chosenId, notice, way, type AtomSeen } from "../state";
 import { Banner, Button, Empty, Waiting } from "../ui/components";
-import { AtomKindIcon } from "../ui/icons";
+import {
+  clearSelection,
+  consumeLongPress,
+  endLongPress,
+  handleAtomsActionKey,
+  isMenuOpenFor,
+  isMultiSelected,
+  moveLongPress,
+  noteAtomsContainerFocus,
+  openAtomMenu,
+  selectRange,
+  selectedIds,
+  startLongPress,
+  targetsForAction,
+  toggleMultiSelect,
+} from "../atoms-actions";
+import { AtomKindIcon, DotsIcon } from "../ui/icons";
 import { finePointer } from "../ui/layout";
 import { VirtualList } from "../ui/virtual-list";
 import { saidWhenFully } from "../when-fully";
 import { said } from "../words";
 import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
+import { SelectionBar } from "./atoms-selection-bar";
 
 export function AtomsList() {
   const paneRef = useRef<HTMLDivElement>(null);
@@ -91,7 +108,7 @@ export function AtomsList() {
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.defaultPrevented || event.altKey || event.ctrlKey) return;
     const target = event.target as HTMLElement | null;
     const row = target?.closest<HTMLElement>("[data-list-id]");
     if (row === null || row === undefined) return;
@@ -99,6 +116,11 @@ export function AtomsList() {
     const idx = atoms.findIndex(a => a.id === id);
     if (idx === -1) return;
     const cur = atoms[idx]!;
+    if (event.metaKey) {
+      const targets = targetsForAction(cur, atoms, a => [...path, a]);
+      handleAtomsActionKey(event, targets);
+      return;
+    }
 
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -118,7 +140,7 @@ export function AtomsList() {
         event.preventDefault();
         enterFolder(cur, path);
       }
-    } else if (event.key === "ArrowLeft" || event.key === "Backspace") {
+    } else if (event.key === "ArrowLeft") {
       if (path.length > 0) {
         event.preventDefault();
         up({ place: "atoms", id: above?.id ?? null });
@@ -131,6 +153,9 @@ export function AtomsList() {
       event.preventDefault();
       if (isFolder(cur)) enterFolder(cur, path);
       else openAtom(cur, path);
+    } else {
+      const targets = targetsForAction(cur, atoms, a => [...path, a]);
+      handleAtomsActionKey(event, targets);
     }
   };
 
@@ -178,11 +203,16 @@ export function AtomsList() {
     return order.dir === "asc" ? "ascending" : "descending";
   };
 
+  const selSet = selectedIds.value;
+  const selectedTargets =
+    selSet.size >= 2 ? atoms.filter(a => selSet.has(a.id)).map(a => ({ atom: a, path: [...path, a] })) : [];
+
   return (
     <>
-      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} protectedAction={protectedAction} />
+      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} onMakeFile={making.openFile} protectedAction={protectedAction} />
       <AtomsBanners />
       {showTooManySortNotice(entry, order) ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
+      <SelectionBar targets={selectedTargets} />
       {making.sheet}
       <div class="atoms-body-split">
         <div
@@ -191,8 +221,9 @@ export function AtomsList() {
           tabIndex={-1}
           data-main=""
           data-print=""
+          onFocusIn={noteAtomsContainerFocus}
           onKeyDown={ev => {
-            if (ev.target === paneRef.current && (ev.key === "Backspace" || ev.key === "ArrowLeft") && path.length > 0) {
+            if (ev.target === paneRef.current && ev.key === "ArrowLeft" && path.length > 0) {
               ev.preventDefault();
               up({ place: "atoms", id: above?.id ?? null });
             }
@@ -266,23 +297,60 @@ export function AtomsList() {
                 ) : null
               }
               renderRow={(atom: AtomSeen, idx: number) => {
-                const selected = activeId === atom.id;
+                const multi = isMultiSelected(atom.id);
+                const selected = selSet.size > 0 ? multi : activeId === atom.id;
+                const menuOpen = isMenuOpenFor(atom.id);
                 const roving = idx === activeIdx || (activeIdx === -1 && idx === 0);
                 const isDir = isFolder(atom);
                 const when = atom.updated_at ? saidWhenFully(atom.updated_at) : "";
                 const by = rowByOf(atom.updated_by, atom.updated_via);
                 const kind = kindLabelOf(atom, folder ?? undefined);
                 const isDraft = drafts.has(atom.id);
+                const openRowMenu = (anchor: { x: number; y: number } | { el: HTMLElement }, returnFocus: HTMLElement | null) => {
+                  if (!multi) {
+                    clearSelection();
+                    selectAtom(atom, { parentPath: path });
+                  }
+                  const targets = targetsForAction(atom, atoms, a => [...path, a]);
+                  openAtomMenu({ targets, anchor, returnFocus });
+                };
                 return (
                   <div
-                    class={selected ? "atoms-list-row selected" : "atoms-list-row"}
+                    class={`atoms-list-row${selected ? " selected" : ""}${menuOpen ? " menu-open" : ""}`}
                     role="row"
                     aria-rowindex={idx + 2}
                     aria-selected={selected ? "true" : "false"}
                     tabIndex={roving ? 0 : -1}
                     data-list-id={atom.id}
                     data-live-id={atom.id}
-                    onClick={() => selectAtom(atom, { parentPath: path })}
+                    onClick={ev => {
+                      if (consumeLongPress()) return;
+                      if (ev.metaKey || ev.ctrlKey) {
+                        ev.preventDefault();
+                        toggleMultiSelect(atom, activeId);
+                        return;
+                      }
+                      if (ev.shiftKey) {
+                        ev.preventDefault();
+                        selectRange(atoms, atom);
+                        return;
+                      }
+                      clearSelection();
+                      selectAtom(atom, { parentPath: path });
+                    }}
+                    onContextMenu={ev => {
+                      ev.preventDefault();
+                      const rowEl = ev.currentTarget as HTMLElement;
+                      const anchor = ev.clientX === 0 && ev.clientY === 0 ? { el: rowEl } : { x: ev.clientX, y: ev.clientY };
+                      openRowMenu(anchor, rowEl);
+                    }}
+                    onTouchStart={ev => {
+                      const el = ev.currentTarget as HTMLElement;
+                      startLongPress(ev, (x, y) => openRowMenu({ x, y }, el));
+                    }}
+                    onTouchMove={moveLongPress}
+                    onTouchEnd={endLongPress}
+                    onTouchCancel={endLongPress}
                     onDblClick={() => {
                       if (isDir) enterFolder(atom, path);
                       else openAtom(atom, path);
@@ -301,8 +369,20 @@ export function AtomsList() {
                     <span class="list-cell col-by" role="gridcell">
                       <bdi dir="auto">{plainShown(by)}</bdi>
                     </span>
-                    <span class="list-cell col-kind" role="gridcell">
-                      {kind}
+                    <span class="list-cell col-kind list-cell-kind-actions" role="gridcell">
+                      <span>{kind}</span>
+                      <button
+                        type="button"
+                        class="row-dots-btn"
+                        aria-label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
+                        tabIndex={-1}
+                        onClick={ev => {
+                          ev.stopPropagation();
+                          openRowMenu({ el: ev.currentTarget as HTMLElement }, ev.currentTarget as HTMLElement);
+                        }}
+                      >
+                        <DotsIcon />
+                      </button>
                     </span>
                   </div>
                 );

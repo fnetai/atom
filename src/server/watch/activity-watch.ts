@@ -181,7 +181,7 @@ export function createActivityWatchTracker(): ActivityWatchTracker {
     };
 
     const needsWatcher = (w: WatcherTarget, changeNum: number): boolean => {
-      if (changeNum <= w.since || w.activityFromStore === true) return false;
+      if (changeNum <= (w.activitySince ?? w.since) || w.activityFromStore === true) return false;
       const d = dirties.get(w)!;
       return !d.reset && !d.activity;
     };

@@ -3,7 +3,9 @@
 // AG2/AG9/AG13/AG17 agent invariants, MC9 untrusted-content framing, and bounded scans.
 
 import { AtomError, DEPTH_LIMIT, NAME_LIMIT, type Atom, type Id, type JsonObject } from "../../../contract/model";
+import { inferFileType } from "../../shared/file-type";
 import type { KernelReader, Place } from "../../kernel/kernel";
+export { inferFileType };
 import { askedBy, may, type Asker, type Scope } from "../asker";
 import { out, SECRET_FOLDERS } from "../atoms";
 import { createAtom, updateAtom, type HoldContext } from "../changes";
@@ -485,14 +487,7 @@ function fitUntrustedWithin(payload: Record<string, unknown>, limitBytes: number
   return { payload, shrunk: true };
 }
 
-/** FL12: infers file subtype from filename extension on `file_write` create when `type` is omitted. */
-export function inferFileType(filename: string): string {
-  const lower = filename.toLowerCase();
-  if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "atom.file.markdown";
-  if (lower.endsWith(".json")) return "atom.file.json";
-  if (lower.endsWith(".yaml") || lower.endsWith(".yml")) return "atom.file.yaml";
-  return "atom.file.text";
-}
+// FL12: `inferFileType` is shared via `src/shared/file-type.ts` and re-exported above.
 
 function scopeAllowsPlace(scope: Scope, place: Place, permission: string): boolean {
   const asked = place.system === 1 && permission.startsWith("atom.") ? `system.${permission.slice(5)}` : permission;

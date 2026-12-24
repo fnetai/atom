@@ -23,7 +23,7 @@ import {
   siblingNavOf,
 } from "../atoms-store";
 import { plainShown } from "../changing";
-import { detachBox, mountOpened } from "../frame-host";
+import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
 import { levels, mineOnly } from "../first-level";
 import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
 import { MY_ATOMS, nameOf, rowByOf } from "../names";
@@ -33,13 +33,41 @@ import { showSystemAtoms } from "../prefs";
 import { useProtectedChildren } from "../protected";
 import { atomsOpen, chosenAtom, chosenId, frameLeft, inspecting, me, notice, openFind, opened, way, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, Empty, IconButton, InfoIcon, Pane, Section, TopBar, Waiting } from "../ui/components";
-import { AtomKindIcon, DotsIcon, PlusIcon } from "../ui/icons";
+import {
+  clearSelection,
+  consumeLongPress,
+  endLongPress,
+  isMultiSelected,
+  moveLongPress,
+  openAtomMenu,
+  openBinPlace,
+  phoneSelectMode,
+  selectedIds,
+  startLongPress,
+  toggleMultiSelect,
+} from "../atoms-actions";
+import { AtomKindIcon, BinIcon, DotsIcon, PlusIcon } from "../ui/icons";
 import { VirtualList } from "../ui/virtual-list";
 import { saidWhen } from "../when";
 import { asWords } from "../wording";
 import { said } from "../words";
 import { AtomsBanners, AtomsOptionsSheet, EmptyOf, ProtectedChildren, activeFolderPath, useNewFolder } from "./atoms-chrome";
+import { SelectionBar } from "./atoms-selection-bar";
 import { Inspector } from "./inspector";
+
+function LazyPhoneNewMenu(props: { onNewFile: () => void; onNewFolder: () => void; onClose: () => void }) {
+  const [Comp, setComp] = useState<typeof import("./atoms-menu").NewItemMenu | null>(null);
+  useEffect(() => {
+    let gone = false;
+    void import("./atoms-menu").then(m => {
+      if (!gone) setComp(() => m.NewItemMenu);
+    });
+    return () => {
+      gone = true;
+    };
+  }, []);
+  return Comp !== null ? <Comp anchorEl={null} {...props} /> : null;
+}
 
 function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: readonly AtomSeen[]; siblings: readonly AtomSeen[] }) {
   const boxRef = useRef<HTMLDivElement>(null);
@@ -84,6 +112,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     if (open === null) return;
     setBusy(true);
     setFailure("");
+    requestFocusEditFrame(atom.id);
     const err = await openContentMode(atom, "edit", open.app);
     setBusy(false);
     if (err) setFailure(err);
@@ -95,7 +124,20 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     setFailure("");
     const err = await openContentMode(atom, "read", open.app);
     setBusy(false);
-    if (err) setFailure(err);
+    if (err) {
+      setFailure(err);
+      return;
+    }
+    let tries = 0;
+    const focusEdit = () => {
+      const btn = document.querySelector<HTMLButtonElement>(".phone-read-bar .phone-edit-pill:not(:disabled)");
+      if (btn !== null) {
+        btn.focus({ preventScroll: true });
+        return;
+      }
+      if (++tries < 12) requestAnimationFrame(focusEdit);
+    };
+    requestAnimationFrame(focusEdit);
   };
 
   const openAgain = async () => {
@@ -342,12 +384,19 @@ export function AtomsPhone() {
           onClick: () => up({ place: "atoms", id: above?.id ?? null }),
         };
 
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
   const title = folder === null ? "Atoms" : nameOf(folder);
   const isWaiting =
     (folder === null && levels.value === null) ||
     (folder !== null && pApp === null && (entry === null || entry.loading || entry.loadingSort));
   const failed = entry?.failed ?? null;
   const underUserDirs = folder?.urn === "userdirs";
+  const selectMode = phoneSelectMode.value;
+  const selSet = selectedIds.value;
+  const selectedTargets =
+    selectMode || selSet.size >= 2
+      ? atoms.filter(a => selSet.has(a.id)).map(a => ({ atom: a, path: [...path, a] }))
+      : [];
 
   return (
     <>
@@ -357,26 +406,41 @@ export function AtomsPhone() {
         back={back}
         search={openFind}
         actions={
-          <>
-            {making.may ? (
-              <IconButton label="New folder" onClick={making.open}>
-                <PlusIcon />
+          selectMode ? (
+            <Button kind="plain" onClick={clearSelection}>
+              Done
+            </Button>
+          ) : (
+            <>
+              {making.may ? (
+                <IconButton label="New" onClick={() => setNewMenuOpen(true)}>
+                  <PlusIcon />
+                </IconButton>
+              ) : null}
+              <IconButton label="More" onClick={() => setOptionsOpen(true)}>
+                <DotsIcon />
               </IconButton>
-            ) : null}
-            <IconButton label="More" onClick={() => setOptionsOpen(true)}>
-              <DotsIcon />
-            </IconButton>
-          </>
+            </>
+          )
         }
       />
       <AtomsBanners />
       {showTooManySortNotice(entry) ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
       {making.sheet}
+      {newMenuOpen ? (
+        <LazyPhoneNewMenu
+          onNewFile={making.openFile}
+          onNewFolder={making.open}
+          onClose={() => setNewMenuOpen(false)}
+        />
+      ) : null}
       {optionsOpen ? (
         <AtomsOptionsSheet
           onClose={() => setOptionsOpen(false)}
           showAbout={folder !== null}
           onAbout={folder !== null ? () => go({ place: "atoms", id: folder.id }, { about: true, chosen: null, open: false, over: nameOf(folder) }) : undefined}
+          onSelect={atoms.length > 0 && pApp === null ? () => (phoneSelectMode.value = true) : undefined}
+          onBin={openBinPlace}
         />
       ) : null}
       <Pane id={`phone:list:${folder?.id ?? "root"}`} label={title} main print class="atoms-phone-list" paneRef={scrollRef}>
@@ -435,6 +499,16 @@ export function AtomsPhone() {
                 ))}
               </div>
             </Section>
+            <hr class="bin-nav-sep" />
+            <button type="button" class="phone-atom-row" data-bin-nav="" onClick={openBinPlace}>
+              <BinIcon />
+              <span class="phone-atom-text">
+                <span class="phone-atom-title">
+                  <span class="phone-atom-name">Bin</span>
+                </span>
+              </span>
+              <Chevron />
+            </button>
           </div>
         ) : (
           <VirtualList
@@ -462,17 +536,49 @@ export function AtomsPhone() {
               const by = plainShown(rowByOf(atom.updated_by, atom.updated_via));
               const detail = when && by ? `${when}, ${by}` : when;
               const isDraft = drafts.has(atom.id);
+              const checked = isMultiSelected(atom.id);
+              const openPhoneSheet = (returnFocus: HTMLElement | null) => {
+                openAtomMenu({
+                  targets: [{ atom, path: [...path, atom] }],
+                  anchor: "phone",
+                  returnFocus,
+                });
+              };
               return (
-                <div role="listitem">
+                <div role="listitem" class={checked ? "phone-row-wrap selected" : "phone-row-wrap"}>
                   <button
                     type="button"
                     class="phone-atom-row"
                     data-live-id={atom.id}
-                    onClick={() => {
+                    aria-pressed={selectMode ? (checked ? "true" : "false") : undefined}
+                    onClick={ev => {
+                      if (consumeLongPress()) return;
+                      if (selectMode) {
+                        ev.preventDefault();
+                        toggleMultiSelect(atom);
+                        return;
+                      }
                       if (dir) enterFolder(atom, path, true);
                       else openAtom(atom, path);
                     }}
+                    onContextMenu={ev => {
+                      ev.preventDefault();
+                      openPhoneSheet(ev.currentTarget as HTMLElement);
+                    }}
+                    onTouchStart={ev => {
+                      if (selectMode) return;
+                      const el = ev.currentTarget as HTMLElement;
+                      startLongPress(ev, () => openPhoneSheet(el));
+                    }}
+                    onTouchMove={moveLongPress}
+                    onTouchEnd={endLongPress}
+                    onTouchCancel={endLongPress}
                   >
+                    {selectMode ? (
+                      <span class={checked ? "phone-select-box checked" : "phone-select-box"} aria-hidden="true">
+                        {checked ? "✓" : ""}
+                      </span>
+                    ) : null}
                     <AtomKindIcon kind={iconKindOf(atom, folder ?? undefined)} />
                     <span class="phone-atom-text">
                       <span class="phone-atom-title">
@@ -483,14 +589,39 @@ export function AtomsPhone() {
                       </span>
                       {detail ? <span class="phone-atom-detail">{detail}</span> : null}
                     </span>
-                    {dir ? <Chevron /> : null}
+                    {dir && !selectMode ? <Chevron /> : null}
                   </button>
+                  {!selectMode ? (
+                    <button
+                      type="button"
+                      class="phone-row-dots"
+                      aria-label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
+                      onClick={ev => openPhoneSheet(ev.currentTarget as HTMLElement)}
+                    >
+                      <DotsIcon />
+                    </button>
+                  ) : null}
                 </div>
               );
             }}
           />
         )}
+        {pApp === null && !isWaiting && failed === null && atoms.length > 0 && !(folder === null && levels.value !== null && showSystemAtoms.value && levels.value.system.length > 0) && (folder === null || (top && path.length <= 1)) ? (
+          <>
+            <hr class="bin-nav-sep" />
+            <button type="button" class="phone-atom-row" data-bin-nav="" onClick={openBinPlace}>
+              <BinIcon />
+              <span class="phone-atom-text">
+                <span class="phone-atom-title">
+                  <span class="phone-atom-name">Bin</span>
+                </span>
+              </span>
+              <Chevron />
+            </button>
+          </>
+        ) : null}
       </Pane>
+      <SelectionBar targets={selectedTargets} />
     </>
   );
 }

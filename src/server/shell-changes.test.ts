@@ -149,7 +149,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
         await nextFrames(page!);
         expect(await page!.evaluate<number>(`performance.getEntriesByType("resource").filter(e => e.name.includes("/api/v1/atoms/${id}/can/")).length`)).toBe(0);
         expect(await actions()).toEqual([]);
-        expect(await page!.evaluate<boolean>(`!document.querySelector('.top-bar button[aria-label="New folder"]')`)).toBe(true);
+        expect(await page!.evaluate<boolean>(`!document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
       }
       // Ada's own atoms: all three actions in place (Rename and Move to… before the fields, Delete in danger style).
       await visit("ada", `/atoms/${ids.work}`);
@@ -157,7 +157,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       await page!.evaluate(`[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name").textContent === "Report").click()`);
       expect(await page!.until(inspected("Report"))).toBe(true);
       expect(await page!.until(`document.querySelectorAll(".inspector .row.action").length === 3`)).toBe(true);
-      expect(await actions()).toEqual(["Rename", "Move to…", "Delete"]);
+      expect(await actions()).toEqual(["Rename", "Move to…", "Move to Bin"]);
       const placed = await page!.evaluate<{ before: boolean; afterFields: boolean; tall: boolean; danger: boolean }>(`(() => {
         const rows = [...document.querySelectorAll(".inspector .row.action")];
         const fields = document.querySelector(".inspector .fields:not(.about)");
@@ -183,7 +183,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       };
       expect(await offered("bob")).toEqual([]);
       expect(await offered("cem")).toEqual(["Rename"]);
-      expect(await offered("dee")).toEqual(["Rename", "Move to…", "Delete"]);
+      expect(await offered("dee")).toEqual(["Rename", "Move to…", "Move to Bin"]);
       // One's own directory: none (A49), though Ada holds every permission on it.
       await visit("ada", `/atoms`);
       expect(await page!.until(`document.querySelector(".inspector-pane .inspector-name")`)).toBe(true);
@@ -195,9 +195,9 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await page!.until(inspected("Plans"))).toBe(true);
       expect(await page!.until(`performance.getEntriesByType("resource").some(e => e.name.includes("/api/v1/atoms/${ids.plans}/can/atom.create"))`)).toBe(true);
       await nextFrames(page!);
-      expect(await page!.evaluate<boolean>(`!document.querySelector('.top-bar button[aria-label="New folder"]')`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
       await visit("ada", `/atoms`);
-      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New folder"]') !== null`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
     } finally {
       await wide();
     }
@@ -209,9 +209,11 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       await visit("ada", `/atoms/${ids.work}`);
       expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(t => t.textContent === "Report")`)).toBe(true);
       const at = await page!.evaluate<string>("location.pathname");
-      // Phone top bar has direct New folder (+) button and More options sheet with About.
-      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New folder"]') !== null`)).toBe(true);
-      await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New folder"]').click()`);
+      // Phone top bar has New (+) button opening New file / New folder sheet, and More options sheet with About.
+      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
+      expect(await page!.until(`[...document.querySelectorAll("dialog.atom-phone-sheet[open] button")].some(b => b.textContent?.trim() === "New folder")`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll("dialog.atom-phone-sheet[open] button")].find(b => b.textContent?.trim() === "New folder").click()`);
       // A modal form, saying where, its field the first free name, selected and focused.
       expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "New folder 2"`)).toBe(true);
       expect(await page!.evaluate<boolean>(`document.querySelector("dialog[open]").matches(":modal") && document.activeElement === document.querySelector("dialog[open] input")`)).toBe(true);
@@ -249,11 +251,13 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "New folder"`)).toBe(true);
       await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
       expect(await gone()).toBe(true);
-      // Columns: made from the top bar, and chosen as a press chooses it.
+      // Columns: made from the top bar (+ New -> New folder), and chosen as a press chooses it.
       await wide();
       await page!.go(`${origin}/atoms/${ids.photos}`);
-      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New folder"]') !== null`)).toBe(true);
-      await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New folder"]').click()`);
+      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
+      expect(await page!.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent?.trim() === "New folder")`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent?.trim() === "New folder").click()`);
       expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "New folder"`)).toBe(true);
       expect(isolates((await sheet())!.under!)).toBe("In “Photos”");
       await enter();
@@ -303,15 +307,14 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     const odd = (await atom!.kernel.get(ids.odd!))!;
     await atom!.kernel.update(ids.odd!, { doc: { ...odd.doc, name: "Notes”?\n\nOnly yours.‮" } });
     await page!.go(`${origin}/atoms/${ids.odd}`);
-    expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Delete")`)).toBe(true);
-    expect(await page!.press("Delete")).toBe(true);
+    expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Rename")`)).toBe(true);
+    expect(await page!.press("Rename")).toBe(true);
     expect(await page!.until(`document.querySelector("dialog[open] .sheet-title")`)).toBe(true);
     const title = (await sheet())!.title;
-    expect(title.startsWith("Delete “⁨")).toBe(true);
+    expect(title.startsWith("Rename “⁨")).toBe(true);
     expect(title).toContain("␊␊");
     expect(title).toContain("‹U+202E›");
     expect(title).not.toContain("\n");
-    expect(await page!.evaluate<string>(`document.querySelector("dialog[open] .sheet-words").textContent`)).toBe("Everything in it will be deleted too, for everyone who can see it. You can't undo this.");
     await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
     expect(await gone()).toBe(true);
   }, 120_000);
@@ -364,63 +367,31 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     }
   }, 120_000);
 
-  test("MK7 MK10 MK11 MK12 a delete said first, Cancel focused and Enter cancelling; the list without it, Back not to it; refused for something below", async () => {
+  test("MK7 MK10 MK11 MK12 Move to Bin acts immediately with Undo, steps up cleanly (Back not to it), and refuses for protected children", async () => {
     await phone();
     try {
       await visit("ada", `/atoms/${ids.trip}`);
-      // A document alone gets the document's words; its sheet opens on Cancel.
       expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(t => t.textContent === "Day one")`)).toBe(true);
       const day = (await atom!.kernel.children(ids.trip!, { limit: 10 })).atoms[0]!.id;
       await page!.go(`${origin}/atoms/${day}`);
-      expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Delete")`)).toBe(true);
-      expect(await page!.press("Delete")).toBe(true);
-      expect(await page!.until(`document.querySelector("dialog[open] .sheet-words")?.textContent === "It will be deleted for everyone who can see it. You can't undo this."`)).toBe(true);
-      expect(await page!.evaluate<boolean>(`document.activeElement?.classList.contains("sheet-cancel")`)).toBe(true);
-      // Enter on Cancel cancels: nothing deleted.
-      await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
-      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
-      expect(await gone()).toBe(true);
-      expect(await atom!.kernel.get(day)).not.toBeNull();
-      // Esc closes it too, nothing deleted.
-      expect(await page!.press("Delete")).toBe(true);
-      expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
-      await page!.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-      expect(await gone()).toBe(true);
-      expect(await atom!.kernel.get(day)).not.toBeNull();
-      // Deleted: the list it was in, without it, said; Back does not lead to it.
-      expect(await page!.press("Delete")).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog[open] button")].some(b => b.textContent === "Delete" && !b.disabled)`)).toBe(true);
-      expect(await pressIn("Delete")).toBe(true);
-      expect(await gone()).toBe(true);
-      expect(await page!.until(`location.pathname === "/atoms/${ids.trip}"`)).toBe(true);
+      expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Move to Bin")`)).toBe(true);
+      expect(await page!.press("Move to Bin")).toBe(true);
+      // MK7, MK11: immediate Bin move with Undo toast; steps up to parent folder; Back does not lead back to it.
+      expect(await page!.until(`location.pathname === "/atoms/${ids.trip}" && document.querySelector(".bin-toast .bin-toast-undo") !== null`)).toBe(true);
       expect(await atom!.kernel.get(day)).toBeNull();
-      expect(await page!.until(`[...document.querySelectorAll(".banner-text, [role=status]")].some(s => s.textContent.includes("was deleted."))`)).toBe(true);
       await page!.evaluate(`window.__beforeBack = true; window.__backPop = false; window.addEventListener("popstate", () => { window.__backPop = true; }, { once: true }); history.back()`);
       expect(await page!.until(`(!window.__beforeBack && document.readyState === "complete") || window.__backPop`)).toBe(true);
       await nextFrames(page!);
       expect(await page!.evaluate<string>("location.pathname")).not.toBe(`/atoms/${day}`);
-      // A document with atoms below it gets the folder's words.
-      await page!.go(`${origin}/atoms/${ids.letters}`);
-      expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Delete")`)).toBe(true);
-      expect(await page!.press("Delete")).toBe(true);
-      expect(await page!.until(`document.querySelector("dialog[open] .sheet-words")?.textContent.startsWith("Everything in it")`)).toBe(true);
-      await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel").click()`);
-      expect(await gone()).toBe(true);
-      // MK10: refused for something below (P22): said, nothing deleted, the sheet open.
+      // MK10: refused for something below (P22): said in banner, nothing deleted.
       await wide();
       await visit("dee", `/atoms/${ids.plans}`);
       expect(await page!.until(inspected("Plans"))).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Delete")`)).toBe(true);
-      expect(await page!.press("Delete")).toBe(true);
-      expect(await page!.until(`[...document.querySelectorAll("dialog[open] button")].some(b => b.textContent === "Delete" && !b.disabled)`)).toBe(true);
-      expect(await pressIn("Delete")).toBe(true);
-      expect(await page!.until(`document.querySelector("dialog[open] .sheet-line.failure")`)).toBe(true);
-      expect(isolates(await page!.evaluate<string>(`document.querySelector("dialog[open] .sheet-line.failure").textContent`))).toBe("You can't delete “Plans” or something in it. Nothing was deleted.");
+      expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Move to Bin")`)).toBe(true);
+      expect(await page!.press("Move to Bin")).toBe(true);
+      expect(await page!.until(`(document.querySelector(".banner.failure")?.textContent ?? "").includes("Nothing was deleted.")`)).toBe(true);
       expect(await atom!.kernel.get(ids.plans!)).not.toBeNull();
-      // A second press could not change it: the action goes, the way out says OK.
-      expect(await page!.evaluate<string[]>(`[...document.querySelectorAll("dialog[open] button")].map(b => b.textContent)`)).toEqual(["OK"]);
     } finally {
-      await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel")?.click()`);
       await wide();
     }
   }, 120_000);
@@ -494,7 +465,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       // One who may not make a folder there: no New folder button in top bar.
       await visit("bob", `/atoms/${ids.team}`);
       expect(await page!.until(`document.querySelector('.top-bar button[aria-label="More"]') !== null`)).toBe(true);
-      expect(await page!.evaluate<boolean>(`!document.querySelector('.top-bar button[aria-label="New folder"]')`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`!document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
     } finally {
       await page!.evaluate(`document.querySelector("dialog[open] .sheet-cancel")?.click()`);
       await wide();

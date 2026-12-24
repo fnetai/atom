@@ -1,0 +1,771 @@
+// MK1, MK2, MK7, MK8, MK11: single shared actions module for Atoms.
+// One list of actions, one permission resolver, one multi-select store, one menu/dialog controller,
+// and one Bin/Undo executor — used by all three doors (right click, touch long press, "…"),
+// keyboard shortcuts (F2, ⌘⌫ on Mac / Delete elsewhere with 500 ms focus-return guard), and the Information panel.
+
+import { signal } from "@preact/signals";
+import { addressOf, go } from "./address";
+import { announce, asShown, binToast, onSignOutClean, plainShown } from "./announce";
+import { ensureFolderLoaded, openAtom, openContentMode, selectAtom } from "./atoms-store";
+import {
+  can,
+  changeable,
+  duplicateAtom,
+  focusRow,
+  moveInto,
+  moveToBin,
+  tell,
+  undoBin,
+} from "./changing";
+import { isFolder, isProtectedFolder, readable } from "./kinds";
+import { nameOf } from "./names";
+import { openIn, resolveAppsForAtom } from "./opening";
+import { atomsOpen, chosenAtom, chosenId, me, notice, way, type App, type AtomSeen } from "./state";
+import { atomsWide } from "./ui/layout";
+import { asWords } from "./wording";
+
+export interface AtomActionTarget {
+  atom: AtomSeen;
+  path: readonly AtomSeen[];
+}
+
+export type AtomActionId = "open" | "rename" | "duplicate" | "move" | "copy-link" | "about" | "bin";
+
+export interface ResolvedAction {
+  id: AtomActionId;
+  label: string;
+  shortcut?: string;
+  danger?: boolean;
+  /** Non-empty only for single readable files opened by 2+ apps (shown under "Open with"). */
+  openWith?: ReadonlyArray<{ app: App; usual: boolean }>;
+}
+
+export interface ResolvedActionGroup {
+  id: "open" | "change" | "info" | "danger";
+  items: ResolvedAction[];
+}
+
+export interface AtomMenuState {
+  targets: readonly AtomActionTarget[];
+  /** Screen coordinates for pointer right-click/long-press, an anchor element for "…", or "phone" for the bottom sheet. */
+  anchor: { x: number; y: number } | { el: HTMLElement } | "phone";
+  returnFocus?: HTMLElement | null;
+}
+
+export type ActionDialogState =
+  | { kind: "rename"; target: AtomActionTarget }
+  | { kind: "move"; target: AtomActionTarget }
+  | { kind: "batch-move"; targets: readonly AtomActionTarget[] }
+  | { kind: "delete"; target: AtomActionTarget; reason?: string }
+  | { kind: "new-folder"; folder: AtomSeen; parentPath: readonly AtomSeen[] }
+  | { kind: "new-file"; folder: AtomSeen; parentPath: readonly AtomSeen[] };
+
+// ---- Multi-select state ----
+
+/** IDs currently selected in multi-select mode (empty when single-choice mode is active). */
+export const selectedIds = signal<Set<string>>(new Set());
+/** Anchor atom ID for Shift+Click range selection. */
+export const selectionAnchorId = signal<string | null>(null);
+/** Phone explicit selection mode (entered via folder "…" -> "Select"). */
+export const phoneSelectMode = signal(false);
+
+/** Active floating menu (desktop/tablet) or action sheet (phone). */
+export const atomMenu = signal<AtomMenuState | null>(null);
+/** Active modal sheet triggered by any action door. */
+export const actionDialog = signal<ActionDialogState | null>(null);
+
+// ---- Platform shortcut helpers & focus-return guard (MK11) ----
+
+/** True on Apple platforms where Move to Bin uses ⌘⌫ instead of Delete. */
+export function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+}
+
+/** Machine-appropriate shortcut hint for Move to Bin in menus. */
+export function binShortcutLabel(): string {
+  return isMacPlatform() ? "⌘⌫" : "Del";
+}
+
+const BACKSPACE_GUARD_MS = 500;
+let lastContainerFocusAt = 0;
+
+/** Records when keyboard focus enters an Atoms list/tree/columns/tiles container from outside. */
+export function noteAtomsContainerFocus(ev: FocusEvent): void {
+  const container = ev.currentTarget as HTMLElement | null;
+  const from = ev.relatedTarget as Node | null;
+  if (container !== null && from !== null && container.contains(from)) return;
+  lastContainerFocusAt = Date.now();
+}
+
+/** True during the 500 ms safety window after focus returns to the tree/list. */
+export function isBackspaceGuarded(): boolean {
+  return Date.now() - lastContainerFocusAt < BACKSPACE_GUARD_MS;
+}
+
+/** Clears multi-selection (and exits Phone select mode). */
+export function clearSelection(): void {
+  if (selectedIds.value.size > 0) selectedIds.value = new Set();
+  selectionAnchorId.value = null;
+  phoneSelectMode.value = false;
+}
+
+/** Toggles `atom.id` in multi-select (Cmd/Ctrl+Click or Phone select checkbox). */
+export function toggleMultiSelect(atom: AtomSeen, currentChosenId?: string | null): void {
+  const next = new Set(selectedIds.value);
+  const current = chosenId.value ?? currentChosenId;
+  if (next.size === 0 && current && current !== atom.id) {
+    next.add(current);
+  }
+  if (next.has(atom.id)) {
+    next.delete(atom.id);
+  } else {
+    next.add(atom.id);
+    selectionAnchorId.value = atom.id;
+  }
+  selectedIds.value = next;
+}
+
+/** Selects contiguous range between anchor (or chosenId) and `atom.id` inside `ordered` (Shift+Click). */
+export function selectRange(ordered: readonly AtomSeen[], atom: AtomSeen): void {
+  const anchor = selectionAnchorId.value ?? chosenId.value;
+  if (anchor === null) {
+    selectedIds.value = new Set([atom.id]);
+    selectionAnchorId.value = atom.id;
+    return;
+  }
+  const aIdx = ordered.findIndex(a => a.id === anchor);
+  const bIdx = ordered.findIndex(a => a.id === atom.id);
+  if (aIdx === -1 || bIdx === -1) {
+    selectedIds.value = new Set([atom.id]);
+    selectionAnchorId.value = atom.id;
+    return;
+  }
+  const lo = Math.min(aIdx, bIdx);
+  const hi = Math.max(aIdx, bIdx);
+  const next = new Set<string>();
+  for (let i = lo; i <= hi; i++) next.add(ordered[i]!.id);
+  selectedIds.value = next;
+}
+
+/** Returns whether `id` is currently marked as part of multi-selection. */
+export function isMultiSelected(id: string): boolean {
+  return selectedIds.value.has(id);
+}
+
+// ---- Menu lifecycle ----
+
+export function openAtomMenu(state: AtomMenuState): void {
+  atomMenu.value = state;
+}
+
+export function closeAtomMenu(restoreFocus = false): void {
+  const prev = atomMenu.value;
+  atomMenu.value = null;
+  if (restoreFocus && prev?.returnFocus && prev.returnFocus.isConnected) {
+    prev.returnFocus.focus({ preventScroll: true });
+  }
+}
+
+/** True when the floating action menu is currently open for `id`. */
+export function isMenuOpenFor(id: string): boolean {
+  const m = atomMenu.value;
+  return m !== null && m.targets.some(t => t.atom.id === id);
+}
+
+// ---- Undo toast timer (cleaned up on sign-out, DI14) ----
+
+const BIN_TOAST_MS = 10_000;
+let binToastSeq = 0;
+let binToastTimer: ReturnType<typeof setTimeout> | null = null;
+let binToastPaused = false;
+
+export function clearBinToastTimer(): void {
+  if (binToastTimer !== null) {
+    clearTimeout(binToastTimer);
+    binToastTimer = null;
+  }
+}
+
+function scheduleBinToastDismiss(): void {
+  clearBinToastTimer();
+  if (binToastPaused || binToast.value === null) return;
+  binToastTimer = setTimeout(() => {
+    binToastTimer = null;
+    binToast.value = null;
+  }, BIN_TOAST_MS);
+}
+
+export function pauseBinToast(paused: boolean): void {
+  binToastPaused = paused;
+  if (paused) clearBinToastTimer();
+  else scheduleBinToastDismiss();
+}
+
+export function dismissBinToast(): void {
+  clearBinToastTimer();
+  binToast.value = null;
+}
+
+function showBinToast(entries: ReadonlyArray<{ binId: string; name: string; parentId: string | null }>): void {
+  if (entries.length === 0) return;
+  const text =
+    entries.length === 1
+      ? `${asShown(entries[0]!.name)} moved to the Bin.`
+      : `${entries.length} items moved to the Bin.`;
+  binToast.value = { text, entries, seq: ++binToastSeq };
+  announce(text);
+  scheduleBinToastDismiss();
+}
+
+// ---- Single shared action & permission resolver (MK2, MK8) ----
+
+interface TargetCaps {
+  canOpen: boolean;
+  canRename: boolean;
+  canDuplicate: boolean;
+  canMove: boolean;
+  canBin: boolean;
+  openWithApps: App[];
+}
+
+async function resolveCaps(target: AtomActionTarget, wantApps: boolean): Promise<TargetCaps> {
+  const { atom, path } = target;
+  const parent = path.at(-2);
+  const protectedDir = isProtectedFolder(atom, parent);
+  const canRead = readable(atom);
+  const changeOk = !protectedDir && changeable(path);
+  const parentId = parent?.id ?? atom.parent_id ?? null;
+
+  const [editOk, deleteOk, shareOk, parentCreateOk, appsList] = await Promise.all([
+    changeOk ? can(atom.id, "atom.edit") : Promise.resolve(false),
+    changeOk ? can(atom.id, "atom.delete") : Promise.resolve(false),
+    changeOk ? can(atom.id, "atom.share") : Promise.resolve(false),
+    changeOk && parentId !== null ? can(parentId, "atom.create") : Promise.resolve(false),
+    wantApps && canRead && !isFolder(atom) && !protectedDir ? resolveAppsForAtom(atom) : Promise.resolve([] as App[]),
+  ]);
+
+  return {
+    canOpen: canRead && !protectedDir,
+    canRename: changeOk && editOk,
+    canDuplicate: changeOk && canRead && parentCreateOk && !atom.system,
+    // MK2: Move and Move to Bin both require atom.delete and atom.share so a shared collaborator cannot pull items out of the owner's place.
+    canMove: changeOk && deleteOk && shareOk,
+    canBin: changeOk && deleteOk && shareOk,
+    openWithApps: appsList,
+  };
+}
+
+/**
+ * MK2, MK8: computes the exact menu groups for 1 or N targets.
+ * - What may not be done is NOT drawn (no disabled placeholders).
+ * - Multi-select includes only actions permitted for EVERY target.
+ * - Sharing is intentionally omitted from this epic.
+ */
+export async function resolveActionsForTargets(
+  targets: readonly AtomActionTarget[],
+  opts?: { showShortcuts?: boolean },
+): Promise<ResolvedActionGroup[]> {
+  if (targets.length === 0) return [];
+  const shortcuts = opts?.showShortcuts === true;
+  const single = targets.length === 1;
+  const capsList = await Promise.all(targets.map(t => resolveCaps(t, single)));
+
+  const groups: ResolvedActionGroup[] = [];
+
+  if (single) {
+    const caps = capsList[0]!;
+    const openItems: ResolvedAction[] = [];
+    if (caps.canOpen) {
+      openItems.push({
+        id: "open",
+        label: "Open",
+        shortcut: shortcuts ? "↵" : undefined,
+        openWith:
+          caps.openWithApps.length >= 2
+            ? caps.openWithApps.map((app, i) => ({ app, usual: i === 0 }))
+            : undefined,
+      });
+    }
+    if (openItems.length > 0) groups.push({ id: "open", items: openItems });
+
+    const changeItems: ResolvedAction[] = [];
+    if (caps.canRename) changeItems.push({ id: "rename", label: "Rename", shortcut: shortcuts ? "F2" : undefined });
+    if (caps.canDuplicate) changeItems.push({ id: "duplicate", label: "Duplicate" });
+    if (caps.canMove) changeItems.push({ id: "move", label: "Move to…" });
+    if (changeItems.length > 0) groups.push({ id: "change", items: changeItems });
+
+    const infoItems: ResolvedAction[] = [
+      { id: "copy-link", label: "Copy link" },
+      { id: "about", label: "About" },
+    ];
+    groups.push({ id: "info", items: infoItems });
+
+    if (caps.canBin) {
+      groups.push({
+        id: "danger",
+        items: [{ id: "bin", label: "Move to Bin", shortcut: shortcuts ? binShortcutLabel() : undefined, danger: true }],
+      });
+    }
+    return groups;
+  }
+
+  // Multi-select: only actions that fit ALL selected atoms.
+  const allDuplicate = capsList.every(c => c.canDuplicate);
+  const allMove = capsList.every(c => c.canMove);
+  const allBin = capsList.every(c => c.canBin);
+
+  const changeItems: ResolvedAction[] = [];
+  if (allDuplicate) changeItems.push({ id: "duplicate", label: "Duplicate" });
+  if (allMove) changeItems.push({ id: "move", label: "Move to…" });
+  if (changeItems.length > 0) groups.push({ id: "change", items: changeItems });
+
+  if (allBin) {
+    groups.push({
+      id: "danger",
+      items: [{ id: "bin", label: "Move to Bin", shortcut: shortcuts ? binShortcutLabel() : undefined, danger: true }],
+    });
+  }
+  return groups;
+}
+
+// ---- Shared action executors ----
+
+/** Copies the canonical `/atoms/<id>` URL to the clipboard. */
+export async function executeCopyLink(atom: AtomSeen): Promise<void> {
+  const url = `${location.origin}${addressOf({ place: "atoms", id: atom.id })}`;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = url;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    announce("Link copied.");
+    notice.value = { text: "Link copied.", tone: "info" };
+  } catch {
+    notice.value = { text: "Could not copy link.", tone: "failure" };
+  }
+}
+
+/** Opens a single file with an explicit app (from "Open with"). */
+export async function executeOpenWith(target: AtomActionTarget, app: App): Promise<void> {
+  const parentPath = target.path.slice(0, -1);
+  if (atomsWide.value) {
+    selectAtom(target.atom, { parentPath });
+    atomsOpen.value = true;
+    const err = await openContentMode(target.atom, "read", app);
+    if (err) notice.value = { text: err, tone: "failure" };
+  } else {
+    const err = await openIn(app, target.atom, undefined, "read");
+    if (err) notice.value = { text: err, tone: "failure" };
+  }
+}
+
+/** Duplicates 1 or N atoms sequentially, reporting any per-item failures clearly. */
+export async function executeDuplicate(targets: readonly AtomActionTarget[]): Promise<void> {
+  const failures: string[] = [];
+  let lastMade: { atom: AtomSeen; parentPath: readonly AtomSeen[] } | null = null;
+  let okCount = 0;
+
+  for (const target of targets) {
+    const parentId = target.path.at(-2)?.id ?? target.atom.parent_id;
+    if (!parentId) {
+      failures.push(`${plainShown(nameOf(target.atom))}: no parent folder`);
+      continue;
+    }
+    const res = await duplicateAtom(target.atom, parentId);
+    if ("failed" in res) {
+      failures.push(`${plainShown(nameOf(target.atom))}: ${res.failed.text}`);
+    } else {
+      okCount++;
+      tell({ kind: "made", atom: res.atom, parent: parentId });
+      lastMade = { atom: res.atom, parentPath: target.path.slice(0, -1) };
+    }
+  }
+
+  clearSelection();
+  if (targets.length === 1 && lastMade !== null) {
+    selectAtom(lastMade.atom, { parentPath: lastMade.parentPath });
+    announce(`Duplicated as “${asShown(nameOf(lastMade.atom))}”.`);
+  } else if (okCount > 0 && failures.length === 0) {
+    announce(`Duplicated ${okCount} items.`);
+  }
+  if (failures.length > 0) {
+    const prefix = okCount > 0 ? `Duplicated ${okCount}; could not duplicate: ` : "Could not duplicate: ";
+    notice.value = { text: `${prefix}${failures.join(" · ")}`, tone: "failure" };
+  }
+}
+
+/** Moves 1 or N atoms sequentially into `destFolder`, reporting which failed. */
+export async function executeBatchMove(
+  targets: readonly AtomActionTarget[],
+  destFolder: AtomSeen,
+): Promise<{ succeeded: number; failures: Array<{ name: string; text: string }> }> {
+  const failures: Array<{ name: string; text: string }> = [];
+  let succeeded = 0;
+  for (const target of targets) {
+    const fromId = target.path.at(-2)?.id ?? target.atom.parent_id ?? "";
+    const res = await moveInto(target.atom, destFolder);
+    if ("failed" in res) {
+      failures.push({ name: plainShown(nameOf(target.atom)), text: res.failed.text });
+    } else {
+      succeeded++;
+      tell({ kind: "moved", atom: res.atom, from: fromId, to: destFolder.id });
+    }
+  }
+  clearSelection();
+  if (succeeded > 0 && failures.length === 0) {
+    const msg =
+      succeeded === 1
+        ? `Moved to “${asShown(nameOf(destFolder))}”.`
+        : `Moved ${succeeded} items to “${asShown(nameOf(destFolder))}”.`;
+    announce(msg);
+    notice.value = { text: msg, tone: "info" };
+  } else if (failures.length > 0) {
+    const detail = failures.map(f => `${f.name}: ${f.text}`).join(" · ");
+    const msg = succeeded > 0 ? `Moved ${succeeded}; failed: ${detail}` : `Could not move: ${detail}`;
+    notice.value = { text: msg, tone: "failure" };
+  }
+  return { succeeded, failures };
+}
+
+/**
+ * MK7, MK11: Moves 1 or N atoms to the Bin via `DELETE /api/v1/atoms/:id?bin=required`.
+ * - Single item refused by Bin (`bin.not_allowed`, `bin.full`, `bin.too_large`) falls back cleanly
+ *   to the permanent Delete confirmation sheet.
+ * - Succeeded items emit `tell({ kind: "deleted" })` and display the Undo toast.
+ */
+export async function executeMoveToBin(targets: readonly AtomActionTarget[]): Promise<void> {
+  if (targets.length === 0) return;
+
+  const binned: Array<{ binId: string; name: string; parentId: string | null }> = [];
+  const failures: string[] = [];
+  let steppedUpTarget: AtomActionTarget | null = null;
+
+  for (const target of targets) {
+    const parentId = target.path.at(-2)?.id ?? target.atom.parent_id ?? null;
+    const res = await moveToBin(target.atom);
+    if ("bin" in res) {
+      binned.push({ binId: res.bin, name: nameOf(target.atom), parentId });
+      tell({ kind: "deleted", id: target.atom.id, from: parentId ?? "" });
+      if (targets.length === 1 && location.pathname === addressOf({ place: "atoms", id: target.atom.id })) {
+        steppedUpTarget = target;
+      }
+    } else if ("fallbackPermanent" in res) {
+      if (targets.length === 1) {
+        clearSelection();
+        actionDialog.value = { kind: "delete", target, reason: res.text };
+        return;
+      }
+      failures.push(`${plainShown(nameOf(target.atom))}: ${res.text}`);
+    } else {
+      failures.push(`${plainShown(nameOf(target.atom))}: ${res.failed.text}`);
+    }
+  }
+
+  clearSelection();
+  if (steppedUpTarget !== null) {
+    const parent = steppedUpTarget.path.at(-2) ?? null;
+    const parentTarget = { place: "atoms" as const, id: parent?.id ?? null };
+    const { stepUpFromGone } = await import("./address-routes");
+    stepUpFromGone(
+      parentTarget,
+      addressOf({ place: "atoms", id: steppedUpTarget.atom.id }),
+      `${asShown(nameOf(steppedUpTarget.atom))} moved to the Bin.`,
+      steppedUpTarget.path.slice(0, -1) as AtomSeen[],
+    );
+  } else if (binned.length > 0) {
+    // MK9: keep keyboard focus on the surviving neighbour row (or the pane when the folder is now empty), never body.
+    focusRow(chosenId.value, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+  }
+  if (binned.length > 0) {
+    showBinToast(binned);
+  }
+  if (failures.length > 0) {
+    const prefix = binned.length > 0 ? `Moved ${binned.length} to the Bin; could not move: ` : "Could not move to the Bin: ";
+    notice.value = { text: `${prefix}${failures.join(" · ")}`, tone: "failure" };
+  }
+}
+
+/** Undoes the active Bin toast entries sequentially via `POST /api/v1/bin/:id/undo`. */
+export async function executeUndoBin(): Promise<void> {
+  const toast = binToast.value;
+  if (toast === null || toast.entries.length === 0) return;
+  dismissBinToast();
+
+  const failures: string[] = [];
+  let restoredCount = 0;
+  let lastAtom: AtomSeen | null = null;
+  const parentsToRefresh = new Set<string>();
+
+  for (const entry of toast.entries) {
+    const res = await undoBin(entry.binId);
+    if ("failed" in res) {
+      failures.push(`${plainShown(entry.name)}: ${res.failed.text}`);
+    } else {
+      restoredCount++;
+      lastAtom = res.atom;
+      const parentId = res.atom.parent_id ?? entry.parentId;
+      if (parentId) {
+        tell({ kind: "made", atom: res.atom, parent: parentId });
+        parentsToRefresh.add(parentId);
+      }
+    }
+  }
+
+  for (const pid of parentsToRefresh) {
+    void ensureFolderLoaded(pid, true);
+  }
+
+  if (restoredCount > 0 && failures.length === 0) {
+    const msg =
+      restoredCount === 1 && lastAtom !== null
+        ? `Restored “${asShown(nameOf(lastAtom))}”.`
+        : `Restored ${restoredCount} items.`;
+    announce(msg);
+    if (lastAtom !== null) {
+      chosenId.value = lastAtom.id;
+      chosenAtom.value = lastAtom;
+      // MK9: return keyboard focus directly to the restored row once the list draws it.
+      focusRow(lastAtom.id, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+    }
+  } else if (failures.length > 0) {
+    notice.value = { text: `Could not undo: ${failures.join(" · ")}`, tone: "failure" };
+  }
+}
+
+/** Dispatches an action selected from the desktop menu, phone sheet, or keyboard shortcut. */
+export async function runAtomAction(
+  id: AtomActionId,
+  targets: readonly AtomActionTarget[],
+  opts?: { onAbout?: (target: AtomActionTarget) => void },
+): Promise<void> {
+  if (targets.length === 0) return;
+  const first = targets[0]!;
+  switch (id) {
+    case "open":
+      clearSelection();
+      openAtom(first.atom, first.path.slice(0, -1));
+      return;
+    case "rename":
+      actionDialog.value = { kind: "rename", target: first };
+      return;
+    case "duplicate":
+      await executeDuplicate(targets);
+      return;
+    case "move":
+      if (targets.length === 1) {
+        actionDialog.value = { kind: "move", target: first };
+      } else {
+        actionDialog.value = { kind: "batch-move", targets };
+      }
+      return;
+    case "copy-link":
+      await executeCopyLink(first.atom);
+      return;
+    case "about":
+      if (opts?.onAbout) {
+        opts.onAbout(first);
+      } else if (!atomsWide.value) {
+        go({ place: "atoms", id: first.atom.id }, { about: true }, true, "down");
+      }
+      return;
+    case "bin":
+      await executeMoveToBin(targets);
+      return;
+  }
+}
+
+/**
+ * Keyboard handler for `F2` (Rename) and Move to Bin (`⌘⌫` on Apple platforms, `Delete` elsewhere,
+ * guarded 500 ms after focus return; plain `Backspace` does nothing; key repeat is ignored).
+ * Returns true if the shortcut was consumed.
+ */
+export function handleAtomsActionKey(
+  ev: KeyboardEvent,
+  targets: readonly AtomActionTarget[],
+): boolean {
+  if (ev.defaultPrevented || ev.repeat) return false;
+  if (targets.length === 0) return false;
+  const el = ev.target as HTMLElement | null;
+  if (el !== null && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return false;
+  if (document.querySelector("dialog[open]") !== null) return false;
+
+  const noMods = !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
+  const who = me.value?.id ?? null;
+
+  if (noMods && ev.key === "F2" && targets.length === 1) {
+    const t = targets[0]!;
+    if (!changeable(t.path) || isProtectedFolder(t.atom, t.path.at(-2))) return false;
+    ev.preventDefault();
+    void can(t.atom.id, "atom.edit").then(ok => {
+      if (ok && me.value?.id === who) actionDialog.value = { kind: "rename", target: t };
+    });
+    return true;
+  }
+
+  const isBinKey = isMacPlatform()
+    ? ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && ev.key === "Backspace"
+    : noMods && ev.key === "Delete";
+
+  if (isBinKey) {
+    if (isBackspaceGuarded()) return false;
+    const eligible = targets.filter(t => changeable(t.path) && !isProtectedFolder(t.atom, t.path.at(-2)));
+    if (eligible.length !== targets.length) return false;
+    ev.preventDefault();
+    void Promise.all(
+      targets.map(async t => (await can(t.atom.id, "atom.delete")) && (await can(t.atom.id, "atom.share"))),
+    ).then(okList => {
+      if (okList.every(Boolean) && me.value?.id === who) void executeMoveToBin(targets);
+    });
+    return true;
+  }
+
+  if (noMods && ev.key === "Escape" && selectedIds.value.size > 0) {
+    ev.preventDefault();
+    clearSelection();
+    return true;
+  }
+
+  return false;
+}
+
+/** Formats app name for Open with menu items. */
+export function appLabelOf(app: App): string {
+  return plainShown(asWords(app.name));
+}
+
+/** Opens the folder target path for the current view or item. */
+export function resolveTargetPath(atom: AtomSeen, parentPath: readonly AtomSeen[]): readonly AtomSeen[] {
+  if (parentPath.at(-1)?.id === atom.id) return parentPath;
+  return [...parentPath, atom];
+}
+
+// ---- Touch long-press tracker (MK8: hook-free for 1,000-row virtual lists, ~500 ms, cancels on movement) ----
+
+let lpTimer: ReturnType<typeof setTimeout> | null = null;
+let lpStart: { x: number; y: number } | null = null;
+let lpFired = false;
+let lpOpenedAt = 0;
+
+const LP_BACKDROP_GUARD_MS = 650;
+
+export function cancelLongPress(): void {
+  if (lpTimer !== null) {
+    clearTimeout(lpTimer);
+    lpTimer = null;
+  }
+  lpStart = null;
+}
+
+export function startLongPress(ev: TouchEvent, onFire: (x: number, y: number) => void): void {
+  if (ev.touches.length !== 1) return;
+  const touch = ev.touches[0]!;
+  cancelLongPress();
+  lpFired = false;
+  lpStart = { x: touch.clientX, y: touch.clientY };
+  const x = touch.clientX;
+  const y = touch.clientY;
+  lpTimer = setTimeout(() => {
+    lpTimer = null;
+    lpFired = true;
+    lpOpenedAt = Date.now();
+    onFire(x, y);
+  }, 500);
+}
+
+export function moveLongPress(ev: TouchEvent): void {
+  if (lpStart === null || ev.touches.length !== 1) return;
+  const touch = ev.touches[0]!;
+  if (Math.abs(touch.clientX - lpStart.x) > 10 || Math.abs(touch.clientY - lpStart.y) > 10) {
+    cancelLongPress();
+  }
+}
+
+export function endLongPress(ev?: TouchEvent): void {
+  cancelLongPress();
+  // Prevent the browser from generating a trailing synthetic click on finger lift after long press opened the menu.
+  if (lpFired && ev !== undefined && ev.cancelable) {
+    ev.preventDefault();
+  }
+}
+
+export function consumeLongPress(): boolean {
+  if (!lpFired) return false;
+  lpFired = false;
+  return true;
+}
+
+/** True briefly after a touch long press opened a menu so lifting the finger never dismisses it via backdrop click. */
+export function shouldIgnoreMenuBackdropClick(): boolean {
+  return Date.now() - lpOpenedAt < LP_BACKDROP_GUARD_MS;
+}
+
+// Clear all action/menu/selection state cleanly on sign-out (SC3, DI14).
+onSignOutClean(() => {
+  clearBinToastTimer();
+  binToastPaused = false;
+  lastContainerFocusAt = 0;
+  cancelLongPress();
+  lpFired = false;
+  lpOpenedAt = 0;
+  selectedIds.value = new Set();
+  selectionAnchorId.value = null;
+  phoneSelectMode.value = false;
+  atomMenu.value = null;
+  actionDialog.value = null;
+});
+
+/** Helper for resolving targets matching current multi-selection (or falling back to a single item). */
+export function targetsForAction(
+  item: AtomSeen,
+  ordered: readonly AtomSeen[],
+  pathFor: (a: AtomSeen) => readonly AtomSeen[],
+): AtomActionTarget[] {
+  const sel = selectedIds.value;
+  if (sel.size > 1 && sel.has(item.id)) {
+    const out: AtomActionTarget[] = [];
+    for (const a of ordered) {
+      if (sel.has(a.id)) out.push({ atom: a, path: pathFor(a) });
+    }
+    if (out.length > 0) return out;
+  }
+  return [{ atom: item, path: pathFor(item) }];
+}
+
+/** Helper for current view's selected targets (multi-selection if active, else current chosen atom). */
+export function currentSelectionTargets(
+  ordered: readonly AtomSeen[],
+  pathFor: (a: AtomSeen) => readonly AtomSeen[],
+): AtomActionTarget[] {
+  const sel = selectedIds.value;
+  if (sel.size > 1) {
+    const out: AtomActionTarget[] = [];
+    for (const a of ordered) {
+      if (sel.has(a.id)) out.push({ atom: a, path: pathFor(a) });
+    }
+    if (out.length > 0) return out;
+  }
+  const chosen = chosenAtom.value;
+  if (chosen !== null) {
+    const hit = ordered.find(a => a.id === chosen.id);
+    if (hit !== undefined) return [{ atom: hit, path: pathFor(hit) }];
+  }
+  const last = way.value.at(-1);
+  if (last !== undefined) return [{ atom: last, path: way.value }];
+  return [];
+}
+
+/** Convenience helper to navigate directly to the Bin place (`/atoms/bin`). */
+export function openBinPlace(): void {
+  clearSelection();
+  closeAtomMenu();
+  go({ place: "atoms", id: null, bin: true }, {}, true, atomsWide.value ? null : "down");
+}

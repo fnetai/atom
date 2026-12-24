@@ -8,19 +8,25 @@ import { useEffect, useState } from "preact/hooks";
 import { refocusPending } from "../address";
 import {
   clearWalkTimers,
+  ensureChosenInFolder,
   ensureDraftMarks,
   ensureFolderLoaded,
   expandWayFolders,
   foldersVersion,
+  openInfoPanel,
+  selectAtom,
   syncChosenFromCache,
 } from "../atoms-store";
 import { isFolder } from "../kinds";
 import { closeOpened } from "../opening";
 import { atomsView } from "../prefs";
-import { atomsOpen, changedWhileReading, chosenAtom, chosenId, openFind, opened, seeking, way } from "../state";
+import { atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, openFind, opened, seeking, way } from "../state";
 import { Banner, TopBar, Waiting } from "../ui/components";
 import { atomsWide, sideBar } from "../ui/layout";
 import { NETWORK_FAILED } from "../common-words";
+import { actionDialog, atomMenu } from "../atoms-actions";
+import { binToast } from "../announce";
+import { go } from "../address";
 
 function lazyPart(load: () => Promise<ComponentType>): ComponentType {
   let cached: ComponentType | null = null;
@@ -78,6 +84,26 @@ const AtomsList = lazyPart(() => import("./atoms-list").then(m => m.AtomsList));
 const AtomsTiles = lazyPart(() => import("./atoms-tiles").then(m => m.AtomsTiles));
 const AtomsPhone = lazyPart(() => import("./atoms-phone").then(m => m.AtomsPhone));
 const AtomsOpenSurface = lazyPart(() => import("./atoms-content").then(m => m.AtomsOpenSurface));
+const AtomsBin = lazyPart(() => import("./atoms-bin").then(m => m.AtomsBin));
+const LazyAtomMenuHost = lazyPart(() =>
+  import("./atoms-menu").then(m => {
+    const Host = m.AtomMenuHost;
+    return function WiredAtomMenuHost() {
+      return (
+        <Host
+          onAbout={target => {
+            if (!atomsWide.value) {
+              go({ place: "atoms", id: target.atom.id }, { about: true }, true, "down");
+              return;
+            }
+            selectAtom(target.atom, { parentPath: target.path.slice(0, -1) });
+            openInfoPanel();
+          }}
+        />
+      );
+    };
+  }),
+);
 
 export function Atoms() {
   const path = way.value;
@@ -114,6 +140,14 @@ export function Atoms() {
     syncChosenFromCache();
   }, [cId, fVer]);
 
+  // If `chosenId` lies past page 1, page forward up to 10 pages and fetch it directly so Explorer opens it immediately.
+  const activeFolderId = path.at(-1) !== undefined && isFolder(path.at(-1)!) ? path.at(-1)!.id : null;
+  useEffect(() => {
+    if (cId !== null && activeFolderId !== null) {
+      void ensureChosenInFolder(activeFolderId, cId);
+    }
+  }, [cId, activeFolderId]);
+
   if (seeking.value) {
     return (
       <>
@@ -123,18 +157,29 @@ export function Atoms() {
     );
   }
 
-  if (!atomsWide.value) {
-    return <AtomsPhone />;
+  let body;
+  if (atomsBin.value) {
+    body = <AtomsBin />;
+  } else if (!atomsWide.value) {
+    body = <AtomsPhone />;
+  } else if (atomsOpen.value && chosenId.value !== null) {
+    body = chosenAtom.value === null ? <Waiting /> : !isFolder(chosenAtom.value) ? <AtomsOpenSurface /> : null;
   }
 
-  if (atomsOpen.value && chosenId.value !== null) {
-    if (chosenAtom.value === null) return <Waiting />;
-    if (!isFolder(chosenAtom.value)) return <AtomsOpenSurface />;
+  if (body === undefined || body === null) {
+    const view = atomsView.value;
+    if (view === "columns") body = <AtomsColumns />;
+    else if (view === "list") body = <AtomsList />;
+    else if (view === "tiles") body = <AtomsTiles />;
+    else body = <AtomsExplorer />;
   }
 
-  const view = atomsView.value;
-  if (view === "columns") return <AtomsColumns />;
-  if (view === "list") return <AtomsList />;
-  if (view === "tiles") return <AtomsTiles />;
-  return <AtomsExplorer />;
+  const needMenuHost = atomMenu.value !== null || actionDialog.value !== null || binToast.value !== null;
+
+  return (
+    <>
+      {body}
+      {needMenuHost ? <LazyAtomMenuHost /> : null}
+    </>
+  );
 }

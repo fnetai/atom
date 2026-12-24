@@ -13,9 +13,11 @@ import {
   openAtom,
   pendingFocusChosen,
   pendingFocusViewBtn,
+  searchingChosen,
   selectAtom,
   switchAtomsView,
 } from "../atoms-store";
+import { actionDialog } from "../atoms-actions";
 import { makeableIn, marked, plainShown, sheetOpen, focusRow, useHeld } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
@@ -144,6 +146,7 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
   const wantFocus = pendingFocusChosen.value;
   const wide = atomsWide.value;
   const isSeeking = seeking.value;
+  const isSearchingChosen = searchingChosen.value !== null;
   const hasLevels = levels.value !== null;
   const awaitingWay = way.value.length === 0 && typeof location !== "undefined" && location.pathname.startsWith("/atoms/");
   const specRef = useRef(spec);
@@ -157,7 +160,7 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
       pendingFocusChosen.value = false;
       return;
     }
-    if (isSeeking || !hasLevels || awaitingWay || loading) return;
+    if (isSeeking || isSearchingChosen || !hasLevels || awaitingWay || loading) return;
     if (container === null) return;
 
     const target = resolveTarget();
@@ -193,14 +196,14 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
         else requestAnimationFrame(focusAfterScroll);
       });
     }
-  }, [wantFocus, wide, isSeeking, hasLevels, awaitingWay, spec.hidden, spec.loading, ...spec.deps]);
+  }, [wantFocus, wide, isSeeking, isSearchingChosen, hasLevels, awaitingWay, spec.hidden, spec.loading, ...spec.deps]);
 }
 
 /** Per-folder cache of the last known `atom.create` answer so switching views never flickers `+ New` or shifts `ⓘ`. */
 const canMakeCache = new Map<string, boolean>();
 onSignOutClean(() => canMakeCache.clear());
 
-/** MK1 to MK3: New folder permission check and modal sheet for the active folder. */
+/** MK1 to MK3: New file & New folder permission check and modal sheets for the active folder. */
 export function useNewFolder(path: readonly AtomSeen[]) {
   const folder = path.at(-1);
   const makeable = makeableIn(path);
@@ -212,6 +215,9 @@ export function useNewFolder(path: readonly AtomSeen[]) {
   const setOpen = (yes: boolean) => (sheetOpen.value = yes && folder !== undefined ? { sheet: "new", of: folder.id } : null);
   const resolved = held["atom.create"] ?? (folder !== undefined ? canMakeCache.get(folder.id) : undefined);
   const may = makeable && resolved === true;
+  const openFile = () => {
+    if (folder !== undefined) actionDialog.value = { kind: "new-file", folder, parentPath: path };
+  };
   const sheet =
     open && folder !== undefined ? (
       <NewFolderSheet
@@ -224,7 +230,7 @@ export function useNewFolder(path: readonly AtomSeen[]) {
         }}
       />
     ) : null;
-  return { may, open: () => setOpen(true), sheet };
+  return { may, open: () => setOpen(true), openFile, sheet };
 }
 
 /** UX15: empty folder state (whole view or compact inline line). */
@@ -260,10 +266,14 @@ export function AtomsOptionsSheet({
   onClose,
   onAbout,
   showAbout,
+  onSelect,
+  onBin,
 }: {
   onClose: () => void;
   onAbout?: () => void;
   showAbout?: boolean;
+  onSelect?: () => void;
+  onBin?: () => void;
 }) {
   const order = atomsOrder.value;
   const shown = showSystemAtoms.value;
@@ -302,12 +312,31 @@ export function AtomsOptionsSheet({
         />
       </List>
       <List label="Atoms options" inset>
+        {onSelect ? (
+          <Row
+            title="Select"
+            action="accent"
+            onClick={() => {
+              onClose();
+              onSelect();
+            }}
+          />
+        ) : null}
         {showAbout && onAbout ? (
           <Row
             title="About"
             onClick={() => {
               onAbout();
               onClose();
+            }}
+          />
+        ) : null}
+        {onBin ? (
+          <Row
+            title="Bin"
+            onClick={() => {
+              onClose();
+              onBin();
             }}
           />
         ) : null}
@@ -348,10 +377,30 @@ export function toggleInfoPanel(): void {
   }
 }
 
+function LazyNewItemMenu(props: {
+  anchorEl: HTMLElement | null;
+  onNewFile: () => void;
+  onNewFolder: () => void;
+  onClose: () => void;
+}) {
+  const [Comp, setComp] = useState<typeof import("./atoms-menu").NewItemMenu | null>(null);
+  useEffect(() => {
+    let gone = false;
+    void import("./atoms-menu").then(m => {
+      if (!gone) setComp(() => m.NewItemMenu);
+    });
+    return () => {
+      gone = true;
+    };
+  }, []);
+  return Comp !== null ? <Comp {...props} /> : null;
+}
+
 export function AtomsBar({
   path,
   canMake,
   onMake,
+  onMakeFile,
   protectedAction,
   infoActive: infoActiveProp,
   onToggleInfo,
@@ -359,15 +408,23 @@ export function AtomsBar({
   path: readonly AtomSeen[];
   canMake: boolean;
   onMake: () => void;
+  onMakeFile?: () => void;
   protectedAction?: { label: string; onClick: () => void };
   infoActive?: boolean;
   onToggleInfo?: () => void;
 }) {
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [newMenuEl, setNewMenuEl] = useState<HTMLElement | null>(null);
   const currentView = atomsView.value;
   const fullLabels = columns.value;
   const infoActive = infoActiveProp ?? isInfoPanelOpen();
   const toggleInfo = onToggleInfo ?? toggleInfoPanel;
+  const folder = activeFolderPath(path).at(-1);
+  const handleNewFile =
+    onMakeFile ??
+    (() => {
+      if (folder !== undefined) actionDialog.value = { kind: "new-file", folder, parentPath: activeFolderPath(path) };
+    });
 
   // Keep keyboard focus on the activated view button when the newly mounted view's AtomsBar renders (radio-group feel).
   useEffect(() => {
@@ -433,9 +490,11 @@ export function AtomsBar({
               <button
                 type="button"
                 class={fullLabels ? "atoms-new-btn" : "atoms-tool-btn atoms-new-icon"}
-                aria-label="New folder"
-                title="New folder"
-                onClick={onMake}
+                aria-label="New"
+                title="New"
+                aria-haspopup="menu"
+                aria-expanded={newMenuEl !== null ? "true" : "false"}
+                onClick={ev => setNewMenuEl(cur => (cur !== null ? null : (ev.currentTarget as HTMLElement)))}
               >
                 <PlusIcon />
                 {fullLabels ? <span>New</span> : null}
@@ -445,6 +504,14 @@ export function AtomsBar({
         }
       />
       {optionsOpen ? <AtomsOptionsSheet onClose={() => setOptionsOpen(false)} /> : null}
+      {newMenuEl !== null ? (
+        <LazyNewItemMenu
+          anchorEl={newMenuEl}
+          onNewFile={handleNewFile}
+          onNewFolder={onMake}
+          onClose={() => setNewMenuEl(null)}
+        />
+      ) : null}
     </>
   );
 }
