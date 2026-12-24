@@ -660,6 +660,7 @@ export function AtomsExplorer() {
                       <button
                         type="button"
                         class="row-dots-btn"
+                        aria-label={`More actions for ${plainShown(nameOf(node.atom, underUserDirs))}`}
                         aria-hidden="true"
                         tabIndex={-1}
                         onClick={ev => {

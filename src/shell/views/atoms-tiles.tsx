@@ -295,6 +295,7 @@ export function AtomsTiles() {
                         <button
                           type="button"
                           class="row-dots-btn tile-dots-btn"
+                          aria-label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
                           aria-hidden="true"
                           tabIndex={-1}
                           onClick={ev => {
