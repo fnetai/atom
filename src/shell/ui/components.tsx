@@ -265,6 +265,7 @@ export function SideBar({
   brand,
   search,
   places,
+  settings,
   you,
   foot,
   rail,
@@ -273,6 +274,8 @@ export function SideBar({
   brand: ComponentChildren;
   search?: { label: string; shortcut: string; onClick: () => void };
   places: Place[];
+  /** Part 6a: Settings sits in the side bar above the person's name, with a quiet dot when an update waits. */
+  settings?: { current: boolean; dot?: boolean; onClick: () => void };
   /** Who signed in: their avatar opens You (SC1), and says so where You is open. */
   you: { name: string; current: boolean; onClick: () => void };
   /** What follows the avatar where the side bar is whole: the name and the way out. */
@@ -322,8 +325,24 @@ export function SideBar({
             </button>
           ))}
         </div>
+        {settings ? (
+          <div class="side-settings-wrap">
+            <button
+              class="side-place side-settings"
+              type="button"
+              aria-label={settings.dot ? "Settings, update ready" : "Settings"}
+              aria-current={settings.current ? "page" : undefined}
+              onClick={settings.onClick}
+              {...named(settings.dot ? "Settings — update ready" : "Settings")}
+            >
+              <SettingsIcon />
+              <span class="side-place-label side-words">Settings</span>
+              {settings.dot ? <span class="side-dot" aria-hidden="true" /> : null}
+            </button>
+          </div>
+        ) : null}
       </div>
-      <div class="side-foot">
+      <div class="side-foot" data-current={you.current ? "page" : undefined}>
         <button class="side-you" type="button" aria-label={`You, ${you.name}`} aria-current={you.current ? "page" : undefined} onClick={you.onClick} {...named(`You, ${you.name}`)}>
           <Avatar name={you.name} />
         </button>
@@ -753,11 +772,39 @@ export function ActivityIcon() {
   );
 }
 
+/** Part 6a: gear icon for Settings in the side bar and Phone You. */
+export function SettingsIcon() {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path
+        d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
 /** AC10: trailing check mark for checked sheet rows. */
 export function CheckIcon() {
   return (
     <svg class="icon small check-icon" viewBox="0 0 24 24" aria-hidden="true">
       <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+/** VT11, FL4: key/lock icon for protected folders (shared so AtomRow on Home never pulls icons.tsx into the entry chunk, SH4). */
+export function VaultIcon({ plain }: { plain?: boolean } = {}) {
+  return (
+    <svg class={plain ? "icon" : "icon kind"} viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="4" y="10" width="16" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.75" />
+      <path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+      <circle cx="12" cy="15" r="1.25" fill="currentColor" />
     </svg>
   );
 }

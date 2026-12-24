@@ -10,6 +10,7 @@ import { passkeyOf, passkeyUsed } from "../store/passkeys";
 import { addressKey, triesOf } from "../throttle";
 import { type Challenge, cookieOf, fromAtom, type Gate, overPlainHttp, passkeyCookieOf } from "./gate";
 import { signedIn } from "./session";
+import { sessionLabelFromUserAgent } from "./session-label";
 
 /** A18: a challenge is good for five minutes. */
 export const CHALLENGE_MINUTES = 5;
@@ -114,7 +115,7 @@ export const signInWithPasskey = (gate: Gate): Handler => async req => {
     if (now === null || now.doc.off === true || passkey === null || passkey.parent_id !== found.passkey.parent_id) throw new AtomError("sign_in.refused");
     wayAt = typeof passkey.doc.at === "string" ? passkey.doc.at : undefined;
     await passkeyUsed(tx, passkey, counter);
-  }, () => gate.addresses.succeeded(byAddress), undefined, undefined, () => ({ way_id: found.passkey.id, way_at: wayAt }));
+  }, () => gate.addresses.succeeded(byAddress), undefined, undefined, () => ({ way_id: found.passkey.id, way_at: wayAt }), sessionLabelFromUserAgent(req.headers.get("user-agent")));
   answered.headers.append("Set-Cookie", cleared(passkeyCookieOf(gate)));
   return answered;
 };

@@ -25,7 +25,7 @@ export const seeTheirSignIn = (gate: Gate): Handler => async (req, { id }) => {
     await mayOn(tx, asker, "system.get", "sign-in");
     await mayOn(tx, asker, "system.get", "sessions");
     await mayOn(tx, asker, "system.get", "tokens");
-    return answer({ ways: await waysOf(tx, user.id), sessions: await sessionsOf(tx, user.id, asker.session), tokens: await tokensOf(tx, user.id) });
+    return answer({ ways: await waysOf(tx, user.id), sessions: await sessionsOf(tx, user.id, asker.session), tokens: await tokensOf(tx, user.id, true) });
   });
 };
 

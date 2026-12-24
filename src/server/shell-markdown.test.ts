@@ -26,7 +26,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { hashOf, keepPassword } from "./store/passwords";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, type Page } from "./testing/chrome";
 
 const ADMIN_PASS = "pass-fl16-markdown-1";
 const USER_PASS = "pass-fl16-reader-1";
@@ -601,6 +601,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     // 1. Click external https: link -> shows "This link goes to https://...", selectable input, Copy & Close, no navigation.
     await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'Safe link').click()`);
     expect(await waitFor(`!document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
+    expect(await untilFrameLaidOut(page, evalInAppFrame, '[data-role="link-copy"]')).toBe(true);
     const httpsClick = await evalInAppFrame<{ prompt: string; urlVal: string; copyVisible: boolean; origin: string }>(`({
       prompt: document.querySelector('[data-role="link-prompt"]').textContent,
       urlVal: document.querySelector('[data-role="link-url"]').value,
@@ -668,6 +669,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(await waitFor(`document.querySelector('#md-pane-preview').getBoundingClientRect().width > 200 && document.querySelector('#md-pane-write').getBoundingClientRect().width === 0`)).toBe(true);
     await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'Safe link').click()`);
     expect(await waitFor(`!document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
+    expect(await untilFrameLaidOut(page, evalInAppFrame, '[data-role="link-copy"]')).toBe(true);
     const phoneLinkMetrics = await evalInAppFrame<{
       copyH: number;
       closeH: number;
@@ -710,6 +712,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(await evalInAppFrame<string>(`document.querySelector('[data-role="bom"]').textContent`)).toBe("BOM");
 
     await page.evaluate(`document.querySelector("iframe.app-frame")?.focus()`);
+    expect(await untilFrameLaidOut(page, evalInAppFrame, "#md-pane-preview", { minWidth: 201 })).toBe(true);
     // Desktop (`1280x800`) split view: `.mode-tabs` must be visibly rendered (`inline-flex`),
     // `Write` tab hidden, `Preview` + `Fields` tabs >= 44px, both Write + Preview visible simultaneously,
     // `Tab` must NOT trap focus inside CodeMirror, and `.cm-focused` shows a visible focus ring.
@@ -799,6 +802,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
       previewTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
     })()`);
     expect(await waitFor(`document.querySelector('[data-mode="fields"]').getAttribute('aria-selected') === 'true' && !!document.querySelector('[data-field-key="status"] input')`)).toBe(true);
+    expect(await untilFrameLaidOut(page, evalInAppFrame, "#md-pane-fields", { minWidth: 201 })).toBe(true);
     expect(await evalInAppFrame<boolean>(`document.querySelector('#md-pane-write').getBoundingClientRect().width > 200 && document.querySelector('#md-pane-fields').getBoundingClientRect().width > 200`)).toBe(true);
 
     // Typing (`input` event, before blur) immediately enables Save!

@@ -42,7 +42,7 @@ export interface SessionWay {
 }
 
 /** A6: a session, and its token, shown once; only its digest is kept, as its urn. */
-export async function makeSession(kernel: KernelWriter, user: Id, how: string, way?: SessionWay): Promise<{ token: string; session: Atom }> {
+export async function makeSession(kernel: KernelWriter, user: Id, how: string, way?: SessionWay, label?: string): Promise<{ token: string; session: Atom }> {
   const token = newToken();
   const digest = digestOf(token);
   const now = Date.now();
@@ -80,6 +80,7 @@ export async function makeSession(kernel: KernelWriter, user: Id, how: string, w
       used: iso(now),
       ends: iso(now + latestDays * DAY),
       how,
+      ...(label !== undefined ? { label } : {}),
       ...(way?.way_id !== undefined ? { way_id: way.way_id } : {}),
       ...(way?.way_at !== undefined ? { way_at: way.way_at } : {}),
       ...(way?.recovery_id !== undefined ? { recovery_id: way.recovery_id } : {}),

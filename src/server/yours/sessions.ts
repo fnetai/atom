@@ -22,6 +22,7 @@ export async function sessionsOf(kernel: KernelReader, user: Id, current: string
       used: session.doc.used,
       ends: session.doc.ends,
       how: session.doc.how,
+      label: typeof session.doc.label === "string" && session.doc.label.trim() !== "" ? session.doc.label : "A browser",
       this: current !== undefined && session.urn === `session/${current}`,
     }));
 }

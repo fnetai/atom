@@ -159,11 +159,11 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     expect(polled.status).toBe(200);
     expect(polled.body.token).toStartWith("atom_");
 
-    // Open You › Keys for programs -> shows passkey + "Agent Helper" key, and Remove opens #161 confirmation sheet!
-    await page.go(`${atom.origin}/you`);
-    expect(await page.until(`document.body.textContent.includes("Signing in") && document.body.textContent.includes("Agent Helper")`)).toBe(true);
+    // Open Settings › Advanced › Keys for programs -> shows "Agent Helper" key, and Remove opens #161 confirmation sheet!
+    await page.go(`${atom.origin}/settings/advanced`);
+    expect(await page.until(`document.body.textContent.includes("Keys for programs") && document.body.textContent.includes("Agent Helper")`)).toBe(true);
     await page.evaluate(`(() => {
-      const items = [...document.querySelectorAll(".you-list-item")];
+      const items = [...document.querySelectorAll(".ld-card")];
       const row = items.find(li => li.textContent?.includes("Agent Helper"));
       row?.querySelector("button")?.click();
     })()`);

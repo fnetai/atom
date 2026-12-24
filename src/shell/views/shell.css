@@ -141,6 +141,7 @@ html:has(.shell.wide) {
   .shell.wide .atoms-explorer,
   .shell.wide .atoms-list-pane,
   .shell.wide .atoms-tiles-pane,
+  .shell.wide .ld-split,
   .shell.wide .vlist {
     display: block;
     width: auto;

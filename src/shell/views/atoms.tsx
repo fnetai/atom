@@ -20,7 +20,7 @@ import {
 import { isFolder } from "../kinds";
 import { closeOpened } from "../opening";
 import { atomsView } from "../prefs";
-import { atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, openFind, opened, seeking, way } from "../state";
+import { atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, inspecting, openFind, opened, seeking, way } from "../state";
 import { Banner, TopBar, Waiting } from "../ui/components";
 import { atomsWide, sideBar } from "../ui/layout";
 import { NETWORK_FAILED } from "../common-words";
@@ -117,6 +117,14 @@ export function Atoms() {
       clearWalkTimers();
     };
   }, []);
+
+  // Part 6a: arriving at `/atoms/<id>` with `{ about: true }` on desktop/tablet opens the Info panel.
+  const isInspecting = inspecting.value;
+  useEffect(() => {
+    if (atomsWide.value && isInspecting) {
+      openInfoPanel();
+    }
+  }, [atomsWide.value, isInspecting]);
 
   // SH8, SH10: narrowing desktop Explorer down to Phone list tears down any open embedded frame immediately.
   useEffect(() => {

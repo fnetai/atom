@@ -365,7 +365,7 @@ async function runWindowsSeam(opts: PreflightOptions, cleanupHooks: Set<() => Pr
 async function runGatedClusterLeg(mode: "pg" | "cluster"): Promise<GatedLegResult> {
   const args =
     mode === "pg"
-      ? ["run", "test:cluster", "src/kernel/postgres.test.ts", "src/server/bin-copy.test.ts"]
+      ? ["run", "test:cluster", "src/kernel/postgres.test.ts", "src/server/bin-copy.test.ts", "src/server/part6a-server.test.ts"]
       : ["run", "test:cluster"];
   process.stderr.write(`[${mode}] running bun ${args.join(" ")}...\n`);
   const res = await runSimple(["bun", ...args], { streamStderr: true, trackChild: true });

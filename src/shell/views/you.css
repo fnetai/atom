@@ -1,63 +1,80 @@
-.you {
-  padding: var(--space-6) var(--space-4);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-4);
-}
-.you-name {
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.you-sections {
-  width: 100%;
-  max-width: var(--readable);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-.you-list {
-  list-style: none;
-  margin: 0 0 var(--space-3);
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.you-list-item {
+/* Part 6a: You view styles layered over shared list-detail.css (UX2, UX4, UX7). */
+
+.you-identity {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
   gap: var(--space-3);
-  padding: var(--space-3);
+  padding: var(--space-3) var(--space-4);
   border-radius: var(--radius);
-  background: var(--pane);
+  background: var(--ground);
   border: var(--hairline) solid var(--line);
 }
-.you-list-text {
-  flex: 1 1 8rem;
+
+.you-identity-text {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+}
+
+.you-name {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.you-meta {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+.you-sign-out {
+  padding-top: var(--space-2);
+}
+
+.you-agent-item {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-2);
+}
+
+.you-agent-item .ld-link-row {
+  flex: 1;
   min-width: 0;
 }
-.you-list-title {
-  font-weight: 500;
-  overflow-wrap: anywhere;
+
+.you-agent-item .ld-link-row.stopped {
+  opacity: 0.72;
 }
-.you-list-detail {
-  color: var(--soft);
-  font-size: var(--text-small);
-  overflow-wrap: anywhere;
-}
-.you-foot {
-  margin-top: var(--space-4);
+
+.you-agent-extend {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  text-align: center;
-  gap: var(--space-2);
+}
+
+.you-share-row-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--soft);
-  font-size: var(--text-small);
+}
+.you-share-row-icon svg {
+  width: 1.375rem;
+  height: 1.375rem;
+}
+.you-share-row-icon .atom-kind-folder {
+  color: var(--icon-folder);
+}
+.you-share-row-icon .atom-kind-document {
+  color: var(--icon-text);
+}
+
+.you-phone-settings {
+  margin-top: var(--space-1);
 }

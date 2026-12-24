@@ -9,7 +9,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX20: CI has no Chrome to check the frame with");
@@ -87,7 +87,7 @@ async function signIn(who: { name: string; password: string }): Promise<void> {
 }
 
 async function signOut(): Promise<void> {
-  await page!.go(`${origin}/you`);
+  await page!.go(`${origin}/you/account`);
   expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Sign out")`)).toBe(true);
   await page!.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Sign out").click()`);
   expect(await page!.until(`document.querySelector(".sign-in")`)).toBe(true);
@@ -110,7 +110,7 @@ const pane = (id: string) => `.main [data-pane="${id}"]`;
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { watch: { batchMs: 30, lookMs: 200 } });
+  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "no" }), log, { watch: { batchMs: 30, lookMs: 200 } });
   origin = `http://localhost:${atom.port}`;
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length).trim();
   const setup = await fetch(`http://127.0.0.1:${atom.port}/api/v1/setup`, { method: "POST", headers: { host: `localhost:${atom.port}`, origin, "content-type": "application/json" }, body: JSON.stringify({ code, name: ADMIN.name, password: ADMIN.password }) });
@@ -201,6 +201,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     // The first level alone: `.columns` hugs its single column with no dead empty strip before the inspector.
     await page!.go(`${origin}/atoms`);
     expect(await page!.until(`document.querySelector('${pane("column:top")} .col-row')`)).toBe(true);
+    expect(await untilLaidOut(page!, ".inspector-pane")).toBe(true);
     const first = await seen();
     expect(first.columns).toBe(first.pane);
     expect(first.lastLine).toBe("0px");
@@ -355,7 +356,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.until(`document.querySelector(".side-body").scrollHeight > document.querySelector(".side-body").clientHeight`)).toBe(true);
     await page!.evaluate(`(() => { const b = document.querySelector(".side-body"); b.scrollTop = b.scrollHeight; })()`);
     const body = (await box(".side-body"))!;
-    const last = (await box(".side-place:last-child"))!;
+    const last = (await box(".side-settings"))!;
     expect(last.bottom).toBeLessThanOrEqual(body.bottom + 0.5);
     expect(last.top).toBeGreaterThanOrEqual(body.top);
     expect((await box(".side-foot"))!.bottom).toBeLessThanOrEqual(520);
@@ -452,7 +453,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     // The Waiting badge is read on its own (passively) after the frame is drawn: wait for it, not for time.
     expect(await page!.until(`[...document.querySelectorAll(".side-bar.rail button")].some(b => b.getAttribute("aria-label") === "Waiting, 1")`)).toBe(true);
     const controls = await page!.evaluate<{ name: string; width: number; height: number }[]>(`[...document.querySelectorAll(".side-bar.rail button")].filter(b => !b.closest("[inert]")).map(b => ({ name: b.getAttribute("aria-label") || b.textContent.trim(), width: b.getBoundingClientRect().width, height: b.getBoundingClientRect().height }))`);
-    expect(controls.map(c => c.name)).toEqual(["Show side bar", "Search", "Home", "Waiting, 1", "Atoms", "Sites", "Activity", `You, ${ADMIN.name}`]);
+    expect(controls.map(c => c.name)).toEqual(["Show side bar", "Search", "Home", "Waiting, 1", "Atoms", "Sites", "Activity", "Settings", `You, ${ADMIN.name}`]);
     for (const control of controls) {
       expect(control.width).toBeGreaterThanOrEqual(44);
       expect(control.height).toBeGreaterThanOrEqual(44);
@@ -725,11 +726,13 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     const firstWord = () => page!.evaluate<number>(`(() => { const crumb = document.querySelector(".main .crumbs .crumb"); return crumb.getBoundingClientRect().left + parseFloat(getComputedStyle(crumb).paddingLeft); })()`);
     await page!.go(`${origin}/atoms/${ids.many}`);
     expect(await page!.until(`document.querySelector(".main .top-bar.lead .crumbs .crumb") && document.querySelector('${pane("column:top")} .col-row')`)).toBe(true);
+    expect(await untilLaidOut(page!, ".main .crumbs .crumb")).toBe(true);
     await page!.evaluate(`document.querySelector(".columns").scrollLeft = 0`);
     expect(Math.abs((await firstWord()) - (await rowsEdge(`${pane("column:top")} .col-row`)))).toBeLessThanOrEqual(8);
     expect(await page!.evaluate<boolean>(`document.querySelector(".main .crumbs").classList.contains("cut")`)).toBe(false);
     await page!.go(`${origin}/sites/${ids.host}`);
     expect(await page!.until(`document.querySelector(".main .top-bar.lead .crumbs .crumb") && document.querySelector('${pane("sites:hosts")} .row')`)).toBe(true);
+    expect(await untilLaidOut(page!, ".main .crumbs .crumb")).toBe(true);
     expect(Math.abs((await firstWord()) - (await rowsEdge(`${pane("sites:hosts")} .row`)))).toBeLessThanOrEqual(2);
     expect(await page!.evaluate<string>(`document.querySelector(".main .crumbs [aria-current='location']").textContent.trim()`)).toBe("frame.localhost");
     await page!.go(`${origin}/atoms/${ids.deep}`);

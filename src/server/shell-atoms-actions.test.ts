@@ -14,7 +14,7 @@ import { archive } from "./registry/files/testing";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 5b: CI has no Chrome to check Atoms actions & Bin with");
@@ -1070,6 +1070,8 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         r2.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
       })()`);
       expect(await page!.until(`document.querySelector('.atoms-selection-bar') !== null && document.querySelector('.bin-toast.stacked') !== null`)).toBe(true);
+      expect(await untilLaidOut(page!, ".bin-toast.stacked")).toBe(true);
+      expect(await untilLaidOut(page!, ".atoms-selection-bar")).toBe(true);
       const rects = await page!.evaluate<{ toastBottom: number; barTop: number }>(`(() => {
         const t = document.querySelector('.bin-toast').getBoundingClientRect();
         const b = document.querySelector('.atoms-selection-bar').getBoundingClientRect();

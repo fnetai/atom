@@ -8,6 +8,7 @@ import { clearAskDraftsForRun, fetchAskById } from "./asks-more";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
+import { atomsWide } from "./ui/layout";
 import { activity, activityTitle, asking, atomsBin, atomsOpen, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, opened, seeking, site, way, type AtomSeen } from "./state";
 import { ASK_LINK_GONE, LINK_GONE, said } from "./words";
 
@@ -178,12 +179,25 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
     step.about !== true &&
     step.inside !== true &&
     step.app === undefined;
+  const desktopFileAbout =
+    atomsWide.value &&
+    !isFolder(target) &&
+    !isProtectedFolder(target, targetParent) &&
+    step.about === true &&
+    step.inside !== true &&
+    step.app === undefined;
   if (directFileLink) {
     // SC1: a direct link to a file opens it for reading with its parent folder as the place, so Back leads to the folder.
     way.value = found.length > 1 ? found.slice(0, -1) : found;
     chosenId.value = target.id;
     chosenAtom.value = target;
     atomsOpen.value = true;
+  } else if (desktopFileAbout) {
+    // Part 6a: opening a file's Info on desktop/tablet selects it in its parent folder with Info panel open.
+    way.value = found.length > 1 ? found.slice(0, -1) : found;
+    chosenId.value = target.id;
+    chosenAtom.value = target;
+    atomsOpen.value = false;
   } else {
     way.value = found;
     const nextChosen = typeof step.chosen === "string" ? step.chosen : null;

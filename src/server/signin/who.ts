@@ -1,5 +1,6 @@
 // Who asks a request (A1, W10, W15): a token, a session, or the guest.
 
+import { isActiveAdministrator } from "../activity/access";
 import { directoryOf } from "../directory";
 import { AtomError, type Id } from "../../../contract/model";
 import type { Kernel, KernelReader } from "../../kernel/kernel";
@@ -170,10 +171,15 @@ export async function me(gate: Gate, asker: Asker, local = false, kernel: Kernel
   }
   if (asker.how !== "session") return answer(base);
   const session = await kernel.byUrn(`session/${asker.session}`);
-  const pendingRecoveries = asker.session !== undefined && (await hasPendingRecoveries(kernel, asker, asker.session));
+  const [directory, admin, pendingRecoveries] = await Promise.all([
+    directoryOf(kernel, asker.user),
+    isActiveAdministrator(kernel, asker),
+    asker.session !== undefined ? hasPendingRecoveries(kernel, asker, asker.session) : Promise.resolve(false),
+  ]);
   return answer({
     ...base,
-    directory: (await directoryOf(kernel, asker.user))?.id ?? null,
+    admin,
+    directory: directory?.id ?? null,
     session: { began: session?.doc.began, ends: session?.doc.ends, how: session?.doc.how },
     guard: guardOf(gate.key, asker.session!),
     ...(pendingRecoveries ? { recoveries: true } : {}),

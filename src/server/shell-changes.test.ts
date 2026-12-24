@@ -8,7 +8,7 @@ import type { Asker } from "./asker";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, untilLaidOut, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -401,6 +401,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
     try {
       await visit("ada", `/atoms/${ids.long}`);
       expect(await page!.until(`document.querySelector(".phone-folder-title") !== null && document.querySelector('.top-bar button[aria-label="More"]') !== null`)).toBe(true);
+      expect(await untilLaidOut(page!, ".phone-folder-title")).toBe(true);
       const clear = await page!.evaluate<boolean>(`(() => {
         const title = document.querySelector(".phone-folder-title").getBoundingClientRect();
         const bar = document.querySelector(".main .top-bar").getBoundingClientRect();
@@ -438,6 +439,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Move to…")`)).toBe(true);
       expect(await page!.press("Move to…")).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll("dialog[open] .row-title")].some(t => t.textContent.includes("Many folders"))`)).toBe(true);
+      expect(await untilLaidOut(page!, "dialog[open] .sheet")).toBe(true);
       // My Atoms is all Ada has: its top, with no way above it.
       expect(await page!.evaluate<boolean>(`!document.querySelector("dialog[open] .move-up")`)).toBe(true);
       const height = () => page!.evaluate<number>(`Math.round(document.querySelector("dialog[open] .sheet").getBoundingClientRect().height)`);

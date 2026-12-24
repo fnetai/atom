@@ -789,7 +789,7 @@ export default function WaitingView() {
     <div ref={notifWrapRef}>
       <Banner
         tone="info"
-        action={{ label: WAITING_WORDS.notifyManageInYou, onClick: () => go({ place: "you" }) }}
+        action={{ label: WAITING_WORDS.notifyManageInSettings, onClick: () => go({ place: "settings", entry: "notifications" }) }}
         secondAction={{
           label: WAITING_WORDS.notifyOk,
           onClick: dismissNotifBanner,

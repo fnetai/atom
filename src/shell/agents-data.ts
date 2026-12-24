@@ -19,12 +19,18 @@ export interface AgentKeySummary {
   ends: string;
 }
 
+export interface AgentPlaceSummary {
+  shown: Array<{ id: string; name: string; type: string }>;
+  hidden: number;
+}
+
 export interface AgentSummary {
   id: string;
   name: string;
   description: string | null;
   permissions: string[];
   atoms: string[] | null;
+  places?: AgentPlaceSummary | null;
   holds: HoldRuleItem[];
   until: string;
   made: string;
