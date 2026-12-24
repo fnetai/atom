@@ -388,7 +388,7 @@
 }
 
 .bin-toast.stacked {
-  bottom: calc(var(--space-4) + var(--touch) + var(--space-4));
+  bottom: calc(var(--space-4) + var(--toolbar-control) + 2 * var(--space-2) + 2 * var(--hairline) + var(--space-3));
 }
 
 .shell.wide .bin-toast {

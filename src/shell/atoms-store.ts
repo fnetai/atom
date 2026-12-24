@@ -450,7 +450,9 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
     const running = folderLoadPromises.get(folderId);
     if (running !== undefined) {
       if (!needsSortAll) return running;
+      const startGen = storeGen;
       return running.then(() => {
+        if (storeGen !== startGen) return;
         const after = folderMap.get(folderId);
         if (after === undefined || (after.failed === null && !after.sortLoaded && after.next !== null && !after.tooManyForSort)) {
           return ensureFolderLoaded(folderId, false);
