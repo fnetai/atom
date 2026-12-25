@@ -1575,7 +1575,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     }
   }, 90_000);
 
-  test("LV7: refresh 403/404 keeps rows beside calm status and clears on recovery; returning while standing folder or chosen file is gone", async () => {
+  test("LV7: refresh 403/404 clears rows with calm status and recovers; returning while standing folder or chosen file is gone", async () => {
     const p5 = await openChrome(chrome!);
     const topId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "gone-top", type: "atom.folder" } })).body.id as Id;
     const errFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "ErrBox", type: "atom.folder" } })).body.id as Id;
@@ -1612,7 +1612,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p5.evaluate(`document.querySelector('[data-tree-id="${errFolder}"] .tree-twisty').click()`);
       await waitFor(() => p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("KeepMe.md") === true`), Boolean, 5000, "KeepMe loaded");
 
-      // 1. Reopen refresh returning 403 keeps KeepMe.md + shows "You can’t see inside".
+      // 1. Reopen refresh returning 403 clears KeepMe.md and shows "You can’t see inside".
       await p5.evaluate(`document.querySelector('[data-tree-id="${errFolder}"] .tree-twisty').click()`);
       await p5.evaluate(`document.querySelector('[data-tree-id="${standFolder}"]').click()`);
       await p5.evaluate(`window.__errStatus = 403;`);
@@ -1623,22 +1623,24 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "403 calm row shown",
       );
-      expect(await p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("KeepMe.md") === true`)).toBe(true);
+      expect(await p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("KeepMe.md") === true`)).toBe(false);
 
-      // Recovery: clear __errStatus and collapse + re-expand -> "You can’t see inside" clears!
+      // Recovery: clear __errStatus and collapse + re-expand -> "You can’t see inside" clears and KeepMe.md returns!
       await p5.evaluate(`window.__errStatus = 0;`);
       await p5.evaluate(`document.querySelector('[data-tree-id="${errFolder}"] .tree-twisty').click()`);
       await p5.evaluate(`document.querySelector('[data-tree-id="${standFolder}"]').click()`);
       await p5.evaluate(`document.querySelector('[data-tree-id="${errFolder}"] .tree-twisty').click()`);
       await waitFor(
-        () => p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("You can’t see inside") === false`),
+        () =>
+          p5.evaluate<boolean>(
+            `document.querySelector(".explorer-tree")?.textContent?.includes("You can’t see inside") === false && document.querySelector(".explorer-tree")?.textContent?.includes("KeepMe.md") === true`,
+          ),
         Boolean,
         5000,
-        "403 row cleared on recovery",
+        "403 row cleared and KeepMe.md restored on recovery",
       );
-      expect(await p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("KeepMe.md") === true`)).toBe(true);
 
-      // 2. Reopen refresh returning 404 keeps KeepMe.md + shows "No longer here".
+      // 2. Reopen refresh returning 404 clears KeepMe.md and shows "No longer here".
       await p5.evaluate(`document.querySelector('[data-tree-id="${errFolder}"] .tree-twisty').click()`);
       await p5.evaluate(`document.querySelector('[data-tree-id="${standFolder}"]').click()`);
       await p5.evaluate(`window.__errStatus = 404;`);
@@ -1649,7 +1651,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "404 calm row shown",
       );
-      expect(await p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("KeepMe.md") === true`)).toBe(true);
+      expect(await p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("KeepMe.md") === true`)).toBe(false);
       await p5.evaluate(`window.__errStatus = 0;`);
 
       // 3. Returning from Sites while the standing folder was deleted (with embedded reading file open):

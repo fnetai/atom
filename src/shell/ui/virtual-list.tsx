@@ -3,7 +3,7 @@
 // keyboard navigation never drops focus, while emitting exact ARIA tree/grid/listbox roles.
 
 import type { ComponentChildren, RefObject } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { nextSurvivingId } from "../coalesce";
 
 const OVERSCAN = 8;
@@ -63,7 +63,7 @@ export function VirtualList<T>({
     focusedIndex: number | undefined;
     viewportH: number;
   } | null>(null);
-  const keys = items.map((item, i) => keyOf(item, i));
+  const keys = useMemo(() => items.map((item, i) => keyOf(item, i)), [items]);
 
   useEffect(() => {
     setMeasuredHeight(null);

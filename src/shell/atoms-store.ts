@@ -74,6 +74,8 @@ export interface FolderEntry {
   pagesLoaded: number;
   /** Whether all pages up to SORT_CAP_ATOMS have been checked for non-name sorting. */
   sortLoaded: boolean;
+  /** `watchSeq` snapshot when the current successful read started, or `-1` if started unwatched / never settled. */
+  readAt: number;
 }
 
 export type ExplorerContentState =
@@ -135,14 +137,11 @@ export function showTooManySortNotice(entry: FolderEntry | null | undefined, ord
 
 const folderMap = new Map<string, FolderEntry>();
 const folderGen = new Map<string, number>();
-const folderLoadPromises = new Map<string, Promise<void>>();
+const folderLoadPromises = new Map<string, { promise: Promise<void>; startedAt: number }>();
 const folderMorePromises = new Map<string, Promise<void>>();
 const pendingLiveRefresh = new Set<string>();
-const staleFolders = new Set<string>();
-const unwatchedDuringLoad = new Set<string>();
-const loadStartedWatched = new Map<string, boolean>();
-const activeLiveRefreshFolders = new Set<string>();
-const staleRefreshFlag = new Set<string>();
+const leftWatchAt = new Map<string, number>();
+let watchSeq = 0;
 let prevWatchedAtoms = new Set<string>();
 let prevShownFolders = new Set<string>();
 let prevInAtoms = false;
@@ -220,9 +219,7 @@ function pruneFolderCache(): void {
     folderMap.delete(key);
     folderGen.delete(key);
     listedOf.delete(key);
-    staleFolders.delete(key);
-    unwatchedDuringLoad.delete(key);
-    staleRefreshFlag.delete(key);
+    leftWatchAt.delete(key);
   }
 }
 
@@ -248,11 +245,8 @@ export function resetAtomsStore(): void {
   folderLoadPromises.clear();
   folderMorePromises.clear();
   pendingLiveRefresh.clear();
-  staleFolders.clear();
-  unwatchedDuringLoad.clear();
-  loadStartedWatched.clear();
-  activeLiveRefreshFolders.clear();
-  staleRefreshFlag.clear();
+  leftWatchAt.clear();
+  watchSeq = 0;
   prevWatchedAtoms = new Set();
   prevShownFolders = new Set();
   prevInAtoms = isInAtomsView();
@@ -469,6 +463,29 @@ export async function ensureChosenInFolder(folderId: string, targetId: string): 
 
 type ChildrenPage = { atoms: AtomSeen[]; next: string | null; error?: string };
 
+function isStale(folderId: string, entry: FolderEntry): boolean {
+  const markedAt = leftWatchAt.get(folderId);
+  return markedAt !== undefined && entry.readAt < markedAt;
+}
+
+function emptyFailedEntry(status: number, message: string, retryable: boolean): FolderEntry {
+  return {
+    atoms: [],
+    next: null,
+    loading: false,
+    loadingSort: false,
+    loadingMore: false,
+    moreError: null,
+    failed: message,
+    failedRetryable: retryable,
+    failedStatus: status,
+    tooManyForSort: false,
+    pagesLoaded: 0,
+    sortLoaded: false,
+    readAt: -1,
+  };
+}
+
 /**
  * Loads page 1 (or up to 10 pages when sorting by Changed/Kind) of `folderId` using `?fields=light`.
  * Never fetches `doc` or `config` for any list. Awaits any already-running load for `folderId`.
@@ -477,7 +494,7 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
   const existing = folderMap.get(folderId);
   const needsSortAll = needsClientSort(atomsOrder.value);
   if (!force) {
-    const running = folderLoadPromises.get(folderId);
+    const running = folderLoadPromises.get(folderId)?.promise;
     if (running !== undefined) {
       if (!needsSortAll) return running;
       const startGen = storeGen;
@@ -494,24 +511,11 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
         return Promise.resolve();
       }
     }
-    if (existing !== undefined && existing.atoms.length > 0 && (existing.failedStatus === 403 || existing.failedStatus === 404)) {
-      return Promise.resolve();
-    }
   }
   const myStoreGen = storeGen;
   const myGen = (folderGen.get(folderId) ?? 0) + 1;
   folderGen.set(folderId, myGen);
-  const startedWatched = watchedAtomIds.value.has(folderId);
-  loadStartedWatched.set(folderId, startedWatched);
-  unwatchedDuringLoad.delete(folderId);
-
-  const settleStaleAfterLoad = () => {
-    if (watchedAtomIds.value.has(folderId) && !unwatchedDuringLoad.has(folderId)) {
-      staleFolders.delete(folderId);
-    } else {
-      staleFolders.add(folderId);
-    }
-  };
+  const startedAt = watchedAtomIds.value.has(folderId) ? watchSeq : -1;
 
   const task = (async () => {
     if (needsSortAll) {
@@ -529,6 +533,7 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
         tooManyForSort: false,
         pagesLoaded: 0,
         sortLoaded: false,
+        readAt: -1,
       };
       folderMap.set(folderId, { ...baseEntry, loadingSort: true, failed: null, failedRetryable: false, failedStatus: 0, moreError: null });
       bumpFolders();
@@ -582,10 +587,10 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
         tooManyForSort: tooMany,
         pagesLoaded: pages,
         sortLoaded: true,
+        readAt: startedAt,
       };
       putFolderEntry(folderId, entry);
       listedOf.set(folderId, collected);
-      settleStaleAfterLoad();
       bumpFolders();
       syncChosenFromCache();
       return;
@@ -604,27 +609,14 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
       tooManyForSort: false,
       pagesLoaded: 0,
       sortLoaded: false,
+      readAt: existing?.readAt ?? -1,
     });
     bumpFolders();
 
     const res = await api<ChildrenPage>(`/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light`);
     if (storeGen !== myStoreGen || folderGen.get(folderId) !== myGen) return;
     if (!res.ok || res.data === null) {
-      const keepRows = existing !== undefined && existing.atoms.length > 0 && (res.status === 403 || res.status === 404);
-      putFolderEntry(folderId, {
-        atoms: keepRows ? existing.atoms : [],
-        next: keepRows ? existing.next : null,
-        loading: false,
-        loadingSort: false,
-        loadingMore: false,
-        moreError: null,
-        failed: said(res.data?.error),
-        failedRetryable: isRetryableStatus(res.status),
-        failedStatus: res.status,
-        tooManyForSort: false,
-        pagesLoaded: keepRows ? existing.pagesLoaded : 0,
-        sortLoaded: false,
-      });
+      putFolderEntry(folderId, emptyFailedEntry(res.status, said(res.data?.error), isRetryableStatus(res.status)));
       bumpFolders();
       return;
     }
@@ -641,31 +633,26 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
       tooManyForSort: false,
       pagesLoaded: 1,
       sortLoaded: res.data.next === null,
+      readAt: startedAt,
     };
     folderMap.set(folderId, entry);
     listedOf.set(folderId, entry.atoms);
-    settleStaleAfterLoad();
     bumpFolders();
     syncChosenFromCache();
   })().finally(() => {
-    if (folderLoadPromises.get(folderId) === task) {
+    if (folderLoadPromises.get(folderId)?.promise === task) {
       folderLoadPromises.delete(folderId);
-      if (unwatchedDuringLoad.has(folderId) && isFolderShown(folderId) && watchedAtomIds.value.has(folderId)) {
-        pendingLiveRefresh.add(folderId);
-      }
-      loadStartedWatched.delete(folderId);
-      if (!activeLiveRefreshFolders.has(folderId)) unwatchedDuringLoad.delete(folderId);
       drainPendingLiveRefresh(folderId, myStoreGen);
     }
   });
 
-  folderLoadPromises.set(folderId, task);
+  folderLoadPromises.set(folderId, { promise: task, startedAt });
   return task;
 }
 
 /** Loads the next light page for `folderId` (called automatically on scroll near bottom or Load more). Awaits any running load first. */
 export async function loadMoreFolder(folderId: string): Promise<void> {
-  const runningLoad = folderLoadPromises.get(folderId);
+  const runningLoad = folderLoadPromises.get(folderId)?.promise;
   if (runningLoad !== undefined) await runningLoad;
   const runningMore = folderMorePromises.get(folderId);
   if (runningMore !== undefined) return runningMore;
@@ -867,12 +854,8 @@ function hasKeptListing(entry: FolderEntry): boolean {
 function markUnwatchedCachedFolders(watched: Set<string>): void {
   for (const [id, entry] of folderMap.entries()) {
     if (watched.has(id)) continue;
-    if (entry.failed === null && hasKeptListing(entry)) {
-      staleFolders.add(id);
-    }
-    if ((folderLoadPromises.has(id) || activeLiveRefreshFolders.has(id)) && prevWatchedAtoms.has(id)) {
-      unwatchedDuringLoad.add(id);
-      if (entry.failed === null) staleFolders.add(id);
+    if ((entry.failed === null && hasKeptListing(entry)) || folderLoadPromises.has(id)) {
+      leftWatchAt.set(id, ++watchSeq);
     }
   }
 }
@@ -888,33 +871,39 @@ function flushStaleFolders(): void {
 
   const last = way.value.at(-1);
   const standingId = last !== undefined && isFolder(last) ? last.id : null;
+  const standingEntry = standingId !== null ? folderMap.get(standingId) : undefined;
   const standingBecameShown = standingId !== null && shownSet.has(standingId) && !prevShownFolders.has(standingId);
   const standingBecameWatched = standingId !== null && watched.has(standingId) && !prevWatchedAtoms.has(standingId);
 
-  if (inAtoms && (!prevInAtoms || (standingId !== null && staleFolders.has(standingId) && (standingBecameShown || standingBecameWatched)))) {
+  if (
+    inAtoms &&
+    (!prevInAtoms ||
+      (standingId !== null &&
+        standingEntry !== undefined &&
+        isStale(standingId, standingEntry) &&
+        (standingBecameShown || standingBecameWatched)))
+  ) {
     if (way.value.length > 0) refreshWay(me.value.id);
   }
 
   for (const id of shownList) {
-    if (!staleFolders.has(id)) continue;
     const entry = folderMap.get(id);
-    if (entry === undefined || entry.failed !== null) {
-      staleFolders.delete(id);
-      continue;
-    }
+    if (entry === undefined || entry.failed !== null) continue;
+    const markedAt = leftWatchAt.get(id);
+    if (markedAt === undefined) continue;
     const becameShown = !prevShownFolders.has(id);
     const becameWatched = watched.has(id) && !prevWatchedAtoms.has(id);
     if (!becameShown && !becameWatched) continue;
 
-    if (folderLoadPromises.has(id)) {
-      if (loadStartedWatched.get(id) === true && !unwatchedDuringLoad.has(id)) continue;
-      staleRefreshFlag.add(id);
-      pendingLiveRefresh.add(id);
-    } else if (needsClientSort(atomsOrder.value) && !entry.sortLoaded && entry.next !== null && !entry.tooManyForSort) {
-      void ensureFolderLoaded(id);
-    } else {
-      staleRefreshFlag.add(id);
-      scheduleFolderLiveRefresh(id);
+    const running = folderLoadPromises.get(id);
+    if (running !== undefined) {
+      if (running.startedAt < markedAt) pendingLiveRefresh.add(id);
+    } else if (entry.readAt < markedAt) {
+      if (needsClientSort(atomsOrder.value) && !entry.sortLoaded && entry.next !== null && !entry.tooManyForSort) {
+        void ensureFolderLoaded(id);
+      } else {
+        scheduleFolderLiveRefresh(id, true);
+      }
     }
   }
 
@@ -972,12 +961,7 @@ export function toggleFolderExpanded(folderId: string, force?: boolean): void {
   if (open) {
     next.add(folderId);
     expandedIds.value = next;
-    const existing = folderMap.get(folderId);
-    if (!wasOpen && existing !== undefined && existing.atoms.length > 0 && (existing.failedStatus === 403 || existing.failedStatus === 404)) {
-      scheduleFolderLiveRefresh(folderId);
-    } else {
-      void ensureFolderLoaded(folderId);
-    }
+    void ensureFolderLoaded(folderId);
   } else {
     next.delete(folderId);
     expandedIds.value = next;
@@ -1396,204 +1380,177 @@ function isFolderShown(folderId: string): boolean {
 
 function drainPendingLiveRefresh(folderId: string, expectedStoreGen: number): void {
   if (!pendingLiveRefresh.delete(folderId)) return;
-  if (storeGen !== expectedStoreGen || me.value === null || !isFolderShown(folderId) || !folderMap.has(folderId)) return;
-  scheduleFolderLiveRefresh(folderId);
+  if (storeGen !== expectedStoreGen || me.value === null || !isFolderShown(folderId)) return;
+  const entry = folderMap.get(folderId);
+  if (entry === undefined) return;
+  scheduleFolderLiveRefresh(folderId, isStale(folderId, entry));
 }
 
-function scheduleFolderLiveRefresh(folderId: string): void {
+function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
   scheduleRefresh(`atoms-folder:${folderId}`, async () => {
     const myStoreGen = storeGen;
     const prev = folderMap.get(folderId);
-    if (prev === undefined) {
-      staleRefreshFlag.delete(folderId);
-      return;
-    }
+    if (prev === undefined) return;
     if (prev.loading || prev.loadingSort || prev.loadingMore) {
       if (isFolderShown(folderId)) pendingLiveRefresh.add(folderId);
       return;
     }
-    const fromStale = staleRefreshFlag.delete(folderId);
-    const startedWatched = watchedAtomIds.value.has(folderId);
-    activeLiveRefreshFolders.add(folderId);
-    if (!folderLoadPromises.has(folderId)) unwatchedDuringLoad.delete(folderId);
-    try {
-      const wantSort = needsClientSort(atomsOrder.value);
-      // Sorted folders allow growing up to SORT_MAX_PAGES (10); native folders cap live refresh at LIVE_REFRESH_MAX_PAGES (5).
-      const targetPages = wantSort
-        ? SORT_MAX_PAGES
-        : Math.max(1, Math.min(LIVE_REFRESH_MAX_PAGES, prev.pagesLoaded || 1));
-      const collected: AtomSeen[] = [];
-      const seen = new Set<string>();
-      let cursor: string | null = null;
-      let nextCursor: string | null = null;
-      let pagesRead = 0;
-      for (let p = 0; p < targetPages; p++) {
-        const url: string =
-          cursor === null
-            ? `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light`
-            : `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light&after=${encodeURIComponent(cursor)}`;
-        const res = await api<ChildrenPage>(url, { passive: true });
-        if (storeGen !== myStoreGen) return;
-        if (!res.ok || res.data === null) {
-          if (res.status === 403 || res.status === 404) {
-            const latest = folderMap.get(folderId);
-            if (latest !== undefined) {
-              putFolderEntry(folderId, {
-                ...latest,
-                loading: false,
-                loadingSort: false,
-                loadingMore: false,
-                failed: said(res.data?.error),
-                failedRetryable: false,
-                failedStatus: res.status,
-              });
-              staleFolders.delete(folderId);
-              bumpFolders();
-            }
-          } else if (fromStale) {
-            staleFolders.add(folderId);
-          }
-          return;
+    const staleAtStart = fromStale || isStale(folderId, prev);
+    const startedAt = watchedAtomIds.value.has(folderId) ? watchSeq : -1;
+    const wantSort = needsClientSort(atomsOrder.value);
+    // Sorted folders allow growing up to SORT_MAX_PAGES (10); native folders cap live refresh at LIVE_REFRESH_MAX_PAGES (5).
+    const targetPages = wantSort
+      ? SORT_MAX_PAGES
+      : Math.max(1, Math.min(LIVE_REFRESH_MAX_PAGES, prev.pagesLoaded || 1));
+    const collected: AtomSeen[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    let nextCursor: string | null = null;
+    let pagesRead = 0;
+    for (let p = 0; p < targetPages; p++) {
+      const url: string =
+        cursor === null
+          ? `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light`
+          : `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light&after=${encodeURIComponent(cursor)}`;
+      const res = await api<ChildrenPage>(url, { passive: true });
+      if (storeGen !== myStoreGen) return;
+      if (!res.ok || res.data === null) {
+        if (res.status === 403 || res.status === 404) {
+          putFolderEntry(folderId, emptyFailedEntry(res.status, said(res.data?.error), false));
+          bumpFolders();
         }
-        pagesRead++;
-        for (const item of res.data.atoms) {
-          if (!seen.has(item.id)) {
-            seen.add(item.id);
-            collected.push(item);
-          }
-        }
-        nextCursor = res.data.next;
-        if (nextCursor === null || (wantSort && collected.length >= SORT_CAP_ATOMS)) break;
-        cursor = nextCursor;
-      }
-      const cur = folderMap.get(folderId);
-      if (storeGen !== myStoreGen || cur === undefined) return;
-      if (cur.loadingMore) {
-        if (fromStale) staleRefreshFlag.add(folderId);
-        if (isFolderShown(folderId)) pendingLiveRefresh.add(folderId);
         return;
       }
-
-      // When native refresh hit LIVE_REFRESH_MAX_PAGES on a deeper-scrolled folder, preserve the
-      // already-loaded tail pages beyond page 5 so choice & scroll past page 5 never jump or disappear.
-      let mergedAtoms = collected;
-      let mergedNext = nextCursor;
-      let mergedPages = Math.max(1, pagesRead);
-      if (!wantSort && cur.pagesLoaded > LIVE_REFRESH_MAX_PAGES && nextCursor !== null && collected.length > 0) {
-        const boundary = collected.at(-1)!;
-        const tail: AtomSeen[] = [];
-        for (const old of cur.atoms) {
-          if (!seen.has(old.id) && compareByCodePoint(old, boundary) > 0) {
-            seen.add(old.id);
-            tail.push(old);
-          }
-        }
-        if (tail.length > 0) {
-          mergedAtoms = [...collected, ...tail];
-          mergedNext = cur.next;
-          mergedPages = cur.pagesLoaded;
+      pagesRead++;
+      for (const item of res.data.atoms) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          collected.push(item);
         }
       }
+      nextCursor = res.data.next;
+      if (nextCursor === null || (wantSort && collected.length >= SORT_CAP_ATOMS)) break;
+      cursor = nextCursor;
+    }
+    const cur = folderMap.get(folderId);
+    if (storeGen !== myStoreGen || cur === undefined) return;
+    if (cur.loadingMore) {
+      if (isFolderShown(folderId)) pendingLiveRefresh.add(folderId);
+      return;
+    }
 
-      const prevOrdered = sortAtoms(cur.atoms, atomsOrder.value, cur.tooManyForSort);
-      const nextTooMany = wantSort && mergedNext !== null;
-      const nextOrdered = sortAtoms(mergedAtoms, atomsOrder.value, nextTooMany);
-      const currentChoice = chosenId.value;
-      const wasInThisFolder = currentChoice !== null && prevOrdered.some(a => a.id === currentChoice);
-      const stillInThisFolder = currentChoice !== null ? nextOrdered.find(a => a.id === currentChoice) : undefined;
-
-      // LV6: if a focused row in this folder just disappeared, plan focus recovery to its surviving neighbour (or parent/title).
-      const activeLiveId = (document.activeElement as HTMLElement | null)?.dataset?.liveId ?? null;
-      let recoverFocusId: string | null = null;
-      if (activeLiveId !== null && prevOrdered.some(a => a.id === activeLiveId) && !nextOrdered.some(a => a.id === activeLiveId)) {
-        const nextFocus = neighbourAfterRemoval(prevOrdered, nextOrdered, activeLiveId);
-        recoverFocusId = nextFocus !== null ? nextFocus.id : folderId;
+    // When native refresh hit LIVE_REFRESH_MAX_PAGES on a deeper-scrolled folder, preserve the
+    // already-loaded tail pages beyond page 5 so choice & scroll past page 5 never jump or disappear.
+    let mergedAtoms = collected;
+    let mergedNext = nextCursor;
+    let mergedPages = Math.max(1, pagesRead);
+    if (!wantSort && cur.pagesLoaded > LIVE_REFRESH_MAX_PAGES && nextCursor !== null && collected.length > 0) {
+      const boundary = collected.at(-1)!;
+      const tail: AtomSeen[] = [];
+      for (const old of cur.atoms) {
+        if (!seen.has(old.id) && compareByCodePoint(old, boundary) > 0) {
+          seen.add(old.id);
+          tail.push(old);
+        }
       }
+      if (tail.length > 0) {
+        mergedAtoms = [...collected, ...tail];
+        mergedNext = cur.next;
+        mergedPages = cur.pagesLoaded;
+      }
+    }
 
-      putFolderEntry(folderId, {
-        ...cur,
-        atoms: mergedAtoms,
-        next: mergedNext,
-        pagesLoaded: mergedPages,
-        tooManyForSort: nextTooMany,
-        sortLoaded: wantSort ? true : mergedNext === null,
-        moreError: null,
-        failed: null,
-        failedRetryable: false,
-        failedStatus: 0,
+    const prevOrdered = sortAtoms(cur.atoms, atomsOrder.value, cur.tooManyForSort);
+    const nextTooMany = wantSort && mergedNext !== null;
+    const nextOrdered = sortAtoms(mergedAtoms, atomsOrder.value, nextTooMany);
+    const currentChoice = chosenId.value;
+    const wasInThisFolder = currentChoice !== null && prevOrdered.some(a => a.id === currentChoice);
+    const stillInThisFolder = currentChoice !== null ? nextOrdered.find(a => a.id === currentChoice) : undefined;
+
+    // LV6: if a focused row in this folder just disappeared, plan focus recovery to its surviving neighbour (or parent/title).
+    const activeLiveId = (document.activeElement as HTMLElement | null)?.dataset?.liveId ?? null;
+    let recoverFocusId: string | null = null;
+    if (activeLiveId !== null && prevOrdered.some(a => a.id === activeLiveId) && !nextOrdered.some(a => a.id === activeLiveId)) {
+      const nextFocus = neighbourAfterRemoval(prevOrdered, nextOrdered, activeLiveId);
+      recoverFocusId = nextFocus !== null ? nextFocus.id : folderId;
+    }
+
+    putFolderEntry(folderId, {
+      ...cur,
+      atoms: mergedAtoms,
+      next: mergedNext,
+      pagesLoaded: mergedPages,
+      tooManyForSort: nextTooMany,
+      sortLoaded: wantSort ? true : mergedNext === null,
+      moreError: null,
+      failed: null,
+      failedRetryable: false,
+      failedStatus: 0,
+      readAt: startedAt,
+    });
+    listedOf.set(folderId, mergedAtoms);
+    bumpFolders();
+
+    if (recoverFocusId !== null) {
+      const targetId = recoverFocusId;
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (active !== null && active !== document.body && active !== document.documentElement) return;
+        const el = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(targetId)}"]`);
+        if (el !== null) el.focus({ preventScroll: true });
+        else focusViewTitle();
       });
-      listedOf.set(folderId, mergedAtoms);
-      if (startedWatched && watchedAtomIds.value.has(folderId) && !unwatchedDuringLoad.has(folderId)) {
-        staleFolders.delete(folderId);
-      } else {
-        staleFolders.add(folderId);
-      }
-      bumpFolders();
+    }
 
-      if (recoverFocusId !== null) {
-        const targetId = recoverFocusId;
-        requestAnimationFrame(() => {
-          const active = document.activeElement;
-          if (active !== null && active !== document.body && active !== document.documentElement) return;
-          const el = document.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(targetId)}"]`);
-          if (el !== null) el.focus({ preventScroll: true });
-          else focusViewTitle();
-        });
-      }
-
-      if (stillInThisFolder !== undefined) {
-        chosenAtom.value = stillInThisFolder;
-        // W7 downgrade (lost atom.get while still listable): close any open embedded read frame immediately.
-        if (!readable(stillInThisFolder) && opened.value?.embedded === true && opened.value.mode === "read" && opened.value.atom.id === stillInThisFolder.id) {
-          closeOpened();
-          changedWhileReading.value = null;
-          contentState.value = { kind: "no-app", atom: stillInThisFolder };
-          return;
-        }
-        // Trigger live reading frame check if the shown reading file changed while parent folder refreshed.
-        if (opened.value?.embedded === true && opened.value.mode === "read" && opened.value.atom.id === stillInThisFolder.id) {
-          handleReadRevisionUpdate(stillInThisFolder);
-        }
+    if (stillInThisFolder !== undefined) {
+      chosenAtom.value = stillInThisFolder;
+      // W7 downgrade (lost atom.get while still listable): close any open embedded read frame immediately.
+      if (!readable(stillInThisFolder) && opened.value?.embedded === true && opened.value.mode === "read" && opened.value.atom.id === stillInThisFolder.id) {
+        closeOpened();
+        changedWhileReading.value = null;
+        contentState.value = { kind: "no-app", atom: stillInThisFolder };
         return;
       }
-      if (!wasInThisFolder || currentChoice === null) return;
-
-      // Confirm the chosen atom is actually gone (never jump choice merely because pagination truncated the list).
-      if (nextCursor !== null) {
-        const check = await api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(currentChoice)}`, { passive: true });
-        if (storeGen !== myStoreGen || chosenId.value !== currentChoice) return;
-        if (check.ok && check.data !== null && check.data.parent_id === folderId) {
-          chosenAtom.value = check.data;
-          return;
-        }
+      // Trigger live reading frame check if the shown reading file changed while parent folder refreshed.
+      if (opened.value?.embedded === true && opened.value.mode === "read" && opened.value.atom.id === stillInThisFolder.id) {
+        handleReadRevisionUpdate(stillInThisFolder);
       }
+      return;
+    }
+    if (!wasInThisFolder || currentChoice === null) return;
 
-      // If the user is actively editing this atom, never tear down the editor frame or discard what they typed.
-      if (opened.value?.embedded === true && opened.value.mode === "edit" && opened.value.atom.id === currentChoice) {
-        deletedWhileEditing.value = currentChoice;
+    // Confirm the chosen atom is actually gone (never jump choice merely because pagination truncated the list).
+    if (nextCursor !== null) {
+      const check = await api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(currentChoice)}`, { passive: true });
+      if (storeGen !== myStoreGen || chosenId.value !== currentChoice) return;
+      if (check.ok && check.data !== null && check.data.parent_id === folderId) {
+        chosenAtom.value = check.data;
         return;
       }
+    }
 
-      if (fromStale) {
-        notice.value = { text: VIEW_GONE, tone: "info" };
-      }
+    // If the user is actively editing this atom, never tear down the editor frame or discard what they typed.
+    if (opened.value?.embedded === true && opened.value.mode === "edit" && opened.value.atom.id === currentChoice) {
+      deletedWhileEditing.value = currentChoice;
+      return;
+    }
 
-      const neighbour = neighbourAfterRemoval(prevOrdered, nextOrdered, currentChoice);
-      if (neighbour !== null) {
-        selectAtom(neighbour);
-      } else {
-        chosenId.value = null;
-        chosenAtom.value = null;
-        replaceStepState({ chosen: null });
-        if (opened.value?.embedded === true && opened.value.atom.id === currentChoice) {
-          closeOpened();
-          const folder = way.value.at(-1);
-          contentState.value = folder ? { kind: "folder", atom: folder } : { kind: "idle" };
-        }
+    if (staleAtStart) {
+      notice.value = { text: VIEW_GONE, tone: "info" };
+    }
+
+    const neighbour = neighbourAfterRemoval(prevOrdered, nextOrdered, currentChoice);
+    if (neighbour !== null) {
+      selectAtom(neighbour);
+    } else {
+      chosenId.value = null;
+      chosenAtom.value = null;
+      replaceStepState({ chosen: null });
+      if (opened.value?.embedded === true && opened.value.atom.id === currentChoice) {
+        closeOpened();
+        const folder = way.value.at(-1);
+        contentState.value = folder ? { kind: "folder", atom: folder } : { kind: "idle" };
       }
-    } finally {
-      activeLiveRefreshFolders.delete(folderId);
-      if (!folderLoadPromises.has(folderId)) unwatchedDuringLoad.delete(folderId);
     }
   });
 }
@@ -1616,21 +1573,19 @@ onLiveNotice(ev => {
       if (shown.has(id)) {
         affected.push(id);
       } else if (active.has(id)) {
-        staleFolders.add(id);
+        leftWatchAt.set(id, ++watchSeq);
       } else {
         folderMap.delete(id);
         folderGen.delete(id);
         listedOf.delete(id);
-        staleFolders.delete(id);
-        unwatchedDuringLoad.delete(id);
-        staleRefreshFlag.delete(id);
+        leftWatchAt.delete(id);
       }
     }
   } else if (ev.atoms && ev.atoms.length > 0) {
     for (const id of ev.atoms) {
       if (!folderMap.has(id)) continue;
       if (isFolderShown(id)) affected.push(id);
-      else staleFolders.add(id);
+      else leftWatchAt.set(id, ++watchSeq);
     }
   }
   for (const folderId of affected) {
