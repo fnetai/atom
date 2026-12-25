@@ -1,0 +1,334 @@
+// MK8, UX4, UX7: shared floating popover (desktop/tablet) and bottom action sheet (phone).
+// Zero domain imports: callers resolve actions, icons, and labels and pass them in.
+
+import { Fragment, type ComponentChildren } from "preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { Chevron } from "./components";
+import { CloseIcon } from "./icons";
+
+export interface ActionMenuSubItem {
+  key: string;
+  label: string;
+  hint?: string;
+  dataAction?: string;
+  onSelect: () => void;
+}
+
+export interface ActionMenuItem {
+  id: string;
+  label: string;
+  hint?: string;
+  danger?: boolean;
+  dataAction?: string;
+  onSelect: () => void;
+  /** Optional submenu (inline heading on desktop/tablet, expandable row on phone). */
+  sub?: {
+    label: string;
+    items: readonly ActionMenuSubItem[];
+  };
+}
+
+export interface ActionMenuGroup {
+  id: string;
+  items: readonly ActionMenuItem[];
+}
+
+export interface ActionMenuPhoneHeader {
+  icon?: ComponentChildren;
+  title: string;
+  subtitle?: string;
+}
+
+export function ActionMenu({
+  label,
+  anchor,
+  groups,
+  onClose,
+  ignoreBackdropClick,
+  phoneHeader,
+  fullKeyboard = true,
+}: {
+  label: string;
+  anchor: { x: number; y: number } | { el: HTMLElement } | "phone";
+  groups: readonly ActionMenuGroup[];
+  onClose: (restoreFocus: boolean) => void;
+  ignoreBackdropClick?: () => boolean;
+  phoneHeader?: ActionMenuPhoneHeader;
+  /** DesktopAtomMenu handles Home/End/Tab in addition to ArrowDown/ArrowUp/Escape; NewItemMenu uses ArrowDown/ArrowUp/Escape. */
+  fullKeyboard?: boolean;
+}) {
+  if (anchor === "phone") {
+    return (
+      <PhoneActionMenu
+        label={label}
+        groups={groups}
+        onClose={onClose}
+        ignoreBackdropClick={ignoreBackdropClick}
+        header={phoneHeader}
+      />
+    );
+  }
+  return (
+    <DesktopActionMenu
+      label={label}
+      anchor={anchor}
+      groups={groups}
+      onClose={onClose}
+      ignoreBackdropClick={ignoreBackdropClick}
+      fullKeyboard={fullKeyboard}
+    />
+  );
+}
+
+function DesktopActionMenu({
+  label,
+  anchor,
+  groups,
+  onClose,
+  ignoreBackdropClick,
+  fullKeyboard,
+}: {
+  label: string;
+  anchor: { x: number; y: number } | { el: HTMLElement };
+  groups: readonly ActionMenuGroup[];
+  onClose: (restoreFocus: boolean) => void;
+  ignoreBackdropClick?: () => boolean;
+  fullKeyboard: boolean;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (menu === null) return;
+    const mw = menu.offsetWidth || (fullKeyboard ? 224 : 200);
+    const mh = menu.offsetHeight || (fullKeyboard ? 240 : 88);
+    let x: number;
+    let y: number;
+    if ("el" in anchor) {
+      const rect = anchor.el.getBoundingClientRect();
+      if (fullKeyboard) {
+        x = rect.right - mw;
+        y = rect.bottom + 4;
+        if (x < 12) x = rect.left;
+      } else {
+        x = rect.right - mw;
+        y = rect.bottom + 6;
+      }
+    } else {
+      x = anchor.x;
+      y = anchor.y;
+    }
+    const left = Math.max(12, Math.min(x, window.innerWidth - mw - 12));
+    const top = Math.max(12, Math.min(y, window.innerHeight - mh - 12));
+    setPos({ left, top });
+    menu.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus(fullKeyboard ? { preventScroll: true } : undefined);
+  }, [anchor, groups.length, fullKeyboard]);
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        onClose(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const onMenuKeyDown = (ev: KeyboardEvent) => {
+    const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+    if (fullKeyboard && items.length === 0) return;
+    const cur = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      items[(cur + 1) % items.length]?.focus();
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      items[(cur - 1 + items.length) % items.length]?.focus();
+    } else if (fullKeyboard && ev.key === "Home") {
+      ev.preventDefault();
+      items[0]?.focus();
+    } else if (fullKeyboard && ev.key === "End") {
+      ev.preventDefault();
+      items.at(-1)?.focus();
+    } else if (fullKeyboard && ev.key === "Tab") {
+      onClose(true);
+    }
+  };
+
+  return (
+    <>
+      <div
+        class="atom-menu-backdrop"
+        onClick={() => {
+          if (ignoreBackdropClick?.()) return;
+          onClose(true);
+        }}
+        onContextMenu={ev => {
+          ev.preventDefault();
+          if (ignoreBackdropClick?.()) return;
+          onClose(true);
+        }}
+      />
+      <div
+        ref={menuRef}
+        class="atom-menu"
+        role="menu"
+        aria-label={label}
+        style={pos !== null ? { left: `${pos.left}px`, top: `${pos.top}px` } : { visibility: "hidden" }}
+        onKeyDown={onMenuKeyDown}
+      >
+        {groups.map((group, gIdx) => (
+          <div key={group.id} role="none">
+            {gIdx > 0 ? <hr class="atom-menu-sep" role="separator" /> : null}
+            {group.items.map(item => (
+              <div key={item.id} role="none">
+                <button
+                  type="button"
+                  role="menuitem"
+                  class={item.danger ? "atom-menu-item danger" : "atom-menu-item"}
+                  data-action={item.dataAction}
+                  onClick={() => {
+                    onClose(false);
+                    item.onSelect();
+                  }}
+                >
+                  <span class="atom-menu-label">{item.label}</span>
+                  {item.hint ? <span class="atom-menu-hint">{item.hint}</span> : null}
+                </button>
+                {item.sub !== undefined && item.sub.items.length >= 2 ? (
+                  <>
+                    <div class="atom-menu-heading" aria-hidden="true">
+                      {item.sub.label}
+                    </div>
+                    {item.sub.items.map(entry => (
+                      <button
+                        key={entry.key}
+                        type="button"
+                        role="menuitem"
+                        class="atom-menu-item sub"
+                        data-action={entry.dataAction}
+                        onClick={() => {
+                          onClose(false);
+                          entry.onSelect();
+                        }}
+                      >
+                        <span class="atom-menu-label">{entry.label}</span>
+                        {entry.hint ? <span class="atom-menu-hint">{entry.hint}</span> : null}
+                      </button>
+                    ))}
+                  </>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function PhoneActionMenu({
+  label,
+  groups,
+  onClose,
+  ignoreBackdropClick,
+  header,
+}: {
+  label: string;
+  groups: readonly ActionMenuGroup[];
+  onClose: (restoreFocus: boolean) => void;
+  ignoreBackdropClick?: () => boolean;
+  header?: ActionMenuPhoneHeader;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [expandedSubs, setExpandedSubs] = useState<Readonly<Record<string, boolean>>>({});
+
+  useLayoutEffect(() => {
+    const dlg = dialogRef.current;
+    if (dlg !== null && !dlg.open) dlg.showModal();
+  }, []);
+
+  const title = header?.title ?? label;
+
+  return (
+    <dialog
+      ref={dialogRef}
+      class="atom-phone-sheet"
+      aria-label={label}
+      onCancel={ev => {
+        ev.preventDefault();
+        onClose(true);
+      }}
+      onClick={ev => {
+        if (ev.target === dialogRef.current && !ignoreBackdropClick?.()) onClose(true);
+      }}
+    >
+      <div class="atom-phone-sheet-head">
+        {header?.icon ?? null}
+        <div class="atom-phone-sheet-meta">
+          <h2 class="atom-phone-sheet-title">
+            <bdi dir="auto">{title}</bdi>
+          </h2>
+          {header?.subtitle ? <p class="atom-phone-sheet-sub">{header.subtitle}</p> : null}
+        </div>
+        <button type="button" class="atom-phone-sheet-close" aria-label="Close" onClick={() => onClose(true)}>
+          <CloseIcon />
+        </button>
+      </div>
+      {groups.map(group => (
+        <div key={group.id} class="atom-phone-sheet-group">
+          {group.items.map(item => {
+            const expanded = expandedSubs[item.id] === true;
+            return (
+              <Fragment key={item.id}>
+                <button
+                  type="button"
+                  class={item.danger ? "atom-phone-sheet-row danger" : "atom-phone-sheet-row"}
+                  data-action={item.dataAction}
+                  onClick={() => {
+                    onClose(false);
+                    item.onSelect();
+                  }}
+                >
+                  <span>{item.label}</span>
+                </button>
+                {item.sub !== undefined && item.sub.items.length >= 2 ? (
+                  <>
+                    <button
+                      type="button"
+                      class="atom-phone-sheet-row"
+                      aria-expanded={expanded ? "true" : "false"}
+                      onClick={() => setExpandedSubs(prev => ({ ...prev, [item.id]: !prev[item.id] }))}
+                    >
+                      <span>{item.sub.label}</span>
+                      <Chevron />
+                    </button>
+                    {expanded
+                      ? item.sub.items.map(entry => (
+                          <button
+                            key={entry.key}
+                            type="button"
+                            class="atom-phone-sheet-row sub"
+                            data-action={entry.dataAction}
+                            onClick={() => {
+                              onClose(false);
+                              entry.onSelect();
+                            }}
+                          >
+                            <span>{entry.label}</span>
+                            {entry.hint ? <span class="atom-menu-hint">{entry.hint}</span> : null}
+                          </button>
+                        ))
+                      : null}
+                  </>
+                ) : null}
+              </Fragment>
+            );
+          })}
+        </div>
+      ))}
+    </dialog>
+  );
+}

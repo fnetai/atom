@@ -21,6 +21,7 @@ import { scrollKeys } from "../panes";
 import { Home } from "./home";
 import "./shell.css";
 import askRowCss from "./ask-row.css" with { type: "file" };
+import actionMenuCss from "../ui/action-menu.css" with { type: "file" };
 import doorCss from "../ui/door.css" with { type: "file" };
 import formControlsCss from "../ui/form-controls.css" with { type: "file" };
 import partsCss from "../ui/parts.css" with { type: "file" };
@@ -131,7 +132,7 @@ const SignIn = lazyView<ComponentProps<typeof import("./sign-in").SignIn>>(() =>
 const Welcome = lazyView<ComponentProps<typeof import("./welcome").Welcome>>(() => import("./welcome").then(m => m.Welcome), [doorCss], "unreached");
 const Approve = lazyView(() => import("./approve").then(m => m.Approve), [doorCss, proofFieldsCss], "unreached");
 const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [sheetCss, formControlsCss, waitingCss, askRowCss]);
-const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [sheetCss, formControlsCss, partsCss, atomsCss, atomsViewsCss, atomsMenuCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss]);
+const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [sheetCss, formControlsCss, partsCss, actionMenuCss, atomsCss, atomsViewsCss, atomsMenuCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss]);
 const Sites = lazyView(() => import("./sites").then(m => m.Sites), [sitesCss]);
 const ActivityView = lazyView(() => import("./activity").then(m => m.default), [sheetCss, formControlsCss, partsCss, activityCss, inspectorCss, agentsCss]);
 const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [sheetCss, formControlsCss, vaultCss, proofFieldsCss]);
