@@ -12,6 +12,10 @@
   color: var(--ink);
   font-size: var(--text-body);
 }
+.consent-status > .banner,
+.consent-feedback > .banner {
+  margin: 0;
+}
 .consent-status:empty {
   display: none;
 }
