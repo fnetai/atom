@@ -1228,4 +1228,142 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
     }
   }, 60_000);
+
+  test("Chrome: UX11 ArrowDown onto an unconsented file in Explorer cancels a slow New file GET /apps?for= opening", async () => {
+    const typesRoot = (await atom!.kernel.byUrn("types"))!.id;
+    expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRoot, doc: { name: "cs.arrowwalk", type: "atom.type" } })).status).toBe(201);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "ArrowWalk", type: "atom.folder" } })).body.id as Id;
+    const unconsented = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "z-unconsented", type: "cs.arrowwalk" } })).body.id as Id;
+    await publishOutsideApp("@cs", "arrow-walk-app", "1.0.0", ["atom.get"], ["atom.get"], ["cs.arrowwalk"]);
+    const p3 = await openChrome(chrome!);
+    try {
+      await p3.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p3, ADMIN);
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await p3.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p3.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${unconsented}"]'))`), Boolean, 5000, "z-unconsented in tree");
+      await p3.evaluate(`document.querySelector('[data-tree-id="${unconsented}"]')?.click()`);
+      await waitFor(() => p3.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "unconsented notice visible");
+
+      // Hold GET /api/v1/apps?for= for the newly created file with an explicit resolver and count /open calls for it.
+      await p3.evaluate(`(() => {
+        window.__origArrowFetch = window.fetch.bind(window);
+        window.__newFileAppsStarted = false;
+        window.__newFileAppsDone = false;
+        window.__newFileOpenCalls = 0;
+        window.__newFileId = null;
+        window.__releaseNewFileApps = () => {};
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (init?.method === "POST" && url.endsWith("/api/v1/atoms")) {
+            const res = await window.__origArrowFetch(input, init);
+            try { const body = await res.clone().json(); if (body?.id) window.__newFileId = body.id; } catch {}
+            return res;
+          }
+          if (url.includes("/api/v1/apps?for=") && window.__newFileId && url.includes(window.__newFileId)) {
+            window.__newFileAppsStarted = true;
+            const held = new Promise(resolve => { window.__releaseNewFileApps = resolve; });
+            const res = await window.__origArrowFetch(input, init);
+            await held;
+            window.__newFileAppsDone = true;
+            return res;
+          }
+          if (init?.method === "POST" && url.includes("/open") && window.__newFileId && typeof init.body === "string" && init.body.includes(window.__newFileId)) {
+            window.__newFileOpenCalls++;
+          }
+          return window.__origArrowFetch(input, init);
+        };
+      })()`);
+
+      await p3.evaluate(`document.querySelector('.top-bar button[aria-label="New"]')?.click()`);
+      await waitFor(() => p3.evaluate<boolean>(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent?.trim() === "New file")`), Boolean, 4000, "New file menu item");
+      await p3.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent?.trim() === "New file")?.click()`);
+      await waitFor(() => p3.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] input'))`), Boolean, 4000, "New file sheet open");
+      await p3.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent?.trim() === "Create")?.click()`);
+      await waitFor(() => p3.evaluate<boolean>(`window.__newFileAppsStarted === true && Boolean(document.querySelector('.open-surface')) && Boolean(document.querySelector('.view-switch-btn[data-view="explorer"]'))`), Boolean, 5000, "slow GET /apps?for= started and Open surface mounted");
+
+      // Return to Explorer via view switcher so contentState remains on z-unconsented, then ArrowDown from Untitled.md onto z-unconsented.
+      expect(await p3.evaluate<boolean>(`(() => { const b = document.querySelector('.view-switch-btn[data-view="explorer"]'); b?.click(); return Boolean(b); })()`)).toBe(true);
+      await waitFor(() => p3.evaluate<boolean>(`[...document.querySelectorAll('[role="treeitem"]')].some(e => e.textContent?.includes("Untitled"))`), Boolean, 4000, "Untitled.md row in Explorer");
+      await nextFrames(p3);
+      await waitFor(() => p3.evaluate<boolean>(`(() => { const el = [...document.querySelectorAll('[role="treeitem"]')].find(e => e.textContent?.includes("Untitled")); el?.focus(); return document.activeElement === el; })()`), Boolean, 4000, "Untitled.md focused in Explorer");
+      await nextFrames(p3);
+      await p3.evaluate(`(() => { const el = [...document.querySelectorAll('[role="treeitem"]')].find(e => e.textContent?.includes("Untitled")); if (document.activeElement !== el) el?.focus(); })()`);
+      await p3.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await p3.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await waitFor(() => p3.evaluate<boolean>(`document.activeElement?.getAttribute?.("data-tree-id") === "${unconsented}"`), Boolean, 4000, "ArrowDown selected z-unconsented");
+      // timer-wait: allow Explorer's 60 ms walk debounce to fire before releasing the held /apps?for= answer
+      await Bun.sleep(150);
+      await p3.evaluate(`window.__releaseNewFileApps()`);
+      await waitFor(() => p3.evaluate<boolean>(`window.__newFileAppsDone === true`), Boolean, 5000, "slow GET /apps?for= settled");
+      // timer-wait: confirm late /apps?for= answer never opened the new file behind z-unconsented
+      await Bun.sleep(150);
+      const state = await p3.evaluate<{ openCalls: number; hasFrame: boolean; unconsentedShown: boolean }>(`({
+        openCalls: window.__newFileOpenCalls,
+        hasFrame: Boolean(document.querySelector('iframe.app-frame')),
+        unconsentedShown: Boolean(document.querySelector('.explorer-unconsented')),
+      })`);
+      expect(state).toEqual({ openCalls: 0, hasFrame: false, unconsentedShown: true });
+    } finally {
+      await p3.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("Chrome: UX11 re-selecting an unconsented file with a late /open answer keeps the question drawn instead of Loading", async () => {
+    const typesRoot = (await atom!.kernel.byUrn("types"))!.id;
+    expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRoot, doc: { name: "cs.keepask", type: "atom.type" } })).status).toBe(201);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "KeepAsk", type: "atom.folder" } })).body.id as Id;
+    const unconsented = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "keep-ask-doc", type: "cs.keepask" } })).body.id as Id;
+    const appId = await publishOutsideApp("@cs", "keep-ask-app", "1.0.0", ["atom.get"], ["atom.get"], ["cs.keepask"]);
+    const p4 = await openChrome(chrome!);
+    try {
+      await p4.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p4, ADMIN);
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await p4.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${unconsented}"]'))`), Boolean, 5000, "keep-ask-doc in tree");
+      await p4.evaluate(`document.querySelector('[data-tree-id="${unconsented}"]')?.click()`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "unconsented notice visible");
+
+      // Delay POST /api/v1/apps/<appId>/open past the 100 ms walkWaitTimer.
+      await p4.evaluate(`(() => {
+        window.__origKeepAskFetch = window.fetch.bind(window);
+        window.__keepAskOpenCount = 0;
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (init?.method === "POST" && url.includes("/api/v1/apps/${appId}/open")) {
+            window.__keepAskOpenCount++;
+            await new Promise(resolve => setTimeout(resolve, 250));
+          }
+          return window.__origKeepAskFetch(input, init);
+        };
+      })()`);
+
+      await p4.evaluate(`document.querySelector('[data-tree-id="${unconsented}"]')?.click()`);
+      // timer-wait: wait past walkWaitTimer (100 ms) while /open is still delayed (250 ms)
+      await Bun.sleep(150);
+      const mid = await p4.evaluate<{ unconsentedBtn: boolean; waiting: boolean }>(`({
+        unconsentedBtn: Boolean(document.querySelector('.explorer-unconsented button')),
+        waiting: Boolean(document.querySelector('.explorer-body .waiting, .explorer-body [aria-busy="true"]')),
+      })`);
+      expect(mid).toEqual({ unconsentedBtn: true, waiting: false });
+
+      // Press Open, then Don't allow; question stays drawn with no Loading spinner.
+      await p4.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 4000, "consent sheet open");
+      await p4.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")?.click()`);
+      await waitFor(() => p4.evaluate<boolean>(`!document.querySelector('dialog[open] .consent-title')`), Boolean, 4000, "consent sheet closed");
+      // timer-wait: confirm no late walk timer replaces the question with Loading after Don't allow
+      await Bun.sleep(200);
+      const after = await p4.evaluate<{ unconsentedBtn: boolean; waiting: boolean }>(`({
+        unconsentedBtn: Boolean(document.querySelector('.explorer-unconsented button')),
+        waiting: Boolean(document.querySelector('.explorer-body .waiting, .explorer-body [aria-busy="true"]')),
+      })`);
+      expect(after).toEqual({ unconsentedBtn: true, waiting: false });
+    } finally {
+      await p4.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
 });

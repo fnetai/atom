@@ -1147,7 +1147,12 @@ export async function openContentMode(atom: AtomSeen, mode: OpenMode, explicitAp
     }
     walkWaitTimer = setTimeout(() => {
       walkWaitTimer = null;
-      if (walkSeq === myWalk && storeGen === myStoreGen && opened.value?.atom.id !== atom.id) {
+      if (
+        walkSeq === myWalk &&
+        storeGen === myStoreGen &&
+        opened.value?.atom.id !== atom.id &&
+        !(contentState.value.kind === "unconsented" && contentState.value.atom.id === atom.id)
+      ) {
         contentState.value = { kind: "waiting", atomId: atom.id };
       }
     }, 100);
@@ -1201,9 +1206,6 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
     contentState.value = { kind: "folder", atom };
     return;
   }
-  if (!immediate && contentState.value.kind === "unconsented" && contentState.value.atom.id === atom.id) {
-    return;
-  }
   if (!readable(atom)) {
     clearWalkTimers();
     walkSeq++;
@@ -1254,7 +1256,13 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
       }
       walkWaitTimer = setTimeout(() => {
         walkWaitTimer = null;
-        if (walkSeq === myWalk && storeGen === myStoreGen && chosenId.value === atom.id && opened.value?.atom.id !== atom.id) {
+        if (
+          walkSeq === myWalk &&
+          storeGen === myStoreGen &&
+          chosenId.value === atom.id &&
+          opened.value?.atom.id !== atom.id &&
+          !(contentState.value.kind === "unconsented" && contentState.value.atom.id === atom.id)
+        ) {
           contentState.value = { kind: "waiting", atomId: atom.id };
         }
       }, 100);

@@ -92,7 +92,7 @@ export function isSeedRoot(atom: { urn?: string | null } | undefined): boolean {
 
 function applyPrefsData(data: PrefsPayload): void {
   showSystemAtoms.value = data.show_system_atoms === true;
-  // Never let an earlier GET or show_system_atoms PUT overwrite a newer local view/order choice.
+  // A local view or order choice wins over server GET or show_system_atoms PUT answers until reload or sign-out.
   if (viewSeq === 0) atomsView.value = parseView(data.atoms_view);
   if (orderSeq === 0) atomsOrder.value = parseOrder(data.atoms_order);
   prefsLoaded.value = true;
@@ -124,32 +124,35 @@ export async function ensurePrefs(passive = false): Promise<boolean> {
 function enqueuePrefsPatch(patch: Partial<{ atoms_view: AtomsViewMode; atoms_order: AtomsOrder }>, now: number): Promise<boolean> {
   pendingPatch = { ...pendingPatch, ...patch };
   if (prefsWriteInFlight !== null) return prefsWriteInFlight;
-  const flush = (async (): Promise<boolean> => {
+  let flush!: Promise<boolean>;
+  flush = (async (): Promise<boolean> => {
     let ok = true;
-    while (pendingPatch !== null && gen === now) {
-      const body = pendingPatch;
-      pendingPatch = null;
-      const sentViewSeq = viewSeq;
-      const sentOrderSeq = orderSeq;
-      const res = await api<PrefsPayload>("/api/v1/me/prefs", {
-        method: "PUT",
-        body,
-      });
-      if (gen !== now) return false;
-      if (res.ok && res.data !== null) {
-        if (viewSeq === sentViewSeq) atomsView.value = parseView(res.data.atoms_view);
-        if (orderSeq === sentOrderSeq) atomsOrder.value = parseOrder(res.data.atoms_order);
-        prefsLoaded.value = true;
-      } else {
-        ok = false;
+    try {
+      while (pendingPatch !== null && gen === now) {
+        const body = pendingPatch;
+        pendingPatch = null;
+        const sentViewSeq = viewSeq;
+        const sentOrderSeq = orderSeq;
+        const res = await api<PrefsPayload>("/api/v1/me/prefs", {
+          method: "PUT",
+          body,
+        });
+        if (gen !== now) return false;
+        if (res.ok && res.data !== null) {
+          if (body.atoms_view !== undefined && viewSeq === sentViewSeq) atomsView.value = parseView(res.data.atoms_view);
+          if (body.atoms_order !== undefined && orderSeq === sentOrderSeq) atomsOrder.value = parseOrder(res.data.atoms_order);
+          prefsLoaded.value = true;
+        } else {
+          ok = false;
+        }
       }
+      return ok;
+    } finally {
+      if (prefsWriteInFlight === flush) prefsWriteInFlight = null;
     }
-    return ok;
   })();
   prefsWriteInFlight = flush;
-  return flush.finally(() => {
-    if (prefsWriteInFlight === flush) prefsWriteInFlight = null;
-  });
+  return flush;
 }
 
 /** Persists `atoms_view` via serialized partial `PUT /api/v1/me/prefs`. Never writes from a phone (`!sideBar.value`). */

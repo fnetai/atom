@@ -145,7 +145,7 @@ export async function openEmbedded(
 export async function openIn(app: App, atom: AtomSeen, consent?: string, mode: OpenMode = "read"): Promise<OpenInResult> {
   const who = me.value?.id ?? null;
   if (who === null) return { kind: "replaced" };
-  // SH13: cancel any pending Explorer walk debounce so it cannot bump openSeq and swallow this explicit opening.
+  // UX11: cancel any pending Explorer walk debounce so it cannot bump openSeq and swallow this explicit opening.
   atomsStoreHooks.cancelScheduledWalk?.();
   const seq = ++openSeq;
   // Where the list it was pressed in was scrolled, before the app is drawn over it (UX5).
