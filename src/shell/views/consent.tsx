@@ -30,11 +30,16 @@ export function Consent({ app, atom, parent, mode }: { app: App; atom: AtomSeen;
   const close = () => (asking.value = null);
   const allow = (place: string, which: "atom" | "parent") => async () => {
     if (busyRef.current) return;
+    const current = asking.value;
     busyRef.current = true;
     setBusy(which);
     setFailure("");
-    const failed = await openIn(app, atom, place, mode);
-    busyRef.current = false;
+    let failed: string | null = null;
+    try {
+      failed = await openIn(app, atom, place, mode);
+    } finally {
+      busyRef.current = false;
+    }
     if (!mountedRef.current) return;
     if (failed) {
       setBusy(null);
@@ -42,7 +47,7 @@ export function Consent({ app, atom, parent, mode }: { app: App; atom: AtomSeen;
       return;
     }
     setBusy(null);
-    close();
+    if (asking.value === current) close();
   };
   return (
     <Sheet

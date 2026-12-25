@@ -422,8 +422,10 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
     })) as { identifier: string };
 
     try {
+      const watchBefore = atom.watch.watchCount;
       await page.go(`${origin}/atoms/${liveFolderId}`);
       expect(await waitUntil(async () => page.evaluate<boolean>(`window.__releaseInitial !== null`))).toBe(true);
+      expect(await waitUntil(async () => Promise.resolve(atom.watch.watchCount > watchBefore))).toBe(true);
       // Create two atoms while the initial /children fetch is held (two live notices mid-load).
       await req("POST", "/api/v1/atoms", { parent_id: liveFolderId, doc: { name: "ArrivedA.md", type: "atom.file.markdown", text: "a\n" } });
       await req("POST", "/api/v1/atoms", { parent_id: liveFolderId, doc: { name: "ArrivedB.md", type: "atom.file.markdown", text: "b\n" } });
@@ -450,8 +452,10 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
         window.__childFetches = [];
         window.__releaseInitial = null;
       })()`);
+      const watchBeforeLeft = atom.watch.watchCount;
       await page.evaluate(`history.pushState(null, "", ${JSON.stringify(`/atoms/${leftFolderId}`)}); dispatchEvent(new PopStateEvent("popstate"));`);
       expect(await waitUntil(async () => page.evaluate<boolean>(`window.__releaseInitial !== null`))).toBe(true);
+      expect(await waitUntil(async () => Promise.resolve(atom.watch.watchCount > watchBeforeLeft))).toBe(true);
       await req("POST", "/api/v1/atoms", { parent_id: leftFolderId, doc: { name: "Ignored.md", type: "atom.file.markdown", text: "x\n" } });
       // timer-wait: let WS notice land while folder load is held
       await Bun.sleep(450);
@@ -597,17 +601,20 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
         return window.__origFetch(input, init);
       };
     })()`);
-    await page.evaluate(`(() => {
+    const earlyState = await page.evaluate<{ present: boolean; text: string }>(`(async () => {
       const row = [...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("SlowSub"));
       row.querySelector(".tree-twisty")?.click();
+      await new Promise(r => requestAnimationFrame(r));
+      const el = document.querySelector(".tree-loading-row");
+      return { present: el !== null, text: el?.textContent?.trim() ?? "" };
     })()`);
+    expect(earlyState).toEqual({ present: true, text: "" });
     expect(await waitUntil(async () => page.evaluate<boolean>(`window.__treeGate !== null`))).toBe(true);
-    const earlyText = await page.evaluate<string>(`document.querySelector(".tree-loading-row")?.textContent?.trim() ?? ""`);
-    expect(earlyText).toBe("");
-    // timer-wait: wait past 100 ms Waiting threshold to verify Loading… appears for slow loads
-    await Bun.sleep(160);
-    const lateText = await page.evaluate<string>(`document.querySelector(".tree-loading-row")?.textContent?.trim() ?? ""`);
-    expect(lateText).toBe("Loading…");
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`document.querySelector(".tree-loading-row")?.textContent?.trim() === "Loading…"`),
+      ),
+    ).toBe(true);
     await page.evaluate(`window.__treeGate?.()`);
     await clearPageFetchPatch();
   }, 30_000);

@@ -1,5 +1,3 @@
-### Fixed
-
 - Agent key lists in You › Agents now use the same card layout as program keys instead of unstyled browser bullets.
 - App consent sheets now start keyboard focus on “Don’t allow”, show a busy state while granting and opening, stay open with a failure banner if opening fails, and close only on success.
 - Retryable load failures in Sites and Atoms show a failure banner with “Try again”, while `403` and `404` answers stay calm.
