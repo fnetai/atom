@@ -77,6 +77,14 @@ export function ListDetail<K extends string>({
   useEffect(() => {
     if (!wide || !wantFocus || deferFocus || activeId === null) return;
     pendingFocusListDetail.value = false;
+    const focused = document.activeElement;
+    if (
+      detailRef.current?.contains(focused) ||
+      (focused instanceof Element && focused.closest("dialog[open]") !== null) ||
+      isEditableTarget(focused)
+    ) {
+      return;
+    }
     const btn = listRef.current?.querySelector<HTMLButtonElement>(`.ld-entry[data-entry-id="${CSS.escape(activeId)}"]`);
     btn?.focus({ preventScroll: true });
   }, [wide, wantFocus, deferFocus, activeId]);

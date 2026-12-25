@@ -432,21 +432,37 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
         y: Math.round(btn.top + btn.height / 2),
       };
     })()`);
+    // Record the settled row synchronously from before click 1 so a slow event loop past
+    // INLINE_SETTLE_MS (650 ms) cannot dismiss the row before assertions inspect it.
+    await p.evaluate(`(() => {
+      window.__settledRow2 = null;
+      const host = document.querySelector('[data-home-part="waiting"]');
+      if (!host) return;
+      const obs = new MutationObserver(() => {
+        const settled = document.querySelector('[data-held-row="${moveHcs[1]}"][data-held-settled="1"]');
+        if (!settled || window.__settledRow2 !== null) return;
+        const rows = [...document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]')];
+        window.__settledRow2 = {
+          text: settled.textContent ?? "",
+          ids: rows.map(r => r.getAttribute("data-held-row")),
+          row0Top: Math.round(rows[0].getBoundingClientRect().top),
+          row1Top: Math.round(rows[1].getBoundingClientRect().top),
+          settledButtons: rows[1].querySelectorAll("button").length,
+        };
+        obs.disconnect();
+      });
+      obs.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-held-settled"] });
+    })()`);
     await mouseClickAt(beforeRow2.x, beforeRow2.y);
     // timer-wait: simulate rapid 60 ms human double-tap on row 2's Move button
     await Bun.sleep(60);
     await mouseClickAt(beforeRow2.x, beforeRow2.y);
-    expect(await p.until(`document.querySelector('[data-held-row="${moveHcs[1]}"][data-held-settled="1"]')?.textContent?.includes("Allowed.")`)).toBe(true);
-    // Settled row 2 stays pinned at index 1 (never jumps to index 0) and row 1 stays at exact same Y!
-    const whileSettledRow2 = await p.evaluate<{ ids: string[]; row0Top: number; row1Top: number; settledButtons: number }>(`(() => {
-      const rows = [...document.querySelectorAll('[data-home-part="waiting"] li[data-held-row]')];
-      return {
-        ids: rows.map(r => r.getAttribute("data-held-row")),
-        row0Top: Math.round(rows[0].getBoundingClientRect().top),
-        row1Top: Math.round(rows[1].getBoundingClientRect().top),
-        settledButtons: rows[1].querySelectorAll("button").length,
-      };
-    })()`);
+    // timer-wait: force > 650 ms stall after click to prove observer survives fast auto-dismissal
+    await Bun.sleep(1000);
+    expect(await p.until(`window.__settledRow2 !== null`)).toBe(true);
+    // Settled row 2 stayed pinned at index 1 (never jumped to index 0) and row 1 stayed at exact same Y!
+    const whileSettledRow2 = await p.evaluate<{ text: string; ids: string[]; row0Top: number; row1Top: number; settledButtons: number }>(`window.__settledRow2`);
+    expect(whileSettledRow2.text).toContain("Allowed.");
     expect(whileSettledRow2.ids[0]).toBe(moveHcs[0]);
     expect(whileSettledRow2.ids[1]).toBe(moveHcs[1]);
     expect(Math.abs(whileSettledRow2.row0Top - beforeRow2.row0Top)).toBeLessThanOrEqual(1);

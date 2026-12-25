@@ -787,9 +787,46 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
       expect(await p.until(`document.querySelector(".banner.info") === null`)).toBe(true);
       expect(await p.until(`document.activeElement?.classList?.contains("top-bar-title") === true`)).toBe(true);
 
-      // Navigate back to /settings/notifications for 3b & 4.
+      // Navigate back to /settings/notifications for 3b, 3c, & 4.
+      // 3b. Force focus onto #settings-notify-mac in a MutationObserver (runs in microtask after commit,
+      // BEFORE ListDetail's passive useEffect) and prove late reload focus never steals focus back!
+      const earlyFocusScript = await p.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__didEarlyFocus = false;
+          window.__earlyFocusStolen = null;
+          const attach = () => {
+            const obs = new MutationObserver(() => {
+              const sw = document.querySelector("#settings-notify-mac");
+              if (sw && !window.__didEarlyFocus) {
+                window.__didEarlyFocus = true;
+                sw.focus();
+                obs.disconnect();
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                  setTimeout(() => {
+                    window.__earlyFocusStolen = document.activeElement?.id ?? document.activeElement?.tagName ?? "none";
+                  }, 50);
+                }));
+              }
+            });
+            obs.observe(document.documentElement, { childList: true, subtree: true });
+          };
+          if (document.documentElement) attach();
+          else document.addEventListener("DOMContentLoaded", attach, { once: true });
+        })();`,
+      });
+      try {
+        await p.go(`${macOrigin}/settings/notifications`);
+        expect(await p.until(`window.__didEarlyFocus === true && window.__earlyFocusStolen !== null`)).toBe(true);
+        expect(await p.evaluate<string>(`window.__earlyFocusStolen`)).toBe("settings-notify-mac");
+      } finally {
+        await p.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: earlyFocusScript.identifier });
+      }
+
+      // Reload normally and wait for ListDetail's own reload focus before starting 3b keyboard flow.
       await p.go(`${macOrigin}/settings/notifications`);
-      expect(await p.until(`document.querySelector("#settings-notify-mac") !== null`)).toBe(true);
+      expect(
+        await p.until(`document.querySelector("#settings-notify-mac") !== null && document.activeElement?.getAttribute("data-entry-id") === "notifications"`),
+      ).toBe(true);
 
       // 3b. #188: Toggle switch ON when macOS helper fails `request` -> stays aria-checked="false",
       // displays plain-English error under #settings-notify-mac-error, and keeps focus on #settings-notify-mac!

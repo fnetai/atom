@@ -1,0 +1,1 @@
+- Settings and You no longer pull keyboard focus back to the sidebar when late reload focus arrives after a person has already moved into the detail pane, a dialog, or a text field.
