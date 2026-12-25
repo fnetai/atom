@@ -917,6 +917,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => pOut.evaluate<boolean>(`window.__openRelease !== null`), Boolean, 5000, "signout POST /open held");
       const guardForSignOut = await pOut.evaluate<string>(`window.__origF("/api/v1/me").then(r => r.json()).then(d => d.guard ?? "")`);
       expect((await pOut.evaluate<number>(`window.__origF("/api/v1/sign-out", { method: "POST", headers: { "x-atom-guard": ${JSON.stringify(guardForSignOut)} } }).then(r => r.status)`)).valueOf()).toBe(200);
+      await waitFor(() => pOut.evaluate<boolean>(`Boolean(document.querySelector(".sign-in"))`), Boolean, 5000, "shell signed out after POST /api/v1/sign-out");
       await pOut.evaluate(`window.__openRelease(); window.__openRelease = null;`);
       await nextFrames(pOut);
       expect(await pOut.evaluate<number>(`window.__keepHits`)).toBe(0);
