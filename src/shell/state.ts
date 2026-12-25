@@ -241,6 +241,7 @@ export interface AtomsStoreHooks {
   onReadRevision?: (atom: AtomSeen) => void;
   onEmbeddedGone?: (atom: AtomSeen) => void;
   onEmbeddedAppRevoked?: (atom: AtomSeen, message: string) => void;
+  cancelScheduledWalk?: () => void;
 }
 export const atomsStoreHooks: AtomsStoreHooks = {};
 

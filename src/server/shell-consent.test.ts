@@ -381,6 +381,35 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     await p.go(`${origin}/atoms/${srcFolder}`);
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${doc}"]'))`), Boolean, 5000, "consent-doc listed");
 
+    // Deterministic CI regression check (#314 macOS queue failure):
+    // delay POST /open by 120 ms, click unconsented row in Explorer, and immediately click
+    // `.explorer-unconsented button` before the background walk finishes.
+    await p.evaluate(`document.querySelector('[data-live-id="${doc}"]')?.click()`);
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "unconsented prompt mounted");
+    await p.evaluate(`(() => {
+      window.__delayOpenMs = 120;
+      window.__reproOrigFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/open") && window.__delayOpenMs > 0) {
+          const ms = window.__delayOpenMs;
+          window.__delayOpenMs = 0;
+          await new Promise(resolve => setTimeout(resolve, ms));
+        }
+        return window.__reproOrigFetch(input, init);
+      };
+      document.querySelector('[data-live-id="${doc}"]')?.click();
+      document.querySelector('.explorer-unconsented button')?.click();
+    })()`);
+    try {
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 3000, "consent sheet opened despite 120 ms delayed POST /open");
+    } finally {
+      await p.evaluate(`if (window.__reproOrigFetch) window.fetch = window.__reproOrigFetch;`);
+    }
+    await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow"))`), Boolean, 3000, "Don't allow ready");
+    await p.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow")).click()`);
+    await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.consent-title')`), Boolean, 3000, "consent closed after regression check");
+
     const openSheet = async () => {
       await p.evaluate(`document.querySelector('[data-live-id="${doc}"]')?.click()`);
       await waitFor(

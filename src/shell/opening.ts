@@ -12,7 +12,7 @@ import { readable } from "./kinds";
 import { onLiveNotice } from "./live";
 import { nameOf } from "./names";
 import { scrolled } from "./panes";
-import { asking, changedWhileReading, frameLeft, markFrameInteracted, me, nextAskingRev, opened, registerFrameHooks, way, type App, type AtomSeen, type OpenMode } from "./state";
+import { asking, atomsStoreHooks, changedWhileReading, frameLeft, markFrameInteracted, me, nextAskingRev, opened, registerFrameHooks, way, type App, type AtomSeen, type OpenMode } from "./state";
 import { asWords } from "./wording";
 import { appGone, said, VIEW_GONE } from "./words";
 
@@ -145,6 +145,8 @@ export async function openEmbedded(
 export async function openIn(app: App, atom: AtomSeen, consent?: string, mode: OpenMode = "read"): Promise<OpenInResult> {
   const who = me.value?.id ?? null;
   if (who === null) return { kind: "replaced" };
+  // SH13: cancel any pending Explorer walk debounce so it cannot bump openSeq and swallow this explicit opening.
+  atomsStoreHooks.cancelScheduledWalk?.();
   const seq = ++openSeq;
   // Where the list it was pressed in was scrolled, before the app is drawn over it (UX5).
   const scroll = scrolled();

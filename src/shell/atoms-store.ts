@@ -1178,6 +1178,13 @@ export async function openContentMode(atom: AtomSeen, mode: OpenMode, explicitAp
   }
 }
 
+/** Cancels any pending or in-flight background Explorer walk open before an explicit `openIn`. */
+function cancelScheduledExplorerContent(): void {
+  clearWalkTimers();
+  walkSeq++;
+  walkTarget = null;
+}
+
 /**
  * Schedules opening `atom` in Explorer's right pane after a 60 ms rest debounce
  * (or immediately on Enter/Open/direct link). Folders and unreadable/no-app atoms never call `/open`.
@@ -1192,6 +1199,9 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
     closeOpened();
     changedWhileReading.value = null;
     contentState.value = { kind: "folder", atom };
+    return;
+  }
+  if (!immediate && contentState.value.kind === "unconsented" && contentState.value.atom.id === atom.id) {
     return;
   }
   if (!readable(atom)) {
@@ -1391,6 +1401,7 @@ export function handleReadRevisionUpdate(freshAtom: AtomSeen, confirmedSelfChang
 
 // Wire lazy hooks from `live-sync-apps.ts` into `atoms-store.ts` without eager imports in Home (SH4).
 atomsStoreHooks.onReadRevision = freshAtom => handleReadRevisionUpdate(freshAtom, true);
+atomsStoreHooks.cancelScheduledWalk = cancelScheduledExplorerContent;
 atomsStoreHooks.onEmbeddedGone = atom => {
   clearReadReloadTimer();
   const parentId = atom.parent_id ?? way.value.at(-1)?.id ?? null;
