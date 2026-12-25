@@ -263,8 +263,9 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: tg.body.frame })).status).toBe(200);
     expect(await consentsOf(adminCookie, appGone)).toEqual([]);
 
-    // 12. (A1) DELETE /api/v1/me/apps/<id> ends outside-app openings across user's sessions,
-    // prevents keep from writing consent, leaves other users'/apps'/built-ins' openings standing,
+    // 12. SH15: DELETE /api/v1/me/apps/<id> ends outside-app tokens and frame keys across user's sessions,
+    // prevents keep from writing consent, leaves other users'/apps' openings standing,
+    // drops built-in pending_consent while keeping built-in openings,
     // and PUT { default_for: [] } ends nothing.
     const revokeApp = await publishOutsideApp("@cs", "revoke-open", "1.0.0", ["atom.get", "atom.edit"]);
     const otherApp = await publishOutsideApp("@cs", "other-keep", "1.0.0", ["atom.get"]);
@@ -279,16 +280,17 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     expect((await adminAsk("PUT", `/api/v1/me/apps/${revokeApp}`, { default_for: [] })).status).toBe(200);
     expect((await apiReq("GET", `/api/v1/atoms/${doc}`, { bearer: adminOpen.body.token, origin: "null" })).status).toBe(200);
 
-    // Built-in app opening stays untouched on DELETE /api/v1/me/apps/<builtin-id>.
-    const builtinList = (await adminAsk("GET", "/api/v1/apps")).body.apps as Array<{ id: Id; builtin?: boolean }>;
-    const builtinText = builtinList.find(a => a.builtin === true);
-    expect(builtinText).toBeDefined();
+    // SH15 + C3 + A4: built-in app opening stays 200 on DELETE /api/v1/me/apps/<builtin-id>, while pending_consent is dropped.
+    const builtinList = (await adminAsk("GET", "/api/v1/apps")).body.apps as Array<{ id: Id; builtin?: boolean; opens: string[]; grants: string[] }>;
+    const builtinMd = builtinList.find(a => a.builtin === true && a.opens.includes("atom.file.markdown"));
+    expect(builtinMd).toBeDefined();
     const mdDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folderB, doc: { name: "bi-note.md", type: "atom.file.markdown", text: "hi" } })).body.id as Id;
-    const biOpen = await adminAsk("POST", `/api/v1/apps/${builtinText!.id}/open`, { atom: mdDoc, mode: "read" });
-    if (biOpen.status === 200) {
-      expect((await adminAsk("DELETE", `/api/v1/me/apps/${builtinText!.id}`)).status).toBe(200);
-      expect((await apiReq("GET", `/api/v1/atoms/${mdDoc}`, { bearer: biOpen.body.token, origin: "null" })).status).toBe(200);
-    }
+    const biOpen = await adminAsk("POST", `/api/v1/apps/${builtinMd!.id}/open`, { atom: mdDoc, consent: mdDoc, grants: builtinMd!.grants });
+    expect(biOpen.status).toBe(200);
+    expect((await adminAsk("DELETE", `/api/v1/me/apps/${builtinMd!.id}`)).status).toBe(200);
+    expect((await apiReq("GET", `/api/v1/atoms/${mdDoc}`, { bearer: biOpen.body.token, origin: "null" })).status).toBe(200);
+    expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: biOpen.body.frame })).status).toBe(200);
+    expect(await consentsOf(adminCookie, builtinMd!.id)).toEqual([]);
 
     // DELETE outside app ends both of admin's openings (tokens get 401 without Origin: null, 403 with Origin: null) and keep writes NO consent.
     expect((await adminAsk("DELETE", `/api/v1/me/apps/${revokeApp}`)).status).toBe(200);
@@ -301,6 +303,52 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     // Another app's opening and another user's opening still stand!
     expect((await apiReq("GET", `/api/v1/atoms/${doc}`, { bearer: otherAppOpen.body.token, origin: "null" })).status).toBe(200);
     expect((await apiReq("GET", `/api/v1/atoms/${aliceDoc}`, { bearer: aliceOpen.body.token, origin: "null" })).status).toBe(200);
+
+    // 12b. SH15 + A4 + C1: DELETE /api/v1/me/apps/<entryId> with two versions (one let by a switched-off admin)
+    // takes back EVERY app: mark's consent and ends every standing version's tokens and frame keys.
+    const ADMIN2 = { name: "admin2@atom.test", password: "the second admin consent password" };
+    const usersRoot = (await atom!.kernel.byUrn("users"))!.id;
+    const admin2Created = await adminAsk("POST", "/api/v1/atoms", { parent_id: usersRoot, doc: { name: ADMIN2.name, type: "atom.user" } });
+    expect(admin2Created.status).toBe(201);
+    const admin2Id = admin2Created.body.id as Id;
+    expect((await adminAsk("PUT", `/api/v1/users/${admin2Id}/password`, { password: ADMIN2.password, current: ADMIN.password })).status).toBe(200);
+    const adminMembers = (await atom!.kernel.byUrn("group/administrators/members"))!;
+    await atom!.kernel.create({ parent_id: adminMembers.id, doc: { name: admin2Id, type: "atom.group.member" } });
+    const admin2Sess = await signInSession(ADMIN2);
+    const admin2Ask = (method: string, path: string, body?: unknown, raw?: Uint8Array) =>
+      apiReq(method, path, { cookie: admin2Sess.cookie, guard: method === "GET" ? undefined : admin2Sess.guard, body, raw });
+
+    const sentTwo = archive([{ path: `package/${ENTRY}`, content: MODULE }]);
+    expect((await adminAsk("PUT", `/api/v1/registry/@cs/two-ver/files/${sentTwo.digest}`, undefined, sentTwo.bytes)).status).toBeLessThan(202);
+    for (const ver of ["1.0.0", "2.0.0"]) {
+      expect((await adminAsk("PUT", `/api/v1/registry/@cs/two-ver/${ver}`, { kind: "fnet.flow", doc: { app: { entry: ENTRY, opens: ["atom"], asks: ["atom.get"] } }, files: { build: sentTwo.digest } })).status).toBe(201);
+    }
+    expect((await admin2Ask("PUT", "/api/v1/registry/@cs/two-ver/1.0.0/app", { app: true, opens: ["atom"], grants: ["atom.get"], current: ADMIN2.password })).status).toBe(200);
+    expect((await adminAsk("PUT", "/api/v1/registry/@cs/two-ver/2.0.0/app", { app: true, opens: ["atom"], grants: ["atom.get"], current: ADMIN.password })).status).toBe(200);
+    const allNow = (await adminAsk("GET", "/api/v1/apps")).body.apps as Array<{ id: Id; entry: Id; scope: string; name: string; version: string }>;
+    const tv1 = allNow.find(a => a.scope === "@cs" && a.name === "two-ver" && a.version === "1.0.0")!;
+    const tv2 = allNow.find(a => a.scope === "@cs" && a.name === "two-ver" && a.version === "2.0.0")!;
+    expect(tv1.entry).toBe(tv2.entry);
+
+    const o1 = await adminAsk("POST", `/api/v1/apps/${tv1.id}/open`, { atom: doc, mode: "read", consent: doc, grants: ["atom.get"] });
+    const o2 = await adminAsk("POST", `/api/v1/apps/${tv2.id}/open`, { atom: doc, mode: "read", consent: doc, grants: ["atom.get"] });
+    expect([o1.status, o2.status]).toEqual([200, 200]);
+    expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: o1.body.frame })).status).toBe(200);
+    expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: o2.body.frame })).status).toBe(200);
+    expect((await consentsOf(adminCookie, tv1.id)).length).toBe(1);
+    expect((await consentsOf(adminCookie, tv2.id)).length).toBe(1);
+
+    // Switch admin2 off so 1.0.0's mark no longer stands (appsOfEntry omits it).
+    const admin2Atom = (await adminAsk("GET", `/api/v1/atoms/${admin2Id}`)).body;
+    expect((await adminAsk("PATCH", `/api/v1/atoms/${admin2Id}`, { doc: { name: ADMIN2.name, type: "atom.user", off: true }, version: admin2Atom.version })).status).toBe(200);
+
+    // DELETE by entry id (as Settings Stop allowing sends) takes back BOTH consents and ends 2.0.0's token & frame key!
+    expect((await adminAsk("DELETE", `/api/v1/me/apps/${tv2.entry}`)).status).toBe(200);
+    expect(await consentsOf(adminCookie, tv1.id)).toEqual([]);
+    expect(await consentsOf(adminCookie, tv2.id)).toEqual([]);
+    expect((await apiReq("GET", `/api/v1/atoms/${doc}`, { bearer: o2.body.token })).status).toBe(401);
+    expect((await apiReq("GET", `/api/v1/atoms/${doc}`, { bearer: o2.body.token, origin: "null" })).status).toBe(403);
+    expect((await apiReq("GET", o2.body.frame, { cookie: adminCookie })).status).toBe(404);
 
     // 13. (C) keepFrameConsent refuses an expired token (tokenEndedAt check) and writes NO consent.
     const expApp = await publishOutsideApp("@cs", "exp-keep", "1.0.0", ["atom.get"]);
@@ -370,23 +418,32 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
 
     await openSheet();
 
-    // 1. (B5) Folder note wording & computed styling (body size + ink colour, never caption/soft).
-    const folderStyle = await p.evaluate<{ text: string; noteSize: string; copySize: string; noteColor: string; copyColor: string }>(`(() => {
+    // 1. (B5, B7) Folder note wording & computed styling (body size + ink colour, never caption/soft) + "and" before last grant.
+    const folderStyle = await p.evaluate<{ text: string; copyText: string; noteSize: string; copySize: string; noteColor: string; copyColor: string }>(`(() => {
       const note = document.querySelector('.consent-folder-note');
       const copy = document.querySelector('.consent-copy');
       const ns = getComputedStyle(note);
       const cs = getComputedStyle(copy);
-      return { text: note?.textContent ?? "", noteSize: ns.fontSize, copySize: cs.fontSize, noteColor: ns.color, copyColor: cs.color };
+      return { text: note?.textContent ?? "", copyText: copy?.textContent ?? "", noteSize: ns.fontSize, copySize: cs.fontSize, noteColor: ns.color, copyColor: cs.color };
     })()`);
     expect(folderStyle.text).toBe("“Allow in MoveSrc” lets it do this with everything in that folder, now and later.");
+    expect(folderStyle.copyText).toBe("It may read it and change it, and reach what lies below it.");
     expect(folderStyle.noteSize).toBe(folderStyle.copySize);
     expect(folderStyle.noteColor).toBe(folderStyle.copyColor);
 
-    // 1b. (B4) Single live status region mounted from first render (empty at first, no nested role="status").
-    expect(await p.evaluate<{ exists: boolean; role: string | null; text: string; nested: number }>(`(() => {
+    // 1b. (B2) Single live status region mounted and exposed in the accessibility tree BEFORE any words arrive!
+    expect(await p.evaluate<{ exists: boolean; role: string | null; text: string; nested: number; display: string }>(`(() => {
       const el = document.querySelector('.consent-status');
-      return { exists: Boolean(el), role: el?.getAttribute('role') ?? null, text: el?.textContent ?? "", nested: el ? el.querySelectorAll('[role="status"]').length : -1 };
-    })()`)).toEqual({ exists: true, role: "status", text: "", nested: 0 });
+      return {
+        exists: Boolean(el),
+        role: el?.getAttribute('role') ?? null,
+        text: el?.textContent ?? "",
+        nested: el ? el.querySelectorAll('[role="status"]').length : -1,
+        display: el ? getComputedStyle(el).display : "none",
+      };
+    })()`)).toEqual({ exists: true, role: "status", text: "", nested: 0, display: "block" });
+    const axBefore = await p.send("Accessibility.getFullAXTree");
+    expect((axBefore.nodes as any[]).some(n => !n.ignored && n.role?.value === "status")).toBe(true);
 
     // 1c. (B3) Wide-screen (1280x800) buttons stay on ONE row (same top).
     const rowTops = await p.evaluate<number[]>(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].map(b => Math.round(b.getBoundingClientRect().top))`);
@@ -476,6 +533,23 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     expect(Math.abs(busyRects.denyTop - beforeRects.denyTop)).toBeLessThanOrEqual(1);
     expect(Math.abs(busyRects.denyLeft - beforeRects.denyLeft)).toBeLessThanOrEqual(1);
 
+    // (B1) Busy button keeps its accessible name ("Allow") in the accessibility tree!
+    const axBusy = await p.send("Accessibility.getFullAXTree");
+    expect((axBusy.nodes as any[]).some(n => !n.ignored && n.role?.value === "button" && n.name?.value === "Allow")).toBe(true);
+
+    // (B4) Under prefers-reduced-motion: reduce, no spinner is drawn and label stays visible at reduced opacity.
+    await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await nextFrames(p);
+    const reduced = await p.evaluate<{ spinnerDisplay: string; labelOpacity: string }>(`(() => {
+      const sp = document.querySelector('dialog[open] .sheet-actions .spinner');
+      const lb = ${consentBtn("Allow")}.querySelector('.button-label');
+      return { spinnerDisplay: sp ? getComputedStyle(sp).display : "none", labelOpacity: lb ? getComputedStyle(lb).opacity : "0" };
+    })()`);
+    expect(reduced.spinnerDisplay).toBe("none");
+    expect(Number(reduced.labelOpacity)).toBeGreaterThan(0);
+    expect(Number(reduced.labelOpacity)).toBeLessThan(1);
+    await p.send("Emulation.setEmulatedMedia", { features: [] });
+
     // Refuse via button while busy -> closes immediately; releasing late response calls /leave and never /keep.
     await p.evaluate(`${consentBtn("Don’t allow")}.click()`);
     await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.consent-title')`), Boolean, 3000, "closed during held POST");
@@ -506,39 +580,49 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     await waitFor(() => p.evaluate<number>(`window.__leaveCalls`), n => n >= 1, 5000, "scrim late frame passed to /leave");
     expect(await consentsOf(adminCookie, appId)).toEqual([]);
 
-    // 4. (B3, B6) Failure banner keeps buttons stationary at 1280x800, 390x844, AND 844x390 (fitting inside viewport!), aligned with copy.
+    // 4. (B3, B6) Failure banner: 0 px shift on 390x844 phone; elsewhere no Allow or Don't allow lands where another button was pressed; aligned with copy.
     await openSheet();
     await waitAllowEnabled();
     for (const [w, h, mob] of [[1280, 800, false], [390, 844, true], [844, 390, true]] as const) {
       await p.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: mob });
       await nextFrames(p);
       await waitAllowEnabled();
-      const pre = await p.evaluate<{ allowTop: number; allowLeft: number }>(`(() => {
-        const a = ${consentBtn("Allow")}.getBoundingClientRect();
-        return { allowTop: Math.round(a.top), allowLeft: Math.round(a.left) };
+      const pre = await p.evaluate<{ allow: { top: number; left: number; bottom: number; right: number }; deny: { top: number; left: number; bottom: number; right: number }; allowParent: { top: number; left: number; bottom: number; right: number } | null }>(`(() => {
+        const box = el => { if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, left: r.left, bottom: r.bottom, right: r.right }; };
+        const btns = [...document.querySelectorAll('dialog[open] .sheet-actions button')];
+        return { allow: box(btns.find(x => x.textContent === "Allow")), deny: box(btns.find(x => x.textContent === "Don’t allow")), allowParent: box(btns.find(x => x.textContent?.startsWith("Allow in"))) };
       })()`);
       await p.evaluate(`window.__failPostOpenStatus = 0; ${consentBtn("Allow")}.click();`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.sheet-body .banner.failure'))`), Boolean, 5000, `failure Banner at ${w}x${h}`);
       await nextFrames(p);
-      const after = await p.evaluate<{ allowTop: number; allowLeft: number; bannerLeft: number; copyLeft: number; bannerH: number; feedbackH: number; sheetBottom: number; bannerVisible: boolean }>(`(() => {
+      const after = await p.evaluate<{ allowTop: number; allowLeft: number; denyTop: number; denyLeft: number; bannerLeft: number; copyLeft: number; sheetBottom: number; bannerVisible: boolean; hitAtOldAllow: string; hitAtOldDeny: string }>(`(() => {
         const a = ${consentBtn("Allow")}.getBoundingClientRect();
+        const d = ${consentBtn("Don’t allow")}.getBoundingClientRect();
         const b = document.querySelector('.sheet-body .banner.failure').getBoundingClientRect();
-        const f = document.querySelector('.consent-feedback').getBoundingClientRect();
         const c = document.querySelector('.consent-copy').getBoundingClientRect();
         const s = document.querySelector('dialog[open] .sheet').getBoundingClientRect();
+        const hit = (x, y) => document.elementFromPoint(x, y)?.closest('button')?.textContent ?? "";
         return {
           allowTop: Math.round(a.top),
           allowLeft: Math.round(a.left),
+          denyTop: Math.round(d.top),
+          denyLeft: Math.round(d.left),
           bannerLeft: Math.round(b.left),
           copyLeft: Math.round(c.left),
-          bannerH: Math.round(b.height),
-          feedbackH: Math.round(f.height),
           sheetBottom: Math.round(s.bottom),
           bannerVisible: b.height > 0 && b.bottom <= document.querySelector('.sheet-body').getBoundingClientRect().bottom + 2,
+          hitAtOldAllow: hit((${JSON.stringify(pre)}.allow.left + ${JSON.stringify(pre)}.allow.right) / 2, (${JSON.stringify(pre)}.allow.top + ${JSON.stringify(pre)}.allow.bottom) / 2),
+          hitAtOldDeny: hit((${JSON.stringify(pre)}.deny.left + ${JSON.stringify(pre)}.deny.right) / 2, (${JSON.stringify(pre)}.deny.top + ${JSON.stringify(pre)}.deny.bottom) / 2),
         };
       })()`);
-      expect(Math.abs(after.allowTop - pre.allowTop)).toBeLessThanOrEqual(1);
-      expect(Math.abs(after.allowLeft - pre.allowLeft)).toBeLessThanOrEqual(1);
+      if (w === 390 && h === 844) {
+        expect(Math.abs(after.allowTop - Math.round(pre.allow.top))).toBeLessThanOrEqual(1);
+        expect(Math.abs(after.allowLeft - Math.round(pre.allow.left))).toBeLessThanOrEqual(1);
+      } else {
+        // Neither Allow nor Don't allow may end up where another button was pressed.
+        expect(["", "Allow"]).toContain(after.hitAtOldAllow);
+        expect(["", "Don’t allow"]).toContain(after.hitAtOldDeny);
+      }
       expect(Math.abs(after.bannerLeft - after.copyLeft)).toBeLessThanOrEqual(1);
       if (h === 390) {
         expect(after.sheetBottom).toBeLessThanOrEqual(390);
@@ -605,7 +689,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     );
     expect(JSON.parse(c5).status).toContain("It now also asks to remove things in it.");
 
-    // 5d. (A4) Pointer press bound to question: pointerdown on Allow -> live grant change -> wait > 500 ms -> pointerup/click ignored!
+    // 5d. (A3) Pointer press bound to question: held mouse AND held touch clicks are refused after 500 ms guard;
+    // empty pointerType click (keyboard / synthetic) passes after 500 ms guard without pointerdown!
     await waitAllowEnabled();
     await p.evaluate(`(() => {
       window.__openHits = 0;
@@ -615,9 +700,9 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         if (url.includes("/open")) window.__openHits++;
         return prev(input, init);
       };
-      ${consentBtn("Allow")}.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+      ${consentBtn("Allow")}.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "mouse" }));
     })()`);
-    // Trigger live grant change (widen to match server or narrow first so live event fires!)
+    // Trigger live grant change (narrow first so live event fires!)
     expect((await adminAsk("PUT", "/api/v1/registry/@cs/ui-app/1.0.0/app", { app: true, opens: ["cs.ui"], grants: ["atom.get"], current: ADMIN.password })).status).toBe(200);
     await waitFor(
       () => p.evaluate<string>(`document.querySelector('.consent-copy')?.textContent ?? ""`),
@@ -625,12 +710,15 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       5000,
       "live narrow applied after pointerdown",
     );
+    // (B6) Old failure banner from step 5b was cleared automatically when the question changed!
+    expect(await p.evaluate<boolean>(`!document.querySelector('.sheet-body .banner.failure')`)).toBe(true);
     await waitAllowEnabled();
-    await p.evaluate(`${consentBtn("Allow")}.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }))`);
+    // Held mouse click -> refused (0 /open).
+    await p.evaluate(`${consentBtn("Allow")}.dispatchEvent(new PointerEvent("click", { bubbles: true, cancelable: true, pointerType: "mouse", detail: 1 }))`);
     await nextFrames(p);
     expect(await p.evaluate<number>(`window.__openHits`)).toBe(0);
-
-    // 5e. (A6) Live widen shows "It now also asks to …", then live narrow clears line AND re-arms 500 ms guard!
+    // Held touch click (pointerdown on old rev -> question widens -> click) -> refused (0 /open).
+    await p.evaluate(`${consentBtn("Allow")}.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch" }))`);
     expect((await adminAsk("PUT", "/api/v1/registry/@cs/ui-app/1.0.0/app", { app: true, opens: ["cs.ui"], grants: ["atom.get", "atom.delete"], current: ADMIN.password })).status).toBe(200);
     await waitFor(
       () => p.evaluate<string>(`document.querySelector('.consent-status')?.textContent ?? ""`),
@@ -639,18 +727,46 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       "live widen line shown",
     );
     await waitAllowEnabled();
-    // Focus Allow before narrowing so B4 focus-move check is verified too!
+    await p.evaluate(`${consentBtn("Allow")}.dispatchEvent(new PointerEvent("click", { bubbles: true, cancelable: true, pointerType: "touch", detail: 1 }))`);
+    await nextFrames(p);
+    expect(await p.evaluate<number>(`window.__openHits`)).toBe(0);
+
+    // 5e. (B8) Grants grew AND then item moves -> says BOTH, grants first!
+    expect((await adminAsk("POST", `/api/v1/atoms/${doc}/move`, { parent_id: dstFolder })).status).toBe(200);
+    await waitFor(
+      () => p.evaluate<string>(`document.querySelector('.consent-status')?.textContent ?? ""`),
+      t => t === "It now also asks to remove things in it. It moved to “MoveDst”.",
+      5000,
+      "both grant growth and move announced with grants first",
+    );
+    // Move back to srcFolder before narrowing test.
+    await waitAllowEnabled();
+    expect((await adminAsk("POST", `/api/v1/atoms/${doc}/move`, { parent_id: srcFolder })).status).toBe(200);
+    await waitFor(
+      () => p.evaluate<string>(`document.querySelector('.consent-folder-note')?.textContent ?? ""`),
+      t => t.includes("MoveSrc"),
+      5000,
+      "moved back to MoveSrc",
+    );
+
+    // 5f. (A6) Live narrow clears "It now also asks to …" AND re-arms 500 ms guard + B4 focus move!
+    await waitAllowEnabled();
     await p.evaluate(`${consentBtn("Allow")}.focus()`);
     expect((await adminAsk("PUT", "/api/v1/registry/@cs/ui-app/1.0.0/app", { app: true, opens: ["cs.ui"], grants: ["atom.get"], current: ADMIN.password })).status).toBe(200);
     await waitFor(
       () => p.evaluate<string>(`document.querySelector('.consent-status')?.textContent ?? ""`),
-      t => t === "",
+      t => !t.includes("It now also asks to"),
       5000,
-      "live narrow clears status line",
+      "live narrow clears grant-growth text",
     );
     expect(await p.evaluate<boolean>(`${consentBtn("Allow")}.disabled`)).toBe(true);
-    // (B4) Focus moved from Allow to Don't allow (never body)!
     expect(await p.evaluate<string>(`document.activeElement?.textContent ?? ""`)).toBe("Don’t allow");
+
+    // 5g. (A3) Synthetic click with pointerType: "" (no pointerdown) and detail: 1 PASSES after 500 ms guard!
+    await waitAllowEnabled();
+    await p.evaluate(`window.__openHits = 0; window.__failPostOpenStatus = 0; ${consentBtn("Allow")}.dispatchEvent(new PointerEvent("click", { bubbles: true, cancelable: true, pointerType: "", detail: 1 }));`);
+    await waitFor(() => p.evaluate<number>(`window.__openHits`), n => n >= 1, 3000, "empty pointerType click fired /open");
+    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.sheet-body .banner.failure'))`), Boolean, 3000, "failure banner after synthetic click");
 
     // 5f. (A5) Live rename of atom AND live rename of parent re-arm the 500 ms Allow guard!
     await waitAllowEnabled();
@@ -856,8 +972,13 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await pEdit.close();
     }
 
-    // 2b. (A3) Hung keep (never resolves) -> Edit proceeds after ~3 s bound instead of hanging forever!
-    const docHung = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "hung-doc", type: "cs.tab" } })).body.id as Id;
+    // 2b. A1 (round 2): ONLY the first keep hangs -> Edit proceeds after ~3 s, Allow again runs the second keep cleanly (1 consent on record)!
+    const typesRootKeep = (await atom!.kernel.byUrn("types"))!.id;
+    expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRootKeep, doc: { name: "cs.hung", type: "atom.type" } })).status).toBe(201);
+    expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRootKeep, doc: { name: "cs.lastwins", type: "atom.type" } })).status).toBe(201);
+    const docHung = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "hung-doc", type: "cs.hung" } })).body.id as Id;
+    const appHung = await publishOutsideApp("@cs", "hung-keep-app", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["cs.hung"]);
+    const docHung2 = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "hung-doc-2", type: "cs.lastwins" } })).body.id as Id;
     const pHung = await openChrome(chrome!);
     try {
       await pHung.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -866,27 +987,67 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => pHung.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${docHung}"]'))`), Boolean, 5000, "hung-doc listed");
       await pHung.evaluate(`(() => {
         window.__origF = window.fetch.bind(window);
-        window.__hungKeep = false;
+        window.__keepCount = 0;
         window.fetch = async (input, init) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           if (url.includes("/api/v1/apps/keep")) {
-            window.__hungKeep = true;
-            await new Promise(() => {});
+            window.__keepCount++;
+            if (window.__keepCount === 1) await new Promise(() => {});
           }
           return window.__origF(input, init);
         };
       })()`);
-      await openAppConsent(pHung, docHung, "Tab close app");
+      await openAppConsent(pHung, docHung, "Hung keep app");
       await pHung.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow")).click()`);
-      await waitFor(() => pHung.evaluate<boolean>(`Boolean(window.__hungKeep && [...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit shown while keep hung");
+      await waitFor(() => pHung.evaluate<boolean>(`Boolean(window.__keepCount === 1 && [...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit shown while first keep hung");
       await pHung.evaluate(`([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")).click()`);
-      // docHung has no consent on record, so after the ~3 s bound Edit proceeds to POST /open and re-opens the Consent sheet!
       const t0 = Date.now();
       await waitFor(() => pHung.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 6000, "Edit proceeded after ~3 s bound on hung keep");
       expect(Date.now() - t0).toBeGreaterThanOrEqual(2400);
+      await waitFor(() => pHung.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow" && !x.disabled))`), Boolean, 4000, "Allow enabled for second attempt");
+      await pHung.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow")).click()`);
+      await waitFor(() => consentsOf(adminCookie, appHung).then(cs => cs.length === 1), Boolean, 6000, "second keep recorded 1 consent without waiting on hung first keep");
     } finally {
       await pHung.close();
       await adminAsk("DELETE", `/api/v1/atoms/${docHung}`);
+    }
+
+    // 2c. A2 (round 2): first keep held, Edit re-asks after 3 s, Don't allow abandons & leaves the held keep -> 0 consents when released!
+    const appLastWins = await publishOutsideApp("@cs", "last-wins-app", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["cs.lastwins"]);
+    const pLast = await openChrome(chrome!);
+    try {
+      await pLast.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(pLast, ADMIN);
+      await pLast.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => pLast.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${docHung2}"]'))`), Boolean, 5000, "hung-doc-2 listed");
+      await pLast.evaluate(`(() => {
+        window.__origF = window.fetch.bind(window);
+        window.__heldKeepRelease = null;
+        window.__leftFrames = [];
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes("/api/v1/apps/leave")) {
+            try { window.__leftFrames.push(JSON.parse(init?.body ?? "{}").frame ?? ""); } catch {}
+          }
+          if (url.includes("/api/v1/apps/keep")) {
+            await new Promise(resolve => { window.__heldKeepRelease = resolve; });
+          }
+          return window.__origF(input, init);
+        };
+      })()`);
+      await openAppConsent(pLast, docHung2, "Last wins app");
+      await pLast.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow")).click()`);
+      await waitFor(() => pLast.evaluate<boolean>(`Boolean(window.__heldKeepRelease !== null && [...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit shown while keep held");
+      await pLast.evaluate(`([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")).click()`);
+      await waitFor(() => pLast.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 6000, "Consent re-opened after 3 s");
+      await pLast.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow")).click()`);
+      await waitFor(() => pLast.evaluate<number>(`window.__leftFrames.length`), n => n >= 1, 3000, "leave sent for abandoned in-flight keep frame");
+      await pLast.evaluate(`window.__heldKeepRelease(); window.__heldKeepRelease = null;`);
+      await nextFrames(pLast);
+      expect(await consentsOf(adminCookie, appLastWins)).toEqual([]);
+    } finally {
+      await pLast.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${docHung2}`);
     }
 
     // 3. (C) Real POST /api/v1/sign-out while consent POST /open is in flight drops late frame and records zero consent!
@@ -972,7 +1133,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     }
   }, 60_000);
 
-  test("Chrome: (A1) outside app open in second tab after DELETE /me/apps/<id>", async () => {
+  test("Chrome: SH15 outside app open in second tab after DELETE /me/apps/<id>", async () => {
     const typesRoot = (await atom!.kernel.byUrn("types"))!.id;
     expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRoot, doc: { name: "cs.tab2rev", type: "atom.type" } })).status).toBe(201);
     const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "SecondTabRev", type: "atom.folder" } })).body.id as Id;
@@ -984,6 +1145,18 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await browserSignIn(p2, ADMIN);
       await p2.go(`${origin}/atoms/${folder}`);
       await waitFor(() => p2.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${doc}"]'))`), Boolean, 5000, "rev-doc listed");
+      await p2.evaluate(`(() => {
+        window.__origTab2Fetch = window.fetch.bind(window);
+        window.__tab2Open = null;
+        window.fetch = async (input, init) => {
+          const res = await window.__origTab2Fetch(input, init);
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes("/api/v1/apps/${appId}/open") && res.ok) {
+            try { window.__tab2Open = await res.clone().json(); } catch {}
+          }
+          return res;
+        };
+      })()`);
       await p2.evaluate(`document.querySelector('[data-live-id="${doc}"]')?.click()`);
       await waitFor(
         () => p2.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button') || [...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open in") || b.textContent?.includes("Open with")))`),
@@ -1005,18 +1178,21 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       }
       await waitFor(() => p2.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow" && !x.disabled))`), Boolean, 4000, "Allow enabled");
       await p2.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow")).click()`);
-      await waitFor(() => p2.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 5000, "second tab iframe open");
+      await waitFor(() => p2.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame') && window.__tab2Open?.token)`), Boolean, 5000, "second tab iframe open");
+      const opened = await p2.evaluate<{ token: string; frame: string }>(`({ token: window.__tab2Open.token, frame: window.__tab2Open.frame })`);
       await waitFor(() => consentsOf(adminCookie, appId).then(cs => cs.length === 1), Boolean, 5000, "consent recorded before DELETE");
       expect((await adminAsk("DELETE", `/api/v1/me/apps/${appId}`)).status).toBe(200);
       // timer-wait: give any live notice time to settle before observing what the second tab shows
       await Bun.sleep(400);
-      const after = await p2.evaluate<{ hasFrame: boolean; frameText: string; banner: string; path: string; bodyText: string }>(`({
+      // SH15 + C2: app's token is refused, frame address answers 404, and the shown window stays until reload.
+      expect((await apiReq("GET", `/api/v1/atoms/${doc}`, { bearer: opened.token })).status).toBe(401);
+      expect((await apiReq("GET", `/api/v1/atoms/${doc}`, { bearer: opened.token, origin: "null" })).status).toBe(403);
+      expect((await apiReq("GET", opened.frame, { cookie: adminCookie })).status).toBe(404);
+      const after = await p2.evaluate<{ hasFrame: boolean; path: string }>(`({
         hasFrame: Boolean(document.querySelector('iframe.app-frame')),
-        frameText: document.querySelector('.app-view')?.textContent ?? "",
-        banner: document.querySelector('.banner .banner-text')?.textContent ?? "",
         path: location.pathname,
-        bodyText: document.body.innerText.slice(0, 400),
       })`);
+      expect(after.hasFrame).toBe(true);
       expect(after.path).toContain(doc);
     } finally {
       await p2.close();
