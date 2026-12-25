@@ -254,8 +254,11 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     try {
       for (const path of ["/", "/waiting", "/atoms", "/sites", "/activity", "/you"]) {
         await page!.go(`${origin}${path}`);
-        expect(await page!.until(`document.querySelector('button[aria-label="Search"]')`)).toBe(true);
-        await page!.evaluate(`document.querySelector('button[aria-label="Search"]').click()`);
+        expect(
+          await page!.until(
+            `(() => { const b = document.querySelector('button[aria-label="Search"]'); if (!b) return false; b.click(); return true; })()`,
+          ),
+        ).toBe(true);
         expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
         await page!.press("Cancel");
         expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
