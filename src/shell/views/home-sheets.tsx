@@ -12,7 +12,7 @@ import { ensureCss } from "../ui/css";
 import formControlsCss from "../ui/form-controls.css" with { type: "file" };
 import sheetCss from "../ui/sheet.css" with { type: "file" };
 import agentsCss from "./agents.css" with { type: "file" };
-import atomsMenuCss from "./atoms-menu.css" with { type: "file" };
+import newFileSheetCss from "./new-file-sheet.css" with { type: "file" };
 import proofFieldsCss from "./proof-fields.css" with { type: "file" };
 
 type NewFileComp = typeof import("./new-file-sheet").NewFileSheet;
@@ -45,7 +45,7 @@ export function HomeSheets({
         if (NewFileView === null) setNewFileView(() => cachedNewFile);
         return;
       }
-      void Promise.all([import("./new-file-sheet"), ensureCss(sheetCss, atomsMenuCss)]).then(
+      void Promise.all([import("./new-file-sheet"), ensureCss(sheetCss, newFileSheetCss)]).then(
         ([mod]) => {
           cachedNewFile = mod.NewFileSheet;
           if (!gone) setNewFileView(() => mod.NewFileSheet);

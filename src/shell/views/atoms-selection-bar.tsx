@@ -14,6 +14,7 @@ import {
   type ResolvedActionGroup,
 } from "../atoms-actions";
 import { atomsWide } from "../ui/layout";
+import { SelectionBar as BaseSelectionBar } from "../ui/selection-bar";
 
 /**
  * Multi-select action bar shown when 2+ items are selected (desktop/tablet) or in Phone Select mode.
@@ -42,36 +43,31 @@ export function SelectionBar({ targets }: { targets: readonly AtomActionTarget[]
 
   if (!phoneMode && selSize < 2) return null;
 
-  const actions = groups.flatMap(g => g.items).filter(a => a.id === "duplicate" || a.id === "move" || a.id === "bin");
+  const actions =
+    targets.length > 0
+      ? groups
+          .flatMap(g => g.items)
+          .filter(a => a.id === "duplicate" || a.id === "move" || a.id === "bin")
+          .map(a => ({
+            id: a.id,
+            label: a.label,
+            danger: a.danger,
+            onSelect: () => {
+              if (a.id === "duplicate") void executeDuplicate(targets);
+              else if (a.id === "move") {
+                actionDialog.value =
+                  targets.length === 1 ? { kind: "move", target: targets[0]! } : { kind: "batch-move", targets };
+              } else if (a.id === "bin") void executeMoveToBin(targets);
+            },
+          }))
+      : [];
 
   return (
-    <div class={wide ? "atoms-selection-bar" : "atoms-selection-bar phone"} role="region" aria-label="Selection">
-      <span class="atoms-selection-count">{`${targets.length} selected`}</span>
-      <div class="atoms-selection-actions">
-        {targets.length > 0
-          ? actions.map(a => (
-              <button
-                key={a.id}
-                type="button"
-                class={a.danger ? "atoms-sel-btn danger" : "atoms-sel-btn"}
-                onClick={() => {
-                  if (a.id === "duplicate") void executeDuplicate(targets);
-                  else if (a.id === "move") {
-                    actionDialog.value =
-                      targets.length === 1 ? { kind: "move", target: targets[0]! } : { kind: "batch-move", targets };
-                  } else if (a.id === "bin") void executeMoveToBin(targets);
-                }}
-              >
-                {a.label}
-              </button>
-            ))
-          : null}
-        {wide ? (
-          <button type="button" class="atoms-sel-btn" onClick={clearSelection}>
-            Cancel
-          </button>
-        ) : null}
-      </div>
-    </div>
+    <BaseSelectionBar
+      count={targets.length}
+      actions={actions}
+      phone={!wide}
+      onCancel={wide ? clearSelection : undefined}
+    />
   );
 }
