@@ -1,4 +1,5 @@
-- Allowing an app grants only the permissions shown in the sheet; if an app asks for more while the sheet is open, the sheet updates in place and pauses Allow briefly so you can review the change.
-- Don’t allow, Escape, and clicking outside work at any moment while an app is opening, and refusing never leaves a consent saved.
-- Consent for a folder clearly notes that it covers everything in that folder, now and later.
-- Error banners inside sheets line up cleanly with the sheet text, and consent buttons stay in place on wide screens when loading or showing an error.
+- An app you allow is remembered once it has opened. If you refuse, nothing is remembered.
+- Allowing an app grants only the permissions shown in the sheet; if what it asks changes while the sheet is open, the sheet updates in place and pauses Allow briefly so you can review the change.
+- Consent for a folder offers My Atoms by name and clearly states that it covers everything in that folder, now and later.
+- Taking an app back in Settings also ends its open windows.
+- Error banners inside sheets align cleanly with the sheet text, and consent buttons stay in place when loading or showing a failure.
