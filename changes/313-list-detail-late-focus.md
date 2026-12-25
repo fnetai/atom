@@ -1,0 +1,1 @@
+- After reloading Settings or You, the keyboard focus no longer jumps back to the list when you have already moved to a control beside it, opened a dialog, or started typing.

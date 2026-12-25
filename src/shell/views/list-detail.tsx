@@ -297,7 +297,7 @@ export function ListDetail<K extends string>({
         </Pane>
         <Pane id={`${placeId}-detail`} label={active?.title ?? placeTitle} main print class="ld-detail-pane">
           {active !== null ? (
-            <div class="ld-detail-inner" data-ld-detail={active.id} ref={detailRef} onKeyDown={onDetailKeyDown}>
+            <div class="ld-detail-inner" key={active.id} data-ld-detail={active.id} ref={detailRef} onKeyDown={onDetailKeyDown}>
               {topBanner}
               <div class="ld-detail-head">
                 <div class="ld-detail-title-row">

@@ -822,6 +822,77 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
         await p.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: earlyFocusScript.identifier });
       }
 
+      // 3b-dialog & 3b-input: prove the open-dialog and text-field branches also keep focus when
+      // late reload focus arrives in ListDetail.
+      const branchScript = await p.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__branchFocusResult = null;
+          window.__branchDidFocus = false;
+          const attach = () => {
+            const obs = new MutationObserver(() => {
+              const sw = document.querySelector("#settings-notify-mac");
+              if (!sw || window.__branchDidFocus) return;
+              window.__branchDidFocus = true;
+              obs.disconnect();
+              const mode = sessionStorage.getItem("__ldFocusBranch");
+              if (mode === "dialog") {
+                const dlg = document.createElement("dialog");
+                dlg.open = true;
+                const btn = document.createElement("button");
+                btn.id = "tmp-dlg-btn";
+                btn.textContent = "OK";
+                dlg.appendChild(btn);
+                document.body.appendChild(dlg);
+                btn.focus();
+              } else if (mode === "input") {
+                const inp = document.createElement("input");
+                inp.id = "tmp-top-input";
+                document.body.appendChild(inp);
+                inp.focus();
+              }
+              requestAnimationFrame(() => requestAnimationFrame(() => {
+                setTimeout(() => {
+                  window.__branchFocusResult = document.activeElement?.id ?? document.activeElement?.tagName ?? "none";
+                }, 50);
+              }));
+            });
+            obs.observe(document.documentElement, { childList: true, subtree: true });
+          };
+          if (document.documentElement) attach();
+          else document.addEventListener("DOMContentLoaded", attach, { once: true });
+        })();`,
+      });
+      try {
+        await p.evaluate(`sessionStorage.setItem("__ldFocusBranch", "dialog")`);
+        await p.go(`${macOrigin}/settings/notifications`);
+        expect(await p.until(`window.__branchDidFocus === true && window.__branchFocusResult !== null`)).toBe(true);
+        expect(await p.evaluate<string>(`window.__branchFocusResult`)).toBe("tmp-dlg-btn");
+
+        await p.evaluate(`sessionStorage.setItem("__ldFocusBranch", "input")`);
+        await p.go(`${macOrigin}/settings/notifications`);
+        expect(await p.until(`window.__branchDidFocus === true && window.__branchFocusResult !== null`)).toBe(true);
+        expect(await p.evaluate<string>(`window.__branchFocusResult`)).toBe("tmp-top-input");
+        await p.evaluate(`sessionStorage.removeItem("__ldFocusBranch")`);
+      } finally {
+        await p.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: branchScript.identifier });
+      }
+
+      // 3b-back: on wide You, Back from "Who works for you" returns focus to the list entry
+      // (both when the detail title was focused AND when "Connect an agent" was focused — never to a reused control!).
+      await p.go(`${macOrigin}/you/sessions`);
+      expect(await p.until(`document.querySelector('[data-entry-id="agents"]') !== null`)).toBe(true);
+      await p.evaluate(`document.querySelector('[data-entry-id="agents"]').click()`);
+      expect(await p.until(`document.querySelector('[data-ld-detail="agents"] .ld-detail-title') !== null`)).toBe(true);
+      await p.evaluate(`document.querySelector('[data-ld-detail="agents"] .ld-detail-title').focus()`);
+      await p.evaluate(`history.back()`);
+      expect(await p.until(`location.pathname === "/you/sessions" && document.activeElement?.getAttribute("data-entry-id") === "sessions"`)).toBe(true);
+
+      await p.evaluate(`document.querySelector('[data-entry-id="agents"]').click()`);
+      expect(await p.until(`[...document.querySelectorAll('[data-ld-detail="agents"] button')].some(b => b.textContent?.includes("Connect an agent"))`)).toBe(true);
+      await p.evaluate(`[...document.querySelectorAll('[data-ld-detail="agents"] button')].find(b => b.textContent?.includes("Connect an agent")).focus()`);
+      await p.evaluate(`history.back()`);
+      expect(await p.until(`location.pathname === "/you/sessions" && document.activeElement?.getAttribute("data-entry-id") === "sessions"`)).toBe(true);
+
       // Reload normally and wait for ListDetail's own reload focus before starting 3b keyboard flow.
       await p.go(`${macOrigin}/settings/notifications`);
       expect(
