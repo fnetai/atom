@@ -105,6 +105,10 @@ export const draftIds = signal<Set<string>>(new Set());
 export const contentState = signal<ExplorerContentState>({ kind: "idle" });
 /** Chosen atom ID currently being located across light pages (up to 10 pages on reload / direct link). */
 export const searchingChosen = signal<string | null>(null);
+/** Incremented whenever the user picks a new sort order so views reset scroll to the top. */
+export const orderChangeSeq = signal(0);
+/** Folder IDs currently running a stale-listing refresh (so a slow deleted choice shows Waiting instead of a red flash). */
+export const staleRefreshingIds = signal<ReadonlySet<string>>(new Set());
 /** Atom ID that was deleted remotely while the user is actively editing it (keep frame open so text can be copied). */
 export { changedWhileReading, deletedWhileEditing, pendingFocusChosen, pendingFocusViewBtn };
 
@@ -247,6 +251,7 @@ export function resetAtomsStore(): void {
   pendingLiveRefresh.clear();
   leftWatchAt.clear();
   watchSeq = 0;
+  staleRefreshingIds.value = new Set();
   prevWatchedAtoms = new Set();
   prevShownFolders = new Set();
   prevInAtoms = isInAtomsView();
@@ -720,11 +725,14 @@ export function changeOrder(by: AtomsOrder["by"]): void {
     dir = by === "changed" ? "desc" : "asc";
   }
   const nextOrder: AtomsOrder = { by, dir };
+  orderChangeSeq.value++;
   void setAtomsOrder(nextOrder);
   if (needsClientSort(nextOrder)) {
     const activeFolder = way.value.at(-1);
     if (activeFolder !== undefined) void ensureFolderLoaded(activeFolder.id);
-    for (const id of expandedIds.value) void ensureFolderLoaded(id);
+    if (atomsWide.value && atomsView.value === "explorer") {
+      for (const id of expandedIds.value) void ensureFolderLoaded(id);
+    }
   }
 }
 
@@ -1382,7 +1390,7 @@ function drainPendingLiveRefresh(folderId: string, expectedStoreGen: number): vo
   if (!pendingLiveRefresh.delete(folderId)) return;
   if (storeGen !== expectedStoreGen || me.value === null || !isFolderShown(folderId)) return;
   const entry = folderMap.get(folderId);
-  if (entry === undefined) return;
+  if (entry === undefined || entry.failed !== null) return;
   scheduleFolderLiveRefresh(folderId, isStale(folderId, entry));
 }
 
@@ -1397,6 +1405,12 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
     }
     const staleAtStart = fromStale || isStale(folderId, prev);
     const startedAt = watchedAtomIds.value.has(folderId) ? watchSeq : -1;
+    if (staleAtStart) {
+      const next = new Set(staleRefreshingIds.value);
+      next.add(folderId);
+      staleRefreshingIds.value = next;
+    }
+    try {
     const wantSort = needsClientSort(atomsOrder.value);
     // Sorted folders allow growing up to SORT_MAX_PAGES (10); native folders cap live refresh at LIVE_REFRESH_MAX_PAGES (5).
     const targetPages = wantSort
@@ -1550,6 +1564,13 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
         closeOpened();
         const folder = way.value.at(-1);
         contentState.value = folder ? { kind: "folder", atom: folder } : { kind: "idle" };
+      }
+    }
+    } finally {
+      if (staleAtStart && staleRefreshingIds.value.has(folderId)) {
+        const next = new Set(staleRefreshingIds.value);
+        next.delete(folderId);
+        staleRefreshingIds.value = next;
       }
     }
   });

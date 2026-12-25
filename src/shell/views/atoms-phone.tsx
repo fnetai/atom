@@ -17,6 +17,7 @@ import {
   loadMoreFolder,
   openAtom,
   openContentMode,
+  orderChangeSeq,
   scheduleExplorerContent,
   selectAtom,
   showTooManySortNotice,
@@ -390,6 +391,15 @@ export function AtomsPhone() {
     (folder === null && levels.value === null) ||
     (folder !== null && pApp === null && (entry === null || entry.loading || entry.loadingSort));
   const failed = entry?.failed ?? null;
+  const orderSeq = orderChangeSeq.value;
+  const resetOrderRef = useRef(orderSeq);
+
+  // LV6: a new order always starts at its top (also once a sorted load settles).
+  useEffect(() => {
+    if (orderSeq === resetOrderRef.current || isWaiting) return;
+    resetOrderRef.current = orderSeq;
+    window.scrollTo({ top: 0, left: window.scrollX, behavior: "instant" });
+  }, [orderSeq, isWaiting]);
   const underUserDirs = folder?.urn === "userdirs";
   const selectMode = phoneSelectMode.value;
   const selSet = selectedIds.value;
@@ -527,6 +537,7 @@ export function AtomsPhone() {
             ariaLabel={title}
             className="phone-vlist"
             windowScroll
+            resetScrollKey={orderSeq}
             onNearEnd={folder !== null && entry !== null && entry.next !== null ? () => void loadMoreFolder(folder.id) : undefined}
             footer={
               entry !== null && entry.next !== null && folder !== null ? (

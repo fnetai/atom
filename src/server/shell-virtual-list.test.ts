@@ -189,16 +189,19 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       expect(afterDeleteTop).not.toBeNull();
       expect(Math.abs(afterDeleteTop! - beforeInsertTop!)).toBeLessThanOrEqual(2);
 
-      // Delete the anchored row itself (F15.md) while inserting A00.md above -> neighbour F16.md stays put.
-      const f16Before = await rowTop(p, nextId);
-      expect(f16Before).not.toBeNull();
+      // Delete the anchored row itself (F15.md) while inserting A00.md above -> top surviving visible row stays put.
+      const topSurviving = await p.evaluate<{ id: string; top: number }>(`(() => {
+        const headerBottom = document.querySelector('.atoms-list-header')?.getBoundingClientRect().bottom ?? 0;
+        const row = [...document.querySelectorAll('.atoms-list-grid [data-live-id]')].find(r => r.getBoundingClientRect().top >= headerBottom - 2 && r.dataset.liveId !== ${JSON.stringify(targetId)});
+        return { id: row.dataset.liveId, top: row.getBoundingClientRect().top };
+      })()`);
       await adminAsk("POST", "/api/v1/atoms", { parent_id: folderId, doc: { name: "A00.md", type: "atom.file.markdown", text: "a0\n" } });
       expect((await adminAsk("DELETE", `/api/v1/atoms/${targetId}`)).status).toBe(200);
       await waitFor(() => p.evaluate<boolean>(`!document.querySelector('[data-live-id="${targetId}"]')`), Boolean, 5000, "F15 removed");
       await nextFrames(p, 2);
-      const f16After = await rowTop(p, nextId);
-      expect(f16After).not.toBeNull();
-      expect(Math.abs(f16After! - f16Before!)).toBeLessThanOrEqual(2);
+      const topSurvivingAfter = await rowTop(p, topSurviving.id);
+      expect(topSurvivingAfter).not.toBeNull();
+      expect(Math.abs(topSurvivingAfter! - topSurviving.top)).toBeLessThanOrEqual(2);
 
       // At scrollTop === 0, inserting a new top row keeps scrollTop === 0 and shows the new row at top.
       await p.evaluate(`(() => {
@@ -277,6 +280,250 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       const afterDeleteTop = await rowTop(p, targetId);
       expect(afterDeleteTop).not.toBeNull();
       expect(Math.abs(afterDeleteTop! - beforeInsertTop!)).toBeLessThanOrEqual(2);
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${folderId}`);
+      await p.close();
+    }
+  }, 60_000);
+
+  test("pressed row anchor in Explorer: open/close above or below chosen row and slow first open keep pressed row stationary", async () => {
+    if (!chrome) return;
+    const topId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "press-top", type: "atom.folder" } })).body.id as Id;
+    const folderA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "FolderA", type: "atom.folder" } })).body.id as Id;
+    for (let i = 1; i <= 12; i++) {
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: folderA, doc: { name: `A${String(i).padStart(2, "0")}.md`, type: "atom.file.markdown", text: "a\n" } });
+    }
+    const folderB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "FolderB", type: "atom.folder" } })).body.id as Id;
+    let b05 = "" as Id;
+    for (let i = 1; i <= 12; i++) {
+      const id = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folderB, doc: { name: `B${String(i).padStart(2, "0")}.md`, type: "atom.file.markdown", text: "b\n" } })).body.id as Id;
+      if (i === 5) b05 = id;
+    }
+    const folderC = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "FolderC", type: "atom.folder" } })).body.id as Id;
+    let c05 = "" as Id;
+    for (let i = 1; i <= 24; i++) {
+      const id = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folderC, doc: { name: `C${String(i).padStart(2, "0")}.md`, type: "atom.file.markdown", text: "c\n" } })).body.id as Id;
+      if (i === 5) c05 = id;
+    }
+    const folderD = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "FolderD", type: "atom.folder" } })).body.id as Id;
+    for (let i = 1; i <= 16; i++) {
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: folderD, doc: { name: `D${String(i).padStart(2, "0")}.md`, type: "atom.file.markdown", text: "d\n" } });
+    }
+
+    const p = await openChrome(chrome);
+    try {
+      await p.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__origFetch = window.fetch.bind(window);
+          window.__holdFolderD = false;
+          window.__releaseFolderD = null;
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (window.__holdFolderD && url.includes(${JSON.stringify(`/api/v1/atoms/${folderD}/children`)})) {
+              await new Promise(resolve => { window.__releaseFolderD = resolve; });
+            }
+            return window.__origFetch(input, init);
+          };
+        })()`,
+      });
+      await resize(p, 1280, 800, false);
+      await browserSignIn(p, ADMIN);
+      await goLive(p, `${origin}/atoms/${topId}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
+      await p.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${folderB}"]'))`), Boolean, 5000, "FolderB visible");
+
+      // Expand A, B, C.
+      await p.evaluate(`document.querySelector('[data-tree-id="${folderA}"] .tree-twisty').click()`);
+      await waitFor(() => p.evaluate<boolean>(`document.querySelector('.explorer-tree')?.textContent?.includes("A12.md") === true`), Boolean, 5000, "FolderA expanded");
+      await p.evaluate(`document.querySelector('[data-tree-id="${folderB}"] .tree-twisty').click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${b05}"]'))`), Boolean, 5000, "FolderB expanded");
+      await p.evaluate(`(() => {
+        const scroller = document.querySelector('.explorer-tree');
+        scroller.scrollTop = 360;
+        scroller.dispatchEvent(new Event("scroll"));
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${folderC}"]'))`), Boolean, 5000, "FolderC visible");
+      await p.evaluate(`document.querySelector('[data-tree-id="${folderC}"] .tree-twisty').click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${c05}"]'))`), Boolean, 5000, "FolderC expanded");
+
+      // 1a. Choose B05, scroll down so FolderB sits mid-viewport, close FolderB -> FolderB stays under pointer.
+      await p.evaluate(`(() => {
+        const scroller = document.querySelector('.explorer-tree');
+        scroller.scrollTop = 240;
+        scroller.dispatchEvent(new Event("scroll"));
+      })()`);
+      await nextFrames(p, 2);
+      await p.evaluate(`document.querySelector('[data-tree-id="${b05}"]').click()`);
+      await nextFrames(p, 2);
+      const bBeforeClose = await rowTop(p, folderB);
+      expect(bBeforeClose).not.toBeNull();
+      await p.evaluate(`document.querySelector('[data-tree-id="${folderB}"]').click()`);
+      await waitFor(() => p.evaluate<boolean>(`!document.querySelector('[data-tree-id="${b05}"]')`), Boolean, 5000, "FolderB closed");
+      await nextFrames(p, 2);
+      const bAfterClose = await rowTop(p, folderB);
+      expect(bAfterClose).not.toBeNull();
+      expect(Math.abs(bAfterClose! - bBeforeClose!)).toBeLessThanOrEqual(2);
+
+      // 1b. Choose C05 in FolderC, open FolderB above it -> FolderB stays under pointer.
+      await p.evaluate(`document.querySelector('[data-tree-id="${c05}"]').click()`);
+      await nextFrames(p, 2);
+      const bBeforeOpen = await rowTop(p, folderB);
+      expect(bBeforeOpen).not.toBeNull();
+      await p.evaluate(`document.querySelector('[data-tree-id="${folderB}"]').click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${b05}"]'))`), Boolean, 5000, "FolderB reopened");
+      await nextFrames(p, 2);
+      const bAfterOpen = await rowTop(p, folderB);
+      expect(bAfterOpen).not.toBeNull();
+      expect(Math.abs(bAfterOpen! - bBeforeOpen!)).toBeLessThanOrEqual(2);
+
+      // 1c. First open of FolderD with held load (loading row -> children arrive): FolderD stays stationary.
+      await p.evaluate(`(() => {
+        const scroller = document.querySelector('.explorer-tree');
+        scroller.scrollTop = scroller.scrollHeight;
+        scroller.dispatchEvent(new Event("scroll"));
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${folderD}"]'))`), Boolean, 5000, "FolderD visible");
+      await p.evaluate(`window.__holdFolderD = true;`);
+      const dBefore = await rowTop(p, folderD);
+      expect(dBefore).not.toBeNull();
+      await p.evaluate(`document.querySelector('[data-tree-id="${folderD}"]').click()`);
+      await waitFor(() => p.evaluate<boolean>(`window.__releaseFolderD !== null`), Boolean, 5000, "FolderD load held");
+      await nextFrames(p, 2);
+      const dDuringLoad = await rowTop(p, folderD);
+      expect(dDuringLoad).not.toBeNull();
+      expect(Math.abs(dDuringLoad! - dBefore!)).toBeLessThanOrEqual(2);
+      await p.evaluate(`window.__holdFolderD = false; window.__releaseFolderD(); window.__releaseFolderD = null;`);
+      await waitFor(() => p.evaluate<boolean>(`document.querySelector('.explorer-tree')?.textContent?.includes("D08.md") === true`), Boolean, 5000, "FolderD loaded");
+      await nextFrames(p, 2);
+      const dAfterLoad = await rowTop(p, folderD);
+      expect(dAfterLoad).not.toBeNull();
+      expect(Math.abs(dAfterLoad! - dBefore!)).toBeLessThanOrEqual(2);
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
+      await p.close();
+    }
+  }, 60_000);
+
+  test("Changed order: moving a visible row to the top never pulls the list, and changing order resets scroll to top", async () => {
+    if (!chrome) return;
+    const folderId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "changed-order", type: "atom.folder" } })).body.id as Id;
+    const files: Array<{ id: Id; name: string }> = [];
+    for (let i = 1; i <= 40; i++) {
+      const name = `M${String(i).padStart(2, "0")}.md`;
+      const id = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folderId, doc: { name, type: "atom.file.markdown", text: `${name}\n` } })).body.id as Id;
+      files.push({ id, name });
+    }
+
+    const p = await openChrome(chrome);
+    try {
+      await resize(p, 1280, 800, false);
+      await browserSignIn(p, ADMIN);
+      await goLive(p, `${origin}/atoms/${folderId}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="List"]'))`), Boolean, 5000, "List toggle");
+      await p.evaluate(`document.querySelector('button[aria-label="List"]').click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.atoms-list-grid [data-live-id="${files[0]!.id}"]'))`), Boolean, 5000, "List rendered");
+
+      // Switch to Changed order (newest first).
+      await p.evaluate(`[...document.querySelectorAll('.list-col-btn')].find(b => b.textContent?.startsWith("Changed")).click()`);
+      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('.list-col-btn')].some(b => b.textContent?.includes("Changed ↓"))`), Boolean, 5000, "Changed desc active");
+
+      // Scroll down past top in List and pick the top visible row (movedId) and its neighbour (keepId).
+      await p.evaluate(`(() => {
+        const scroller = document.querySelector('.atoms-list-grid');
+        scroller.scrollTop = 600;
+        scroller.dispatchEvent(new Event("scroll"));
+      })()`);
+      await nextFrames(p, 3);
+      const picked = await p.evaluate<{ movedId: string; keepId: string; keepTop: number; scrollBefore: number }>(`(() => {
+        const scroller = document.querySelector('.atoms-list-grid');
+        const headerBottom = document.querySelector('.atoms-list-header')?.getBoundingClientRect().bottom ?? scroller.getBoundingClientRect().top;
+        const rows = [...document.querySelectorAll('.atoms-list-grid [data-live-id]')].filter(r => r.getBoundingClientRect().top >= headerBottom - 2);
+        return { movedId: rows[0].dataset.liveId, keepId: rows[1].dataset.liveId, keepTop: rows[1].getBoundingClientRect().top, scrollBefore: scroller.scrollTop };
+      })()`);
+      expect(picked.scrollBefore).toBeGreaterThan(400);
+
+      // Focus movedId first (proving even a focused moving row is excluded by LIS), then update it so it jumps to index 0 (aria-rowindex 2).
+      await p.evaluate(`document.querySelector('.atoms-list-grid [data-live-id="${picked.movedId}"]').click()`);
+      await nextFrames(p, 2);
+      await Bun.sleep(1100); // timer-wait: advance past timestamp resolution so updated row moves to index 0
+      const curMoved = (await adminAsk("GET", `/api/v1/atoms/${picked.movedId}`)).body;
+      expect(
+        (await adminAsk("PATCH", `/api/v1/atoms/${picked.movedId}`, { doc: { name: curMoved.doc.name, type: curMoved.doc.type, text: "updated!\n" }, version: curMoved.version })).status,
+      ).toBe(200);
+      await waitFor(
+        () => p.evaluate<boolean>(`document.querySelector('.atoms-list-grid [data-live-id="${picked.movedId}"]')?.getAttribute("aria-rowindex") === "2"`),
+        Boolean,
+        5000,
+        "moved row jumped to top",
+      );
+      await nextFrames(p, 2);
+      const afterMove = await p.evaluate<{ scrollTop: number; keepTop: number | null }>(`({
+        scrollTop: document.querySelector('.atoms-list-grid').scrollTop,
+        keepTop: document.querySelector('.atoms-list-grid [data-live-id="${picked.keepId}"]')?.getBoundingClientRect().top ?? null,
+      })`);
+      expect(afterMove.scrollTop).toBeGreaterThan(400);
+      expect(afterMove.keepTop).not.toBeNull();
+      expect(Math.abs(afterMove.keepTop! - picked.keepTop)).toBeLessThanOrEqual(2);
+
+      // Changing order resets scroll to top while keeping the chosen row and leaving focus on the pressed heading.
+      await p.evaluate(`document.querySelector('.atoms-list-grid [data-live-id="${picked.keepId}"]').click()`);
+      await nextFrames(p, 2);
+      await p.evaluate(`(() => {
+        const btn = [...document.querySelectorAll('.list-col-btn')].find(b => b.textContent?.startsWith("Name"));
+        btn.focus();
+        btn.click();
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('.list-col-btn')].some(b => b.textContent?.includes("Name ↑"))`), Boolean, 5000, "Name asc active");
+      await nextFrames(p, 3);
+      expect(await p.evaluate<number>(`document.querySelector('.atoms-list-grid').scrollTop`)).toBe(0);
+      expect(await p.evaluate<string>(`document.activeElement?.textContent ?? ""`)).toContain("Name");
+
+      // Phone (windowScroll) under Changed order: moving a row strictly below the top bar never pulls window to 0.
+      await resize(p, 390, 844, true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.phone-vlist [data-live-id]'))`), Boolean, 5000, "Phone list rendered");
+      await p.evaluate(`(() => {
+        document.querySelector('button[aria-label="More"]').click();
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Last changed")))`), Boolean, 5000, "Phone More order row");
+      await p.evaluate(`[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Last changed")).click()`);
+      await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.sheet')`), Boolean, 5000, "Phone order sheet closed");
+      await nextFrames(p, 2);
+      await p.evaluate(`window.scrollTo({ top: 900, behavior: "instant" }); window.dispatchEvent(new Event("scroll"));`);
+      await nextFrames(p, 3);
+      const phonePicked = await p.evaluate<{ movedId: string; keepId: string; keepTop: number; yBefore: number }>(`(() => {
+        const barBottom = document.querySelector('.top-bar')?.getBoundingClientRect().bottom ?? 0;
+        const rows = [...document.querySelectorAll('.phone-vlist [data-live-id]')].filter(r => r.getBoundingClientRect().top >= barBottom);
+        return { movedId: rows[0].dataset.liveId, keepId: rows[1].dataset.liveId, keepTop: rows[1].getBoundingClientRect().top, yBefore: window.scrollY };
+      })()`);
+      expect(phonePicked.yBefore).toBeGreaterThan(600);
+
+      await Bun.sleep(1100); // timer-wait: advance past timestamp resolution so updated row moves to index 0
+      const curPhoneMoved = (await adminAsk("GET", `/api/v1/atoms/${phonePicked.movedId}`)).body;
+      expect(
+        (await adminAsk("PATCH", `/api/v1/atoms/${phonePicked.movedId}`, { doc: { name: curPhoneMoved.doc.name, type: curPhoneMoved.doc.type, text: "phone updated!\n" }, version: curPhoneMoved.version })).status,
+      ).toBe(200);
+      await waitFor(() => p.evaluate<boolean>(`(() => {
+        const el = document.querySelector('.phone-vlist [data-live-id="${phonePicked.movedId}"]');
+        if (!el) return true;
+        const barBottom = document.querySelector('.top-bar')?.getBoundingClientRect().bottom ?? 0;
+        return el.getBoundingClientRect().top < barBottom;
+      })()`), Boolean, 5000, "phone moved row jumped to top");
+      await nextFrames(p, 2);
+      const phoneAfter = await p.evaluate<{ y: number; keepTop: number | null }>(`({
+        y: window.scrollY,
+        keepTop: document.querySelector('.phone-vlist [data-live-id="${phonePicked.keepId}"]')?.getBoundingClientRect().top ?? null,
+      })`);
+      expect(phoneAfter.y).toBeGreaterThan(600);
+      expect(phoneAfter.keepTop).not.toBeNull();
+      expect(Math.abs(phoneAfter.keepTop! - phonePicked.keepTop)).toBeLessThanOrEqual(2);
+
+      // Phone changing order resets window scroll to 0.
+      await p.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Order by Name")))`), Boolean, 5000, "Phone Order by Name");
+      await p.evaluate(`[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Order by Name")).click()`);
+      await waitFor(() => p.evaluate<number>(`window.scrollY`), y => y === 0, 5000, "Phone order change reset window scroll to 0");
+      expect(await p.evaluate<number>(`window.scrollY`)).toBe(0);
     } finally {
       await adminAsk("DELETE", `/api/v1/atoms/${folderId}`);
       await p.close();

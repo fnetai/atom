@@ -4,9 +4,41 @@
 
 import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { nextSurvivingId } from "../coalesce";
 
 const OVERSCAN = 8;
+
+/** Returns the set of keys whose relative order stayed intact across the full list (O(N log N) patience LIS of new indices). */
+function stableKeys(prevKeys: readonly string[], nextKeys: readonly string[]): Set<string> {
+  const nextIndex = new Map<string, number>();
+  for (let i = 0; i < nextKeys.length; i++) nextIndex.set(nextKeys[i]!, i);
+  const candidates: Array<{ key: string; newIdx: number }> = [];
+  for (let i = 0; i < prevKeys.length; i++) {
+    const k = prevKeys[i]!;
+    const ni = nextIndex.get(k);
+    if (ni !== undefined) candidates.push({ key: k, newIdx: ni });
+  }
+  const n = candidates.length;
+  if (n === 0) return new Set();
+  const tails: number[] = [];
+  const prev = new Int32Array(n).fill(-1);
+  for (let i = 0; i < n; i++) {
+    const val = candidates[i]!.newIdx;
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (candidates[tails[mid]!]!.newIdx < val) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) prev[i] = tails[lo - 1]!;
+    tails[lo] = i;
+  }
+  const kept = new Set<string>();
+  for (let cur = tails[tails.length - 1]!; cur !== -1; cur = prev[cur]!) {
+    kept.add(candidates[cur]!.key);
+  }
+  return kept;
+}
 
 export interface VirtualListProps<T> {
   items: readonly T[];
@@ -22,6 +54,10 @@ export interface VirtualListProps<T> {
   /** True on Phone where `window` scrolls the page instead of an inner pane. */
   windowScroll?: boolean;
   focusedIndex?: number;
+  /** Row key pinned under the pointer during a user action (e.g. toggling a folder in Explorer). */
+  anchorKey?: string | null;
+  /** Incrementing value that resets scroll to the top without anchoring (e.g. changing sort order). */
+  resetScrollKey?: number;
   header?: ComponentChildren;
   footer?: ComponentChildren;
   onNearEnd?: () => void;
@@ -42,6 +78,8 @@ export function VirtualList<T>({
   scrollContainerRef,
   windowScroll = false,
   focusedIndex,
+  anchorKey,
+  resetScrollKey,
   header,
   footer,
   onNearEnd,
@@ -62,6 +100,8 @@ export function VirtualList<T>({
     windowY: number;
     focusedIndex: number | undefined;
     viewportH: number;
+    anchorKey: string | null | undefined;
+    resetScrollKey: number | undefined;
   } | null>(null);
   const keys = useMemo(() => items.map((item, i) => keyOf(item, i)), [items]);
 
@@ -173,8 +213,9 @@ export function VirtualList<T>({
 
   const safeHeight = Math.max(1, measuredHeight ?? rowHeight);
 
-  // LV6: keep the top visible row (or focused row when visible) at the same screen position
-  // when rows arrive or leave above it while scrolled past the top.
+  // LV6: keep what one presses under the pointer, or keep the first/focused row among visible rows
+  // whose relative order did not change, when rows arrive or go above what is seen. A new order
+  // (`resetScrollKey` change) jumps to the top without anchoring.
   useLayoutEffect(() => {
     const prev = anchorRef.current;
     const readCurScrollTop = () => {
@@ -186,35 +227,80 @@ export function VirtualList<T>({
       return (scrollContainerRef?.current ?? hostRef.current)?.scrollTop ?? 0;
     };
 
+    const resetChanged = prev !== null && resetScrollKey !== undefined && prev.resetScrollKey !== resetScrollKey;
+    if (resetChanged) {
+      if (windowScroll) {
+        window.scrollTo({ top: 0, left: window.scrollX, behavior: "instant" });
+      } else {
+        const el = scrollContainerRef?.current ?? hostRef.current;
+        if (el !== null) el.scrollTop = 0;
+      }
+      setScrollTop(0);
+      anchorRef.current = {
+        keys,
+        scrollTop: 0,
+        windowY: 0,
+        focusedIndex,
+        viewportH,
+        anchorKey,
+        resetScrollKey,
+      };
+      return;
+    }
+
     const keysChanged =
       prev !== null &&
       (prev.keys.length !== keys.length || prev.keys.some((k, i) => k !== keys[i]));
 
-    if (prev !== null && keysChanged && prev.keys.length > 0 && keys.length > 0 && prev.scrollTop > 0) {
-      const firstVisible = Math.min(prev.keys.length - 1, Math.max(0, Math.floor(prev.scrollTop / safeHeight)));
-      const lastVisible = Math.min(
-        prev.keys.length - 1,
-        Math.max(firstVisible, Math.floor((prev.scrollTop + prev.viewportH - 1) / safeHeight)),
-      );
-      const anchorIdx =
-        prev.focusedIndex !== undefined &&
-        prev.focusedIndex >= firstVisible &&
-        prev.focusedIndex <= lastVisible &&
-        prev.focusedIndex < prev.keys.length
-          ? prev.focusedIndex
-          : firstVisible;
-      const anchorKey = prev.keys[anchorIdx]!;
-      let oldIdx = anchorIdx;
-      let newIdx = keys.indexOf(anchorKey);
-      if (newIdx === -1) {
-        const fallback = nextSurvivingId(anchorKey, prev.keys, keys);
-        const fbOld = fallback !== null ? prev.keys.indexOf(fallback) : -1;
-        if (fbOld !== -1) {
-          oldIdx = fbOld;
-          newIdx = keys.indexOf(fallback!);
+    if (prev !== null && keysChanged && prev.keys.length > 0 && keys.length > 0) {
+      const pinnedKey = anchorKey ?? prev.anchorKey ?? null;
+      let oldIdx = -1;
+      let newIdx = -1;
+
+      if (pinnedKey !== null) {
+        const po = prev.keys.indexOf(pinnedKey);
+        const pn = keys.indexOf(pinnedKey);
+        if (po !== -1 && pn !== -1) {
+          oldIdx = po;
+          newIdx = pn;
+        }
+      } else if (prev.scrollTop > 0) {
+        let clippedTop = 0;
+        if (windowScroll) {
+          const barBottom = Math.max(0, document.querySelector<HTMLElement>(".top-bar")?.getBoundingClientRect().bottom ?? 0);
+          const hostTop = Math.max(0, hostRef.current?.getBoundingClientRect().top ?? 0);
+          clippedTop = Math.max(0, barBottom - hostTop);
+        }
+        // Use ceil so we anchor on the first row whose top edge is in view rather than a sliver tucked behind the top edge or sticky header.
+        const firstVisible = Math.min(prev.keys.length - 1, Math.max(0, Math.ceil((prev.scrollTop + clippedTop) / safeHeight)));
+        const lastVisible = Math.min(
+          prev.keys.length - 1,
+          Math.max(firstVisible, Math.floor((prev.scrollTop + prev.viewportH - 1) / safeHeight)),
+        );
+        const stable = stableKeys(prev.keys, keys);
+        if (stable.size > 0) {
+          let chosenKey: string | null = null;
+          if (prev.focusedIndex !== undefined && prev.focusedIndex >= firstVisible && prev.focusedIndex <= lastVisible && prev.focusedIndex < prev.keys.length) {
+            const fk = prev.keys[prev.focusedIndex]!;
+            if (stable.has(fk)) chosenKey = fk;
+          }
+          if (chosenKey === null) {
+            for (let i = firstVisible; i <= lastVisible && i < prev.keys.length; i++) {
+              const k = prev.keys[i]!;
+              if (stable.has(k)) {
+                chosenKey = k;
+                break;
+              }
+            }
+          }
+          if (chosenKey !== null) {
+            oldIdx = prev.keys.indexOf(chosenKey);
+            newIdx = keys.indexOf(chosenKey);
+          }
         }
       }
-      if (newIdx !== -1 && newIdx !== oldIdx) {
+
+      if (newIdx !== -1 && oldIdx !== -1 && newIdx !== oldIdx) {
         const delta = (newIdx - oldIdx) * safeHeight;
         const nextScrollTop = Math.max(0, prev.scrollTop + delta);
         const nextWindowY = windowScroll ? Math.max(0, prev.windowY + delta) : 0;
@@ -231,6 +317,8 @@ export function VirtualList<T>({
           windowY: nextWindowY,
           focusedIndex,
           viewportH,
+          anchorKey,
+          resetScrollKey,
         };
         return;
       }
@@ -242,8 +330,10 @@ export function VirtualList<T>({
       windowY: windowScroll ? window.scrollY : 0,
       focusedIndex,
       viewportH,
+      anchorKey,
+      resetScrollKey,
     };
-  }, [items, focusedIndex, safeHeight, viewportH, windowScroll]);
+  }, [items, focusedIndex, anchorKey, resetScrollKey, safeHeight, viewportH, windowScroll]);
 
   const visibleStart = printing ? 0 : Math.max(0, Math.floor(scrollTop / safeHeight) - OVERSCAN);
   const visibleEnd = printing ? count - 1 : Math.min(count - 1, Math.ceil((scrollTop + viewportH) / safeHeight) + OVERSCAN);

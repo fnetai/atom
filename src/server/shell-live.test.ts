@@ -1515,6 +1515,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       expect(await p4.evaluate<number>(`window.__childrenHits[${JSON.stringify(colFresh)}]`)).toBe(1);
 
       // Revisit in Columns after leaving to Sites.
+      const watchBeforeColReturn = atom!.watch.watchCount;
       await p4.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
       await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before Columns return");
       await waitFor(
@@ -1523,6 +1524,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "colFresh unwatched while on Sites before Columns return",
       );
+      await waitFor(async () => atom!.watch.watchCount, n => n > watchBeforeColReturn, 5000, "server acked watch drop before Columns return");
       await adminAsk("POST", "/api/v1/atoms", { parent_id: colFresh, doc: { name: "ColNew.md", type: "atom.file.markdown", text: "cn\n" } });
       await p4.evaluate(`window.__childrenHits[${JSON.stringify(colFresh)}] = 0; history.back();`);
       await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("ColNew.md") === true`), Boolean, 5000, "ColNew appears on Columns return");
@@ -1532,6 +1534,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       // 4. List revisit: leave to Sites and return -> 1 quiet refresh.
       await p4.evaluate(`document.querySelector('button[aria-label="List"]').click()`);
       await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".atoms-list-grid"))`), Boolean, 5000, "List view shown");
+      const watchBeforeListReturn = atom!.watch.watchCount;
       await p4.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
       await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before List return");
       await waitFor(
@@ -1540,6 +1543,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "colFresh unwatched while on Sites before List return",
       );
+      await waitFor(async () => atom!.watch.watchCount, n => n > watchBeforeListReturn, 5000, "server acked watch drop before List return");
       await adminAsk("POST", "/api/v1/atoms", { parent_id: colFresh, doc: { name: "ListNew.md", type: "atom.file.markdown", text: "ln\n" } });
       await p4.evaluate(`window.__childrenHits[${JSON.stringify(colFresh)}] = 0; history.back();`);
       await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".atoms-list-grid")?.textContent?.includes("ListNew.md") === true`), Boolean, 5000, "ListNew appears on List return");
