@@ -7,10 +7,10 @@ import { effect, signal } from "@preact/signals";
 import type { RefObject } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { api, currentGuard } from "./api";
-import { Coalescer, MIN_REFRESH_GAP_MS, nextSurvivingId, sameAtom } from "./coalesce";
+import { Coalescer, MIN_REFRESH_GAP_MS, nextSurvivingId, parse4429WaitMs, sameAtom, WatchBudget } from "./coalesce";
 import { asking, chosenId, gatewayId, hasSpare, homeWatchedAtomIds, me, opened, place, site, watchedFolderIds, way } from "./state";
 
-export { Coalescer, nextSurvivingId, sameAtom };
+export { Coalescer, nextSurvivingId, parse4429WaitMs, sameAtom, WatchBudget };
 
 export interface WatchPayload {
   atoms?: string[];
@@ -27,11 +27,14 @@ export type LiveNotice =
 
 /** LV8: true when a visible tab has been disconnected past 30 seconds or stopped permanently (4400/4403/1009). */
 export const livePaused = signal(false);
+/** LV7, LV10: atoms included in the most recent `{ watch }` frame actually sent on this session (`null` before first send). */
+export const sentWatchedAtoms = signal<ReadonlySet<string> | null>(null);
 
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000] as const;
 const HIDDEN_CLOSE_MS = 30_000;
 const PAUSED_BANNER_MS = 30_000;
-const WATCH_UPDATE_DEBOUNCE_MS = 150;
+const WATCH_REST_MS = 150;
+const LATE_FIRST_READY_MS = 1_000;
 const MAX_ATOMS = 32;
 const MAX_SUBTREES = 4;
 
@@ -139,13 +142,16 @@ let currentWs: WebSocket | null = null;
 let firstFrameSent = false;
 let lastSentSig = "";
 let lastSentStructSig = "";
-let scheduledSig = "";
 let lastCursor: string | null = null;
 let backoffIndex = 0;
 let permanentStop = false;
 let checkingAuth = false;
 let authAbort: AbortController | null = null;
 let disconnectedAt: number | null = null;
+let rateLimitUntil = 0;
+let firstReadAt: number | null = null;
+let deferRepeatUntil = 0;
+const watchBudget = new WatchBudget();
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let hiddenTimer: ReturnType<typeof setTimeout> | null = null;
 let pausedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -153,6 +159,16 @@ let watchUpdateTimer: ReturnType<typeof setTimeout> | null = null;
 let disposeWatchEffect: (() => void) | null = null;
 let onRemoteSignOut: (() => void) | null = null;
 let latestWatch: WatchPayload = {};
+
+/** LV8: records when the page's initial signed-in read started so a late first `ready` triggers one quiet `reset`. */
+export function noteFirstRead(): void {
+  if (firstReadAt === null) firstReadAt = Date.now();
+}
+
+/** LV10: marks a repeating arrow navigation step so Columns folder walks wait for the trailing 150 ms rest. */
+export function markKeyRepeatNavigation(): void {
+  deferRepeatUntil = Date.now() + WATCH_REST_MS;
+}
 let latestSig = "";
 let latestStructSig = "";
 
@@ -185,7 +201,6 @@ function closeSocket(code = 1000): void {
   firstFrameSent = false;
   lastSentSig = "";
   lastSentStructSig = "";
-  scheduledSig = "";
   awaitingReconnectAck = hasConnectedOnce;
   if (ws !== null) {
     try {
@@ -208,19 +223,28 @@ function armPausedBannerTimer(): void {
   }, remaining);
 }
 
-function scheduleReconnect(): void {
+function scheduleReconnectDelay(delay: number): void {
   if (!active || permanentStop || reconnectTimer !== null) return;
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-  const base = BACKOFF_MS[Math.min(backoffIndex, BACKOFF_MS.length - 1)]!;
-  backoffIndex++;
-  // LV8: exponential backoff with ±25% jitter (1s, 2s, 4s, 8s, 16s, capped at 30s).
-  const delay = Math.round(base * (0.75 + Math.random() * 0.5));
   const myGen = gen;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     if (gen !== myGen || !active) return;
     connect();
   }, delay);
+}
+
+function nextBackoffDelay(): number {
+  const base = BACKOFF_MS[Math.min(backoffIndex, BACKOFF_MS.length - 1)]!;
+  backoffIndex++;
+  // LV8: exponential backoff with ±25% jitter (1s, 2s, 4s, 8s, 16s, capped at 30s).
+  return Math.round(base * (0.75 + Math.random() * 0.5));
+}
+
+function scheduleReconnect(): void {
+  if (!active || permanentStop || reconnectTimer !== null) return;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  scheduleReconnectDelay(nextBackoffDelay());
 }
 
 function handleTransientDisconnect(): void {
@@ -251,7 +275,6 @@ function connect(): void {
   firstFrameSent = false;
   lastSentSig = "";
   lastSentStructSig = "";
-  scheduledSig = "";
   awaitingReconnectAck = hasConnectedOnce;
 
   ws.onopen = () => {
@@ -272,9 +295,11 @@ function connect(): void {
     if (lastCursor !== null) frame.after = lastCursor;
     try {
       ws.send(JSON.stringify(frame));
+      watchBudget.recordSend(Date.now());
       firstFrameSent = true;
       lastSentSig = latestSig;
       lastSentStructSig = latestStructSig;
+      sentWatchedAtoms.value = new Set(latestWatch.atoms ?? []);
     } catch {
       closeSocket(1000);
       handleTransientDisconnect();
@@ -294,9 +319,11 @@ function connect(): void {
     }
     const kind = msg.kind;
     if (kind !== "ready" && kind !== "changed" && kind !== "reset") return;
+    const hadCursor = lastCursor !== null;
     if (typeof msg.cursor === "string") lastCursor = msg.cursor;
-    // LV8: reset backoff and clear paused banner only once ready/changed/reset is received.
+    // LV8: reset backoff, rate-limit cooldown, and paused banner only once ready/changed/reset is received.
     backoffIndex = 0;
+    rateLimitUntil = 0;
     disconnectedAt = null;
     if (pausedTimer !== null) {
       clearTimeout(pausedTimer);
@@ -328,8 +355,13 @@ function connect(): void {
       const notice: LiveNotice = { kind: "reset" };
       for (const listener of [...listeners]) listener(notice);
     } else if (kind === "ready") {
-      // AS10, AS14, AC6, AC12: refresh on reconnect `ready` (and initial WS open when Activity is active).
-      if (wasReconnectAck || (firstConnect && place.value === "activity")) {
+      // LV8: if the page's first `ready` arrives > ~1 s after its first read with no cursor yet,
+      // emit one quiet `reset` so views re-read anything missed before the watch began.
+      if (firstConnect && !hadCursor && firstReadAt !== null && Date.now() - firstReadAt > LATE_FIRST_READY_MS) {
+        const notice: LiveNotice = { kind: "reset" };
+        for (const listener of [...listeners]) listener(notice);
+      } else if (wasReconnectAck || (firstConnect && place.value === "activity")) {
+        // AS10, AS14, AC6, AC12: refresh on reconnect `ready` (and initial WS open when Activity is active).
         for (const listener of [...reconnectListeners]) listener(wasReconnectAck);
       }
     }
@@ -397,6 +429,23 @@ function connect(): void {
         });
       return;
     }
+    // LV8: on a watch-rate 4429, wait until the rate-limit window has room (plus positive jitter
+    // for multi-tab fairness) instead of guessing 1 s, 2 s, 4 s. Do not suppress `disconnectedAt`
+    // so sustained > 30 s starvation still surfaces LIVE_PAUSED.
+    if (code === 4429) {
+      const reason = typeof event.reason === "string" ? event.reason : "";
+      const hintedMs = parse4429WaitMs(reason);
+      if (hintedMs !== null || reason.startsWith("watch rate limit")) {
+        const now = Date.now();
+        const baseWait = hintedMs ?? watchBudget.localWindowWaitMs(now);
+        const delay = Math.max(nextBackoffDelay(), baseWait + Math.round(Math.random() * 1_000));
+        rateLimitUntil = now + delay;
+        if (disconnectedAt === null) disconnectedAt = now;
+        armPausedBannerTimer();
+        scheduleReconnectDelay(delay);
+        return;
+      }
+    }
     handleTransientDisconnect();
   };
 }
@@ -414,6 +463,7 @@ function onOnline(): void {
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
   abortAuthCheck();
   if (currentWs !== null) return;
+  if (Date.now() < rateLimitUntil) return;
   if (reconnectTimer !== null) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -454,6 +504,11 @@ function onVisibilityChange(): void {
   if (permanentStop) return;
   abortAuthCheck();
   if (currentWs === null) {
+    const remainingRate = rateLimitUntil - Date.now();
+    if (remainingRate > 0) {
+      if (reconnectTimer === null) scheduleReconnectDelay(remainingRate);
+      return;
+    }
     if (reconnectTimer !== null) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
@@ -488,6 +543,8 @@ export function startLive(remoteSignOut: () => void): void {
     const next = computeWatch();
     const sig = watchSignature(next);
     const structSig = structuralSignature();
+    const inAtoms = place.value === "atoms";
+    const expanded = watchedFolderIds.value;
     latestWatch = next;
     latestSig = sig;
     latestStructSig = structSig;
@@ -496,43 +553,44 @@ export function startLive(remoteSignOut: () => void): void {
       if (watchUpdateTimer !== null) {
         clearTimeout(watchUpdateTimer);
         watchUpdateTimer = null;
-        scheduledSig = "";
       }
       return;
     }
-    const sendNow = () => {
+    const scheduleOrSend = (minDelayMs: number) => {
       if (watchUpdateTimer !== null) {
         clearTimeout(watchUpdateTimer);
         watchUpdateTimer = null;
-        scheduledSig = "";
       }
       if (!active || currentWs === null || currentWs.readyState !== WebSocket.OPEN || !firstFrameSent) return;
       if (latestSig === lastSentSig) return;
-      try {
-        currentWs.send(JSON.stringify({ watch: latestWatch }));
-        lastSentSig = latestSig;
-        lastSentStructSig = latestStructSig;
-      } catch {
-        // Close handler will reconnect.
+      const now = Date.now();
+      const wait = Math.max(minDelayMs, watchBudget.delayUntilSend(now));
+      if (wait === 0) {
+        try {
+          currentWs.send(JSON.stringify({ watch: latestWatch }));
+          watchBudget.recordSend(now);
+          lastSentSig = latestSig;
+          lastSentStructSig = latestStructSig;
+          sentWatchedAtoms.value = new Set(latestWatch.atoms ?? []);
+        } catch {
+          // Close handler will reconnect.
+        }
+        return;
       }
+      const myGen = gen;
+      watchUpdateTimer = setTimeout(() => {
+        watchUpdateTimer = null;
+        if (gen !== myGen) return;
+        scheduleOrSend(0);
+      }, wait);
     };
-    // Structural navigation (view, folder path, site, standalone app, consent sheet) updates immediately;
-    // rapid in-view selection, embedded frame, spare, and expanded-folder churn coalesces (LV10).
-    if (structSig !== lastSentStructSig || place.value !== "atoms") {
-      sendNow();
-      return;
-    }
-    // Never reset an already-armed debounce timer when the effective watch payload has not changed.
-    if (watchUpdateTimer !== null && sig === scheduledSig) return;
-    if (watchUpdateTimer !== null) clearTimeout(watchUpdateTimer);
-    scheduledSig = sig;
-    const myGen = gen;
-    watchUpdateTimer = setTimeout(() => {
-      watchUpdateTimer = null;
-      scheduledSig = "";
-      if (gen !== myGen) return;
-      sendNow();
-    }, WATCH_UPDATE_DEBOUNCE_MS);
+    const sent = sentWatchedAtoms.peek();
+    const hasNewUnwatchedFolder =
+      inAtoms && (next.atoms?.some(id => expanded.includes(id) && !(sent?.has(id) ?? false)) ?? false);
+    // Structural moves and newly expanded unwatched folders go at once (within budget); choice-only
+    // walks, collapses, and repeating Columns arrow holds wait for the trailing 150 ms rest (LV10).
+    const shouldDefer = Date.now() < deferRepeatUntil || (structSig === lastSentStructSig && inAtoms && !hasNewUnwatchedFolder);
+    scheduleOrSend(shouldDefer ? WATCH_REST_MS : 0);
   });
 
   if (typeof document === "undefined" || document.visibilityState !== "hidden") {
@@ -565,6 +623,11 @@ export function stopLive(): void {
   backoffIndex = 0;
   permanentStop = false;
   disconnectedAt = null;
+  rateLimitUntil = 0;
+  firstReadAt = null;
+  deferRepeatUntil = 0;
+  watchBudget.reset();
+  sentWatchedAtoms.value = null;
   latestWatch = {};
   latestSig = "";
   latestStructSig = "";
@@ -576,6 +639,7 @@ export function retryLive(): void {
   if (!active || me.value === null || currentGuard() === null) return;
   permanentStop = false;
   backoffIndex = 0;
+  rateLimitUntil = 0;
   abortAuthCheck();
   if (reconnectTimer !== null) {
     clearTimeout(reconnectTimer);

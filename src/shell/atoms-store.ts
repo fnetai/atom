@@ -12,7 +12,7 @@ import { changedList, listedOf, marked, onChange } from "./changing";
 import { levels, mineOnly } from "./first-level";
 import { RETIRE_MS, requestFocusEditFrame } from "./frame-host";
 import { isFolder, isProtectedFolder, kindLabelOf, readable } from "./kinds";
-import { computeWatch, focusViewTitle, onLiveNotice, scheduleRefresh } from "./live";
+import { computeWatch, focusViewTitle, onLiveNotice, scheduleRefresh, sentWatchedAtoms } from "./live";
 import { refreshWay } from "./live-sync";
 import { nameOf } from "./names";
 import { closeOpened, openEmbedded, resolveAppsForAtom } from "./opening";
@@ -147,6 +147,7 @@ const pendingLiveRefresh = new Set<string>();
 const leftWatchAt = new Map<string, number>();
 let watchSeq = 0;
 let prevWatchedAtoms = new Set<string>();
+let hadSentWatch = false;
 let prevShownFolders = new Set<string>();
 let prevInAtoms = false;
 let leftAtoms = false;
@@ -254,6 +255,7 @@ export function resetAtomsStore(): void {
   watchSeq = 0;
   staleRefreshingIds.value = new Set();
   prevWatchedAtoms = new Set();
+  hadSentWatch = false;
   prevShownFolders = new Set();
   prevInAtoms = isInAtomsView();
   leftAtoms = false;
@@ -522,7 +524,9 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
   const myStoreGen = storeGen;
   const myGen = (folderGen.get(folderId) ?? 0) + 1;
   folderGen.set(folderId, myGen);
-  const startedAt = watchedAtomIds.value.has(folderId) ? watchSeq : -1;
+  const wNow = watchedAtomIds.value;
+  const startedAt = wNow === null || wNow.has(folderId) ? watchSeq : -1;
+  if (wNow !== null && !wNow.has(folderId)) leftWatchAt.set(folderId, ++watchSeq);
 
   const task = (async () => {
     if (needsSortAll) {
@@ -804,8 +808,21 @@ export function notifyLeftEditFrame(atomId: string | null): void {
   }, RETIRE_MS + 150);
 }
 
-/** Keep `watchedFolderIds` strictly scoped to the Explorer tree so other views never watch hidden expanded folders. */
-const watchedAtomIds = computed<Set<string>>(() => (isInAtomsView() ? new Set(computeWatch().atoms ?? []) : new Set()));
+/**
+ * LV7, LV10: intersection of desired `computeWatch().atoms` and actually sent `sentWatchedAtoms`
+ * (`null` before the first send). Leaving/collapsing a folder drops it immediately (marking stale
+ * even during the 150 ms trailing rest), while gaining a folder waits until `{ watch }` is sent.
+ */
+const watchedAtomIds = computed<Set<string> | null>(() => {
+  if (!isInAtomsView()) return new Set();
+  const sent = sentWatchedAtoms.value;
+  if (sent === null) return null;
+  const out = new Set<string>();
+  for (const id of computeWatch().atoms ?? []) {
+    if (sent.has(id)) out.add(id);
+  }
+  return out;
+});
 
 effect(() => {
   const inExplorer = atomsWide.value && atomsView.value === "explorer" && !atomsOpen.value;
@@ -883,11 +900,25 @@ function flushStaleFolders(): void {
   const returnedToAtoms = inAtoms && leftAtoms;
   if (returnedToAtoms) leftAtoms = false;
 
+  if (watched === null) {
+    prevShownFolders = shownSet;
+    prevInAtoms = inAtoms;
+    return;
+  }
+
+  // First `null -> Set` transition after page boot: seed `prevWatchedAtoms` without triggering
+  // duplicate `becameWatched` refreshes (any > 1 s initial gap is covered by LV8's late first `ready`).
+  const isFirstSent = !hadSentWatch;
+  if (isFirstSent) {
+    hadSentWatch = true;
+    prevWatchedAtoms = new Set(watched);
+  }
+
   const last = way.value.at(-1);
   const standingId = last !== undefined && isFolder(last) ? last.id : null;
   const standingEntry = standingId !== null ? folderMap.get(standingId) : undefined;
   const standingBecameShown = standingId !== null && shownSet.has(standingId) && !prevShownFolders.has(standingId);
-  const standingBecameWatched = standingId !== null && watched.has(standingId) && !prevWatchedAtoms.has(standingId);
+  const standingBecameWatched = !isFirstSent && standingId !== null && watched.has(standingId) && !prevWatchedAtoms.has(standingId);
 
   if (
     inAtoms &&
@@ -948,7 +979,7 @@ effect(() => {
   void levels.value;
   void seeking.value;
   void me.value;
-  markUnwatchedCachedFolders(watched);
+  if (watched !== null) markUnwatchedCachedFolders(watched);
   scheduleStaleFlush();
 });
 
@@ -1411,7 +1442,8 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
       return;
     }
     const staleAtStart = fromStale || isStale(folderId, prev);
-    const startedAt = watchedAtomIds.value.has(folderId) ? watchSeq : -1;
+    const wNow = watchedAtomIds.value;
+    const startedAt = wNow === null || wNow.has(folderId) ? watchSeq : -1;
     if (staleAtStart) {
       const next = new Set(staleRefreshingIds.value);
       next.add(folderId);

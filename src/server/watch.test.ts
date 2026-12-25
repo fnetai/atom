@@ -15,8 +15,9 @@ import { KEEPALIVE_MS } from "./mcp/server";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
+import { AGENT, ownerFolderOf } from "./agents/kept";
 import { makeSession } from "./store/sessions";
-import { makeToken } from "./store/tokens";
+import { makeAgentKey, makeToken } from "./store/tokens";
 import { guardOf } from "./secrets";
 import { HEARTBEAT_MS } from "./watch/hub";
 
@@ -779,14 +780,84 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
       const resetMsg = await tokConn.next(2000);
       expect(resetMsg.kind).toBe("reset");
 
-      // Watch rate limit (> 20 per 10 s per connection -> 4429).
+      // Watch rate limit (> 20 per 10 s per connection -> 4429 with rounded wait hint).
       for (let i = 0; i < 20; i++) tokConn.send({ watch: { atoms: [u1.dir] } });
-      expect((await tokConn.waitClose(2000)).code).toBe(4429);
+      const rateClose = await tokConn.waitClose(2000);
+      expect(rateClose.code).toBe(4429);
+      expect(rateClose.reason).toMatch(/^watch rate limit; wait=([1-9]|10)$/);
 
       preGuard.close();
       await preGuard.waitClose();
     } finally {
       await capped.stop();
+    }
+  });
+
+  test("LV10 per-user watch rate limit: human session gets wait hint, agent key hitting per-user cap gets plain close reason", async () => {
+    const host = `localhost:${atom.port}`;
+    const wsUrl = `ws://127.0.0.1:${atom.port}/api/v1/watch`;
+    const uRate = await createUser(atom, "user-rate");
+    const uRateSessA = await makeSessionFor(atom, uRate.id);
+    const uRateSessB = await makeSessionFor(atom, uRate.id);
+    const uRateAgentTok = await atom.kernel.transaction(async tx => {
+      const agentsFolder = await ownerFolderOf(tx, uRate.id, true);
+      const created = await tx.create({
+        parent_id: agentsFolder.id,
+        doc: {
+          name: "tmp-watch-agent",
+          label: "watch-agent",
+          type: AGENT,
+          permissions: ["atom.get", "atom.list"],
+          atoms: null,
+          made: new Date().toISOString(),
+          until: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        },
+      });
+      const agent = await tx.update(created.id, { doc: { ...created.doc, name: created.id } });
+      return (await makeAgentKey(tx, uRate.id, agent, {
+        label: "k-watch",
+        permissions: ["atom.get", "atom.list"],
+        atoms: null,
+        days: 7,
+      })).token;
+    });
+    const sessA = new Client(wsUrl, { host, cookie: uRateSessA.cookie, origin: atom.origin });
+    const sessB = new Client(wsUrl, { host, cookie: uRateSessB.cookie, origin: atom.origin });
+    const agentConn = new Client(wsUrl, { host, authorization: `Bearer ${uRateAgentTok}` });
+    try {
+      await sessA.opened;
+      sessA.send({ guard: uRateSessA.guard, watch: { atoms: [uRate.dir] } });
+      await sessA.next();
+      for (let i = 0; i < 15; i++) {
+        sessA.send({ watch: { atoms: [uRate.dir] } });
+        await sessA.next();
+      }
+      // 16 watches spent by sessA; send 14 from sessB (= 30 total for uRate).
+      await sessB.opened;
+      sessB.send({ guard: uRateSessB.guard, watch: { atoms: [uRate.dir] } });
+      await sessB.next();
+      for (let i = 0; i < 13; i++) {
+        sessB.send({ watch: { atoms: [uRate.dir] } });
+        await sessB.next();
+      }
+      // Unscoped agent key hitting per-user-only cap gets NO `wait=` hint.
+      await agentConn.opened;
+      agentConn.send({ watch: { atoms: [uRate.dir] } });
+      const agentClose = await agentConn.waitClose(2000);
+      expect(agentClose.code).toBe(4429);
+      expect(agentClose.reason).toBe("watch rate limit");
+      // Human session hitting per-user cap DOES get `wait=<1..10>`.
+      sessB.send({ watch: { atoms: [uRate.dir] } });
+      const humanUserClose = await sessB.waitClose(2000);
+      expect(humanUserClose.code).toBe(4429);
+      expect(humanUserClose.reason).toMatch(/^watch rate limit; wait=([1-9]|10)$/);
+    } finally {
+      sessA.close();
+      await sessA.waitClose().catch(() => {});
+      sessB.close();
+      await sessB.waitClose().catch(() => {});
+      agentConn.close();
+      await agentConn.waitClose().catch(() => {});
     }
   });
 

@@ -1,0 +1,4 @@
+- Live updates in the shell now stay within the server's watch rate limit by combining a lazy-refilled client watch budget (burst of 8 immediate sends, 1 per second refill, at most 18 in 10 seconds) with a trailing 150 ms rest for choice-only walks, collapses, and repeating arrow holds in Columns.
+- Folders are counted as watched only once their watch message has actually been sent (and marked stale immediately when collapsed or left), so a folder opened while the budget is waiting catches up quietly as soon as the message goes out.
+- Rate-limit `4429` closes now include a rounded whole-second `wait=<1..10>` hint (omitted for agent keys on the shared per-user limit), and the shell waits for the window to reopen with random jitter instead of retrying immediately.
+- When a page's first live `ready` arrives more than about a second after its first read with no cursor yet, the shell refreshes visible views once quietly so early changes are not missed.

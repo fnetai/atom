@@ -868,8 +868,20 @@ export function openWatch(options: WatchOptions): WatchHub {
     const t = now();
     conn.watchTimes = pruneWindow(conn.watchTimes, t);
     const uTimes = pruneWindow(watchTimesByUser.get(conn.user) ?? [], t);
-    if (conn.watchTimes.length >= MAX_WATCH_PER_CONN || uTimes.length >= MAX_WATCH_PER_USER) {
-      closeConn(conn, CLOSE_RATE_OR_SLOW, "watch rate limit");
+    const connFull = conn.watchTimes.length >= MAX_WATCH_PER_CONN;
+    const userFull = uTimes.length >= MAX_WATCH_PER_USER;
+    if (connFull || userFull) {
+      // Emit a rounded whole-second wait hint from the connection's own window, or from the user's
+      // window only for non-agent connections (never give an agent key a timing readout of its owner).
+      const canHint = connFull || conn.agent === undefined;
+      let reason = "watch rate limit";
+      if (canHint) {
+        const oldest = connFull ? conn.watchTimes[0] : uTimes[0];
+        const rawSec = oldest !== undefined ? Math.ceil((oldest + RATE_WINDOW_MS - t) / 1000) : RETRY_AFTER_SECONDS;
+        const waitSec = Number.isFinite(rawSec) ? Math.max(1, Math.min(10, rawSec)) : RETRY_AFTER_SECONDS;
+        reason = `watch rate limit; wait=${waitSec}`;
+      }
+      closeConn(conn, CLOSE_RATE_OR_SLOW, reason);
       return;
     }
     conn.watchTimes.push(t);
