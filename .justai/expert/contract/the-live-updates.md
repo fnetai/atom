@@ -211,7 +211,9 @@ Part 1 landed the server-side updates in `the-api.md` (W1, W11, W13, W22, `429 w
 
 Rules LV1 to LV5, LV9, and LV10 are tested in `src/server/watch.test.ts` and
 `src/server/one-program.test.ts` (compiled binary); rules LV6 to LV8 are tested in
-`src/server/shell-live.test.ts` (headless Chrome with real password sign-in sessions):
+`src/server/shell-live.test.ts` (headless Chrome with real password sign-in sessions), and
+mid-load coalesced folder refreshes (including skipping folders the user left) are tested in
+`src/server/shell-plain-faults.test.ts`:
 
 | Rule | What the tests prove |
 | --- | --- |

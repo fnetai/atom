@@ -5,14 +5,20 @@
   height: var(--icon);
   flex: none;
 }
-.icon.small {
+.icon.small,
+.chevron,
+.atom-kind-icon {
   width: var(--icon-small);
   height: var(--icon-small);
+  flex: none;
 }
-.chevron {
-  width: var(--icon-small);
-  height: var(--icon-small);
+.chevron,
+.atom-kind-icon {
   color: var(--soft);
+}
+.atom-kind-icon.large {
+  width: var(--space-6);
+  height: var(--space-6);
 }
 
 /* A control to press */

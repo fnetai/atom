@@ -323,7 +323,7 @@ export function HomeWaitingSection({
               >
                 <div
                   class={settled.tone === "failure" ? "home-held-settled failure" : "home-held-settled"}
-                  role="status"
+                  role={settled.tone === "failure" ? "alert" : "status"}
                   tabIndex={-1}
                 >
                   <p class="home-held-settled-text">{settled.text}</p>

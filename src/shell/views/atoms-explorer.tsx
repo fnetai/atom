@@ -4,6 +4,7 @@
 // narrow below 26.25 rem (420 CSS px).
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { again } from "../address";
 import {
   TOO_MANY_SORT_SENTENCE,
   draftIds,
@@ -28,8 +29,8 @@ import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kind
 import { nameOf } from "../names";
 import { atomsOrder, showSystemAtoms } from "../prefs";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../protected";
-import { chosenAtom, chosenId, embeddedExplorerActive, way, type AtomSeen } from "../state";
-import { Banner, Button, Waiting } from "../ui/components";
+import { chosenAtom, chosenId, embeddedExplorerActive, notice, way, type AtomSeen } from "../state";
+import { Banner, Button, Empty, Waiting } from "../ui/components";
 import {
   clearSelection,
   consumeLongPress,
@@ -54,6 +55,24 @@ import { VirtualList } from "../ui/virtual-list";
 import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 import { AtomsContent } from "./atoms-content";
 import { SelectionBar } from "./atoms-selection-bar";
+
+function DelayedTreeLoading({ level }: { level: number }) {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(true), 100);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div
+      class="tree-loading-row"
+      role="status"
+      aria-live="polite"
+      style={{ paddingInlineStart: `calc(var(--space-3) + ${level - 1} * var(--space-4))` }}
+    >
+      {shown ? "Loading…" : null}
+    </div>
+  );
+}
 
 interface TreeAtomNode {
   kind: "atom";
@@ -546,6 +565,14 @@ export function AtomsExplorer() {
           >
             {lv === null || (rootEntry?.loading === true && nodes.length === 0) ? (
               <Waiting />
+            ) : rootEntry?.failed != null && nodes.length === 0 ? (
+              notice.value?.tone === "failure" ? null : rootEntry.failedRetryable ? (
+                <Banner tone="failure" action={{ label: "Try again", onClick: () => void again() }}>
+                  {rootEntry.failed}
+                </Banner>
+              ) : (
+                <Empty>{rootEntry.failed}</Empty>
+              )
             ) : isEmptyRoot ? (
               <EmptyOf atom={rootFolder} whole={false} make={making.may ? making.open : undefined} />
             ) : (
@@ -563,15 +590,7 @@ export function AtomsExplorer() {
                 onKeyDown={onTreeKeyDown}
                 renderRow={(node, idx) => {
                   if (node.kind === "loading") {
-                    return (
-                      <div
-                        class="tree-loading-row"
-                        role="status"
-                        style={{ paddingInlineStart: `calc(var(--space-3) + ${node.level - 1} * var(--space-4))` }}
-                      >
-                        Loading…
-                      </div>
-                    );
+                    return <DelayedTreeLoading level={node.level} />;
                   }
                   if (node.kind === "more") {
                     return (

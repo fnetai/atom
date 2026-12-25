@@ -171,7 +171,7 @@
 .tile-draft {
   position: absolute;
   top: var(--space-2);
-  right: var(--space-2);
+  inset-inline-start: var(--space-2);
   font-size: var(--text-caption);
   font-weight: 600;
   color: var(--draft-ink);

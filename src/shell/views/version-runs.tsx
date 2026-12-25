@@ -286,7 +286,7 @@ function VersionRunsSheet({
           </p>
         ) : null}
         {vaultErr ? (
-          <p class="vault-sheet-error" role="status">
+          <p class="vault-sheet-error" role="alert">
             {vaultErr}
           </p>
         ) : null}

@@ -309,14 +309,14 @@ export function AgentDetailView({ id }: { id: string }) {
                 ) : agent.keys.length === 0 ? (
                   <Empty>{AGENT_WORDS.noKeys}</Empty>
                 ) : (
-                  <ul class="you-list" aria-labelledby="agent-keys">
+                  <ul class="ld-card-list" aria-labelledby="agent-keys">
                     {agent.keys.map(k => (
-                      <li class="you-list-item" key={k.id}>
-                        <div class="you-list-text">
-                          <span class="you-list-title">
+                      <li class="ld-card" key={k.id}>
+                        <div class="ld-card-text">
+                          <span class="ld-card-title">
                             <bdi dir="auto">{plainShown(k.name)}</bdi>
                           </span>
-                          <span class="you-list-detail">
+                          <span class="ld-card-detail">
                             {k.used ? AGENT_WORDS.lastUsed(saidWhen(k.used)) : AGENT_WORDS.neverUsed}
                             {" · "}
                             {AGENT_WORDS.worksUntil(formatDate(k.ends))}

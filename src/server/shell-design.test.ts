@@ -158,4 +158,62 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
     }
     expect(found).toEqual([]);
   });
+
+  test("UX7 every class used by src/shell/ui/ is styled by ui/ CSS, and icon sizes live in components.css", () => {
+    const readCss = (dir: string) =>
+      readdirSync(dir)
+        .filter(f => f.endsWith(".css"))
+        .map(f => readFileSync(join(dir, f), "utf8"))
+        .join("\n");
+    const uiDir = join(SHELL, "ui");
+    const viewsDir = join(SHELL, "views");
+    const uiCss = readCss(uiDir);
+    const entryComponentsCss = readFileSync(join(uiDir, "components.css"), "utf8");
+    const viewFilesCss = readdirSync(viewsDir)
+      .filter(f => f.endsWith(".css"))
+      .map(f => ({ name: f, text: readFileSync(join(viewsDir, f), "utf8") }));
+    const ignore = new Set([
+      "true", "false", "null", "undefined", "const", "let", "class", "small", "large", "none",
+      "auto", "open", "active", "kind", "tone", "quiet", "plain", "danger", "primary", "focus",
+      "selected", "checked",
+    ]);
+    const uiClasses = new Set<string>();
+    const addTokens = (raw: string, out = uiClasses) => {
+      for (const tok of raw.split(/[^a-zA-Z0-9_-]+/)) {
+        if (/^[a-z][a-z0-9-]*$/.test(tok) && !ignore.has(tok) && !tok.endsWith("-")) out.add(tok);
+      }
+    };
+    const collectClasses = (src: string, out: Set<string>) => {
+      for (const m of src.matchAll(/\b(?:class(?:Name)?=(?:"([^"]+)"|\{`([^`]+)`\}|\{([^}]+)\})|(?:cls|baseClass)\s*=\s*(?:[^;\n]*))/g)) {
+        const segment = m[1] ?? m[2] ?? m[3] ?? m[0];
+        if (m[1] !== undefined) addTokens(m[1], out);
+        else {
+          for (const lit of segment.matchAll(/["'`]([^"'`]*)["'`]/g)) addTokens(lit[1]!.replace(/\$\{[^}]*\}/g, " "), out);
+        }
+      }
+    };
+    for (const f of readdirSync(uiDir).filter(name => /\.(ts|tsx)$/.test(name))) {
+      collectClasses(readFileSync(join(uiDir, f), "utf8"), uiClasses);
+    }
+    for (const kind of ["protected", "folder", "markdown", "data", "text", "document"]) uiClasses.add(`atom-kind-${kind}`);
+    const leaked: string[] = [];
+    for (const cls of [...uiClasses].sort()) {
+      const re = new RegExp(`\\.${cls}(?![a-zA-Z0-9_-])`);
+      if (!re.test(uiCss)) {
+        const where = viewFilesCss.filter(v => re.test(v.text)).map(v => v.name);
+        if (where.length > 0) leaked.push(`${cls} (only in views/${where.join(", views/")})`);
+      }
+    }
+    expect(leaked).toEqual([]);
+
+    // Every sign class in ui/icons.tsx must be styled in the entry stylesheet ui/components.css before any view CSS loads.
+    const iconClasses = new Set<string>();
+    collectClasses(readFileSync(join(uiDir, "icons.tsx"), "utf8"), iconClasses);
+    const missingIcons: string[] = [];
+    for (const cls of [...iconClasses].sort()) {
+      if (!new RegExp(`\\.${cls}(?![a-zA-Z0-9_-])`).test(entryComponentsCss)) missingIcons.push(cls);
+    }
+    if (!/\.atom-kind-icon\.large(?![a-zA-Z0-9_-])/.test(entryComponentsCss)) missingIcons.push("atom-kind-icon.large");
+    expect(missingIcons).toEqual([]);
+  });
 });

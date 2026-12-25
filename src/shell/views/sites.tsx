@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preac
 import { addressOf, again, go, syncDocumentTitle, up } from "../address";
 import { stepUpFromGone } from "../address-routes";
 import { plainShown } from "../announce";
-import { api } from "../api";
+import { api, isRetryableStatus } from "../api";
 import { focusViewTitle, onLiveNotice, sameAtom, scheduleRefresh, useListFocus } from "../live";
 import { gatewayId, me, notice, openFind, scrollTo, seeking, site, type AtomSeen } from "../state";
 import { AlertIcon, Banner, Button, Empty, List, LiveBanner, Pane, Row, TopBar, Waiting } from "../ui/components";
@@ -59,12 +59,12 @@ interface AddressNode {
 type HostsState =
   | { status: "loading" }
   | { status: "ready"; gatewayId: string | null; hosts: AtomSeen[]; next: string | null; loadingMore: boolean; moreError: string | null }
-  | { status: "failed"; message: string; offline: boolean };
+  | { status: "failed"; message: string; offline: boolean; retryable: boolean };
 
 type TreeState =
   | { status: "loading" }
   | { status: "ready"; root: AddressNode; served: Map<string, ServedState>; next: string | null; loadingMore: boolean; moreError: string | null; offline: boolean }
-  | { status: "failed"; message: string; offline: boolean };
+  | { status: "failed"; message: string; offline: boolean; retryable: boolean };
 
 /** Code-point order, matching the store's own ordering of names. */
 const byName = (a: { name: string }, b: { name: string }): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
@@ -383,15 +383,15 @@ function useHosts(): { state: HostsState; loadMore: () => void; reload: () => vo
   const [state, setState] = useState<HostsState>({ status: "loading" });
   const pagesRef = useRef(1);
 
-  const fetchReadablePage = useCallback(async (gid: string, startAfter: string | null, passive = false): Promise<{ hosts: AtomSeen[]; next: string | null } | { failed: string; offline: boolean } | { empty: true }> => {
+  const fetchReadablePage = useCallback(async (gid: string, startAfter: string | null, passive = false): Promise<{ hosts: AtomSeen[]; next: string | null } | { failed: string; offline: boolean; retryable: boolean } | { empty: true }> => {
     let cursor = startAfter;
     // If a page contains only list-only atoms (W7, no doc) and more pages exist, step forward until readable hosts or end.
     for (let steps = 0; steps < 20; steps++) {
       const query = cursor === null ? "" : `?after=${encodeURIComponent(cursor)}`;
       const answer = await api<{ atoms: AtomSeen[]; next: string | null }>(`/api/v1/atoms/${encodeURIComponent(gid)}/children${query}`, passive ? { passive: true } : {});
-      if (answer.status === 0) return { failed: said("network.failed"), offline: true };
+      if (answer.status === 0) return { failed: said("network.failed"), offline: true, retryable: true };
       if (answer.status === 403 || answer.status === 404) return { empty: true };
-      if (!answer.ok || answer.data === null) return { failed: said((answer.data as { error?: string } | null)?.error), offline: false };
+      if (!answer.ok || answer.data === null) return { failed: said((answer.data as { error?: string } | null)?.error), offline: false, retryable: isRetryableStatus(answer.status) };
       // SC4: hosts the one who signed in may get (W7 omits `doc` where only `atom.list` holds).
       const readable = answer.data.atoms.filter(atom => atom.doc !== undefined);
       if (readable.length > 0 || answer.data.next === null) return { hosts: readable, next: answer.data.next };
@@ -408,7 +408,7 @@ function useHosts(): { state: HostsState; loadMore: () => void; reload: () => vo
       const root = await api<AtomSeen>("/api/v1/urn/gateway");
       if (gone) return;
       if (root.status === 0) {
-        setState({ status: "failed", message: said("network.failed"), offline: true });
+        setState({ status: "failed", message: said("network.failed"), offline: true, retryable: true });
         return;
       }
       if (root.status === 404) {
@@ -417,7 +417,7 @@ function useHosts(): { state: HostsState; loadMore: () => void; reload: () => vo
         return;
       }
       if (!root.ok || root.data === null) {
-        setState({ status: "failed", message: said((root.data as { error?: string } | null)?.error), offline: false });
+        setState({ status: "failed", message: said((root.data as { error?: string } | null)?.error), offline: false, retryable: isRetryableStatus(root.status) });
         return;
       }
       gatewayId.value = root.data.id;
@@ -426,7 +426,7 @@ function useHosts(): { state: HostsState; loadMore: () => void; reload: () => vo
       if ("empty" in page) {
         setState({ status: "ready", gatewayId: root.data.id, hosts: [], next: null, loadingMore: false, moreError: null });
       } else if ("failed" in page) {
-        setState({ status: "failed", message: page.failed, offline: page.offline });
+        setState({ status: "failed", message: page.failed, offline: page.offline, retryable: page.retryable });
       } else {
         setState({ status: "ready", gatewayId: root.data.id, hosts: page.hosts, next: page.next, loadingMore: false, moreError: null });
       }
@@ -523,13 +523,13 @@ function useHostTree(host: SiteAtom): { state: TreeState; loadMore: () => void; 
       const answer = await api<{ atoms: SiteAtom[]; next: string | null }>(`/api/v1/atoms/${encodeURIComponent(currentHost.id)}/subtree`);
       if (gone) return;
       if (answer.status === 0) {
-        setState({ status: "failed", message: said("network.failed"), offline: true });
+        setState({ status: "failed", message: said("network.failed"), offline: true, retryable: true });
         return;
       }
       // If user may get the host but not list below it, still show the host itself.
       const atoms = answer.ok && answer.data !== null ? answer.data.atoms : answer.status === 403 ? [currentHost] : null;
       if (atoms === null) {
-        setState({ status: "failed", message: said((answer.data as { error?: string } | null)?.error), offline: false });
+        setState({ status: "failed", message: said((answer.data as { error?: string } | null)?.error), offline: false, retryable: isRetryableStatus(answer.status) });
         return;
       }
       const root = buildTree(currentHost, atoms);
@@ -763,7 +763,7 @@ function HostList({ hosts, chosenId, wide }: { hosts: ReturnType<typeof useHosts
   if (state.status === "loading") return <Waiting />;
   if (state.status === "failed") {
     if (notice.value?.tone === "failure") return null;
-    if (state.offline) {
+    if (state.retryable) {
       return (
         <Banner tone="failure" action={{ label: "Try again", onClick: reload }}>
           {state.message}
@@ -798,8 +798,8 @@ function HostList({ hosts, chosenId, wide }: { hosts: ReturnType<typeof useHosts
       {state.moreError ? <Banner tone="failure">{state.moreError}</Banner> : null}
       {state.next !== null ? (
         <div class="sites-more">
-          <Button kind="plain" onClick={loadMore}>
-            {state.loadingMore ? "Loading…" : "Load more"}
+          <Button kind="plain" busy={state.loadingMore} onClick={loadMore}>
+            Load more
           </Button>
         </div>
       ) : null}
@@ -823,7 +823,7 @@ function HostAddresses({ host }: { host: SiteAtom }) {
   if (state.status === "loading") return <Waiting />;
   if (state.status === "failed") {
     if (notice.value?.tone === "failure") return null;
-    if (state.offline) {
+    if (state.retryable) {
       return (
         <Banner tone="failure" action={{ label: "Try again", onClick: reload }}>
           {state.message}
@@ -848,8 +848,8 @@ function HostAddresses({ host }: { host: SiteAtom }) {
         </ul>
         {state.next !== null ? (
           <div class="sites-more">
-            <Button kind="plain" onClick={loadMore}>
-              {state.loadingMore ? "Loading…" : "Load more"}
+            <Button kind="plain" busy={state.loadingMore} onClick={loadMore}>
+              Load more
             </Button>
           </div>
         ) : null}
