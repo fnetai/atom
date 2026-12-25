@@ -724,7 +724,39 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: colBtnPos.x, y: colBtnPos.y, button: "left", clickCount: 1 });
     expect(await page!.until(`document.activeElement?.getAttribute?.("data-col-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
     await key(" ", "Space", 32);
-    expect(await page!.until(`document.querySelector(".atoms-explorer") !== null && document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
+    expect(await page!.until(`document.activeElement?.getAttribute?.("data-tree-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
+
+    // 2b. Deterministic regression check: a delayed PUT /api/v1/me/prefs for "columns" resolving after
+    // Space switches to "explorer" must neither yank the view back to Columns nor overwrite the server pref.
+    await page!.evaluate(`(() => {
+      window.__origPrefsFetch = window.fetch.bind(window);
+      window.__delayedColPut = false;
+      window.__colPutDone = false;
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (init?.method === "PUT" && url.includes("/api/v1/me/prefs") && typeof init.body === "string" && init.body.includes('"columns"')) {
+          window.__delayedColPut = true;
+          await new Promise(resolve => setTimeout(resolve, 250));
+          const res = await window.__origPrefsFetch(input, init);
+          window.__colPutDone = true;
+          return res;
+        }
+        return window.__origPrefsFetch(input, init);
+      };
+    })()`);
+    const colBtnPosLate = await page!.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector('.view-switch-btn[data-view="columns"]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: colBtnPosLate.x, y: colBtnPosLate.y, button: "left", clickCount: 1 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: colBtnPosLate.x, y: colBtnPosLate.y, button: "left", clickCount: 1 });
+    expect(await page!.until(`document.activeElement?.getAttribute?.("data-col-id") === ${JSON.stringify(ids.md2)}`)).toBe(true);
+    await key(" ", "Space", 32);
+    expect(await page!.until(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
+    expect(await page!.until(`window.__colPutDone === true`)).toBe(true);
+    // timer-wait: confirm late "columns" PUT response did not yank the view back after settling
+    await Bun.sleep(100);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.activeElement?.getAttribute?.("data-tree-id") ?? ""`)).toBe(ids.md2!);
+    await page!.evaluate(`if (window.__origPrefsFetch) window.fetch = window.__origPrefsFetch;`);
 
     // 3. Reload -> focus returns to chosen row (beta.md) in Explorer without needing Tab!
     await page!.reload();

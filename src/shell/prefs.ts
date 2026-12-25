@@ -59,11 +59,19 @@ export const prefsBusy = signal(false);
 export const prefsError = signal("");
 
 let gen = 0;
+let viewSeq = 0;
+let orderSeq = 0;
 let inFlight: Promise<boolean> | null = null;
+let prefsWriteInFlight: Promise<boolean> | null = null;
+let pendingPatch: Partial<{ atoms_view: AtomsViewMode; atoms_order: AtomsOrder }> | null = null;
 
 onSignOutClean(() => {
   gen++;
+  viewSeq = 0;
+  orderSeq = 0;
   inFlight = null;
+  prefsWriteInFlight = null;
+  pendingPatch = null;
   showSystemAtoms.value = false;
   atomsView.value = DEFAULT_ATOMS_VIEW;
   atomsOrder.value = { ...DEFAULT_ATOMS_ORDER };
@@ -84,8 +92,9 @@ export function isSeedRoot(atom: { urn?: string | null } | undefined): boolean {
 
 function applyPrefsData(data: PrefsPayload): void {
   showSystemAtoms.value = data.show_system_atoms === true;
-  atomsView.value = parseView(data.atoms_view);
-  atomsOrder.value = parseOrder(data.atoms_order);
+  // Never let an earlier GET or show_system_atoms PUT overwrite a newer local view/order choice.
+  if (viewSeq === 0) atomsView.value = parseView(data.atoms_view);
+  if (orderSeq === 0) atomsOrder.value = parseOrder(data.atoms_order);
   prefsLoaded.value = true;
   prefsError.value = "";
 }
@@ -112,41 +121,54 @@ export async function ensurePrefs(passive = false): Promise<boolean> {
   }
 }
 
-/** Persists `atoms_view` via partial `PUT /api/v1/me/prefs`. Never writes from a phone (`!sideBar.value`). */
+function enqueuePrefsPatch(patch: Partial<{ atoms_view: AtomsViewMode; atoms_order: AtomsOrder }>, now: number): Promise<boolean> {
+  pendingPatch = { ...pendingPatch, ...patch };
+  if (prefsWriteInFlight !== null) return prefsWriteInFlight;
+  const flush = (async (): Promise<boolean> => {
+    let ok = true;
+    while (pendingPatch !== null && gen === now) {
+      const body = pendingPatch;
+      pendingPatch = null;
+      const sentViewSeq = viewSeq;
+      const sentOrderSeq = orderSeq;
+      const res = await api<PrefsPayload>("/api/v1/me/prefs", {
+        method: "PUT",
+        body,
+      });
+      if (gen !== now) return false;
+      if (res.ok && res.data !== null) {
+        if (viewSeq === sentViewSeq) atomsView.value = parseView(res.data.atoms_view);
+        if (orderSeq === sentOrderSeq) atomsOrder.value = parseOrder(res.data.atoms_order);
+        prefsLoaded.value = true;
+      } else {
+        ok = false;
+      }
+    }
+    return ok;
+  })();
+  prefsWriteInFlight = flush;
+  return flush.finally(() => {
+    if (prefsWriteInFlight === flush) prefsWriteInFlight = null;
+  });
+}
+
+/** Persists `atoms_view` via serialized partial `PUT /api/v1/me/prefs`. Never writes from a phone (`!sideBar.value`). */
 export async function setAtomsView(next: AtomsViewMode): Promise<boolean> {
   if (me.value === null || !sideBar.value) return false;
   if (atomsView.value === next) return true;
   const now = gen;
+  viewSeq++;
   atomsView.value = next;
-  const res = await api<PrefsPayload>("/api/v1/me/prefs", {
-    method: "PUT",
-    body: { atoms_view: next },
-  });
-  if (gen !== now) return false;
-  if (res.ok && res.data !== null) {
-    atomsView.value = parseView(res.data.atoms_view);
-    prefsLoaded.value = true;
-    return true;
-  }
-  return false;
+  return await enqueuePrefsPatch({ atoms_view: next }, now);
 }
 
-/** Persists `atoms_order` via partial `PUT /api/v1/me/prefs` across all folders. */
+/** Persists `atoms_order` via serialized partial `PUT /api/v1/me/prefs` across all folders. */
 export async function setAtomsOrder(next: AtomsOrder): Promise<boolean> {
   if (me.value === null) return false;
   const now = gen;
+  orderSeq++;
   atomsOrder.value = { by: next.by, dir: next.dir };
-  const res = await api<PrefsPayload>("/api/v1/me/prefs", {
-    method: "PUT",
-    body: { atoms_order: { by: next.by, dir: next.dir } },
-  });
-  if (gen !== now) return false;
-  if (res.ok && res.data !== null) {
-    atomsOrder.value = parseOrder(res.data.atoms_order);
-    prefsLoaded.value = true;
-    return true;
-  }
-  return false;
+  return await enqueuePrefsPatch({ atoms_order: next }, now);
 }
 
 /** Persists `show_system_atoms` via `PUT /api/v1/me/prefs`, announces the change, and navigates calmly out of hidden system views. */
