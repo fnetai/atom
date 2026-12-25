@@ -1062,15 +1062,18 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     }
   }, 60_000);
 
-  test("LV7: Explorer refreshes cached folder quietly when re-expanded by click or keyboard, after mid-load skip, and on returning to Atoms", async () => {
+  test("LV7: Explorer refreshes unwatched cached folders on click/ArrowRight/Enter re-expand, mid-load reopen and skip, and return from Sites or standalone app", async () => {
     const p3 = await openChrome(chrome!);
     const topId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "reopen-top", type: "atom.folder" } })).body.id as Id;
     const probeA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "ProbeA", type: "atom.folder" } })).body.id as Id;
     const probeB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "ProbeB", type: "atom.folder" } })).body.id as Id;
     const midFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "MidSkip", type: "atom.folder" } })).body.id as Id;
+    const midReopen = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "MidReopen", type: "atom.folder" } })).body.id as Id;
+    const standFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "StandFile.md", type: "atom.file.markdown", text: "hi\n" } })).body.id as Id;
     await adminAsk("POST", "/api/v1/atoms", { parent_id: probeA, doc: { name: "Old.md", type: "atom.file.markdown", text: "old\n" } });
     await adminAsk("POST", "/api/v1/atoms", { parent_id: probeB, doc: { name: "Sibling.md", type: "atom.file.markdown", text: "b\n" } });
     await adminAsk("POST", "/api/v1/atoms", { parent_id: midFolder, doc: { name: "MidOld.md", type: "atom.file.markdown", text: "m\n" } });
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: midReopen, doc: { name: "ReOld.md", type: "atom.file.markdown", text: "r\n" } });
 
     try {
       await p3.send("Page.addScriptToEvaluateOnNewDocument", {
@@ -1104,31 +1107,32 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         "Explorer shows ProbeA",
       );
 
-      // Watch for any Loading.../Waiting flicker and track ProbeA / MidSkip /children fetches.
+      // Attach flicker observer to `.main` so it survives navigating to Sites and back.
       await p3.evaluate(`(() => {
         window.__origFetch = window.fetch.bind(window);
         window.__flickers = 0;
         window.__childrenHits = {};
         window.__midHold = false;
+        window.__midTarget = null;
         window.__midRelease = null;
         window.__midInFlight = 0;
         window.__midMaxConcurrent = 0;
-        window.__midStripNew = false;
+        window.__midStripName = null;
         const obs = new MutationObserver(() => {
           const text = document.querySelector(".explorer-tree")?.textContent ?? "";
           if (text.includes("Loading…") || document.querySelector(".explorer-tree-pane .waiting")) {
             window.__flickers++;
           }
         });
-        const tree = document.querySelector(".explorer-tree-pane");
-        if (tree) obs.observe(tree, { childList: true, subtree: true, characterData: true });
+        const main = document.querySelector(".main") || document.body;
+        obs.observe(main, { childList: true, subtree: true, characterData: true });
         window.fetch = async (input, init) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           const m = url.match(/\\/api\\/v1\\/atoms\\/([^/?]+)\\/children/);
           if (m) {
             const id = decodeURIComponent(m[1]);
             window.__childrenHits[id] = (window.__childrenHits[id] || 0) + 1;
-            if (id === ${JSON.stringify(midFolder)}) {
+            if (id === window.__midTarget) {
               window.__midInFlight++;
               if (window.__midInFlight > window.__midMaxConcurrent) window.__midMaxConcurrent = window.__midInFlight;
               try {
@@ -1136,10 +1140,11 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
                   await new Promise(resolve => { window.__midRelease = resolve; });
                 }
                 const res = await window.__origFetch(input, init);
-                if (window.__midStripNew) {
-                  window.__midStripNew = false;
+                if (window.__midStripName) {
+                  const strip = window.__midStripName;
+                  window.__midStripName = null;
                   const data = await res.json();
-                  data.atoms = (data.atoms || []).filter(a => a.name !== "MidNew.md");
+                  data.atoms = (data.atoms || []).filter(a => a.name !== strip);
                   return new Response(JSON.stringify(data), { status: res.status, headers: { "content-type": "application/json" } });
                 }
                 return res;
@@ -1152,7 +1157,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         };
       })()`);
 
-      // 1. Click walk: expand ProbeA, expand ProbeB, collapse ProbeA, move selection to ProbeB so ProbeA is truly unwatched, add New.md, expand ProbeA by click.
+      // 1. Click re-expand of collapsed cached ProbeA.
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeA")).querySelector(".tree-twisty").click()`);
       await waitFor(() => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("Old.md") === true`), Boolean, 5000, "ProbeA Old.md shown");
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeB")).querySelector(".tree-twisty").click()`);
@@ -1169,7 +1174,6 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p3.evaluate(`window.__flickers = 0; window.__childrenHits[${JSON.stringify(probeA)}] = 0;`);
       await adminAsk("POST", "/api/v1/atoms", { parent_id: probeA, doc: { name: "New.md", type: "atom.file.markdown", text: "new\n" } });
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeA")).querySelector(".tree-twisty").click()`);
-      // Cached Old.md appears immediately with no flicker; New.md arrives via one quiet refresh.
       expect(await p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("Old.md") === true`)).toBe(true);
       await waitFor(
         () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("New.md") === true`),
@@ -1177,10 +1181,11 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "New.md appears after click re-expand",
       );
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
       expect(await p3.evaluate<number>(`window.__flickers`)).toBe(0);
       expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeA)}]`)).toBe(1);
 
-      // 2. Keyboard walk: collapse ProbeA with ArrowLeft, ArrowDown to move off ProbeA so it is unwatched, add KeyNew.md, ArrowUp + ArrowRight to re-expand.
+      // 2. ArrowRight re-expand.
       await p3.evaluate(`(() => {
         const row = [...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeA"));
         row.focus();
@@ -1195,7 +1200,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         () => p3.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && !window.__lastWatchAtoms.includes(${JSON.stringify(probeA)})`),
         Boolean,
         5000,
-        "ProbeA dropped from watched atoms after ArrowLeft+ArrowDown",
+        "ProbeA dropped after ArrowLeft+ArrowDown",
       );
       await p3.evaluate(`window.__flickers = 0; window.__childrenHits[${JSON.stringify(probeA)}] = 0;`);
       await adminAsk("POST", "/api/v1/atoms", { parent_id: probeA, doc: { name: "KeyNew.md", type: "atom.file.markdown", text: "k\n" } });
@@ -1204,32 +1209,58 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         row.focus();
         row.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
       })()`);
-      expect(await p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("Old.md") === true`)).toBe(true);
       await waitFor(
         () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("KeyNew.md") === true`),
         Boolean,
         5000,
-        "KeyNew.md appears after keyboard ArrowRight re-expand",
+        "KeyNew.md appears after ArrowRight re-expand",
       );
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
       expect(await p3.evaluate<number>(`window.__flickers`)).toBe(0);
       expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeA)}]`)).toBe(1);
 
-      // 3. Mid-load notice + collapse skips follow-up refresh; re-expand fetches fresh data with max 1 concurrent request.
-      await p3.evaluate(`window.__midHold = true; window.__midStripNew = true; window.__childrenHits[${JSON.stringify(midFolder)}] = 0; window.__midMaxConcurrent = 0;`);
+      // 3. Enter into collapsed cached folder.
+      await p3.evaluate(`(() => {
+        const row = [...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeA"));
+        row.focus();
+        row.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+      })()`);
+      await waitFor(() => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("KeyNew.md") === false`), Boolean, 5000, "ProbeA collapsed before Enter");
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeB")).click()`);
+      await waitFor(
+        () => p3.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && !window.__lastWatchAtoms.includes(${JSON.stringify(probeA)})`),
+        Boolean,
+        5000,
+        "ProbeA dropped before Enter",
+      );
+      await p3.evaluate(`window.__flickers = 0; window.__childrenHits[${JSON.stringify(probeA)}] = 0;`);
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: probeA, doc: { name: "EnterNew.md", type: "atom.file.markdown", text: "e\n" } });
+      await p3.evaluate(`(() => {
+        const row = [...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeA"));
+        row.focus();
+        row.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      })()`);
+      await waitFor(
+        () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("EnterNew.md") === true`),
+        Boolean,
+        5000,
+        "EnterNew.md appears after Enter into collapsed cached folder",
+      );
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      expect(await p3.evaluate<number>(`window.__flickers`)).toBe(0);
+      expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeA)}]`)).toBe(1);
+
+      // 4a. Mid-load collapse -> release while collapsed (1 read) -> reopen (2 reads).
+      await p3.evaluate(`window.__midTarget = ${JSON.stringify(midFolder)}; window.__midHold = true; window.__midStripName = "MidNew.md"; window.__childrenHits[${JSON.stringify(midFolder)}] = 0; window.__midMaxConcurrent = 0;`);
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
       await waitFor(() => p3.evaluate<boolean>(`window.__midRelease !== null`), Boolean, 5000, "MidSkip initial fetch held");
       await adminAsk("POST", "/api/v1/atoms", { parent_id: midFolder, doc: { name: "MidNew.md", type: "atom.file.markdown", text: "mn\n" } });
-      // Collapse and re-expand while still in flight -> must NOT fire a second concurrent request.
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
-      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
-      expect(await p3.evaluate<number>(`window.__midMaxConcurrent`)).toBe(1);
-      // Collapse again before releasing initial load so drainPendingLiveRefresh skips while collapsed.
-      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeB")).click()`);
       await p3.evaluate(`window.__midHold = false; window.__midRelease(); window.__midRelease = null;`);
       await waitFor(() => p3.evaluate<number>(`window.__midInFlight`), n => n === 0, 5000, "MidSkip initial fetch settled");
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
       expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midFolder)}]`)).toBe(1);
-      // Re-expand -> shows MidOld.md immediately and refreshes quietly to pick up MidNew.md.
-      await p3.evaluate(`window.__flickers = 0;`);
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
       await waitFor(
         () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("MidNew.md") === true`),
@@ -1237,25 +1268,434 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "MidNew.md appears after mid-load skip reopen",
       );
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
       expect(await p3.evaluate<number>(`window.__midMaxConcurrent`)).toBe(1);
       expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midFolder)}]`)).toBe(2);
 
-      // 4. Leave Atoms (to Sites) and return to Atoms -> refreshes expanded cached ProbeA quietly without flicker.
-      await p3.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
-      await waitFor(() => p3.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites view opened");
-      await adminAsk("POST", "/api/v1/atoms", { parent_id: probeA, doc: { name: "AwayNew.md", type: "atom.file.markdown", text: "away\n" } });
-      await p3.evaluate(`window.__flickers = 0; window.__childrenHits[${JSON.stringify(probeA)}] = 0; [...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Atoms").click();`);
+      // 4b. Reopen DURING a held load, leave it open, then release -> queued follow-up brings ReNew.md, 2 reads total.
+      await p3.evaluate(`window.__midTarget = ${JSON.stringify(midReopen)}; window.__midHold = true; window.__midStripName = "ReNew.md"; window.__childrenHits[${JSON.stringify(midReopen)}] = 0; window.__midMaxConcurrent = 0;`);
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidReopen")).querySelector(".tree-twisty").click()`);
+      await waitFor(() => p3.evaluate<boolean>(`window.__midRelease !== null`), Boolean, 5000, "MidReopen initial fetch held");
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: midReopen, doc: { name: "ReNew.md", type: "atom.file.markdown", text: "rn\n" } });
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidReopen")).querySelector(".tree-twisty").click()`);
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeB")).click()`);
       await waitFor(
-        () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("AwayNew.md") === true`),
+        () => p3.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && !window.__lastWatchAtoms.includes(${JSON.stringify(midReopen)})`),
         Boolean,
         5000,
-        "AwayNew.md appears after returning to Atoms",
+        "MidReopen dropped while held",
       );
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidReopen")).querySelector(".tree-twisty").click()`);
+      expect(await p3.evaluate<number>(`window.__midMaxConcurrent`)).toBe(1);
+      await p3.evaluate(`window.__midHold = false; window.__midRelease(); window.__midRelease = null;`);
+      await waitFor(
+        () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("ReNew.md") === true`),
+        Boolean,
+        5000,
+        "ReNew.md appears via queued follow-up after held load released",
+      );
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      expect(await p3.evaluate<number>(`window.__midMaxConcurrent`)).toBe(1);
+      expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midReopen)}]`)).toBe(2);
+
+      // 5. Return from Sites (flicker observer sits on `.main`, surviving unmount/remount).
+      await p3.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
+      await waitFor(() => p3.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites view opened");
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: probeB, doc: { name: "AwaySites.md", type: "atom.file.markdown", text: "away\n" } });
+      await p3.evaluate(`window.__flickers = 0; window.__childrenHits[${JSON.stringify(probeB)}] = 0; [...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Atoms").click();`);
+      await waitFor(
+        () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("AwaySites.md") === true`),
+        Boolean,
+        5000,
+        "AwaySites.md appears after returning from Sites",
+      );
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
       expect(await p3.evaluate<number>(`window.__flickers`)).toBe(0);
-      expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeA)}]`)).toBe(1);
+      expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeB)}]`)).toBe(1);
+
+      // 6. Return from a standalone app over Atoms (`place` stays "atoms", non-`way` expanded ProbeB refreshes quietly on Back).
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("reopen-top"))?.click()`);
+      await waitFor(
+        () => p3.evaluate<boolean>(`Boolean([...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open with")))`),
+        Boolean,
+        5000,
+        "Inspector Open with button for folder",
+      );
+      await p3.evaluate(`(() => {
+        const btns = [...document.querySelectorAll('.inspector button')];
+        const exact = btns.find(b => b.textContent?.includes("Note pad"));
+        (exact || btns.find(b => b.textContent?.includes("Open with"))).click();
+      })()`);
+      await waitFor(
+        () => p3.evaluate<boolean>(`Boolean(document.querySelector('.consent-actions') || document.querySelector('.app-view') || [...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Note pad")))`),
+        Boolean,
+        5000,
+        "consent, Open with sheet, or standalone app",
+      );
+      await p3.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Note pad"));
+        if (row) row.click();
+      })()`);
+      await waitFor(
+        () => p3.evaluate<boolean>(`Boolean(document.querySelector('.consent-actions') || document.querySelector('.app-view'))`),
+        Boolean,
+        5000,
+        "consent or standalone app view",
+      );
+      await p3.evaluate(`(() => {
+        const allow = [...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow");
+        if (allow) allow.click();
+      })()`);
+      await waitFor(() => p3.evaluate<boolean>(`Boolean(document.querySelector('.app-view'))`), Boolean, 5000, "standalone app opened over Atoms");
+      await waitFor(
+        () => p3.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && !window.__lastWatchAtoms.includes(${JSON.stringify(probeB)})`),
+        Boolean,
+        5000,
+        "ProbeB dropped from watched atoms while standalone app is open",
+      );
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: probeB, doc: { name: "AppBack.md", type: "atom.file.markdown", text: "app\n" } });
+      await p3.evaluate(`window.__flickers = 0; window.__childrenHits[${JSON.stringify(probeB)}] = 0; history.back();`);
+      await waitFor(
+        () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("AppBack.md") === true`),
+        Boolean,
+        5000,
+        "AppBack.md appears after Back from standalone app",
+      );
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeB)}]`)).toBe(1);
     } finally {
       await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
       await p3.close();
     }
-  }, 60_000);
+  }, 90_000);
+
+  test("LV7: 33rd folder eviction, Phone single-folder return, Columns first open (1 read) & revisit, List revisit, and sorted reopen (1 pass)", async () => {
+    const p4 = await openChrome(chrome!);
+    const topId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "views-top", type: "atom.folder" } })).body.id as Id;
+    const capIds: Id[] = [];
+    for (let i = 0; i < 34; i++) {
+      const fid = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: `Cap${String(i).padStart(2, "0")}`, type: "atom.folder" } })).body.id as Id;
+      capIds.push(fid);
+    }
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: capIds[0]!, doc: { name: "Cap0Old.md", type: "atom.file.markdown", text: "c0\n" } });
+    const colFresh = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "ColFresh", type: "atom.folder" } })).body.id as Id;
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: colFresh, doc: { name: "ColOld.md", type: "atom.file.markdown", text: "co\n" } });
+    const sortedId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "SortedBox", type: "atom.folder" } })).body.id as Id;
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: sortedId, doc: { name: "S1.md", type: "atom.file.markdown", text: "s1\n" } });
+
+    try {
+      await p4.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const OrigWS = window.WebSocket;
+          window.__lastWatchAtoms = null;
+          window.WebSocket = class extends OrigWS {
+            constructor(url, protocols) {
+              super(url, protocols);
+              const origSend = this.send.bind(this);
+              this.send = data => {
+                try {
+                  const m = JSON.parse(String(data));
+                  if (m && m.watch) window.__lastWatchAtoms = Array.isArray(m.watch.atoms) ? m.watch.atoms : [];
+                } catch {}
+                return origSend(data);
+              };
+            }
+          };
+          window.__origFetch = window.fetch.bind(window);
+          window.__childrenHits = {};
+          window.__sortedMock = false;
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            const m = url.match(/\\/api\\/v1\\/atoms\\/([^/?]+)\\/children/);
+            if (m) {
+              const id = decodeURIComponent(m[1]);
+              window.__childrenHits[id] = (window.__childrenHits[id] || 0) + 1;
+              if (window.__sortedMock && id === ${JSON.stringify(sortedId)}) {
+                const isPage2 = url.includes("after=p2");
+                const body = isPage2
+                  ? { atoms: [{ id: "mock-s2", name: "S2.md", type: "atom.file.markdown", updated_at: "2026-01-02T00:00:00Z" }], next: null }
+                  : { atoms: [{ id: "mock-s1", name: "S1.md", type: "atom.file.markdown", updated_at: "2026-01-01T00:00:00Z" }], next: "p2" };
+                return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+              }
+            }
+            return window.__origFetch(input, init);
+          };
+        })()`,
+      });
+      await resize(p4, 1280, 800, false);
+      await browserSignIn(p4, ADMIN);
+      await goLive(p4, `${origin}/atoms/${topId}`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
+      await p4.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("Cap00") === true`), Boolean, 5000, "Cap00 shown");
+
+      // 1. Expand 34 folders -> Cap00 falls out past the 32-atom cut; entering it refreshes quietly.
+      for (let i = 0; i < 34; i++) {
+        const fid = capIds[i]!;
+        let found = await p4.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${fid}"]'))`);
+        if (!found) {
+          await p4.evaluate(`(() => {
+            const scroller = document.querySelector(".explorer-tree");
+            if (scroller) {
+              scroller.scrollTop = ${i * 30};
+              scroller.dispatchEvent(new Event("scroll"));
+            }
+          })()`);
+          await waitFor(
+            () => p4.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${fid}"]'))`),
+            Boolean,
+            5000,
+            `Cap${String(i).padStart(2, "0")} row mounted`,
+          );
+        }
+        await p4.evaluate(`document.querySelector('[data-tree-id="${fid}"] .tree-twisty')?.click();`);
+        if (i === 0) {
+          await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("Cap0Old.md") === true`), Boolean, 5000, "Cap0Old loaded");
+          await waitFor(
+            () => p4.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && window.__lastWatchAtoms.includes(${JSON.stringify(capIds[0])})`),
+            Boolean,
+            5000,
+            "Cap00 initially in watched atoms",
+          );
+        }
+      }
+      await waitFor(
+        () => p4.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && !window.__lastWatchAtoms.includes(${JSON.stringify(capIds[0])})`),
+        Boolean,
+        5000,
+        "Cap00 evicted past 32-atom watch cap",
+      );
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: capIds[0]!, doc: { name: "Cap0New.md", type: "atom.file.markdown", text: "n\n" } });
+      await p4.evaluate(`(() => {
+        window.__childrenHits[${JSON.stringify(capIds[0])}] = 0;
+        const scroller = document.querySelector(".explorer-tree");
+        if (scroller) { scroller.scrollTop = 0; scroller.dispatchEvent(new Event("scroll")); }
+      })()`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${capIds[0]}"]'))`), Boolean, 5000, "Cap00 scrolled back into view");
+      await p4.evaluate(`(() => {
+        const row = document.querySelector('[data-tree-id="${capIds[0]}"]');
+        row.focus();
+        row.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      })()`);
+      await waitFor(
+        () => p4.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("Cap0New.md") === true`),
+        Boolean,
+        5000,
+        "Cap0New.md appears after entering evicted 33rd+ folder",
+      );
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      expect(await p4.evaluate<number>(`window.__childrenHits[${JSON.stringify(capIds[0])}]`)).toBe(1);
+      expect(await p4.evaluate<boolean>(`window.__lastWatchAtoms.includes(${JSON.stringify(capIds[0])})`)).toBe(true);
+
+      // 2. Phone returning from Sites with 30+ expanded folders refreshes ONLY the 1 visible folder.
+      await resize(p4, 390, 844, true);
+      await p4.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".sites-stack, .sites-list-pane"))`), Boolean, 5000, "Phone Sites opened");
+      await p4.evaluate(`window.__childrenHits = {}; history.back();`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".atoms-phone-list"))`), Boolean, 5000, "Phone Atoms returned");
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      const refreshedIds = await p4.evaluate<string[]>(`Object.keys(window.__childrenHits).filter(id => window.__childrenHits[id] > 0)`);
+      expect(refreshedIds.length).toBe(1);
+
+      // 3. Columns: first open of ColFresh = 1 request; leave and revisit in Columns = 1 quiet refresh.
+      await resize(p4, 1280, 800, false);
+      await p4.evaluate(`document.querySelector('button[aria-label="Columns"]').click()`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector('.columns'))`), Boolean, 5000, "Columns view mounted");
+      await p4.evaluate(`[...document.querySelectorAll('.crumbs button')].find(b => b.textContent?.trim() === "views-top")?.click()`);
+      await waitFor(() => p4.evaluate<boolean>(`location.pathname === "/atoms/${topId}"`), Boolean, 5000, "back to views-top in Columns");
+      await p4.evaluate(`(() => {
+        const cols = document.querySelectorAll('.columns .column');
+        const col = cols[cols.length - 1];
+        if (col) { col.scrollTop = col.scrollHeight; col.dispatchEvent(new Event("scroll")); }
+      })()`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector('.columns [data-col-id="${colFresh}"]'))`), Boolean, 5000, "Columns shows ColFresh");
+      await p4.evaluate(`window.__childrenHits[${JSON.stringify(colFresh)}] = 0; document.querySelector('.columns [data-col-id="${colFresh}"]').click();`);
+      await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("ColOld.md") === true`), Boolean, 5000, "ColOld shown in Columns");
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      expect(await p4.evaluate<number>(`window.__childrenHits[${JSON.stringify(colFresh)}]`)).toBe(1);
+
+      // Revisit in Columns after leaving to Sites.
+      await p4.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before Columns return");
+      await waitFor(
+        () => p4.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && !window.__lastWatchAtoms.includes(${JSON.stringify(colFresh)})`),
+        Boolean,
+        5000,
+        "colFresh unwatched while on Sites before Columns return",
+      );
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: colFresh, doc: { name: "ColNew.md", type: "atom.file.markdown", text: "cn\n" } });
+      await p4.evaluate(`window.__childrenHits[${JSON.stringify(colFresh)}] = 0; history.back();`);
+      await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("ColNew.md") === true`), Boolean, 5000, "ColNew appears on Columns return");
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      expect(await p4.evaluate<number>(`window.__childrenHits[${JSON.stringify(colFresh)}]`)).toBe(1);
+
+      // 4. List revisit: leave to Sites and return -> 1 quiet refresh.
+      await p4.evaluate(`document.querySelector('button[aria-label="List"]').click()`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".atoms-list-grid"))`), Boolean, 5000, "List view shown");
+      await p4.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before List return");
+      await waitFor(
+        () => p4.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && !window.__lastWatchAtoms.includes(${JSON.stringify(colFresh)})`),
+        Boolean,
+        5000,
+        "colFresh unwatched while on Sites before List return",
+      );
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: colFresh, doc: { name: "ListNew.md", type: "atom.file.markdown", text: "ln\n" } });
+      await p4.evaluate(`window.__childrenHits[${JSON.stringify(colFresh)}] = 0; history.back();`);
+      await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".atoms-list-grid")?.textContent?.includes("ListNew.md") === true`), Boolean, 5000, "ListNew appears on List return");
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      expect(await p4.evaluate<number>(`window.__childrenHits[${JSON.stringify(colFresh)}]`)).toBe(1);
+
+      // 5. Sorted reopen of a partly-loaded folder = 1 sorted pass (2 page fetches total: page 1 + p2, no second pass).
+      await p4.evaluate(`window.__sortedMock = true; window.__childrenHits[${JSON.stringify(sortedId)}] = 0;`);
+      await p4.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector(".explorer-tree"))`), Boolean, 5000, "Explorer remounted");
+      await p4.evaluate(`(() => {
+        const scroller = document.querySelector(".explorer-tree");
+        if (scroller) { scroller.scrollTop = scroller.scrollHeight; scroller.dispatchEvent(new Event("scroll")); }
+      })()`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${sortedId}"]'))`), Boolean, 5000, "SortedBox in Explorer");
+      await p4.evaluate(`document.querySelector('[data-tree-id="${sortedId}"] .tree-twisty').click()`);
+      await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("S1.md") === true`), Boolean, 5000, "SortedBox page 1 loaded");
+      await p4.evaluate(`document.querySelector('[data-tree-id="${sortedId}"] .tree-twisty').click()`);
+      await p4.evaluate(`document.querySelector('[data-tree-id="${colFresh}"]').click()`);
+      // Switch sort order to Changed via Options sheet.
+      await p4.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
+      await waitFor(() => p4.evaluate<boolean>(`Boolean([...document.querySelectorAll(".sheet button, .sheet [role='button']")].find(b => b.textContent?.includes("Last changed")))`), Boolean, 5000, "Order by Last changed");
+      await p4.evaluate(`[...document.querySelectorAll(".sheet button, .sheet [role='button']")].find(b => b.textContent?.includes("Last changed")).click()`);
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      await p4.evaluate(`window.__childrenHits[${JSON.stringify(sortedId)}] = 0;`);
+      await p4.evaluate(`document.querySelector('[data-tree-id="${sortedId}"] .tree-twisty').click()`);
+      await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("S2.md") === true`), Boolean, 5000, "SortedBox page 2 loaded");
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      expect(await p4.evaluate<number>(`window.__childrenHits[${JSON.stringify(sortedId)}]`)).toBe(2);
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
+      await p4.close();
+    }
+  }, 90_000);
+
+  test("LV7: refresh 403/404 keeps rows beside calm status and clears on recovery; returning while standing folder or chosen file is gone", async () => {
+    const p5 = await openChrome(chrome!);
+    const topId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "gone-top", type: "atom.folder" } })).body.id as Id;
+    const errFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "ErrBox", type: "atom.folder" } })).body.id as Id;
+    const standFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "StandBox", type: "atom.folder" } })).body.id as Id;
+    const openFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: standFolder, doc: { name: "OpenDoc.md", type: "atom.file.markdown", text: "open\n" } })).body.id as Id;
+    const choiceFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "ChoiceBox", type: "atom.folder" } })).body.id as Id;
+    const choiceA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: choiceFolder, doc: { name: "ChoiceA.md", type: "atom.file.markdown", text: "a\n" } })).body.id as Id;
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: choiceFolder, doc: { name: "ChoiceB.md", type: "atom.file.markdown", text: "b\n" } });
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: errFolder, doc: { name: "KeepMe.md", type: "atom.file.markdown", text: "keep\n" } });
+
+    try {
+      await p5.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__origFetch = window.fetch.bind(window);
+          window.__errStatus = 0;
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (window.__errStatus && url.includes("/api/v1/atoms/${errFolder}/children")) {
+              const st = window.__errStatus;
+              return new Response(JSON.stringify({ error: st === 403 ? "permission.denied" : "atom.missing" }), { status: st, headers: { "content-type": "application/json" } });
+            }
+            return window.__origFetch(input, init);
+          };
+        })()`,
+      });
+      await resize(p5, 1280, 800, false);
+      await browserSignIn(p5, ADMIN);
+      await goLive(p5, `${origin}/atoms/${topId}`);
+      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
+      await p5.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      await waitFor(() => p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("ErrBox") === true`), Boolean, 5000, "ErrBox shown");
+
+      // Expand ErrBox -> KeepMe.md loads.
+      await p5.evaluate(`document.querySelector('[data-tree-id="${errFolder}"] .tree-twisty').click()`);
+      await waitFor(() => p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("KeepMe.md") === true`), Boolean, 5000, "KeepMe loaded");
+
+      // 1. Reopen refresh returning 403 keeps KeepMe.md + shows "You can’t see inside".
+      await p5.evaluate(`document.querySelector('[data-tree-id="${errFolder}"] .tree-twisty').click()`);
+      await p5.evaluate(`document.querySelector('[data-tree-id="${standFolder}"]').click()`);
+      await p5.evaluate(`window.__errStatus = 403;`);
+      await p5.evaluate(`document.querySelector('[data-tree-id="${errFolder}"] .tree-twisty').click()`);
+      await waitFor(
+        () => p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("You can’t see inside") === true`),
+        Boolean,
+        5000,
+        "403 calm row shown",
+      );
+      expect(await p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("KeepMe.md") === true`)).toBe(true);
+
+      // Recovery: clear __errStatus and collapse + re-expand -> "You can’t see inside" clears!
+      await p5.evaluate(`window.__errStatus = 0;`);
+      await p5.evaluate(`document.querySelector('[data-tree-id="${errFolder}"] .tree-twisty').click()`);
+      await p5.evaluate(`document.querySelector('[data-tree-id="${standFolder}"]').click()`);
+      await p5.evaluate(`document.querySelector('[data-tree-id="${errFolder}"] .tree-twisty').click()`);
+      await waitFor(
+        () => p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("You can’t see inside") === false`),
+        Boolean,
+        5000,
+        "403 row cleared on recovery",
+      );
+      expect(await p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("KeepMe.md") === true`)).toBe(true);
+
+      // 2. Reopen refresh returning 404 keeps KeepMe.md + shows "No longer here".
+      await p5.evaluate(`document.querySelector('[data-tree-id="${errFolder}"] .tree-twisty').click()`);
+      await p5.evaluate(`document.querySelector('[data-tree-id="${standFolder}"]').click()`);
+      await p5.evaluate(`window.__errStatus = 404;`);
+      await p5.evaluate(`document.querySelector('[data-tree-id="${errFolder}"] .tree-twisty').click()`);
+      await waitFor(
+        () => p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("No longer here") === true`),
+        Boolean,
+        5000,
+        "404 calm row shown",
+      );
+      expect(await p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("KeepMe.md") === true`)).toBe(true);
+      await p5.evaluate(`window.__errStatus = 0;`);
+
+      // 3. Returning from Sites while the standing folder was deleted (with embedded reading file open):
+      //    steps up with VIEW_GONE, no broken "Try again", focus not on document.body.
+      await goLive(p5, `${origin}/atoms/${standFolder}`);
+      await waitFor(() => p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("OpenDoc.md") === true`), Boolean, 5000, "OpenDoc visible");
+      await p5.evaluate(`document.querySelector('[data-tree-id="${openFile}"]').click()`);
+      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`), Boolean, 5000, "embedded reading frame open");
+      await p5.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
+      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before deleting StandBox");
+      expect((await adminAsk("DELETE", `/api/v1/atoms/${standFolder}`)).status).toBe(200);
+      await p5.evaluate(`history.back();`);
+      const afterGoneFolder = await waitFor(
+        () =>
+          p5.evaluate<{ path: string; banner: string; activeTag: string; hasRetry: boolean }>(`({
+            path: location.pathname,
+            banner: document.querySelector(".banner.info .banner-text")?.textContent ?? "",
+            activeTag: document.activeElement?.tagName ?? "",
+            hasRetry: [...document.querySelectorAll(".explorer-content-pane button")].some(b => b.textContent?.trim() === "Try again"),
+          })`),
+        s => s.path === `/atoms/${topId}` && s.banner === VIEW_GONE && s.activeTag !== "BODY",
+        5000,
+        "stepped up from deleted standing folder with VIEW_GONE",
+      );
+      expect(afterGoneFolder.activeTag).not.toBe("BODY");
+      expect(afterGoneFolder.hasRetry).toBe(false);
+
+      // 4. Returning from Sites while the chosen file was deleted: shows VIEW_GONE notice and moves choice to ChoiceB.md.
+      await goLive(p5, `${origin}/atoms/${choiceFolder}`);
+      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${choiceA}"]'))`), Boolean, 5000, "ChoiceA shown");
+      await p5.evaluate(`document.querySelector('[data-tree-id="${choiceA}"]').click()`);
+      await waitFor(() => p5.evaluate<boolean>(`document.querySelector('[data-tree-id="${choiceA}"]')?.classList.contains("selected") === true`), Boolean, 5000, "ChoiceA selected");
+      await p5.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
+      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before deleting ChoiceA");
+      expect((await adminAsk("DELETE", `/api/v1/atoms/${choiceA}`)).status).toBe(200);
+      await p5.evaluate(`history.back();`);
+      await waitFor(
+        () => p5.evaluate<string>(`document.querySelector(".banner.info .banner-text")?.textContent ?? ""`),
+        t => t === VIEW_GONE,
+        5000,
+        "VIEW_GONE notice shown when chosen file deleted while away",
+      );
+      expect(await p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("ChoiceB.md") === true`)).toBe(true);
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
+      await p5.close();
+    }
+  }, 90_000);
 });

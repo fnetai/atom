@@ -1,1 +1,2 @@
-- Expanding a folder again in Explorer or returning to Atoms now shows its cached items right away and quietly refreshes them, so files added while it was closed appear without reloading.
+- Expanding a folder again in Explorer, or coming back to Atoms, now quietly refreshes what is in it, so files added in the meantime appear without reloading the page.
+- Lists and trees keep the row you are looking at in place on the screen when items arrive or disappear above it while you are scrolled down.
