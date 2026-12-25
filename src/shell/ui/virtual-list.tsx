@@ -4,6 +4,7 @@
 
 import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { nextSurvivingId } from "../coalesce";
 
 const OVERSCAN = 8;
 
@@ -55,6 +56,14 @@ export function VirtualList<T>({
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
   const [printing, setPrinting] = useState(() => (typeof matchMedia === "function" ? matchMedia("print").matches : false));
   const nearEndFiredForLen = useRef(-1);
+  const anchorRef = useRef<{
+    keys: string[];
+    scrollTop: number;
+    windowY: number;
+    focusedIndex: number | undefined;
+    viewportH: number;
+  } | null>(null);
+  const keys = items.map((item, i) => keyOf(item, i));
 
   useEffect(() => {
     setMeasuredHeight(null);
@@ -81,8 +90,15 @@ export function VirtualList<T>({
       const measure = () => {
         const el = hostRef.current;
         const offset = el !== null ? el.getBoundingClientRect().top + window.scrollY : 0;
-        setViewportH(window.innerHeight || 600);
-        setScrollTop(Math.max(0, window.scrollY - offset));
+        const vh = window.innerHeight || 600;
+        const st = Math.max(0, window.scrollY - offset);
+        if (anchorRef.current !== null) {
+          anchorRef.current.scrollTop = st;
+          anchorRef.current.windowY = window.scrollY;
+          anchorRef.current.viewportH = vh;
+        }
+        setViewportH(vh);
+        setScrollTop(st);
       };
       measure();
       window.addEventListener("scroll", measure, { passive: true });
@@ -95,13 +111,20 @@ export function VirtualList<T>({
     const el = scrollContainerRef?.current ?? hostRef.current;
     if (el === null) return;
     const measure = () => {
-      if (el.clientHeight > 0) setViewportH(el.clientHeight);
+      if (el.clientHeight > 0) {
+        if (anchorRef.current !== null) anchorRef.current.viewportH = el.clientHeight;
+        setViewportH(el.clientHeight);
+      }
+      if (anchorRef.current !== null) anchorRef.current.scrollTop = el.scrollTop;
       setScrollTop(el.scrollTop);
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    const onScroll = () => setScrollTop(el.scrollTop);
+    const onScroll = () => {
+      if (anchorRef.current !== null) anchorRef.current.scrollTop = el.scrollTop;
+      setScrollTop(el.scrollTop);
+    };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       ro.disconnect();
@@ -149,6 +172,79 @@ export function VirtualList<T>({
   nearEndRef.current = onNearEnd;
 
   const safeHeight = Math.max(1, measuredHeight ?? rowHeight);
+
+  // LV6: keep the top visible row (or focused row when visible) at the same screen position
+  // when rows arrive or leave above it while scrolled past the top.
+  useLayoutEffect(() => {
+    const prev = anchorRef.current;
+    const readCurScrollTop = () => {
+      if (windowScroll) {
+        const el = hostRef.current;
+        const offset = el !== null ? el.getBoundingClientRect().top + window.scrollY : 0;
+        return Math.max(0, window.scrollY - offset);
+      }
+      return (scrollContainerRef?.current ?? hostRef.current)?.scrollTop ?? 0;
+    };
+
+    const keysChanged =
+      prev !== null &&
+      (prev.keys.length !== keys.length || prev.keys.some((k, i) => k !== keys[i]));
+
+    if (prev !== null && keysChanged && prev.keys.length > 0 && keys.length > 0 && prev.scrollTop > 0) {
+      const firstVisible = Math.min(prev.keys.length - 1, Math.max(0, Math.floor(prev.scrollTop / safeHeight)));
+      const lastVisible = Math.min(
+        prev.keys.length - 1,
+        Math.max(firstVisible, Math.floor((prev.scrollTop + prev.viewportH - 1) / safeHeight)),
+      );
+      const anchorIdx =
+        prev.focusedIndex !== undefined &&
+        prev.focusedIndex >= firstVisible &&
+        prev.focusedIndex <= lastVisible &&
+        prev.focusedIndex < prev.keys.length
+          ? prev.focusedIndex
+          : firstVisible;
+      const anchorKey = prev.keys[anchorIdx]!;
+      let oldIdx = anchorIdx;
+      let newIdx = keys.indexOf(anchorKey);
+      if (newIdx === -1) {
+        const fallback = nextSurvivingId(anchorKey, prev.keys, keys);
+        const fbOld = fallback !== null ? prev.keys.indexOf(fallback) : -1;
+        if (fbOld !== -1) {
+          oldIdx = fbOld;
+          newIdx = keys.indexOf(fallback!);
+        }
+      }
+      if (newIdx !== -1 && newIdx !== oldIdx) {
+        const delta = (newIdx - oldIdx) * safeHeight;
+        const nextScrollTop = Math.max(0, prev.scrollTop + delta);
+        const nextWindowY = windowScroll ? Math.max(0, prev.windowY + delta) : 0;
+        if (windowScroll) {
+          window.scrollTo({ top: nextWindowY, left: window.scrollX, behavior: "instant" });
+        } else {
+          const el = scrollContainerRef?.current ?? hostRef.current;
+          if (el !== null) el.scrollTop = nextScrollTop;
+        }
+        setScrollTop(nextScrollTop);
+        anchorRef.current = {
+          keys,
+          scrollTop: nextScrollTop,
+          windowY: nextWindowY,
+          focusedIndex,
+          viewportH,
+        };
+        return;
+      }
+    }
+
+    anchorRef.current = {
+      keys,
+      scrollTop: readCurScrollTop(),
+      windowY: windowScroll ? window.scrollY : 0,
+      focusedIndex,
+      viewportH,
+    };
+  }, [items, focusedIndex, safeHeight, viewportH, windowScroll]);
+
   const visibleStart = printing ? 0 : Math.max(0, Math.floor(scrollTop / safeHeight) - OVERSCAN);
   const visibleEnd = printing ? count - 1 : Math.min(count - 1, Math.ceil((scrollTop + viewportH) / safeHeight) + OVERSCAN);
 
