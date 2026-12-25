@@ -1,7 +1,7 @@
 // SH15: what a user chose and consented to, asked and changed by the user alone, in a session
 // with its guard: `GET /api/v1/me/apps`, `PUT` and `DELETE /api/v1/me/apps/<id>`.
 
-import { AtomError, type JsonObject } from "../../../contract/model";
+import { AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import type { AskerOf } from "../atoms";
@@ -9,8 +9,9 @@ import { bodyOf, changing, type Guard, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
 import { CHOICE, CONSENT, choose, records, takeBack } from "./consent";
 import { manifestFor } from "./builtin";
-import { appById, appByMarkOrEntry, appsOfEntry } from "./marks";
+import { appById, appByMarkOrEntry, appsOfEntry, isShippedBuiltin } from "./marks";
 import { AppRefusal } from "./refusal";
+import { forgetUserAppTokens } from "./tokens";
 
 export interface Mine {
   kernel: Kernel;
@@ -74,7 +75,7 @@ export function chooseApp(at: Mine): Handler {
   };
 }
 
-/** `DELETE /api/v1/me/apps/<id>`: the user's choices of the app and consents to it, taken back (SH15). */
+/** `DELETE /api/v1/me/apps/<id>`: the user's choices of the app and consents to it, taken back; for outside apps, ends openings too (SH15). */
 export function forgetMine(at: Mine): Handler {
   return async (req, params) => {
     const asker = await session(at, req, true);
@@ -83,11 +84,19 @@ export function forgetMine(at: Mine): Handler {
       const byMark = await appById(tx, params.id!, manifest);
       if (byMark !== null) {
         await takeBack(tx, asker.user, byMark.entry.id, [byMark.mark.id]);
+        if (!(await isShippedBuiltin(tx, byMark, manifest))) {
+          await forgetUserAppTokens(tx, asker.user, [byMark.mark.id]);
+        }
         return answer({ app: params.id! });
       }
       const versions = await appsOfEntry(tx, params.id!, manifest);
       if (versions.length === 0) throw new AtomError("atom.not_found");
       await takeBack(tx, asker.user, versions[0]!.entry.id, versions.map(v => v.mark.id));
+      const outsideMarkIds: Id[] = [];
+      for (const app of versions) {
+        if (!(await isShippedBuiltin(tx, app, manifest))) outsideMarkIds.push(app.mark.id);
+      }
+      await forgetUserAppTokens(tx, asker.user, outsideMarkIds);
       return answer({ app: params.id! });
     });
   };

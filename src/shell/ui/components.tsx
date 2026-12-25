@@ -18,6 +18,8 @@ type Kind = "primary" | "plain" | "quiet" | "danger";
 export function Button({
   kind = "primary",
   onClick,
+  onPointerDown,
+  onPointerCancel,
   type = "button",
   label,
   expanded,
@@ -28,7 +30,9 @@ export function Button({
   children,
 }: {
   kind?: Kind;
-  onClick?: () => void;
+  onClick?: (event?: MouseEvent) => void;
+  onPointerDown?: () => void;
+  onPointerCancel?: () => void;
   type?: "button" | "submit";
   label?: string;
   expanded?: boolean;
@@ -51,6 +55,8 @@ export function Button({
       type={type}
       data-live-id={liveId}
       onClick={busy ? undefined : onClick}
+      onPointerDown={onPointerDown}
+      onPointerCancel={onPointerCancel}
       disabled={disabled}
       aria-disabled={busy ? "true" : undefined}
       aria-busy={busy ? "true" : undefined}

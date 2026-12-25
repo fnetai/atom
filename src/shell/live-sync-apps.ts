@@ -9,7 +9,7 @@ import { firstLevel, levels, mineOnly } from "./first-level";
 import { sameAtom, scheduleRefresh } from "./live";
 import { mergeWay, nearestSurviving, refreshWay } from "./live-sync";
 import { nameOf } from "./names";
-import { asking, atomsStoreHooks, changedWhileReading, closeShownFrameImmediate, deletedWhileEditing, me, notice, opened, place, way, type App, type AtomSeen } from "./state";
+import { asking, atomsStoreHooks, changedWhileReading, closeShownFrameImmediate, deletedWhileEditing, me, nextAskingRev, notice, opened, place, way, type App, type AtomSeen } from "./state";
 import { asWords } from "./wording";
 import { appGone, VIEW_GONE } from "./common-words";
 
@@ -204,23 +204,33 @@ export function refreshConsent(who: string): void {
       if (pRes.ok && pRes.data !== null) freshParent = pRes.data;
       else if (pRes.status === 404 || pRes.status === 403) freshParent = undefined;
     }
-    const grantsGrew = match.grants.some(g => !still.app.grants.includes(g));
-    const versionChanged = match.version !== still.app.version;
+    const addedGrants = match.grants.filter(g => !still.app.grants.includes(g));
+    const grantsGrew = addedGrants.length > 0;
     const parentChanged = freshParent?.id !== still.parent?.id;
+    const atomRenamed = freshAtom.name !== still.atom.name;
+    const parentRenamed = freshParent?.name !== still.parent?.name;
     const grantsChanged =
       grantsGrew ||
       match.grants.length !== still.app.grants.length ||
       match.grants.some((g, i) => g !== still.app.grants[i]);
     if (!sameAtom(still.atom, freshAtom) || !sameAtom(still.app, match) || !sameAtom(still.parent, freshParent)) {
-      const nextChanged = grantsGrew ? "more" : versionChanged ? "version" : parentChanged ? "parent" : still.changed;
-      const bumpRev = grantsChanged || versionChanged || parentChanged;
+      const nextChanged: "more" | "parent" | undefined = grantsGrew
+        ? "more"
+        : parentChanged
+          ? "parent"
+          : grantsChanged
+            ? undefined
+            : still.changed;
+      const nextAddedGrants = grantsGrew ? addedGrants : nextChanged === "more" ? still.addedGrants : undefined;
+      const bumpRev = grantsChanged || parentChanged || atomRenamed || parentRenamed;
       asking.value = {
         app: match,
         atom: freshAtom,
         parent: freshParent,
         mode: still.mode,
         ...(nextChanged !== undefined ? { changed: nextChanged } : {}),
-        rev: bumpRev ? (still.rev ?? 0) + 1 : still.rev,
+        ...(nextAddedGrants !== undefined ? { addedGrants: nextAddedGrants } : {}),
+        rev: bumpRev ? nextAskingRev() : still.rev,
       };
     }
   });

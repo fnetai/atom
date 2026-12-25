@@ -436,6 +436,17 @@ export async function forget(kernel: KernelWriter, user: Id, token: Atom): Promi
   await kernel.remove(token.id);
 }
 
+/** SH15: ends every opening (token and frame, exact or not) of `markIds` belonging to `user` across all sessions. */
+export async function forgetUserAppTokens(kernel: KernelWriter, user: Id, markIds: readonly Id[]): Promise<void> {
+  if (markIds.length === 0) return;
+  const markSet = new Set<string>(markIds);
+  for (const token of await everyOne(kernel, "tokens", user, TOKEN)) {
+    if (typeof token.doc.app === "string" && markSet.has(token.doc.app)) {
+      await forget(kernel, user, token);
+    }
+  }
+}
+
 /** SH9, #297: the frame a key names, where it stands (bound to a live token, or an active unused spare): its session on, its app an app. */
 export async function frameOf(
   kernel: KernelReader,

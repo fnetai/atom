@@ -19,6 +19,7 @@ const IN_WORDS: Record<string, string> = {
 };
 
 const ALLOW_GUARD_MS = 500;
+const nowMs = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
 export function Consent({
   app,
@@ -26,20 +27,23 @@ export function Consent({
   parent,
   mode,
   changed,
+  addedGrants,
   rev,
 }: {
   app: App;
   atom: AtomSeen;
   parent: AtomSeen | undefined;
   mode?: OpenMode;
-  changed?: "more" | "version" | "parent";
-  rev?: number;
+  changed?: "more" | "parent";
+  addedGrants?: string[];
+  rev: number;
 }) {
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState<"atom" | "parent" | null>(null);
   const [guarded, setGuarded] = useState(true);
   const busyRef = useRef(false);
-  const guardUntilRef = useRef(Date.now() + ALLOW_GUARD_MS);
+  const guardUntilRef = useRef(nowMs() + ALLOW_GUARD_MS);
+  const pointerDownRef = useRef<{ rev: number; at: number } | null>(null);
   const mountedRef = useRef(true);
   const attemptRef = useRef(0);
 
@@ -50,9 +54,10 @@ export function Consent({
     };
   }, []);
 
-  const guardKey = [app.id, app.version, ...app.grants, parent?.id ?? "", rev ?? 0].join("|");
+  const guardKey = [app.id, ...app.grants, atom.name, parent?.id ?? "", parent?.name ?? "", rev].join("|");
   useLayoutEffect(() => {
-    guardUntilRef.current = Date.now() + ALLOW_GUARD_MS;
+    guardUntilRef.current = nowMs() + ALLOW_GUARD_MS;
+    pointerDownRef.current = null;
     setGuarded(true);
     const timer = setTimeout(() => {
       if (mountedRef.current) setGuarded(false);
@@ -67,8 +72,22 @@ export function Consent({
     asking.value = null;
   };
 
-  const allow = (place: string, which: "atom" | "parent") => async () => {
-    if (busyRef.current || Date.now() < guardUntilRef.current) return;
+  const notePointerDown = () => {
+    pointerDownRef.current = { rev, at: nowMs() };
+  };
+
+  const clearPointerDown = () => {
+    pointerDownRef.current = null;
+  };
+
+  const allow = (place: string, which: "atom" | "parent") => async (event?: MouseEvent) => {
+    if (busyRef.current || nowMs() < guardUntilRef.current) return;
+    // SH13: a pointer click belongs to the question its press began on, after the guard ended.
+    if (event !== undefined && event.detail > 0) {
+      const down = pointerDownRef.current;
+      pointerDownRef.current = null;
+      if (down === null || down.rev !== rev || down.at < guardUntilRef.current) return;
+    }
     const myAttempt = ++attemptRef.current;
     busyRef.current = true;
     setBusy(which);
@@ -93,16 +112,17 @@ export function Consent({
     asking.value = null;
   };
 
+  const parentLabel = parent ? nameOf(parent) : "";
   const changedText =
     changed === "more"
-      ? "It now asks for more."
-      : changed === "version"
-        ? "This app changed version. Review what it may do."
-        : changed === "parent"
-          ? "This item moved. Review where to allow access."
-          : null;
-
-  const parentLabel = parent ? nameOf(parent) : "";
+      ? addedGrants && addedGrants.length > 0
+        ? `It now also asks to ${addedGrants.map(grant => IN_WORDS[grant] ?? grant).join(", ")}.`
+        : "It now asks for more."
+      : changed === "parent"
+        ? parent
+          ? `It moved to “${parentLabel}”.`
+          : "It moved."
+        : null;
 
   return (
     <Sheet title={`Let ${asWords(app.name)} into ${atom.name}?`} focus="cancel" onClose={close}>
@@ -113,7 +133,7 @@ export function Consent({
         <p class="consent-copy consent-folder-note">{`Allowing in “${parentLabel}” covers everything in that folder, now and later.`}</p>
       ) : null}
       <div class="consent-actions">
-        <Button busy={busy === "atom"} disabled={guarded || (busy !== null && busy !== "atom")} onClick={allow(atom.id, "atom")}>
+        <Button busy={busy === "atom"} disabled={guarded || (busy !== null && busy !== "atom")} onClick={allow(atom.id, "atom")} onPointerDown={notePointerDown} onPointerCancel={clearPointerDown}>
           Allow
         </Button>
         {parent ? (
@@ -122,6 +142,8 @@ export function Consent({
             busy={busy === "parent"}
             disabled={guarded || (busy !== null && busy !== "parent")}
             onClick={allow(parent.id, "parent")}
+            onPointerDown={notePointerDown}
+            onPointerCancel={clearPointerDown}
           >
             {`Allow in “${parentLabel}”`}
           </Button>

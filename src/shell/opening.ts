@@ -12,12 +12,12 @@ import { readable } from "./kinds";
 import { onLiveNotice } from "./live";
 import { nameOf } from "./names";
 import { scrolled } from "./panes";
-import { asking, changedWhileReading, frameLeft, markFrameInteracted, me, opened, registerFrameHooks, way, type App, type AtomSeen, type OpenMode } from "./state";
+import { asking, changedWhileReading, frameLeft, markFrameInteracted, me, nextAskingRev, opened, registerFrameHooks, way, type App, type AtomSeen, type OpenMode } from "./state";
 import { asWords } from "./wording";
 import { appGone, said, VIEW_GONE } from "./words";
 
 let openSeq = 0;
-let askingRev = 0;
+const KEEP_WAIT_MS = 3_000;
 /** In-flight `POST /api/v1/apps/keep` calls per app mark ID so a follow-up open waits and avoids re-prompting. */
 const pendingKeeps = new Map<string, Promise<void>>();
 
@@ -28,7 +28,6 @@ const appsByTypeInFlight = new Map<string, Promise<App[]>>();
 export function clearAppsTypeCache(): void {
   appsByType.clear();
   appsByTypeInFlight.clear();
-  pendingKeeps.clear();
 }
 
 function keepConsent(appId: string, frame: string): Promise<void> {
@@ -52,7 +51,10 @@ export type OpenInResult =
   | { kind: "replaced" }
   | { kind: "failed"; message: string };
 
-onSignOutClean(clearAppsTypeCache);
+onSignOutClean(() => {
+  clearAppsTypeCache();
+  pendingKeeps.clear();
+});
 onLiveNotice(ev => {
   if (ev.kind === "reset" || ev.apps) clearAppsTypeCache();
 });
@@ -182,11 +184,19 @@ async function openCore(
 ): Promise<{ ok: true; frame: string } | { unconsented: true } | { error: string } | { stale: true }> {
   const who = me.value?.id ?? null;
   if (who === null) return { stale: true };
-  // SH13: wait for any in-flight `keep` for this app before opening again (e.g. Edit right after Allow).
+  // SH13: wait up to 3 s for any in-flight `keep` for this app before opening again (e.g. Edit right after Allow).
   if (consent === undefined) {
     const keeping = pendingKeeps.get(app.id);
     if (keeping !== undefined) {
-      await keeping;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        keeping,
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, KEEP_WAIT_MS);
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      });
       if (seq !== openSeq || me.value?.id !== who || (still && !still())) return { stale: true };
     }
   }
@@ -259,15 +269,14 @@ async function openCore(
       if (pRes.ok && pRes.data !== null) freshParent = pRes.data;
       else if (pRes.status !== 404 && pRes.status !== 403) return { error: said(pRes.data?.error) };
     }
-    const changed: "more" | "version" | "parent" | undefined =
+    const addedGrants = consent !== undefined ? fresh.grants.filter(g => !app.grants.includes(g)) : [];
+    const changed: "more" | "parent" | undefined =
       consent !== undefined
-        ? fresh.grants.some(g => !app.grants.includes(g))
+        ? addedGrants.length > 0
           ? "more"
-          : fresh.version !== app.version
-            ? "version"
-            : freshParent?.id !== prevParentId
-              ? "parent"
-              : undefined
+          : freshParent?.id !== prevParentId
+            ? "parent"
+            : undefined
         : undefined;
     asking.value = {
       app: fresh,
@@ -275,7 +284,8 @@ async function openCore(
       parent: freshParent,
       mode,
       ...(changed !== undefined ? { changed } : {}),
-      rev: ++askingRev,
+      ...(changed === "more" ? { addedGrants } : {}),
+      rev: nextAskingRev(),
     };
     return { unconsented: true };
   }
