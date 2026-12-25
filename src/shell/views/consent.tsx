@@ -21,21 +21,27 @@ const IN_WORDS: Record<string, string> = {
 const ALLOW_GUARD_MS = 500;
 const nowMs = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
+function joinWords(words: string[]): string {
+  if (words.length <= 1) return words[0] ?? "";
+  if (words.length === 2) return `${words[0]} and ${words[1]}`;
+  return `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+}
+
 export function Consent({
   app,
   atom,
   parent,
   mode,
-  changed,
   addedGrants,
+  moved,
   rev,
 }: {
   app: App;
   atom: AtomSeen;
   parent: AtomSeen | undefined;
   mode?: OpenMode;
-  changed?: "more" | "parent";
   addedGrants?: string[];
+  moved?: boolean;
   rev: number;
 }) {
   const [failure, setFailure] = useState("");
@@ -49,6 +55,7 @@ export function Consent({
   const allowAtomRef = useRef<HTMLButtonElement>(null);
   const allowParentRef = useRef<HTMLButtonElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const statusRef = useRef<HTMLDivElement>(null);
   const feedbackRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -63,6 +70,7 @@ export function Consent({
     guardUntilRef.current = nowMs() + ALLOW_GUARD_MS;
     pointerDownRef.current = null;
     setGuarded(true);
+    setFailure("");
     // SH13: if focus was on an Allow button when the question changed, move it to Don’t allow (never body).
     const activeEl = document.activeElement;
     if (activeEl !== null && (activeEl === allowAtomRef.current || activeEl === allowParentRef.current)) {
@@ -134,16 +142,18 @@ export function Consent({
 
   const parentLabel = parent ? nameOf(parent) : "";
   const isMyAtomsParent = parent !== undefined && parent.id === me.value?.directory;
-  const changedText =
-    changed === "more"
-      ? addedGrants && addedGrants.length > 0
-        ? `It now also asks to ${addedGrants.map(grant => IN_WORDS[grant] ?? grant).join(", ")}.`
-        : "It now asks for more."
-      : changed === "parent"
-        ? parent
-          ? `It moved to “${parentLabel}”.`
-          : "It moved."
-        : null;
+  const parts: string[] = [];
+  if (addedGrants && addedGrants.length > 0) {
+    parts.push(`It now also asks to ${joinWords(addedGrants.map(grant => IN_WORDS[grant] ?? grant))}.`);
+  }
+  if (moved) {
+    parts.push(parent ? `It moved to “${parentLabel}”.` : "It moved.");
+  }
+  const changedText = parts.length > 0 ? parts.join(" ") : null;
+
+  useEffect(() => {
+    if (changedText) statusRef.current?.scrollIntoView({ block: "nearest" });
+  }, [changedText, rev]);
 
   const actions = (
     <>
@@ -179,7 +189,7 @@ export function Consent({
   return (
     <Sheet title={`Let ${asWords(app.name)} into ${atom.name}?`} focus="cancel" onClose={close} actions={actions}>
       <h2 class="consent-title">{`Let ${app.scope}/${app.name} ${app.version} into “${atom.name}”?`}</h2>
-      <div class="consent-status" role="status" aria-live="polite">
+      <div ref={statusRef} class="consent-status" role="status" aria-live="polite">
         {changedText ? (
           <div class="banner info">
             <InfoIcon />
@@ -187,7 +197,7 @@ export function Consent({
           </div>
         ) : null}
       </div>
-      <p class="consent-copy">{`It may ${app.grants.map(grant => IN_WORDS[grant] ?? grant).join(", ")}, and reach what lies below it.`}</p>
+      <p class="consent-copy">{`It may ${joinWords(app.grants.map(grant => IN_WORDS[grant] ?? grant))}, and reach what lies below it.`}</p>
       {parent ? (
         <p class="consent-copy consent-folder-note">
           {isMyAtomsParent

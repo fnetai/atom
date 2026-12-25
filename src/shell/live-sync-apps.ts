@@ -214,22 +214,20 @@ export function refreshConsent(who: string): void {
       match.grants.length !== still.app.grants.length ||
       match.grants.some((g, i) => g !== still.app.grants[i]);
     if (!sameAtom(still.atom, freshAtom) || !sameAtom(still.app, match) || !sameAtom(still.parent, freshParent)) {
-      const nextChanged: "more" | "parent" | undefined = grantsGrew
-        ? "more"
-        : parentChanged
-          ? "parent"
-          : grantsChanged
-            ? undefined
-            : still.changed;
-      const nextAddedGrants = grantsGrew ? addedGrants : nextChanged === "more" ? still.addedGrants : undefined;
+      const nextAddedGrants = grantsGrew
+        ? [...(still.addedGrants ?? []), ...addedGrants].filter((g, i, arr) => match.grants.includes(g) && arr.indexOf(g) === i)
+        : grantsChanged
+          ? undefined
+          : still.addedGrants;
+      const nextMoved = parentChanged ? true : still.moved;
       const bumpRev = grantsChanged || parentChanged || atomRenamed || parentRenamed;
       asking.value = {
         app: match,
         atom: freshAtom,
         parent: freshParent,
         mode: still.mode,
-        ...(nextChanged !== undefined ? { changed: nextChanged } : {}),
-        ...(nextAddedGrants !== undefined ? { addedGrants: nextAddedGrants } : {}),
+        ...(nextAddedGrants !== undefined && nextAddedGrants.length > 0 ? { addedGrants: nextAddedGrants } : {}),
+        ...(nextMoved ? { moved: true } : {}),
         rev: bumpRev ? nextAskingRev() : still.rev,
       };
     }

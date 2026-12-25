@@ -44,7 +44,7 @@
   min-width: 0;
 }
 .button.busy-shown .button-label {
-  visibility: hidden;
+  opacity: 0;
 }
 .button.busy-shown .spinner {
   position: absolute;
@@ -821,6 +821,12 @@
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation: none;
+  }
+  .button.busy-shown .spinner {
+    display: none;
+  }
+  .button.busy-shown .button-label {
+    opacity: var(--disabled);
   }
 }
 .empty {

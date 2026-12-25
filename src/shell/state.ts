@@ -161,8 +161,8 @@ export const asking = signal<{
   atom: AtomSeen;
   parent: AtomSeen | undefined;
   mode?: OpenMode;
-  changed?: "more" | "parent";
   addedGrants?: string[];
+  moved?: boolean;
   rev: number;
 } | null>(null);
 let askingRevSeq = 0;

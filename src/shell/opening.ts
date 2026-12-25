@@ -293,21 +293,14 @@ async function openCore(
       else if (pRes.status !== 404 && pRes.status !== 403) return { error: said(pRes.data?.error) };
     }
     const addedGrants = consent !== undefined ? fresh.grants.filter(g => !app.grants.includes(g)) : [];
-    const changed: "more" | "parent" | undefined =
-      consent !== undefined
-        ? addedGrants.length > 0
-          ? "more"
-          : freshParent?.id !== prevParentId
-            ? "parent"
-            : undefined
-        : undefined;
+    const moved = consent !== undefined && freshParent?.id !== prevParentId;
     asking.value = {
       app: fresh,
       atom: freshAtom,
       parent: freshParent,
       mode,
-      ...(changed !== undefined ? { changed } : {}),
-      ...(changed === "more" ? { addedGrants } : {}),
+      ...(addedGrants.length > 0 ? { addedGrants } : {}),
+      ...(moved ? { moved: true } : {}),
       rev: nextAskingRev(),
     };
     return { unconsented: true };
