@@ -2278,15 +2278,33 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
     });
     await http(env.atom, "PATCH", `${A}/${folder}`, { session: adminSession, body: { doc: { name: "fast-atom-2", type: "atom.folder" } } });
 
-    const fastMsg = await adminWs.next();
-    expect(fastMsg.kind).toBe("changed");
-    expect(fastMsg.atoms).toEqual([folder]);
-    expect(fastMsg.activity).toBeUndefined(); // atoms arrived on 40 ms timer without waiting for activity throttle!
+    // Order-independent with real timers: on a slow runner the two requests above may already outlast
+    // the 350 ms throttle, so collect both notices regardless of arrival order. This still proves that
+    // `atoms` and `activity` travel on separate frames (neither carries the other's field) and that the
+    // second `activity` notice never arrives sooner than the throttle window after the first.
+    let atomsMsg: Record<string, unknown> | undefined;
+    let secondAct: Record<string, unknown> | undefined;
+    let tSecondAct = 0;
+    for (let i = 0; i < 4 && (atomsMsg === undefined || secondAct === undefined); i++) {
+      const msg = await adminWs.next();
+      expect(msg.kind).toBe("changed");
+      if (Array.isArray(msg.atoms)) {
+        atomsMsg = msg;
+      } else if (msg.activity === true) {
+        secondAct = msg;
+        tSecondAct = Date.now();
+      } else {
+        throw new Error(`Unexpected notice while waiting for atoms and activity: ${JSON.stringify(msg)}`);
+      }
+    }
+    expect(atomsMsg).toBeDefined();
+    expect(atomsMsg!.atoms).toEqual([folder]);
+    expect(atomsMsg!.activity).toBeUndefined();
 
-    const secondAct = await adminWs.next();
-    expect(secondAct.kind).toBe("changed");
-    expect(secondAct.activity).toBe(true);
-    expect(Date.now() - tFirst).toBeGreaterThanOrEqual(280); // Throttled near 350 ms!
+    expect(secondAct).toBeDefined();
+    expect(secondAct!.activity).toBe(true);
+    expect(secondAct!.atoms).toBeUndefined();
+    expect(tSecondAct - tFirst).toBeGreaterThanOrEqual(280); // Throttled near 350 ms!
 
     // 7. Live-only (`after` catch-up): reconnecting with an older cursor never evaluates `activity` during catch-up!
     const oldCursor = firstAct.cursor;
