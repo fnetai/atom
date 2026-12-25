@@ -242,7 +242,10 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Open in Viewer")`)).toBe(true);
     expect(await page!.press("Open in Viewer")).toBe(true);
     await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
-    if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
+    if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) {
+      await page!.until(`(() => { const b = [...document.querySelectorAll(".consent-actions button")].find(x => x.textContent?.trim() === "Allow"); return b && !b.disabled; })()`);
+      expect(await page!.press("Allow")).toBe(true);
+    }
     expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
     expect(await page!.evaluate<boolean>(`(() => { const b = document.querySelector('.app-view button[aria-label="Search"]'); if (!b) return false; b.click(); return true; })()`)).toBe(true);
     expect(await page!.until(`document.querySelector(".find-box") && document.querySelector(".app-view")`)).toBe(true);

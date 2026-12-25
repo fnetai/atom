@@ -156,7 +156,14 @@ export const hasSpare = signal(false);
 /** SH8, SH11: frame URL of the active opening when a second load tore it down. */
 export const frameLeft = signal<string | null>(null);
 /** A consent the shell asks for, in a sheet (SH13). */
-export const asking = signal<{ app: App; atom: AtomSeen; parent: AtomSeen | undefined; mode?: OpenMode } | null>(null);
+export const asking = signal<{
+  app: App;
+  atom: AtomSeen;
+  parent: AtomSeen | undefined;
+  mode?: OpenMode;
+  changed?: "more" | "version" | "parent";
+  rev?: number;
+} | null>(null);
 /** The apps available to who signed in (SH7, SC7): shared by Home and ⌘K. */
 export const apps = signal<App[] | null>(null);
 /** Whether the ⌘K search box is open (SC6). */

@@ -324,9 +324,10 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     // Outside app with full grants once consented: mode: "read" gives only reading grants; mode: "edit" gives all consented grants.
     const extFullRead = await req(atom, "POST", `/api/v1/apps/${outsideFullId}/open`, {
       session: admin,
-      body: { atom: textFileId, mode: "read", consent: textFileId },
+      body: { atom: textFileId, mode: "read", consent: textFileId, grants: ["atom.get", "atom.list", "atom.edit", "atom.create"] },
     });
     expect(extFullRead.status).toBe(200);
+    expect((await req(atom, "POST", "/api/v1/apps/keep", { session: admin, body: { frame: extFullRead.body.frame } })).status).toBe(200);
     expect(extFullRead.body.can_edit).toBe(true);
     const extFullReadMe = await req(atom, "GET", "/api/v1/me", { bearer: extFullRead.body.token });
     expect(extFullReadMe.body.token.permissions).toEqual(["atom.get", "atom.list"]);
@@ -585,9 +586,10 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     // Grant consent to v2 on noteId.
     const opened = await req(atom, "POST", `/api/v1/apps/${v2.markId}/open`, {
       session: admin,
-      body: { atom: noteId, mode: "read", consent: noteId },
+      body: { atom: noteId, mode: "read", consent: noteId, grants: ["atom.get", "atom.edit"] },
     });
     expect(opened.status).toBe(200);
+    expect((await req(atom, "POST", "/api/v1/apps/keep", { session: admin, body: { frame: opened.body.frame } })).status).toBe(200);
 
     // Choose `@choice/notes` (via v1's mark ID) for `note.p3`: choice is stored by entry ID, and newest version (2.0.0) wins!
     expect((await req(atom, "PUT", `/api/v1/me/apps/${v1.markId}`, { session: admin, body: { default_for: ["note.p3"] } })).status).toBe(200);
@@ -695,9 +697,10 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     // 1. Admin holds atom.create/atom.delete on textFileId -> read returns can_edit: true (reading grants only), edit returns 200 with all 4 grants.
     const adminRead = await req(atom, "POST", `/api/v1/apps/${board.markId}/open`, {
       session: admin,
-      body: { atom: textFileId, mode: "read", consent: textFileId },
+      body: { atom: textFileId, mode: "read", consent: textFileId, grants: ["atom.get", "atom.list", "atom.create", "atom.delete"] },
     });
     expect(adminRead.status).toBe(200);
+    expect((await req(atom, "POST", "/api/v1/apps/keep", { session: admin, body: { frame: adminRead.body.frame } })).status).toBe(200);
     expect(adminRead.body.can_edit).toBe(true);
     const adminReadMe = await req(atom, "GET", "/api/v1/me", { bearer: adminRead.body.token });
     expect(adminReadMe.body.token.permissions).toEqual(["atom.get", "atom.list"]);
@@ -714,9 +717,10 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     // 2. Read-only viewer lacks create/delete on textFileId -> read returns can_edit: false, edit refuses 403.
     const viewerRead = await req(atom, "POST", `/api/v1/apps/${board.markId}/open`, {
       session: viewer,
-      body: { atom: textFileId, mode: "read", consent: textFileId },
+      body: { atom: textFileId, mode: "read", consent: textFileId, grants: ["atom.get", "atom.list", "atom.create", "atom.delete"] },
     });
     expect(viewerRead.status).toBe(200);
+    expect((await req(atom, "POST", "/api/v1/apps/keep", { session: viewer, body: { frame: viewerRead.body.frame } })).status).toBe(200);
     expect(viewerRead.body.can_edit).toBe(false);
 
     const viewerEdit = await req(atom, "POST", `/api/v1/apps/${board.markId}/open`, {
@@ -729,9 +733,10 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     // 3. Read-only outside app (`["atom.get"]` only) -> even for admin, can_edit is false and mode: "edit" refuses 403.
     const roRead = await req(atom, "POST", `/api/v1/apps/${outsideReadOnlyId}/open`, {
       session: admin,
-      body: { atom: textFileId, mode: "read", consent: textFileId },
+      body: { atom: textFileId, mode: "read", consent: textFileId, grants: ["atom.get"] },
     });
     expect(roRead.status).toBe(200);
+    expect((await req(atom, "POST", "/api/v1/apps/keep", { session: admin, body: { frame: roRead.body.frame } })).status).toBe(200);
     expect(roRead.body.can_edit).toBe(false);
 
     const roEdit = await req(atom, "POST", `/api/v1/apps/${outsideReadOnlyId}/open`, {

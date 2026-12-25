@@ -307,7 +307,8 @@ export function Shell() {
     ) : (
       <Home />
     );
-  const modal = asking.value !== null || finding.value;
+  const ask = asking.value;
+  const modal = ask !== null || finding.value;
   return (
     <>
       <div class={wide ? (railed ? "shell wide rail" : "shell wide") : "shell narrow"} inert={modal}>
@@ -351,7 +352,7 @@ export function Shell() {
         </main>
         {wide || opened.value?.mode === "edit" || (place.value === "atoms" && atomsOpen.value) ? null : <TabBar places={phonePlaces} />}
       </div>
-      {asking.value !== null ? <Consent {...asking.value} /> : null}
+      {ask !== null ? <Consent key={`${ask.app.id}:${ask.atom.id}`} {...ask} /> : null}
       {finding.value ? <Find /> : null}
       {stopAllOpen.value ? <StopAllAgents /> : null}
       {/* MK9: what the shell says to a reader of the screen of a change it made. */}

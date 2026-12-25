@@ -414,7 +414,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
         ).body.id as Id;
         const opened = await apiReq(atom, "POST", `/api/v1/apps/${editorId}/open`, {
           session: alice,
-          body: { atom: fileId, consent: fileId },
+          body: { atom: fileId, consent: fileId, grants: ["atom.get", "atom.edit"] },
         });
         expect(opened.status).toBe(200);
       }
@@ -641,13 +641,14 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       expect([unconsented.status, unconsented.body]).toEqual([403, { error: "app.unconsented" }]);
 
       // Consent and open both apps.
-      const openEditor = await apiReq(a1, "POST", `/api/v1/apps/${editorV1MarkId}/open`, { session: admin, body: { atom: textFileId, consent: textFileId } });
+      const openEditor = await apiReq(a1, "POST", `/api/v1/apps/${editorV1MarkId}/open`, { session: admin, body: { atom: textFileId, consent: textFileId, grants: ["atom.get", "atom.edit"] } });
       expect(openEditor.status).toBe(200);
       oldEditorToken = openEditor.body.token;
       oldEditorFrame = openEditor.body.frame;
 
-      const openCompanion = await apiReq(a1, "POST", `/api/v1/apps/${companionV1MarkId}/open`, { session: admin, body: { atom: jsonFileId, consent: jsonFileId } });
+      const openCompanion = await apiReq(a1, "POST", `/api/v1/apps/${companionV1MarkId}/open`, { session: admin, body: { atom: jsonFileId, consent: jsonFileId, grants: ["atom.get", "atom.edit"] } });
       expect(openCompanion.status).toBe(200);
+      expect((await apiReq(a1, "POST", "/api/v1/apps/keep", { session: admin, body: { frame: openCompanion.body.frame } })).status).toBe(200);
 
       // Verify frame page enforces SH8 sandbox CSP and token works over Origin: null (SH14) while session cookie is refused.
       const frameRes = await fetch(`http://127.0.0.1:${a1.port}${oldEditorFrame}`, { headers: { host: `localhost:${a1.port}` } });
@@ -681,7 +682,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       const ver100 = await apiReq(a2, "GET", `/api/v1/registry/@avioos/editor/${EDITOR_VER}`, { session: admin });
       expect(ver100.status).toBe(200);
       expect(ver100.body.version.withdrawn).toBe(false);
-      expect((await apiReq(a2, "POST", `/api/v1/apps/${editorV1MarkId!}/open`, { session: admin, body: { atom: textFileId!, consent: textFileId! } })).status).toBe(404);
+      expect((await apiReq(a2, "POST", `/api/v1/apps/${editorV1MarkId!}/open`, { session: admin, body: { atom: textFileId!, consent: textFileId!, grants: ["atom.get", "atom.edit"] } })).status).toBe(404);
       expect((await apiReq(a2, "GET", `/api/v1/atoms/${textFileId!}`, { token: oldEditorToken! })).status).toBe(401);
       expect((await fetch(`http://127.0.0.1:${a2.port}${oldEditorFrame!}`, { headers: { host: `localhost:${a2.port}` } })).status).toBe(404);
       const reEnableOld = await apiReq(a2, "PUT", `/api/v1/registry/@avioos/editor/${EDITOR_VER}/app`, {
@@ -711,7 +712,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       const editorApps = list3.filter(a => a.scope === "@avioos" && a.name === "editor");
       expect(editorApps.length).toBe(1);
       expect(editorApps[0]!.version).toBe(EDITOR_VER);
-      expect((await apiReq(a3, "POST", `/api/v1/apps/${editorV2MarkId!}/open`, { session: admin, body: { atom: textFileId!, consent: textFileId! } })).status).toBe(404);
+      expect((await apiReq(a3, "POST", `/api/v1/apps/${editorV2MarkId!}/open`, { session: admin, body: { atom: textFileId!, consent: textFileId!, grants: ["atom.get", "atom.edit"] } })).status).toBe(404);
       const ver110 = await apiReq(a3, "GET", `/api/v1/registry/@avioos/editor/${EDITOR_NEXT_VER}`, { session: admin });
       expect(ver110.status).toBe(200);
       expect(ver110.body.version.withdrawn).toBe(false);
@@ -759,7 +760,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       const userDir = (await a1.kernel.child((await a1.kernel.byUrn("userdirs"))!.id, admin.userId))!;
       const fileId = (await apiReq(a1, "POST", "/api/v1/atoms", { session: admin, body: { parent_id: userDir.id, doc: { name: "note.txt", type: "atom.file.text", text: "hi" } } })).body.id;
       const editorApp = ((await apiReq(a1, "GET", "/api/v1/apps", { session: admin })).body.apps as Array<{ id: Id; name: string }>).find(a => a.name === "editor")!;
-      const opened = await apiReq(a1, "POST", `/api/v1/apps/${editorApp.id}/open`, { session: admin, body: { atom: fileId, consent: fileId } });
+      const opened = await apiReq(a1, "POST", `/api/v1/apps/${editorApp.id}/open`, { session: admin, body: { atom: fileId, consent: fileId, grants: ["atom.get", "atom.edit"] } });
       expect(opened.status).toBe(200);
 
       // Admin disables `@avioos/editor` with A27 proof -> immediate revocation + entry-level `builtin:disabled`.
@@ -938,9 +939,10 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       const markBefore = (await atom.kernel.child(editorEntry.id, `app:${EDITOR_VER}`))!.id;
       const openedBefore = await apiReq(atom, "POST", `/api/v1/apps/${markBefore}/open`, {
         session: alice,
-        body: { atom: parentTextFile, consent: parentTextFile },
+        body: { atom: parentTextFile, consent: parentTextFile, grants: ["atom.get", "atom.edit"] },
       });
       expect(openedBefore.status).toBe(200);
+      expect((await apiReq(atom, "POST", "/api/v1/apps/keep", { session: alice, body: { frame: openedBefore.body.frame } })).status).toBe(200);
       expect((await apiReq(atom, "GET", `/api/v1/atoms/${parentTextFile}`, { token: openedBefore.body.token })).status).toBe(200);
       const consentsBefore = ((await apiReq(atom, "GET", "/api/v1/me/apps", { session: alice })).body.consents as Array<{ app: string }>).filter(
         c => c.app === markBefore,

@@ -8,9 +8,11 @@ import type { Id } from "../../contract/model";
 import type { Asker } from "./asker";
 import { askerOf } from "./signin/who";
 import { archive } from "./registry/files/testing";
+import { digestOf } from "./secrets";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
+import { makeSession } from "./store/sessions";
 import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 import { LINK_GONE, SAID } from "../shell/words";
@@ -34,14 +36,24 @@ const ids: Record<string, Id> = {};
  * reader where it set `as=reader`, else the root in a session; a real token (an app's) is
  * asked as Atom asks it.
  */
+const sessions = new Map<string, string>();
+const sessionFor = async (userId: Id): Promise<string> => {
+  const hit = sessions.get(userId);
+  if (hit !== undefined) return hit;
+  const digest = digestOf((await atom!.kernel.transaction(tx => makeSession(tx, userId, "password"))).token);
+  sessions.set(userId, digest);
+  return digest;
+};
+
 const tested = async (req: Request): Promise<Asker> => {
   if (req.headers.get("authorization") !== null) return askerOf(atom!.gate, req);
   const as = req.headers.get("x-test-as");
   if (as !== null) return { user: as, how: "token" };
   const cookie = req.headers.get("cookie") ?? "";
   if (cookie.includes("as=guest")) return { user: (await atom!.kernel.byUrn("user/guest"))!.id, how: "guest" };
-  if (cookie.includes("as=reader")) return { user: ids.reader!, how: "session", session: "r-session" };
-  return { user: (await atom!.kernel.byUrn("user/root"))!.id, how: "session", session: "a-session" };
+  if (cookie.includes("as=reader")) return { user: ids.reader!, how: "session", session: await sessionFor(ids.reader!) };
+  const rootId = (await atom!.kernel.byUrn("user/root"))!.id;
+  return { user: rootId, how: "session", session: await sessionFor(rootId) };
 };
 
 async function ask(method: string, path: string, body?: unknown, as?: Id): Promise<{ status: number; body: any }> {
@@ -120,8 +132,13 @@ async function openViewer(): Promise<void> {
   expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Open in Viewer")`)).toBe(true);
   expect(await page!.press("Open in Viewer")).toBe(true);
   await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
-  if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
+  if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) {
+    await page!.until(`(() => { const b = [...document.querySelectorAll(".consent-actions button")].find(x => x.textContent?.trim() === "Allow"); return b && !b.disabled; })()`);
+    expect(await page!.press("Allow")).toBe(true);
+  }
   expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
+  expect(await page!.until(`window.__keptOk === true || (!window.__keptPending && (window.__keptPending = true, fetch("/api/v1/me/apps").then(r => r.json()).then(d => { window.__keptOk = d.consents.length > 0; window.__keptPending = false; }), false))`)).toBe(true);
+  await page!.evaluate(`delete window.__keptOk; delete window.__keptPending`);
 }
 
 /** Goes to an address as the shell's own links do, without a reload. */
@@ -370,7 +387,12 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       if (await page!.evaluate<boolean>(`!!document.querySelector(".explorer-unconsented button")`)) {
         await page!.evaluate(`document.querySelector(".explorer-unconsented button").click()`);
         await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
-        if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
+        if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) {
+          await page!.until(`(() => { const b = [...document.querySelectorAll(".consent-actions button")].find(x => x.textContent?.trim() === "Allow"); return b && !b.disabled; })()`);
+          expect(await page!.press("Allow")).toBe(true);
+          expect(await page!.until(`window.__keptOk === true || (window.__keptOk = "wait", fetch("/api/v1/me/apps").then(r => r.json()).then(d => { window.__keptOk = d.consents.length > 0; }), false)`)).toBe(true);
+          await page!.evaluate(`delete window.__keptOk`);
+        }
         expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
         expect(await at()).toBe(`/atoms/${ids.memo}`);
         await page!.evaluate("history.back()");

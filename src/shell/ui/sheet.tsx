@@ -60,10 +60,13 @@ export function Sheet({
   const danger = primary?.danger === true;
   const dialog = useRef<HTMLDialogElement>(null);
   const wasDanger = useRef(danger);
+  const unmounting = useRef(false);
+  const busyRef = useRef(primary?.busy === true);
+  busyRef.current = primary?.busy === true;
   const close = useRef(onClose);
   // MK11: while its action's answer is on its way, the sheet stays: a change is never made behind a closed sheet.
   close.current = () => {
-    if (!primary?.busy) onClose();
+    if (!busyRef.current) onClose();
   };
   const focusCancelOrSafe = (shown: HTMLDialogElement) => {
     const safe = shown.querySelector<HTMLElement>(".sheet-cancel") ?? shown.querySelector<HTMLElement>("button:not(.danger)");
@@ -97,7 +100,9 @@ export function Sheet({
     fit();
     viewport?.addEventListener("resize", fit);
     viewport?.addEventListener("scroll", fit);
+    unmounting.current = false;
     return () => {
+      unmounting.current = true;
       viewport?.removeEventListener("resize", fit);
       viewport?.removeEventListener("scroll", fit);
       if (shown.open) shown.close();
@@ -162,6 +167,15 @@ export function Sheet({
       onCancel={event => {
         event.preventDefault();
         close.current();
+      }}
+      onClose={event => {
+        if (unmounting.current) return;
+        // MK11: if the browser forcibly closed a busy sheet (e.g. Close-Watcher double Escape), re-open it.
+        if (busyRef.current) {
+          if (!event.currentTarget.open) event.currentTarget.showModal();
+        } else {
+          close.current();
+        }
       }}
       onClick={event => event.target === event.currentTarget && close.current()}
     >

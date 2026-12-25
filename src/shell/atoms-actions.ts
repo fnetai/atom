@@ -375,8 +375,8 @@ export async function executeOpenWith(target: AtomActionTarget, app: App): Promi
     const err = await openContentMode(target.atom, "read", app);
     if (err) notice.value = { text: err, tone: "failure" };
   } else {
-    const err = await openIn(app, target.atom, undefined, "read");
-    if (err) notice.value = { text: err, tone: "failure" };
+    const res = await openIn(app, target.atom, undefined, "read");
+    if (res.kind === "failed") notice.value = { text: res.message, tone: "failure" };
   }
 }
 

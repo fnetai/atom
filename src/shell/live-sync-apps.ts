@@ -188,11 +188,6 @@ export function refreshConsent(who: string): void {
       notice.value = { text: appGone(asWords(still.app.name)), tone: "info" };
       return;
     }
-    // LV7: if the app's grants expanded, close the sheet so the user reviews the new permissions.
-    if (match.grants.some(g => !still.app.grants.includes(g))) {
-      asking.value = null;
-      return;
-    }
     const freshAtom = atomRes.data;
     let freshParent = still.parent;
     // UX9: never show a parent above My Atoms (user.directories is never offered as a consent parent).
@@ -209,8 +204,24 @@ export function refreshConsent(who: string): void {
       if (pRes.ok && pRes.data !== null) freshParent = pRes.data;
       else if (pRes.status === 404 || pRes.status === 403) freshParent = undefined;
     }
+    const grantsGrew = match.grants.some(g => !still.app.grants.includes(g));
+    const versionChanged = match.version !== still.app.version;
+    const parentChanged = freshParent?.id !== still.parent?.id;
+    const grantsChanged =
+      grantsGrew ||
+      match.grants.length !== still.app.grants.length ||
+      match.grants.some((g, i) => g !== still.app.grants[i]);
     if (!sameAtom(still.atom, freshAtom) || !sameAtom(still.app, match) || !sameAtom(still.parent, freshParent)) {
-      asking.value = { app: match, atom: freshAtom, parent: freshParent, mode: still.mode };
+      const nextChanged = grantsGrew ? "more" : versionChanged ? "version" : parentChanged ? "parent" : still.changed;
+      const bumpRev = grantsChanged || versionChanged || parentChanged;
+      asking.value = {
+        app: match,
+        atom: freshAtom,
+        parent: freshParent,
+        mode: still.mode,
+        ...(nextChanged !== undefined ? { changed: nextChanged } : {}),
+        rev: bumpRev ? (still.rev ?? 0) + 1 : still.rev,
+      };
     }
   });
 }

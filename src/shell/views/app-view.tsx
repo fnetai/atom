@@ -52,25 +52,25 @@ export function AppView({ opened: open }: { opened: Opened }) {
   const startEdit = async () => {
     setBusy(true);
     setFailure("");
-    const err = await openIn(app, atom, undefined, "edit");
+    const res = await openIn(app, atom, undefined, "edit");
     setBusy(false);
-    if (err) setFailure(err);
+    if (res.kind === "failed") setFailure(res.message);
   };
 
   const finishEdit = async () => {
     setBusy(true);
     setFailure("");
-    const err = await openIn(app, atom, undefined, "read");
+    const res = await openIn(app, atom, undefined, "read");
     setBusy(false);
-    if (err) setFailure(err);
+    if (res.kind === "failed") setFailure(res.message);
   };
 
   const openAgain = async () => {
     setBusy(true);
     setFailure("");
-    const err = await openIn(app, atom, undefined, mode ?? "read");
+    const res = await openIn(app, atom, undefined, mode ?? "read");
     setBusy(false);
-    if (err) setFailure(err);
+    if (res.kind === "failed") setFailure(res.message);
   };
 
   const showEdit = mode === "read" && can_edit === true && !left;

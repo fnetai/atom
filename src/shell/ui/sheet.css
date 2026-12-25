@@ -55,6 +55,9 @@
 .sheet-body > * {
   flex: none;
 }
+.sheet-body > .banner {
+  margin-inline: 0;
+}
 /* MK12: where one is (under the title) and the line about the action (above the actions) stay while the body scrolls */
 .sheet-head:empty,
 .sheet-note:empty {

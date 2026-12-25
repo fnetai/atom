@@ -2,14 +2,34 @@
   font-size: var(--text-title);
   font-weight: 700;
 }
+.consent-copy {
+  margin: 0;
+}
+.consent-folder-note {
+  color: var(--soft);
+  font-size: var(--text-caption);
+}
 .consent-actions {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
 }
 @media (min-width: 43.75em) {
+  .scrim[open]:has(.consent-actions) {
+    align-items: flex-start;
+    padding-block-start: min(22dvh, 14rem);
+  }
   .consent-actions {
     flex-direction: row-reverse;
     flex-wrap: wrap;
+    align-items: center;
+  }
+  .consent-actions .button {
+    position: relative;
+    padding-inline: var(--space-6);
+  }
+  .consent-actions .button[aria-busy="true"] .spinner {
+    position: absolute;
+    inset-inline-start: var(--space-2);
   }
 }

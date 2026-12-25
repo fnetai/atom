@@ -1,0 +1,4 @@
+- Allowing an app grants only the permissions shown in the sheet; if an app asks for more while the sheet is open, the sheet updates in place and pauses Allow briefly so you can review the change.
+- Don’t allow, Escape, and clicking outside work at any moment while an app is opening, and refusing never leaves a consent saved.
+- Consent for a folder clearly notes that it covers everything in that folder, now and later.
+- Error banners inside sheets line up cleanly with the sheet text, and consent buttons stay in place on wide screens when loading or showing an error.

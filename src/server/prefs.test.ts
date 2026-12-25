@@ -317,7 +317,7 @@ describe("FL2, FL10: /api/v1/me/prefs and user.prefs", () => {
     const appFolder = (await atom.kernel.create({ parent_id: adminDir, doc: { name: "prefs-app-folder", type: "atom.folder" } })).id;
     const openApp = await raw("POST", `/api/v1/apps/${appId}/open`, {
       session: admin,
-      body: { atom: appFolder, consent: appFolder },
+      body: { atom: appFolder, consent: appFolder, grants: ["atom.get", "atom.list", "atom.edit"] },
     });
     expect(openApp.status).toBe(200);
     const appTok = openApp.body.token as string;

@@ -851,7 +851,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     expect((await adminAsk("PATCH", `/api/v1/atoms/${doc}`, { doc: { name: "app-doc-2", type: "atom" }, version: cur.version })).status).toBe(200);
     await waitFor(() => p.evaluate<string>(`document.querySelector('.consent-title')?.textContent ?? ""`), t => t.includes("app-doc-2"), 5000, "consent title updated live");
 
-    // 2. Expand app grants while Consent sheet is open -> closes sheet so user reviews new permissions!
+    // 2. Expand app grants while Consent sheet is open -> stays open in place, says "It now asks for more.", and guards Allow for 500 ms!
     expect(
       (
         await adminAsk("PUT", "/api/v1/registry/@live/sheet-app/1.0.0/app", {
@@ -862,27 +862,21 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         })
       ).status,
     ).toBe(200);
-    await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.consent-title')`), Boolean, 5000, "consent closed on grant expansion");
-
-    // 3. Re-open consent sheet, grant consent -> app opens in sandboxed iframe!
-    await p.evaluate(`(() => {
-      const btn = [...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Open in Sheet app");
-      if (btn) { btn.click(); return; }
-      const more = [...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Open with…");
-      more?.click();
-    })()`);
     await waitFor(
-      () => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title') || [...document.querySelectorAll('.sheet .row-title')].find(e => e.textContent === "Sheet app"))`),
+      () => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title') && document.body.textContent.includes("It now asks for more."))`),
       Boolean,
-      4000,
-      "consent or Open with sheet",
+      5000,
+      "consent updated in place on grant expansion",
     );
-    await p.evaluate(`(() => {
-      if (!document.querySelector('.consent-title')) {
-        ([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Sheet app")))?.click();
-      }
-    })()`);
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-actions'))`), Boolean, 4000, "consent actions shown");
+    expect(await p.evaluate<boolean>(`Boolean(([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow"))?.disabled)`)).toBe(true);
+
+    // 3. Once the 500 ms guard lifts, grant consent -> app opens in sandboxed iframe!
+    await waitFor(
+      () => p.evaluate<boolean>(`Boolean(([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow")) && !([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow")).disabled)`),
+      Boolean,
+      3000,
+      "Allow button enabled after 500 ms guard",
+    );
     // Attach listeners before clicking Allow so we ignore the initial about:blank load (AppView sets iframe.src in an effect)
     // and wait until the actual frame page has both loaded and sent its ready handshake before counting reloads.
     await p.evaluate(`(() => {
@@ -977,6 +971,12 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       Boolean,
       4000,
       "re-open frame or consent actions",
+    );
+    await waitFor(
+      () => p.evaluate<boolean>(`Boolean(([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow")) && !([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow")).disabled)`),
+      Boolean,
+      3000,
+      "re-open Allow button enabled",
     );
     await p.evaluate(`(() => {
       if (document.querySelector('.consent-actions')) {
@@ -1553,6 +1553,12 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         Boolean,
         5000,
         "consent or standalone app view",
+      );
+      await waitFor(
+        () => page.evaluate<boolean>(`Boolean(document.querySelector('.app-view') || [...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow" && !b.disabled))`),
+        Boolean,
+        5000,
+        "Allow enabled or standalone app view",
       );
       await page.evaluate(`(() => {
         const allow = [...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow");
