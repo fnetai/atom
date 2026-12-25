@@ -455,7 +455,7 @@ function FolderColumn({
       {entry === undefined || entry.loading || entry.loadingSort ? (
         <Waiting />
       ) : entry.failed !== null ? (
-        notice.value?.tone === "failure" ? null : entry.failed === said("network.failed") ? (
+        notice.value?.tone === "failure" ? null : entry.failedRetryable ? (
           <Banner tone="failure" action={{ label: "Try again", onClick: () => void again() }}>
             {entry.failed}
           </Banner>

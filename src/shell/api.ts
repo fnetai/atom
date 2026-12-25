@@ -20,6 +20,9 @@ export function currentGuard(): string | null {
   return guard;
 }
 
+/** True for network errors (`status === 0`) and HTTP failures other than calm `403`/`404` answers. */
+export const isRetryableStatus = (status: number): boolean => status === 0 || (status !== 403 && status !== 404);
+
 /** A request of the API: JSON in, JSON out; what is no JSON is null. */
 export async function api<T = any>(
   path: string,

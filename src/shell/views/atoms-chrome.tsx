@@ -589,7 +589,7 @@ export function ProtectedChildren({
   }
   if ("failed" in listed) {
     if (notice.value?.tone === "failure") return null;
-    return listed.failed === said("network.failed") ? (
+    return listed.retryable ? (
       <Banner tone="failure" action={{ label: "Try again", onClick: () => void again() }}>
         {listed.failed}
       </Banner>

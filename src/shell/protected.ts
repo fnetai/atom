@@ -5,7 +5,7 @@
 import type { RefObject } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { go } from "./address";
-import { api } from "./api";
+import { api, isRetryableStatus } from "./api";
 import { levels } from "./first-level";
 import type { ProtectedApp } from "./kinds";
 import { onLiveNotice, scheduleRefresh } from "./live";
@@ -35,7 +35,7 @@ interface ProtectedPageResponse {
 export type ProtectedListed =
   | { app: ProtectedApp; items: ProtectedItem[]; next: string | null; loadingMore: boolean; moreError: string | null }
   | { denied: true }
-  | { failed: string }
+  | { failed: string; retryable: boolean }
   | null;
 
 export function protectedAppTitle(app: ProtectedApp): string {
@@ -125,7 +125,7 @@ export function useProtectedChildren(
         listed:
           answer.ok && answer.data !== null
             ? { app: answer.data.app, items: answer.data.items, next: answer.data.next, loadingMore: false, moreError: null }
-            : { failed: said(answer.data?.error) },
+            : { failed: said(answer.data?.error), retryable: isRetryableStatus(answer.status) },
       });
     });
 

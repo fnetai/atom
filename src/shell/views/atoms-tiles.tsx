@@ -219,7 +219,7 @@ export function AtomsTiles() {
           ) : isWaiting ? (
             <Waiting />
           ) : failed !== null ? (
-            notice.value?.tone === "failure" ? null : failed === said("network.failed") ? (
+            notice.value?.tone === "failure" ? null : entry?.failedRetryable ? (
               <Banner tone="failure" action={{ label: "Try again", onClick: () => void again() }}>
                 {failed}
               </Banner>

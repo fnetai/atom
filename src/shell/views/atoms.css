@@ -1,34 +1,6 @@
 /* UX1, UX2, UX3, UX7, UX10, UX20: styles for all four desktop/tablet Atoms views
    (Columns, List, Tiles, Explorer), Open reading/editing surface, and Phone List/Read. */
 
-/* ---- Kind icons ---- */
-.atom-kind-icon {
-  flex: none;
-  width: var(--icon-small);
-  height: var(--icon-small);
-  color: var(--soft);
-}
-.atom-kind-icon.large {
-  width: var(--space-6);
-  height: var(--space-6);
-}
-.atom-kind-folder {
-  color: var(--icon-folder);
-}
-.atom-kind-data {
-  color: var(--icon-data);
-}
-.atom-kind-text {
-  color: var(--icon-text);
-}
-.atom-kind-markdown,
-.atom-kind-document {
-  color: var(--icon-md);
-}
-.atom-kind-protected {
-  color: var(--soft);
-}
-
 /* ---- Desktop & Tablet top bar controls ---- */
 .atoms-bar-actions {
   display: inline-flex;
@@ -127,29 +99,6 @@
 }
 .atoms-new-icon {
   color: var(--accent-ink);
-}
-
-/* ---- Shared virtual list container ---- */
-.vlist {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  overflow-anchor: none;
-}
-.vlist-inline {
-  flex: none;
-  overflow-anchor: none;
-}
-.vlist-body {
-  display: flex;
-  flex-direction: column;
-  overflow-anchor: none;
-}
-.vlist-spacer {
-  flex: none;
-  pointer-events: none;
 }
 
 /* ---- Split body with optional trailing About pane ---- */
@@ -263,7 +212,8 @@
   white-space: nowrap;
 }
 .tree-more-row,
-.tree-loading-row {
+.tree-loading-row,
+.tree-failed-row {
   display: flex;
   align-items: center;
   min-height: var(--row-tree);
@@ -271,6 +221,26 @@
 .tree-loading-row {
   color: var(--soft);
   font-size: var(--text-caption);
+}
+.tree-failed-row {
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  padding-inline-end: var(--space-2);
+  color: var(--danger);
+  font-size: var(--text-caption);
+}
+.tree-failed-row.calm {
+  color: var(--soft);
+}
+.tree-failed-text {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tree-failed-row .button,
+.tree-more-row .button {
+  min-height: var(--row-tree);
+  padding-block: 0;
 }
 
 .explorer-content {

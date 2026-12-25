@@ -4,6 +4,7 @@
 // narrow below 26.25 rem (420 CSS px).
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { again } from "../address";
 import {
   TOO_MANY_SORT_SENTENCE,
   draftIds,
@@ -28,8 +29,8 @@ import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kind
 import { nameOf } from "../names";
 import { atomsOrder, showSystemAtoms } from "../prefs";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../protected";
-import { chosenAtom, chosenId, embeddedExplorerActive, way, type AtomSeen } from "../state";
-import { Banner, Button, Waiting } from "../ui/components";
+import { chosenAtom, chosenId, embeddedExplorerActive, notice, way, type AtomSeen } from "../state";
+import { Banner, Button, Empty, Waiting } from "../ui/components";
 import {
   clearSelection,
   consumeLongPress,
@@ -54,6 +55,24 @@ import { VirtualList } from "../ui/virtual-list";
 import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 import { AtomsContent } from "./atoms-content";
 import { SelectionBar } from "./atoms-selection-bar";
+
+function DelayedTreeLoading({ level }: { level: number }) {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(true), 100);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div
+      class="tree-loading-row"
+      role="status"
+      aria-live="polite"
+      style={{ paddingInlineStart: `calc(var(--space-3) + ${level - 1} * var(--space-4))` }}
+    >
+      {shown ? "Loading…" : null}
+    </div>
+  );
+}
 
 interface TreeAtomNode {
   kind: "atom";
@@ -84,12 +103,23 @@ interface TreeLoadingNode {
   level: number;
 }
 
-type TreeNode = TreeAtomNode | TreeMoreNode | TreeLoadingNode;
+interface TreeFailedNode {
+  kind: "failed";
+  key: string;
+  folderId: string;
+  level: number;
+  message: string;
+  status: number;
+  retryable: boolean;
+}
+
+type TreeNode = TreeAtomNode | TreeMoreNode | TreeLoadingNode | TreeFailedNode;
 
 export function AtomsExplorer() {
   const treePaneRef = useRef<HTMLElement>(null);
   const treeScrollRef = useRef<HTMLDivElement>(null);
   const pendingMoreAdvanceRef = useRef<{ folderId: string; afterAtomId: string } | null>(null);
+  const pendingRetryFocusRef = useRef<string | null>(null);
   const [narrowTreeOpen, setNarrowTreeOpen] = useState(false);
 
   // Track active Explorer mount so `address.ts` keeps embedded frames only while Explorer stays active (SH8, SH10).
@@ -139,6 +169,18 @@ export function AtomsExplorer() {
         out.push({ kind: "loading", key: `loading:${parent.id}`, level });
         return;
       }
+      if (entry.failed !== null && entry.atoms.length === 0) {
+        out.push({
+          kind: "failed",
+          key: `failed:${parent.id}`,
+          folderId: parent.id,
+          level,
+          message: entry.failed,
+          status: entry.failedStatus,
+          retryable: entry.failedRetryable,
+        });
+        return;
+      }
       if (showTooManySortNotice(entry, order)) tooMany = true;
       const sorted = sortAtoms(entry.atoms, order, entry.tooManyForSort, parent);
       const setSize = entry.next !== null ? -1 : sorted.length;
@@ -168,6 +210,17 @@ export function AtomsExplorer() {
       if (entry.loadingSort && entry.atoms.length > 0) {
         out.push({ kind: "loading", key: `loading:${parent.id}`, level });
       }
+      if (entry.failed !== null && entry.atoms.length > 0) {
+        out.push({
+          kind: "failed",
+          key: `failed:${parent.id}`,
+          folderId: parent.id,
+          level,
+          message: entry.failed,
+          status: entry.failedStatus,
+          retryable: entry.failedRetryable,
+        });
+      }
       if (entry.next !== null) {
         out.push({
           kind: "more",
@@ -183,7 +236,7 @@ export function AtomsExplorer() {
     if (lv !== null) {
       if (mineOnlyMode && lv.mine !== null) {
         const rootEntry = getFolderEntry(lv.mine.id);
-        if (rootEntry !== undefined && !(rootEntry.loading && rootEntry.atoms.length === 0)) {
+        if (rootEntry !== undefined && !(rootEntry.loading && rootEntry.atoms.length === 0) && !(rootEntry.failed !== null && rootEntry.atoms.length === 0)) {
           pushChildren(lv.mine, [lv.mine], 1);
         }
       } else {
@@ -442,6 +495,25 @@ export function AtomsExplorer() {
     focusNodeIndex(afterIdx + 1, false);
   }, [nodes]);
 
+  // Restore focus to the folder row after a successful tree "Try again" so focus never drops to body.
+  useEffect(() => {
+    const folderId = pendingRetryFocusRef.current;
+    if (folderId === null) return;
+    const entry = getFolderEntry(folderId);
+    if (entry === undefined || entry.loading || entry.loadingSort) return;
+    if (entry.failed !== null) {
+      pendingRetryFocusRef.current = null;
+      return;
+    }
+    pendingRetryFocusRef.current = null;
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active !== null && active !== document.body && active !== document.documentElement) return;
+      const el = treePaneRef.current?.querySelector<HTMLElement>(`[data-live-id="${CSS.escape(folderId)}"]`);
+      el?.focus({ preventScroll: true });
+    });
+  }, [nodes, foldersVersion.value]);
+
   // Wait while any folder along `way` (or My Atoms root) needed to render the place/chosen row is still loading.
   const pathLoading =
     (rootFolder !== null && (rootEntry === undefined || rootEntry.loading || rootEntry.loadingSort)) ||
@@ -546,6 +618,14 @@ export function AtomsExplorer() {
           >
             {lv === null || (rootEntry?.loading === true && nodes.length === 0) ? (
               <Waiting />
+            ) : rootEntry?.failed != null && nodes.length === 0 ? (
+              notice.value?.tone === "failure" ? null : rootEntry.failedRetryable ? (
+                <Banner tone="failure" action={{ label: "Try again", onClick: () => void (rootFolder !== null ? ensureFolderLoaded(rootFolder.id, true) : again()) }}>
+                  {rootEntry.failed}
+                </Banner>
+              ) : (
+                <Empty>{rootEntry.failed}</Empty>
+              )
             ) : isEmptyRoot ? (
               <EmptyOf atom={rootFolder} whole={false} make={making.may ? making.open : undefined} />
             ) : (
@@ -563,13 +643,32 @@ export function AtomsExplorer() {
                 onKeyDown={onTreeKeyDown}
                 renderRow={(node, idx) => {
                   if (node.kind === "loading") {
+                    return <DelayedTreeLoading level={node.level} />;
+                  }
+                  if (node.kind === "failed") {
+                    const shortLabel =
+                      node.status === 403 ? "You can’t see inside" : node.status === 404 ? "No longer here" : "Didn’t load";
                     return (
                       <div
-                        class="tree-loading-row"
-                        role="status"
+                        class={node.retryable ? "tree-failed-row" : "tree-failed-row calm"}
+                        role={node.retryable ? "alert" : undefined}
                         style={{ paddingInlineStart: `calc(var(--space-3) + ${node.level - 1} * var(--space-4))` }}
                       >
-                        Loading…
+                        <span class="tree-failed-text" aria-hidden="true">
+                          {shortLabel}
+                        </span>
+                        <span class="visually-hidden">{node.message}</span>
+                        {node.retryable ? (
+                          <Button
+                            kind="quiet"
+                            onClick={() => {
+                              pendingRetryFocusRef.current = node.folderId;
+                              void ensureFolderLoaded(node.folderId, true);
+                            }}
+                          >
+                            Try again
+                          </Button>
+                        ) : null}
                       </div>
                     );
                   }

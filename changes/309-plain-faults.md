@@ -1,0 +1,10 @@
+- Agent key lists in You › Agents now match the card layout used for program keys, with clear pane contrast and screen-reader labels naming each key on Remove.
+- When Sites or Atoms cannot load, a failure banner offers “Try again”, while folders you cannot see or that no longer exist stay calm.
+- Expanded folders in Explorer show short, wrapping failure notes (“Didn’t load” with “Try again” for that folder, “You can’t see inside”, or “No longer here”) instead of clipped messages, and return focus to the folder after retrying succeeds.
+- A folder that changes while it loads is up to date when it appears, and folders you have already left are not refreshed behind the scenes.
+- Tiles view places the “Draft” mark at the top-leading corner so it never overlaps the row action button.
+- List view hides its hover-only row action button from screen readers, matching Explorer, Columns, and Tiles.
+- Sites “Load more” buttons show the shared spinner and keep their label while loading the next page.
+- Vault secret-load errors in run settings sheets and failed Home request rows are announced right away by screen readers.
+- Explorer’s inline tree loading row waits briefly before showing “Loading…”.
+- Opening ⌘K from Home before visiting Atoms now sizes and colors the Bin icon to match its neighbour rows.

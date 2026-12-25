@@ -569,7 +569,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
 
     // 3b. You › Agents › Agent detail › Keys › Remove uses the exact same confirmation sheet!
     await p.go(`${origin}/you/agents/${rtlId}`);
-    expect(await p.until(`document.querySelector('[aria-labelledby="agent-keys"] .you-list-title')?.textContent?.includes("RTL Key") ?? false`)).toBe(true);
+    expect(await p.until(`document.querySelector('[aria-labelledby="agent-keys"] .ld-card-title')?.textContent?.includes("RTL Key") ?? false`)).toBe(true);
     await p.evaluate(`document.querySelector('[aria-labelledby="agent-keys"] button.danger').click()`);
     expect(await p.until(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() === "Remove key “RTL Key”?"`)).toBe(true);
     expect(await p.evaluate<string>(`document.querySelector("dialog[open] .sheet-words")?.textContent?.trim() ?? ""`)).toBe("Programs using it stop working now.");
