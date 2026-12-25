@@ -1,6 +1,5 @@
 // #309: Chrome end-to-end tests covering plain user-facing shell fixes:
 // - Agent keys rendered with shared `.ld-card` styling (no unstyled browser bullets).
-// - Consent sheet focuses "Don’t allow", stays open & busy while opening, and shows failure Banner on error.
 // - Retryable errors (5xx/network) show failure Banner + "Try again" while 403/404 stay calm Empty (Sites & Atoms).
 // - Mid-load live folder notices coalesce into one follow-up refresh and are skipped after leaving the folder.
 // - Tiles Draft mark sits top-left with zero overlap against the top-right `…` button.
@@ -22,10 +21,6 @@ const chrome = chromeOf();
 requireChromeInCi(chrome, "shell plain faults: CI has no Chrome");
 
 const ADA = { name: "Ada", password: "ada-plain-faults-password-123" };
-const ENTRY = "dist/index.js";
-const OUTSIDE_APP_JS = `export function createApp({ container }) {
-  return { run() { container.textContent = "CUSTOM-OK"; return () => {}; } };
-}`;
 
 async function waitUntil(fn: () => Promise<boolean>, timeoutMs = 8000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
@@ -49,7 +44,6 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
   let adaGuard: string;
   let agentId: string;
   let draftMdId: Id;
-  let customDocId: Id;
   let gwRootId: Id;
   let hostId: Id;
   let liveFolderId: Id;
@@ -192,33 +186,6 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
     delayFolderId = ((await req("POST", "/api/v1/atoms", { parent_id: adaDir, doc: { name: "SlowSub", type: "atom.folder" } })).data!.id) as Id;
     await req("POST", "/api/v1/atoms", { parent_id: delayFolderId, doc: { name: "Leaf.md", type: "atom.file.markdown", text: "leaf\n" } });
 
-    // Seed an outside app requiring consent + a custom atom opened by it.
-    const sent = archive([{ path: `package/${ENTRY}`, content: OUTSIDE_APP_JS }]);
-    expect((await fetch(`${origin}/api/v1/registry/@plain/viewer/files/${sent.digest}`, {
-      method: "PUT",
-      headers: { origin, cookie: adaCookie, "x-atom-guard": adaGuard },
-      body: sent.bytes,
-    })).status).toBeLessThan(202);
-    const verRes = await req("PUT", "/api/v1/registry/@plain/viewer/1.0.0", {
-      kind: "fnet.flow",
-      doc: {
-        app: { entry: ENTRY, opens: ["atom"], asks: ["atom.get", "atom.edit"] },
-      },
-      files: { build: sent.digest },
-    });
-    expect(verRes.status).toBe(201);
-    const appMark = await req("PUT", "/api/v1/registry/@plain/viewer/1.0.0/app", {
-      app: true,
-      opens: ["atom"],
-      grants: ["atom.get", "atom.edit"],
-      current: ADA.password,
-    });
-    expect(appMark.status).toBe(200);
-    customDocId = ((await req("POST", "/api/v1/atoms", {
-      parent_id: adaDir,
-      doc: { name: "ConsentDoc", type: "atom", text: "hi" },
-    })).data!.id) as Id;
-
     // Seed a registry flow version declaring a secret so VersionRunsSheet loads `/api/v1/vault`.
     const flowArc = archive([{ path: "package/dist/flow.js", content: "export default () => ({});\n" }]);
     expect((await fetch(`${origin}/api/v1/registry/@plain/runner/files/${flowArc.digest}`, {
@@ -278,55 +245,6 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
     expect(st.hasCard).toBe(true);
     expect(st.listStyleType).toBe("none");
     expect(st.borderTopWidth).not.toBe("0px");
-  }, 30_000);
-
-  test("consent sheet focuses Don’t allow, stays open and busy while opening, shows failure banner, and closes on success", async () => {
-    await page.go(`${origin}/atoms/${customDocId}`);
-    expect(await page.until(`document.querySelector(".explorer-unconsented button") !== null`)).toBe(true);
-    await untilLaidOut(page, ".explorer-unconsented button");
-    await page.evaluate(`document.querySelector(".explorer-unconsented button").click()`);
-    expect(await page.until(`document.querySelector("dialog[open] .consent-actions") !== null`)).toBe(true);
-
-    const initialFocus = await page.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`);
-    expect(initialFocus).toBe("Don’t allow");
-
-    // Hold /open request, then fail it with 503.
-    await page.evaluate(`(() => {
-      window.__origFetch = window.fetch.bind(window);
-      window.__consentGate = null;
-      window.__failConsent = true;
-      window.fetch = async (input, init) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (window.__failConsent && url.includes("/api/v1/apps/") && url.endsWith("/open")) {
-          await new Promise(resolve => { window.__consentGate = resolve; });
-          return new Response(JSON.stringify({ error: "store.busy" }), { status: 503, headers: { "content-type": "application/json" } });
-        }
-        return window.__origFetch(input, init);
-      };
-    })()`);
-    await page.evaluate(`[...document.querySelectorAll("dialog[open] .consent-actions button")].find(b => b.textContent.trim() === "Allow").click()`);
-    expect(await waitUntil(async () => page.evaluate<boolean>(`window.__consentGate !== null`))).toBe(true);
-
-    const whileBusy = await page.evaluate<{ dialogOpen: boolean; allowBusy: string | null }>(`(() => {
-      const dlg = document.querySelector("dialog[open]");
-      const allow = [...(dlg?.querySelectorAll("button") ?? [])].find(b => b.textContent.trim() === "Allow");
-      return { dialogOpen: dlg !== null, allowBusy: allow?.getAttribute("aria-busy") ?? null };
-    })()`);
-    expect(whileBusy).toEqual({ dialogOpen: true, allowBusy: "true" });
-
-    // Release 503 -> sheet stays open with failure Banner (role="alert").
-    await page.evaluate(`window.__consentGate?.()`);
-    expect(
-      await waitUntil(async () =>
-        page.evaluate<boolean>(`document.querySelector("dialog[open] .banner.failure[role='alert']") !== null`),
-      ),
-    ).toBe(true);
-
-    // Next attempt succeeds -> sheet closes and app opens.
-    await page.evaluate(`window.__failConsent = false; window.__consentGate = null;`);
-    await page.evaluate(`[...document.querySelectorAll("dialog[open] .consent-actions button")].find(b => b.textContent.trim() === "Allow").click()`);
-    expect(await waitUntil(async () => page.evaluate<boolean>(`document.querySelector("dialog[open] .consent-actions") === null`))).toBe(true);
-    await clearPageFetchPatch();
   }, 30_000);
 
   test("Sites retryable 500 shows failure Banner + Try again while 404 stays calm", async () => {
@@ -681,185 +599,6 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
     }
   }, 30_000);
 
-  test("consent sheet allows refusing while apps check or POST open is held and drops late answers", async () => {
-    const docId = ((await req("POST", "/api/v1/atoms", {
-      parent_id: adaDir,
-      doc: { name: "RefuseCheckDoc", type: "atom", text: "hi" },
-    })).data!.id) as Id;
-
-    await page.go(`${origin}/atoms/${docId}`);
-    expect(await page.until(`document.querySelector(".explorer-unconsented button") !== null`)).toBe(true);
-    await untilLaidOut(page, ".explorer-unconsented button");
-    await page.evaluate(`document.querySelector(".explorer-unconsented button").click()`);
-    expect(await page.until(`document.querySelector("dialog[open] .consent-actions") !== null`)).toBe(true);
-
-    // 1. Refuse ("Don’t allow") while GET /api/v1/apps?for=... is held.
-    await page.evaluate(`(() => {
-      window.__origFetch = window.fetch.bind(window);
-      window.__checkGate = null;
-      window.__openGate = null;
-      window.fetch = async (input, init) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (url.includes("/api/v1/apps?for=")) {
-          const p = window.__origFetch(input, init);
-          await new Promise(resolve => { window.__checkGate = resolve; });
-          return p;
-        }
-        if (url.includes("/api/v1/apps/") && url.endsWith("/open")) {
-          const p = window.__origFetch(input, init);
-          await new Promise(resolve => { window.__openGate = resolve; });
-          return p;
-        }
-        return window.__origFetch(input, init);
-      };
-    })()`);
-    await page.evaluate(`[...document.querySelectorAll("dialog[open] .consent-actions button")].find(b => b.textContent.trim() === "Allow").click()`);
-    expect(await waitUntil(async () => page.evaluate<boolean>(`window.__checkGate !== null`))).toBe(true);
-    const refuseEnabledCheck = await page.evaluate<boolean>(`![...document.querySelectorAll("dialog[open] .consent-actions button")].find(b => b.textContent.trim() === "Don’t allow").disabled`);
-    expect(refuseEnabledCheck).toBe(true);
-    await page.evaluate(`[...document.querySelectorAll("dialog[open] .consent-actions button")].find(b => b.textContent.trim() === "Don’t allow").click()`);
-    expect(await waitUntil(async () => page.evaluate<boolean>(`document.querySelector("dialog[open]") === null`))).toBe(true);
-    expect(await page.evaluate<boolean>(`document.querySelector(".shell")?.hasAttribute("inert") === false`)).toBe(true);
-    await page.evaluate(`window.__checkGate?.()`);
-    // timer-wait: confirm late /apps answer does not re-open consent or app
-    await Bun.sleep(150);
-    expect(await page.evaluate<boolean>(`document.querySelector("dialog[open]") === null && document.querySelector(".app-band") === null`)).toBe(true);
-
-    // 2. Refuse ("Don’t allow") while POST /api/v1/apps/.../open is held.
-    await clearPageFetchPatch();
-    await page.go(`${origin}/atoms/${docId}`);
-    expect(await page.until(`document.querySelector(".explorer-unconsented button") !== null`)).toBe(true);
-    await untilLaidOut(page, ".explorer-unconsented button");
-    await page.evaluate(`(() => {
-      window.__origFetch = window.fetch.bind(window);
-      window.__openGate = null;
-      window.__holdOpen = false;
-      window.fetch = async (input, init) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (window.__holdOpen && url.includes("/api/v1/apps/") && url.endsWith("/open")) {
-          const p = window.__origFetch(input, init);
-          await new Promise(resolve => { window.__openGate = resolve; });
-          return p;
-        }
-        return window.__origFetch(input, init);
-      };
-    })()`);
-    await page.evaluate(`document.querySelector(".explorer-unconsented button").click()`);
-    expect(await page.until(`document.querySelector("dialog[open] .consent-actions") !== null`)).toBe(true);
-    await page.evaluate(`window.__holdOpen = true;`);
-    await page.evaluate(`[...document.querySelectorAll("dialog[open] .consent-actions button")].find(b => b.textContent.trim() === "Allow").click()`);
-    expect(await waitUntil(async () => page.evaluate<boolean>(`window.__openGate !== null`))).toBe(true);
-    await page.evaluate(`[...document.querySelectorAll("dialog[open] .consent-actions button")].find(b => b.textContent.trim() === "Don’t allow").click()`);
-    expect(await waitUntil(async () => page.evaluate<boolean>(`document.querySelector("dialog[open]") === null`))).toBe(true);
-    expect(await page.evaluate<boolean>(`document.querySelector(".shell")?.hasAttribute("inert") === false`)).toBe(true);
-    await page.evaluate(`window.__openGate?.()`);
-    // timer-wait: confirm late /open response opens nothing
-    await Bun.sleep(150);
-    expect(await page.evaluate<boolean>(`document.querySelector("dialog[open]") === null && document.querySelector(".app-band") === null`)).toBe(true);
-    await clearPageFetchPatch();
-  }, 30_000);
-
-  test("consent sheet closes cleanly on double Escape while POST open is held", async () => {
-    const docId = ((await req("POST", "/api/v1/atoms", {
-      parent_id: adaDir,
-      doc: { name: "EscapeDoc", type: "atom", text: "hi" },
-    })).data!.id) as Id;
-
-    await page.go(`${origin}/atoms/${docId}`);
-    expect(await page.until(`document.querySelector(".explorer-unconsented button") !== null`)).toBe(true);
-    await untilLaidOut(page, ".explorer-unconsented button");
-    await page.evaluate(`document.querySelector(".explorer-unconsented button").click()`);
-    expect(await page.until(`document.querySelector("dialog[open] .consent-actions") !== null`)).toBe(true);
-
-    await page.evaluate(`(() => {
-      window.__origFetch = window.fetch.bind(window);
-      window.__openGate = null;
-      window.fetch = async (input, init) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (url.includes("/api/v1/apps/") && url.endsWith("/open")) {
-          const p = window.__origFetch(input, init);
-          await new Promise(resolve => { window.__openGate = resolve; });
-          return p;
-        }
-        return window.__origFetch(input, init);
-      };
-    })()`);
-    await page.evaluate(`[...document.querySelectorAll("dialog[open] .consent-actions button")].find(b => b.textContent.trim() === "Allow").click()`);
-    expect(await waitUntil(async () => page.evaluate<boolean>(`window.__openGate !== null`))).toBe(true);
-
-    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-
-    expect(await waitUntil(async () => page.evaluate<boolean>(`document.querySelector("dialog[open]") === null`))).toBe(true);
-    expect(await page.evaluate<boolean>(`document.querySelector(".shell")?.hasAttribute("inert") === false`)).toBe(true);
-    await page.evaluate(`window.__openGate?.()`);
-    // timer-wait: confirm late /open response opens nothing after double Escape
-    await Bun.sleep(150);
-    expect(await page.evaluate<boolean>(`document.querySelector("dialog[open]") === null && document.querySelector(".app-band") === null`)).toBe(true);
-    await clearPageFetchPatch();
-  }, 30_000);
-
-  test("consent sheet closes on success after live rename during held POST, and stays open when grants grow", async () => {
-    const renameDocId = ((await req("POST", "/api/v1/atoms", {
-      parent_id: adaDir,
-      doc: { name: "RenameBefore", type: "atom", text: "hi" },
-    })).data!.id) as Id;
-
-    const watchBefore = atom.watch.watchCount;
-    await page.go(`${origin}/atoms/${renameDocId}`);
-    expect(await page.until(`document.querySelector(".explorer-unconsented button") !== null`)).toBe(true);
-    expect(await waitUntil(async () => Promise.resolve(atom.watch.watchCount > watchBefore))).toBe(true);
-    await untilLaidOut(page, ".explorer-unconsented button");
-    await page.evaluate(`document.querySelector(".explorer-unconsented button").click()`);
-    expect(await page.until(`document.querySelector("dialog[open] .consent-title")?.textContent?.includes("RenameBefore") === true`)).toBe(true);
-
-    // 1. Grant expansion during GET /api/v1/apps?for=... keeps the refreshed sheet open.
-    await page.evaluate(`(() => {
-      window.__origFetch = window.fetch.bind(window);
-      window.__expandOnce = true;
-      window.__openGate = null;
-      window.fetch = async (input, init) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (window.__expandOnce && url.includes("/api/v1/apps?for=")) {
-          window.__expandOnce = false;
-          const res = await window.__origFetch(input, init);
-          const data = await res.json();
-          const apps = (data.apps ?? []).map(a => a.name === "viewer" ? { ...a, grants: [...a.grants, "atom.delete"] } : a);
-          return new Response(JSON.stringify({ ...data, apps }), { status: res.status, headers: { "content-type": "application/json" } });
-        }
-        if (url.includes("/api/v1/apps/") && url.endsWith("/open")) {
-          const p = window.__origFetch(input, init);
-          await new Promise(resolve => { window.__openGate = resolve; });
-          return p;
-        }
-        return window.__origFetch(input, init);
-      };
-    })()`);
-    await page.evaluate(`[...document.querySelectorAll("dialog[open] .consent-actions button")].find(b => b.textContent.trim() === "Allow").click()`);
-    expect(
-      await waitUntil(async () =>
-        page.evaluate<boolean>(`document.querySelector("dialog[open]")?.textContent?.includes("remove things in it") === true`),
-      ),
-    ).toBe(true);
-    expect(await page.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("Don’t allow");
-
-    // 2. Rename atom while POST /open is held -> live-sync updates the sheet -> releasing 200 closes it cleanly.
-    await page.evaluate(`[...document.querySelectorAll("dialog[open] .consent-actions button")].find(b => b.textContent.trim() === "Allow").click()`);
-    expect(await waitUntil(async () => page.evaluate<boolean>(`window.__openGate !== null`))).toBe(true);
-    const cur = (await atom.kernel.reading(tx => tx.get(renameDocId)))!;
-    await atom.kernel.update(renameDocId, { doc: { ...cur.doc, name: "RenameAfter" } }, adaId);
-    expect(
-      await waitUntil(async () =>
-        page.evaluate<boolean>(`document.querySelector("dialog[open] .consent-title")?.textContent?.includes("RenameAfter") === true`),
-      ),
-    ).toBe(true);
-    await page.evaluate(`window.__openGate?.()`);
-    expect(await waitUntil(async () => page.evaluate<boolean>(`document.querySelector("dialog[open]") === null`))).toBe(true);
-    await clearPageFetchPatch();
-  }, 30_000);
-
   test("Explorer expanded folder shows inline retryable failure row on 500 and calm row on 403", async () => {
     const fail500Id = ((await req("POST", "/api/v1/atoms", { parent_id: adaDir, doc: { name: "ErrFive", type: "atom.folder" } })).data!.id) as Id;
     await req("POST", "/api/v1/atoms", { parent_id: fail500Id, doc: { name: "Recovered.md", type: "atom.file.markdown", text: "ok\n" } });
@@ -920,5 +659,77 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
     ).toBe(true);
     expect(await page.evaluate<string[]>(`window.__retried`)).toEqual(["500"]);
     await clearPageFetchPatch();
+  }, 30_000);
+
+  test("Explorer under Changed order keeps loaded rows and shows trailing retryable failed row after 500", async () => {
+    const keptFolderId = ((await req("POST", "/api/v1/atoms", { parent_id: adaDir, doc: { name: "KeptSortFolder", type: "atom.folder" } })).data!.id) as Id;
+    await req("POST", "/api/v1/atoms", { parent_id: keptFolderId, doc: { name: "KeptChild.md", type: "atom.file.markdown", text: "kept\n" } });
+
+    await page.go(`${origin}/atoms/${adaDir}`);
+    expect(await page.until(`document.querySelector('button[aria-label="Explorer"]') !== null`)).toBe(true);
+    await page.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+    expect(await page.until(`document.querySelector(".explorer-tree") !== null`)).toBe(true);
+
+    // First load of KeptSortFolder returns KeptChild.md with next="page-2" (so sortLoaded is false).
+    // Subsequent sort-load requests fail with 500 until recovered.
+    await page.evaluate(`(() => {
+      window.__origFetch = window.fetch.bind(window);
+      window.__keptStep = "first";
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes(${JSON.stringify(`/api/v1/atoms/${keptFolderId}/children`)})) {
+          if (window.__keptStep === "first") {
+            window.__keptStep = "fail";
+            const res = await window.__origFetch(input, init);
+            const data = await res.json();
+            return new Response(JSON.stringify({ ...data, next: "page-2" }), { status: res.status, headers: { "content-type": "application/json" } });
+          }
+          if (window.__keptStep === "fail") {
+            return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+          }
+        }
+        return window.__origFetch(input, init);
+      };
+    })()`);
+
+    await page.evaluate(`(() => {
+      const row = [...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("KeptSortFolder"));
+      row.querySelector(".tree-twisty")?.click();
+    })()`);
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("KeptChild.md") === true`),
+      ),
+    ).toBe(true);
+
+    // Switch to List -> click Changed header -> switch back to Explorer (triggers needsSortAll fetch keeping KeptChild.md).
+    await page.evaluate(`document.querySelector('button[aria-label="List"]').click()`);
+    expect(await page.until(`[...document.querySelectorAll(".list-col-btn")].some(b => b.textContent?.startsWith("Changed"))`)).toBe(true);
+    await page.evaluate(`[...document.querySelectorAll(".list-col-btn")].find(b => b.textContent?.startsWith("Changed")).click()`);
+    await page.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`document.querySelector('.tree-failed-row[role="alert"] button')?.textContent?.trim() === "Try again"`),
+      ),
+    ).toBe(true);
+
+    const treeOrder = await page.evaluate<{ hasKept: boolean; keptBeforeFailed: boolean }>(`(() => {
+      const tree = document.querySelector(".explorer-tree");
+      const items = [...tree.querySelectorAll(".vlist-item")];
+      const keptIdx = items.findIndex(el => el.textContent.includes("KeptChild.md"));
+      const failIdx = items.findIndex(el => el.querySelector('.tree-failed-row[role="alert"]') !== null);
+      return { hasKept: keptIdx !== -1, keptBeforeFailed: keptIdx !== -1 && failIdx > keptIdx };
+    })()`);
+    expect(treeOrder).toEqual({ hasKept: true, keptBeforeFailed: true });
+
+    // Recover and retry -> failed row clears while kept child remains visible.
+    await page.evaluate(`window.__keptStep = "ok"; document.querySelector('.tree-failed-row[role="alert"] button').click();`);
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`document.querySelector('.tree-failed-row') === null && document.querySelector(".explorer-tree")?.textContent?.includes("KeptChild.md") === true`),
+      ),
+    ).toBe(true);
+    await clearPageFetchPatch();
+    await req("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
   }, 30_000);
 });

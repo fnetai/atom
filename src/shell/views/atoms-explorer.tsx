@@ -207,6 +207,16 @@ export function AtomsExplorer() {
       if (entry.loadingSort && entry.atoms.length > 0) {
         out.push({ kind: "loading", key: `loading:${parent.id}`, level });
       }
+      if (entry.failed !== null && entry.atoms.length > 0) {
+        out.push({
+          kind: "failed",
+          key: `failed:${parent.id}`,
+          folderId: parent.id,
+          level,
+          message: entry.failed,
+          retryable: entry.failedRetryable,
+        });
+      }
       if (entry.next !== null) {
         out.push({
           kind: "more",
@@ -222,7 +232,7 @@ export function AtomsExplorer() {
     if (lv !== null) {
       if (mineOnlyMode && lv.mine !== null) {
         const rootEntry = getFolderEntry(lv.mine.id);
-        if (rootEntry !== undefined && !(rootEntry.loading && rootEntry.atoms.length === 0)) {
+        if (rootEntry !== undefined && !(rootEntry.loading && rootEntry.atoms.length === 0) && !(rootEntry.failed !== null && rootEntry.atoms.length === 0)) {
           pushChildren(lv.mine, [lv.mine], 1);
         }
       } else {

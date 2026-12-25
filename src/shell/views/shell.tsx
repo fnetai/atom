@@ -349,12 +349,7 @@ export function Shell() {
         </main>
         {wide || opened.value?.mode === "edit" || (place.value === "atoms" && atomsOpen.value) ? null : <TabBar places={phonePlaces} />}
       </div>
-      {(() => {
-        const a = asking.value;
-        return a !== null ? (
-          <Consent key={`${a.app.id}:${a.app.version}:${a.app.grants.join(",")}:${a.atom.id}:${a.parent?.id ?? ""}:${a.mode ?? ""}`} {...a} />
-        ) : null;
-      })()}
+      {asking.value !== null ? <Consent {...asking.value} /> : null}
       {finding.value ? <Find /> : null}
       {stopAllOpen.value ? <StopAllAgents /> : null}
       {/* MK9: what the shell says to a reader of the screen of a change it made. */}

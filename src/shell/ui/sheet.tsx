@@ -60,9 +60,6 @@ export function Sheet({
   const danger = primary?.danger === true;
   const dialog = useRef<HTMLDialogElement>(null);
   const wasDanger = useRef(danger);
-  const unmounting = useRef(false);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
   const close = useRef(onClose);
   // MK11: while its action's answer is on its way, the sheet stays: a change is never made behind a closed sheet.
   close.current = () => {
@@ -100,9 +97,7 @@ export function Sheet({
     fit();
     viewport?.addEventListener("resize", fit);
     viewport?.addEventListener("scroll", fit);
-    unmounting.current = false;
     return () => {
-      unmounting.current = true;
       viewport?.removeEventListener("resize", fit);
       viewport?.removeEventListener("scroll", fit);
       if (shown.open) shown.close();
@@ -167,9 +162,6 @@ export function Sheet({
       onCancel={event => {
         event.preventDefault();
         close.current();
-      }}
-      onClose={() => {
-        if (!unmounting.current) onCloseRef.current();
       }}
       onClick={event => event.target === event.currentTarget && close.current()}
     >
