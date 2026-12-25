@@ -1061,4 +1061,201 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p2.close();
     }
   }, 60_000);
+
+  test("LV7: Explorer refreshes cached folder quietly when re-expanded by click or keyboard, after mid-load skip, and on returning to Atoms", async () => {
+    const p3 = await openChrome(chrome!);
+    const topId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "reopen-top", type: "atom.folder" } })).body.id as Id;
+    const probeA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "ProbeA", type: "atom.folder" } })).body.id as Id;
+    const probeB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "ProbeB", type: "atom.folder" } })).body.id as Id;
+    const midFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "MidSkip", type: "atom.folder" } })).body.id as Id;
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: probeA, doc: { name: "Old.md", type: "atom.file.markdown", text: "old\n" } });
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: probeB, doc: { name: "Sibling.md", type: "atom.file.markdown", text: "b\n" } });
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: midFolder, doc: { name: "MidOld.md", type: "atom.file.markdown", text: "m\n" } });
+
+    try {
+      await p3.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const OrigWS = window.WebSocket;
+          window.__lastWatchAtoms = null;
+          window.WebSocket = class extends OrigWS {
+            constructor(url, protocols) {
+              super(url, protocols);
+              const origSend = this.send.bind(this);
+              this.send = data => {
+                try {
+                  const m = JSON.parse(String(data));
+                  if (m && m.watch) window.__lastWatchAtoms = Array.isArray(m.watch.atoms) ? m.watch.atoms : [];
+                } catch {}
+                return origSend(data);
+              };
+            }
+          };
+        })()`,
+      });
+      await resize(p3, 1280, 800, false);
+      await browserSignIn(p3, ADMIN);
+      await goLive(p3, `${origin}/atoms/${topId}`);
+      await waitFor(() => p3.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
+      await p3.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      await waitFor(
+        () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("ProbeA") === true`),
+        Boolean,
+        5000,
+        "Explorer shows ProbeA",
+      );
+
+      // Watch for any Loading.../Waiting flicker and track ProbeA / MidSkip /children fetches.
+      await p3.evaluate(`(() => {
+        window.__origFetch = window.fetch.bind(window);
+        window.__flickers = 0;
+        window.__childrenHits = {};
+        window.__midHold = false;
+        window.__midRelease = null;
+        window.__midInFlight = 0;
+        window.__midMaxConcurrent = 0;
+        window.__midStripNew = false;
+        const obs = new MutationObserver(() => {
+          const text = document.querySelector(".explorer-tree")?.textContent ?? "";
+          if (text.includes("Loading…") || document.querySelector(".explorer-tree-pane .waiting")) {
+            window.__flickers++;
+          }
+        });
+        const tree = document.querySelector(".explorer-tree-pane");
+        if (tree) obs.observe(tree, { childList: true, subtree: true, characterData: true });
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const m = url.match(/\\/api\\/v1\\/atoms\\/([^/?]+)\\/children/);
+          if (m) {
+            const id = decodeURIComponent(m[1]);
+            window.__childrenHits[id] = (window.__childrenHits[id] || 0) + 1;
+            if (id === ${JSON.stringify(midFolder)}) {
+              window.__midInFlight++;
+              if (window.__midInFlight > window.__midMaxConcurrent) window.__midMaxConcurrent = window.__midInFlight;
+              try {
+                if (window.__midHold) {
+                  await new Promise(resolve => { window.__midRelease = resolve; });
+                }
+                const res = await window.__origFetch(input, init);
+                if (window.__midStripNew) {
+                  window.__midStripNew = false;
+                  const data = await res.json();
+                  data.atoms = (data.atoms || []).filter(a => a.name !== "MidNew.md");
+                  return new Response(JSON.stringify(data), { status: res.status, headers: { "content-type": "application/json" } });
+                }
+                return res;
+              } finally {
+                window.__midInFlight--;
+              }
+            }
+          }
+          return window.__origFetch(input, init);
+        };
+      })()`);
+
+      // 1. Click walk: expand ProbeA, expand ProbeB, collapse ProbeA, move selection to ProbeB so ProbeA is truly unwatched, add New.md, expand ProbeA by click.
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeA")).querySelector(".tree-twisty").click()`);
+      await waitFor(() => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("Old.md") === true`), Boolean, 5000, "ProbeA Old.md shown");
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeB")).querySelector(".tree-twisty").click()`);
+      await waitFor(() => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("Sibling.md") === true`), Boolean, 5000, "ProbeB Sibling.md shown");
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeA")).querySelector(".tree-twisty").click()`);
+      await waitFor(() => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("Old.md") === false`), Boolean, 5000, "ProbeA collapsed");
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeB")).click()`);
+      await waitFor(
+        () => p3.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && !window.__lastWatchAtoms.includes(${JSON.stringify(probeA)})`),
+        Boolean,
+        5000,
+        "ProbeA dropped from watched atoms",
+      );
+      await p3.evaluate(`window.__flickers = 0; window.__childrenHits[${JSON.stringify(probeA)}] = 0;`);
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: probeA, doc: { name: "New.md", type: "atom.file.markdown", text: "new\n" } });
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeA")).querySelector(".tree-twisty").click()`);
+      // Cached Old.md appears immediately with no flicker; New.md arrives via one quiet refresh.
+      expect(await p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("Old.md") === true`)).toBe(true);
+      await waitFor(
+        () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("New.md") === true`),
+        Boolean,
+        5000,
+        "New.md appears after click re-expand",
+      );
+      expect(await p3.evaluate<number>(`window.__flickers`)).toBe(0);
+      expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeA)}]`)).toBe(1);
+
+      // 2. Keyboard walk: collapse ProbeA with ArrowLeft, ArrowDown to move off ProbeA so it is unwatched, add KeyNew.md, ArrowUp + ArrowRight to re-expand.
+      await p3.evaluate(`(() => {
+        const row = [...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeA"));
+        row.focus();
+        row.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+      })()`);
+      await waitFor(() => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("New.md") === false`), Boolean, 5000, "ProbeA collapsed via ArrowLeft");
+      await p3.evaluate(`(() => {
+        const row = [...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeA"));
+        row.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      })()`);
+      await waitFor(
+        () => p3.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && !window.__lastWatchAtoms.includes(${JSON.stringify(probeA)})`),
+        Boolean,
+        5000,
+        "ProbeA dropped from watched atoms after ArrowLeft+ArrowDown",
+      );
+      await p3.evaluate(`window.__flickers = 0; window.__childrenHits[${JSON.stringify(probeA)}] = 0;`);
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: probeA, doc: { name: "KeyNew.md", type: "atom.file.markdown", text: "k\n" } });
+      await p3.evaluate(`(() => {
+        const row = [...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeA"));
+        row.focus();
+        row.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+      })()`);
+      expect(await p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("Old.md") === true`)).toBe(true);
+      await waitFor(
+        () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("KeyNew.md") === true`),
+        Boolean,
+        5000,
+        "KeyNew.md appears after keyboard ArrowRight re-expand",
+      );
+      expect(await p3.evaluate<number>(`window.__flickers`)).toBe(0);
+      expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeA)}]`)).toBe(1);
+
+      // 3. Mid-load notice + collapse skips follow-up refresh; re-expand fetches fresh data with max 1 concurrent request.
+      await p3.evaluate(`window.__midHold = true; window.__midStripNew = true; window.__childrenHits[${JSON.stringify(midFolder)}] = 0; window.__midMaxConcurrent = 0;`);
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
+      await waitFor(() => p3.evaluate<boolean>(`window.__midRelease !== null`), Boolean, 5000, "MidSkip initial fetch held");
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: midFolder, doc: { name: "MidNew.md", type: "atom.file.markdown", text: "mn\n" } });
+      // Collapse and re-expand while still in flight -> must NOT fire a second concurrent request.
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
+      expect(await p3.evaluate<number>(`window.__midMaxConcurrent`)).toBe(1);
+      // Collapse again before releasing initial load so drainPendingLiveRefresh skips while collapsed.
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
+      await p3.evaluate(`window.__midHold = false; window.__midRelease(); window.__midRelease = null;`);
+      await waitFor(() => p3.evaluate<number>(`window.__midInFlight`), n => n === 0, 5000, "MidSkip initial fetch settled");
+      expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midFolder)}]`)).toBe(1);
+      // Re-expand -> shows MidOld.md immediately and refreshes quietly to pick up MidNew.md.
+      await p3.evaluate(`window.__flickers = 0;`);
+      await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
+      await waitFor(
+        () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("MidNew.md") === true`),
+        Boolean,
+        5000,
+        "MidNew.md appears after mid-load skip reopen",
+      );
+      expect(await p3.evaluate<number>(`window.__midMaxConcurrent`)).toBe(1);
+      expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midFolder)}]`)).toBe(2);
+
+      // 4. Leave Atoms (to Sites) and return to Atoms -> refreshes expanded cached ProbeA quietly without flicker.
+      await p3.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
+      await waitFor(() => p3.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites view opened");
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: probeA, doc: { name: "AwayNew.md", type: "atom.file.markdown", text: "away\n" } });
+      await p3.evaluate(`window.__flickers = 0; window.__childrenHits[${JSON.stringify(probeA)}] = 0; [...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Atoms").click();`);
+      await waitFor(
+        () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("AwayNew.md") === true`),
+        Boolean,
+        5000,
+        "AwayNew.md appears after returning to Atoms",
+      );
+      expect(await p3.evaluate<number>(`window.__flickers`)).toBe(0);
+      expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeA)}]`)).toBe(1);
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
+      await p3.close();
+    }
+  }, 60_000);
 });

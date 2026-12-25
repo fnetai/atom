@@ -1,0 +1,1 @@
+- Expanding a folder again in Explorer or returning to Atoms now shows its cached items right away and quietly refreshes them, so files added while it was closed appear without reloading.

@@ -4,7 +4,7 @@
 // toggle, Explorer's 60 ms debounced opener, and live-watch synchronization that never disturbs
 // the user's choice or scroll (moving choice to its neighbour if the chosen atom disappears).
 
-import { batch, signal } from "@preact/signals";
+import { batch, effect, signal } from "@preact/signals";
 import { addressOf, closeStep, go, here, replacePath, replaceStepState, syncDocumentTitle } from "./address";
 import { onSignOutClean } from "./announce";
 import { api, isRetryableStatus } from "./api";
@@ -248,6 +248,7 @@ export function resetAtomsStore(): void {
   pendingFocusViewBtn.value = null;
   searchingChosen.value = null;
   contentState.value = { kind: "idle" };
+  wasInAtoms = place.value === "atoms";
   bumpFolders();
 }
 
@@ -764,36 +765,80 @@ export function notifyLeftEditFrame(atomId: string | null): void {
   }, RETIRE_MS + 150);
 }
 
+/** LV7: quietly refreshes a cached folder when it is opened again (coalescing behind any load already in flight). */
+function refreshCachedFolderOnReopen(folderId: string): void {
+  const existing = folderMap.get(folderId);
+  if (existing === undefined || existing.failed !== null) return;
+  if (existing.loading || existing.loadingSort || folderLoadPromises.has(folderId)) {
+    pendingLiveRefresh.add(folderId);
+    return;
+  }
+  scheduleFolderLiveRefresh(folderId);
+}
+
 /** Expands all folders along `path` so Explorer tree always shows the current place. */
 export function expandWayFolders(path: readonly AtomSeen[]): void {
   if (path.length === 0) return;
-  let changed = false;
+  const newlyOpened: string[] = [];
   const next = new Set(expandedIds.value);
   for (const atom of path) {
     if (isFolder(atom) && !next.has(atom.id)) {
       next.add(atom.id);
-      changed = true;
+      newlyOpened.push(atom.id);
     }
   }
-  if (changed) {
+  if (newlyOpened.length > 0) {
+    expandedIds.value = next;
+    watchedFolderIds.value = [...next];
+    for (const id of newlyOpened) refreshCachedFolderOnReopen(id);
+  }
+}
+
+/** Toggles a folder's expanded state in the Explorer tree and loads/refreshes its light children when opened. */
+export function toggleFolderExpanded(folderId: string, force?: boolean): void {
+  const next = new Set(expandedIds.value);
+  const wasOpen = next.has(folderId);
+  const open = force ?? !wasOpen;
+  if (open) {
+    next.add(folderId);
+    expandedIds.value = next;
+    watchedFolderIds.value = [...next];
+    if (!wasOpen) {
+      const existing = folderMap.get(folderId);
+      const alreadyLoading = folderLoadPromises.has(folderId);
+      void ensureFolderLoaded(folderId);
+      if (existing !== undefined && existing.failed === null) {
+        if (alreadyLoading || !folderLoadPromises.has(folderId)) {
+          refreshCachedFolderOnReopen(folderId);
+        }
+      }
+    } else {
+      void ensureFolderLoaded(folderId);
+    }
+  } else {
+    next.delete(folderId);
     expandedIds.value = next;
     watchedFolderIds.value = [...next];
   }
 }
 
-/** Toggles a folder's expanded state in the Explorer tree and loads its light children when opened. */
-export function toggleFolderExpanded(folderId: string, force?: boolean): void {
-  const next = new Set(expandedIds.value);
-  const open = force ?? !next.has(folderId);
-  if (open) {
-    next.add(folderId);
-    void ensureFolderLoaded(folderId);
-  } else {
-    next.delete(folderId);
+// LV7: returning to Atoms from another place refreshes active cached folders quietly without flicker.
+let wasInAtoms = place.value === "atoms";
+effect(() => {
+  const inAtoms = place.value === "atoms";
+  if (inAtoms && !wasInAtoms) {
+    wasInAtoms = true;
+    if (me.value === null) return;
+    const active = new Set<string>(expandedIds.value);
+    for (const atom of way.value) {
+      if (isFolder(atom)) active.add(atom.id);
+    }
+    if (mineOnly.value && levels.value?.mine) active.add(levels.value.mine.id);
+    for (const id of active) refreshCachedFolderOnReopen(id);
+  } else if (!inAtoms) {
+    wasInAtoms = false;
   }
-  expandedIds.value = next;
-  watchedFolderIds.value = [...next];
-}
+});
 
 /** Navigates into a folder (updating the URL place to `/atoms/<id>`). */
 export function enterFolder(folder: AtomSeen, parentPath?: readonly AtomSeen[], focus = false): void {
