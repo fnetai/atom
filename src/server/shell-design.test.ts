@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { SAID } from "../shell/words";
 
 const SHELL = join(import.meta.dir, "..", "shell");
@@ -278,5 +278,24 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       if (graph.has(controlsTarget) && !e.styles.includes("formControlsCss")) missing.push(`${label} missing formControlsCss`);
     }
     expect(missing).toEqual([]);
+  });
+
+  test("UX7 shared parts in src/shell/ui/ never import from src/shell/views/", () => {
+    const uiDir = join(SHELL, "ui");
+    const viewsDir = resolve(SHELL, "views");
+    const violations: string[] = [];
+    const importRe = /(?:from\s+|import\s*\(\s*|^\s*import\s+)["'](\.[^"']+)["']/gm;
+    for (const name of readdirSync(uiDir).filter(f => /\.(ts|tsx)$/.test(f)).sort()) {
+      const file = join(uiDir, name);
+      const text = readFileSync(file, "utf8");
+      for (const m of text.matchAll(importRe)) {
+        const spec = m[1]!;
+        const target = resolve(dirname(file), spec);
+        if (target === viewsDir || target.startsWith(viewsDir + sep)) {
+          violations.push(`ui/${name} imports ${spec}`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
   });
 });
