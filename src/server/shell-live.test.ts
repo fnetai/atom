@@ -2415,7 +2415,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       });
       await resize(p, 1280, 800, false);
       await browserSignIn(p, user.creds);
-      // Fast first open of SW00 does strictly 1 /children GET (first-send seeding).
+      // Fast first open of SW00 does strictly 1 /children GET (watched set already matches desired).
       await goLive(p, `${origin}/atoms/${folders[0]!}`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.columns'))`), Boolean, 5000, "Columns open");
       await Bun.sleep(350); // timer-wait: confirm no duplicate second pass after first open
@@ -2535,8 +2535,147 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     }
   }, 60_000);
 
+  test("LV7 expanding 38 folders in one tick marks the 8 pushed past the 32-atom cap so they refresh when re-watched", async () => {
+    const user = await makeTestUser("lv7-expand-38");
+    const topId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "exp38-top", type: "atom.folder" } })).body.id as Id;
+    const ids: Id[] = [];
+    for (let i = 0; i < 38; i++) {
+      const label = `E${String(i).padStart(2, "0")}`;
+      const fid = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: label, type: "atom.folder" } })).body.id as Id;
+      ids.push(fid);
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: fid, doc: { name: `${label}Old.md`, type: "atom.file.markdown", text: "old\n" } });
+    }
+    const p = await openTrackedPage();
+    try {
+      await p.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const OrigWS = window.WebSocket;
+          window.__childrenHits = {};
+          window.__lastWatchAtoms = null;
+          window.__releaseOpen = null;
+          window.__origFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            const m = url.match(/\\/api\\/v1\\/atoms\\/([^/?]+)\\/children/);
+            if (m) {
+              const id = decodeURIComponent(m[1]);
+              window.__childrenHits[id] = (window.__childrenHits[id] || 0) + 1;
+            }
+            return window.__origFetch(input, init);
+          };
+          window.WebSocket = class extends OrigWS {
+            constructor(url, protocols) {
+              super(url, protocols);
+              const origSend = this.send.bind(this);
+              this.send = data => {
+                try {
+                  const m = JSON.parse(String(data));
+                  if (m && m.watch) window.__lastWatchAtoms = Array.isArray(m.watch.atoms) ? m.watch.atoms : [];
+                } catch {}
+                return origSend(data);
+              };
+              Object.defineProperty(this, "onopen", {
+                configurable: true,
+                get() { return this.__openHandler; },
+                set(fn) {
+                  this.__openHandler = fn;
+                  this.addEventListener("open", ev => {
+                    if (location.pathname.startsWith("/atoms/") && window.__releaseOpen === null) {
+                      window.__releaseOpen = () => fn(ev);
+                    } else {
+                      fn(ev);
+                    }
+                  });
+                },
+              });
+            }
+          };
+        })()`,
+      });
+      await resize(p, 1280, 3200, false);
+      await browserSignIn(p, user.creds);
+      await p.go(`${origin}/atoms/${topId}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
+      await p.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      await waitFor(
+        () => p.evaluate<number>(`document.querySelectorAll('.explorer-tree [data-tree-id] .tree-twisty').length`),
+        n => n >= 38,
+        5000,
+        "all 38 folder rows mounted",
+      );
+      // Expand all 38 folders in one synchronous JS tick while initial WS open is still held
+      // (so sentWatchedAtoms is null and none of the pushed-out 8 enter unwatchedRead).
+      await p.evaluate(`(() => {
+        const want = ${JSON.stringify(ids)};
+        for (const id of want) {
+          document.querySelector('.explorer-tree [data-tree-id="' + id + '"] .tree-twisty')?.click();
+        }
+      })()`);
+      await waitFor(
+        () => p.evaluate<boolean>(`${JSON.stringify(ids)}.every(id => (window.__childrenHits[id] ?? 0) >= 1)`),
+        Boolean,
+        10_000,
+        "all 38 folders loaded",
+      );
+      await waitFor(() => p.evaluate<boolean>(`window.__releaseOpen !== null`), Boolean, 5000, "WS open held");
+      await p.evaluate(`window.__releaseOpen?.();`);
+      await waitFor(
+        () => p.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && window.__lastWatchAtoms.length === 32`),
+        Boolean,
+        5000,
+        "first 32-atom watch sent",
+      );
+      const evicted = await p.evaluate<string[]>(`${JSON.stringify(ids)}.filter(id => !window.__lastWatchAtoms.includes(id))`);
+      expect(evicted.length).toBe(8);
+
+      // Write a new file into each of the 8 evicted folders while they are unwatched.
+      for (const fid of evicted) {
+        const idx = ids.indexOf(fid as Id);
+        const label = `E${String(idx).padStart(2, "0")}`;
+        await adminAsk("POST", "/api/v1/atoms", { parent_id: fid, doc: { name: `${label}New.md`, type: "atom.file.markdown", text: "new\n" } });
+      }
+      // Collapse 9 watched tail folders (the last clicked row stays in chosenId) so all 8 evicted folders enter the 32-atom watch set.
+      const collapsedCount = await p.evaluate<number>(`(() => {
+        window.__childrenHits = {};
+        const tail = ${JSON.stringify(ids.slice(-9))};
+        let n = 0;
+        for (const id of tail) {
+          const btn = document.querySelector('.explorer-tree [data-tree-id="' + id + '"] .tree-twisty');
+          if (btn) { btn.click(); n++; }
+        }
+        return n;
+      })()`);
+      expect(collapsedCount).toBe(9);
+      await waitFor(
+        () => p.evaluate<boolean>(`${JSON.stringify(evicted)}.every(id => Array.isArray(window.__lastWatchAtoms) && window.__lastWatchAtoms.includes(id))`),
+        Boolean,
+        6000,
+        "all 8 evicted folders entered watched set",
+      );
+      await waitFor(
+        () => p.evaluate<boolean>(`${JSON.stringify(evicted)}.every(id => (window.__childrenHits[id] ?? 0) >= 1)`),
+        Boolean,
+        8000,
+        "all 8 evicted folders quietly refreshed",
+      );
+      await Bun.sleep(400); // timer-wait: confirm no duplicate refresh fired
+      for (const fid of evicted) {
+        expect(await p.evaluate<number>(`window.__childrenHits[${JSON.stringify(fid)}]`)).toBe(1);
+      }
+      expect(await p.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("E00New.md") === true`)).toBe(true);
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
+      await p.close();
+    }
+  }, 60_000);
+
   test("LV8 4429 cooldown: wait hint, no-hint local window, store busy ordinary backoff, hide/return banner timer, and backward clock step", async () => {
     const user = await makeTestUser("lv8-4429-wait");
+    const topId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "mono-top", type: "atom.folder" } })).body.id as Id;
+    const monoIds: Id[] = [];
+    for (let i = 0; i < 10; i++) {
+      monoIds.push((await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: `M${i}`, type: "atom.folder" } })).body.id as Id);
+    }
     const p = await openChrome(chrome!);
     try {
       await p.send("Page.addScriptToEvaluateOnNewDocument", {
@@ -2549,6 +2688,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
           };
           const origDateNow = Date.now.bind(Date);
           const origPerfNow = performance.now.bind(performance);
+          window.__origPerfNow = origPerfNow;
           window.__dateOffset = 0;
           window.__perfOffset = 0;
           Date.now = () => origDateNow() + window.__dateOffset;
@@ -2560,32 +2700,73 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
           const OrigWS = window.WebSocket;
           window.__wsOpens = [];
           window.__lastWS = null;
-          window.__sustained4429 = false;
-          window.WebSocket = class extends OrigWS {
+          window.__lastWatchAtoms = null;
+          window.__holdWS = false;
+          window.WebSocket = class extends EventTarget {
             constructor(url, protocols) {
-              if (window.__sustained4429) {
-                super("ws://127.0.0.1:1/never");
+              if (window.__holdWS) {
+                super();
+                this.readyState = 0;
+                this.send = () => {};
+                this.close = () => { this.readyState = 3; };
                 window.__lastWS = this;
                 window.__wsOpens.push(origPerfNow());
-                origSetTimeout(() => {
-                  this.onclose?.(new CloseEvent("close", { code: 4429, reason: "watch rate limit; wait=10" }));
-                }, 10);
                 return;
               }
-              super(url, protocols);
-              window.__lastWS = this;
+              const real = new OrigWS(url, protocols);
+              const origSend = real.send.bind(real);
+              real.send = data => {
+                try {
+                  const m = JSON.parse(String(data));
+                  if (m && m.watch) window.__lastWatchAtoms = Array.isArray(m.watch.atoms) ? m.watch.atoms : [];
+                } catch {}
+                return origSend(data);
+              };
+              window.__lastWS = real;
               window.__wsOpens.push(origPerfNow());
+              return real;
             }
           };
+          window.WebSocket.CONNECTING = 0;
+          window.WebSocket.OPEN = 1;
+          window.WebSocket.CLOSING = 2;
+          window.WebSocket.CLOSED = 3;
         })()`,
       });
       await resize(p, 1280, 800, false);
       await browserSignIn(p, user.creds);
-      await goLive(p, `${origin}/atoms/${user.dir}`);
+      await goLive(p, `${origin}/atoms/${topId}`);
 
-      // (a) Backward wall-clock step (-1 hour) must NOT stall 4429 reconnect (monotonic performance.now()).
-      await p.evaluate(`window.__dateOffset = -3600_000; window.__wsOpens = [];`);
-      const closedAt = await p.evaluate<number>(`performance.now()`);
+      // (a) Plain 4429 "watch rate limit" (no hint) with a freshly sent local window waits several seconds
+      // (well above a blind 750..1250 ms retry).
+      await waitFor(() => p.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms)`), Boolean, 5000, "opening watch sent");
+      await p.evaluate(`window.__wsOpens = [];`);
+      const noHintClosed = await p.evaluate<number>(`window.__origPerfNow()`);
+      await p.evaluate(`window.__lastWS.onclose(new CloseEvent("close", { code: 4429, reason: "watch rate limit" }))`);
+      await Bun.sleep(2000); // timer-wait: confirm no blind 1s retry during fresh local 10s window
+      expect(await p.evaluate<number>(`window.__wsOpens.length`)).toBe(0);
+      await waitFor(() => p.evaluate<number>(`window.__wsOpens.length`), n => n >= 1, 14_000, "reconnect after no-hint localWindowWaitMs");
+      expect((await p.evaluate<number>(`window.__wsOpens[0]`)) - noHintClosed).toBeGreaterThanOrEqual(5000);
+      await waitFor(() => p.evaluate<boolean>(`window.__lastWS?.readyState === 1`), Boolean, 5000, "WS open after no-hint reconnect");
+
+      // (b) Monotonic clock: exhaust the burst FIRST, THEN step Date.now() back -1 hour.
+      // WatchBudget must still refill via performance.now() and send the next folder watch.
+      for (let i = 0; i < 9; i++) {
+        await p.evaluate(`document.querySelector('.columns [data-col-id="${monoIds[i]!}"]')?.click()`);
+        await Bun.sleep(25); // timer-wait: burn burst tokens rapidly
+      }
+      await p.evaluate(`window.__dateOffset = -3600_000;`);
+      await p.evaluate(`document.querySelector('.columns [data-col-id="${monoIds[9]!}"]')?.click()`);
+      await waitFor(
+        () => p.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && window.__lastWatchAtoms.includes(${JSON.stringify(monoIds[9]!)})`),
+        Boolean,
+        4000,
+        "watch refills after burst despite -1h Date.now step",
+      );
+
+      // (c) 4429 with wait=4 hint honors cooldown across online/visibilitychange even after clock step.
+      await p.evaluate(`window.__wsOpens = [];`);
+      const closedAt = await p.evaluate<number>(`window.__origPerfNow()`);
       await p.evaluate(`window.__lastWS.onclose(new CloseEvent("close", { code: 4429, reason: "watch rate limit; wait=4" }))`);
       await Bun.sleep(500); // timer-wait: confirm no premature retry after online event
       await p.evaluate(`window.dispatchEvent(new Event("online")); document.dispatchEvent(new Event("visibilitychange"));`);
@@ -2596,37 +2777,49 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       })`);
       expect(mid.opens).toBe(0);
       expect(mid.pausedBanner).toBe(false);
-      await waitFor(() => p.evaluate<number>(`window.__wsOpens.length`), n => n >= 1, 5000, "reconnect after 4s wait hint despite -1h Date.now");
+      await waitFor(() => p.evaluate<number>(`window.__wsOpens.length`), n => n >= 1, 5000, "reconnect after 4s wait hint");
       expect((await p.evaluate<number>(`window.__wsOpens[0]`)) - closedAt).toBeGreaterThanOrEqual(3800);
       expect(await p.evaluate<boolean>(`(document.querySelector('.banner.info .banner-text')?.textContent ?? "") === ${JSON.stringify(LIVE_PAUSED)}`)).toBe(false);
 
-      // (b) Plain 4429 "watch rate limit" (no hint) falls back to localWindowWaitMs (waits >= ~1s, not immediate).
-      await p.evaluate(`window.__wsOpens = [];`);
-      const noHintClosed = await p.evaluate<number>(`performance.now()`);
-      await p.evaluate(`window.__lastWS.onclose(new CloseEvent("close", { code: 4429, reason: "watch rate limit" }))`);
-      await Bun.sleep(400); // timer-wait: confirm localWindowWaitMs holds off immediate retry
-      expect(await p.evaluate<number>(`window.__wsOpens.length`)).toBe(0);
-      await waitFor(() => p.evaluate<number>(`window.__wsOpens.length`), n => n >= 1, 12_000, "reconnect after no-hint localWindowWaitMs");
-      expect((await p.evaluate<number>(`window.__wsOpens[0]`)) - noHintClosed).toBeGreaterThanOrEqual(900);
-
-      // (c) 4429 "store busy" takes ordinary backoff (~1s, NOT 10s watch-rate window).
+      // (d) 4429 "store busy" takes ordinary backoff (~1s, NOT 10s watch-rate window).
       await waitFor(() => p.evaluate<boolean>(`window.__lastWS?.readyState === 1`), Boolean, 5000, "WS open before store busy");
       await p.evaluate(`window.__wsOpens = [];`);
-      const busyClosed = await p.evaluate<number>(`performance.now()`);
+      const busyClosed = await p.evaluate<number>(`window.__origPerfNow()`);
       await p.evaluate(`window.__lastWS.onclose(new CloseEvent("close", { code: 4429, reason: "store busy" }))`);
       await waitFor(() => p.evaluate<number>(`window.__wsOpens.length`), n => n >= 1, 3000, "store busy reconnects on ordinary 1s backoff");
       expect((await p.evaluate<number>(`window.__wsOpens[0]`)) - busyClosed).toBeLessThan(2500);
 
-      // (d) Hide tab during 4429 cooldown and return -> arms disconnectedAt & banner timer so sustained starvation shows LIVE_PAUSED.
-      await waitFor(() => p.evaluate<boolean>(`window.__lastWS?.readyState === 1`), Boolean, 5000, "WS open before hide/return");
-      await p.evaluate(`window.__speed = 40; window.__sustained4429 = true; window.__lastWS.onclose(new CloseEvent("close", { code: 4429, reason: "watch rate limit; wait=10" })); window.__setVis("hidden"); window.__setVis("visible");`);
+      // (e) Sustained 4429 with NO hide/return arms the paused banner timer right on the 4429 close.
+      await waitFor(() => p.evaluate<boolean>(`window.__lastWS?.readyState === 1`), Boolean, 5000, "WS open before 4429 banner");
+      const d1Start = await p.evaluate<number>(`window.__origPerfNow()`);
+      await p.evaluate(`window.__speed = 40; window.__holdWS = true; window.__lastWS.onclose(new CloseEvent("close", { code: 4429, reason: "watch rate limit; wait=10" }));`);
       await waitFor(
         () => p.evaluate<string>(`document.querySelector('.banner.info .banner-text')?.textContent ?? ""`),
         t => t === LIVE_PAUSED,
         3000,
-        "sustained 4429 paused banner after hide/return",
+        "paused banner armed on 4429 close (no hide/return)",
       );
+      const d1Elapsed = (await p.evaluate<number>(`window.__origPerfNow()`)) - d1Start;
+      expect(d1Elapsed).toBeGreaterThanOrEqual(500);
+      expect(d1Elapsed).toBeLessThan(2500);
+
+      // (f) Hide tab during 4429 cooldown and return -> re-arms disconnectedAt & banner timer on return.
+      // Reconnect opens a held stub socket (never firing another 4429), so only visibilitychange can arm it.
+      await p.evaluate(`window.__holdWS = false; window.__speed = 1; document.querySelector('.banner.info button')?.click();`);
+      await waitFor(() => p.evaluate<boolean>(`window.__lastWS?.readyState === 1`), Boolean, 5000, "WS recovered via Try again");
+      const d2Start = await p.evaluate<number>(`window.__origPerfNow()`);
+      await p.evaluate(`window.__speed = 40; window.__holdWS = true; window.__lastWS.onclose(new CloseEvent("close", { code: 4429, reason: "watch rate limit; wait=10" })); window.__setVis("hidden"); window.__setVis("visible");`);
+      await waitFor(
+        () => p.evaluate<string>(`document.querySelector('.banner.info .banner-text')?.textContent ?? ""`),
+        t => t === LIVE_PAUSED,
+        3000,
+        "paused banner re-armed on return during 4429 cooldown",
+      );
+      const d2Elapsed = (await p.evaluate<number>(`window.__origPerfNow()`)) - d2Start;
+      expect(d2Elapsed).toBeGreaterThanOrEqual(500);
+      expect(d2Elapsed).toBeLessThan(2500);
     } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
       await p.close();
     }
   }, 60_000);

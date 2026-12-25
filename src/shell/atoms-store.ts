@@ -148,7 +148,6 @@ const leftWatchAt = new Map<string, number>();
 const unwatchedRead = new Set<string>();
 let watchSeq = 0;
 let prevWatchedAtoms = new Set<string>();
-let hadSentWatch = false;
 let prevShownFolders = new Set<string>();
 let prevInAtoms = false;
 let leftAtoms = false;
@@ -257,7 +256,6 @@ export function resetAtomsStore(): void {
   watchSeq = 0;
   staleRefreshingIds.value = new Set();
   prevWatchedAtoms = new Set();
-  hadSentWatch = false;
   prevShownFolders = new Set();
   prevInAtoms = isInAtomsView();
   leftAtoms = false;
@@ -888,7 +886,7 @@ function markUnwatchedCachedFolders(watched: Set<string>, shownSet: Set<string>)
     if (watched.has(id)) continue;
     const shown = shownSet.has(id);
     if (!shown) unwatchedRead.delete(id);
-    if (shown && !prevWatchedAtoms.has(id)) continue;
+    if (shown && unwatchedRead.has(id)) continue;
     if ((entry.failed === null && hasKeptListing(entry)) || isGoneStatus(entry.failedStatus) || folderLoadPromises.has(id)) {
       leftWatchAt.set(id, ++watchSeq);
     }
@@ -908,19 +906,11 @@ function flushStaleFolders(): void {
   const returnedToAtoms = inAtoms && leftAtoms;
   if (returnedToAtoms) leftAtoms = false;
 
-  // First `null -> Set` transition after page boot: seed `prevWatchedAtoms` without triggering
-  // duplicate `becameWatched` refreshes.
-  const isFirstSent = sentWatchedAtoms.value !== null && !hadSentWatch;
-  if (isFirstSent) {
-    hadSentWatch = true;
-    prevWatchedAtoms = new Set(watched);
-  }
-
   const last = way.value.at(-1);
   const standingId = last !== undefined && isFolder(last) ? last.id : null;
   const standingEntry = standingId !== null ? folderMap.get(standingId) : undefined;
   const standingBecameShown = standingId !== null && shownSet.has(standingId) && !prevShownFolders.has(standingId);
-  const standingBecameWatched = !isFirstSent && standingId !== null && watched.has(standingId) && !prevWatchedAtoms.has(standingId);
+  const standingBecameWatched = standingId !== null && watched.has(standingId) && !prevWatchedAtoms.has(standingId);
 
   if (
     inAtoms &&
@@ -939,7 +929,7 @@ function flushStaleFolders(): void {
     if (entry.failed !== null && !isGoneStatus(entry.failedStatus)) continue;
     const markedAt = leftWatchAt.get(id);
     const becameShown = !prevShownFolders.has(id);
-    const becameWatched = !isFirstSent && watched.has(id) && !prevWatchedAtoms.has(id);
+    const becameWatched = watched.has(id) && !prevWatchedAtoms.has(id);
     const staleTrigger = markedAt !== undefined && (becameShown || becameWatched);
     const catchUpTrigger = becameWatched && unwatchedRead.has(id);
     if (!staleTrigger && !catchUpTrigger) continue;
