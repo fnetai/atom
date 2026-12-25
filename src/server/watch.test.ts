@@ -780,11 +780,11 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
       const resetMsg = await tokConn.next(2000);
       expect(resetMsg.kind).toBe("reset");
 
-      // Watch rate limit (> 20 per 10 s per connection -> 4429 with rounded wait hint).
+      // Watch rate limit (> 20 per 10 s per connection -> 4429 with rounded wait hint 9 or 10 s).
       for (let i = 0; i < 20; i++) tokConn.send({ watch: { atoms: [u1.dir] } });
       const rateClose = await tokConn.waitClose(2000);
       expect(rateClose.code).toBe(4429);
-      expect(rateClose.reason).toMatch(/^watch rate limit; wait=([1-9]|10)$/);
+      expect(rateClose.reason).toMatch(/^watch rate limit; wait=(9|10)$/);
 
       preGuard.close();
       await preGuard.waitClose();
@@ -793,12 +793,13 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     }
   });
 
-  test("LV10 per-user watch rate limit: human session gets wait hint, agent key hitting per-user cap gets plain close reason", async () => {
+  test("LV10 per-user watch rate limit: sessions get wait hint, plain access tokens and agent keys hitting per-user cap get plain close reason", async () => {
     const host = `localhost:${atom.port}`;
     const wsUrl = `ws://127.0.0.1:${atom.port}/api/v1/watch`;
     const uRate = await createUser(atom, "user-rate");
     const uRateSessA = await makeSessionFor(atom, uRate.id);
     const uRateSessB = await makeSessionFor(atom, uRate.id);
+    const uRatePlainTok = await makeTokenFor(atom, uRate.id, ["atom.get", "atom.list"]);
     const uRateAgentTok = await atom.kernel.transaction(async tx => {
       const agentsFolder = await ownerFolderOf(tx, uRate.id, true);
       const created = await tx.create({
@@ -823,6 +824,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     });
     const sessA = new Client(wsUrl, { host, cookie: uRateSessA.cookie, origin: atom.origin });
     const sessB = new Client(wsUrl, { host, cookie: uRateSessB.cookie, origin: atom.origin });
+    const plainTokConn = new Client(wsUrl, { host, authorization: `Bearer ${uRatePlainTok.token}` });
     const agentConn = new Client(wsUrl, { host, authorization: `Bearer ${uRateAgentTok}` });
     try {
       await sessA.opened;
@@ -840,22 +842,30 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
         sessB.send({ watch: { atoms: [uRate.dir] } });
         await sessB.next();
       }
+      // Plain personal access token hitting per-user-only cap gets NO `wait=` hint.
+      await plainTokConn.opened;
+      plainTokConn.send({ watch: { atoms: [uRate.dir] } });
+      const plainClose = await plainTokConn.waitClose(2000);
+      expect(plainClose.code).toBe(4429);
+      expect(plainClose.reason).toBe("watch rate limit");
       // Unscoped agent key hitting per-user-only cap gets NO `wait=` hint.
       await agentConn.opened;
       agentConn.send({ watch: { atoms: [uRate.dir] } });
       const agentClose = await agentConn.waitClose(2000);
       expect(agentClose.code).toBe(4429);
       expect(agentClose.reason).toBe("watch rate limit");
-      // Human session hitting per-user cap DOES get `wait=<1..10>`.
+      // Session hitting per-user cap right after filling it DOES get `wait=(9|10)`.
       sessB.send({ watch: { atoms: [uRate.dir] } });
       const humanUserClose = await sessB.waitClose(2000);
       expect(humanUserClose.code).toBe(4429);
-      expect(humanUserClose.reason).toMatch(/^watch rate limit; wait=([1-9]|10)$/);
+      expect(humanUserClose.reason).toMatch(/^watch rate limit; wait=(9|10)$/);
     } finally {
       sessA.close();
       await sessA.waitClose().catch(() => {});
       sessB.close();
       await sessB.waitClose().catch(() => {});
+      plainTokConn.close();
+      await plainTokConn.waitClose().catch(() => {});
       agentConn.close();
       await agentConn.waitClose().catch(() => {});
     }

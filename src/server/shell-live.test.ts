@@ -1039,8 +1039,10 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
             return origSetTimeout(fn, delay, ...args);
           };
           const origNow = Date.now.bind(Date);
+          const origPerfNow = performance.now.bind(performance);
           window.__nowOffset = 0;
           Date.now = () => origNow() + window.__nowOffset;
+          performance.now = () => origPerfNow() + window.__nowOffset;
 
           let vis = "visible";
           Object.defineProperty(document, "visibilityState", { configurable: true, get: () => vis });
@@ -1526,10 +1528,10 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       // 2. Return from a standalone app over Atoms (`place` stays "atoms", expanded ProbeB refreshes quietly on Back).
       await page.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("return-top"))?.click()`);
       await waitFor(
-        () => page.evaluate<boolean>(`Boolean([...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open with")))`),
+        () => page.evaluate<boolean>(`Boolean([...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Note pad") || b.textContent?.includes("Open with")))`),
         Boolean,
         5000,
-        "Inspector Open with button for folder",
+        "Inspector Note pad or Open with button for folder",
       );
       await page.evaluate(`(() => {
         const btns = [...document.querySelectorAll('.inspector button')];
@@ -1682,6 +1684,8 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "Cap0New.md appears after entering evicted 33rd+ folder",
       );
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      expect(await p4.evaluate<number>(`window.__childrenHits[${JSON.stringify(capIds[0])}]`)).toBe(1);
       await waitFor(
         () => p4.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && window.__lastWatchAtoms.includes(${JSON.stringify(capIds[0])})`),
         Boolean,
@@ -2368,7 +2372,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     }
   }, 40_000);
 
-  test("LV7 sentWatchedAtoms: folder opened while watch is held back catches up once watch sends; fast first open is 1 read", async () => {
+  test("LV7 sentWatchedAtoms: exact read counts while watch waits (first open, kept reopen, left before send) and fast first open", async () => {
     const user = await makeTestUser("lv7-sent-watch");
     const p = await openTrackedPage();
     const topId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "sw-top", type: "atom.folder" } })).body.id as Id;
@@ -2381,8 +2385,23 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     try {
       await p.send("Page.addScriptToEvaluateOnNewDocument", {
         source: `(() => {
+          const OrigWS = window.WebSocket;
+          window.__lastWatchAtoms = null;
           window.__origFetch = window.fetch.bind(window);
           window.__childrenHits = {};
+          window.WebSocket = class extends OrigWS {
+            constructor(url, protocols) {
+              super(url, protocols);
+              const origSend = this.send.bind(this);
+              this.send = data => {
+                try {
+                  const m = JSON.parse(String(data));
+                  if (m && m.watch) window.__lastWatchAtoms = Array.isArray(m.watch.atoms) ? m.watch.atoms : [];
+                } catch {}
+                return origSend(data);
+              };
+            }
+          };
           window.fetch = async (input, init) => {
             const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
             const m = url.match(/\\/api\\/v1\\/atoms\\/([^/?]+)\\/children/);
@@ -2396,12 +2415,13 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       });
       await resize(p, 1280, 800, false);
       await browserSignIn(p, user.creds);
-      // Fast first open of SW00 does strictly 1 /children GET.
+      // Fast first open of SW00 does strictly 1 /children GET (first-send seeding).
       await goLive(p, `${origin}/atoms/${folders[0]!}`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.columns'))`), Boolean, 5000, "Columns open");
       await Bun.sleep(350); // timer-wait: confirm no duplicate second pass after first open
       expect(await p.evaluate<number>(`window.__childrenHits[${JSON.stringify(folders[0]!)}] ?? 0`)).toBe(1);
-      // Exhaust burst 8 quickly by clicking folders 1..9 in Columns.
+
+      // (a) Exhaust burst 8 quickly by clicking folders 1..10 in Columns.
       for (let i = 1; i <= 10; i++) {
         await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[i]!}"]')?.click()`);
         await Bun.sleep(30); // timer-wait: burn burst tokens rapidly
@@ -2411,34 +2431,150 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await waitFor(() => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("Initial.md") === true`), Boolean, 5000, "Initial.md shown in SW11");
       // Write a file AFTER SW11's initial GET and while its watch is still deferred.
       await adminAsk("POST", "/api/v1/atoms", { parent_id: targetFolder, doc: { name: "CaughtUpAfterSend.md", type: "atom.file.markdown", text: "hi\n" } });
-      // Once the deferred watch sends, SW11 must quietly refresh and show CaughtUpAfterSend.md.
+      // Once the deferred watch sends, SW11 must quietly refresh EXACTLY once (1 + 1 = 2, never 3).
       await waitFor(
         () => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("CaughtUpAfterSend.md") === true`),
         Boolean,
         6000,
         "CaughtUpAfterSend.md appears after deferred watch sends",
       );
+      await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
+      expect(await p.evaluate<number>(`window.__childrenHits[${JSON.stringify(targetFolder)}]`)).toBe(2);
+
+      // (b) Kept, marked folder shown again while watch waits and LEFT before send -> 1 read, no second read.
+      await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[9]!}"]')?.click()`);
+      await Bun.sleep(1500); // timer-wait: let 1 token refill then burn burst cleanly
+      for (let i = 1; i <= 10; i++) {
+        await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[i]!}"]')?.click()`);
+        await Bun.sleep(25); // timer-wait: exhaust burst again
+      }
+      await p.evaluate(`window.__childrenHits[${JSON.stringify(targetFolder)}] = 0; document.querySelector('.columns [data-col-id="${targetFolder}"]')?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("CaughtUpAfterSend.md") === true`), Boolean, 5000, "SW11 reopened (left case)");
+      // Leave SW11 immediately before its deferred watch sends.
+      await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[10]!}"]')?.click()`);
+      await Bun.sleep(1500); // timer-wait: let watch timer drain past any deferred send
+      expect(await p.evaluate<number>(`window.__childrenHits[${JSON.stringify(targetFolder)}]`)).toBe(1);
+
+      // (c) Kept, marked folder shown again while watch waits and KEPT open -> 1 read at once + 1 more when watch sends = 2.
+      for (let i = 1; i <= 10; i++) {
+        await p.evaluate(`document.querySelector('.columns [data-col-id="${folders[i]!}"]')?.click()`);
+        await Bun.sleep(25); // timer-wait: exhaust burst again
+      }
+      await p.evaluate(`window.__childrenHits[${JSON.stringify(targetFolder)}] = 0; document.querySelector('.columns [data-col-id="${targetFolder}"]')?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`window.__childrenHits[${JSON.stringify(targetFolder)}] >= 1`), Boolean, 5000, "SW11 immediate read on reopen");
+      await waitFor(
+        () => p.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && window.__lastWatchAtoms.includes(${JSON.stringify(targetFolder)})`),
+        Boolean,
+        6000,
+        "SW11 watch sent",
+      );
+      await Bun.sleep(450); // timer-wait: let catch-up refresh settle
+      expect(await p.evaluate<number>(`window.__childrenHits[${JSON.stringify(targetFolder)}]`)).toBe(2);
     } finally {
       await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
       await p.close();
     }
-  }, 40_000);
+  }, 60_000);
 
-  test("LV8 4429 wait hint: waits >= hinted window without blind 1s/2s retries or false LIVE_PAUSED banner", async () => {
+  test("LV7 always-1006 WebSocket fallback: kept folders still refresh on AA -> BB -> AA and Atoms -> Sites -> Back", async () => {
+    const user = await makeTestUser("lv7-always-1006");
+    const p = await openTrackedPage();
+    const topId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "ws-blocked-top", type: "atom.folder" } })).body.id as Id;
+    const aa = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "AA", type: "atom.folder" } })).body.id as Id;
+    const bb = (await adminAsk("POST", "/api/v1/atoms", { parent_id: topId, doc: { name: "BB", type: "atom.folder" } })).body.id as Id;
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: aa, doc: { name: "A0.md", type: "atom.file.markdown", text: "a0\n" } });
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: bb, doc: { name: "B0.md", type: "atom.file.markdown", text: "b0\n" } });
+    try {
+      // Simulate a proxy that always fails WebSocket upgrade with 1006 on /atoms/* so sentWatchedAtoms stays null.
+      await p.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const OrigWS = window.WebSocket;
+          window.WebSocket = class extends EventTarget {
+            constructor(url, protocols) {
+              if (!location.pathname.startsWith("/atoms") && !location.pathname.startsWith("/sites")) {
+                const real = new OrigWS(url, protocols);
+                return real;
+              }
+              super();
+              this.readyState = 0;
+              setTimeout(() => {
+                this.readyState = 3;
+                this.onclose?.(new CloseEvent("close", { code: 1006, reason: "" }));
+              }, 20);
+            }
+            send() {}
+            close() { this.readyState = 3; }
+          };
+          window.WebSocket.CONNECTING = 0;
+          window.WebSocket.OPEN = 1;
+          window.WebSocket.CLOSING = 2;
+          window.WebSocket.CLOSED = 3;
+        })()`,
+      });
+      await resize(p, 1280, 800, false);
+      await browserSignIn(p, user.creds);
+      await p.go(`${origin}/atoms/${topId}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.columns [data-col-id="${aa}"]'))`), Boolean, 5000, "AA visible");
+      await p.evaluate(`document.querySelector('.columns [data-col-id="${aa}"]').click()`);
+      await waitFor(() => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("A0.md") === true`), Boolean, 5000, "A0.md shown");
+      // Go to BB, add A1.md to AA, return to AA -> A1.md must appear even with zero WebSocket frames sent.
+      await p.evaluate(`document.querySelector('.columns [data-col-id="${bb}"]').click()`);
+      await waitFor(() => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("B0.md") === true`), Boolean, 5000, "B0.md shown");
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: aa, doc: { name: "A1.md", type: "atom.file.markdown", text: "a1\n" } });
+      await p.evaluate(`document.querySelector('.columns [data-col-id="${aa}"]').click()`);
+      await waitFor(() => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("A1.md") === true`), Boolean, 5000, "A1.md shown on AA reopen");
+      // Atoms -> Sites -> add A2.md -> Back -> A2.md must appear.
+      await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites")?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites opened");
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: aa, doc: { name: "A2.md", type: "atom.file.markdown", text: "a2\n" } });
+      await p.evaluate(`history.back()`);
+      await waitFor(() => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("A2.md") === true`), Boolean, 5000, "A2.md shown on Back from Sites");
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${topId}`);
+      await p.close();
+    }
+  }, 60_000);
+
+  test("LV8 4429 cooldown: wait hint, no-hint local window, store busy ordinary backoff, hide/return banner timer, and backward clock step", async () => {
     const user = await makeTestUser("lv8-4429-wait");
     const p = await openChrome(chrome!);
     try {
       await p.send("Page.addScriptToEvaluateOnNewDocument", {
         source: `(() => {
+          const origSetTimeout = window.setTimeout.bind(window);
+          window.__speed = 1;
+          window.setTimeout = (fn, ms, ...args) => {
+            const delay = typeof ms === "number" && window.__speed > 1 && ms >= 1000 ? Math.max(25, Math.round(ms / window.__speed)) : ms;
+            return origSetTimeout(fn, delay, ...args);
+          };
+          const origDateNow = Date.now.bind(Date);
+          const origPerfNow = performance.now.bind(performance);
+          window.__dateOffset = 0;
+          window.__perfOffset = 0;
+          Date.now = () => origDateNow() + window.__dateOffset;
+          performance.now = () => origPerfNow() + window.__perfOffset;
+          let vis = "visible";
+          Object.defineProperty(document, "visibilityState", { configurable: true, get: () => vis });
+          window.__setVis = v => { vis = v; document.dispatchEvent(new Event("visibilitychange")); };
+
           const OrigWS = window.WebSocket;
           window.__wsOpens = [];
-          window.__injected4429 = false;
           window.__lastWS = null;
+          window.__sustained4429 = false;
           window.WebSocket = class extends OrigWS {
             constructor(url, protocols) {
+              if (window.__sustained4429) {
+                super("ws://127.0.0.1:1/never");
+                window.__lastWS = this;
+                window.__wsOpens.push(origPerfNow());
+                origSetTimeout(() => {
+                  this.onclose?.(new CloseEvent("close", { code: 4429, reason: "watch rate limit; wait=10" }));
+                }, 10);
+                return;
+              }
               super(url, protocols);
               window.__lastWS = this;
-              window.__wsOpens.push(Date.now());
+              window.__wsOpens.push(origPerfNow());
             }
           };
         })()`,
@@ -2446,11 +2582,11 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(p, 1280, 800, false);
       await browserSignIn(p, user.creds);
       await goLive(p, `${origin}/atoms/${user.dir}`);
-      await p.evaluate(`window.__wsOpens = [];`);
-      // Inject a watch-rate 4429 close with wait=4.
-      const closedAt = Date.now();
+
+      // (a) Backward wall-clock step (-1 hour) must NOT stall 4429 reconnect (monotonic performance.now()).
+      await p.evaluate(`window.__dateOffset = -3600_000; window.__wsOpens = [];`);
+      const closedAt = await p.evaluate<number>(`performance.now()`);
       await p.evaluate(`window.__lastWS.onclose(new CloseEvent("close", { code: 4429, reason: "watch rate limit; wait=4" }))`);
-      // Even if online & visibilitychange fire immediately, the cooldown must still hold!
       await Bun.sleep(500); // timer-wait: confirm no premature retry after online event
       await p.evaluate(`window.dispatchEvent(new Event("online")); document.dispatchEvent(new Event("visibilitychange"));`);
       await Bun.sleep(2000); // timer-wait: confirm no blind 1s/2s retry during 4s wait
@@ -2460,16 +2596,42 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       })`);
       expect(mid.opens).toBe(0);
       expect(mid.pausedBanner).toBe(false);
-      await waitFor(() => p.evaluate<number>(`window.__wsOpens.length`), n => n >= 1, 5000, "reconnect after 4s wait hint");
-      const firstOpen = await p.evaluate<number>(`window.__wsOpens[0]`);
-      expect(firstOpen - closedAt).toBeGreaterThanOrEqual(3800);
+      await waitFor(() => p.evaluate<number>(`window.__wsOpens.length`), n => n >= 1, 5000, "reconnect after 4s wait hint despite -1h Date.now");
+      expect((await p.evaluate<number>(`window.__wsOpens[0]`)) - closedAt).toBeGreaterThanOrEqual(3800);
       expect(await p.evaluate<boolean>(`(document.querySelector('.banner.info .banner-text')?.textContent ?? "") === ${JSON.stringify(LIVE_PAUSED)}`)).toBe(false);
+
+      // (b) Plain 4429 "watch rate limit" (no hint) falls back to localWindowWaitMs (waits >= ~1s, not immediate).
+      await p.evaluate(`window.__wsOpens = [];`);
+      const noHintClosed = await p.evaluate<number>(`performance.now()`);
+      await p.evaluate(`window.__lastWS.onclose(new CloseEvent("close", { code: 4429, reason: "watch rate limit" }))`);
+      await Bun.sleep(400); // timer-wait: confirm localWindowWaitMs holds off immediate retry
+      expect(await p.evaluate<number>(`window.__wsOpens.length`)).toBe(0);
+      await waitFor(() => p.evaluate<number>(`window.__wsOpens.length`), n => n >= 1, 12_000, "reconnect after no-hint localWindowWaitMs");
+      expect((await p.evaluate<number>(`window.__wsOpens[0]`)) - noHintClosed).toBeGreaterThanOrEqual(900);
+
+      // (c) 4429 "store busy" takes ordinary backoff (~1s, NOT 10s watch-rate window).
+      await waitFor(() => p.evaluate<boolean>(`window.__lastWS?.readyState === 1`), Boolean, 5000, "WS open before store busy");
+      await p.evaluate(`window.__wsOpens = [];`);
+      const busyClosed = await p.evaluate<number>(`performance.now()`);
+      await p.evaluate(`window.__lastWS.onclose(new CloseEvent("close", { code: 4429, reason: "store busy" }))`);
+      await waitFor(() => p.evaluate<number>(`window.__wsOpens.length`), n => n >= 1, 3000, "store busy reconnects on ordinary 1s backoff");
+      expect((await p.evaluate<number>(`window.__wsOpens[0]`)) - busyClosed).toBeLessThan(2500);
+
+      // (d) Hide tab during 4429 cooldown and return -> arms disconnectedAt & banner timer so sustained starvation shows LIVE_PAUSED.
+      await waitFor(() => p.evaluate<boolean>(`window.__lastWS?.readyState === 1`), Boolean, 5000, "WS open before hide/return");
+      await p.evaluate(`window.__speed = 40; window.__sustained4429 = true; window.__lastWS.onclose(new CloseEvent("close", { code: 4429, reason: "watch rate limit; wait=10" })); window.__setVis("hidden"); window.__setVis("visible");`);
+      await waitFor(
+        () => p.evaluate<string>(`document.querySelector('.banner.info .banner-text')?.textContent ?? ""`),
+        t => t === LIVE_PAUSED,
+        3000,
+        "sustained 4429 paused banner after hide/return",
+      );
     } finally {
       await p.close();
     }
   }, 60_000);
 
-  test("LV8 late first ready (> 1 s after first read) triggers one quiet reset; fast first ready does not", async () => {
+  test("LV8 late first ready (> 1 s after first read) triggers exactly one quiet refresh; fast first ready does not", async () => {
     const user = await makeTestUser("lv8-late-ready");
     const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "late-box", type: "atom.folder" } })).body.id as Id;
     await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Seed.md", type: "atom.file.markdown", text: "s\n" } });
@@ -2477,8 +2639,6 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     try {
       await p.send("Page.addScriptToEvaluateOnNewDocument", {
         source: `(() => {
-          const OrigWS = window.WebSocket;
-          window.__delayFirstReadyMs = 0;
           window.__childrenHits = 0;
           window.__origFetch = window.fetch.bind(window);
           window.fetch = async (input, init) => {
@@ -2486,48 +2646,27 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
             if (url.includes("/api/v1/atoms/${folder}/children")) window.__childrenHits++;
             return window.__origFetch(input, init);
           };
-          window.WebSocket = class extends OrigWS {
-            constructor(url, protocols) {
-              super(url, protocols);
-              this.__delayedOnce = false;
-              Object.defineProperty(this, "onmessage", {
-                configurable: true,
-                get() { return this.__msgHandler; },
-                set(fn) {
-                  this.__msgHandler = fn;
-                  this.addEventListener("message", ev => {
-                    try {
-                      const m = JSON.parse(String(ev.data));
-                      if (m && m.kind === "ready" && !this.__delayedOnce && window.__delayFirstReadyMs > 0) {
-                        this.__delayedOnce = true;
-                        setTimeout(() => fn(ev), window.__delayFirstReadyMs);
-                        return;
-                      }
-                    } catch {}
-                    fn(ev);
-                  });
-                },
-              });
-            }
-          };
         })()`,
       });
       await resize(p, 1280, 800, false);
       await browserSignIn(p, user.creds);
       // Case 1: fast first ready (< 1 s) -> strictly 1 /children fetch.
-      await p.evaluate(`window.__delayFirstReadyMs = 0; window.__childrenHits = 0;`);
+      await p.evaluate(`window.__childrenHits = 0;`);
       await goLive(p, `${origin}/atoms/${folder}`);
       await waitFor(() => p.evaluate<boolean>(`document.body.textContent.includes("Seed.md")`), Boolean, 5000, "Seed shown (fast)");
       await Bun.sleep(400); // timer-wait: confirm no synthetic reset fired on fast ready
       expect(await p.evaluate<number>(`window.__childrenHits`)).toBe(1);
 
-      // Case 2: late first ready (> 1.3 s) -> triggers one quiet reset so MissedDuringBoot.md appears.
+      // Case 2: hold opening > 1.2 s BEFORE first { watch } frame is sent; write MissedDuringBoot.md
+      // while server is NOT watching yet so server sends only `ready` (no `changed`).
       const pLate = await openTrackedPage();
       try {
         await pLate.send("Page.addScriptToEvaluateOnNewDocument", {
           source: `(() => {
             const OrigWS = window.WebSocket;
             window.__childrenHits = 0;
+            window.__watchSentCount = 0;
+            window.__releaseOpen = null;
             window.__origFetch = window.fetch.bind(window);
             window.fetch = async (input, init) => {
               const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -2537,22 +2676,25 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
             window.WebSocket = class extends OrigWS {
               constructor(url, protocols) {
                 super(url, protocols);
-                this.__delayedOnce = false;
-                Object.defineProperty(this, "onmessage", {
+                const origSend = this.send.bind(this);
+                this.send = data => {
+                  try {
+                    const m = JSON.parse(String(data));
+                    if (m && m.watch) window.__watchSentCount++;
+                  } catch {}
+                  return origSend(data);
+                };
+                Object.defineProperty(this, "onopen", {
                   configurable: true,
-                  get() { return this.__msgHandler; },
+                  get() { return this.__openHandler; },
                   set(fn) {
-                    this.__msgHandler = fn;
-                    this.addEventListener("message", ev => {
-                      try {
-                        const m = JSON.parse(String(ev.data));
-                        if (m && m.kind === "ready" && !this.__delayedOnce) {
-                          this.__delayedOnce = true;
-                          setTimeout(() => fn(ev), 1300);
-                          return;
-                        }
-                      } catch {}
-                      fn(ev);
+                    this.__openHandler = fn;
+                    this.addEventListener("open", ev => {
+                      if (location.pathname.startsWith("/atoms/") && window.__releaseOpen === null) {
+                        window.__releaseOpen = () => fn(ev);
+                      } else {
+                        fn(ev);
+                      }
                     });
                   },
                 });
@@ -2562,18 +2704,22 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         });
         await resize(pLate, 1280, 800, false);
         await browserSignIn(pLate, user.creds);
-        // Fresh navigation so startLive() runs with firstReadAt freshly stamped.
         await pLate.go(`${origin}/atoms/${folder}`);
         await waitFor(() => pLate.evaluate<boolean>(`document.body.textContent.includes("Seed.md")`), Boolean, 5000, "Seed shown (late)");
+        expect(await pLate.evaluate<number>(`window.__childrenHits`)).toBe(1);
+        expect(await pLate.evaluate<number>(`window.__watchSentCount`)).toBe(0);
+        // Write file BEFORE the first watch message is ever sent, and hold past 1.2 s so first `ready` is late.
         await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "MissedDuringBoot.md", type: "atom.file.markdown", text: "missed\n" } });
-        // Note: server watch will also deliver a changed notice, OR delayed ready -> synthetic reset triggers refresh.
-        // Verify at least 1 quiet refresh happened after Seed.md and MissedDuringBoot.md is shown!
+        await Bun.sleep(1200); // timer-wait: push first `ready` past LATE_FIRST_READY_MS (1000 ms)
+        await pLate.evaluate(`window.__releaseOpen?.();`);
         await waitFor(
           () => pLate.evaluate<boolean>(`document.body.textContent.includes("MissedDuringBoot.md")`),
           Boolean,
           5000,
           "MissedDuringBoot.md shown after late first ready",
         );
+        await Bun.sleep(450); // timer-wait: confirm exactly ONE extra read happened
+        expect(await pLate.evaluate<number>(`window.__childrenHits`)).toBe(2);
       } finally {
         await pLate.close();
       }
