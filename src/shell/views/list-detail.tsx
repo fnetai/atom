@@ -77,6 +77,14 @@ export function ListDetail<K extends string>({
   useEffect(() => {
     if (!wide || !wantFocus || deferFocus || activeId === null) return;
     pendingFocusListDetail.value = false;
+    const focused = document.activeElement;
+    if (
+      detailRef.current?.contains(focused) ||
+      (focused instanceof Element && focused.closest("dialog[open]") !== null) ||
+      isEditableTarget(focused)
+    ) {
+      return;
+    }
     const btn = listRef.current?.querySelector<HTMLButtonElement>(`.ld-entry[data-entry-id="${CSS.escape(activeId)}"]`);
     btn?.focus({ preventScroll: true });
   }, [wide, wantFocus, deferFocus, activeId]);
@@ -289,7 +297,7 @@ export function ListDetail<K extends string>({
         </Pane>
         <Pane id={`${placeId}-detail`} label={active?.title ?? placeTitle} main print class="ld-detail-pane">
           {active !== null ? (
-            <div class="ld-detail-inner" data-ld-detail={active.id} ref={detailRef} onKeyDown={onDetailKeyDown}>
+            <div class="ld-detail-inner" key={active.id} data-ld-detail={active.id} ref={detailRef} onKeyDown={onDetailKeyDown}>
               {topBanner}
               <div class="ld-detail-head">
                 <div class="ld-detail-title-row">

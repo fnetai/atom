@@ -121,7 +121,7 @@ export const youEntry = signal<YouEntryId | null>(null);
 export const settingsEntry = signal<SettingsEntryId | null>(null);
 /** Part 6b: atom IDs currently named on Home (Carry on + Away samples, <= 16) watched for live rename/Bin updates. */
 export const homeWatchedAtomIds = signal<string[]>([]);
-/** Part 6a: requests ListDetail to move keyboard focus to the active entry after reload or Back. */
+/** Part 6a: requests ListDetail to move keyboard focus to the active entry after reload, Back, or Forward (unless the person already moved into detail, a dialog, or a text field). */
 export const pendingFocusListDetail = signal(false);
 /** Part 6a: quiet update dot on Settings (administrators only while an update waits). */
 export const updateDot = signal(false);
