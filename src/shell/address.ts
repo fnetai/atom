@@ -678,7 +678,8 @@ export function follow(): void {
     if (me.value === null) return;
     const isLiveStepUp = pendingLiveNotice !== null;
     const view = viewOf(location.pathname);
-    move(direction, () => show(view, step, true, !isLiveStepUp));
+    const nextStep = isLiveStepUp && view?.place === "atoms" ? { ...step, chosen: null, open: false } : step;
+    move(direction, () => show(view, nextStep, true, !isLiveStepUp));
   });
 }
 

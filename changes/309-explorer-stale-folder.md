@@ -1,0 +1,4 @@
+- Expanding a folder again in Explorer, or coming back to Atoms, now quietly refreshes what is in it, so files added in the meantime appear without reloading the page.
+- Lists and trees keep the row you are looking at in place on the screen when items arrive or disappear above it while you are scrolled down.
+- Choosing a new order starts at the top of the list.
+- A folder you can no longer see, or that is gone, says so instead of keeping its old rows.

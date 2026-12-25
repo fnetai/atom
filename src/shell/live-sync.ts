@@ -9,7 +9,7 @@ import { asksList } from "./asks";
 import { refreshAsksPassive } from "./asks-more";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, sameAtom, scheduleRefresh, type LiveNotice } from "./live";
-import { apps, asking, me, notice, opened, place, syncSpareWithAppsIfLoaded, way, type App, type AtomSeen } from "./state";
+import { apps, asking, deletedWhileEditing, me, notice, opened, place, syncSpareWithAppsIfLoaded, way, type App, type AtomSeen } from "./state";
 import { VIEW_GONE } from "./common-words";
 
 let unsubscribe: (() => void) | null = null;
@@ -82,15 +82,22 @@ function refreshRoots(who: string): void {
 
 /** Handles edits, renames, moves, removals, and access loss on the viewed Atoms `way` (LV6, LV7). */
 export function refreshWay(who: string): void {
+  const off = () => me.value?.id !== who || place.value !== "atoms" || (opened.value !== null && !opened.value.embedded);
+  const keepEdit = () => {
+    const o = opened.value;
+    if (!o?.embedded || o.mode !== "edit") return false;
+    deletedWhileEditing.value = o.atom.id;
+    return true;
+  };
   scheduleRefresh("way", async () => {
-    if (me.value?.id !== who || place.value !== "atoms" || opened.value !== null) return;
+    if (off()) return;
     const prevWay = way.value;
     const target = prevWay.at(-1);
     if (target === undefined) return;
     const targetId = target.id;
     const gonePath = addressOf({ place: "atoms", id: targetId });
     const found = await wayTo(targetId, true);
-    if (me.value?.id !== who || place.value !== "atoms" || opened.value !== null || way.value.at(-1)?.id !== targetId) return;
+    if (off() || way.value.at(-1)?.id !== targetId) return;
     if (found === "unreachable") return;
     if (found !== null) {
       const merged = mergeWay(way.value, found);
@@ -98,17 +105,21 @@ export function refreshWay(who: string): void {
       syncDocumentTitle();
       return;
     }
+    // LV7: never close an active embedded editing frame when its folder or atom disappeared remotely.
+    if (keepEdit()) return;
     // Atom removed, lost access, or moved under an unreadable ancestor (SC2, LV7): step up to nearest surviving readable parent.
     const res = await nearestSurviving(prevWay.slice(0, -1), who);
-    if (me.value?.id !== who || place.value !== "atoms" || opened.value !== null || way.value.at(-1)?.id !== targetId) return;
+    if (off() || way.value.at(-1)?.id !== targetId) return;
     if (res === "unreachable") return;
+    if (keepEdit()) return;
     const gonePaths = [gonePath, ...res.deadIds.map(id => addressOf({ place: "atoms", id }))];
     if (res.found !== null) {
       const parent = res.found.at(-1)!;
       stepUpFromGone({ place: "atoms", id: parent.id }, gonePaths, VIEW_GONE, res.found);
     } else {
       await firstLevel(true);
-      if (me.value?.id !== who || place.value !== "atoms" || way.value.at(-1)?.id !== targetId) return;
+      if (off() || way.value.at(-1)?.id !== targetId) return;
+      if (keepEdit()) return;
       const fallbackWay = mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
       stepUpFromGone({ place: "atoms", id: null }, gonePaths, VIEW_GONE, fallbackWay);
     }
@@ -138,10 +149,8 @@ function handleNotice(ev: LiveNotice): void {
     const hitAtom = hitSelf || way.value.some(a => atomsHit(a.id));
     const hitApps = reset || Boolean(ev.apps);
     if (hitAtom || hitApps) void apps_().then(module => module.refreshOpened(who, hitAtom, hitApps, hitSelf));
-    if (opened.value.embedded === true && place.value === "atoms" && (reset || ev.roots)) {
-      refreshRoots(who);
-    }
-  } else if (place.value === "atoms") {
+  }
+  if (place.value === "atoms" && (opened.value === null || opened.value.embedded === true)) {
     if (reset || ev.roots) refreshRoots(who);
     if (way.value.length > 0 && (reset || way.value.some(a => atomsHit(a.id)))) {
       refreshWay(who);

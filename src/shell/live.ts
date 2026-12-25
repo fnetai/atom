@@ -64,7 +64,9 @@ export function computeWatch(): WatchPayload {
   let apps = false;
 
   const addAtom = (id: string | null | undefined) => {
-    if (!id || atoms.includes(id)) return;
+    if (!id) return;
+    const i = atoms.indexOf(id);
+    if (i !== -1) atoms.splice(i, 1);
     atoms.push(id);
   };
 
@@ -81,8 +83,8 @@ export function computeWatch(): WatchPayload {
     for (const id of homeWatchedAtomIds.value) addAtom(id);
   } else if (view === "atoms") {
     roots = true;
-    // Push expanded tree folders BEFORE active way/choice/open so tail-slicing (`MAX_ATOMS = 32`)
-    // never evicts the current folder, chosen atom, or open atom (LV7, LV10).
+    // Push expanded tree folders BEFORE active way/choice/open; `addAtom` promotes duplicates
+    // to the tail so tail-slicing (`MAX_ATOMS = 32`) never evicts the current folder, chosen atom, or open atom (LV7, LV10).
     for (const id of watchedFolderIds.value) addAtom(id);
     for (const a of way.value) addAtom(a.id);
     addAtom(chosenId.value);

@@ -13,6 +13,7 @@ import {
   getFolderEntry,
   loadMoreFolder,
   openAtom,
+  orderChangeSeq,
   selectAtom,
   showTooManySortNotice,
   sortAtoms,
@@ -387,15 +388,19 @@ function FolderColumn({
   parent,
   depth,
   parentPath,
+  isLast,
   make,
 }: {
   parent: AtomSeen;
   depth: number;
   parentPath: readonly AtomSeen[];
+  isLast: boolean;
   make?: () => void;
 }) {
   const paneRef = useRef<HTMLDivElement>(null);
   const order = atomsOrder.value;
+  const orderSeq = orderChangeSeq.value;
+  const resetOrderRef = useRef(orderSeq);
   const drafts = draftIds.value;
   void foldersVersion.value;
 
@@ -404,6 +409,12 @@ function FolderColumn({
   }, [parent.id]);
 
   const entry = getFolderEntry(parent.id);
+  const isWaiting = entry === undefined || entry.loading || entry.loadingSort;
+  useEffect(() => {
+    if (orderSeq === resetOrderRef.current || isWaiting) return;
+    resetOrderRef.current = orderSeq;
+    if (isLast && paneRef.current !== null) paneRef.current.scrollTop = 0;
+  }, [orderSeq, isWaiting, isLast]);
   const items = useMemo(
     () => (entry ? sortAtoms(entry.atoms, order, entry.tooManyForSort, parent) : []),
     [entry, order, parent],
@@ -474,6 +485,8 @@ function FolderColumn({
           className="col-vlist"
           scrollContainerRef={paneRef}
           focusedIndex={activeIdx >= 0 ? activeIdx : undefined}
+          anchorKey={!isLast && orderSeq !== resetOrderRef.current ? (ancestorInCol?.id ?? null) : null}
+          resetScrollKey={isLast ? orderSeq : undefined}
           onNearEnd={entry.next !== null ? () => void loadMoreFolder(parent.id) : undefined}
           onKeyDown={ev => ColumnKeyNav(ev, items, paneRef.current, depth, parentPath, rowHeight)}
           footer={
@@ -690,6 +703,7 @@ export function AtomsColumns() {
                 parent={atom}
                 depth={i + 1}
                 parentPath={path.slice(0, i + 1)}
+                isLast={i === path.length - 1}
                 make={making.may ? making.open : undefined}
               />
             );

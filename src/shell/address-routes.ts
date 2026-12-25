@@ -9,7 +9,7 @@ import { firstLevel, levels, mineOnly } from "./first-level";
 import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
 import { atomsWide } from "./ui/layout";
-import { activity, activityTitle, asking, atomsBin, atomsOpen, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, opened, seeking, site, way, type AtomSeen } from "./state";
+import { activity, activityTitle, asking, atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, opened, seeking, site, way, type AtomSeen } from "./state";
 import { ASK_LINK_GONE, LINK_GONE, said } from "./words";
 
 /**
@@ -243,15 +243,20 @@ export function stepUpFromGone(target: View, gone: string | readonly string[], m
   }
   inspecting.value = false;
   looking.value = false;
+  closeShownFrameImmediate();
   opened.value = null;
+  changedWhileReading.value = null;
   asking.value = null;
   if (target.place === "sites") {
     site.value = null;
   } else if (target.place === "activity") {
     activity.value = { tab: target.tab, id: target.id };
     activityTitle.value = null;
-  } else if (target.place === "atoms" && nextWay !== undefined) {
-    way.value = nextWay;
+  } else if (target.place === "atoms") {
+    chosenId.value = null;
+    chosenAtom.value = null;
+    atomsOpen.value = false;
+    if (nextWay !== undefined) way.value = nextWay;
   }
   if (delta > 0) {
     _nav.setPendingLiveNotice(message);

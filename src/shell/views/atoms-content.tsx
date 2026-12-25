@@ -16,6 +16,7 @@ import {
   scheduleExplorerContent,
   selectAtom,
   siblingNavOf,
+  staleRefreshingIds,
 } from "../atoms-store";
 import { plainShown } from "../changing";
 import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
@@ -289,12 +290,16 @@ export function AtomsContent({
             </Button>
           </div>
         ) : state.kind === "failed" && state.atom.id === atom.id ? (
-          <Pane id={`explorer:failed:${atom.id}`} label={nameOf(atom)} main print class="explorer-info-wrap">
-            <Banner tone="failure" action={{ label: "Try again", onClick: () => scheduleExplorerContent(atom, true) }}>
-              {state.message}
-            </Banner>
-            <Inspector key={atom.id} atom={atom} path={atomPath} hideOpen hideTitle />
-          </Pane>
+          way.value.at(-1)?.id !== undefined && staleRefreshingIds.value.has(way.value.at(-1)!.id) ? (
+            <Waiting />
+          ) : (
+            <Pane id={`explorer:failed:${atom.id}`} label={nameOf(atom)} main print class="explorer-info-wrap">
+              <Banner tone="failure" action={{ label: "Try again", onClick: () => scheduleExplorerContent(atom, true) }}>
+                {state.message}
+              </Banner>
+              <Inspector key={atom.id} atom={atom} path={atomPath} hideOpen hideTitle />
+            </Pane>
+          )
         ) : state.kind === "no-app" && state.atom.id === atom.id ? (
           <Pane id={`explorer:info:${atom.id}`} label={nameOf(atom)} main print class="explorer-info-wrap">
             <Inspector key={atom.id} atom={atom} path={atomPath} note="No app opens this type." hideOpen hideTitle />

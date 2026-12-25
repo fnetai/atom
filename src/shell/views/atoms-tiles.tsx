@@ -13,6 +13,7 @@ import {
   foldersVersion,
   loadMoreFolder,
   openAtom,
+  orderChangeSeq,
   selectAtom,
   showTooManySortNotice,
   switchAtomsView,
@@ -161,11 +162,20 @@ export function AtomsTiles() {
   };
 
   const title = folder !== null ? nameOf(folder) : "Atoms";
+  const orderSeq = orderChangeSeq.value;
+  const resetOrderRef = useRef(orderSeq);
   const isWaiting =
     (folder === null && levels.value === null) ||
     (folder !== null && pApp === null && (entry === null || entry.loading || entry.loadingSort));
   const failed = entry?.failed ?? null;
   const underUserDirs = folder?.urn === "userdirs";
+
+  // LV6: a new order always starts at its top (also once a sorted load settles).
+  useEffect(() => {
+    if (orderSeq === resetOrderRef.current || isWaiting) return;
+    resetOrderRef.current = orderSeq;
+    if (scrollRef.current !== null) scrollRef.current.scrollTop = 0;
+  }, [orderSeq, isWaiting]);
 
   useAtomsPlaceFocus({
     loading: isWaiting,

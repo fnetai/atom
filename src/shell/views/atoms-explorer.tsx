@@ -15,6 +15,7 @@ import {
   getFolderEntry,
   loadMoreFolder,
   openAtom,
+  orderChangeSeq,
   scheduleExplorerContent,
   selectAtom,
   showTooManySortNotice,
@@ -121,6 +122,8 @@ export function AtomsExplorer() {
   const pendingMoreAdvanceRef = useRef<{ folderId: string; afterAtomId: string } | null>(null);
   const pendingRetryFocusRef = useRef<string | null>(null);
   const [narrowTreeOpen, setNarrowTreeOpen] = useState(false);
+  const [pressedFolderId, setPressedFolderId] = useState<string | null>(null);
+  const prevWayIdsRef = useRef<string[]>([]);
 
   // Track active Explorer mount so `address.ts` keeps embedded frames only while Explorer stays active (SH8, SH10).
   useEffect(() => {
@@ -154,7 +157,8 @@ export function AtomsExplorer() {
       toggleFolderExpanded(lv.mine.id, true);
     }
     for (const id of expanded) {
-      void ensureFolderLoaded(id);
+      const e = getFolderEntry(id);
+      if (e === undefined || e.failed === null) void ensureFolderLoaded(id);
     }
   }, [lv, mineOnlyMode, expanded]);
 
@@ -319,7 +323,43 @@ export function AtomsExplorer() {
     }
   };
 
+  // Clear pressed-row anchor once its toggle commit (and any initial load it triggered) settles.
+  useEffect(() => {
+    if (pressedFolderId === null) return;
+    const entry = getFolderEntry(pressedFolderId);
+    if (entry === undefined || (!entry.loading && !entry.loadingSort)) {
+      setPressedFolderId(null);
+    }
+  }, [pressedFolderId, foldersVersion.value]);
+
   const rowHeight = finePointer.value ? 30 : 44;
+
+  // Step up in Explorer: bring the newly active parent folder into view with the least movement (never on row selection).
+  useEffect(() => {
+    const prevIds = prevWayIdsRef.current;
+    const curIds = path.map(a => a.id);
+    prevWayIdsRef.current = curIds;
+    if (chosenId.value !== null || curIds.length === 0 || curIds.length >= prevIds.length) return;
+    const isStepUp = curIds.every((id, i) => prevIds[i] === id);
+    if (!isStepUp) return;
+    const targetId = curIds[curIds.length - 1]!;
+    const idx = nodes.findIndex(n => n.kind === "atom" && n.atom.id === targetId);
+    const scroller = treeScrollRef.current;
+    if (idx === -1 || scroller === null) return;
+    const top = idx * rowHeight;
+    const bottom = top + rowHeight;
+    if (top < scroller.scrollTop) scroller.scrollTop = top;
+    else if (bottom > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = bottom - scroller.clientHeight;
+  }, [path, nodes, rowHeight]);
+
+  // Reset scroll to the top when a new sort order is picked (including after a sorted load finishes).
+  const orderSeq = orderChangeSeq.value;
+  const resetOrderRef = useRef(orderSeq);
+  useEffect(() => {
+    if (orderSeq === resetOrderRef.current) return;
+    resetOrderRef.current = orderSeq;
+    if (treeScrollRef.current !== null) treeScrollRef.current.scrollTop = 0;
+  }, [orderSeq]);
 
   const focusNodeIndex = (targetIdx: number, immediate: boolean) => {
     const node = nodes[targetIdx];
@@ -417,6 +457,7 @@ export function AtomsExplorer() {
       event.preventDefault();
       if (cur.canExpand) {
         if (!cur.expanded) {
+          setPressedFolderId(cur.atom.id);
           toggleFolderExpanded(cur.atom.id, true);
         } else if (idx + 1 < nodes.length && nodes[idx + 1]!.kind === "atom" && (nodes[idx + 1] as TreeAtomNode).level > cur.level) {
           focusNodeIndex(idx + 1, false);
@@ -427,6 +468,7 @@ export function AtomsExplorer() {
     if (event.key === "ArrowLeft") {
       event.preventDefault();
       if (cur.canExpand && cur.expanded) {
+        setPressedFolderId(cur.atom.id);
         toggleFolderExpanded(cur.atom.id, false);
         return;
       }
@@ -638,6 +680,8 @@ export function AtomsExplorer() {
                 className="explorer-tree"
                 scrollRef={treeScrollRef}
                 focusedIndex={activeIdx >= 0 ? activeIdx : undefined}
+                anchorKey={pressedFolderId}
+                resetScrollKey={orderSeq}
                 onNearEnd={onTreeNearEnd}
                 onVisibleRangeChange={onTreeVisibleRangeChange}
                 onKeyDown={onTreeKeyDown}
@@ -724,7 +768,10 @@ export function AtomsExplorer() {
                         }
                         clearSelection();
                         selectAtom(node.atom, { immediate: true, parentPath: node.path.slice(0, -1) });
-                        if (node.canExpand) toggleFolderExpanded(node.atom.id);
+                        if (node.canExpand) {
+                          setPressedFolderId(node.atom.id);
+                          toggleFolderExpanded(node.atom.id);
+                        }
                         if (!canSplit && !isFolder(node.atom)) setNarrowTreeOpen(false);
                       }}
                       onContextMenu={ev => {

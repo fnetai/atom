@@ -3,6 +3,7 @@
 // `common-words.ts` and are re-exported here so Home stays within SH4's 150 KiB budget.
 
 export const TOO_MANY_SORT_SENTENCE = "This folder has more than 1,000 items, so it is ordered by name.";
+export const movedElsewhere = (name: string): string => `“${name}” is now in another folder.`;
 
 export { SAID, said } from "../shared/words";
 export {

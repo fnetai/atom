@@ -15,6 +15,7 @@ import {
   foldersVersion,
   loadMoreFolder,
   openAtom,
+  orderChangeSeq,
   selectAtom,
   showTooManySortNotice,
   switchAtomsView,
@@ -161,11 +162,20 @@ export function AtomsList() {
   };
 
   const listTitle = folder !== null ? nameOf(folder) : "Atoms";
+  const orderSeq = orderChangeSeq.value;
+  const resetOrderRef = useRef(orderSeq);
   const isWaiting =
     (folder === null && levels.value === null) ||
     (folder !== null && pApp === null && (entry === null || entry.loading || entry.loadingSort));
   const failed = entry?.failed ?? null;
   const underUserDirs = folder?.urn === "userdirs";
+
+  // LV6: a new order always starts at its top (also once a sorted load settles).
+  useEffect(() => {
+    if (orderSeq === resetOrderRef.current || isWaiting) return;
+    resetOrderRef.current = orderSeq;
+    if (scrollRef.current !== null) scrollRef.current.scrollTop = 0;
+  }, [orderSeq, isWaiting]);
 
   useAtomsPlaceFocus({
     loading: isWaiting,
@@ -264,6 +274,7 @@ export function AtomsList() {
               className="atoms-list-grid"
               scrollRef={scrollRef}
               focusedIndex={activeIdx >= 0 ? activeIdx : undefined}
+              resetScrollKey={orderSeq}
               onNearEnd={folder !== null && entry !== null && entry.next !== null ? () => void loadMoreFolder(folder.id) : undefined}
               onKeyDown={onKeyDown}
               header={
