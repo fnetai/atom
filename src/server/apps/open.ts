@@ -1,6 +1,7 @@
 // SH10, SH13, FL14, #297: opening an atom in an app (`POST /api/v1/apps/<id>/open`), minting a
-// spare built-in frame (`POST /api/v1/apps/<id>/spare`), and ending a left frame's token 10 s
-// later (`POST /api/v1/apps/leave`, zero idle timers — DI14).
+// spare built-in frame (`POST /api/v1/apps/<id>/spare`), keeping a pending consent once seen
+// (`POST /api/v1/apps/keep`), and ending a left frame's token 10 s later (`POST /api/v1/apps/leave`,
+// zero idle timers — DI14).
 
 import { AtomError, type Atom, type JsonObject } from "../../../contract/model";
 import type { Kernel, KernelReader } from "../../kernel/kernel";

@@ -9,9 +9,9 @@ import { bodyOf, changing, type Guard, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
 import { CHOICE, CONSENT, choose, records, takeBack } from "./consent";
 import { manifestFor } from "./builtin";
-import { appById, appByMarkOrEntry, appsOfEntry, isShippedBuiltin } from "./marks";
+import { appById, appByMarkOrEntry, appsOfEntry, entryAppMarks, isShippedBuiltin } from "./marks";
 import { AppRefusal } from "./refusal";
-import { forgetUserAppTokens } from "./tokens";
+import { clearUserAppPendingConsents, forgetUserAppTokens } from "./tokens";
 
 export interface Mine {
   kernel: Kernel;
@@ -75,7 +75,7 @@ export function chooseApp(at: Mine): Handler {
   };
 }
 
-/** `DELETE /api/v1/me/apps/<id>`: the user's choices of the app and consents to it, taken back; for outside apps, ends openings too (SH15). */
+/** `DELETE /api/v1/me/apps/<id>`: takes back choices and consents across every `app:` mark of the entry; for outside apps, ends tokens and frame keys too, and for built-in apps drops `pending_consent` (SH15). */
 export function forgetMine(at: Mine): Handler {
   return async (req, params) => {
     const asker = await session(at, req, true);
@@ -84,19 +84,26 @@ export function forgetMine(at: Mine): Handler {
       const byMark = await appById(tx, params.id!, manifest);
       if (byMark !== null) {
         await takeBack(tx, asker.user, byMark.entry.id, [byMark.mark.id]);
-        if (!(await isShippedBuiltin(tx, byMark, manifest))) {
+        if (await isShippedBuiltin(tx, byMark, manifest)) {
+          await clearUserAppPendingConsents(tx, asker.user, [byMark.mark.id]);
+        } else {
           await forgetUserAppTokens(tx, asker.user, [byMark.mark.id]);
         }
         return answer({ app: params.id! });
       }
-      const versions = await appsOfEntry(tx, params.id!, manifest);
-      if (versions.length === 0) throw new AtomError("atom.not_found");
-      await takeBack(tx, asker.user, versions[0]!.entry.id, versions.map(v => v.mark.id));
-      const outsideMarkIds: Id[] = [];
-      for (const app of versions) {
-        if (!(await isShippedBuiltin(tx, app, manifest))) outsideMarkIds.push(app.mark.id);
+      const found = await entryAppMarks(tx, params.id!);
+      if (found === null || found.marks.length === 0) throw new AtomError("atom.not_found");
+      const active = await appsOfEntry(tx, found.entry.id, manifest);
+      const builtinIds = new Set<Id>();
+      for (const app of active) {
+        if (await isShippedBuiltin(tx, app, manifest)) builtinIds.add(app.mark.id);
       }
+      const allMarkIds = found.marks.map(m => m.id);
+      await takeBack(tx, asker.user, found.entry.id, allMarkIds);
+      const outsideMarkIds = allMarkIds.filter(id => !builtinIds.has(id));
+      const builtinMarkIds = allMarkIds.filter(id => builtinIds.has(id));
       await forgetUserAppTokens(tx, asker.user, outsideMarkIds);
+      await clearUserAppPendingConsents(tx, asker.user, builtinMarkIds);
       return answer({ app: params.id! });
     });
   };

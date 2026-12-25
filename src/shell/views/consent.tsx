@@ -3,7 +3,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { nameOf } from "../names";
-import { cancelOpenings, openIn } from "../opening";
+import { abandonPendingKeeps, cancelOpenings, openIn } from "../opening";
 import { asking, me, type App, type AtomSeen, type OpenMode } from "../state";
 import { Banner, Button, InfoIcon } from "../ui/components";
 import { Sheet } from "../ui/sheet";
@@ -81,6 +81,7 @@ export function Consent({
   const close = () => {
     attemptRef.current++;
     if (busyRef.current) cancelOpenings();
+    abandonPendingKeeps(app.id);
     busyRef.current = false;
     asking.value = null;
   };
@@ -95,8 +96,14 @@ export function Consent({
 
   const allow = (place: string, which: "atom" | "parent") => async (event?: MouseEvent) => {
     if (busyRef.current || nowMs() < guardUntilRef.current) return;
-    // SH13: a pointer click belongs to the question its press began on, after the guard ended.
-    if (event !== undefined && event.detail > 0) {
+    // SH13: a pointer click belongs to the question its press began on, after the guard ended;
+    // an empty pointerType (e.g. keyboard/screen-reader click) needs only the guard, falling back to detail > 0.
+    const pointerType = event !== undefined && "pointerType" in event ? (event as PointerEvent).pointerType : undefined;
+    const isPointerClick =
+      typeof pointerType === "string"
+        ? pointerType !== ""
+        : event !== undefined && event.detail > 0;
+    if (isPointerClick) {
       const down = pointerDownRef.current;
       pointerDownRef.current = null;
       if (down === null || down.rev !== rev || down.at < guardUntilRef.current) return;

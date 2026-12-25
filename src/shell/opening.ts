@@ -18,8 +18,13 @@ import { appGone, said, VIEW_GONE } from "./words";
 
 let openSeq = 0;
 const KEEP_WAIT_MS = 3_000;
+interface PendingKeep {
+  frame: string;
+  promise: Promise<void>;
+}
+
 /** In-flight `POST /api/v1/apps/keep` calls per app mark ID so a follow-up open waits and avoids re-prompting. */
-const pendingKeeps = new Map<string, Promise<void>>();
+const pendingKeeps = new Map<string, Set<PendingKeep>>();
 
 /** Per-type app list cache so walking 200 Markdown atoms in Explorer needs only 1 POST /open per resting atom. */
 const appsByType = new Map<string, App[]>();
@@ -31,18 +36,36 @@ export function clearAppsTypeCache(): void {
 }
 
 function keepConsent(appId: string, frame: string): Promise<void> {
-  const prev = pendingKeeps.get(appId);
-  const run = () => api("/api/v1/apps/keep", { method: "POST", body: { frame } });
-  const next = (prev !== undefined ? prev.then(run) : run())
+  // SH13: never queue behind an older hung keep; each frame's keep runs immediately.
+  const entry: PendingKeep = { frame, promise: Promise.resolve() };
+  let set = pendingKeeps.get(appId);
+  if (set === undefined) {
+    set = new Set<PendingKeep>();
+    pendingKeeps.set(appId, set);
+  }
+  set.add(entry);
+  const promise = api("/api/v1/apps/keep", { method: "POST", body: { frame } })
     .then(
       () => undefined,
       () => undefined,
     )
     .finally(() => {
-      if (pendingKeeps.get(appId) === next) pendingKeeps.delete(appId);
+      const cur = pendingKeeps.get(appId);
+      if (cur !== undefined) {
+        cur.delete(entry);
+        if (cur.size === 0) pendingKeeps.delete(appId);
+      }
     });
-  pendingKeeps.set(appId, next);
-  return next;
+  entry.promise = promise;
+  return promise;
+}
+
+/** SH13: abandoning a consent question while an older keep of that app is in flight sends leave for its frame. */
+export function abandonPendingKeeps(appId: string): void {
+  const set = pendingKeeps.get(appId);
+  if (set === undefined) return;
+  pendingKeeps.delete(appId);
+  for (const entry of set) leaveFrame(entry.frame);
 }
 
 export type OpenInResult =
@@ -187,10 +210,10 @@ async function openCore(
   // SH13: wait up to 3 s for any in-flight `keep` for this app before opening again (e.g. Edit right after Allow).
   if (consent === undefined) {
     const keeping = pendingKeeps.get(app.id);
-    if (keeping !== undefined) {
+    if (keeping !== undefined && keeping.size > 0) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        keeping,
+        Promise.all([...keeping].map(entry => entry.promise)),
         new Promise<void>(resolve => {
           timer = setTimeout(resolve, KEEP_WAIT_MS);
         }),
