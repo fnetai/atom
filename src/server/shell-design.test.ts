@@ -216,4 +216,67 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
     if (!/\.atom-kind-icon\.large(?![a-zA-Z0-9_-])/.test(entryComponentsCss)) missingIcons.push("atom-kind-icon.large");
     expect(missingIcons).toEqual([]);
   });
+
+  test("UX7 every lazy view or sheet whose imports reach ui/sheet.tsx or ui/form-controls.tsx includes its lazy stylesheet", () => {
+    const viewsDir = join(SHELL, "views");
+    const sheetTarget = join(SHELL, "ui", "sheet.tsx");
+    const controlsTarget = join(SHELL, "ui", "form-controls.tsx");
+
+    const resolveRel = (fromFile: string, spec: string): string | null => {
+      if (!spec.startsWith(".")) return null;
+      const base = join(fromFile, "..", spec);
+      for (const candidate of [base, `${base}.tsx`, `${base}.ts`, join(base, "index.tsx"), join(base, "index.ts")]) {
+        try {
+          if (readFileSync(candidate, "utf8").length >= 0) return candidate;
+        } catch {}
+      }
+      return null;
+    };
+
+    const reaches = (entryFile: string): Set<string> => {
+      const seen = new Set<string>();
+      const stack = [entryFile];
+      while (stack.length > 0) {
+        const cur = stack.pop()!;
+        if (seen.has(cur) || !cur.startsWith(SHELL)) continue;
+        seen.add(cur);
+        const text = readFileSync(cur, "utf8");
+        for (const m of text.matchAll(/(?:from\s+|import\s*\(\s*)["'](\.[^"']+)["']/g)) {
+          const spec = m[1]!;
+          if (spec.endsWith(".css") || spec.endsWith(".svg")) continue;
+          const next = resolveRel(cur, spec);
+          if (next && !seen.has(next)) stack.push(next);
+        }
+      }
+      return seen;
+    };
+
+    const entries: Array<{ source: string; target: string; styles: string[] }> = [];
+    // Parse `lazyView(..., () => import("./foo")..., [a, b, ...])` in shell.tsx.
+    const shellFile = join(viewsDir, "shell.tsx");
+    const shellSrc = readFileSync(shellFile, "utf8");
+    for (const m of shellSrc.matchAll(/const\s+\w+\s*=\s*lazyView[\s\S]*?import\(["'](\.[^"']+)["']\)[\s\S]*?,\s*\[([^\]]*)\]/g)) {
+      const target = resolveRel(shellFile, m[1]!);
+      if (target) entries.push({ source: "shell.tsx", target, styles: m[2]!.split(",").map(s => s.trim()).filter(Boolean) });
+    }
+    // Parse `Promise.all([import("./foo"), ensureCss(a, b, ...)])` in home-sheets.tsx and home.tsx.
+    for (const fileName of ["home-sheets.tsx", "home.tsx"]) {
+      const filePath = join(viewsDir, fileName);
+      const src = readFileSync(filePath, "utf8");
+      for (const m of src.matchAll(/import\(["'](\.[^"']+)["']\)\s*,\s*ensureCss\(([^)]*)\)/g)) {
+        const target = resolveRel(filePath, m[1]!);
+        if (target) entries.push({ source: fileName, target, styles: m[2]!.split(",").map(s => s.trim()).filter(Boolean) });
+      }
+    }
+
+    expect(entries.length).toBeGreaterThanOrEqual(15);
+    const missing: string[] = [];
+    for (const e of entries) {
+      const graph = reaches(e.target);
+      const label = `${e.source} -> ${e.target.slice(SHELL.length + 1)}`;
+      if (graph.has(sheetTarget) && !e.styles.includes("sheetCss")) missing.push(`${label} missing sheetCss`);
+      if (graph.has(controlsTarget) && !e.styles.includes("formControlsCss")) missing.push(`${label} missing formControlsCss`);
+    }
+    expect(missing).toEqual([]);
+  });
 });

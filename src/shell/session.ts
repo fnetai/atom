@@ -5,7 +5,7 @@ import { forgetAsks, loadAsks } from "./asks";
 import { forgetTrail, showAddress } from "./address";
 import { api, keepGuard } from "./api";
 import { clearApproveId, clearWelcomeToken, isDoorRoute } from "./door-token";
-import { onLiveReconnect, startLive, stopLive } from "./live";
+import { noteFirstRead, onLiveReconnect, startLive, stopLive } from "./live";
 import { cancelOpeningsIfLoaded, doorRoute, expiredWelcome, forget as forgetState, guestSetup, me, place, signedOutNotice, teardownFramesIfLoaded, told, unreached } from "./state";
 import { clearStaleBuild, registerStaleBuildHooks } from "./stale-build";
 import { SESSION_ENDED } from "./common-words";
@@ -165,6 +165,7 @@ export async function start(): Promise<void> {
     history.replaceState(null, "", "/");
   }
   if (doorRoute.value === "approve") return;
+  noteFirstRead();
   await showAddress();
   if (me.value !== null) {
     // AS11: populate the Waiting badge on non-Home landing routes (Home fills `homeWaitingHint` via `/me/home`, SH4).

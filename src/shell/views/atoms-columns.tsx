@@ -2,6 +2,7 @@
 // the shared light-list store (`?fields=light`), with virtualized listbox rows and a right-hand
 // preview/information pane offering Open and Read in Explorer (Space).
 
+import { batch } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { again, go } from "../address";
 import {
@@ -22,6 +23,7 @@ import {
 import { plainShown } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf, type ProtectedApp } from "../kinds";
+import { markKeyRepeatNavigation } from "../live";
 import { nameOf } from "../names";
 import { putBackPane, scrolled } from "../panes";
 import { atomsOrder, showSystemAtoms } from "../prefs";
@@ -60,15 +62,15 @@ function chooseInColumn(depth: number, atom: AtomSeen, parentPath: readonly Atom
   const own = me.value?.directory ?? null;
   if (isFolder(atom)) {
     const nextWay = own !== null && atom.id === own ? [atom] : [...way.value.slice(0, depth), atom];
-    chosenId.value = atom.id;
-    chosenAtom.value = atom;
-    atomsOpen.value = false;
-    void ensureFolderLoaded(atom.id);
     go({ place: "atoms", id: atom.id }, { chosen: atom.id, open: false }, false, null, scrolled(), () => {
-      way.value = nextWay;
-      chosenId.value = atom.id;
-      chosenAtom.value = atom;
+      batch(() => {
+        way.value = nextWay;
+        chosenId.value = atom.id;
+        chosenAtom.value = atom;
+        atomsOpen.value = false;
+      });
     });
+    void ensureFolderLoaded(atom.id);
     return;
   }
   // File chosen in column `depth`: trim `way` back to its parent folder and keep choice on this file.
@@ -128,11 +130,13 @@ function ColumnKeyNav(
 
   if (event.key === "ArrowDown") {
     event.preventDefault();
+    if (event.repeat) markKeyRepeatNavigation();
     if (idx + 1 < items.length) stepTo(idx + 1);
     return;
   }
   if (event.key === "ArrowUp") {
     event.preventDefault();
+    if (event.repeat) markKeyRepeatNavigation();
     if (idx > 0) stepTo(idx - 1);
     return;
   }

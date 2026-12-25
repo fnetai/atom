@@ -9,6 +9,8 @@ import { DIRECTORY } from "../kinds";
 import { MY_ATOMS } from "../names";
 import { pendingOpenMode, type AtomSeen } from "../state";
 import { ensureCss } from "../ui/css";
+import formControlsCss from "../ui/form-controls.css" with { type: "file" };
+import sheetCss from "../ui/sheet.css" with { type: "file" };
 import agentsCss from "./agents.css" with { type: "file" };
 import atomsMenuCss from "./atoms-menu.css" with { type: "file" };
 import proofFieldsCss from "./proof-fields.css" with { type: "file" };
@@ -43,7 +45,7 @@ export function HomeSheets({
         if (NewFileView === null) setNewFileView(() => cachedNewFile);
         return;
       }
-      void Promise.all([import("./new-file-sheet"), ensureCss(atomsMenuCss)]).then(
+      void Promise.all([import("./new-file-sheet"), ensureCss(sheetCss, atomsMenuCss)]).then(
         ([mod]) => {
           cachedNewFile = mod.NewFileSheet;
           if (!gone) setNewFileView(() => mod.NewFileSheet);
@@ -66,7 +68,7 @@ export function HomeSheets({
       if (agentSheets === null) setAgentSheets(cachedAgentSheets);
       return;
     }
-    void Promise.all([import("./agent-sheets"), ensureCss(agentsCss, proofFieldsCss)]).then(
+    void Promise.all([import("./agent-sheets"), ensureCss(sheetCss, formControlsCss, agentsCss, proofFieldsCss)]).then(
       ([mod]) => {
         cachedAgentSheets = mod;
         if (!gone) setAgentSheets(mod);

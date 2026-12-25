@@ -1,0 +1,4 @@
+- When you move quickly through many folders or places, such as holding an arrow key in Columns, what you see keeps updating by itself. Before, updates could stop for a few seconds.
+- If a page takes a moment to connect while it opens, changes made in that moment now appear by themselves, without reloading.
+- If avioos does have to pause updates, for example because several tabs are very busy at once, the page waits as long as needed, connects again and catches up.
+- For programs that watch for changes over `/api/v1/watch`: when one sends too many `watch` messages and is closed with `4429`, the reason now may say how many seconds to wait, such as `watch rate limit; wait=4`. If it says no time, wait 10 seconds.
