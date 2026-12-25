@@ -32,6 +32,7 @@ import { Chevron, List, Row, Waiting } from "../ui/components";
 import { AtomKindIcon } from "../ui/icons";
 import { atomsWide, finePointer } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
+import { UndoToast } from "../ui/undo-toast";
 import { saidWhen } from "../when";
 import { DeleteSheet, MoveSheet, NewFolderSheet, RenameSheet } from "./changes";
 import { api } from "../api";
@@ -323,24 +324,14 @@ export function BinUndoToast() {
   if (toast === null) return null;
   const wide = atomsWide.value;
   const selectionBarVisible = (!wide && phoneSelectMode.value) || selectedIds.value.size >= 2;
-  const cls = `bin-toast${wide ? "" : " phone"}${selectionBarVisible ? " stacked" : ""}`;
   return (
-    <div
-      class={cls}
-      role="status"
-      aria-live="polite"
-      onMouseEnter={() => pauseBinToast(true)}
-      onMouseLeave={() => pauseBinToast(false)}
-      onFocusIn={() => pauseBinToast(true)}
-      onFocusOut={() => pauseBinToast(false)}
-    >
-      <span class="bin-toast-text">
-        <bdi dir="auto">{toast.text}</bdi>
-      </span>
-      <button type="button" class="bin-toast-undo" onClick={() => void executeUndoBin()}>
-        Undo
-      </button>
-    </div>
+    <UndoToast
+      text={toast.text}
+      phone={!wide}
+      stacked={selectionBarVisible}
+      onAction={() => void executeUndoBin()}
+      onPause={pauseBinToast}
+    />
   );
 }
 

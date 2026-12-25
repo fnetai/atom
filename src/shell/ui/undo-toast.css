@@ -1,0 +1,74 @@
+/* Shared Undo toast (MK7, MK11, UX2, UX3, UX7). */
+
+.bin-toast {
+  position: fixed;
+  inset-inline-start: var(--space-4);
+  bottom: var(--space-4);
+  z-index: 55;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: min(30rem, calc(100vw - 2 * var(--space-4)));
+  padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--ink);
+  color: var(--pane);
+  box-shadow: var(--shadow);
+  font-size: var(--text-control);
+}
+
+.bin-toast.stacked {
+  bottom: calc(var(--space-4) + var(--toolbar-control) + 2 * var(--space-2) + 2 * var(--hairline) + var(--space-3));
+}
+
+.shell.wide .bin-toast {
+  inset-inline-start: calc(var(--side-width) + var(--space-4));
+}
+
+.shell.wide.rail .bin-toast {
+  inset-inline-start: calc(var(--rail-width) + var(--space-4));
+}
+
+.bin-toast.phone {
+  inset-inline-start: var(--space-3);
+  inset-inline-end: var(--space-3);
+  bottom: calc(var(--touch) + var(--space-4) + env(safe-area-inset-bottom, 0px));
+  justify-content: space-between;
+}
+
+.bin-toast.phone.stacked {
+  bottom: calc(2 * var(--touch) + var(--space-6) + var(--space-4) + env(safe-area-inset-bottom, 0px));
+}
+
+.bin-toast-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bin-toast-undo {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--toolbar-control);
+  padding: 0 var(--space-3);
+  border: var(--hairline) solid var(--soft);
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--pane);
+  font: inherit;
+  font-size: var(--text-control);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bin-toast-undo:hover {
+  opacity: 0.85;
+}
+
+.bin-toast-undo:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: var(--space-1);
+}
