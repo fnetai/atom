@@ -1,6 +1,6 @@
 - Agent key lists in You › Agents now use the same card layout as program keys instead of unstyled browser bullets.
-- App consent sheets now start keyboard focus on “Don’t allow”, show a busy state while granting and opening, stay open with a failure banner if opening fails, and close only on success.
-- Retryable load failures in Sites and Atoms show a failure banner with “Try again”, while `403` and `404` answers stay calm.
+- App consent sheets now start keyboard focus on “Don’t allow”, show a busy state on the pressed “Allow” button while granting and opening, keep refusal (“Don’t allow”, Escape, or clicking outside) available at any moment to cancel an in-flight opening, stay open with a failure banner if opening fails, and close cleanly on success even if the atom was renamed in the meantime.
+- Retryable load failures in Sites and Atoms show a failure banner with “Try again” (and expanded Explorer folders show an inline failure row retrying that folder alone), while `403` and `404` answers stay calm.
 - Live folder notices that arrive while a folder is still loading are coalesced into one follow-up refresh once the load completes, and skipped if the user already left the folder.
 - Tiles view moves the “Draft” mark to the top-left corner so it never overlaps the row action button.
 - List view marks its hover-only row action button `aria-hidden="true"` to match Explorer, Columns, and Tiles.

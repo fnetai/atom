@@ -120,7 +120,7 @@ export function VirtualList<T>({
       const els = host.querySelectorAll<HTMLElement>(".vlist-body > .vlist-item");
       for (const el of els) {
         const child = el.firstElementChild as HTMLElement | null;
-        if (child !== null && (child.classList.contains("tree-loading-row") || child.classList.contains("tree-more-row"))) {
+        if (child !== null && (child.classList.contains("tree-loading-row") || child.classList.contains("tree-more-row") || child.classList.contains("tree-failed-row"))) {
           continue;
         }
         return el;

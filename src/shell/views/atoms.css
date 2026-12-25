@@ -212,7 +212,8 @@
   white-space: nowrap;
 }
 .tree-more-row,
-.tree-loading-row {
+.tree-loading-row,
+.tree-failed-row {
   display: flex;
   align-items: center;
   min-height: var(--row-tree);
@@ -220,6 +221,21 @@
 .tree-loading-row {
   color: var(--soft);
   font-size: var(--text-caption);
+}
+.tree-failed-row {
+  gap: var(--space-2);
+  padding-inline-end: var(--space-2);
+  color: var(--danger);
+  font-size: var(--text-caption);
+}
+.tree-failed-row.calm {
+  color: var(--soft);
+}
+.tree-failed-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .explorer-content {

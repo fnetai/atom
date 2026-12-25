@@ -103,7 +103,16 @@ interface TreeLoadingNode {
   level: number;
 }
 
-type TreeNode = TreeAtomNode | TreeMoreNode | TreeLoadingNode;
+interface TreeFailedNode {
+  kind: "failed";
+  key: string;
+  folderId: string;
+  level: number;
+  message: string;
+  retryable: boolean;
+}
+
+type TreeNode = TreeAtomNode | TreeMoreNode | TreeLoadingNode | TreeFailedNode;
 
 export function AtomsExplorer() {
   const treePaneRef = useRef<HTMLElement>(null);
@@ -156,6 +165,17 @@ export function AtomsExplorer() {
       const entry = getFolderEntry(parent.id);
       if (entry === undefined || ((entry.loading || entry.loadingSort) && entry.atoms.length === 0)) {
         out.push({ kind: "loading", key: `loading:${parent.id}`, level });
+        return;
+      }
+      if (entry.failed !== null && entry.atoms.length === 0) {
+        out.push({
+          kind: "failed",
+          key: `failed:${parent.id}`,
+          folderId: parent.id,
+          level,
+          message: entry.failed,
+          retryable: entry.failedRetryable,
+        });
         return;
       }
       if (showTooManySortNotice(entry, order)) tooMany = true;
@@ -567,7 +587,7 @@ export function AtomsExplorer() {
               <Waiting />
             ) : rootEntry?.failed != null && nodes.length === 0 ? (
               notice.value?.tone === "failure" ? null : rootEntry.failedRetryable ? (
-                <Banner tone="failure" action={{ label: "Try again", onClick: () => void again() }}>
+                <Banner tone="failure" action={{ label: "Try again", onClick: () => void (rootFolder !== null ? ensureFolderLoaded(rootFolder.id, true) : again()) }}>
                   {rootEntry.failed}
                 </Banner>
               ) : (
@@ -591,6 +611,22 @@ export function AtomsExplorer() {
                 renderRow={(node, idx) => {
                   if (node.kind === "loading") {
                     return <DelayedTreeLoading level={node.level} />;
+                  }
+                  if (node.kind === "failed") {
+                    return (
+                      <div
+                        class={node.retryable ? "tree-failed-row" : "tree-failed-row calm"}
+                        role={node.retryable ? "alert" : undefined}
+                        style={{ paddingInlineStart: `calc(var(--space-3) + ${node.level - 1} * var(--space-4))` }}
+                      >
+                        <span class="tree-failed-text">{node.message}</span>
+                        {node.retryable ? (
+                          <Button kind="quiet" onClick={() => void ensureFolderLoaded(node.folderId, true)}>
+                            Try again
+                          </Button>
+                        ) : null}
+                      </div>
+                    );
                   }
                   if (node.kind === "more") {
                     return (

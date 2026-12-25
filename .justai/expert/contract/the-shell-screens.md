@@ -144,7 +144,7 @@ https://atom.example.com/settings/<entry>             Settings, that entry open
 
 | Rule | |
 | --- | --- |
-| SC4 | **Sites lists the hosts that one may see.** Sites lists the hosts under `gateway` that the one who signed in may get, by their names, a page at a time (H15); an administrator sees all. Where they may see none, the view says that Atom serves no site to them, and Sites is still a place on the side. |
+| SC4 | **Sites lists the hosts that one may see.** Sites lists the hosts under `gateway` that the one who signed in may get, by their names, a page at a time (H15); an administrator sees all. Where they may see none, the view says that Atom serves no site to them, and Sites is still a place on the side. `"Load more"` pagination buttons keep their label and set `aria-busy` (`Button busy`) while loading the next page. |
 | SC5 | **A host shows its addresses, and what each serves now.** An open host lists its addresses as a tree, by their names, each with what it says it serves (GW6: a version's files, GW10; a redirect, GW13; a flow, F1) and what `GET /api/v1/gateway/served?at=<host>/<path>` answers for it now (GW14): the version it serves, or why none. The way to open the site is a link to `https://<host>/<path>` (or the scheme and port Atom listens with), opened in another tab; the shell never frames a site. |
 
 ### ⌘K

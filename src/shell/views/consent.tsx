@@ -2,11 +2,12 @@
 // not at all. It is the shell's, never the app's frame's.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import { openIn } from "../opening";
+import { cancelOpenings, openIn } from "../opening";
 import { asking, type App, type AtomSeen } from "../state";
 import { Banner, Button } from "../ui/components";
 import { Sheet } from "../ui/sheet";
 import { asWords } from "../wording";
+import { said } from "../words";
 
 const IN_WORDS: Record<string, string> = {
   "atom.get": "read it",
@@ -16,7 +17,16 @@ const IN_WORDS: Record<string, string> = {
   "atom.delete": "remove things in it",
 };
 
-export function Consent({ app, atom, parent, mode }: { app: App; atom: AtomSeen; parent: AtomSeen | undefined; mode?: "read" | "edit" }) {
+type ConsentPrompt = { app: App; atom: AtomSeen; parent: AtomSeen | undefined; mode?: "read" | "edit" };
+
+function sameConsentPrompt(a: ConsentPrompt, b: ConsentPrompt): boolean {
+  if (a.app.id !== b.app.id || a.app.version !== b.app.version || a.atom.id !== b.atom.id) return false;
+  if ((a.mode ?? "read") !== (b.mode ?? "read")) return false;
+  if (a.app.grants.length !== b.app.grants.length) return false;
+  return a.app.grants.every((g, i) => g === b.app.grants[i]);
+}
+
+export function Consent({ app, atom, parent, mode }: ConsentPrompt) {
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState<"atom" | "parent" | null>(null);
   const busyRef = useRef(false);
@@ -27,16 +37,22 @@ export function Consent({ app, atom, parent, mode }: { app: App; atom: AtomSeen;
       mountedRef.current = false;
     };
   }, []);
-  const close = () => (asking.value = null);
+  const close = () => {
+    if (busyRef.current) cancelOpenings();
+    busyRef.current = false;
+    asking.value = null;
+  };
   const allow = (place: string, which: "atom" | "parent") => async () => {
     if (busyRef.current) return;
-    const current = asking.value;
+    const submitted: ConsentPrompt = { app, atom, parent, mode };
     busyRef.current = true;
     setBusy(which);
     setFailure("");
     let failed: string | null = null;
     try {
       failed = await openIn(app, atom, place, mode);
+    } catch {
+      failed = said("network.failed");
     } finally {
       busyRef.current = false;
     }
@@ -47,16 +63,12 @@ export function Consent({ app, atom, parent, mode }: { app: App; atom: AtomSeen;
       return;
     }
     setBusy(null);
-    if (asking.value === current) close();
+    if (asking.value !== null && sameConsentPrompt(asking.value, submitted)) {
+      asking.value = null;
+    }
   };
   return (
-    <Sheet
-      title={`Let ${asWords(app.name)} into ${atom.name}?`}
-      focus="cancel"
-      onClose={() => {
-        if (!busyRef.current) close();
-      }}
-    >
+    <Sheet title={`Let ${asWords(app.name)} into ${atom.name}?`} focus="cancel" onClose={close}>
       <h2 class="consent-title">{`Let ${app.scope}/${app.name} ${app.version} into “${atom.name}”?`}</h2>
       <p>{`It may ${app.grants.map(grant => IN_WORDS[grant] ?? grant).join(", ")}, and reach what lies below it.`}</p>
       {failure ? <Banner tone="failure">{failure}</Banner> : null}
@@ -69,7 +81,7 @@ export function Consent({ app, atom, parent, mode }: { app: App; atom: AtomSeen;
             {`Allow in “${parent.name}”`}
           </Button>
         ) : null}
-        <Button kind="quiet" cancel disabled={busy !== null} onClick={close}>
+        <Button kind="quiet" cancel onClick={close}>
           Don’t allow
         </Button>
       </div>
