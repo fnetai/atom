@@ -23,6 +23,7 @@
 
 /* A control to press */
 .button {
+  position: relative;
   flex-shrink: 0;
   min-height: var(--touch);
   min-width: var(--touch);
@@ -41,6 +42,12 @@
 }
 .button-label {
   min-width: 0;
+}
+.button.busy-shown .button-label {
+  visibility: hidden;
+}
+.button.busy-shown .spinner {
+  position: absolute;
 }
 .button:active {
   opacity: 0.8;

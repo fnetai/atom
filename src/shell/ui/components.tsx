@@ -20,6 +20,7 @@ export function Button({
   onClick,
   onPointerDown,
   onPointerCancel,
+  buttonRef,
   type = "button",
   label,
   expanded,
@@ -33,6 +34,7 @@ export function Button({
   onClick?: (event?: MouseEvent) => void;
   onPointerDown?: () => void;
   onPointerCancel?: () => void;
+  buttonRef?: RefObject<HTMLButtonElement | null>;
   type?: "button" | "submit";
   label?: string;
   expanded?: boolean;
@@ -49,9 +51,11 @@ export function Button({
     const timer = setTimeout(() => setSlow(true), 100);
     return () => clearTimeout(timer);
   }, [busy]);
+  const showSpinner = Boolean(busy && slow);
   return (
     <button
-      class={`button ${kind}${cancel ? " sheet-cancel" : ""}`}
+      ref={buttonRef}
+      class={`button ${kind}${cancel ? " sheet-cancel" : ""}${showSpinner ? " busy-shown" : ""}`}
       type={type}
       data-live-id={liveId}
       onClick={busy ? undefined : onClick}
@@ -63,7 +67,7 @@ export function Button({
       aria-label={label}
       aria-expanded={expanded === undefined ? undefined : expanded ? "true" : "false"}
     >
-      {busy && slow ? <span class="spinner" aria-hidden="true" /> : null}
+      {showSpinner ? <span class="spinner" aria-hidden="true" /> : null}
       <span class="button-label">{children}</span>
     </button>
   );

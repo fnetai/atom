@@ -4,8 +4,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { nameOf } from "../names";
 import { cancelOpenings, openIn } from "../opening";
-import { asking, type App, type AtomSeen, type OpenMode } from "../state";
-import { Banner, Button } from "../ui/components";
+import { asking, me, type App, type AtomSeen, type OpenMode } from "../state";
+import { Banner, Button, InfoIcon } from "../ui/components";
 import { Sheet } from "../ui/sheet";
 import { asWords } from "../wording";
 import { said } from "../words";
@@ -46,6 +46,10 @@ export function Consent({
   const pointerDownRef = useRef<{ rev: number; at: number } | null>(null);
   const mountedRef = useRef(true);
   const attemptRef = useRef(0);
+  const allowAtomRef = useRef<HTMLButtonElement>(null);
+  const allowParentRef = useRef<HTMLButtonElement>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const feedbackRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -59,11 +63,20 @@ export function Consent({
     guardUntilRef.current = nowMs() + ALLOW_GUARD_MS;
     pointerDownRef.current = null;
     setGuarded(true);
+    // SH13: if focus was on an Allow button when the question changed, move it to Don’t allow (never body).
+    const activeEl = document.activeElement;
+    if (activeEl !== null && (activeEl === allowAtomRef.current || activeEl === allowParentRef.current)) {
+      cancelBtnRef.current?.focus();
+    }
     const timer = setTimeout(() => {
       if (mountedRef.current) setGuarded(false);
     }, ALLOW_GUARD_MS);
     return () => clearTimeout(timer);
   }, [guardKey]);
+
+  useEffect(() => {
+    if (failure) feedbackRef.current?.scrollIntoView({ block: "nearest" });
+  }, [failure]);
 
   const close = () => {
     attemptRef.current++;
@@ -113,6 +126,7 @@ export function Consent({
   };
 
   const parentLabel = parent ? nameOf(parent) : "";
+  const isMyAtomsParent = parent !== undefined && parent.id === me.value?.directory;
   const changedText =
     changed === "more"
       ? addedGrants && addedGrants.length > 0
@@ -124,35 +138,59 @@ export function Consent({
           : "It moved."
         : null;
 
+  const actions = (
+    <>
+      <Button
+        buttonRef={allowAtomRef}
+        busy={busy === "atom"}
+        disabled={guarded || (busy !== null && busy !== "atom")}
+        onClick={allow(atom.id, "atom")}
+        onPointerDown={notePointerDown}
+        onPointerCancel={clearPointerDown}
+      >
+        Allow
+      </Button>
+      {parent ? (
+        <Button
+          buttonRef={allowParentRef}
+          kind="plain"
+          busy={busy === "parent"}
+          disabled={guarded || (busy !== null && busy !== "parent")}
+          onClick={allow(parent.id, "parent")}
+          onPointerDown={notePointerDown}
+          onPointerCancel={clearPointerDown}
+        >
+          {`Allow in ${parentLabel}`}
+        </Button>
+      ) : null}
+      <Button buttonRef={cancelBtnRef} kind="quiet" cancel onClick={close}>
+        Don’t allow
+      </Button>
+    </>
+  );
+
   return (
-    <Sheet title={`Let ${asWords(app.name)} into ${atom.name}?`} focus="cancel" onClose={close}>
+    <Sheet title={`Let ${asWords(app.name)} into ${atom.name}?`} focus="cancel" onClose={close} actions={actions}>
       <h2 class="consent-title">{`Let ${app.scope}/${app.name} ${app.version} into “${atom.name}”?`}</h2>
-      {changedText ? <Banner tone="info">{changedText}</Banner> : null}
+      <div class="consent-status" role="status" aria-live="polite">
+        {changedText ? (
+          <div class="banner info">
+            <InfoIcon />
+            <span class="banner-text">{changedText}</span>
+          </div>
+        ) : null}
+      </div>
       <p class="consent-copy">{`It may ${app.grants.map(grant => IN_WORDS[grant] ?? grant).join(", ")}, and reach what lies below it.`}</p>
       {parent ? (
-        <p class="consent-copy consent-folder-note">{`Allowing in “${parentLabel}” covers everything in that folder, now and later.`}</p>
+        <p class="consent-copy consent-folder-note">
+          {isMyAtomsParent
+            ? `“Allow in ${parentLabel}” lets it do this with everything in My Atoms, now and later.`
+            : `“Allow in ${parentLabel}” lets it do this with everything in that folder, now and later.`}
+        </p>
       ) : null}
-      <div class="consent-actions">
-        <Button busy={busy === "atom"} disabled={guarded || (busy !== null && busy !== "atom")} onClick={allow(atom.id, "atom")} onPointerDown={notePointerDown} onPointerCancel={clearPointerDown}>
-          Allow
-        </Button>
-        {parent ? (
-          <Button
-            kind="plain"
-            busy={busy === "parent"}
-            disabled={guarded || (busy !== null && busy !== "parent")}
-            onClick={allow(parent.id, "parent")}
-            onPointerDown={notePointerDown}
-            onPointerCancel={clearPointerDown}
-          >
-            {`Allow in “${parentLabel}”`}
-          </Button>
-        ) : null}
-        <Button kind="quiet" cancel onClick={close}>
-          Don’t allow
-        </Button>
+      <div ref={feedbackRef} class="consent-feedback">
+        {failure ? <Banner tone="failure">{failure}</Banner> : null}
       </div>
-      {failure ? <Banner tone="failure">{failure}</Banner> : null}
     </Sheet>
   );
 }

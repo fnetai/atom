@@ -33,6 +33,7 @@ export function Sheet({
   under,
   cancel,
   primary,
+  actions,
   focus,
   label,
   tall,
@@ -47,6 +48,8 @@ export function Sheet({
   under?: ComponentChildren;
   cancel?: string;
   primary?: SheetAction;
+  /** Custom action row held at the sheet's foot when a sheet has more than one action (MK12, SH13). */
+  actions?: ComponentChildren;
   focus?: "field" | "cancel";
   /** The name a reader of the screen hears, where the title drawn is cut (MK13). */
   label?: string;
@@ -129,7 +132,9 @@ export function Sheet({
       {head ? <div class="sheet-head">{head}</div> : null}
       <div class="sheet-body">{children}</div>
       {note ? <div class="sheet-note">{note}</div> : null}
-      {cancel || primary ? (
+      {actions ? (
+        <div class="sheet-actions">{actions}</div>
+      ) : cancel || primary ? (
         <div class="sheet-actions">
           {primary ? (
             <Button
@@ -173,6 +178,7 @@ export function Sheet({
         // MK11: if the browser forcibly closed a busy sheet (e.g. Close-Watcher double Escape), re-open it.
         if (busyRef.current) {
           if (!event.currentTarget.open) event.currentTarget.showModal();
+          focusCancelOrSafe(event.currentTarget);
         } else {
           close.current();
         }
