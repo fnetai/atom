@@ -65,6 +65,7 @@ export interface FolderEntry {
   moreError: string | null;
   failed: string | null;
   failedRetryable: boolean;
+  failedStatus: number;
   tooManyForSort: boolean;
   pagesLoaded: number;
   /** Whether all pages up to SORT_CAP_ATOMS have been checked for non-name sorting. */
@@ -485,11 +486,12 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
         moreError: null,
         failed: null,
         failedRetryable: false,
+        failedStatus: 0,
         tooManyForSort: false,
         pagesLoaded: 0,
         sortLoaded: false,
       };
-      folderMap.set(folderId, { ...baseEntry, loadingSort: true, failed: null, failedRetryable: false, moreError: null });
+      folderMap.set(folderId, { ...baseEntry, loadingSort: true, failed: null, failedRetryable: false, failedStatus: 0, moreError: null });
       bumpFolders();
 
       const collected: AtomSeen[] = [];
@@ -511,6 +513,7 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
             loadingSort: false,
             failed: said(res.data?.error),
             failedRetryable: isRetryableStatus(res.status),
+            failedStatus: res.status,
           });
           bumpFolders();
           return;
@@ -536,6 +539,7 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
         moreError: null,
         failed: null,
         failedRetryable: false,
+        failedStatus: 0,
         tooManyForSort: tooMany,
         pagesLoaded: pages,
         sortLoaded: true,
@@ -556,6 +560,7 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
       moreError: null,
       failed: null,
       failedRetryable: false,
+      failedStatus: 0,
       tooManyForSort: false,
       pagesLoaded: 0,
       sortLoaded: false,
@@ -574,6 +579,7 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
         moreError: null,
         failed: said(res.data?.error),
         failedRetryable: isRetryableStatus(res.status),
+        failedStatus: res.status,
         tooManyForSort: false,
         pagesLoaded: 0,
         sortLoaded: false,
@@ -590,6 +596,7 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
       moreError: null,
       failed: null,
       failedRetryable: false,
+      failedStatus: 0,
       tooManyForSort: false,
       pagesLoaded: 1,
       sortLoaded: res.data.next === null,

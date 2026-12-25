@@ -231,20 +231,34 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
       hasCard: boolean;
       listStyleType: string;
       borderTopWidth: string;
+      cardBg: string;
+      groundBg: string;
+      removeLabel: string | null;
     }>(`(() => {
       const ul = document.querySelector('ul[aria-labelledby="agent-keys"]');
       const li = ul?.querySelector("li");
+      const btn = li?.querySelector("button");
+      const probe = document.createElement("div");
+      probe.style.background = "var(--pane)";
+      document.body.appendChild(probe);
+      const paneBg = getComputedStyle(probe).backgroundColor;
+      probe.remove();
       return {
         isCardList: ul?.classList.contains("ld-card-list") === true,
         hasCard: li?.classList.contains("ld-card") === true,
         listStyleType: ul ? getComputedStyle(ul).listStyleType : "",
         borderTopWidth: li ? getComputedStyle(li).borderTopWidth : "0px",
+        cardBg: li ? getComputedStyle(li).backgroundColor : "",
+        groundBg: paneBg,
+        removeLabel: btn?.getAttribute("aria-label") ?? null,
       };
     })()`);
     expect(st.isCardList).toBe(true);
     expect(st.hasCard).toBe(true);
     expect(st.listStyleType).toBe("none");
     expect(st.borderTopWidth).not.toBe("0px");
+    expect(st.cardBg).toBe(st.groundBg);
+    expect(st.removeLabel).toBe("Remove key Laptop Key");
   }, 30_000);
 
   test("Sites retryable 500 shows failure Banner + Try again while 404 stays calm", async () => {
@@ -554,42 +568,64 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
     const measured = await page.evaluate<{
       binSvgW: number;
       binSvgH: number;
+      binSvgColor: string;
+      binTitleLeft: number;
       binRowH: number;
       singleLineHeights: Record<string, number>;
       neighbourVisible: Record<string, boolean>;
-      maxNeighbourSvgW: number;
+      neighbourSvgW: Record<string, number>;
+      neighbourSvgColor: Record<string, string>;
+      neighbourTitleLeft: Record<string, number>;
     }>(`(() => {
       const box = document.querySelector("#find-listbox").getBoundingClientRect();
       const opts = [...document.querySelectorAll('#find-listbox [role="option"]')];
       const byName = name => opts.find(o => (o.querySelector(".row-title")?.textContent?.trim() ?? o.textContent.trim()) === name);
       const bin = byName("Bin");
-      const binSvg = bin.querySelector("svg").getBoundingClientRect();
+      const binSvgEl = bin.querySelector("svg");
+      const binSvg = binSvgEl.getBoundingClientRect();
+      const binTitle = bin.querySelector(".row-title").getBoundingClientRect();
       const binRow = bin.getBoundingClientRect();
       const singleLineHeights = {};
       const neighbourVisible = {};
-      let maxNeighbourSvgW = 0;
+      const neighbourSvgW = {};
+      const neighbourSvgColor = {};
+      const neighbourTitleLeft = {};
       for (const name of ["Sites", "Activity", "Vault", "Settings"]) {
         const el = byName(name);
         const r = el.getBoundingClientRect();
         if (name !== "Vault") singleLineHeights[name] = Math.round(r.height);
         neighbourVisible[name] = r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
         const svg = el.querySelector("svg");
-        if (svg) maxNeighbourSvgW = Math.max(maxNeighbourSvgW, Math.round(svg.getBoundingClientRect().width));
+        if (svg) {
+          neighbourSvgW[name] = Math.round(svg.getBoundingClientRect().width);
+          neighbourSvgColor[name] = getComputedStyle(svg).color;
+        }
+        neighbourTitleLeft[name] = Math.round(el.querySelector(".row-title").getBoundingClientRect().left);
       }
       return {
         binSvgW: Math.round(binSvg.width),
         binSvgH: Math.round(binSvg.height),
+        binSvgColor: getComputedStyle(binSvgEl).color,
+        binTitleLeft: Math.round(binTitle.left),
         binRowH: Math.round(binRow.height),
         singleLineHeights,
         neighbourVisible,
-        maxNeighbourSvgW,
+        neighbourSvgW,
+        neighbourSvgColor,
+        neighbourTitleLeft,
       };
     })()`);
 
     expect(measured.binSvgW).toBeLessThanOrEqual(24);
     expect(measured.binSvgH).toBeLessThanOrEqual(24);
-    if (measured.maxNeighbourSvgW > 0) {
-      expect(Math.abs(measured.binSvgW - measured.maxNeighbourSvgW)).toBeLessThanOrEqual(4);
+    for (const [name, w] of Object.entries(measured.neighbourSvgW)) {
+      expect([name, measured.binSvgW]).toEqual([name, w]);
+    }
+    for (const [name, c] of Object.entries(measured.neighbourSvgColor)) {
+      expect([name, measured.binSvgColor]).toEqual([name, c]);
+    }
+    for (const [name, left] of Object.entries(measured.neighbourTitleLeft)) {
+      expect([name, measured.binTitleLeft]).toEqual([name, left]);
     }
     for (const [name, h] of Object.entries(measured.singleLineHeights)) {
       expect([name, Math.abs(measured.binRowH - h) <= 4]).toEqual([name, true]);
@@ -629,7 +665,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
       };
     })()`);
 
-    // Expand 500 folder -> shows role="alert" row with "Try again"; clicking retries ONLY that folder.
+    // Expand 500 folder -> shows role="alert" row with short "Didn’t load" text, full SR text, compact height on mouse, and "Try again".
     await page.evaluate(`(() => {
       const row = [...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ErrFive"));
       row.querySelector(".tree-twisty")?.click();
@@ -639,8 +675,19 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
         page.evaluate<boolean>(`document.querySelector('.tree-failed-row[role="alert"] button')?.textContent?.trim() === "Try again"`),
       ),
     ).toBe(true);
+    const errFive = await page.evaluate<{ short: string; srLen: number; btnH: number }>(`(() => {
+      const row = document.querySelector('.tree-failed-row[role="alert"]');
+      return {
+        short: row.querySelector(".tree-failed-text")?.textContent?.trim() ?? "",
+        srLen: row.querySelector(".visually-hidden")?.textContent?.trim().length ?? 0,
+        btnH: Math.round(row.querySelector("button").getBoundingClientRect().height),
+      };
+    })()`);
+    expect(errFive.short).toBe("Didn’t load");
+    expect(errFive.srLen).toBeGreaterThan(errFive.short.length);
+    expect(errFive.btnH).toBeLessThanOrEqual(32);
 
-    // Expand 403 folder -> shows calm row (no alert, no Try again).
+    // Expand 403 folder -> shows calm row ("You can’t see inside", no alert, no Try again).
     await page.evaluate(`(() => {
       const row = [...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ErrFour"));
       row.querySelector(".tree-twisty")?.click();
@@ -650,15 +697,52 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
         page.evaluate<boolean>(`document.querySelector('.tree-failed-row.calm') !== null && document.querySelector('.tree-failed-row.calm button') === null && !document.querySelector('.tree-failed-row.calm').hasAttribute('role')`),
       ),
     ).toBe(true);
+    const errFourShort = await page.evaluate<string>(`document.querySelector('.tree-failed-row.calm .tree-failed-text')?.textContent?.trim() ?? ""`);
+    expect(errFourShort).toBe("You can’t see inside");
 
-    await page.evaluate(`window.__retried = []; window.__fail500 = false; document.querySelector('.tree-failed-row[role="alert"] button').click();`);
+    // Retry only retries the 500 folder, and focus returns to that folder row on success.
+    await page.evaluate(`(() => { window.__retried = []; window.__fail500 = false; const btn = document.querySelector('.tree-failed-row[role="alert"] button'); btn.focus(); btn.click(); })()`);
     expect(
       await waitUntil(async () =>
         page.evaluate<boolean>(`document.querySelector(".explorer-tree").textContent.includes("Recovered.md")`),
       ),
     ).toBe(true);
     expect(await page.evaluate<string[]>(`window.__retried`)).toEqual(["500"]);
+    expect(
+      await waitUntil(async () =>
+        page.evaluate<boolean>(`document.activeElement?.getAttribute("data-live-id") === ${JSON.stringify(fail500Id)}`),
+      ),
+    ).toBe(true);
     await clearPageFetchPatch();
+  }, 30_000);
+
+  test("Explorer top folder failing in mineOnly mode shows failure Banner and no failed row", async () => {
+    const rootsMock = (await page.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `(() => {
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes("/api/v1/roots")) {
+            return new Response(JSON.stringify({ atoms: [] }), { status: 200, headers: { "content-type": "application/json" } });
+          }
+          if (url.includes(${JSON.stringify(`/api/v1/atoms/${adaDir}/children`)})) {
+            return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+          }
+          return orig(input, init);
+        };
+      })()`,
+    })) as { identifier: string };
+    try {
+      await page.go(`${origin}/atoms`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelector('.explorer-tree-pane .banner.failure[role="alert"] button')?.textContent?.trim() === "Try again"`),
+        ),
+      ).toBe(true);
+      expect(await page.evaluate<boolean>(`document.querySelector('.tree-failed-row') === null`)).toBe(true);
+    } finally {
+      await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: rootsMock.identifier });
+    }
   }, 30_000);
 
   test("Explorer under Changed order keeps loaded rows and shows trailing retryable failed row after 500", async () => {

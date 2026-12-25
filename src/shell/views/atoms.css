@@ -223,7 +223,8 @@
   font-size: var(--text-caption);
 }
 .tree-failed-row {
-  gap: var(--space-2);
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
   padding-inline-end: var(--space-2);
   color: var(--danger);
   font-size: var(--text-caption);
@@ -233,9 +234,13 @@
 }
 .tree-failed-text {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tree-failed-row .button,
+.tree-more-row .button {
+  min-height: var(--row-tree);
+  padding-block: 0;
 }
 
 .explorer-content {

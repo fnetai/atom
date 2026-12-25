@@ -1,9 +1,10 @@
-- Agent key lists in You › Agents now use the same card layout as program keys instead of unstyled browser bullets.
-- Retryable load failures in Sites and Atoms show a failure banner with “Try again” (and expanded Explorer folders show an inline failure row retrying that folder alone), while `403` and `404` answers stay calm.
-- Live folder notices that arrive while a folder is still loading are coalesced into one follow-up refresh once the load completes, and skipped if the user already left the folder.
-- Tiles view moves the “Draft” mark to the top-left corner so it never overlaps the row action button.
-- List view marks its hover-only row action button `aria-hidden="true"` to match Explorer, Columns, and Tiles.
-- Sites “Load more” buttons show the shared busy spinner and keep their label while paging.
-- Vault secret-load errors inside run configuration sheets and failed Home held-call settled rows announce with `role="alert"`.
-- Explorer's inline tree loading row waits 100 ms before showing “Loading…”.
-- Opening ⌘K from Home before visiting Atoms now sizes the Bin icon to match its neighbour rows instead of expanding across the menu.
+- Agent key lists in You › Agents now match the card layout used for program keys, with clear pane contrast and screen-reader labels naming each key on Remove.
+- When Sites or Atoms cannot load, a failure banner offers “Try again”, while folders you cannot see or that no longer exist stay calm.
+- Expanded folders in Explorer show short, wrapping failure notes (“Didn’t load” with “Try again” for that folder, “You can’t see inside”, or “No longer here”) instead of clipped messages, and return focus to the folder after retrying succeeds.
+- A folder that changes while it loads is up to date when it appears, and folders you have already left are not refreshed behind the scenes.
+- Tiles view places the “Draft” mark at the top-leading corner so it never overlaps the row action button.
+- List view hides its hover-only row action button from screen readers, matching Explorer, Columns, and Tiles.
+- Sites “Load more” buttons show the shared spinner and keep their label while loading the next page.
+- Vault secret-load errors in run settings sheets and failed Home request rows are announced right away by screen readers.
+- Explorer’s inline tree loading row waits briefly before showing “Loading…”.
+- Opening ⌘K from Home before visiting Atoms now sizes and colors the Bin icon to match its neighbour rows.

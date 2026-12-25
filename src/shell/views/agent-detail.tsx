@@ -322,7 +322,7 @@ export function AgentDetailView({ id }: { id: string }) {
                             {AGENT_WORDS.worksUntil(formatDate(k.ends))}
                           </span>
                         </div>
-                        <Button kind="danger" onClick={() => setRemovingKey({ id: k.id, name: k.name })}>
+                        <Button kind="danger" label={`Remove key ${plainShown(k.name)}`} onClick={() => setRemovingKey({ id: k.id, name: k.name })}>
                           Remove
                         </Button>
                       </li>
