@@ -1,0 +1,135 @@
+/* A dialog over the view */
+/* MK12: a sheet is a modal dialog of the browser's, over all the view; what is seen of the page, above the keyboard */
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0 0 var(--keyboard, 0px);
+  border: 0;
+  background: var(--scrim);
+  color: inherit;
+}
+.scrim[open] {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.scrim::backdrop {
+  background: transparent;
+}
+.sheet {
+  width: 100%;
+  max-width: 30rem;
+  max-height: calc(var(--seen-height, 100dvh) - var(--space-5));
+  padding: var(--space-5) var(--space-5) max(var(--space-5), env(safe-area-inset-bottom));
+  border-radius: var(--radius-large) var(--radius-large) 0 0;
+  /* A sheet on the pane, its groups a step above it (MK12) */
+  background: var(--pane);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.sheet .field-input {
+  background: var(--sheet-group);
+}
+/* What is between a sheet's title and its actions scrolls as one, and nothing in it is cut; they stay whole (MK12) */
+.sheet > :not(.sheet-body) {
+  flex: none;
+}
+.sheet-body {
+  min-height: 0;
+  overflow-y: auto;
+  /* UX4: keep room inside the scroll box so field focus rings + offset never clip on left/right edges. */
+  margin: calc(-1 * var(--space-1));
+  padding: var(--space-1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.sheet-body > * {
+  flex: none;
+}
+/* MK12: where one is (under the title) and the line about the action (above the actions) stay while the body scrolls */
+.sheet-head:empty,
+.sheet-note:empty {
+  display: none;
+}
+/* A sheet one walks in (Move to…): one size, so that its title and action stay under the thumb */
+.sheet.tall {
+  height: calc(var(--seen-height, 100dvh) - var(--space-6));
+}
+@media (min-width: 43.75em) {
+  .sheet.tall {
+    height: min(36rem, calc(var(--seen-height, 100dvh) - var(--space-6)));
+  }
+}
+.sheet.tall .sheet-body {
+  flex: 1;
+}
+/* A sheet's title: a name in it on two lines at most (MK13) */
+.sheet-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+/* A sheet's quiet line above its action, its failure, and its words */
+.sheet-line {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+}
+.sheet-line.failure {
+  color: var(--danger);
+}
+.sheet-words {
+  margin: 0;
+}
+.sheet-body:empty {
+  display: none;
+}
+.sheet-under {
+  margin: calc(-1 * var(--space-3)) 0 0;
+  color: var(--soft);
+}
+@media (min-width: 43.75em) {
+  .scrim[open] {
+    align-items: center;
+  }
+  .sheet {
+    border-radius: var(--radius-large);
+  }
+}
+@media print {
+  dialog.scrim {
+    display: none !important;
+    visibility: hidden !important;
+  }
+}
+
+/* A sheet's title, and its way out at its foot */
+.sheet-title {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: 600;
+}
+/* A sheet's actions: one under the other on a phone, side by side at the end wider */
+.sheet-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+@media (min-width: 43.75em) {
+  .sheet-actions {
+    flex-direction: row-reverse;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+}
