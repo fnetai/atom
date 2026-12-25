@@ -529,4 +529,94 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       await p.close();
     }
   }, 60_000);
+
+  test("order reset in Columns (last column only) and Tiles", async () => {
+    if (!chrome) return;
+    const parentId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "col-order-parent", type: "atom.folder" } })).body.id as Id;
+    for (let i = 1; i <= 30; i++) {
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: parentId, doc: { name: `P${String(i).padStart(2, "0")}.md`, type: "atom.file.markdown", text: "p\n" } });
+    }
+    const childId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: parentId, doc: { name: "ZChild", type: "atom.folder" } })).body.id as Id;
+    for (let i = 1; i <= 40; i++) {
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: childId, doc: { name: `Z${String(i).padStart(2, "0")}.md`, type: "atom.file.markdown", text: "z\n" } });
+    }
+
+    const p = await openChrome(chrome);
+    try {
+      await resize(p, 1280, 800, false);
+      await browserSignIn(p, ADMIN);
+      await goLive(p, `${origin}/atoms/${childId}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Columns"]'))`), Boolean, 5000, "Columns toggle");
+      await p.evaluate(`document.querySelector('button[aria-label="Columns"]').click()`);
+      await waitFor(
+        () => p.evaluate<boolean>(`document.querySelectorAll('.columns .column').length >= 3`),
+        Boolean,
+        5000,
+        "Columns showing parent and child",
+      );
+      await nextFrames(p, 3);
+      await p.evaluate(`(() => {
+        const cols = document.querySelectorAll('.columns .column');
+        const parentCol = cols[cols.length - 2];
+        const childCol = cols[cols.length - 1];
+        parentCol.scrollTop = 400;
+        parentCol.dispatchEvent(new Event("scroll"));
+        childCol.scrollTop = 600;
+        childCol.dispatchEvent(new Event("scroll"));
+      })()`);
+      await nextFrames(p, 2);
+      const beforeCols = await p.evaluate<{ parentTop: number; childTop: number }>(`(() => {
+        const cols = document.querySelectorAll('.columns .column');
+        return { parentTop: cols[cols.length - 2].scrollTop, childTop: cols[cols.length - 1].scrollTop };
+      })()`);
+      expect(beforeCols.parentTop).toBeGreaterThan(200);
+      expect(beforeCols.childTop).toBeGreaterThan(400);
+
+      // Change order via More menu -> last column resets to 0, parent column keeps its scroll position.
+      await p.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet button, .sheet .row')].find(r => r.textContent?.includes("Last changed")))`), Boolean, 5000, "Columns Last changed option");
+      await p.evaluate(`[...document.querySelectorAll('.sheet button, .sheet .row')].find(r => r.textContent?.includes("Last changed")).click()`);
+      await waitFor(
+        () => p.evaluate<boolean>(`(() => {
+          const cols = document.querySelectorAll('.columns .column');
+          return cols[cols.length - 1]?.scrollTop === 0 && cols[cols.length - 1]?.querySelector('.col-vlist') !== null;
+        })()`),
+        Boolean,
+        5000,
+        "last column reset to 0 after order change",
+      );
+      const afterCols = await p.evaluate<{ childTop: number; zInView: boolean }>(`(() => {
+        const cols = document.querySelectorAll('.columns .column');
+        const pCol = cols[cols.length - 2];
+        const pRect = pCol.getBoundingClientRect();
+        const zRow = pCol.querySelector('[data-col-id="${childId}"]');
+        const zRect = zRow?.getBoundingClientRect() ?? null;
+        return {
+          childTop: cols[cols.length - 1].scrollTop,
+          zInView: zRect !== null && zRect.top >= pRect.top - 1 && zRect.bottom <= pRect.bottom + 1,
+        };
+      })()`);
+      expect(afterCols.childTop).toBe(0);
+      expect(afterCols.zInView).toBe(true);
+
+      // Tiles: scroll down and change order -> pane resets to 0.
+      await p.evaluate(`document.querySelector('button[aria-label="Tiles"]').click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.atoms-tiles-pane [data-tile-id]'))`), Boolean, 5000, "Tiles rendered");
+      await p.evaluate(`(() => {
+        const pane = document.querySelector('.atoms-tiles-pane');
+        pane.scrollTop = 500;
+        pane.dispatchEvent(new Event("scroll"));
+      })()`);
+      await nextFrames(p, 2);
+      expect(await p.evaluate<number>(`document.querySelector('.atoms-tiles-pane').scrollTop`)).toBeGreaterThan(200);
+      await p.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet button, .sheet .row')].find(r => r.textContent?.includes("Order by Name")))`), Boolean, 5000, "Tiles Order by Name option");
+      await p.evaluate(`[...document.querySelectorAll('.sheet button, .sheet .row')].find(r => r.textContent?.includes("Order by Name")).click()`);
+      await waitFor(() => p.evaluate<number>(`document.querySelector('.atoms-tiles-pane')?.scrollTop ?? -1`), t => t === 0, 5000, "Tiles reset to 0 on order change");
+      expect(await p.evaluate<number>(`document.querySelector('.atoms-tiles-pane').scrollTop`)).toBe(0);
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${parentId}`);
+      await p.close();
+    }
+  }, 60_000);
 });

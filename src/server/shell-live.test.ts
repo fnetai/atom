@@ -1704,4 +1704,207 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p5.close();
     }
   }, 90_000);
+
+  test("LV7: My Atoms after Home, quiet 403/404 recovery on return without closing choice/read frame, moved chosen file, and edit frame when folder is removed", async () => {
+    const p6 = await openChrome(chrome!);
+    const homeAdded = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "HomeSeed.md", type: "atom.file.markdown", text: "seed\n" } })).body.id as Id;
+    const caseTop = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "case790-top", type: "atom.folder" } })).body.id as Id;
+    const moveDst = (await adminAsk("POST", "/api/v1/atoms", { parent_id: caseTop, doc: { name: "MoveDst", type: "atom.folder" } })).body.id as Id;
+    const movedFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: caseTop, doc: { name: "MoveMe.md", type: "atom.file.markdown", text: "mv\n" } })).body.id as Id;
+    const stayFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: caseTop, doc: { name: "StayHere.md", type: "atom.file.markdown", text: "st\n" } })).body.id as Id;
+    const editFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: caseTop, doc: { name: "EditBox", type: "atom.folder" } })).body.id as Id;
+    const editFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: editFolder, doc: { name: "Typed.md", type: "atom.file.markdown", text: "initial\n" } })).body.id as Id;
+    const editFolder2 = (await adminAsk("POST", "/api/v1/atoms", { parent_id: caseTop, doc: { name: "EditBox2", type: "atom.folder" } })).body.id as Id;
+    const editFile2 = (await adminAsk("POST", "/api/v1/atoms", { parent_id: editFolder2, doc: { name: "Typed2.md", type: "atom.file.markdown", text: "initial2\n" } })).body.id as Id;
+    const errRecFolder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: caseTop, doc: { name: "ErrRecBox", type: "atom.folder" } })).body.id as Id;
+    const errRecFile = (await adminAsk("POST", "/api/v1/atoms", { parent_id: errRecFolder, doc: { name: "ReadKeep.md", type: "atom.file.markdown", text: "keep read\n" } })).body.id as Id;
+
+    let addedOnHome: Id | null = null;
+    try {
+      await p6.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__origFetch = window.fetch.bind(window);
+          window.__errRecStatus = 0;
+          const RealWS = window.WebSocket;
+          window.__wsList = [];
+          window.WebSocket = class extends RealWS {
+            constructor(url, protocols) {
+              super(url, protocols);
+              window.__wsList.push(this);
+            }
+          };
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (window.__errRecStatus && url.includes("/api/v1/atoms/${errRecFolder}/children")) {
+              const st = window.__errRecStatus;
+              return new Response(JSON.stringify({ error: st === 403 ? "permission.denied" : "atom.missing" }), { status: st, headers: { "content-type": "application/json" } });
+            }
+            return window.__origFetch(input, init);
+          };
+        })()`,
+      });
+      await resize(p6, 1280, 800, false);
+      await browserSignIn(p6, ADMIN);
+
+      // 1. Atoms (My Atoms) -> Home (still watches me.directory!) -> add file -> back to Atoms.
+      await goLive(p6, `${origin}/atoms/${rootDir}`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
+      await p6.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      await waitFor(() => p6.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("HomeSeed.md") === true`), Boolean, 5000, "HomeSeed shown in My Atoms");
+      await p6.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Home").click()`);
+      await waitFor(() => p6.evaluate<boolean>(`location.pathname === "/"`), Boolean, 5000, "Home opened");
+      addedOnHome = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "AddedOnHome.md", type: "atom.file.markdown", text: "home\n" } })).body.id as Id;
+      // timer-wait: let the 100 ms server notice arrive on Home (where Atoms' listener drops it) before returning
+      await Bun.sleep(450);
+      await p6.evaluate(`history.back();`);
+      await waitFor(
+        () => p6.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("AddedOnHome.md") === true`),
+        Boolean,
+        5000,
+        "AddedOnHome.md appears after Home and back",
+      );
+
+      // 2. 403 on ErrRecBox refresh does NOT close choice or reading frame; returning from Sites after recovery
+      //    clears the failed row via quiet refresh (without collapsing/re-expanding).
+      await goLive(p6, `${origin}/atoms/${errRecFolder}`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${errRecFile}"]'))`), Boolean, 5000, "ReadKeep.md shown");
+      await p6.evaluate(`document.querySelector('[data-tree-id="${errRecFile}"]').click()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`), Boolean, 5000, "ReadKeep reading frame open");
+      await p6.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before 403 return");
+      await p6.evaluate(`window.__errRecStatus = 403; history.back();`);
+      await waitFor(
+        () => p6.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("You can’t see inside") === true`),
+        Boolean,
+        5000,
+        "ErrRecBox shows 403 calm row",
+      );
+      expect(await p6.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`)).toBe(true);
+      expect(await p6.evaluate<string | null>(`history.state?.chosen ?? null`)).toBe(errRecFile);
+      // Recover on return from Sites without collapsing/re-expanding.
+      await p6.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before quiet recovery");
+      await p6.evaluate(`window.__errRecStatus = 0; history.back();`);
+      await waitFor(
+        () =>
+          p6.evaluate<boolean>(
+            `document.querySelector(".explorer-tree")?.textContent?.includes("You can’t see inside") === false && document.querySelector(".explorer-tree")?.textContent?.includes("ReadKeep.md") === true`,
+          ),
+        Boolean,
+        5000,
+        "quiet refresh clears 403 row on return from Sites",
+      );
+
+      // 3. Chosen file MOVED while away says “MoveMe.md” is now in another folder. (not "no longer available").
+      await goLive(p6, `${origin}/atoms/${caseTop}`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${movedFile}"]'))`), Boolean, 5000, "MoveMe.md shown");
+      await p6.evaluate(`document.querySelector('[data-tree-id="${movedFile}"]').click()`);
+      await waitFor(() => p6.evaluate<boolean>(`document.querySelector('[data-tree-id="${movedFile}"]')?.classList.contains("selected") === true`), Boolean, 5000, "MoveMe.md selected");
+      await p6.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before moving chosen file");
+      expect((await adminAsk("POST", `/api/v1/atoms/${movedFile}/move`, { parent_id: moveDst })).status).toBe(200);
+      await p6.evaluate(`history.back();`);
+      await waitFor(
+        () => p6.evaluate<string>(`(document.querySelector(".banner.info .banner-text")?.textContent ?? "").replace(/[\\u2068\\u2069]/g, "")`),
+        t => t === "“MoveMe.md” is now in another folder.",
+        5000,
+        "moved notice shown when chosen file moved while away",
+      );
+      expect(await p6.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("StayHere.md") === true`)).toBe(true);
+
+      // 4. Edit frame with typed text stays when its FOLDER is removed live AND on return (reconnect reset).
+      const evalInFrame = async <T>(expression: string): Promise<T> => {
+        const shownSrc = await p6.evaluate<string | null>(`document.querySelector("iframe.app-frame")?.src ?? null`);
+        if (!shownSrc) throw new Error("No shown iframe.app-frame");
+        const { targetInfos } = (await p6.send("Target.getTargets")) as {
+          targetInfos: Array<{ targetId: string; type: string; url: string }>;
+        };
+        const target = targetInfos.find(t => t.type === "iframe" && t.url === shownSrc);
+        if (target) {
+          const { sessionId } = (await p6.send("Target.attachToTarget", { targetId: target.targetId, flatten: true })) as { sessionId: string };
+          try {
+            const res = (await p6.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId)) as {
+              result?: { value: T };
+              exceptionDetails?: { text: string; exception?: { description?: string } };
+            };
+            if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
+            return res.result!.value;
+          } finally {
+            await p6.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+          }
+        }
+        const tree = (await p6.send("Page.getFrameTree")) as {
+          frameTree: { childFrames?: Array<{ frame: { id: string; url: string } }> };
+        };
+        const frame = (tree.frameTree.childFrames ?? []).find(f => f.frame.url === shownSrc);
+        if (!frame) throw new Error("No iframe found");
+        const world = (await p6.send("Page.createIsolatedWorld", { frameId: frame.frame.id, worldName: "probe", grantUniveralAccess: false })) as {
+          executionContextId: number;
+        };
+        const res = (await p6.send("Runtime.evaluate", { contextId: world.executionContextId, expression, returnByValue: true, awaitPromise: true })) as {
+          result?: { value: T };
+          exceptionDetails?: { text: string; exception?: { description?: string } };
+        };
+        if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
+        return res.result!.value;
+      };
+
+      const openEditAndType = async (folderIdToOpen: Id, fileIdToOpen: Id, markerText: string) => {
+        await goLive(p6, `${origin}/atoms/${folderIdToOpen}`);
+        await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${fileIdToOpen}"]'))`), Boolean, 5000, `file ${fileIdToOpen} shown`);
+        await p6.evaluate(`document.querySelector('[data-tree-id="${fileIdToOpen}"]').click()`);
+        await waitFor(() => p6.evaluate<boolean>(`Boolean([...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit button ready");
+        await p6.evaluate(`[...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit").click()`);
+        await waitFor(() => p6.evaluate<boolean>(`Boolean([...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Done")) && Boolean(document.querySelector("iframe.app-frame"))`), Boolean, 5000, "Edit frame open");
+        await waitFor(() => evalInFrame<boolean>(`Boolean(document.querySelector(".cm-content"))`), Boolean, 5000, "CodeMirror ready in edit frame");
+        await p6.evaluate(`document.querySelector("iframe.app-frame")?.focus()`);
+        await evalInFrame(`(() => {
+          const content = document.querySelector(".cm-content");
+          content.focus();
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(content);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        })()`);
+        await p6.send("Input.insertText", { text: markerText });
+        await waitFor(() => evalInFrame<string>(`document.querySelector(".cm-content")?.textContent ?? ""`), t => t.includes(markerText), 5000, "typed text present in editor");
+      };
+
+      // 4a. Live folder removal while editing keeps edit frame, URL, warning banner, and typed text intact.
+      await openEditAndType(editFolder, editFile, "UNSAVED_KEEP_TEXT_LIVE");
+      expect((await adminAsk("DELETE", `/api/v1/atoms/${editFolder}`)).status).toBe(200);
+      await waitFor(
+        () => p6.evaluate<string>(`document.querySelector(".banner.failure .banner-text")?.textContent ?? ""`),
+        t => t.includes("Copy your text before leaving"),
+        5000,
+        "edit warning banner after live folder removal",
+      );
+      expect(await p6.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`)).toBe(true);
+      expect(await p6.evaluate<string>(`location.pathname`)).toBe(`/atoms/${editFolder}`);
+      expect(await evalInFrame<string>(`document.querySelector(".cm-content")?.textContent ?? ""`)).toContain("UNSAVED_KEEP_TEXT_LIVE");
+
+      // 4b. Return / reconnect reset after folder was deleted while disconnected keeps edit frame, URL, warning banner, and typed text intact.
+      await openEditAndType(editFolder2, editFile2, "UNSAVED_KEEP_TEXT_RETURN");
+      const watchBeforeReconnect = atom!.watch.watchCount;
+      await p6.evaluate(`window.__wsList.at(-1)?.close();`);
+      expect((await adminAsk("DELETE", `/api/v1/atoms/${editFolder2}`)).status).toBe(200);
+      await p6.evaluate(`window.dispatchEvent(new Event("online"));`);
+      await waitFor(async () => atom!.watch.watchCount, n => n > watchBeforeReconnect, 5000, "live watch reconnected after folder deletion");
+      await waitFor(
+        () => p6.evaluate<string>(`document.querySelector(".banner.failure .banner-text")?.textContent ?? ""`),
+        t => t.includes("Copy your text before leaving"),
+        5000,
+        "edit warning banner after reconnect folder removal",
+      );
+      expect(await p6.evaluate<string>(`location.pathname`)).toBe(`/atoms/${editFolder2}`);
+      expect(await p6.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`)).toBe(true);
+      expect(await evalInFrame<string>(`document.querySelector(".cm-content")?.textContent ?? ""`)).toContain("UNSAVED_KEEP_TEXT_RETURN");
+    } finally {
+      if (addedOnHome !== null) await adminAsk("DELETE", `/api/v1/atoms/${addedOnHome}`);
+      await adminAsk("DELETE", `/api/v1/atoms/${homeAdded}`);
+      await adminAsk("DELETE", `/api/v1/atoms/${caseTop}`);
+      await p6.close();
+    }
+  }, 90_000);
 });

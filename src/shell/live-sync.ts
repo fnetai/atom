@@ -118,7 +118,8 @@ export function refreshWay(who: string): void {
       stepUpFromGone({ place: "atoms", id: parent.id }, gonePaths, VIEW_GONE, res.found);
     } else {
       await firstLevel(true);
-      if (me.value?.id !== who || place.value !== "atoms" || way.value.at(-1)?.id !== targetId) return;
+      if (off() || way.value.at(-1)?.id !== targetId) return;
+      if (keepEdit()) return;
       const fallbackWay = mineOnly.value && levels.value?.mine ? [levels.value.mine] : [];
       stepUpFromGone({ place: "atoms", id: null }, gonePaths, VIEW_GONE, fallbackWay);
     }
