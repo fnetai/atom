@@ -131,9 +131,9 @@ afterAll(async () => {
 async function openViewer(): Promise<void> {
   expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Open in Viewer")`)).toBe(true);
   expect(await page!.press("Open in Viewer")).toBe(true);
-  await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
-  if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) {
-    await page!.until(`(() => { const b = [...document.querySelectorAll(".consent-actions button")].find(x => x.textContent?.trim() === "Allow"); return b && !b.disabled; })()`);
+  await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-title")`);
+  if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-title")`)) {
+    await page!.until(`(() => { const b = [...document.querySelectorAll("dialog[open] .sheet-actions button")].find(x => x.textContent?.trim() === "Allow"); return b && !b.disabled; })()`);
     expect(await page!.press("Allow")).toBe(true);
   }
   expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
@@ -386,9 +386,9 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       await page!.until(`(document.querySelector(".phone-read") && document.querySelector("iframe.app-frame")) || document.querySelector(".explorer-unconsented button") || document.querySelector(".app-view")`);
       if (await page!.evaluate<boolean>(`!!document.querySelector(".explorer-unconsented button")`)) {
         await page!.evaluate(`document.querySelector(".explorer-unconsented button").click()`);
-        await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
-        if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) {
-          await page!.until(`(() => { const b = [...document.querySelectorAll(".consent-actions button")].find(x => x.textContent?.trim() === "Allow"); return b && !b.disabled; })()`);
+        await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-title")`);
+        if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-title")`)) {
+          await page!.until(`(() => { const b = [...document.querySelectorAll("dialog[open] .sheet-actions button")].find(x => x.textContent?.trim() === "Allow"); return b && !b.disabled; })()`);
           expect(await page!.press("Allow")).toBe(true);
           expect(await page!.until(`window.__keptOk === true || (window.__keptOk = "wait", fetch("/api/v1/me/apps").then(r => r.json()).then(d => { window.__keptOk = d.consents.length > 0; }), false)`)).toBe(true);
           await page!.evaluate(`delete window.__keptOk`);

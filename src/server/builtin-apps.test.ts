@@ -1732,7 +1732,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     await page.go(`${atom.origin}/atoms/${atomId}`);
     // #297 (SH10, FL14): direct file link opens straight into the Open reading surface with verified built-in editor (no consent sheet).
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
-    expect(await page.evaluate<boolean>(`!document.querySelector(".consent-actions")`)).toBe(true);
+    expect(await page.evaluate<boolean>(`!document.querySelector(".consent-title")`)).toBe(true);
     if (enterEdit) {
       const readSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
       expect(await page.until(`[...document.querySelectorAll(".explorer-action-btn, .top-bar button, .phone-edit-pill")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);

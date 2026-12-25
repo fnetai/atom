@@ -811,7 +811,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     }
   }, 35_000);
 
-  test("LV7 SH11 SH13 SH16 open app frame updates in place without reloading, closes on revocation or atom removal, and Consent sheet updates or closes on grant expansion", async () => {
+  test("LV7 SH11 SH13 SH16 open app frame updates in place without reloading, closes on revocation or atom removal, and Consent sheet updates in place on grant expansion", async () => {
     const user = await makeTestUser("lv7-apps");
     const p = await openTrackedPage();
     try {
@@ -851,7 +851,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     expect((await adminAsk("PATCH", `/api/v1/atoms/${doc}`, { doc: { name: "app-doc-2", type: "atom" }, version: cur.version })).status).toBe(200);
     await waitFor(() => p.evaluate<string>(`document.querySelector('.consent-title')?.textContent ?? ""`), t => t.includes("app-doc-2"), 5000, "consent title updated live");
 
-    // 2. Expand app grants while Consent sheet is open -> stays open in place, says "It now asks for more.", and guards Allow for 500 ms!
+    // 2. Expand app grants while Consent sheet is open -> stays open in place, says "It now also asks to remove things in it.", and guards Allow for 500 ms!
     expect(
       (
         await adminAsk("PUT", "/api/v1/registry/@live/sheet-app/1.0.0/app", {
@@ -863,16 +863,16 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       ).status,
     ).toBe(200);
     await waitFor(
-      () => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title') && document.body.textContent.includes("It now asks for more."))`),
+      () => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title') && document.body.textContent.includes("It now also asks to remove things in it."))`),
       Boolean,
       5000,
       "consent updated in place on grant expansion",
     );
-    expect(await p.evaluate<boolean>(`Boolean(([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow"))?.disabled)`)).toBe(true);
+    expect(await p.evaluate<boolean>(`Boolean(([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow"))?.disabled)`)).toBe(true);
 
     // 3. Once the 500 ms guard lifts, grant consent -> app opens in sandboxed iframe!
     await waitFor(
-      () => p.evaluate<boolean>(`Boolean(([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow")) && !([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow")).disabled)`),
+      () => p.evaluate<boolean>(`Boolean(([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")) && !([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")).disabled)`),
       Boolean,
       3000,
       "Allow button enabled after 500 ms guard",
@@ -896,7 +896,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       document.addEventListener('load', window.__iframeLoadListener, true);
       window.addEventListener('message', window.__iframeMsgListener);
     })()`);
-    await p.evaluate(`([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow"))?.click()`);
+    await p.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow"))?.click()`);
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 5000, "app frame open");
     await waitFor(() => p.evaluate<boolean>(`window.__iframeFrameLoads >= 1 && window.__iframeReady`), Boolean, 5000, "app frame page loaded and ready");
 
@@ -956,31 +956,31 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       more?.click();
     })()`);
     await waitFor(
-      () => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame') || document.querySelector('.consent-actions') || [...document.querySelectorAll('.sheet .row-title')].find(e => e.textContent === "Sheet app"))`),
+      () => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame') || document.querySelector('.consent-title') || [...document.querySelectorAll('.sheet .row-title')].find(e => e.textContent === "Sheet app"))`),
       Boolean,
       4000,
       "re-open frame, consent, or Open with",
     );
     await p.evaluate(`(() => {
-      if (!document.querySelector('iframe.app-frame') && !document.querySelector('.consent-actions')) {
+      if (!document.querySelector('iframe.app-frame') && !document.querySelector('.consent-title')) {
         ([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Sheet app")))?.click();
       }
     })()`);
     await waitFor(
-      () => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame') || document.querySelector('.consent-actions'))`),
+      () => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame') || document.querySelector('.consent-title'))`),
       Boolean,
       4000,
-      "re-open frame or consent actions",
+      "re-open frame or consent sheet",
     );
     await waitFor(
-      () => p.evaluate<boolean>(`Boolean(([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow")) && !([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow")).disabled)`),
+      () => p.evaluate<boolean>(`Boolean(([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")) && !([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")).disabled)`),
       Boolean,
       3000,
       "re-open Allow button enabled",
     );
     await p.evaluate(`(() => {
-      if (document.querySelector('.consent-actions')) {
-        ([...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow"))?.click();
+      if (document.querySelector('.consent-title')) {
+        ([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow"))?.click();
       }
     })()`);
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 5000, "app frame reopened");
@@ -1539,7 +1539,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         (exact || btns.find(b => b.textContent?.includes("Open with"))).click();
       })()`);
       await waitFor(
-        () => page.evaluate<boolean>(`Boolean(document.querySelector('.consent-actions') || document.querySelector('.app-view') || [...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Note pad")))`),
+        () => page.evaluate<boolean>(`Boolean(document.querySelector('.consent-title') || document.querySelector('.app-view') || [...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Note pad")))`),
         Boolean,
         5000,
         "consent, Open with sheet, or standalone app",
@@ -1549,19 +1549,19 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         if (row) row.click();
       })()`);
       await waitFor(
-        () => page.evaluate<boolean>(`Boolean(document.querySelector('.consent-actions') || document.querySelector('.app-view'))`),
+        () => page.evaluate<boolean>(`Boolean(document.querySelector('.consent-title') || document.querySelector('.app-view'))`),
         Boolean,
         5000,
         "consent or standalone app view",
       );
       await waitFor(
-        () => page.evaluate<boolean>(`Boolean(document.querySelector('.app-view') || [...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow" && !b.disabled))`),
+        () => page.evaluate<boolean>(`Boolean(document.querySelector('.app-view') || [...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled))`),
         Boolean,
         5000,
         "Allow enabled or standalone app view",
       );
       await page.evaluate(`(() => {
-        const allow = [...document.querySelectorAll('.consent-actions button')].find(b => b.textContent === "Allow");
+        const allow = [...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow");
         if (allow) allow.click();
       })()`);
       await waitFor(() => page.evaluate<boolean>(`Boolean(document.querySelector('.app-view'))`), Boolean, 5000, "standalone app opened over Atoms");

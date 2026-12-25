@@ -329,9 +329,9 @@ const WATCH_MOVES = `(() => {
 })()`;
 
 const consented = async () => {
-  await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
-  if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) {
-    await page!.until(`(() => { const b = [...document.querySelectorAll(".consent-actions button")].find(x => x.textContent?.trim() === "Allow"); return b && !b.disabled; })()`);
+  await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-title")`);
+  if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-title")`)) {
+    await page!.until(`(() => { const b = [...document.querySelectorAll("dialog[open] .sheet-actions button")].find(x => x.textContent?.trim() === "Allow"); return b && !b.disabled; })()`);
     expect(await page!.press("Allow")).toBe(true);
   }
   expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
