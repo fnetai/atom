@@ -249,6 +249,15 @@ describe("pending consent and keep flow (SH13, SH14, SH15, LV7, MK11)", () => {
     expect((await apiReq("POST", "/api/v1/apps/leave", { cookie: tab2.cookie, guard: tab2.guard, body: { frame: t2.body.frame } })).status).toBe(200);
     expect((await consentsOf(adminCookie, appTwo)).length).toBe(1);
     expect((await adminAsk("POST", `/api/v1/apps/${appTwo}/open`, { atom: doc, mode: "read" })).status).toBe(200);
+
+    // 11. Place removed / unreadable between open and keep -> keep clears pending, writes NO consent.
+    const goneDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folderA, doc: { name: "doc-gone", type: "atom" } })).body.id as Id;
+    const appGone = await publishOutsideApp("@cs", "gone-place", "1.0.0", ["atom.get", "atom.edit"]);
+    const tg = await adminAsk("POST", `/api/v1/apps/${appGone}/open`, { atom: goneDoc, mode: "read", consent: goneDoc, grants: ["atom.get", "atom.edit"] });
+    expect(tg.status).toBe(200);
+    expect((await adminAsk("DELETE", `/api/v1/atoms/${goneDoc}`)).status).toBe(200);
+    expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: tg.body.frame })).status).toBe(200);
+    expect(await consentsOf(adminCookie, appGone)).toEqual([]);
   }, 30_000);
 
   test("Chrome: refusal before/during/after lost answer, post-unconsented 429/500/0, 500 ms guard, live parent move, stationary buttons, banner inset, busy Delete sheet", async () => {
@@ -398,12 +407,21 @@ describe("pending consent and keep flow (SH13, SH14, SH15, LV7, MK11)", () => {
     expect(await consentsOf(adminCookie, appId)).toEqual([]);
 
     // 5. Post-app.unconsented list failing with 429, 500, and 0 stops with failure Banner (never re-asks with old grants).
-    for (const status of [429, 500, 0]) {
+    for (const [status, want] of [
+      [429, "Too many live connections are open right now. Wait a moment, then try again."],
+      [500, "Something went wrong in avioos. Try again; if it goes on, look at avioos's log."],
+      [0, "avioos can’t be reached. Check your connection, then try again."],
+    ] as const) {
       await waitAllowEnabled();
       await p.evaluate(`window.__postUnconsentedStatus = null; window.__armPostUnconsented = ${status}; ([...document.querySelectorAll('.consent-actions button')].find(x => x.textContent === "Allow")).click();`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.sheet-body .banner.failure'))`), Boolean, 5000, `failure Banner on post-unconsented ${status}`);
+      await waitFor(
+        () => p.evaluate<string>(`document.querySelector('.sheet-body .banner.failure .banner-text')?.textContent ?? document.querySelector('.sheet-body .banner.failure')?.textContent ?? ""`),
+        t => t.includes(want),
+        5000,
+        `failure Banner on post-unconsented ${status}`,
+      );
       expect(await consentsOf(adminCookie, appId)).toEqual([]);
-      // Ensure error text is cleared / re-armed for next status.
+      // Ensure sheet stays open with the failure banner rather than re-asking with old grants.
       expect(await p.evaluate<boolean>(`Boolean(document.querySelector('.consent-actions'))`)).toBe(true);
     }
 
