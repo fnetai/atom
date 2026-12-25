@@ -582,4 +582,49 @@ describe("pending consent and keep flow (SH13, SH14, SH15, LV7, MK11)", () => {
     }
     expect(await consentsOf(adminCookie, appSignOut)).toEqual([]);
   }, 60_000);
+
+  test("Chrome: consent for a file directly in My Atoms labels the parent My Atoms (never a raw id)", async () => {
+    const typesRoot = (await atom!.kernel.byUrn("types"))!.id;
+    expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRoot, doc: { name: "cs.rootfile", type: "atom.type" } })).status).toBe(201);
+    const rootDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "in-my-atoms", type: "cs.rootfile" } })).body.id as Id;
+    await publishOutsideApp("@cs", "my-atoms-app", "1.0.0", ["atom.get"], ["atom.get"], ["cs.rootfile"]);
+    const p = await openChrome(chrome!);
+    try {
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/atoms/${adminDir}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${rootDoc}"]'))`), Boolean, 5000, "in-my-atoms listed");
+      await p.evaluate(`document.querySelector('[data-live-id="${rootDoc}"]')?.click()`);
+      await waitFor(
+        () => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button') || [...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open with") || b.textContent?.includes("Open in")))`),
+        Boolean,
+        5000,
+        "Open button for My atoms app",
+      );
+      const direct = await p.evaluate<boolean>(`(() => {
+        const un = document.querySelector('.explorer-unconsented button');
+        if (un) { un.click(); return true; }
+        const b = [...document.querySelectorAll('.inspector button')].find(x => x.textContent === "Open in My atoms app");
+        if (b) { b.click(); return true; }
+        ([...document.querySelectorAll('.inspector button')].find(x => x.textContent?.includes("Open with")))?.click();
+        return false;
+      })()`);
+      if (!direct) {
+        await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("My atoms app")))`), Boolean, 4000, "My atoms app row");
+        await p.evaluate(`([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("My atoms app")))?.click()`);
+      }
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-folder-note'))`), Boolean, 4000, "consent folder note visible");
+      const info = await p.evaluate<{ note: string; btn: string }>(`({
+        note: document.querySelector('.consent-folder-note')?.textContent ?? "",
+        btn: [...document.querySelectorAll('.consent-actions button')][1]?.textContent ?? "",
+      })`);
+      expect(info.note).toBe("Allowing in “My Atoms” covers everything in that folder, now and later.");
+      expect(info.btn).toBe("Allow in “My Atoms”");
+      expect(info.note).not.toContain(adminDir);
+      expect(info.btn).not.toContain(adminDir);
+    } finally {
+      await p.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${rootDoc}`);
+    }
+  }, 60_000);
 });

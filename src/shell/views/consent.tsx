@@ -2,6 +2,7 @@
 // not at all. It is the shell's, never the app's frame's.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { nameOf } from "../names";
 import { cancelOpenings, openIn } from "../opening";
 import { asking, type App, type AtomSeen, type OpenMode } from "../state";
 import { Banner, Button } from "../ui/components";
@@ -101,13 +102,15 @@ export function Consent({
           ? "This item moved. Review where to allow access."
           : null;
 
+  const parentLabel = parent ? nameOf(parent) : "";
+
   return (
     <Sheet title={`Let ${asWords(app.name)} into ${atom.name}?`} focus="cancel" onClose={close}>
       <h2 class="consent-title">{`Let ${app.scope}/${app.name} ${app.version} into “${atom.name}”?`}</h2>
       {changedText ? <Banner tone="info">{changedText}</Banner> : null}
       <p class="consent-copy">{`It may ${app.grants.map(grant => IN_WORDS[grant] ?? grant).join(", ")}, and reach what lies below it.`}</p>
       {parent ? (
-        <p class="consent-copy consent-folder-note">{`Allowing in “${parent.name}” covers everything in that folder, now and later.`}</p>
+        <p class="consent-copy consent-folder-note">{`Allowing in “${parentLabel}” covers everything in that folder, now and later.`}</p>
       ) : null}
       <div class="consent-actions">
         <Button busy={busy === "atom"} disabled={guarded || (busy !== null && busy !== "atom")} onClick={allow(atom.id, "atom")}>
@@ -120,7 +123,7 @@ export function Consent({
             disabled={guarded || (busy !== null && busy !== "parent")}
             onClick={allow(parent.id, "parent")}
           >
-            {`Allow in “${parent.name}”`}
+            {`Allow in “${parentLabel}”`}
           </Button>
         ) : null}
         <Button kind="quiet" cancel onClick={close}>
