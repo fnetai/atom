@@ -1554,6 +1554,9 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
           if (staleAtStart) {
             movedNote = movedElsewhere(asShown(nameOf(check.data)));
           }
+        } else if (check.status !== 403 && check.status !== 404) {
+          // Only 403/404 confirms the chosen file is gone; transient network/5xx errors leave the choice alone.
+          return;
         }
       }
 

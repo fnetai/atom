@@ -533,8 +533,13 @@ describe("VirtualList scroll anchoring (LV6)", () => {
   test("order reset in Columns (last column only) and Tiles", async () => {
     if (!chrome) return;
     const parentId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: rootDir, doc: { name: "col-order-parent", type: "atom.folder" } })).body.id as Id;
-    for (let i = 1; i <= 30; i++) {
-      await adminAsk("POST", "/api/v1/atoms", { parent_id: parentId, doc: { name: `P${String(i).padStart(2, "0")}.md`, type: "atom.file.markdown", text: "p\n" } });
+    for (let start = 1; start <= 105; start += 15) {
+      await Promise.all(
+        Array.from({ length: Math.min(15, 106 - start) }, (_, j) => {
+          const idx = start + j;
+          return adminAsk("POST", "/api/v1/atoms", { parent_id: parentId, doc: { name: `P${String(idx).padStart(3, "0")}.md`, type: "atom.file.markdown", text: "p\n" } });
+        }),
+      );
     }
     const childId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: parentId, doc: { name: "ZChild", type: "atom.folder" } })).body.id as Id;
     for (let i = 1; i <= 40; i++) {
@@ -579,13 +584,18 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       await waitFor(
         () => p.evaluate<boolean>(`(() => {
           const cols = document.querySelectorAll('.columns .column');
-          return cols[cols.length - 1]?.scrollTop === 0 && cols[cols.length - 1]?.querySelector('.col-vlist') !== null;
+          const parentCol = cols[cols.length - 2];
+          return (
+            cols[cols.length - 1]?.scrollTop === 0 &&
+            cols[cols.length - 1]?.querySelector('.col-vlist') !== null &&
+            (parentCol?.textContent?.includes("P105.md") ?? false)
+          );
         })()`),
         Boolean,
         5000,
-        "last column reset to 0 after order change",
+        "last column reset to 0 and parent column loaded page 2 after order change",
       );
-      const afterCols = await p.evaluate<{ childTop: number; zInView: boolean }>(`(() => {
+      const afterCols = await p.evaluate<{ childTop: number; zInView: boolean; parentHasP105: boolean }>(`(() => {
         const cols = document.querySelectorAll('.columns .column');
         const pCol = cols[cols.length - 2];
         const pRect = pCol.getBoundingClientRect();
@@ -594,10 +604,12 @@ describe("VirtualList scroll anchoring (LV6)", () => {
         return {
           childTop: cols[cols.length - 1].scrollTop,
           zInView: zRect !== null && zRect.top >= pRect.top - 1 && zRect.bottom <= pRect.bottom + 1,
+          parentHasP105: pCol.textContent?.includes("P105.md") ?? false,
         };
       })()`);
       expect(afterCols.childTop).toBe(0);
       expect(afterCols.zInView).toBe(true);
+      expect(afterCols.parentHasP105).toBe(true);
 
       // Tiles: scroll down and change order -> pane resets to 0.
       await p.evaluate(`document.querySelector('button[aria-label="Tiles"]').click()`);

@@ -1080,6 +1080,9 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         source: `(() => {
           const OrigWS = window.WebSocket;
           window.__lastWatchAtoms = null;
+          window.__changedCount = {};
+          window.__resets = 0;
+          window.__wsCloses = [];
           window.WebSocket = class extends OrigWS {
             constructor(url, protocols) {
               super(url, protocols);
@@ -1091,6 +1094,18 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
                 } catch {}
                 return origSend(data);
               };
+              this.addEventListener("message", ev => {
+                try {
+                  const m = JSON.parse(String(ev.data));
+                  if (m && m.kind === "reset") window.__resets++;
+                  if (m && m.kind === "changed" && Array.isArray(m.atoms)) {
+                    for (const id of m.atoms) window.__changedCount[id] = (window.__changedCount[id] || 0) + 1;
+                  }
+                } catch {}
+              });
+              this.addEventListener("close", ev => {
+                window.__wsCloses.push({ code: ev.code, reason: ev.reason });
+              });
             }
           };
         })()`,
@@ -1251,10 +1266,19 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(probeA)}]`)).toBe(1);
 
       // 4a. Mid-load collapse -> release while collapsed (1 read) -> reopen (2 reads).
-      await p3.evaluate(`window.__midTarget = ${JSON.stringify(midFolder)}; window.__midHold = true; window.__midStripName = "MidNew.md"; window.__childrenHits[${JSON.stringify(midFolder)}] = 0; window.__midMaxConcurrent = 0;`);
+      const watchBeforeMid = atom!.watch.watchCount;
+      await p3.evaluate(`window.__midTarget = ${JSON.stringify(midFolder)}; window.__midHold = true; window.__midStripName = "MidNew.md"; window.__childrenHits[${JSON.stringify(midFolder)}] = 0; window.__midMaxConcurrent = 0; window.__changedCount[${JSON.stringify(midFolder)}] = 0;`);
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
       await waitFor(() => p3.evaluate<boolean>(`window.__midRelease !== null`), Boolean, 5000, "MidSkip initial fetch held");
+      await waitFor(
+        () => p3.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && window.__lastWatchAtoms.includes(${JSON.stringify(midFolder)})`),
+        Boolean,
+        5000,
+        "MidSkip in client watch",
+      );
+      await waitFor(async () => atom!.watch.watchCount, n => n > watchBeforeMid, 5000, "server acked MidSkip watch");
       await adminAsk("POST", "/api/v1/atoms", { parent_id: midFolder, doc: { name: "MidNew.md", type: "atom.file.markdown", text: "mn\n" } });
+      await waitFor(() => p3.evaluate<number>(`window.__changedCount[${JSON.stringify(midFolder)}] || 0`), n => n >= 1, 5000, "changed notice for MidNew.md received before collapse");
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidSkip")).querySelector(".tree-twisty").click()`);
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeB")).click()`);
       await p3.evaluate(`window.__midHold = false; window.__midRelease(); window.__midRelease = null;`);
@@ -1270,13 +1294,27 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       );
       await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
       expect(await p3.evaluate<number>(`window.__midMaxConcurrent`)).toBe(1);
-      expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midFolder)}]`)).toBe(2);
+      const midHits = await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midFolder)}]`);
+      if (midHits !== 2) {
+        const diag = await p3.evaluate<string>(`JSON.stringify({ changed: window.__changedCount[${JSON.stringify(midFolder)}] || 0, resets: window.__resets, closes: window.__wsCloses })`);
+        throw new Error(`MidSkip expected 2 reads, got ${midHits}; diag=${diag}`);
+      }
+      expect(midHits).toBe(2);
 
       // 4b. Reopen DURING a held load, leave it open, then release -> queued follow-up brings ReNew.md, 2 reads total.
-      await p3.evaluate(`window.__midTarget = ${JSON.stringify(midReopen)}; window.__midHold = true; window.__midStripName = "ReNew.md"; window.__childrenHits[${JSON.stringify(midReopen)}] = 0; window.__midMaxConcurrent = 0;`);
+      const watchBeforeReopen = atom!.watch.watchCount;
+      await p3.evaluate(`window.__midTarget = ${JSON.stringify(midReopen)}; window.__midHold = true; window.__midStripName = "ReNew.md"; window.__childrenHits[${JSON.stringify(midReopen)}] = 0; window.__midMaxConcurrent = 0; window.__changedCount[${JSON.stringify(midReopen)}] = 0;`);
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidReopen")).querySelector(".tree-twisty").click()`);
       await waitFor(() => p3.evaluate<boolean>(`window.__midRelease !== null`), Boolean, 5000, "MidReopen initial fetch held");
+      await waitFor(
+        () => p3.evaluate<boolean>(`Array.isArray(window.__lastWatchAtoms) && window.__lastWatchAtoms.includes(${JSON.stringify(midReopen)})`),
+        Boolean,
+        5000,
+        "MidReopen in client watch",
+      );
+      await waitFor(async () => atom!.watch.watchCount, n => n > watchBeforeReopen, 5000, "server acked MidReopen watch");
       await adminAsk("POST", "/api/v1/atoms", { parent_id: midReopen, doc: { name: "ReNew.md", type: "atom.file.markdown", text: "rn\n" } });
+      await waitFor(() => p3.evaluate<number>(`window.__changedCount[${JSON.stringify(midReopen)}] || 0`), n => n >= 1, 5000, "changed notice for ReNew.md received before collapse");
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("MidReopen")).querySelector(".tree-twisty").click()`);
       await p3.evaluate(`[...document.querySelectorAll(".explorer-tree [role='treeitem']")].find(r => r.textContent.includes("ProbeB")).click()`);
       await waitFor(
@@ -1296,7 +1334,12 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       );
       await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
       expect(await p3.evaluate<number>(`window.__midMaxConcurrent`)).toBe(1);
-      expect(await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midReopen)}]`)).toBe(2);
+      const reopenHits = await p3.evaluate<number>(`window.__childrenHits[${JSON.stringify(midReopen)}]`);
+      if (reopenHits !== 2) {
+        const diag = await p3.evaluate<string>(`JSON.stringify({ changed: window.__changedCount[${JSON.stringify(midReopen)}] || 0, resets: window.__resets, closes: window.__wsCloses })`);
+        throw new Error(`MidReopen expected 2 reads, got ${reopenHits}; diag=${diag}`);
+      }
+      expect(reopenHits).toBe(2);
 
       // 5. Return from Sites (flicker observer sits on `.main`, surviving unmount/remount).
       await p3.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
@@ -1739,6 +1782,15 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
               const st = window.__errRecStatus;
               return new Response(JSON.stringify({ error: st === 403 ? "permission.denied" : "atom.missing" }), { status: st, headers: { "content-type": "application/json" } });
             }
+            if (window.__checkStay500 && url.endsWith("/api/v1/atoms/${stayFile}")) {
+              return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+            }
+            if (window.__stripStayFromChildren && url.includes("/api/v1/atoms/${caseTop}/children")) {
+              const res = await window.__origFetch(input, init);
+              const data = await res.json();
+              data.atoms = (data.atoms || []).filter(a => a.id !== ${JSON.stringify(stayFile)});
+              return new Response(JSON.stringify(data), { status: res.status, headers: { "content-type": "application/json" } });
+            }
             return window.__origFetch(input, init);
           };
         })()`,
@@ -1764,12 +1816,16 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         "AddedOnHome.md appears after Home and back",
       );
 
-      // 2. 403 on ErrRecBox refresh does NOT close choice or reading frame; returning from Sites after recovery
-      //    clears the failed row via quiet refresh (without collapsing/re-expanding).
-      await goLive(p6, `${origin}/atoms/${errRecFolder}`);
+      // 2a. Expand ErrRecBox while standing in caseTop (StayHere.md selected, NOT ErrRecBox!):
+      //     403 clears rows, and returning from Sites after recovery clears the failed row SOLELY via
+      //     flushStaleFolders (atoms.tsx's standing-folder effect only touches caseTop).
+      await goLive(p6, `${origin}/atoms/${caseTop}`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${errRecFolder}"] .tree-twisty'))`), Boolean, 5000, "ErrRecBox visible under caseTop");
+      await p6.evaluate(`document.querySelector('[data-tree-id="${errRecFolder}"] .tree-twisty').click()`);
       await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${errRecFile}"]'))`), Boolean, 5000, "ReadKeep.md shown");
-      await p6.evaluate(`document.querySelector('[data-tree-id="${errRecFile}"]').click()`);
-      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`), Boolean, 5000, "ReadKeep reading frame open");
+      await p6.evaluate(`document.querySelector('[data-tree-id="${stayFile}"]').click()`);
+      await waitFor(() => p6.evaluate<string | null>(`history.state?.chosen ?? null`), id => id === stayFile, 5000, "StayHere.md chosen (standing in caseTop)");
+      expect(await p6.evaluate<string>(`location.pathname`)).toBe(`/atoms/${caseTop}`);
       await p6.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
       await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before 403 return");
       await p6.evaluate(`window.__errRecStatus = 403; history.back();`);
@@ -1777,11 +1833,10 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         () => p6.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("You can’t see inside") === true`),
         Boolean,
         5000,
-        "ErrRecBox shows 403 calm row",
+        "ErrRecBox shows 403 calm row while standing in caseTop",
       );
-      expect(await p6.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`)).toBe(true);
-      expect(await p6.evaluate<string | null>(`history.state?.chosen ?? null`)).toBe(errRecFile);
-      // Recover on return from Sites without collapsing/re-expanding.
+      expect(await p6.evaluate<string>(`location.pathname`)).toBe(`/atoms/${caseTop}`);
+      // Recover on return from Sites without collapsing/re-expanding (standing folder is still caseTop).
       await p6.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
       await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before quiet recovery");
       await p6.evaluate(`window.__errRecStatus = 0; history.back();`);
@@ -1792,8 +1847,24 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
           ),
         Boolean,
         5000,
-        "quiet refresh clears 403 row on return from Sites",
+        "quiet refresh clears 403 row on return from Sites while standing in caseTop",
       );
+
+      // 2b. 403 on ErrRecBox refresh does NOT close chosen ReadKeep.md or its open reading frame.
+      await p6.evaluate(`document.querySelector('[data-tree-id="${errRecFile}"]').click()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`), Boolean, 5000, "ReadKeep reading frame open");
+      await p6.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before 403 with reading frame");
+      await p6.evaluate(`window.__errRecStatus = 403; history.back();`);
+      await waitFor(
+        () => p6.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("You can’t see inside") === true`),
+        Boolean,
+        5000,
+        "ErrRecBox shows 403 calm row with reading frame open",
+      );
+      expect(await p6.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`)).toBe(true);
+      expect(await p6.evaluate<string | null>(`history.state?.chosen ?? null`)).toBe(errRecFile);
+      await p6.evaluate(`window.__errRecStatus = 0;`);
 
       // 3. Chosen file MOVED while away says “MoveMe.md” is now in another folder. (not "no longer available").
       await goLive(p6, `${origin}/atoms/${caseTop}`);
@@ -1811,6 +1882,17 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         "moved notice shown when chosen file moved while away",
       );
       expect(await p6.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("StayHere.md") === true`)).toBe(true);
+
+      // 3b. Direct check of chosen file failing with 500 on stale return leaves choice alone and says nothing.
+      await p6.evaluate(`document.querySelector('[data-tree-id="${stayFile}"]').click()`);
+      await waitFor(() => p6.evaluate<boolean>(`document.querySelector('[data-tree-id="${stayFile}"]')?.classList.contains("selected") === true`), Boolean, 5000, "StayHere.md selected");
+      await p6.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before 500 chosen-file check");
+      await p6.evaluate(`window.__stripStayFromChildren = true; window.__checkStay500 = true; history.back();`);
+      await Bun.sleep(450); // timer-wait: let stale refresh and 500 direct check settle before asserting choice stayed
+      expect(await p6.evaluate<string | null>(`history.state?.chosen ?? null`)).toBe(stayFile);
+      expect(await p6.evaluate<string>(`document.querySelector(".banner.info .banner-text")?.textContent ?? ""`)).not.toBe(VIEW_GONE);
+      await p6.evaluate(`window.__stripStayFromChildren = false; window.__checkStay500 = false;`);
 
       // 4. Edit frame with typed text stays when its FOLDER is removed live AND on return (reconnect reset).
       const evalInFrame = async <T>(expression: string): Promise<T> => {
@@ -1880,6 +1962,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "edit warning banner after live folder removal",
       );
+      await Bun.sleep(450); // timer-wait: let refreshWay finish after refreshOpened raises banner before asserting frame kept
       expect(await p6.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`)).toBe(true);
       expect(await p6.evaluate<string>(`location.pathname`)).toBe(`/atoms/${editFolder}`);
       expect(await evalInFrame<string>(`document.querySelector(".cm-content")?.textContent ?? ""`)).toContain("UNSAVED_KEEP_TEXT_LIVE");
@@ -1897,6 +1980,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         5000,
         "edit warning banner after reconnect folder removal",
       );
+      await Bun.sleep(450); // timer-wait: let refreshWay finish after refreshOpened raises banner before asserting frame kept
       expect(await p6.evaluate<string>(`location.pathname`)).toBe(`/atoms/${editFolder2}`);
       expect(await p6.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`)).toBe(true);
       expect(await evalInFrame<string>(`document.querySelector(".cm-content")?.textContent ?? ""`)).toContain("UNSAVED_KEEP_TEXT_RETURN");
