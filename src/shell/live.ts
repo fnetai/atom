@@ -160,14 +160,17 @@ let disposeWatchEffect: (() => void) | null = null;
 let onRemoteSignOut: (() => void) | null = null;
 let latestWatch: WatchPayload = {};
 
+/** Monotonic millisecond clock so backward wall-clock steps never stall budgets or reconnect timers. */
+const monoNow = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
+
 /** LV8: records when the page's initial signed-in read started so a late first `ready` triggers one quiet `reset`. */
 export function noteFirstRead(): void {
-  if (firstReadAt === null) firstReadAt = Date.now();
+  if (firstReadAt === null) firstReadAt = monoNow();
 }
 
 /** LV10: marks a repeating arrow navigation step so Columns folder walks wait for the trailing 150 ms rest. */
 export function markKeyRepeatNavigation(): void {
-  deferRepeatUntil = Date.now() + WATCH_REST_MS;
+  deferRepeatUntil = monoNow() + WATCH_REST_MS;
 }
 let latestSig = "";
 let latestStructSig = "";
@@ -214,7 +217,7 @@ function closeSocket(code = 1000): void {
 function armPausedBannerTimer(): void {
   if (!active || livePaused.value || pausedTimer !== null || disconnectedAt === null) return;
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-  const remaining = Math.max(0, PAUSED_BANNER_MS - (Date.now() - disconnectedAt));
+  const remaining = Math.max(0, PAUSED_BANNER_MS - (monoNow() - disconnectedAt));
   pausedTimer = setTimeout(() => {
     pausedTimer = null;
     if (!active || currentWs !== null && currentWs.readyState === WebSocket.OPEN) return;
@@ -249,7 +252,7 @@ function scheduleReconnect(): void {
 
 function handleTransientDisconnect(): void {
   if (!active || permanentStop) return;
-  if (disconnectedAt === null) disconnectedAt = Date.now();
+  if (disconnectedAt === null) disconnectedAt = monoNow();
   armPausedBannerTimer();
   scheduleReconnect();
 }
@@ -295,7 +298,7 @@ function connect(): void {
     if (lastCursor !== null) frame.after = lastCursor;
     try {
       ws.send(JSON.stringify(frame));
-      watchBudget.recordSend(Date.now());
+      watchBudget.recordSend(monoNow());
       firstFrameSent = true;
       lastSentSig = latestSig;
       lastSentStructSig = latestStructSig;
@@ -357,7 +360,7 @@ function connect(): void {
     } else if (kind === "ready") {
       // LV8: if the page's first `ready` arrives > ~1 s after its first read with no cursor yet,
       // emit one quiet `reset` so views re-read anything missed before the watch began.
-      if (firstConnect && !hadCursor && firstReadAt !== null && Date.now() - firstReadAt > LATE_FIRST_READY_MS) {
+      if (firstConnect && !hadCursor && firstReadAt !== null && monoNow() - firstReadAt > LATE_FIRST_READY_MS) {
         const notice: LiveNotice = { kind: "reset" };
         for (const listener of [...listeners]) listener(notice);
       } else if (wasReconnectAck || (firstConnect && place.value === "activity")) {
@@ -396,7 +399,7 @@ function connect(): void {
     if (code === 1006) {
       // Start the 30-second visible-disconnect timer immediately so a blackholed /api/v1/me never delays LIVE_PAUSED.
       if (disconnectedAt === null && (typeof document === "undefined" || document.visibilityState === "visible")) {
-        disconnectedAt = Date.now();
+        disconnectedAt = monoNow();
         armPausedBannerTimer();
       }
       checkingAuth = true;
@@ -436,7 +439,7 @@ function connect(): void {
       const reason = typeof event.reason === "string" ? event.reason : "";
       const hintedMs = parse4429WaitMs(reason);
       if (hintedMs !== null || reason.startsWith("watch rate limit")) {
-        const now = Date.now();
+        const now = monoNow();
         const baseWait = hintedMs ?? watchBudget.localWindowWaitMs(now);
         const delay = Math.max(nextBackoffDelay(), baseWait + Math.round(Math.random() * 1_000));
         rateLimitUntil = now + delay;
@@ -463,7 +466,7 @@ function onOnline(): void {
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
   abortAuthCheck();
   if (currentWs !== null) return;
-  if (Date.now() < rateLimitUntil) return;
+  if (monoNow() < rateLimitUntil) return;
   if (reconnectTimer !== null) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -504,8 +507,10 @@ function onVisibilityChange(): void {
   if (permanentStop) return;
   abortAuthCheck();
   if (currentWs === null) {
-    const remainingRate = rateLimitUntil - Date.now();
+    const remainingRate = rateLimitUntil - monoNow();
     if (remainingRate > 0) {
+      if (disconnectedAt === null) disconnectedAt = monoNow();
+      armPausedBannerTimer();
       if (reconnectTimer === null) scheduleReconnectDelay(remainingRate);
       return;
     }
@@ -563,7 +568,7 @@ export function startLive(remoteSignOut: () => void): void {
       }
       if (!active || currentWs === null || currentWs.readyState !== WebSocket.OPEN || !firstFrameSent) return;
       if (latestSig === lastSentSig) return;
-      const now = Date.now();
+      const now = monoNow();
       const wait = Math.max(minDelayMs, watchBudget.delayUntilSend(now));
       if (wait === 0) {
         try {
@@ -589,7 +594,7 @@ export function startLive(remoteSignOut: () => void): void {
       inAtoms && (next.atoms?.some(id => expanded.includes(id) && !(sent?.has(id) ?? false)) ?? false);
     // Structural moves and newly expanded unwatched folders go at once (within budget); choice-only
     // walks, collapses, and repeating Columns arrow holds wait for the trailing 150 ms rest (LV10).
-    const shouldDefer = Date.now() < deferRepeatUntil || (structSig === lastSentStructSig && inAtoms && !hasNewUnwatchedFolder);
+    const shouldDefer = monoNow() < deferRepeatUntil || (structSig === lastSentStructSig && inAtoms && !hasNewUnwatchedFolder);
     scheduleOrSend(shouldDefer ? WATCH_REST_MS : 0);
   });
 

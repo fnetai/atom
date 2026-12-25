@@ -872,8 +872,8 @@ export function openWatch(options: WatchOptions): WatchHub {
     const userFull = uTimes.length >= MAX_WATCH_PER_USER;
     if (connFull || userFull) {
       // Emit a rounded whole-second wait hint from the connection's own window, or from the user's
-      // window only for non-agent connections (never give an agent key a timing readout of its owner).
-      const canHint = connFull || conn.agent === undefined;
+      // window only for sessions (keys and tokens hitting only the per-user cap are not told a time).
+      const canHint = connFull || conn.how === "session";
       let reason = "watch rate limit";
       if (canHint) {
         const oldest = connFull ? conn.watchTimes[0] : uTimes[0];

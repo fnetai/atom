@@ -145,6 +145,7 @@ const folderLoadPromises = new Map<string, { promise: Promise<void>; startedAt: 
 const folderMorePromises = new Map<string, Promise<void>>();
 const pendingLiveRefresh = new Set<string>();
 const leftWatchAt = new Map<string, number>();
+const unwatchedRead = new Set<string>();
 let watchSeq = 0;
 let prevWatchedAtoms = new Set<string>();
 let hadSentWatch = false;
@@ -252,6 +253,7 @@ export function resetAtomsStore(): void {
   folderMorePromises.clear();
   pendingLiveRefresh.clear();
   leftWatchAt.clear();
+  unwatchedRead.clear();
   watchSeq = 0;
   staleRefreshingIds.value = new Set();
   prevWatchedAtoms = new Set();
@@ -524,9 +526,10 @@ export function ensureFolderLoaded(folderId: string, force = false): Promise<voi
   const myStoreGen = storeGen;
   const myGen = (folderGen.get(folderId) ?? 0) + 1;
   folderGen.set(folderId, myGen);
-  const wNow = watchedAtomIds.value;
-  const startedAt = wNow === null || wNow.has(folderId) ? watchSeq : -1;
-  if (wNow !== null && !wNow.has(folderId)) leftWatchAt.set(folderId, ++watchSeq);
+  const isWatchedNow = sentWatchedAtoms.value === null || watchedAtomIds.value.has(folderId);
+  const startedAt = ++watchSeq;
+  if (!isWatchedNow) unwatchedRead.add(folderId);
+  else unwatchedRead.delete(folderId);
 
   const task = (async () => {
     if (needsSortAll) {
@@ -809,16 +812,18 @@ export function notifyLeftEditFrame(atomId: string | null): void {
 }
 
 /**
- * LV7, LV10: intersection of desired `computeWatch().atoms` and actually sent `sentWatchedAtoms`
- * (`null` before the first send). Leaving/collapsing a folder drops it immediately (marking stale
- * even during the 150 ms trailing rest), while gaining a folder waits until `{ watch }` is sent.
+ * LV7, LV10: when `sentWatchedAtoms` is `null` (before the first send, or if WebSocket never opens),
+ * falls back to `computeWatch().atoms` so leaving and returning still refreshes kept folders.
+ * Once a watch frame has been sent, intersects desired `computeWatch().atoms` with `sentWatchedAtoms`
+ * so leaving/collapsing marks stale immediately while gaining waits until `{ watch }` is sent.
  */
-const watchedAtomIds = computed<Set<string> | null>(() => {
+const watchedAtomIds = computed<Set<string>>(() => {
   if (!isInAtomsView()) return new Set();
+  const desired = new Set(computeWatch().atoms ?? []);
   const sent = sentWatchedAtoms.value;
-  if (sent === null) return null;
+  if (sent === null) return desired;
   const out = new Set<string>();
-  for (const id of computeWatch().atoms ?? []) {
+  for (const id of desired) {
     if (sent.has(id)) out.add(id);
   }
   return out;
@@ -878,9 +883,12 @@ function isGoneStatus(status: number): boolean {
   return status === 403 || status === 404;
 }
 
-function markUnwatchedCachedFolders(watched: Set<string>): void {
+function markUnwatchedCachedFolders(watched: Set<string>, shownSet: Set<string>): void {
   for (const [id, entry] of folderMap.entries()) {
     if (watched.has(id)) continue;
+    const shown = shownSet.has(id);
+    if (!shown) unwatchedRead.delete(id);
+    if (shown && !prevWatchedAtoms.has(id)) continue;
     if ((entry.failed === null && hasKeptListing(entry)) || isGoneStatus(entry.failedStatus) || folderLoadPromises.has(id)) {
       leftWatchAt.set(id, ++watchSeq);
     }
@@ -900,15 +908,9 @@ function flushStaleFolders(): void {
   const returnedToAtoms = inAtoms && leftAtoms;
   if (returnedToAtoms) leftAtoms = false;
 
-  if (watched === null) {
-    prevShownFolders = shownSet;
-    prevInAtoms = inAtoms;
-    return;
-  }
-
   // First `null -> Set` transition after page boot: seed `prevWatchedAtoms` without triggering
-  // duplicate `becameWatched` refreshes (any > 1 s initial gap is covered by LV8's late first `ready`).
-  const isFirstSent = !hadSentWatch;
+  // duplicate `becameWatched` refreshes.
+  const isFirstSent = sentWatchedAtoms.value !== null && !hadSentWatch;
   if (isFirstSent) {
     hadSentWatch = true;
     prevWatchedAtoms = new Set(watched);
@@ -936,15 +938,19 @@ function flushStaleFolders(): void {
     if (entry === undefined) continue;
     if (entry.failed !== null && !isGoneStatus(entry.failedStatus)) continue;
     const markedAt = leftWatchAt.get(id);
-    if (markedAt === undefined) continue;
     const becameShown = !prevShownFolders.has(id);
-    const becameWatched = watched.has(id) && !prevWatchedAtoms.has(id);
-    if (!becameShown && !becameWatched) continue;
+    const becameWatched = !isFirstSent && watched.has(id) && !prevWatchedAtoms.has(id);
+    const staleTrigger = markedAt !== undefined && (becameShown || becameWatched);
+    const catchUpTrigger = becameWatched && unwatchedRead.has(id);
+    if (!staleTrigger && !catchUpTrigger) continue;
+    if (catchUpTrigger) unwatchedRead.delete(id);
 
     const running = folderLoadPromises.get(id);
     if (running !== undefined) {
-      if (running.startedAt < markedAt) pendingLiveRefresh.add(id);
-    } else if (entry.readAt < markedAt) {
+      if (catchUpTrigger || (markedAt !== undefined && running.startedAt < markedAt)) {
+        pendingLiveRefresh.add(id);
+      }
+    } else if (catchUpTrigger || (markedAt !== undefined && entry.readAt < markedAt)) {
       if (needsClientSort(atomsOrder.value) && !entry.sortLoaded && entry.next !== null && !entry.tooManyForSort) {
         void ensureFolderLoaded(id);
       } else {
@@ -979,7 +985,7 @@ effect(() => {
   void levels.value;
   void seeking.value;
   void me.value;
-  if (watched !== null) markUnwatchedCachedFolders(watched);
+  markUnwatchedCachedFolders(watched, new Set(shownFolderIds()));
   scheduleStaleFlush();
 });
 
@@ -1442,8 +1448,10 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
       return;
     }
     const staleAtStart = fromStale || isStale(folderId, prev);
-    const wNow = watchedAtomIds.value;
-    const startedAt = wNow === null || wNow.has(folderId) ? watchSeq : -1;
+    const isWatchedNow = sentWatchedAtoms.value === null || watchedAtomIds.value.has(folderId);
+    const startedAt = ++watchSeq;
+    if (!isWatchedNow) unwatchedRead.add(folderId);
+    else unwatchedRead.delete(folderId);
     if (staleAtStart) {
       const next = new Set(staleRefreshingIds.value);
       next.add(folderId);

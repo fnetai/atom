@@ -95,12 +95,13 @@ export function sameAtom(a: unknown, b: unknown): boolean {
 }
 
 /**
- * LV10: lazy-refilled per-connection watch budget (zero idle timers, DI14).
- * Burst of 8 immediate sends, refills 1 token per second, caps rolling 10 s sends at 18.
+ * LV10: lazy-refilled per-page watch budget that persists across reconnects (zero idle timers, DI14).
+ * Burst of 8 immediate sends, refills 1 token per second, caps rolling 10 s sends at 18 (the opening
+ * frame counts without waiting). Callers pass a monotonic millisecond clock such as `performance.now()`.
  */
 export class WatchBudget {
   private tokens = 8;
-  private last = 0;
+  private last: number | null = null;
   private sent: number[] = [];
 
   constructor(private readonly burst = 8, private readonly refillMs = 1_000, private readonly windowMs = 10_000, private readonly max = 18) {
@@ -108,10 +109,12 @@ export class WatchBudget {
   }
 
   private sync(now: number): void {
-    if (now > this.last) {
+    if (this.last === null) {
+      this.last = now;
+    } else if (now > this.last) {
       this.tokens = Math.min(this.burst, this.tokens + (now - this.last) / this.refillMs);
       this.last = now;
-    } else if (this.last === 0) this.last = now;
+    }
     const cut = now - this.windowMs;
     while (this.sent.length > 0 && this.sent[0]! <= cut) this.sent.shift();
   }
@@ -137,7 +140,7 @@ export class WatchBudget {
 
   reset(): void {
     this.tokens = this.burst;
-    this.last = 0;
+    this.last = null;
     this.sent = [];
   }
 }
