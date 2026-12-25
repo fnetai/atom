@@ -675,17 +675,18 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
         page.evaluate<boolean>(`document.querySelector('.tree-failed-row[role="alert"] button')?.textContent?.trim() === "Try again"`),
       ),
     ).toBe(true);
-    const errFive = await page.evaluate<{ short: string; srLen: number; btnH: number }>(`(() => {
+    const errFive = await page.evaluate<{ short: string; srLen: number; btnH: number; fine: boolean }>(`(() => {
       const row = document.querySelector('.tree-failed-row[role="alert"]');
       return {
         short: row.querySelector(".tree-failed-text")?.textContent?.trim() ?? "",
         srLen: row.querySelector(".visually-hidden")?.textContent?.trim().length ?? 0,
         btnH: Math.round(row.querySelector("button").getBoundingClientRect().height),
+        fine: window.matchMedia("(hover: hover) and (pointer: fine)").matches,
       };
     })()`);
     expect(errFive.short).toBe("Didn’t load");
     expect(errFive.srLen).toBeGreaterThan(errFive.short.length);
-    expect(errFive.btnH).toBeLessThanOrEqual(32);
+    expect(errFive.btnH).toBeLessThanOrEqual(errFive.fine ? 32 : 44);
 
     // Expand 403 folder -> shows calm row ("You can’t see inside", no alert, no Try again).
     await page.evaluate(`(() => {
