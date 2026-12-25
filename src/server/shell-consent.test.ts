@@ -164,7 +164,7 @@ afterAll(async () => {
   await atom?.stop();
 });
 
-describe("pending consent and keep flow (SH13, SH14, SH15, LV7, MK11)", () => {
+describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH15, LV7, MK11)", () => {
   test("server: paired (consent, grants) validation, pending consent, keep/leave/revocation/session/user/two-tab rules", async () => {
     const folderA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "cs-a", type: "atom.folder" } })).body.id as Id;
     const folderB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "cs-b", type: "atom.folder" } })).body.id as Id;
