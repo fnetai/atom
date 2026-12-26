@@ -2,7 +2,7 @@
 // Each state has its own hash address (`#badge/quiet`, `#action-menu/desktop`, etc.).
 
 import { render, type ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { livePaused } from "../../src/shell/live";
 import { ActionMenu, MoreButton } from "../../src/shell/ui/action-menu";
 import { Badge } from "../../src/shell/ui/badge";
@@ -45,7 +45,7 @@ import { Command, Door } from "../../src/shell/ui/door";
 import { DraftBar } from "../../src/shell/ui/draft-bar";
 import { Empty, EmptyView } from "../../src/shell/ui/empty-view";
 import { Field } from "../../src/shell/ui/field";
-import { CheckIcon as FormCheckIcon, PickerField, RadioGroup, Toggle } from "../../src/shell/ui/form-controls";
+import { PickerField, RadioGroup, Toggle } from "../../src/shell/ui/form-controls";
 import {
   AppIcon,
   AtomKindIcon,
@@ -70,6 +70,7 @@ import {
   UpdateIcon,
 } from "../../src/shell/ui/icons";
 import { KeyValue } from "../../src/shell/ui/key-value";
+import { sideBar } from "../../src/shell/ui/layout";
 import { ListDetail } from "../../src/shell/ui/list-detail";
 import { SegmentedControl } from "../../src/shell/ui/segmented";
 import { SelectionBar } from "../../src/shell/ui/selection-bar";
@@ -86,23 +87,91 @@ interface Specimen {
   state: string;
   /** Required: answers whether keyboard focus restoration and visibility have been verified for this part. */
   focus: FocusAnswer;
-  render: (isolated: boolean) => ComponentChildren;
+  render: (isolated: boolean, atPart: boolean) => ComponentChildren;
 }
+
+interface PartGroup {
+  label: string;
+  parts: readonly string[];
+}
+
+const PART_GROUPS: readonly PartGroup[] = [
+  { label: "Press", parts: ["Button", "IconButton", "MoreButton"] },
+  { label: "Rows", parts: ["List", "Row", "KeyValue", "VirtualList", "Icons", "Chevron", "Avatar"] },
+  { label: "Fields", parts: ["Field", "Toggle", "RadioGroup", "PickerField", "SegmentedControl"] },
+  {
+    label: "Status",
+    parts: ["Badge", "Banner", "LiveBanner", "DraftBar", "Empty", "EmptyView", "Waiting", "UndoToast", "SelectionBar", "Foot", "Hint", "Section"],
+  },
+  { label: "Sheets and menus", parts: ["ActionMenu", "Sheet", "Door", "Command"] },
+  { label: "Frame", parts: ["TopBar", "TabBar", "SideBar", "Crumbs", "Pane", "DetailPane", "ListDetail", "Split", "SplitHandle"] },
+];
 
 const noop = () => {};
 
-function LiveBannerSpecimen() {
+function slugOf(specimenId: string): string {
+  const slash = specimenId.indexOf("/");
+  return slash === -1 ? specimenId : specimenId.slice(0, slash);
+}
+
+function LiveBannerSpecimen({ isolated }: { isolated: boolean }) {
   useEffect(() => {
+    if (!isolated) return;
     const prev = livePaused.value;
     livePaused.value = true;
     return () => {
       livePaused.value = prev;
     };
-  }, []);
+  }, [isolated]);
+  if (!isolated) {
+    return (
+      <a class="parts-block-link" href="#live-banner/paused">
+        Show
+      </a>
+    );
+  }
   return <LiveBanner />;
 }
 
-function ActionMenuSpecimen({ mode, autoOpen, withChecks = true }: { mode: "desktop" | "phone"; autoOpen: boolean; withChecks?: boolean }) {
+function HintSpecimen({ isolated }: { isolated: boolean }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!isolated) return;
+    const btn = boxRef.current?.querySelector<HTMLButtonElement>(".side-toggle");
+    if (!btn) return;
+    btn.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false }));
+    return () => {
+      btn.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false }));
+    };
+  }, [isolated]);
+  return (
+    <div class="parts-frame-box" ref={boxRef}>
+      <SideBar
+        brand="avioos"
+        search={{ label: "Search", shortcut: "⌘K", onClick: noop }}
+        places={SAMPLE_PLACES}
+        settings={{ current: false, dot: false, onClick: noop }}
+        you={{ name: "Alex", current: false, onClick: noop }}
+        foot={null}
+        rail
+        toggle={{ label: "Show side bar", key: { shown: "⌃⌘S", aria: "Control+Meta+S" }, onClick: noop }}
+      />
+      <Hint rail />
+    </div>
+  );
+}
+
+function ActionMenuSpecimen({
+  mode,
+  autoOpen,
+  withChecks = true,
+  long = false,
+}: {
+  mode: "desktop" | "phone" | "auto";
+  autoOpen: boolean;
+  withChecks?: boolean;
+  long?: boolean;
+}) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [showHidden, setShowHidden] = useState(true);
@@ -120,79 +189,110 @@ function ActionMenuSpecimen({ mode, autoOpen, withChecks = true }: { mode: "desk
     setCount(c => c + 1);
   };
 
-  const mainItems = withChecks
+  const resolvedMode = mode === "auto" ? (sideBar.value ? "desktop" : "phone") : mode;
+
+  const mainItems = long
     ? [
-        { id: "open", label: "Open", hint: "Return", dataAction: "open", onSelect: () => record("Open") },
         {
-          id: "open-with",
-          label: "Open with…",
-          dataAction: "open-with",
-          onSelect: () => record("Open with"),
-          sub: {
-            label: "Other editors",
-            items: [{ key: "md", label: "Markdown editor", dataAction: "sub-md", onSelect: () => record("Markdown editor") }],
-          },
+          id: "open-long",
+          label: "Open Quarterly financial projections and regional planning notes 2026.md",
+          dataAction: "open-long",
+          onSelect: () => record("Open long"),
         },
         {
-          id: "hidden",
-          label: "Show hidden",
-          checked: showHidden,
-          dataAction: "show-hidden",
-          onSelect: () => {
-            setShowHidden(v => !v);
-            record("Toggle hidden");
-          },
-        },
-        {
-          id: "dates",
-          label: "Show dates",
-          checked: showDates,
-          dataAction: "show-dates",
-          onSelect: () => {
-            setShowDates(v => !v);
-            record("Toggle dates");
-          },
+          id: "sub-long",
+          label: "Open with an alternate application",
+          dataAction: "sub-long",
+          onSelect: () => record("Sub long"),
           sub: {
-            label: "More options",
+            label: "Other editors and preview tools",
             items: [
               {
-                key: "wrap",
-                label: "Wrap lines",
-                checked: wrapSub,
-                dataAction: "sub-wrap",
-                onSelect: () => {
-                  setWrapSub(v => !v);
-                  record("Toggle wrap");
-                },
+                key: "md-long",
+                label: "Markdown editor with side-by-side preview",
+                dataAction: "sub-md-long",
+                onSelect: () => record("Markdown long"),
               },
-              { key: "locked", label: "Raw editor", disabled: true, hint: "Admin only", dataAction: "sub-locked", onSelect: () => record("Raw editor") },
             ],
           },
         },
         {
-          id: "publish",
-          label: "Publish",
+          id: "publish-long",
+          label: "Publish to organization portal",
           disabled: true,
-          hint: "Owner only",
-          dataAction: "publish",
-          onSelect: () => record("Publish"),
+          hint: "Owner or admin only",
+          dataAction: "publish-long",
+          onSelect: () => record("Publish long"),
         },
       ]
-    : [
-        { id: "open", label: "Open", hint: "Return", dataAction: "open", onSelect: () => record("Open") },
-        { id: "rename", label: "Rename", hint: "F2", dataAction: "rename", onSelect: () => record("Rename") },
-      ];
+    : withChecks
+      ? [
+          { id: "open", label: "Open", hint: "Return", dataAction: "open", onSelect: () => record("Open") },
+          {
+            id: "open-with",
+            label: "Open with…",
+            dataAction: "open-with",
+            onSelect: () => record("Open with"),
+            sub: {
+              label: "Other editors",
+              items: [{ key: "md", label: "Markdown editor", dataAction: "sub-md", onSelect: () => record("Markdown editor") }],
+            },
+          },
+          {
+            id: "hidden",
+            label: "Show hidden",
+            checked: showHidden,
+            dataAction: "show-hidden",
+            onSelect: () => {
+              setShowHidden(v => !v);
+              record("Toggle hidden");
+            },
+          },
+          {
+            id: "dates",
+            label: "Show dates",
+            checked: showDates,
+            dataAction: "show-dates",
+            onSelect: () => {
+              setShowDates(v => !v);
+              record("Toggle dates");
+            },
+            sub: {
+              label: "More options",
+              items: [
+                {
+                  key: "wrap",
+                  label: "Wrap lines",
+                  checked: wrapSub,
+                  dataAction: "sub-wrap",
+                  onSelect: () => {
+                    setWrapSub(v => !v);
+                    record("Toggle wrap");
+                  },
+                },
+                { key: "locked", label: "Raw editor", disabled: true, hint: "Admin only", dataAction: "sub-locked", onSelect: () => record("Raw editor") },
+              ],
+            },
+          },
+          {
+            id: "publish",
+            label: "Publish",
+            disabled: true,
+            hint: "Owner only",
+            dataAction: "publish",
+            onSelect: () => record("Publish"),
+          },
+        ]
+      : [
+          { id: "open", label: "Open", hint: "Return", dataAction: "open", onSelect: () => record("Open") },
+          { id: "rename", label: "Rename", hint: "F2", dataAction: "rename", onSelect: () => record("Rename") },
+        ];
 
   return (
     <div class="parts-stage">
       <div class="parts-row">
-        <Button
-          buttonRef={triggerRef}
-          kind="plain"
-          expanded={open}
-          onClick={() => setOpen(v => !v)}
-        >
-          {mode === "phone" ? "Open phone menu" : withChecks ? "Open menu" : "Open plain menu"}
+        <Button buttonRef={triggerRef} kind="plain" expanded={open} onClick={() => setOpen(v => !v)}>
+          {long ? "Open long menu" : resolvedMode === "phone" ? "Open phone menu" : withChecks ? "Open menu" : "Open plain menu"}
         </Button>
         <p class="parts-menu-log" data-menu-log="" data-menu-count={String(count)}>
           Last action: {log} ({count})
@@ -201,8 +301,12 @@ function ActionMenuSpecimen({ mode, autoOpen, withChecks = true }: { mode: "desk
       {open ? (
         <ActionMenu
           label="Item actions"
-          anchor={mode === "phone" ? "phone" : triggerRef.current ? { el: triggerRef.current } : { x: 24, y: 24 }}
-          phoneHeader={{ icon: <DocumentIcon />, title: "Quarterly notes.md", subtitle: "Markdown document" }}
+          anchor={resolvedMode === "phone" ? "phone" : triggerRef.current ? { el: triggerRef.current } : { x: 24, y: 24 }}
+          phoneHeader={{
+            icon: <DocumentIcon />,
+            title: long ? "Quarterly financial projections and regional planning notes 2026.md" : "Quarterly notes.md",
+            subtitle: "Markdown document",
+          }}
           onClose={() => setOpen(false)}
           groups={[
             { id: "main", items: mainItems },
@@ -217,29 +321,51 @@ function ActionMenuSpecimen({ mode, autoOpen, withChecks = true }: { mode: "desk
   );
 }
 
-function SheetSpecimen({ danger, autoOpen }: { danger: boolean; autoOpen: boolean }) {
+function SheetSpecimen({
+  variant,
+  autoOpen,
+}: {
+  variant: "default" | "danger" | "field" | "busy";
+  autoOpen: boolean;
+}) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (autoOpen) setOpen(true);
   }, [autoOpen]);
+  const danger = variant === "danger";
+  const busy = variant === "busy";
+  const hasField = variant === "field";
   return (
     <div class="parts-row">
       <Button kind={danger ? "danger" : "plain"} onClick={() => setOpen(true)}>
-        {danger ? "Open danger sheet" : "Open sheet"}
+        {danger ? "Open danger sheet" : hasField ? "Open field sheet" : busy ? "Open busy sheet" : "Open sheet"}
       </Button>
       {open ? (
         <Sheet
-          title={danger ? "Move item to Bin?" : "Rename folder"}
+          shown
+          title={danger ? "Move item to Bin?" : hasField ? "Rename folder" : busy ? "Saving changes" : "Rename folder"}
           under="My Atoms"
           cancel="Cancel"
+          focus={hasField ? "field" : undefined}
           primary={{
-            label: danger ? "Move to Bin" : "Save",
+            label: danger ? "Move to Bin" : busy ? "Saving" : "Save",
             danger,
+            busy,
             onClick: () => setOpen(false),
           }}
           onClose={() => setOpen(false)}
         >
-          <p>{danger ? "It stays in Bin for 30 days before permanent removal." : "Choose a new name for this folder."}</p>
+          {hasField ? (
+            <Field label="Folder name" defaultValue="Quarterly notes" />
+          ) : (
+            <p>
+              {danger
+                ? "It stays in Bin for 30 days before permanent removal."
+                : busy
+                  ? "Waiting for the server to confirm your update."
+                  : "Choose a new name for this folder."}
+            </p>
+          )}
         </Sheet>
       ) : null}
     </div>
@@ -291,9 +417,21 @@ function SegmentedSpecimen() {
   );
 }
 
-function FormControlsSpecimen({ kind }: { kind: "toggle-off" | "toggle-on" | "toggle-busy" | "radio" | "radio-error" | "picker" }) {
-  const [on, setOn] = useState(kind === "toggle-on");
-  const [choice, setChoice] = useState<string | undefined>("weekly");
+function FormControlsSpecimen({
+  kind,
+  autoOpen = false,
+}: {
+  kind: "toggle-off" | "toggle-on" | "toggle-busy" | "toggle-disabled" | "radio" | "radio-error" | "picker" | "picker-empty" | "picker-error" | "picker-open";
+  autoOpen?: boolean;
+}) {
+  const [on, setOn] = useState(kind === "toggle-on" || kind === "toggle-disabled");
+  const [choice, setChoice] = useState<string | undefined>(kind === "picker-empty" || kind === "picker-error" ? undefined : "weekly");
+  const hostRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (kind === "picker-open" && autoOpen) {
+      hostRef.current?.querySelector<HTMLButtonElement>(".picker-trigger")?.click();
+    }
+  }, [kind, autoOpen]);
   const options = [
     { value: "daily", label: "Daily digest" },
     { value: "weekly", label: "Weekly summary" },
@@ -314,28 +452,13 @@ function FormControlsSpecimen({ kind }: { kind: "toggle-off" | "toggle-on" | "to
     );
   }
   if (kind === "toggle-busy") {
-    return (
-      <Toggle
-        id="parts-toggle-busy"
-        label="Sync notifications"
-        checked={true}
-        busy
-        error="Could not reach the server."
-        onChange={noop}
-      />
-    );
+    return <Toggle id="parts-toggle-busy" label="Sync notifications" checked={true} busy error="Could not reach the server." onChange={noop} />;
+  }
+  if (kind === "toggle-disabled") {
+    return <Toggle id="parts-toggle-disabled" label="Managed by policy" description="This option cannot be changed here." checked={true} disabled onChange={noop} />;
   }
   if (kind === "radio") {
-    return (
-      <RadioGroup
-        id="parts-radio-default"
-        name="parts-radio-default"
-        label="Schedule"
-        options={options.slice(0, 3)}
-        value={choice}
-        onChange={setChoice}
-      />
-    );
+    return <RadioGroup id="parts-radio-default" name="parts-radio-default" label="Schedule" options={options.slice(0, 3)} value={choice} onChange={setChoice} />;
   }
   if (kind === "radio-error") {
     return (
@@ -352,28 +475,31 @@ function FormControlsSpecimen({ kind }: { kind: "toggle-off" | "toggle-on" | "to
     );
   }
   return (
-    <PickerField
-      id="parts-picker"
-      label="Cadence"
-      sheetTitle="Choose cadence"
-      description="Pick how often summaries arrive."
-      options={options}
-      value={choice}
-      onChange={setChoice}
-    />
+    <div ref={hostRef}>
+      <PickerField
+        id={`parts-${kind}`}
+        label="Cadence"
+        sheetTitle="Choose cadence"
+        description="Pick how often summaries arrive."
+        error={kind === "picker-error" ? "Choose a cadence." : undefined}
+        options={options}
+        value={choice}
+        onChange={setChoice}
+      />
+    </div>
   );
 }
 
-function ListDetailSpecimen() {
-  const [selected, setSelected] = useState<"account" | "sessions">("account");
+function ListDetailSpecimen({ initialSelected }: { initialSelected: "account" | null }) {
+  const [selected, setSelected] = useState<"account" | "sessions" | null>(initialSelected);
   return (
     <div class="parts-frame-box">
       <ListDetail
-        placeId="parts-ld"
+        placeId={initialSelected === null ? "parts-ld-list" : "parts-ld"}
         placeTitle="Settings"
         selectedId={selected}
         onSelect={id => setSelected(id)}
-        onBackToList={noop}
+        onBackToList={() => setSelected(null)}
         entries={[
           {
             id: "account",
@@ -397,6 +523,8 @@ function ListDetailSpecimen() {
   );
 }
 
+const LONG_NAME = "Quarterly financial projections and regional planning notes 2026.md";
+
 const SAMPLE_ITEMS = Array.from({ length: 24 }, (_, i) => ({ id: `row-${i}`, title: `Sample item ${String(i + 1).padStart(2, "0")}` }));
 
 const SAMPLE_PLACES = [
@@ -408,6 +536,7 @@ const SAMPLE_PLACES = [
 ];
 
 const SPECIMENS: readonly Specimen[] = [
+  // Press
   { id: "button/primary", part: "Button", state: "primary", focus: "not yet", render: () => <Button kind="primary" onClick={noop}>Save changes</Button> },
   { id: "button/plain", part: "Button", state: "plain", focus: "not yet", render: () => <Button kind="plain" onClick={noop}>Cancel</Button> },
   { id: "button/quiet", part: "Button", state: "quiet", focus: "not yet", render: () => <Button kind="quiet" onClick={noop}>Learn more</Button> },
@@ -417,56 +546,47 @@ const SPECIMENS: readonly Specimen[] = [
 
   { id: "icon-button/default", part: "IconButton", state: "default", focus: "not yet", render: () => <IconButton label="Search" onClick={noop}><SearchIcon /></IconButton> },
 
-  { id: "top-bar/title", part: "TopBar", state: "title", focus: "not yet", render: () => <TopBar title="Notes" /> },
-  { id: "top-bar/back-actions", part: "TopBar", state: "back-actions", focus: "not yet", render: () => <TopBar title="Garden plan" back={{ label: "My Atoms", onClick: noop }} actions={<IconButton label="Info" onClick={noop}><InfoIcon /></IconButton>} /> },
-  { id: "top-bar/lead-search", part: "TopBar", state: "lead-search", focus: "not yet", render: () => <TopBar title="Atoms" lead search={noop} /> },
-
-  { id: "tab-bar/default", part: "TabBar", state: "default", focus: "not yet", render: () => <div class="parts-frame-box"><TabBar places={SAMPLE_PLACES} /></div> },
-
   {
-    id: "side-bar/whole",
-    part: "SideBar",
-    state: "whole",
+    id: "more-button/variants",
+    part: "MoreButton",
+    state: "variants",
     focus: "not yet",
     render: () => (
-      <div class="parts-frame-box">
-        <SideBar
-          brand="avioos"
-          search={{ label: "Search", shortcut: "⌘K", onClick: noop }}
-          places={SAMPLE_PLACES}
-          settings={{ current: false, dot: true, onClick: noop }}
-          you={{ name: "Alex", current: false, onClick: noop }}
-          foot={<span>Alex</span>}
-          rail={false}
-          toggle={{ label: "Hide side bar", key: { shown: "⌃⌘S", aria: "Control+Meta+S" }, onClick: noop }}
-        />
+      <div class="parts-row">
+        <MoreButton label="Row actions" variant="row" onClick={noop} />
+        <MoreButton label="Phone actions" variant="phone" onClick={noop} />
+        <MoreButton label="Bin actions" variant="bin" onClick={noop} />
       </div>
     ),
   },
   {
-    id: "side-bar/rail",
-    part: "SideBar",
-    state: "rail",
+    id: "more-button/open",
+    part: "MoreButton",
+    state: "open",
     focus: "not yet",
     render: () => (
-      <div class="parts-frame-box">
-        <SideBar
-          brand="avioos"
-          search={{ label: "Search", shortcut: "⌘K", onClick: noop }}
-          places={SAMPLE_PLACES}
-          settings={{ current: false, dot: false, onClick: noop }}
-          you={{ name: "Alex", current: true, onClick: noop }}
-          foot={null}
-          rail
-          toggle={{ label: "Show side bar", key: { shown: "⌃⌘S", aria: "Control+Meta+S" }, onClick: noop }}
-        />
-        <Hint rail />
+      <div class="parts-row">
+        <MoreButton label="Row actions" variant="row" expanded onClick={noop} />
+        <MoreButton label="Phone actions" variant="phone" expanded onClick={noop} />
+        <MoreButton label="Bin actions" variant="bin" expanded onClick={noop} />
       </div>
     ),
   },
-  { id: "hint/default", part: "Hint", state: "default", focus: "does not apply", render: () => <div class="parts-row"><Hint rail={false} /><span class="parts-block-meta">Focus or hover a rail control to display Hint.</span></div> },
+  {
+    id: "more-button/disabled",
+    part: "MoreButton",
+    state: "disabled",
+    focus: "does not apply",
+    render: () => (
+      <div class="parts-row">
+        <MoreButton label="Row actions" variant="row" disabled onClick={noop} />
+        <MoreButton label="Phone actions" variant="phone" disabled onClick={noop} />
+        <MoreButton label="Bin actions" variant="bin" disabled onClick={noop} />
+      </div>
+    ),
+  },
 
-  { id: "pane/default", part: "Pane", state: "default", focus: "not yet", render: () => <Pane id="parts-pane" label="Sample pane"><Empty>Pane contents.</Empty></Pane> },
+  // Rows
   {
     id: "list/default",
     part: "List",
@@ -488,13 +608,16 @@ const SPECIMENS: readonly Specimen[] = [
     focus: "does not apply",
     render: () => (
       <div class="parts-list-box">
-        <List label="Inset list" inset>
-          <Row title="Checked choice" checked onClick={noop} />
-          <Row title="Waiting item" waiting onClick={noop} />
-        </List>
+        <div class="parts-ground-box">
+          <List label="Inset list" inset>
+            <Row title="Checked choice" checked onClick={noop} />
+            <Row title="Waiting item" waiting onClick={noop} />
+          </List>
+        </div>
       </div>
     ),
   },
+
   {
     id: "row/states",
     part: "Row",
@@ -515,136 +638,16 @@ const SPECIMENS: readonly Specimen[] = [
       </div>
     ),
   },
-  { id: "waiting/immediate", part: "Waiting", state: "immediate", focus: "does not apply", render: () => <Waiting immediate label="Loading items" /> },
-  { id: "section/default", part: "Section", state: "default", focus: "does not apply", render: () => <Section id="parts-sec-1" title="Recent"><Empty>Section body.</Empty></Section> },
-  { id: "section/action", part: "Section", state: "action", focus: "not yet", render: () => <Section id="parts-sec-2" title="Shared" action={{ label: "See all", onClick: noop }}><Empty>Section with action.</Empty></Section> },
-  { id: "banner/info", part: "Banner", state: "info", focus: "does not apply", render: () => <Banner tone="info">Everything is up to date.</Banner> },
-  { id: "banner/info-action", part: "Banner", state: "info-action", focus: "not yet", render: () => <Banner tone="info" action={{ label: "Show", onClick: noop }}>Item moved to Archive.</Banner> },
-  { id: "banner/failure", part: "Banner", state: "failure", focus: "not yet", render: () => <Banner tone="failure" action={{ label: "Try again", onClick: noop }} secondAction={{ label: "Discard", danger: true, onClick: noop }}>Could not save your change.</Banner> },
-  { id: "banner/one-line", part: "Banner", state: "one-line", focus: "not yet", render: () => <Banner tone="info" oneLine action={{ label: "Reload", onClick: noop }}>A newer version is ready.</Banner> },
-  { id: "live-banner/paused", part: "LiveBanner", state: "paused", focus: "not yet", render: () => <LiveBannerSpecimen /> },
-  { id: "avatar/default", part: "Avatar", state: "default", focus: "does not apply", render: () => <div class="parts-row"><Avatar name="Alex Rivera" /><Avatar name="Sam" /><Avatar name={undefined} /></div> },
-  { id: "avatar/compact", part: "Avatar", state: "compact", focus: "does not apply", render: () => <Avatar name="Alex Rivera" compact /> },
-  { id: "chevron/default", part: "Chevron", state: "default", focus: "does not apply", render: () => <div class="parts-row"><Chevron /><Chevron left /></div> },
-
-  { id: "action-menu/desktop", part: "ActionMenu", state: "desktop", focus: "not yet", render: isolated => <ActionMenuSpecimen mode="desktop" autoOpen={isolated} withChecks /> },
-  { id: "action-menu/no-checks", part: "ActionMenu", state: "no-checks", focus: "not yet", render: isolated => <ActionMenuSpecimen mode="desktop" autoOpen={isolated} withChecks={false} /> },
-  { id: "action-menu/phone", part: "ActionMenu", state: "phone", focus: "not yet", render: isolated => <ActionMenuSpecimen mode="phone" autoOpen={isolated} withChecks /> },
   {
-    id: "more-button/variants",
-    part: "MoreButton",
-    state: "variants",
+    id: "row/long",
+    part: "Row",
+    state: "long",
     focus: "not yet",
     render: () => (
-      <div class="parts-row">
-        <MoreButton label="Row actions" variant="row" onClick={noop} />
-        <MoreButton label="Phone actions" variant="phone" onClick={noop} />
-        <MoreButton label="Bin actions" variant="bin" onClick={noop} />
-        <MoreButton label="Disabled bin actions" variant="bin" disabled onClick={noop} />
-      </div>
-    ),
-  },
-
-  { id: "badge/quiet", part: "Badge", state: "quiet", focus: "does not apply", render: () => <Badge tone="quiet">Draft</Badge> },
-  { id: "badge/strong", part: "Badge", state: "strong", focus: "does not apply", render: () => <Badge tone="strong">Published</Badge> },
-  { id: "badge/notice", part: "Badge", state: "notice", focus: "does not apply", render: () => <Badge tone="notice">Updated</Badge> },
-  { id: "badge/notice-accent", part: "Badge", state: "notice-accent", focus: "does not apply", render: () => <Badge tone="notice-accent">Pending</Badge> },
-  { id: "badge/mono-padded", part: "Badge", state: "mono-padded", focus: "does not apply", render: () => <Badge tone="quiet" mono padded>v1.2.3</Badge> },
-
-  { id: "crumbs/short", part: "Crumbs", state: "short", focus: "not yet", render: () => <Crumbs items={[{ key: "a", label: "Atoms", onClick: noop }, { key: "b", label: "Projects", onClick: noop }, { key: "c", label: "Garden", current: true }]} /> },
-  { id: "crumbs/long", part: "Crumbs", state: "long", focus: "not yet", render: () => <div class="parts-narrow-box"><Crumbs items={[{ key: "1", label: "Atoms", onClick: noop }, { key: "2", label: "Department", onClick: noop }, { key: "3", label: "Planning", onClick: noop }, { key: "4", label: "Annual notes", current: true }]} /></div> },
-
-  { id: "detail-pane/split", part: "DetailPane", state: "split", focus: "does not apply", render: () => <DetailPane split id="parts-dp-split" label="Split detail"><Empty>Inline detail inside split.</Empty></DetailPane> },
-  { id: "detail-pane/single", part: "DetailPane", state: "single", focus: "not yet", render: () => <DetailPane split={false} id="parts-dp-single" label="Single detail"><Empty>Standalone pane detail.</Empty></DetailPane> },
-
-  { id: "door/default", part: "Door", state: "default", focus: "not yet", render: () => <div class="parts-door-box"><Door title="Sign in" who="Example home" lead="Enter your credentials to continue."><Command text="avioos status" /></Door></div> },
-  { id: "command/default", part: "Command", state: "default", focus: "not yet", render: () => <Command text="bun try/parts.ts 4282" /> },
-
-  { id: "draft-bar/default", part: "DraftBar", state: "default", focus: "not yet", render: () => <DraftBar message="You have unsaved edits." action={{ label: "Discard", onClick: noop }} /> },
-  { id: "draft-bar/disabled", part: "DraftBar", state: "disabled", focus: "does not apply", render: () => <DraftBar message="Saving draft…" action={{ label: "Discard", disabled: true, onClick: noop }} /> },
-
-  { id: "empty/default", part: "Empty", state: "default", focus: "does not apply", render: () => <Empty>This folder is empty.</Empty> },
-  { id: "empty-view/default", part: "EmptyView", state: "default", focus: "not yet", render: () => <EmptyView title="No notes yet" sign="atoms" action={{ label: "New folder", onClick: noop }}>Create a folder to get started.</EmptyView> },
-  {
-    id: "empty-view/signs",
-    part: "EmptyView",
-    state: "signs",
-    focus: "does not apply",
-    render: () => (
-      <div class="parts-row">
-        <EmptyView title="Folder" sign="folder" />
-        <EmptyView title="Sites" sign="sites" />
-        <EmptyView title="Waiting" sign="waiting" />
-        <EmptyView title="Activity" sign="activity" />
-        <EmptyView title="Vault" sign="vault" />
-      </div>
-    ),
-  },
-
-  { id: "field/default", part: "Field", state: "default", focus: "not yet", render: () => <Field label="Folder name" placeholder="Quarterly notes" /> },
-  { id: "field/optional-hint", part: "Field", state: "optional-hint", focus: "not yet", render: () => <Field label="Summary" optional description="Short note shown in lists." hint="Up to 120 characters." /> },
-  { id: "field/error", part: "Field", state: "error", focus: "not yet", render: () => <Field label="Title" defaultValue="bad/name" error="Names cannot include slashes." /> },
-
-  { id: "toggle/off", part: "Toggle", state: "off", focus: "not yet", render: () => <FormControlsSpecimen kind="toggle-off" /> },
-  { id: "toggle/on", part: "Toggle", state: "on", focus: "not yet", render: () => <FormControlsSpecimen kind="toggle-on" /> },
-  { id: "toggle/busy-error", part: "Toggle", state: "busy-error", focus: "not yet", render: () => <FormControlsSpecimen kind="toggle-busy" /> },
-  { id: "radio-group/default", part: "RadioGroup", state: "default", focus: "not yet", render: () => <FormControlsSpecimen kind="radio" /> },
-  { id: "radio-group/optional-error", part: "RadioGroup", state: "optional-error", focus: "not yet", render: () => <FormControlsSpecimen kind="radio-error" /> },
-  { id: "picker-field/default", part: "PickerField", state: "default", focus: "not yet", render: () => <FormControlsSpecimen kind="picker" /> },
-
-  {
-    id: "icons/all",
-    part: "Icons",
-    state: "all",
-    focus: "does not apply",
-    render: () => (
-      <div class="parts-icon-grid">
-        <span class="parts-icon-cell"><HomeIcon />HomeIcon</span>
-        <span class="parts-icon-cell"><AtomsIcon />AtomsIcon</span>
-        <span class="parts-icon-cell"><FolderIcon />FolderIcon</span>
-        <span class="parts-icon-cell"><FolderIcon plain />FolderIcon plain</span>
-        <span class="parts-icon-cell"><DocumentIcon />DocumentIcon</span>
-        <span class="parts-icon-cell"><AlertIcon />AlertIcon</span>
-        <span class="parts-icon-cell"><InfoIcon />InfoIcon</span>
-        <span class="parts-icon-cell"><SitesIcon />SitesIcon</span>
-        <span class="parts-icon-cell"><SearchIcon />SearchIcon</span>
-        <span class="parts-icon-cell"><SideBarIcon />SideBarIcon</span>
-        <span class="parts-icon-cell"><WaitingIcon />WaitingIcon</span>
-        <span class="parts-icon-cell"><AgentIcon />AgentIcon</span>
-        <span class="parts-icon-cell"><ActivityIcon />ActivityIcon</span>
-        <span class="parts-icon-cell"><SettingsIcon />SettingsIcon</span>
-        <span class="parts-icon-cell"><CheckIcon />CheckIcon</span>
-        <span class="parts-icon-cell"><FormCheckIcon />FormCheckIcon</span>
-        <span class="parts-icon-cell"><VaultIcon />VaultIcon</span>
-        <span class="parts-icon-cell"><PersonIcon />PersonIcon</span>
-        <span class="parts-icon-cell"><MoreIcon />MoreIcon</span>
-        <span class="parts-icon-cell"><ExternalIcon />ExternalIcon</span>
-        <span class="parts-icon-cell"><AppIcon />AppIcon</span>
-        <span class="parts-icon-cell"><CloseIcon />CloseIcon</span>
-        <span class="parts-icon-cell"><ColumnsViewIcon />ColumnsViewIcon</span>
-        <span class="parts-icon-cell"><ListViewIcon />ListViewIcon</span>
-        <span class="parts-icon-cell"><TilesViewIcon />TilesViewIcon</span>
-        <span class="parts-icon-cell"><ExplorerViewIcon />ExplorerViewIcon</span>
-        <span class="parts-icon-cell"><TreeToggleIcon />TreeToggleIcon</span>
-        <span class="parts-icon-cell"><ChevronUpIcon />ChevronUpIcon</span>
-        <span class="parts-icon-cell"><ChevronDownIcon />ChevronDownIcon</span>
-        <span class="parts-icon-cell"><PlusIcon />PlusIcon</span>
-        <span class="parts-icon-cell"><DotsIcon />DotsIcon</span>
-        <span class="parts-icon-cell"><SessionsIcon />SessionsIcon</span>
-        <span class="parts-icon-cell"><ShareIcon />ShareIcon</span>
-        <span class="parts-icon-cell"><UpdateIcon />UpdateIcon</span>
-        <span class="parts-icon-cell"><BellIcon />BellIcon</span>
-        <span class="parts-icon-cell"><StorageIcon />StorageIcon</span>
-        <span class="parts-icon-cell"><KeyIcon />KeyIcon</span>
-        <span class="parts-icon-cell"><AtomKindIcon kind="protected" />AtomKindIcon protected</span>
-        <span class="parts-icon-cell"><AtomKindIcon kind="folder" />folder</span>
-        <span class="parts-icon-cell"><AtomKindIcon kind="markdown" />markdown</span>
-        <span class="parts-icon-cell"><AtomKindIcon kind="data" />data</span>
-        <span class="parts-icon-cell"><AtomKindIcon kind="text" />text</span>
-        <span class="parts-icon-cell"><AtomKindIcon kind="document" />document</span>
-        <span class="parts-icon-cell"><AtomKindIcon kind="markdown" large />large</span>
-        <span class="parts-icon-cell"><BinIcon />BinIcon</span>
-        <span class="parts-icon-cell"><BinIcon large />BinIcon large</span>
+      <div class="parts-list-box">
+        <List label="Long row">
+          <Row title={LONG_NAME} detail="Updated by Alex Rivera in Regional Planning Archive" kind="document" chevron onClick={noop} />
+        </List>
       </div>
     ),
   },
@@ -698,8 +701,179 @@ const SPECIMENS: readonly Specimen[] = [
     ),
   },
 
-  { id: "list-detail/default", part: "ListDetail", state: "default", focus: "not yet", render: () => <ListDetailSpecimen /> },
+  {
+    id: "virtual-list/default",
+    part: "VirtualList",
+    state: "default",
+    focus: "not yet",
+    render: () => {
+      const boxRef = useRef<HTMLDivElement>(null);
+      return (
+        <div class="parts-vlist-box" ref={boxRef}>
+          <VirtualList
+            items={SAMPLE_ITEMS}
+            keyOf={item => item.id}
+            rowHeight={sideBar.value ? 56 : 66}
+            role="list"
+            ariaLabel="Sample virtual list"
+            scrollContainerRef={boxRef}
+            renderRow={item => <div class="parts-vlist-row">{item.title}</div>}
+          />
+        </div>
+      );
+    },
+  },
+
+  {
+    id: "icons/all",
+    part: "Icons",
+    state: "all",
+    focus: "does not apply",
+    render: () => (
+      <div class="parts-icon-grid">
+        <span class="parts-icon-cell"><HomeIcon />HomeIcon</span>
+        <span class="parts-icon-cell"><AtomsIcon />AtomsIcon</span>
+        <span class="parts-icon-cell"><FolderIcon />FolderIcon</span>
+        <span class="parts-icon-cell"><FolderIcon plain />FolderIcon plain</span>
+        <span class="parts-icon-cell"><DocumentIcon />DocumentIcon</span>
+        <span class="parts-icon-cell"><AlertIcon />AlertIcon</span>
+        <span class="parts-icon-cell"><InfoIcon />InfoIcon</span>
+        <span class="parts-icon-cell"><SitesIcon />SitesIcon</span>
+        <span class="parts-icon-cell"><SearchIcon />SearchIcon</span>
+        <span class="parts-icon-cell"><SideBarIcon />SideBarIcon</span>
+        <span class="parts-icon-cell"><WaitingIcon />WaitingIcon</span>
+        <span class="parts-icon-cell"><AgentIcon />AgentIcon</span>
+        <span class="parts-icon-cell"><ActivityIcon />ActivityIcon</span>
+        <span class="parts-icon-cell"><SettingsIcon />SettingsIcon</span>
+        <span class="parts-icon-cell"><CheckIcon />CheckIcon</span>
+        <span class="parts-icon-cell"><VaultIcon />VaultIcon</span>
+        <span class="parts-icon-cell"><PersonIcon />PersonIcon</span>
+        <span class="parts-icon-cell"><MoreIcon />MoreIcon</span>
+        <span class="parts-icon-cell"><ExternalIcon />ExternalIcon</span>
+        <span class="parts-icon-cell"><AppIcon />AppIcon</span>
+        <span class="parts-icon-cell"><CloseIcon />CloseIcon</span>
+        <span class="parts-icon-cell"><ColumnsViewIcon />ColumnsViewIcon</span>
+        <span class="parts-icon-cell"><ListViewIcon />ListViewIcon</span>
+        <span class="parts-icon-cell"><TilesViewIcon />TilesViewIcon</span>
+        <span class="parts-icon-cell"><ExplorerViewIcon />ExplorerViewIcon</span>
+        <span class="parts-icon-cell"><TreeToggleIcon />TreeToggleIcon</span>
+        <span class="parts-icon-cell"><ChevronUpIcon />ChevronUpIcon</span>
+        <span class="parts-icon-cell"><ChevronDownIcon />ChevronDownIcon</span>
+        <span class="parts-icon-cell"><PlusIcon />PlusIcon</span>
+        <span class="parts-icon-cell"><DotsIcon />DotsIcon</span>
+        <span class="parts-icon-cell"><SessionsIcon />SessionsIcon</span>
+        <span class="parts-icon-cell"><ShareIcon />ShareIcon</span>
+        <span class="parts-icon-cell"><UpdateIcon />UpdateIcon</span>
+        <span class="parts-icon-cell"><BellIcon />BellIcon</span>
+        <span class="parts-icon-cell"><StorageIcon />StorageIcon</span>
+        <span class="parts-icon-cell"><KeyIcon />KeyIcon</span>
+        <span class="parts-icon-cell"><AtomKindIcon kind="protected" />AtomKindIcon protected</span>
+        <span class="parts-icon-cell"><AtomKindIcon kind="folder" />folder</span>
+        <span class="parts-icon-cell"><AtomKindIcon kind="markdown" />markdown</span>
+        <span class="parts-icon-cell"><AtomKindIcon kind="data" />data</span>
+        <span class="parts-icon-cell"><AtomKindIcon kind="text" />text</span>
+        <span class="parts-icon-cell"><AtomKindIcon kind="document" />document</span>
+        <span class="parts-icon-cell"><AtomKindIcon kind="markdown" large />large</span>
+        <span class="parts-icon-cell"><BinIcon />BinIcon</span>
+        <span class="parts-icon-cell"><BinIcon large />BinIcon large</span>
+      </div>
+    ),
+  },
+
+  { id: "chevron/default", part: "Chevron", state: "default", focus: "does not apply", render: () => <div class="parts-row"><Chevron /><Chevron left /></div> },
+  { id: "avatar/default", part: "Avatar", state: "default", focus: "does not apply", render: () => <div class="parts-row"><Avatar name="Alex Rivera" /><Avatar name="Sam" /><Avatar name={undefined} /></div> },
+  { id: "avatar/compact", part: "Avatar", state: "compact", focus: "does not apply", render: () => <Avatar name="Alex Rivera" compact /> },
+
+  // Fields
+  { id: "field/default", part: "Field", state: "default", focus: "not yet", render: () => <Field label="Folder name" placeholder="Quarterly notes" /> },
+  { id: "field/optional-hint", part: "Field", state: "optional-hint", focus: "not yet", render: () => <Field label="Summary" optional description="Short note shown in lists." hint="Up to 120 characters." /> },
+  { id: "field/error", part: "Field", state: "error", focus: "not yet", render: () => <Field label="Title" defaultValue="bad/name" error="Names cannot include slashes." /> },
+
+  { id: "toggle/off", part: "Toggle", state: "off", focus: "not yet", render: () => <FormControlsSpecimen kind="toggle-off" /> },
+  { id: "toggle/on", part: "Toggle", state: "on", focus: "not yet", render: () => <FormControlsSpecimen kind="toggle-on" /> },
+  { id: "toggle/busy-error", part: "Toggle", state: "busy-error", focus: "not yet", render: () => <FormControlsSpecimen kind="toggle-busy" /> },
+  { id: "toggle/disabled", part: "Toggle", state: "disabled", focus: "does not apply", render: () => <FormControlsSpecimen kind="toggle-disabled" /> },
+
+  { id: "radio-group/default", part: "RadioGroup", state: "default", focus: "not yet", render: () => <FormControlsSpecimen kind="radio" /> },
+  { id: "radio-group/optional-error", part: "RadioGroup", state: "optional-error", focus: "not yet", render: () => <FormControlsSpecimen kind="radio-error" /> },
+
+  { id: "picker-field/default", part: "PickerField", state: "default", focus: "not yet", render: () => <FormControlsSpecimen kind="picker" /> },
+  { id: "picker-field/empty", part: "PickerField", state: "empty", focus: "not yet", render: () => <FormControlsSpecimen kind="picker-empty" /> },
+  { id: "picker-field/error", part: "PickerField", state: "error", focus: "not yet", render: () => <FormControlsSpecimen kind="picker-error" /> },
+  { id: "picker-field/open", part: "PickerField", state: "open", focus: "not yet", render: isolated => <FormControlsSpecimen kind="picker-open" autoOpen={isolated} /> },
+
   { id: "segmented-control/default", part: "SegmentedControl", state: "default", focus: "not yet", render: () => <SegmentedSpecimen /> },
+
+  // Status
+  { id: "badge/quiet", part: "Badge", state: "quiet", focus: "does not apply", render: () => <Badge tone="quiet">Draft</Badge> },
+  { id: "badge/strong", part: "Badge", state: "strong", focus: "does not apply", render: () => <Badge tone="strong">Published</Badge> },
+  { id: "badge/notice", part: "Badge", state: "notice", focus: "does not apply", render: () => <Badge tone="notice">Updated</Badge> },
+  { id: "badge/mono-padded", part: "Badge", state: "mono-padded", focus: "does not apply", render: () => <Badge tone="quiet" mono padded>v1.2.3</Badge> },
+
+  { id: "banner/info", part: "Banner", state: "info", focus: "does not apply", render: () => <Banner tone="info">Everything is up to date.</Banner> },
+  { id: "banner/info-action", part: "Banner", state: "info-action", focus: "not yet", render: () => <Banner tone="info" action={{ label: "Show", onClick: noop }}>Item moved to Archive.</Banner> },
+  { id: "banner/failure", part: "Banner", state: "failure", focus: "not yet", render: () => <Banner tone="failure" action={{ label: "Try again", onClick: noop }} secondAction={{ label: "Discard", danger: true, onClick: noop }}>Could not save your change.</Banner> },
+  { id: "banner/one-line", part: "Banner", state: "one-line", focus: "not yet", render: () => <Banner tone="info" oneLine action={{ label: "Reload", onClick: noop }}>A newer version is ready.</Banner> },
+  { id: "banner/long", part: "Banner", state: "long", focus: "not yet", render: () => <Banner tone="info" action={{ label: "Show", onClick: noop }}>{`Saved ${LONG_NAME} while waiting for other devices to catch up.`}</Banner> },
+
+  { id: "live-banner/paused", part: "LiveBanner", state: "paused", focus: "not yet", render: isolated => <LiveBannerSpecimen isolated={isolated} /> },
+
+  { id: "draft-bar/default", part: "DraftBar", state: "default", focus: "not yet", render: () => <DraftBar message="You have unsaved edits." action={{ label: "Discard", onClick: noop }} /> },
+  { id: "draft-bar/disabled", part: "DraftBar", state: "disabled", focus: "does not apply", render: () => <DraftBar message="Saving draft…" action={{ label: "Discard", disabled: true, onClick: noop }} /> },
+
+  { id: "empty/default", part: "Empty", state: "default", focus: "does not apply", render: () => <Empty>This folder is empty.</Empty> },
+  { id: "empty-view/default", part: "EmptyView", state: "default", focus: "not yet", render: () => <EmptyView title="No notes yet" sign="atoms" action={{ label: "New folder", onClick: noop }}>Create a folder to get started.</EmptyView> },
+  {
+    id: "empty-view/signs",
+    part: "EmptyView",
+    state: "signs",
+    focus: "does not apply",
+    render: () => (
+      <div class="parts-row">
+        <EmptyView title="Folder" sign="folder" />
+        <EmptyView title="Sites" sign="sites" />
+        <EmptyView title="Waiting" sign="waiting" />
+        <EmptyView title="Activity" sign="activity" />
+        <EmptyView title="Vault" sign="vault" />
+      </div>
+    ),
+  },
+
+  { id: "waiting/immediate", part: "Waiting", state: "immediate", focus: "does not apply", render: () => <Waiting immediate label="Loading items" /> },
+
+  {
+    id: "undo-toast/default",
+    part: "UndoToast",
+    state: "default",
+    focus: "not yet",
+    render: () => (
+      <div class="parts-static-foot">
+        <UndoToast text="Moved Garden plan to Bin" spoken="Moved Garden plan to Bin. Press Undo to restore." onAction={noop} />
+      </div>
+    ),
+  },
+  {
+    id: "undo-toast/phone",
+    part: "UndoToast",
+    state: "phone",
+    focus: "not yet",
+    render: () => (
+      <div class="parts-static-foot">
+        <UndoToast phone text="Moved Garden plan to Bin" spoken="Moved Garden plan to Bin. Press Undo to restore." onAction={noop} />
+      </div>
+    ),
+  },
+  {
+    id: "undo-toast/long",
+    part: "UndoToast",
+    state: "long",
+    focus: "not yet",
+    render: () => (
+      <div class="parts-static-foot">
+        <UndoToast text={`Moved ${LONG_NAME} to Bin`} spoken={`Moved ${LONG_NAME} to Bin. Press Undo to restore.`} onAction={noop} />
+      </div>
+    ),
+  },
 
   {
     id: "selection-bar/desktop",
@@ -708,7 +882,7 @@ const SPECIMENS: readonly Specimen[] = [
     focus: "not yet",
     render: () => (
       <div class="parts-static-foot">
-        <SelectionBar count={3} actions={[{ id: "move", label: "Move", onSelect: noop }, { id: "bin", label: "Delete", danger: true, onSelect: noop }]} onCancel={noop} />
+        <SelectionBar count={3} actions={[{ id: "move", label: "Move", onSelect: noop }, { id: "bin", label: "Move to Bin", danger: true, onSelect: noop }]} onCancel={noop} />
       </div>
     ),
   },
@@ -719,13 +893,157 @@ const SPECIMENS: readonly Specimen[] = [
     focus: "not yet",
     render: () => (
       <div class="parts-static-foot">
-        <SelectionBar count={2} phone actions={[{ id: "move", label: "Move", onSelect: noop }, { id: "bin", label: "Delete", danger: true, onSelect: noop }]} onCancel={noop} />
+        <SelectionBar count={2} phone actions={[{ id: "move", label: "Move", onSelect: noop }, { id: "bin", label: "Move to Bin", danger: true, onSelect: noop }]} />
       </div>
     ),
   },
 
-  { id: "sheet/default", part: "Sheet", state: "default", focus: "not yet", render: isolated => <SheetSpecimen danger={false} autoOpen={isolated} /> },
-  { id: "sheet/danger", part: "Sheet", state: "danger", focus: "not yet", render: isolated => <SheetSpecimen danger autoOpen={isolated} /> },
+  {
+    id: "foot/stacked",
+    part: "Foot",
+    state: "stacked",
+    focus: "does not apply",
+    render: () => (
+      <div class="parts-static-foot">
+        <Foot hasBar>
+          <UndoToast text="Moved 2 items to Bin" onAction={noop} />
+          <SelectionBar count={2} actions={[{ id: "move", label: "Move", onSelect: noop }, { id: "bin", label: "Move to Bin", danger: true, onSelect: noop }]} onCancel={noop} />
+        </Foot>
+      </div>
+    ),
+  },
+  {
+    id: "foot/phone",
+    part: "Foot",
+    state: "phone",
+    focus: "does not apply",
+    render: () => (
+      <div class="parts-static-foot">
+        <Foot phone hasBar>
+          <UndoToast phone text="Moved 2 items to Bin" onAction={noop} />
+          <SelectionBar count={2} phone actions={[{ id: "move", label: "Move", onSelect: noop }, { id: "bin", label: "Move to Bin", danger: true, onSelect: noop }]} />
+        </Foot>
+      </div>
+    ),
+  },
+  {
+    id: "foot/long",
+    part: "Foot",
+    state: "long",
+    focus: "does not apply",
+    render: () => (
+      <div class="parts-static-foot">
+        <Foot hasBar>
+          <UndoToast text={`Moved ${LONG_NAME} to Bin`} onAction={noop} />
+          <SelectionBar count={2} actions={[{ id: "move", label: "Move", onSelect: noop }, { id: "bin", label: "Move to Bin", danger: true, onSelect: noop }]} onCancel={noop} />
+        </Foot>
+      </div>
+    ),
+  },
+
+  { id: "hint/shown", part: "Hint", state: "shown", focus: "does not apply", render: isolated => <HintSpecimen isolated={isolated} /> },
+
+  { id: "section/default", part: "Section", state: "default", focus: "does not apply", render: () => <Section id="parts-sec-1" title="Recent"><Empty>Section body.</Empty></Section> },
+  { id: "section/action", part: "Section", state: "action", focus: "not yet", render: () => <Section id="parts-sec-2" title="Shared" action={{ label: "See all", onClick: noop }}><Empty>Section with action.</Empty></Section> },
+
+  // Sheets and menus
+  { id: "action-menu/desktop", part: "ActionMenu", state: "desktop", focus: "not yet", render: isolated => <ActionMenuSpecimen mode="desktop" autoOpen={isolated} withChecks /> },
+  { id: "action-menu/no-checks", part: "ActionMenu", state: "no-checks", focus: "not yet", render: isolated => <ActionMenuSpecimen mode="desktop" autoOpen={isolated} withChecks={false} /> },
+  { id: "action-menu/phone", part: "ActionMenu", state: "phone", focus: "not yet", render: isolated => <ActionMenuSpecimen mode="phone" autoOpen={isolated} withChecks /> },
+  { id: "action-menu/long", part: "ActionMenu", state: "long", focus: "not yet", render: isolated => <ActionMenuSpecimen mode="auto" autoOpen={isolated} long /> },
+
+  { id: "sheet/default", part: "Sheet", state: "default", focus: "not yet", render: isolated => <SheetSpecimen variant="default" autoOpen={isolated} /> },
+  { id: "sheet/danger", part: "Sheet", state: "danger", focus: "not yet", render: isolated => <SheetSpecimen variant="danger" autoOpen={isolated} /> },
+  { id: "sheet/field", part: "Sheet", state: "field", focus: "not yet", render: isolated => <SheetSpecimen variant="field" autoOpen={isolated} /> },
+  { id: "sheet/busy", part: "Sheet", state: "busy", focus: "not yet", render: isolated => <SheetSpecimen variant="busy" autoOpen={isolated} /> },
+
+  {
+    id: "door/default",
+    part: "Door",
+    state: "default",
+    focus: "not yet",
+    render: (isolated, atPart) => (
+      <div class="parts-door-box">
+        <Door autoFocus={isolated || atPart} title="Sign in" who="Example home" lead="Enter your credentials to continue.">
+          <Command text="avioos status" />
+        </Door>
+      </div>
+    ),
+  },
+  { id: "command/default", part: "Command", state: "default", focus: "not yet", render: () => <Command text="bun try/parts.ts 4282" /> },
+
+  // Frame
+  { id: "top-bar/title", part: "TopBar", state: "title", focus: "not yet", render: () => <TopBar title="Notes" /> },
+  { id: "top-bar/back-actions", part: "TopBar", state: "back-actions", focus: "not yet", render: () => <TopBar title="Garden plan" back={{ label: "My Atoms", onClick: noop }} actions={<IconButton label="Info" onClick={noop}><InfoIcon /></IconButton>} /> },
+  { id: "top-bar/lead-search", part: "TopBar", state: "lead-search", focus: "not yet", render: () => <TopBar title="Atoms" lead search={noop} /> },
+  {
+    id: "top-bar/long",
+    part: "TopBar",
+    state: "long",
+    focus: "not yet",
+    render: () => (
+      <TopBar
+        title={LONG_NAME}
+        back={{ label: "Regional Planning Archive Folder", onClick: noop }}
+        actions={<IconButton label="Info" onClick={noop}><InfoIcon /></IconButton>}
+      />
+    ),
+  },
+
+  { id: "tab-bar/default", part: "TabBar", state: "default", focus: "not yet", render: () => <div class="parts-frame-box"><TabBar places={SAMPLE_PLACES} /></div> },
+
+  {
+    id: "side-bar/whole",
+    part: "SideBar",
+    state: "whole",
+    focus: "not yet",
+    render: () => (
+      <div class="parts-frame-box">
+        <SideBar
+          brand="avioos"
+          search={{ label: "Search", shortcut: "⌘K", onClick: noop }}
+          places={SAMPLE_PLACES}
+          settings={{ current: false, dot: true, onClick: noop }}
+          you={{ name: "Alex", current: false, onClick: noop }}
+          foot={<span>Alex</span>}
+          rail={false}
+          toggle={{ label: "Hide side bar", key: { shown: "⌃⌘S", aria: "Control+Meta+S" }, onClick: noop }}
+        />
+      </div>
+    ),
+  },
+  {
+    id: "side-bar/rail",
+    part: "SideBar",
+    state: "rail",
+    focus: "not yet",
+    render: () => (
+      <div class="parts-frame-box">
+        <SideBar
+          brand="avioos"
+          search={{ label: "Search", shortcut: "⌘K", onClick: noop }}
+          places={SAMPLE_PLACES}
+          settings={{ current: false, dot: false, onClick: noop }}
+          you={{ name: "Alex", current: true, onClick: noop }}
+          foot={null}
+          rail
+          toggle={{ label: "Show side bar", key: { shown: "⌃⌘S", aria: "Control+Meta+S" }, onClick: noop }}
+        />
+        <Hint rail />
+      </div>
+    ),
+  },
+
+  { id: "crumbs/short", part: "Crumbs", state: "short", focus: "not yet", render: () => <Crumbs items={[{ key: "a", label: "Atoms", onClick: noop }, { key: "b", label: "Projects", onClick: noop }, { key: "c", label: "Garden", current: true }]} /> },
+  { id: "crumbs/long", part: "Crumbs", state: "long", focus: "not yet", render: () => <div class="parts-narrow-box"><Crumbs items={[{ key: "1", label: "Atoms", onClick: noop }, { key: "2", label: "Department", onClick: noop }, { key: "3", label: "Planning", onClick: noop }, { key: "4", label: "Annual notes", current: true }]} /></div> },
+
+  { id: "pane/default", part: "Pane", state: "default", focus: "not yet", render: () => <Pane id="parts-pane" label="Sample pane"><Empty>Pane contents.</Empty></Pane> },
+
+  { id: "detail-pane/split", part: "DetailPane", state: "split", focus: "does not apply", render: () => <DetailPane split id="parts-dp-split" label="Split detail"><Empty>Inline detail inside split.</Empty></DetailPane> },
+  { id: "detail-pane/single", part: "DetailPane", state: "single", focus: "not yet", render: () => <DetailPane split={false} id="parts-dp-single" label="Single detail"><Empty>Standalone pane detail.</Empty></DetailPane> },
+
+  { id: "list-detail/default", part: "ListDetail", state: "default", focus: "not yet", render: () => <ListDetailSpecimen initialSelected="account" /> },
+  { id: "list-detail/list", part: "ListDetail", state: "list", focus: "not yet", render: () => <ListDetailSpecimen initialSelected={null} /> },
 
   {
     id: "split/start",
@@ -754,56 +1072,21 @@ const SPECIMENS: readonly Specimen[] = [
     ),
   },
   { id: "split-handle/standalone", part: "SplitHandle", state: "standalone", focus: "not yet", render: () => <SplitHandleSpecimen /> },
-
-  {
-    id: "foot/stacked",
-    part: "Foot",
-    state: "stacked",
-    focus: "does not apply",
-    render: () => (
-      <div class="parts-static-foot">
-        <Foot hasBar>
-          <UndoToast text="Moved 2 items to Bin" onAction={noop} />
-          <SelectionBar count={2} actions={[{ id: "move", label: "Move", onSelect: noop }]} onCancel={noop} />
-        </Foot>
-      </div>
-    ),
-  },
-  {
-    id: "undo-toast/default",
-    part: "UndoToast",
-    state: "default",
-    focus: "not yet",
-    render: () => (
-      <div class="parts-static-foot">
-        <UndoToast text="Moved Garden plan to Bin" spoken="Moved Garden plan to Bin. Press Undo to restore." onAction={noop} />
-      </div>
-    ),
-  },
-
-  {
-    id: "virtual-list/default",
-    part: "VirtualList",
-    state: "default",
-    focus: "not yet",
-    render: () => {
-      const boxRef = useRef<HTMLDivElement>(null);
-      return (
-        <div class="parts-vlist-box" ref={boxRef}>
-          <VirtualList
-            items={SAMPLE_ITEMS}
-            keyOf={item => item.id}
-            rowHeight={56}
-            role="list"
-            ariaLabel="Sample virtual list"
-            scrollContainerRef={boxRef}
-            renderRow={item => <div class="parts-vlist-row">{item.title}</div>}
-          />
-        </div>
-      );
-    },
-  },
 ];
+
+const SPECIMENS_BY_PART = new Map<string, Specimen[]>();
+for (const s of SPECIMENS) {
+  const list = SPECIMENS_BY_PART.get(s.part) ?? [];
+  list.push(s);
+  SPECIMENS_BY_PART.set(s.part, list);
+}
+
+const ORDERED_PARTS = PART_GROUPS.flatMap(g =>
+  g.parts.map(part => {
+    const items = SPECIMENS_BY_PART.get(part) ?? [];
+    return { part, slug: slugOf(items[0]!.id), items };
+  }),
+);
 
 function useHash(): string {
   const [hash, setHash] = useState(() => location.hash.replace(/^#/, ""));
@@ -817,10 +1100,36 @@ function useHash(): string {
 
 function PartsApp() {
   const hash = useHash();
+  const prevHashRef = useRef(hash);
+  const overviewScrollRef = useRef(0);
+
+  useEffect(() => {
+    if (hash !== "") return;
+    const onScroll = () => {
+      overviewScrollRef.current = window.scrollY;
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [hash]);
+
+  useLayoutEffect(() => {
+    const prev = prevHashRef.current;
+    prevHashRef.current = hash;
+    if (prev === "" && hash !== "") {
+      window.scrollTo(0, 0);
+    } else if (prev !== "" && hash === "") {
+      window.scrollTo(0, overviewScrollRef.current);
+    }
+  }, [hash]);
+
   const exact = SPECIMENS.filter(s => s.id === hash);
-  const byPart = exact.length === 0 && hash !== "" ? SPECIMENS.filter(s => s.id.startsWith(`${hash}/`)) : [];
-  const shown = exact.length > 0 ? exact : byPart.length > 0 ? byPart : SPECIMENS;
+  const byPart = exact.length === 0 && hash !== "" ? SPECIMENS.filter(s => slugOf(s.id) === hash) : [];
+  const unknown = hash !== "" && exact.length === 0 && byPart.length === 0;
   const isolated = exact.length === 1;
+  const atPart = byPart.length > 0;
+
+  const focusYes = SPECIMENS.filter(s => s.focus === "yes").length;
+  const focusNotYet = SPECIMENS.filter(s => s.focus === "not yet").length;
 
   return (
     <div class="parts-root">
@@ -830,29 +1139,69 @@ function PartsApp() {
           <a class="parts-back" href="#">
             All parts
           </a>
-        ) : null}
+        ) : (
+          <p class="parts-focus-summary" data-focus-summary="">
+            Focus: {focusYes} yes · {focusNotYet} not yet
+          </p>
+        )}
       </header>
       {!hash ? (
         <nav class="parts-nav" aria-label="Part jump list">
-          {SPECIMENS.map(s => (
-            <a key={s.id} class="parts-nav-link" href={`#${s.id}`}>
-              {s.id}
-            </a>
+          {PART_GROUPS.map(group => (
+            <div key={group.label} class="parts-group-nav">
+              <span class="parts-group-label">{group.label}</span>
+              {group.parts.map(part => {
+                const entry = ORDERED_PARTS.find(p => p.part === part)!;
+                return (
+                  <a key={part} class="parts-nav-link" href={`#${entry.slug}`}>
+                    {part}
+                  </a>
+                );
+              })}
+            </div>
           ))}
         </nav>
       ) : null}
       <main class="parts-stage">
-        {shown.map(s => (
-          <section key={s.id} id={s.id} class="parts-block" data-part={s.part} data-state={s.state} data-focus={s.focus}>
-            <div class="parts-block-head">
-              <a class="parts-block-link" href={`#${s.id}`}>
-                {s.part} / {s.state}
-              </a>
-              <span class="parts-block-meta">#{s.id} · Focus: {s.focus}</span>
-            </div>
-            {s.render(isolated)}
-          </section>
-        ))}
+        {unknown ? (
+          <div class="parts-missing">
+            <p>No such part.</p>
+          </div>
+        ) : hash === "" ? (
+          ORDERED_PARTS.map(entry => (
+            <article key={entry.part} id={entry.slug} class="parts-card" data-part-card={entry.part}>
+              <header class="parts-card-head">
+                <h2 class="parts-card-title">
+                  <a href={`#${entry.slug}`}>{entry.part}</a>
+                </h2>
+              </header>
+              <div class="parts-card-states">
+                {entry.items.map(s => (
+                  <section key={s.id} id={s.id} class="parts-block" data-part={s.part} data-state={s.state} data-focus={s.focus}>
+                    <div class="parts-block-head">
+                      <a class="parts-block-link" data-state-link="" href={`#${s.id}`}>
+                        {s.state}
+                      </a>
+                    </div>
+                    {s.render(false, false)}
+                  </section>
+                ))}
+              </div>
+            </article>
+          ))
+        ) : (
+          (isolated ? exact : byPart).map(s => (
+            <section key={s.id} id={s.id} class="parts-block" data-part={s.part} data-state={s.state} data-focus={s.focus}>
+              <div class="parts-block-head">
+                <a class="parts-block-link" data-state-link="" href={`#${s.id}`}>
+                  {s.part} / {s.state}
+                </a>
+                <span class="parts-block-meta">#{s.id}</span>
+              </div>
+              {s.render(isolated, atPart)}
+            </section>
+          ))
+        )}
       </main>
     </div>
   );

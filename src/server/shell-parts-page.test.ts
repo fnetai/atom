@@ -87,6 +87,92 @@ afterAll(async () => {
   await server?.stop(true);
 });
 
+const DISABLED_HINT_CONTRAST_MEASURE = `(() => {
+  const parseRgba = s => {
+    const m = /rgba?\\(\\s*([\\d.]+)[,\\s]+([\\d.]+)[,\\s]+([\\d.]+)(?:[,\\s/]+([\\d.]+))?\\s*\\)/.exec(s || "");
+    if (!m) return null;
+    return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+  };
+  const blend = (top, bot) => {
+    const a = top[3] + bot[3] * (1 - top[3]);
+    if (a <= 0) return [0, 0, 0, 0];
+    return [
+      (top[0] * top[3] + bot[0] * bot[3] * (1 - top[3])) / a,
+      (top[1] * top[3] + bot[1] * bot[3] * (1 - top[3])) / a,
+      (top[2] * top[3] + bot[2] * bot[3] * (1 - top[3])) / a,
+      a,
+    ];
+  };
+  const lum = rgb => {
+    const c = rgb.slice(0, 3).map(v => {
+      const n = v / 255;
+      return n <= 0.03928 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  };
+  const ratio = (a, b) => {
+    const la = lum(a);
+    const lb = lum(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  const fallback = matchMedia("(prefers-color-scheme: dark)").matches ? [0, 0, 0, 1] : [255, 255, 255, 1];
+  const stack = el => {
+    const chain = [];
+    for (let cur = el; cur; cur = cur.parentElement) chain.unshift(cur);
+    return chain;
+  };
+  const composite = (el, fgOverride) => {
+    const chain = stack(el);
+    const ops = chain.map(node => Number(getComputedStyle(node).opacity));
+    const compositeFrom = (nodeIdx, base) => {
+      if (nodeIdx >= chain.length) return base;
+      const op = ops[nodeIdx];
+      const bgColor = parseRgba(getComputedStyle(chain[nodeIdx]).backgroundColor);
+      const isLast = nodeIdx === chain.length - 1;
+      if (op < 1) {
+        let group = [0, 0, 0, 0];
+        if (bgColor && bgColor[3] > 0) group = blend(bgColor, group);
+        const childRes = isLast ? blend(fgOverride, group) : compositeFrom(nodeIdx + 1, group);
+        return blend([childRes[0], childRes[1], childRes[2], childRes[3] * op], base);
+      }
+      let cur = base;
+      if (bgColor && bgColor[3] > 0) cur = blend(bgColor, cur);
+      return isLast ? blend(fgOverride, cur) : compositeFrom(nodeIdx + 1, cur);
+    };
+    const compositeBgOnly = (nodeIdx, base) => {
+      if (nodeIdx >= chain.length) return base;
+      const op = ops[nodeIdx];
+      const bgColor = parseRgba(getComputedStyle(chain[nodeIdx]).backgroundColor);
+      const isLast = nodeIdx === chain.length - 1;
+      if (op < 1) {
+        let group = [0, 0, 0, 0];
+        if (bgColor && bgColor[3] > 0) group = blend(bgColor, group);
+        const childRes = isLast ? group : compositeBgOnly(nodeIdx + 1, group);
+        return blend([childRes[0], childRes[1], childRes[2], childRes[3] * op], base);
+      }
+      let cur = base;
+      if (bgColor && bgColor[3] > 0) cur = blend(bgColor, cur);
+      return isLast ? cur : compositeBgOnly(nodeIdx + 1, cur);
+    };
+    return {
+      fg: compositeFrom(0, fallback),
+      bg: compositeBgOnly(0, fallback),
+    };
+  };
+  return [...document.querySelectorAll('[aria-disabled="true"] .atom-menu-hint')].map(el => {
+    const r = el.getBoundingClientRect();
+    const fgRaw = parseRgba(getComputedStyle(el).color) || [0, 0, 0, 1];
+    const { fg, bg } = composite(el, fgRaw);
+    return {
+      action: el.closest('[data-action]')?.getAttribute('data-action') ?? null,
+      text: (el.textContent || "").trim(),
+      width: Math.round(r.width),
+      height: Math.round(r.height),
+      ratio: Math.round(ratio(fg, bg) * 100) / 100,
+    };
+  });
+})()`;
+
 describe("UI parts gallery (try/parts.ts)", () => {
   test("UX7: never enters the shell's Home or lazy chunk build graph", async () => {
     const built = await Bun.build({
@@ -192,14 +278,32 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(await finePage!.until(`document.querySelectorAll('.parts-block[data-part]').length >= 30`)).toBe(true);
       await nextFrames(finePage!, 2);
 
-      const info = await finePage!.evaluate<{ drawn: string[]; iconLabels: string[]; badFocus: string[]; navCount: number; errors: string[] }>(`(() => {
+      const info = await finePage!.evaluate<{
+        drawn: string[];
+        iconLabels: string[];
+        badFocus: string[];
+        navCount: number;
+        cardCount: number;
+        stateLinkCount: number;
+        emptyBlocks: string[];
+        focusSummary: string | null;
+        activeIsDoor: boolean;
+        errors: string[];
+      }>(`(() => {
         const out = new Set();
         const badFocus = [];
+        const emptyBlocks = [];
         for (const el of document.querySelectorAll('.parts-block[data-part]')) {
           const r = el.getBoundingClientRect();
           if (r.width > 0 && r.height > 0) out.add(el.getAttribute('data-part'));
           const f = el.getAttribute('data-focus');
           if (f !== 'yes' && f !== 'not yet' && f !== 'does not apply') badFocus.push(el.id + ':' + f);
+          const content = [...el.children].filter(ch => !ch.classList.contains('parts-block-head'));
+          const hasVisible = content.some(ch => {
+            const cr = ch.getBoundingClientRect();
+            return cr.width > 0 && cr.height > 0;
+          });
+          if (!hasVisible) emptyBlocks.push(el.id);
         }
         const iconLabels = [...(document.getElementById("icons/all")?.querySelectorAll('.parts-icon-cell') ?? [])]
           .filter(el => el.querySelector('svg') !== null)
@@ -209,6 +313,11 @@ describe("UI parts gallery (try/parts.ts)", () => {
           iconLabels,
           badFocus,
           navCount: document.querySelectorAll('.parts-nav-link').length,
+          cardCount: document.querySelectorAll('.parts-card').length,
+          stateLinkCount: document.querySelectorAll('[data-state-link]').length,
+          emptyBlocks,
+          focusSummary: document.querySelector('[data-focus-summary]')?.textContent?.trim() ?? null,
+          activeIsDoor: document.activeElement?.classList?.contains('door-title') ?? false,
           errors: window.__partsErrors ?? [],
         };
       })()`);
@@ -219,11 +328,37 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(missingParts).toEqual([]);
       expect(missingIcons).toEqual([]);
       expect(info.badFocus).toEqual([]);
-      expect(info.navCount).toBeGreaterThanOrEqual(40);
+      expect(info.emptyBlocks).toEqual([]);
+      // One jump link and one card per part, strictly fewer than the state links inside them.
+      expect(info.navCount).toBe(info.cardCount);
+      expect(info.navCount).toBeGreaterThanOrEqual(35);
+      expect(info.stateLinkCount).toBeGreaterThan(info.navCount);
+      expect(info.focusSummary).toMatch(/^Focus: \d+ yes · \d+ not yet$/);
+      // Door never steals focus on the overview page.
+      expect(info.activeIsDoor).toBe(false);
 
-      // Direct hash address isolates one state block cleanly.
+      // Returning from a part/state restores the overview scroll position.
+      await finePage!.evaluate(`window.scrollTo(0, 600); window.dispatchEvent(new Event("scroll"));`);
+      await nextFrames(finePage!, 2);
       await goHash(finePage!, "#badge/quiet");
       expect(await finePage!.until(`document.querySelectorAll('.parts-block').length === 1 && document.getElementById("badge/quiet") !== null`)).toBe(true);
+      await goHash(finePage!, "#");
+      expect(await finePage!.until(`document.querySelectorAll('.parts-card').length === ${info.cardCount}`)).toBe(true);
+      await nextFrames(finePage!, 2);
+      const restoredScroll = await finePage!.evaluate<number>(`window.scrollY`);
+      expect(Math.abs(restoredScroll - 600)).toBeLessThanOrEqual(2);
+
+      // Door takes focus when opened at its own address.
+      await goHash(finePage!, "#door/default");
+      expect(await finePage!.until(`document.querySelector('.door-title') !== null`)).toBe(true);
+      await nextFrames(finePage!, 2);
+      expect(await finePage!.evaluate<boolean>(`document.activeElement?.classList?.contains('door-title') ?? false`)).toBe(true);
+
+      // Unknown address says "No such part" with the link back to all parts.
+      await goHash(finePage!, "#no-such-widget");
+      expect(await finePage!.until(`document.querySelector('.parts-missing') !== null`)).toBe(true);
+      expect(await finePage!.evaluate<string>(`document.querySelector('.parts-missing')?.textContent?.trim() ?? ''`)).toContain("No such part");
+      expect(await finePage!.evaluate<string | null>(`document.querySelector('.parts-back')?.getAttribute('href') ?? null`)).toBe("#");
     }, 30_000);
 
     test("UX4: ActionMenu checked roles, aligned check column, arrow-reachable disabled items (top-level and submenu) with real Enter, and single/multi submenus", async () => {
@@ -245,6 +380,10 @@ describe("UI parts gallery (try/parts.ts)", () => {
         datesChecked: string | null;
         publishDis: string | null;
         labelLefts: number[];
+        headingLeft: number | null;
+        subLefts: number[];
+        groupEditorsHasMd: boolean;
+        groupMoreHasEntries: boolean;
       }>(`(() => {
         const sub = document.querySelector('[data-action="sub-md"]');
         const subWrap = document.querySelector('[data-action="sub-wrap"]');
@@ -253,6 +392,11 @@ describe("UI parts gallery (try/parts.ts)", () => {
         const dates = document.querySelector('[data-action="show-dates"]');
         const publish = document.querySelector('[data-action="publish"]');
         const labelLefts = [...document.querySelectorAll('.atom-menu-item:not(.sub) .atom-menu-label')].map(el => Math.round(el.getBoundingClientRect().left));
+        const headingLabel = document.querySelector('.atom-menu-heading .atom-menu-label');
+        const headingLeft = headingLabel ? Math.round(headingLabel.getBoundingClientRect().left) : null;
+        const subLefts = [...document.querySelectorAll('.atom-menu-item.sub .atom-menu-label')].map(el => Math.round(el.getBoundingClientRect().left));
+        const groupEditors = document.querySelector('[role="group"][aria-label="Other editors"]');
+        const groupMore = document.querySelector('[role="group"][aria-label="More options"]');
         return {
           subLabel: sub?.textContent?.trim() ?? null,
           subWrapRole: subWrap?.getAttribute('role') ?? null,
@@ -266,6 +410,10 @@ describe("UI parts gallery (try/parts.ts)", () => {
           datesChecked: dates?.getAttribute('aria-checked') ?? null,
           publishDis: publish?.getAttribute('aria-disabled') ?? null,
           labelLefts,
+          headingLeft,
+          subLefts,
+          groupEditorsHasMd: Boolean(groupEditors?.contains(sub ?? null)),
+          groupMoreHasEntries: Boolean(groupMore?.contains(subWrap ?? null) && groupMore?.contains(subLocked ?? null)),
         };
       })()`);
       expect(state.subLabel).toBe("Markdown editor");
@@ -281,6 +429,39 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(state.publishDis).toBe("true");
       // Every top-level item label shares one left edge when any item in the menu can be ticked.
       expect(Math.max(...state.labelLefts) - Math.min(...state.labelLefts)).toBeLessThanOrEqual(1);
+      // Submenu heading aligns with top-level labels, and submenu item labels sit indented to the right.
+      expect(state.headingLeft).not.toBeNull();
+      expect(Math.abs(state.headingLeft! - state.labelLefts[0]!)).toBeLessThanOrEqual(1);
+      for (const sl of state.subLefts) expect(sl).toBeGreaterThan(state.headingLeft!);
+      // Submenu entries live inside a labeled role="group".
+      expect(state.groupEditorsHasMd).toBe(true);
+      expect(state.groupMoreHasEntries).toBe(true);
+
+      // Disabled item hints remain at >= 4.5 contrast in both light and dark on desktop.
+      for (const scheme of ["light", "dark"] as const) {
+        await finePage!.send("Emulation.setEmulatedMedia", {
+          features: [
+            { name: "prefers-color-scheme", value: scheme },
+            { name: "prefers-reduced-motion", value: "reduce" },
+          ],
+        });
+        await nextFrames(finePage!, 2);
+        const hints = await finePage!.evaluate<Array<{ action: string | null; text: string; width: number; height: number; ratio: number }>>(
+          DISABLED_HINT_CONTRAST_MEASURE,
+        );
+        expect(hints.length, `desktop/${scheme} disabled hints`).toBe(2);
+        for (const h of hints) {
+          expect(h.width, `desktop/${scheme} ${h.action}`).toBeGreaterThan(0);
+          expect(h.height, `desktop/${scheme} ${h.action}`).toBeGreaterThan(0);
+          expect(h.ratio, `desktop/${scheme} ${h.action} hint contrast`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+      await finePage!.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "prefers-color-scheme", value: "light" },
+          { name: "prefers-reduced-motion", value: "reduce" },
+        ],
+      });
 
       // Menu with no checkable items omits the check column entirely.
       await goHash(finePage!, "#action-menu/no-checks");
@@ -375,6 +556,34 @@ describe("UI parts gallery (try/parts.ts)", () => {
         lockedDis: "true",
         badMenuItemRoles: 0,
       });
+      // Disabled hints are drawn on phone (both top-level and submenu) and meet 4.5 contrast in light and dark.
+      for (const scheme of ["light", "dark"] as const) {
+        await finePage!.send("Emulation.setEmulatedMedia", {
+          features: [
+            { name: "prefers-color-scheme", value: scheme },
+            { name: "prefers-reduced-motion", value: "reduce" },
+          ],
+        });
+        await nextFrames(finePage!, 2);
+        const phoneHints = await finePage!.evaluate<Array<{ action: string | null; text: string; width: number; height: number; ratio: number }>>(
+          DISABLED_HINT_CONTRAST_MEASURE,
+        );
+        expect(phoneHints.map(h => ({ action: h.action, text: h.text })), `phone/${scheme} disabled hints`).toEqual([
+          { action: "sub-locked", text: "Admin only" },
+          { action: "publish", text: "Owner only" },
+        ]);
+        for (const h of phoneHints) {
+          expect(h.width, `phone/${scheme} ${h.action}`).toBeGreaterThan(0);
+          expect(h.height, `phone/${scheme} ${h.action}`).toBeGreaterThan(0);
+          expect(h.ratio, `phone/${scheme} ${h.action} hint contrast`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+      await finePage!.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "prefers-color-scheme", value: "light" },
+          { name: "prefers-reduced-motion", value: "reduce" },
+        ],
+      });
       await finePage!.evaluate(`document.querySelector('.atom-phone-sheet [data-action="sub-locked"]').focus();`);
       await realEnter(finePage!);
       await nextFrames(finePage!, 2);
@@ -388,12 +597,13 @@ describe("UI parts gallery (try/parts.ts)", () => {
 
     test("UX8, contrast, and Tab audit over ALL drawn-page addresses (desktop & phone, light & dark; two Chromes at a time)", async () => {
       await finePage!.go(`${origin}/`);
-      await resize(finePage!, { width: 1280, height: 800, mobile: false }, "document.querySelector('.parts-nav-link') !== null");
-      const allAddresses = await finePage!.evaluate<string[]>(`[...document.querySelectorAll('.parts-nav-link')].map(a => a.getAttribute('href'))`);
+      await resize(finePage!, { width: 1280, height: 800, mobile: false }, "document.querySelector('[data-state-link]') !== null");
+      const allAddresses = await finePage!.evaluate<string[]>(`[...document.querySelectorAll('[data-state-link]')].map(a => a.getAttribute('href'))`);
       expect(allAddresses.length).toBeGreaterThanOrEqual(40);
 
-      const MUST_OPEN_DIALOG = new Set(["#sheet/default", "#sheet/danger", "#action-menu/phone"]);
+      const MUST_OPEN_DIALOG = new Set(["#sheet/default", "#sheet/danger", "#sheet/field", "#sheet/busy", "#action-menu/phone", "#picker-field/open"]);
       const MUST_OPEN_MENU = new Set(["#action-menu/desktop", "#action-menu/no-checks"]);
+      const MUST_SHOW_HINT = new Set(["#hint/shown"]);
 
       const runMode = async (mode: "desktop" | "phone", scheme: "light" | "dark", p: Page) => {
         const isPhone = mode === "phone";
@@ -418,8 +628,18 @@ describe("UI parts gallery (try/parts.ts)", () => {
           let waitExpr = `document.querySelectorAll('.parts-block').length === 1 && document.getElementById(${JSON.stringify(id)}) !== null`;
           if (MUST_OPEN_DIALOG.has(addr)) waitExpr += ` && document.querySelector('dialog[open]') !== null`;
           else if (MUST_OPEN_MENU.has(addr)) waitExpr += ` && document.querySelector('.atom-menu') !== null`;
+          else if (addr === "#action-menu/long") waitExpr += ` && (document.querySelector('.atom-menu') !== null || document.querySelector('dialog[open]') !== null)`;
+          else if (MUST_SHOW_HINT.has(addr)) waitExpr += ` && document.querySelector('.hint') !== null`;
           expect(await p.until(waitExpr), `${mode}/${scheme} ${addr} failed to render expected state`).toBe(true);
           await nextFrames(p, 1);
+
+          if (MUST_SHOW_HINT.has(addr)) {
+            const hintOk = await p.evaluate<boolean>(`(() => {
+              const r = document.querySelector('.hint')?.getBoundingClientRect();
+              return Boolean(r && r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= window.innerWidth);
+            })()`);
+            expect(hintOk, `${mode}/${scheme} ${addr} hint stays inside viewport`).toBe(true);
+          }
 
           const errs = await p.evaluate<string[]>(`(() => { const out = [...(window.__partsErrors || [])]; window.__partsErrors = []; return out; })()`);
           if (errs.length > 0) pageErrors[addr] = errs;

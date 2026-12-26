@@ -242,32 +242,35 @@ function DesktopActionMenu({
                 {item.sub !== undefined && item.sub.items.length >= 1 ? (
                   <>
                     <div class="atom-menu-heading" aria-hidden="true">
-                      {item.sub.label}
+                      {hasChecks ? <span class="atom-menu-check" /> : null}
+                      <span class="atom-menu-label">{item.sub.label}</span>
                     </div>
-                    {item.sub.items.map(entry => (
-                      <button
-                        key={entry.key}
-                        type="button"
-                        role={entry.checked !== undefined ? "menuitemcheckbox" : "menuitem"}
-                        aria-checked={entry.checked !== undefined ? (entry.checked ? "true" : "false") : undefined}
-                        aria-disabled={entry.disabled ? "true" : undefined}
-                        class={`atom-menu-item sub${entry.disabled ? " disabled" : ""}`}
-                        data-action={entry.dataAction}
-                        onClick={() => {
-                          if (entry.disabled) return;
-                          onClose(false);
-                          entry.onSelect();
-                        }}
-                      >
-                        {hasChecks ? (
-                          <span class="atom-menu-check" aria-hidden="true">
-                            {entry.checked ? <CheckIcon /> : null}
-                          </span>
-                        ) : null}
-                        <span class="atom-menu-label">{entry.label}</span>
-                        {entry.hint ? <span class="atom-menu-hint">{entry.hint}</span> : null}
-                      </button>
-                    ))}
+                    <div role="group" aria-label={item.sub.label}>
+                      {item.sub.items.map(entry => (
+                        <button
+                          key={entry.key}
+                          type="button"
+                          role={entry.checked !== undefined ? "menuitemcheckbox" : "menuitem"}
+                          aria-checked={entry.checked !== undefined ? (entry.checked ? "true" : "false") : undefined}
+                          aria-disabled={entry.disabled ? "true" : undefined}
+                          class={`atom-menu-item sub${entry.disabled ? " disabled" : ""}`}
+                          data-action={entry.dataAction}
+                          onClick={() => {
+                            if (entry.disabled) return;
+                            onClose(false);
+                            entry.onSelect();
+                          }}
+                        >
+                          {hasChecks ? (
+                            <span class="atom-menu-check" aria-hidden="true">
+                              {entry.checked ? <CheckIcon /> : null}
+                            </span>
+                          ) : null}
+                          <span class="atom-menu-label">{entry.label}</span>
+                          {entry.hint ? <span class="atom-menu-hint">{entry.hint}</span> : null}
+                        </button>
+                      ))}
+                    </div>
                   </>
                 ) : null}
               </div>
@@ -346,8 +349,9 @@ function PhoneActionMenu({
                     item.onSelect();
                   }}
                 >
-                  <span>{item.label}</span>
+                  <span class="atom-menu-label">{item.label}</span>
                   {item.checked ? <CheckIcon /> : null}
+                  {item.disabled && item.hint ? <span class="atom-menu-hint">{item.hint}</span> : null}
                 </button>
                 {item.sub !== undefined && item.sub.items.length >= 1 ? (
                   <>
@@ -376,8 +380,9 @@ function PhoneActionMenu({
                               entry.onSelect();
                             }}
                           >
-                            <span>{entry.label}</span>
-                            {entry.checked ? <CheckIcon /> : entry.hint ? <span class="atom-menu-hint">{entry.hint}</span> : null}
+                            <span class="atom-menu-label">{entry.label}</span>
+                            {entry.checked ? <CheckIcon /> : null}
+                            {entry.hint && (entry.disabled || !entry.checked) ? <span class="atom-menu-hint">{entry.hint}</span> : null}
                           </button>
                         ))
                       : null}

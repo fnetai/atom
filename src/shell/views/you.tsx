@@ -779,7 +779,7 @@ function YouPlaces() {
                     <div class="ld-card-text">
                       <span class="ld-card-title">
                         <bdi dir="auto">{plainShown(s.label || "A browser")}</bdi>
-                        {s.this ? <Badge tone="notice-accent">This browser</Badge> : null}
+                        {s.this ? <Badge tone="strong">This browser</Badge> : null}
                       </span>
                       <span class="ld-card-detail">{`${howWords(s.how)} · Last used ${saidWhen(s.used)}`}</span>
                     </div>

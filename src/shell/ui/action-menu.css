@@ -54,12 +54,24 @@
 
 .atom-menu-item.disabled,
 .atom-menu-item[aria-disabled="true"] {
-  opacity: var(--disabled);
+  opacity: 1;
   cursor: default;
+}
+
+.atom-menu-item[aria-disabled="true"] > :not(.atom-menu-hint) {
+  opacity: var(--disabled);
 }
 
 .atom-menu-item.sub {
   padding-inline-start: var(--space-6);
+}
+
+.atom-menu:has(.atom-menu-check) .atom-menu-item.sub {
+  padding-inline-start: var(--space-4);
+}
+
+.atom-menu-item.sub .atom-menu-check + .atom-menu-label {
+  margin-inline-start: var(--space-4);
 }
 
 .atom-menu-check {
@@ -90,6 +102,7 @@
 .atom-menu-heading {
   display: flex;
   align-items: center;
+  gap: var(--space-4);
   min-height: var(--row-tree);
   padding: var(--space-1) var(--space-4);
   color: var(--soft);
@@ -216,8 +229,12 @@
 
 .atom-phone-sheet-row.disabled,
 .atom-phone-sheet-row[aria-disabled="true"] {
-  opacity: var(--disabled);
+  opacity: 1;
   cursor: default;
+}
+
+.atom-phone-sheet-row[aria-disabled="true"] > :not(.atom-menu-hint) {
+  opacity: var(--disabled);
 }
 
 .atom-phone-sheet-row.sub {

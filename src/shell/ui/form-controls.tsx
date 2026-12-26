@@ -3,7 +3,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { AlertIcon, Chevron, List } from "./components";
+import { AlertIcon, CheckIcon, Chevron, List } from "./components";
 import { Sheet } from "./sheet";
 
 export interface ChoiceOption {
@@ -273,14 +273,5 @@ export function PickerField({
         </Sheet>
       ) : null}
     </div>
-  );
-}
-
-/** AS13, AS14: checkmark icon for selected options in `PickerField`. */
-export function CheckIcon() {
-  return (
-    <svg class="icon small check-icon" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>
   );
 }

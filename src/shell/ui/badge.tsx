@@ -1,9 +1,9 @@
-// UX7, SH4: shared short status word (`quiet`, `strong`, `notice`, `notice-accent`), loaded lazily with its stylesheet.
+// UX7, SH4: shared short status word (`quiet`, `strong`, `notice`), loaded lazily with its stylesheet.
 // Leaves `.tab-badge` / `.side-badge` (bar counts), `.home-draft-mark` (plain text on Home), dots, `.col-row-tag`, and `.phone-edit-pill` untouched.
 
 import type { ComponentChildren } from "preact";
 
-export type BadgeTone = "quiet" | "strong" | "notice" | "notice-accent";
+export type BadgeTone = "quiet" | "strong" | "notice";
 
 export function Badge({
   tone = "quiet",
@@ -20,13 +20,7 @@ export function Badge({
 }) {
   const classes = [
     "badge",
-    tone === "strong"
-      ? "badge-strong"
-      : tone === "notice"
-        ? "badge-notice"
-        : tone === "notice-accent"
-          ? "badge-notice-accent"
-          : "",
+    tone === "strong" ? "badge-strong" : tone === "notice" ? "badge-notice" : "",
     mono ? "badge-mono" : "",
     padded ? "badge-padded" : "",
     cls ?? "",
