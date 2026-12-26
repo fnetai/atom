@@ -578,7 +578,7 @@ export function AtomsPhone() {
                       if (consumeLongPress()) return;
                       if (selectMode) {
                         ev.preventDefault();
-                        toggleMultiSelect(atom);
+                        toggleMultiSelect(atom, null, false);
                         return;
                       }
                       if (dir) enterFolder(atom, path, true);

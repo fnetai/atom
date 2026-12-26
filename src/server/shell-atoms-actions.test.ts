@@ -1553,4 +1553,35 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(binPad).not.toBe("");
     });
   }, 90_000);
+
+  test("MK8: phone select mode ticks only the tapped row after reading another file", async () => {
+    await withWorkFolder({}, async w => {
+      await signInAs(rootToken);
+      await setEnv(390, 844, true);
+      try {
+        await page!.go(`${origin}/atoms/${w.plan}`);
+        expect(await page!.until(`document.querySelector('.phone-read') !== null`)).toBe(true);
+        expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label^="Back"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 3`)).toBe(true);
+
+        // Enter Select mode and tap only Shopping.txt.
+        expect(await clickWhen(page!, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('.sheet button, dialog[open] button')].find(b => b.textContent?.trim() === "Select")`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone') !== null`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('.phone-atom-row')].find(r => r.textContent?.includes("Shopping.txt"))`)).toBe(true);
+        expect(await page!.until(`document.querySelectorAll('.phone-select-box.checked').length >= 1`)).toBe(true);
+
+        const state = await page!.evaluate<{ barText: string; checkedCount: number; pressedNames: string[] }>(`(() => ({
+          barText: document.querySelector('.atoms-selection-bar.phone')?.textContent?.trim() ?? "",
+          checkedCount: document.querySelectorAll('.phone-select-box.checked').length,
+          pressedNames: [...document.querySelectorAll('.phone-atom-row[aria-pressed="true"] .phone-atom-name')].map(r => r.textContent?.trim() ?? ""),
+        }))()`);
+        expect(state.barText).toContain("1 selected");
+        expect(state.checkedCount).toBe(1);
+        expect(state.pressedNames).toEqual(["Shopping.txt"]);
+      } finally {
+        await setEnv(1280, 800, false);
+      }
+    });
+  }, 45_000);
 });

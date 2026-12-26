@@ -5,3 +5,4 @@
 - The last row in Atoms views (List, Columns, Tiles, Explorer tree, Bin, and protected lists) now stays reachable above the floating foot when scrolled to the end.
 - Long Undo toast messages now wrap cleanly to at most two lines, stay outlined in forced-colors mode, and are hidden when printing.
 - When scroll keys have already scrolled the main pane during a visit (with focus on the title or on nothing), a late-arriving folder response no longer moves keyboard focus away from the title or page.
+- In phone Select mode, tapping a row now selects only that row instead of also including the file you previously read.

@@ -105,11 +105,11 @@ export function clearSelection(): void {
   selectionTargets.value = null;
 }
 
-/** Toggles `atom.id` in multi-select (Cmd/Ctrl+Click or Phone select checkbox). */
-export function toggleMultiSelect(atom: AtomSeen, currentChosenId?: string | null): void {
+/** Toggles `atom.id` in multi-select (`seedChosen=true` for Cmd/Ctrl+Click, `false` for phone select-mode ticks). */
+export function toggleMultiSelect(atom: AtomSeen, currentChosenId?: string | null, seedChosen = true): void {
   const next = new Set(selectedIds.value);
   const current = chosenId.value ?? currentChosenId;
-  if (next.size === 0 && current && current !== atom.id) {
+  if (seedChosen && next.size === 0 && current && current !== atom.id) {
     next.add(current);
   }
   if (next.has(atom.id)) {
