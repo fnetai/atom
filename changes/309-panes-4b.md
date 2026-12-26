@@ -1,0 +1,6 @@
+- On desktop and fine-pointer screens, Explorer's docked folder tree and the trailing About panel (in Explorer, Open, List, and Tiles) can now be resized by dragging the divider between panes, using Arrow keys, Home/End, or double-clicking / pressing Enter to fit the longest visible row name (or reset to default).
+- Pane widths stay within minimum readable limits as the window narrows without forgetting your chosen width, are remembered per browser in local storage as plain numbers (`atom.panes`), and are never sent to the server. Clicking a divider without moving it leaves saved widths unchanged.
+- Pressing Escape while dragging a divider cancels the drag and restores the previous width — even when typing inside an open file — and returns focus back where it was.
+- Opening or closing About, hiding or showing the tree, or resizing across narrow and wide layouts keeps the open editor, draft text, list scroll position, and focused row intact.
+- In Explorer's tree, the row "…" button now lies cleanly over the end of the row on hover, focus, or selection (with the row's solid background behind it) so long names have more room.
+- Touch screens keep panes at their automatic layout with no drag dividers.

@@ -111,7 +111,7 @@ export async function terminateChromeProcess(
  * Starts a Chrome with no window and opens a page in it. When it cannot, it says why (with what
  * Chrome wrote) and leaves neither a Chrome running nor its profile behind.
  */
-export async function openChrome(chrome: string): Promise<Page> {
+export async function openChrome(chrome: string, opts: { finePointer?: boolean } = {}): Promise<Page> {
   const caller =
     new Error().stack
       ?.split("\n")
@@ -121,6 +121,10 @@ export async function openChrome(chrome: string): Promise<Page> {
   const cpuRate = parseCpuRate(process.env.ATOM_CPU_RATE);
   const profile = mkdtempSync(join(tmpdir(), "atom-chrome-"));
   const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars"];
+  // Opt-in fine-pointer defaults on headless Linux Chrome (only for tests that never enable touch emulation).
+  if (opts.finePointer === true && process.platform === "linux") {
+    flags.push("--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2");
+  }
   // Avoid macOS "Keychain Not Found" dialogs when tests run under a throwaway HOME.
   if (process.platform === "darwin") flags.push("--use-mock-keychain");
   // Chrome's sandbox refuses to run as root (as in a container); as any other user it is kept.
