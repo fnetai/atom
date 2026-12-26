@@ -6,11 +6,11 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { again, canGoBackTo, go, replacePath, show, syncDocumentTitle, up } from "../address";
 import { api } from "../api";
+import { askAttribution } from "../when-fully";
 import {
   activeAsk,
   activeAskGone,
   answerError,
-  askAttribution,
   asksError,
   asksList,
   asksNext,

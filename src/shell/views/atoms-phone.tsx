@@ -29,7 +29,7 @@ import { levels, mineOnly } from "../first-level";
 import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
 import { MY_ATOMS, nameOf, rowByOf } from "../names";
 import { clearAppsTypeCache, openIn } from "../opening";
-import { putBackPane } from "../panes";
+import { putBackPane } from "../panes-back";
 import { showSystemAtoms } from "../prefs";
 import { useProtectedChildren } from "../protected";
 import { atomsOpen, chosenAtom, chosenId, frameLeft, inspecting, me, notice, openFind, opened, way, type AtomSeen } from "../state";

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { SHELL_BUILD, SHELL_POLICY, shellOf } from "./shell/files";
+import { buildProgram } from "./testing/build-program";
 import { installShellGlobals } from "./testing/shell-globals";
 import { ensureCss } from "../shell/ui/css";
 import { start, type Started } from "./start";
@@ -208,6 +209,46 @@ describe("the shell (SH1, SH3, SH4)", () => {
     // Under a file's name, a path below it is the page too: a file is only at Atom's root.
     expect((await get(`/x/${names[0]}`)).headers.get("content-type")).toBe("text/html; charset=utf-8");
   });
+
+  test("SH4 SH21 compiled program build holds Home entry payload within 150 KiB", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "atom-shell-budget-"));
+    try {
+      const bin = join(folder, "avioos");
+      const metaPath = join(folder, "meta.json");
+      buildProgram(bin, { metafile: metaPath });
+      const meta = (await Bun.file(metaPath).json()) as {
+        outputs: Record<string, { bytes: number; inputs: Record<string, unknown>; imports: Array<{ path: string; kind: string }> }>;
+      };
+      const outputs = meta.outputs;
+      const htmlEntries = Object.entries(outputs).filter(([k]) => /^\.\/index-[a-z0-9]+\.html$/.test(k));
+      expect(htmlEntries.length).toBe(1);
+      const cssEntries = Object.entries(outputs).filter(([k, v]) => k.endsWith(".css") && v.bytes > 20 * 1024);
+      expect(cssEntries.length).toBe(1);
+      expect(cssEntries[0]![1].bytes).toBeLessThanOrEqual(32 * 1024);
+      const mainEntry = Object.entries(outputs).find(
+        ([k, v]) => k.endsWith(".js") && Object.keys(v.inputs).some(i => i.endsWith("src/shell/main.tsx")),
+      );
+      expect(mainEntry).toBeDefined();
+
+      let sent = htmlEntries[0]![1].bytes + cssEntries[0]![1].bytes;
+      const seen = new Set<string>();
+      const queue = [mainEntry![0]];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        if (seen.has(cur)) continue;
+        seen.add(cur);
+        const info = outputs[cur];
+        expect(info).toBeDefined();
+        sent += info!.bytes;
+        for (const imp of info!.imports) {
+          if (imp.kind === "import-statement" && !seen.has(imp.path)) queue.push(imp.path);
+        }
+      }
+      expect(sent).toBeLessThanOrEqual(150 * 1024);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }, 15_000);
 
   test("SH1 a file's name changes with what it holds, and is the same for the same content built in one place: what is kept for good is never stale", async () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-shell-"));

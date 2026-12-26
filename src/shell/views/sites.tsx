@@ -16,7 +16,7 @@ import { AlertIcon, Banner, Button, Empty, List, LiveBanner, Pane, Row, TopBar, 
 import { EmptyView } from "../ui/empty-view";
 import { ExternalIcon } from "../ui/icons";
 import { Crumbs } from "../ui/crumbs";
-import { putBack } from "../panes";
+import { putBack } from "../panes-back";
 import { columns, sideBar } from "../ui/layout";
 import { said, VIEW_GONE } from "../words";
 import { asWords } from "../wording";

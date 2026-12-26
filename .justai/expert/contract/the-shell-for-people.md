@@ -288,10 +288,10 @@ with `--minify` or `--production` (even with `--keep-names`, Bun's identifier mi
 shortens server function names in error stack traces, so identifiers stay unminified while
 `--splitting` keeps Home's compiled payload within SH4's 150 KiB budget and `--public-path /` keeps
 lazy view chunk imports root-absolute under SH3). Chrome is on GitHub's
-Linux and macOS runners, so UX8's check runs in CI. As measured (2026-12-16, with the frame, Activity, Vault, and Atoms/Sites refinements, as the
-compiled program serves it, by `one-program.test.ts`): the page, Home's script and the stylesheet
-143,370 bytes of SH4's 153,600 (10,230 bytes / 10.0 KiB of room); Preact and its signals about
-8.5 KB of it. What Home does not need on first paint is loaded lazily with what uses it: the
+Linux and macOS runners, so UX8's check runs in CI. As measured (2026-12-26, as the
+compiled program serves it, by `one-program.test.ts` and `shell.test.ts`): the page, Home's script and the stylesheet
+151,978 bytes of SH4's 153,600 (1,622 bytes / 1.6 KiB of room); Preact and its signals about
+8.5 KB of it. What only later pages use does not stand in a module of the entry. What Home does not need on first paint is loaded lazily with what uses it: the
 non-Home views (`sign-in`, `waiting`, `atoms`, `sites`, `activity`, `vault`, `version-runs`,
 `proof-fields`, `you`, `settings`, `app-view`, `find`, and the consent sheet),
 Home's conditional lazy sections and sheets (`home-first`, `home-waiting`, `home-away`, `home-sheets`,
