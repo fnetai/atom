@@ -324,9 +324,8 @@ export async function loadChunk<T>(
 /** SH4: loads `address-routes.ts` once (synchronous once cached so UX18 slides never flicker). */
 async function loadRoutes(now: number, who: string | null, first: boolean, finish: (skipFocus: boolean) => void, onFail?: () => void): Promise<typeof import("./address-routes") | null> {
   if (cachedRoutes !== null) return cachedRoutes;
-  const loaded = await loadChunk(() => import("./address-routes"), now, who, first, finish, { onFail });
+  const loaded = await loadChunk(() => import("./address-routes").then(m => (cachedRoutes = m)), now, who, first, finish, { onFail });
   if (loaded === null) return null;
-  cachedRoutes = loaded;
   seeking.value = false;
   return cachedRoutes;
 }

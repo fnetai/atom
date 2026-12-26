@@ -2,7 +2,6 @@
 // `atoms_view`), plus PhoneRead with Previous / Edit / Next at the bottom and About via ⓘ.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { appGone, VIEW_GONE } from "../words";
 import { again, closeStep, go, up } from "../address";
 import {
   TOO_MANY_SORT_SENTENCE,
@@ -163,7 +162,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     const res = await openIn(state.app, state.atom, undefined, "read");
     setBusy(false);
     if (res.kind === "failed") {
-      setFailure(res.message === VIEW_GONE ? appGone(asWords(state.app.name)) : res.message);
+      setFailure(res.message);
       clearAppsTypeCache();
       scheduleExplorerContent(state.atom, true);
     }
@@ -258,7 +257,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
           </div>
         ) : state.kind === "failed" && state.atom.id === atom.id ? (
           <Pane id={`phone:failed:${atom.id}`} label={nameOf(atom)} main print class="atoms-stack">
-            <Banner tone="failure" action={{ label: "Try again", onClick: () => scheduleExplorerContent(atom, true) }}>
+            <Banner tone="failure" action={{ label: "Try again", onClick: () => { setFailure(""); scheduleExplorerContent(atom, true); } }}>
               {state.message}
             </Banner>
             <Inspector key={atom.id} atom={atom} path={atomPath} stacked hideOpen />

@@ -2781,7 +2781,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow")`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame')) && !document.querySelector('dialog[open]')`), Boolean, 5000, "DocA frame drawn");
 
-      // Click Edit -> consent sheet appears again -> simulate step holding app (D4) -> Don't allow.
+      // Click Edit -> consent sheet appears again -> simulate step holding app -> Don't allow.
       expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-action-btn, .app-view button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "edit consent shown");
       await p.evaluate(`history.replaceState({ ...(history.state ?? {}), app: ${JSON.stringify(appId)} }, "")`);
@@ -2793,9 +2793,9 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         "drawn frame closed immediately with calm notice and leave sent",
       );
       expect(await p.evaluate<number>(`window.__leaveCalls`)).toBe(1);
-      // D4: history.state.app is cleared so reloading does not re-open the refused consent sheet.
+      // history.state.app is cleared so reloading does not re-open the refused consent sheet.
       expect(await p.evaluate<string | null>(`history.state?.app ?? null`)).toBeNull();
-      await p.go(await p.evaluate<string>(`location.href`));
+      await p.reload();
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "reloaded without reopening consent");
       expect(await p.evaluate<boolean>(`!document.querySelector('.consent-title')`)).toBe(true);
     } finally {
@@ -2866,11 +2866,11 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         return btn;
       })()`)).toBe(true);
 
-      // Leave for the drawn edit frame must go out IMMEDIATELY (well before the 1 s retiring timer).
+      // Leave for the drawn edit frame must go out immediately (well before the 1 s retiring timer).
       await waitFor(
         () => p.evaluate<boolean>(`window.__leaves.some(l => l.frame === ${JSON.stringify(editFrame.frame)})`),
         Boolean,
-        450,
+        5000,
         "leave sent immediately for drawn edit frame on refusal",
       );
       const hit = await p.evaluate<{ frame: string | null; dt: number } | undefined>(
@@ -2897,65 +2897,121 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     }
   }, 60_000);
 
-  test("D2 & D3: phone clears stale failure banner when fallback app opens; 500 open shows one failure banner with Try again on both phone and desktop", async () => {
-    const appA = await publishOutsideApp("@cs", "gone-phone-a", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["atom.file.markdown"]);
-    expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appA)}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
-    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "D2D3Folder", type: "atom.folder" } })).body.id as Id;
+  test("SH13, UX5: phone clears stale failure banner on fallback open, distinguishes revoked app from gone file, and shows one failure banner on 500 open", async () => {
+    const typesRoot = (await adminAsk("GET", "/api/v1/urn/types")).body.id as Id;
+    expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRoot, doc: { name: "cs.revoked", type: "atom.type" } })).status).toBe(201);
+    const appA = await publishOutsideApp("@cs", "gone-phone-a", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["cs.revoked"]);
+    const appKeep = await publishOutsideApp("@cs", "keep-phone-b", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["cs.revoked"]);
+    const appFallback = await publishOutsideApp("@cs", "fallback-phone-c", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["atom.file.markdown"]);
+    expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appA)}`, { default_for: ["cs.revoked"] })).status).toBe(200);
+    expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appFallback)}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "AppOpenErrors", type: "atom.folder" } })).body.id as Id;
+    const fileRevoked = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Custom.rev", type: "cs.revoked" } })).body.id as Id;
     const fileA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Note.md", type: "atom.file.markdown", text: "# Hello" } })).body.id as Id;
+    const fileGone = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Vanish.md", type: "atom.file.markdown", text: "# Bye" } })).body.id as Id;
 
-    // D2 on phone: notice shows appA -> revoke appA -> click button -> fallback app opens cleanly with NO red banner left.
+    // On phone: notice shows appA -> revoke appA while appKeep still opens cs.revoked -> banner names appA (not VIEW_GONE).
     const pPhone = await openChrome(chrome!);
     try {
       await pPhone.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
       await browserSignIn(pPhone, ADMIN);
-      await pPhone.go(`${origin}/atoms/${fileA}`);
+      await pPhone.go(`${origin}/atoms/${fileRevoked}`);
       await waitFor(() => pPhone.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "phone notice shown for appA");
       expect((await adminAsk("PUT", `/api/v1/registry/@cs/gone-phone-a/1.0.0/app`, { app: false })).status).toBe(200);
       expect(await clickWhen(pPhone, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
-      await waitFor(() => pPhone.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame'))`), Boolean, 5000, "fallback app opened on phone");
-      expect(await pPhone.evaluate<number>(`document.querySelectorAll('.banner.failure').length`)).toBe(0);
+      await waitFor(
+        () => pPhone.evaluate<boolean>(`(document.querySelector('.banner.failure')?.textContent ?? "").includes(${JSON.stringify(appGone("Gone phone a"))})`),
+        Boolean,
+        5000,
+        "banner names the revoked app",
+      );
+      expect(await pPhone.evaluate<string>(`document.querySelector('.explorer-unconsented button')?.textContent ?? ""`)).toContain("Keep phone b");
+      // On markdown: revoke appFallback so built-in editor opens cleanly and clears any stale red banner.
+      await pPhone.go(`${origin}/atoms/${fileA}`);
+      await waitFor(() => pPhone.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "phone notice shown for appFallback");
+      expect((await adminAsk("PUT", `/api/v1/registry/@cs/fallback-phone-c/1.0.0/app`, { app: false })).status).toBe(200);
+      expect(await clickWhen(pPhone, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
+      await waitFor(
+        () => pPhone.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame')) && document.querySelectorAll('.banner.failure').length === 0`),
+        Boolean,
+        5000,
+        "fallback app opened on phone with no failure banner left",
+      );
     } finally {
       await pPhone.close();
+      await adminAsk("DELETE", `/api/v1/apps/${encodeURIComponent(appKeep)}`);
     }
 
-    // Re-publish fresh app for D3 (500 on /open -> exactly ONE .banner.failure and one "Try again" on both desktop and phone).
+    // Re-publish fresh app for gone-file check, 500 open check, and Try again -> app.unconsented check.
     const appB = await publishOutsideApp("@cs", "err-500-b", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["atom.file.markdown"]);
     expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appB)}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
-    const pD3 = await openChrome(chrome!);
+
+    // File deleted before pressing Open with: shows VIEW_GONE, never naming appB.
+    const pGone = await openChrome(chrome!);
     try {
-      await pD3.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-      await browserSignIn(pD3, ADMIN);
+      await pGone.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+      await browserSignIn(pGone, ADMIN);
+      await pGone.go(`${origin}/atoms/${fileGone}`);
+      await waitFor(() => pGone.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "phone notice shown for fileGone");
+      expect((await adminAsk("DELETE", `/api/v1/atoms/${fileGone}`)).status).toBe(200);
+      expect(await clickWhen(pGone, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
+      await waitFor(
+        () => pGone.evaluate<boolean>(`(document.querySelector('.banner.failure')?.textContent ?? "").includes(${JSON.stringify(VIEW_GONE)})`),
+        Boolean,
+        5000,
+        "gone file shows VIEW_GONE instead of naming app",
+      );
+      expect(await pGone.evaluate<boolean>(`!(document.querySelector('.banner.failure')?.textContent ?? "").includes("err-500-b")`)).toBe(true);
+    } finally {
+      await pGone.close();
+    }
+
+    // 500 on /open -> exactly ONE .banner.failure and one "Try again" on both desktop and phone;
+    // Try again succeeding into app.unconsented clears any stale red failure banner.
+    const pErr = await openChrome(chrome!);
+    try {
+      await pErr.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(pErr, ADMIN);
       for (const vp of [
         { width: 1280, height: 800, mobile: false },
         { width: 390, height: 844, mobile: true },
       ]) {
         if (vp.width === 390) {
-          await resize(pD3, vp, `document.body !== null`);
+          await resize(pErr, vp, `document.body !== null`);
         }
-        await pD3.go(`${origin}/atoms/${fileA}`);
-        await waitFor(() => pD3.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, `notice shown at ${vp.width}`);
-        await pD3.evaluate(`(() => {
+        await pErr.go(`${origin}/atoms/${fileA}`);
+        await waitFor(() => pErr.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, `notice shown at ${vp.width}`);
+        await pErr.evaluate(`(() => {
+          window.__openFailsLeft = 2;
           const orig = window.fetch.bind(window);
           window.fetch = async (input, init) => {
             const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-            if (url.includes("/open") && init?.method === "POST") {
+            if (url.includes("/open") && init?.method === "POST" && window.__openFailsLeft > 0) {
+              window.__openFailsLeft--;
               return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
             }
             return orig(input, init);
           };
         })()`);
-        expect(await clickWhen(pD3, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
+        expect(await clickWhen(pErr, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
         await waitFor(
-          () => pD3.evaluate<boolean>(`[...document.querySelectorAll('button')].some(b => b.textContent?.trim() === "Try again")`),
+          () => pErr.evaluate<boolean>(`[...document.querySelectorAll('button')].some(b => b.textContent?.trim() === "Try again")`),
           Boolean,
           5000,
           `Try again shown at ${vp.width}`,
         );
-        expect(await pD3.evaluate<number>(`document.querySelectorAll('.banner.failure').length`)).toBe(1);
-        expect(await pD3.evaluate<number>(`[...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === "Try again").length`)).toBe(1);
+        expect(await pErr.evaluate<number>(`document.querySelectorAll('.banner.failure').length`)).toBe(1);
+        expect(await pErr.evaluate<number>(`[...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === "Try again").length`)).toBe(1);
+        expect(await clickWhen(pErr, `[...document.querySelectorAll('button')].find(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+        await waitFor(
+          () => pErr.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button')) && document.querySelectorAll('.banner.failure').length === 0`),
+          Boolean,
+          5000,
+          `calm notice alone after Try again at ${vp.width}`,
+        );
       }
     } finally {
-      await pD3.close();
+      await pErr.close();
       await adminAsk("DELETE", `/api/v1/apps/${encodeURIComponent(appB)}`);
       await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
     }

@@ -266,19 +266,22 @@ async function runOpenRequest(eff: Extract<OpeningEffect, { type: "start-open" }
     return finishOpen(seq, { kind: "opened", frame: answer.data.frame, appId: app.id, mode }, true);
   }
   if (!isCurrent()) return stale();
-  if (answer.data?.error !== "app.unconsented") return fail(said(answer.data?.error));
-  if (embedded && consent === undefined && mode === "read") return finishOpen(seq, { kind: "unconsented", appId: app.id });
+  if (answer.data?.error !== "app.unconsented" && answer.data?.error !== "atom.not_found") return fail(said(answer.data?.error));
+  const isNotFound = answer.data?.error === "atom.not_found";
+  if (!isNotFound && embedded && consent === undefined && mode === "read") return finishOpen(seq, { kind: "unconsented", appId: app.id });
 
   const [listed, atomRes] = await Promise.all([
     api<{ apps: App[]; error?: string }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`),
     api<AtomSeen & { error?: string }>(`/api/v1/atoms/${encodeURIComponent(atom.id)}`),
   ]);
   if (!isCurrent()) return stale();
-  if (!listed.ok || !listed.data) return fail(said(listed.data?.error));
+  // Check atomRes 404/403 before listed.ok because GET /apps?for= answers 404 itself for a gone file.
   if (atomRes.status === 404 || atomRes.status === 403) return fail(VIEW_GONE);
+  if (!listed.ok || !listed.data) return fail(said(listed.data?.error));
   if (!atomRes.ok || !atomRes.data) return fail(said(atomRes.data?.error));
   const fresh = listed.data.apps.find(e => e.id === app.id);
   if (!fresh) return fail(appGone(asWords(app.name)));
+  if (isNotFound) return fail(said("atom.not_found"));
   const freshAtom = atomRes.data;
   appById.set(fresh.id, fresh);
   atomById.set(freshAtom.id, freshAtom);
