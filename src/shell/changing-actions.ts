@@ -5,7 +5,7 @@
 import { inferFileType } from "../shared/file-type";
 import { asShown } from "./announce";
 import { api, type Answer } from "./api";
-import type { Action, Done, Failure, MoveToBinResult } from "./changing";
+import type { Action, ActionPress, Done, Failure, MoveToBinResult } from "./changing";
 import { trimmed } from "./changing-names";
 import { nameOf } from "./names";
 import type { AtomSeen } from "./state";
@@ -86,21 +86,31 @@ async function got(id: string): Promise<Answer<AtomSeen>> {
  * it changed since, it is got again: where its name is still `shown`, sent again once with what
  * was got, unseen; else what another named it is said, and `atom` is what was got, for the next press.
  */
-export async function rename(atom: AtomSeen, shown: string, name: string): Promise<Done | { failed: Failure; atom: AtomSeen }> {
+export async function rename(atom: AtomSeen, shown: string, name: string, press?: ActionPress): Promise<Done | { failed: Failure; atom: AtomSeen }> {
+  const stopped = (): { failed: Failure } => ({ failed: { text: "" } });
   let read = atom;
   if (read.doc === undefined || read.revision === undefined) {
+    if (press !== undefined && !press.still()) return stopped();
     const now = await got(atom.id);
+    if (press !== undefined && !press.still()) return stopped();
     if (!now.ok || now.data === null) return { failed: failureOf("rename", now, shown) };
     read = now.data;
   }
   const send = (doc: Record<string, unknown>, revision: number) => api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(atom.id)}`, { method: "PATCH", body: { doc: { ...doc, name: trimmed(name) } }, expecting: revision });
+  if (press !== undefined && !press.still()) return stopped();
   let answer = await send(read.doc!, read.revision!);
+  if (press !== undefined && !press.still()) return stopped();
   if (answer.status === 412) {
     const now = await got(atom.id);
+    if (press !== undefined && !press.still()) return stopped();
     if (!now.ok || now.data === null) return { failed: failureOf("rename", now, shown) };
-    if (now.data.doc?.name === shown) answer = await send(now.data.doc!, now.data.revision!);
+    if (now.data.doc?.name === shown) {
+      answer = await send(now.data.doc!, now.data.revision!);
+      if (press !== undefined && !press.still()) return stopped();
+    }
     if (answer.status === 412) {
       const latest = now.data.doc?.name === shown ? await got(atom.id) : now;
+      if (press !== undefined && !press.still()) return stopped();
       const theirs = latest.ok && latest.data !== null ? latest.data : now.data;
       return { failed: { text: `Someone renamed this “${asShown(nameOf(theirs))}” while you were here.` }, atom: theirs };
     }
@@ -109,8 +119,10 @@ export async function rename(atom: AtomSeen, shown: string, name: string): Promi
 }
 
 /** MK6: `atom` moved into `folder`. */
-export async function moveInto(atom: AtomSeen, folder: AtomSeen): Promise<Done> {
+export async function moveInto(atom: AtomSeen, folder: AtomSeen, press?: ActionPress): Promise<Done> {
+  if (press !== undefined && !press.still()) return { failed: { text: "" } };
   const answer = await api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(atom.id)}/move`, { method: "POST", body: { parent_id: folder.id } });
+  if (press !== undefined && !press.still()) return { failed: { text: "" } };
   if (answer.ok && answer.data !== null) return { atom: answer.data };
   // W3 says a gone atom and a gone folder alike: which it was is asked of the atom.
   if ((answer.data as { error?: string } | null)?.error === "atom.not_found" && !(await got(atom.id)).ok) return { failed: failureOf("rename", answer, nameOf(atom)) };

@@ -6,7 +6,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError } from "../../contract/model";
 import { asModel, Kernel, SqliteKernel } from "../kernel/kernel";
-import { answer, goesWithout, openStartingServer, type Log } from "./serve";
+import { answer, goesWithout, openStartingServer, serve, type Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { SEED, start, type Started } from "./start";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
@@ -395,6 +395,126 @@ describe("server: starting", () => {
       expect(await healthTooNew.json()).toEqual({ up: true, store: false });
     } finally {
       await starting.stop();
+      await k.close();
+    }
+  });
+
+  test("W5: client disconnect while reading a JSON request body logs zero server errors", async () => {
+    const { bodyOf, ClientDisconnected, OTHER_BODY_LIMIT } = await import("./changes");
+    const brokenReq = new Request("http://localhost/test", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          ctrl.enqueue(new TextEncoder().encode('{"partial":'));
+        },
+        pull(ctrl) {
+          ctrl.error(new Error("socket reset by peer"));
+        },
+      }),
+    });
+    let caught: unknown = null;
+    try {
+      await bodyOf(brokenReq, OTHER_BODY_LIMIT, "request.too_large");
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ClientDisconnected);
+
+    const { connect } = await import("node:net");
+    const errors: string[] = [];
+    const k = await Kernel.open(":memory:");
+    const s = serve(
+      k,
+      testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }),
+      { info: () => {}, error: (line: string) => errors.push(line) },
+      {
+        routes: {
+          "/api/v1/echo": {
+            POST: async (req: Request) => answer(await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large")),
+          },
+        },
+      },
+    );
+    try {
+      await new Promise<void>(resolve => {
+        const sock = connect({ host: "127.0.0.1", port: s.port }, () => {
+          sock.write(
+            `POST /api/v1/echo HTTP/1.1\r\nHost: localhost:${s.port}\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{"a":`,
+          );
+          setTimeout(() => {
+            sock.destroy();
+            resolve();
+          }, 40);
+        });
+        sock.on("error", () => resolve());
+      });
+      await Bun.sleep(60);
+      expect(errors).toEqual([]);
+      const healthy = await fetch(`${s.origin}/api/v1/echo`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ok: true }),
+      });
+      expect(healthy.status).toBe(200);
+      expect(await healthy.json()).toEqual({ ok: true });
+      expect(errors).toEqual([]);
+
+      // Also verify cancelRun, endActivityProcess, and chunked Content-Type-less vault DELETE map body disconnects to ClientDisconnected (0 log errors).
+      const { loadSnapshot, readSnapshot } = await import("../../contract/snapshot");
+      const { seedFile } = await import("../../contract/rules/snapshot");
+      const { asModel } = await import("../kernel/kernel");
+      const { cancelRun } = await import("./activity/cancel");
+      const { endActivityProcess } = await import("./activity/processes");
+      const { vaultRoutes } = await import("./vault/routes");
+      const { recordAsker } = await import("./asker");
+      const seededK = await Kernel.open(":memory:");
+      try {
+        await loadSnapshot(asModel(seededK), await readSnapshot(seedFile));
+        const rootUser = (await seededK.byUrn("user/root"))!;
+        if ((await seededK.byUrn("vault")) === null) {
+          const sys = (await seededK.byUrn("system"))!;
+          await seededK.create({ parent_id: sys.id, doc: { name: "vault", type: "atom.folder", system: true }, urn: "vault" });
+        }
+        const adminAsker = recordAsker({ how: "session" as const, user: rootUser.id, session: "s-digest", who: { kind: "user" as const, id: rootUser.id } });
+        const askerOf = async () => adminAsker;
+        const guard = () => {};
+        const brokenStream = (contentType?: string) =>
+          new Request("http://localhost/test", {
+            method: "POST",
+            ...(contentType ? { headers: { "content-type": contentType } } : {}),
+            body: new ReadableStream<Uint8Array>({
+              pull(ctrl) {
+                ctrl.error(new Error("socket reset by peer"));
+              },
+            }),
+          });
+        const handlers: Array<[string, () => Promise<Response>]> = [
+          ["cancelRun", () => cancelRun({ kernel: seededK, askerOf, guard, runs: {} as never, now: () => Date.now() })(brokenStream("application/json"), { id: "run-1" })],
+          ["endActivityProcess", () => endActivityProcess({ kernel: seededK, askerOf, guard, flows: {} as never })(brokenStream("application/json"), { id: "00000000-0000-4000-8000-000000000001" })],
+          [
+            "vaultDeleteNoContentType",
+            () =>
+              (vaultRoutes({ kernel: seededK, key: new Uint8Array(32), askerOf, guard, proof: async () => {}, now: () => Date.now(), log: { info: () => {}, error: () => {} } })["/api/v1/vault/:name"] as any).DELETE(
+                brokenStream(),
+                { name: "my_secret" },
+              ),
+          ],
+        ];
+        for (const [label, call] of handlers) {
+          let err: unknown = null;
+          try {
+            await call();
+          } catch (e) {
+            err = e;
+          }
+          expect([label, err instanceof ClientDisconnected]).toEqual([label, true]);
+        }
+      } finally {
+        await seededK.close();
+      }
+    } finally {
+      await s.stop();
       await k.close();
     }
   });

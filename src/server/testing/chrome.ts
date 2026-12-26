@@ -397,6 +397,55 @@ export async function typeInFrame(
 }
 
 /**
+ * Types `text` into the currently focused page input via `Input.insertText` and waits, bounded,
+ * until `expected` (default `text`) appears in the active element's value or `selector` text.
+ */
+export async function typeInPage(
+  page: Page,
+  text: string,
+  opts: { selector?: string; expected?: string; timeoutMs?: number } = {},
+): Promise<{ text: string; elapsedMs: number; polls: number }> {
+  const expected = opts.expected ?? text;
+  const timeoutMs = opts.timeoutMs ?? 5_000;
+  const readExpr =
+    opts.selector !== undefined
+      ? `(() => { const el = document.querySelector(${JSON.stringify(opts.selector)}); return el ? ("value" in el && typeof el.value === "string" ? el.value : (el.textContent ?? "")) : ""; })()`
+      : `(() => { const el = document.activeElement; return el ? ("value" in el && typeof el.value === "string" ? el.value : (el.textContent ?? "")) : ""; })()`;
+  const started = Date.now();
+  await page.send("Input.insertText", { text });
+  let polls = 0;
+  let observed = "";
+  const deadline = started + timeoutMs;
+  for (;;) {
+    polls++;
+    try {
+      observed = await page.evaluate<string>(readExpr);
+      if (observed.includes(expected)) {
+        return { text: observed, elapsedMs: Date.now() - started, polls };
+      }
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("Execution context was destroyed")) throw error;
+    }
+    if (Date.now() >= deadline) break;
+    // timer-wait: polling interval inside typeInPage waiting for input text to settle
+    await Bun.sleep(25);
+  }
+  const elapsedMs = Date.now() - started;
+  const diag = await page
+    .evaluate<{ active: string; hasFocus: boolean }>(
+      `({ active: document.activeElement ? document.activeElement.tagName + (document.activeElement.id ? "#" + document.activeElement.id : "") + (typeof document.activeElement.className === "string" && document.activeElement.className.trim() ? "." + document.activeElement.className.trim().split(/\\s+/).join(".") : "") : "null", hasFocus: document.hasFocus() })`,
+    )
+    .catch(() => ({ active: "unavailable", hasFocus: false }));
+  throw new Error(
+    `typeInPage timed out waiting for ${JSON.stringify(expected)} after ${elapsedMs}ms (${polls} polls): ${JSON.stringify({
+      active: diag.active,
+      hasFocus: diag.hasFocus,
+      text: observed,
+    })}`,
+  );
+}
+
+/**
  * Waits until `selector` exists in `page` and has non-zero laid-out dimensions (plus an optional
  * animation-frame flush), preventing "exists in DOM, measured before layout" flakes under CI load.
  */

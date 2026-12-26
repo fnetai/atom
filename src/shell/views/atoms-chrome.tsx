@@ -8,6 +8,7 @@ import { again, go } from "../address";
 import { onSignOutClean } from "../announce";
 import {
   changeOrder,
+  focusChosenSeq,
   infoChoice,
   infoOpen,
   openAtom,
@@ -88,7 +89,7 @@ export function AtomsBanners() {
       {notice.value !== null ? (
         <Banner
           tone={notice.value.tone}
-          action={notice.value.tone === "failure" ? { label: "Try again", onClick: () => void again() } : undefined}
+          action={notice.value.action ?? (notice.value.tone === "failure" ? { label: "Try again", onClick: () => void again() } : undefined)}
         >
           {notice.value.text}
         </Banner>
@@ -118,6 +119,8 @@ function canMovePlaceFocus(container: HTMLElement | null): boolean {
   if (container !== null && active === container) return true;
   if (active.classList.contains("view-switch-btn")) return true;
   if (active.classList.contains("explorer-back")) return true;
+  if (active.classList.contains("top-bar-title")) return true;
+  if (active.closest(".explorer-unconsented") !== null) return true;
   return false;
 }
 
@@ -152,6 +155,8 @@ export interface PlaceFocusSpec {
  */
 export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
   const wantFocus = pendingFocusChosen.value;
+  const focusSeq = focusChosenSeq.value;
+  const askClosed = asking.value === null;
   const wide = atomsWide.value;
   const isSeeking = seeking.value;
   const isSearchingChosen = searchingChosen.value !== null;
@@ -204,7 +209,7 @@ export function useAtomsPlaceFocus(spec: PlaceFocusSpec): void {
         else requestAnimationFrame(focusAfterScroll);
       });
     }
-  }, [wantFocus, wide, isSeeking, isSearchingChosen, hasLevels, awaitingWay, spec.hidden, spec.loading, ...spec.deps]);
+  }, [wantFocus, focusSeq, askClosed, wide, isSeeking, isSearchingChosen, hasLevels, awaitingWay, spec.hidden, spec.loading, ...spec.deps]);
 }
 
 /** Per-folder cache of the last known `atom.create` answer so switching views never flickers `+ New` or shifts `ⓘ`. */
@@ -220,6 +225,7 @@ export function useNewFolder(path: readonly AtomSeen[]) {
     canMakeCache.set(folder.id, held["atom.create"]);
   }
   const open = folder !== undefined && sheetOpen.value?.sheet === "new" && sheetOpen.value.of === folder.id;
+  const openEntry = open ? sheetOpen.value : null;
   const setOpen = (yes: boolean) => (sheetOpen.value = yes && folder !== undefined ? { sheet: "new", of: folder.id } : null);
   const resolved = held["atom.create"] ?? (folder !== undefined ? canMakeCache.get(folder.id) : undefined);
   const may = makeable && resolved === true;
@@ -230,7 +236,9 @@ export function useNewFolder(path: readonly AtomSeen[]) {
     open && folder !== undefined ? (
       <NewFolderSheet
         folder={folder}
-        onClose={() => setOpen(false)}
+        onClose={() => {
+          if (sheetOpen.value === openEntry) sheetOpen.value = null;
+        }}
         done={made => {
           selectAtom(made, { parentPath: path });
           marked.value = made.id;

@@ -16,7 +16,7 @@ import type { Kernel, KernelReader } from "../../kernel/kernel";
 import { sortByName } from "../../shared/sort-key";
 import { askedBy, may, type Asker } from "../asker";
 import type { AskerOf } from "../atoms";
-import { bodyOf, changing, OTHER_BODY_LIMIT, type Guard } from "../changes";
+import { bodyOf, changing, OTHER_BODY_LIMIT, readBodyStep, type Guard } from "../changes";
 import { onlyKeys } from "../registry/asked";
 import { heldBy, REGISTRY, SCOPE } from "../registry/places";
 import { runsOf as registryRunsOf } from "../registry/runs";
@@ -90,10 +90,10 @@ async function deleteBodyOf(req: Request): Promise<JsonObject> {
       const reader = req.body.getReader();
       try {
         while (true) {
-          const chunk = await reader.read();
+          const chunk = await readBodyStep(reader);
           if (chunk.done) break;
           if (chunk.value.byteLength > 0) {
-            await reader.cancel();
+            await reader.cancel().catch(() => undefined);
             throw new AtomError("input.invalid", "Content-Type: application/json");
           }
         }

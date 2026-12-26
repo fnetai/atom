@@ -583,6 +583,34 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     expect(result).toEqual({ distinctIframe: true, stolenCount: 0 });
   }, 20_000);
 
+  test("SH11: non-built-in app gets one receipt focus try and posting editor-ready never triggers handover", async () => {
+    await page.go(`${atom.origin}/`);
+    expect(await page.until(`!!document.querySelector(".home-title")`)).toBe(true);
+    await installProbes();
+
+    // Verify a non-built-in app receiving `editor-ready` while `pendingFocusAtomId` is set does nothing.
+    // Open customDocA in standalone view; count iframe.focus calls after blurring to body and forging editor-ready.
+    await goToAtom(customDocA);
+    expect(await page.until(`window.__probes.some(p => p.__probe === "hostile-mounted")`)).toBe(true);
+    await page.evaluate(`(() => {
+      window.__elFocusCalls = 0;
+      const orig = HTMLIFrameElement.prototype.focus;
+      window.__origElFocus = orig;
+      HTMLIFrameElement.prototype.focus = function(...args) { window.__elFocusCalls++; return orig.apply(this, args); };
+      if (document.activeElement && typeof document.activeElement.blur === "function") document.activeElement.blur();
+      const el = document.querySelector("iframe.app-frame");
+      window.dispatchEvent(new MessageEvent("message", { origin: "null", source: el?.contentWindow ?? null, data: { atom: "editor-ready" } }));
+    })()`);
+    // timer-wait: negative check confirming non-built-in editor-ready does not move shell focus
+    await Bun.sleep(100);
+    const nonBuiltinState = await page.evaluate<{ activeIsBody: boolean; calls: number }>(`({
+      activeIsBody: document.activeElement === document.body,
+      calls: window.__elFocusCalls,
+    })`);
+    await page.evaluate(`if (window.__origElFocus) HTMLIFrameElement.prototype.focus = window.__origElFocus;`);
+    expect(nonBuiltinState).toEqual({ activeIsBody: true, calls: 0 });
+  }, 20_000);
+
   test("SH10 openSeq cancellation: holding back 1st of 3 openings lets 3rd win and leaves dropped 1st frame", async () => {
     await page.go(`${atom.origin}/`);
     expect(await page.until(`!!document.querySelector(".home-title")`)).toBe(true);

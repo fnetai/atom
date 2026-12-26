@@ -714,7 +714,12 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     const adminEditMe = await req(atom, "GET", "/api/v1/me", { bearer: adminEdit.body.token });
     expect(adminEditMe.body.token.permissions).toEqual(["atom.get", "atom.list", "atom.create", "atom.delete"]);
 
-    // 2. Read-only viewer lacks create/delete on textFileId -> read returns can_edit: false, edit refuses 403.
+    // 2. Grant viewer read access on board.entryId so viewer can open it; viewer still lacks create/delete on textFileId -> can_edit: false, edit refuses 403.
+    const rbac = (await atom.kernel.byUrn("rbac"))!;
+    const readerRole = (await atom.kernel.byUrn("role/builtin-app-reader"))!;
+    const boardRbac = await atom.kernel.create({ parent_id: rbac.id, doc: { name: board.entryId, type: "atom.rbac" } });
+    const viewerUser = (await req(atom, "GET", "/api/v1/me", { session: viewer })).body.user.id as Id;
+    await atom.kernel.create({ parent_id: boardRbac.id, doc: { name: viewerUser, type: "atom.rbac.user", role_id: readerRole.id } });
     const viewerRead = await req(atom, "POST", `/api/v1/apps/${board.markId}/open`, {
       session: viewer,
       body: { atom: textFileId, mode: "read", consent: textFileId, grants: ["atom.get", "atom.list", "atom.create", "atom.delete"] },
@@ -745,5 +750,16 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     });
     expect(roEdit.status).toBe(403);
     expect(roEdit.body.error).toBe("permission.denied");
+  });
+
+  test("SH10: POST /api/v1/apps/:id/open returns 404 atom.not_found when asker lacks atom.get on app entry", async () => {
+    const privApp = await publishOutsideApp(atom, admin, "@privopen", "hidden", "1.0.0", ["atom.file.text"], ["atom.get"]);
+    expect((await req(atom, "GET", `/api/v1/atoms/${privApp.entryId}`, { session: viewer })).status).toBe(404);
+    const res = await req(atom, "POST", `/api/v1/apps/${privApp.markId}/open`, {
+      session: viewer,
+      body: { atom: textFileId, mode: "read", consent: textFileId, grants: ["atom.get"] },
+    });
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("atom.not_found");
   });
 });

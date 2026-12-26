@@ -4,6 +4,7 @@
 
 import { beforeEach, describe, expect, test } from "bun:test";
 import { said } from "../shell/words";
+import { installShellGlobals } from "./testing/shell-globals";
 
 // Load shell modules that import `preact` dynamically so root `bun check` (which intentionally
 // excludes `src/shell`) never pulls `preact`'s `/// <reference lib="dom" />` into server checking.
@@ -184,5 +185,643 @@ describe("lazy changing-actions loader (SH4, SH22)", () => {
     gate2.resolve(mod);
     expect(await freshPress).toBe(mod);
     expect(changing.changingActionsWaiting.value).toBe(false);
+  });
+
+  test("multi-item actions stop after the first of three requests on sign-out, even if the same user signs back in", async () => {
+    const restoreGlobals = installShellGlobals();
+    const origFetch = globalThis.fetch;
+    const origLocation = (globalThis as { location?: unknown }).location;
+    (globalThis as { location?: unknown }).location = { pathname: "/atoms/parent-1" };
+    const API_MOD = "../shell/api";
+    const ATOMS_ACTIONS_MOD = "../shell/atoms-actions";
+    const changingMod = await import(CHANGING_MOD);
+    const state = await import(STATE_MOD);
+    const apiMod = await import(API_MOD);
+    const atomsActions = await import(ATOMS_ACTIONS_MOD);
+    changingMod.resetChangingActionsForTest();
+    state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+    apiMod.keepGuard("guard-a");
+
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      calls.push(url);
+      if (calls.length === 1) {
+        // Sign out and even sign back in as the SAME user after the 1st of 3 requests resolves.
+        changingMod.forgetChanges();
+        state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+      }
+      return new Response(JSON.stringify({ id: "made", name: "copy", type: "atom.file.text", parent_id: "parent-1" }), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const parent = { id: "parent-1", name: "Work", type: "atom.folder" };
+    const mk = (id: string) => ({ atom: { id, name: `${id}.txt`, type: "atom.file.text", parent_id: "parent-1" }, path: [parent, { id, name: `${id}.txt`, type: "atom.file.text", parent_id: "parent-1" }] });
+    try {
+      await atomsActions.executeDuplicate([mk("a1"), mk("a2"), mk("a3")]);
+      expect(calls.length).toBe(1);
+
+      calls.length = 0;
+      await atomsActions.executeBatchMove([mk("b1"), mk("b2"), mk("b3")], { id: "dest-1", name: "Archive", type: "atom.folder" });
+      expect(calls.length).toBe(1);
+
+      calls.length = 0;
+      await atomsActions.executeMoveToBin([mk("c1"), mk("c2"), mk("c3")]);
+      expect(calls.length).toBe(1);
+
+      // Undo: sign out after 1st of 3 requests -> exactly 1 sent.
+      calls.length = 0;
+      state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+      changingMod.binToast.value = {
+        text: "3 moved",
+        entries: [
+          { binId: "bin-1", name: "a.txt", parentId: "parent-1" },
+          { binId: "bin-2", name: "b.txt", parentId: "parent-1" },
+          { binId: "bin-3", name: "c.txt", parentId: "parent-1" },
+        ],
+      };
+      await atomsActions.executeUndoBin();
+      expect(calls.length).toBe(1);
+
+      // Pre-import captured press through product's own Inspector Move to Bin helper: signing out before loader resolves sends 0 requests.
+      const changesModPath = "../shell/views/changes";
+      const changesMod = (await import(changesModPath)) as {
+        closeOwnInspectorSheet: (own: unknown) => () => void;
+        triggerInspectorMoveToBin: (
+          atom: ReturnType<typeof mk>["atom"],
+          path: readonly { id: string; name: string; type: string; parent_id?: string }[],
+          loader: () => Promise<{ executeMoveToBin: typeof atomsActions.executeMoveToBin }>,
+        ) => Promise<void>;
+      };
+      const atomsMenuPath = "../shell/views/atoms-menu";
+      const atomsMenuMod = (await import(atomsMenuPath)) as {
+        closeOwnActionDialog: (own: unknown) => () => void;
+        submitBatchMove: (
+          targets: readonly ReturnType<typeof mk>[],
+          dest: { id: string; name: string; type: string },
+          onClose: () => void,
+          setBusy: (b: boolean) => void,
+          runner: (targets: readonly ReturnType<typeof mk>[], dest: { id: string; name: string; type: string }, press?: unknown) => Promise<void>,
+        ) => Promise<void>;
+      };
+      const changingActionsPath = "../shell/changing-actions";
+      const changingActionsMod = (await import(changingActionsPath)) as {
+        rename: (atom: ReturnType<typeof mk>["atom"], shown: string, name: string, press?: unknown) => Promise<{ failed?: { text: string } }>;
+        moveInto: (atom: ReturnType<typeof mk>["atom"], folder: { id: string; name: string; type: string }, press?: unknown) => Promise<{ failed?: { text: string } }>;
+      };
+
+      // C3: rename and moveInto stop immediately when the captured press is no longer current.
+      calls.length = 0;
+      state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+      const staleRenamePress = changingMod.captureActionPress();
+      changingMod.forgetChanges();
+      state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+      await changingActionsMod.rename(mk("r1").atom, "r1.txt", "r2.txt", staleRenamePress);
+      await changingActionsMod.moveInto(mk("m1").atom, { id: "dest-1", name: "Archive", type: "atom.folder" }, staleRenamePress);
+      expect(calls.length).toBe(0);
+
+      // C3: batch move sheet checks signed-in press after runner finishes and does NOT call onClose after sign-out.
+      let closedAfterSignout = false;
+      const busyStates: boolean[] = [];
+      state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+      await atomsMenuMod.submitBatchMove(
+        [mk("s1")],
+        { id: "dest-1", name: "Archive", type: "atom.folder" },
+        () => { closedAfterSignout = true; },
+        b => { busyStates.push(b); },
+        async () => {
+          changingMod.forgetChanges();
+          state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+        },
+      );
+      expect(closedAfterSignout).toBe(false);
+      expect(busyStates).toEqual([true, false]);
+      calls.length = 0;
+      state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+      let resolveLoader!: (m: { executeMoveToBin: typeof atomsActions.executeMoveToBin }) => void;
+      const movePromise = changesMod.triggerInspectorMoveToBin(
+        mk("d1").atom,
+        mk("d1").path,
+        () => new Promise(r => { resolveLoader = r; }),
+      );
+      changingMod.forgetChanges();
+      state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+      resolveLoader({ executeMoveToBin: atomsActions.executeMoveToBin });
+      await movePromise;
+      expect(calls.length).toBe(0);
+
+      // Late onClose identity checks via product's own exported helpers: closing an older dialog/sheet must not clear a newer one.
+      const firstDlg = { kind: "rename" as const, target: mk("x1") };
+      const secondDlg = { kind: "move" as const, target: mk("x2") };
+      changingMod.actionDialog.value = firstDlg;
+      const closeFirst = atomsMenuMod.closeOwnActionDialog(firstDlg);
+      changingMod.actionDialog.value = secondDlg;
+      closeFirst();
+      expect(changingMod.actionDialog.value).toBe(secondDlg);
+      changingMod.actionDialog.value = null;
+
+      const firstSheet = { sheet: "rename" as const, of: "x1" };
+      const secondSheet = { sheet: "move" as const, of: "x2" };
+      changingMod.sheetOpen.value = firstSheet;
+      const closeFirstSheet = changesMod.closeOwnInspectorSheet(firstSheet);
+      changingMod.sheetOpen.value = secondSheet;
+      closeFirstSheet();
+      expect(changingMod.sheetOpen.value).toBe(secondSheet);
+      changingMod.sheetOpen.value = null;
+
+      // S2: leaveFrame retries once on 500 only while the guard is unchanged (never in another session).
+      const frameHostPath = "../shell/frame-host";
+      const frameHost = (await import(frameHostPath)) as { leaveFrame(frame: string): void };
+      const leaveCalls: string[] = [];
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        leaveCalls.push(`${init?.method ?? "GET"} ${url}`);
+        apiMod.keepGuard("guard-session-b");
+        return new Response("{}", { status: 500, headers: { "content-type": "application/json" } });
+      }) as typeof fetch;
+      apiMod.keepGuard("guard-session-a");
+      frameHost.leaveFrame("frame-1");
+      await new Promise(r => setTimeout(r, 20));
+      expect(leaveCalls.length).toBe(1);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origLocation === undefined) delete (globalThis as { location?: unknown }).location;
+      else (globalThis as { location?: unknown }).location = origLocation;
+      restoreGlobals();
+      apiMod.keepGuard(null);
+      changingMod.binToast.value = null;
+      changingMod.forgetChanges();
+      state.me.value = null;
+    }
+  });
+
+  test("SH11, UX12 (E3, E4): frame-host drops pending focus on replace/leave/close, ignores untrusted editor-ready, blocks text inputs, gates focus-editor on real iframe focus, and gives non-built-ins one receipt try", async () => {
+    type MsgListener = (ev: { origin: string; source: unknown; data: unknown; ports: Array<{ postMessage: (v: unknown) => void; close: () => void; onmessage: (() => void) | null }> }) => void;
+    const listeners = new Map<string, MsgListener[]>();
+    const makeEl = (tag: string, focusMoves = true) => {
+      const style: Record<string, string> = {};
+      const attrs = new Map<string, string>();
+      let focusCount = 0;
+      let winFocusCount = 0;
+      const posted: unknown[] = [];
+      const contentWindow = {
+        postMessage(msg: unknown) { posted.push(msg); },
+        focus() { winFocusCount++; },
+      };
+      const el = {
+        tagName: tag.toUpperCase(),
+        type: tag === "input" ? "text" : "",
+        isContentEditable: false,
+        src: "",
+        className: "",
+        title: "",
+        inert: false,
+        tabIndex: 0,
+        isConnected: true,
+        dataset: {} as Record<string, string>,
+        style,
+        offsetWidth: 400,
+        contentWindow,
+        setAttribute(k: string, v: string) { attrs.set(k, v); },
+        removeAttribute(k: string) { attrs.delete(k); },
+        addEventListener() {},
+        getBoundingClientRect: () => ({ top: 0, left: 0, right: 400, bottom: 300, width: 400, height: 300 }),
+        focus() {
+          focusCount++;
+          if (focusMoves) doc.activeElement = el;
+        },
+        blur() { if (doc.activeElement === el) doc.activeElement = doc.body; },
+        remove() { el.isConnected = false; },
+        get focusCount() { return focusCount; },
+        get winFocusCount() { return winFocusCount; },
+        get posted() { return posted; },
+      };
+      return el;
+    };
+    const hostEl = {
+      appendChild() {},
+      getBoundingClientRect: () => ({ top: 0, left: 0, right: 400, bottom: 300, width: 400, height: 300 }),
+    };
+    const boxEl = makeEl("div");
+    const createdFrames: ReturnType<typeof makeEl>[] = [];
+    const doc = {
+      body: { tagName: "BODY" },
+      documentElement: { tagName: "HTML" },
+      hidden: false,
+      activeElement: null as unknown,
+      querySelector: (sel: string) => (sel === ".main > .frame-host" ? hostEl : null),
+      createElement: (tag: string) => {
+        const el = makeEl(tag, nextFocusMoves);
+        if (tag === "iframe") createdFrames.push(el);
+        return el;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    doc.activeElement = doc.body;
+    let nextFocusMoves = true;
+    const origFetch = globalThis.fetch;
+    const origLocation = (globalThis as { location?: unknown }).location;
+    const restoreGlobals = installShellGlobals({
+      window: {
+        matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+        addEventListener: (t: string, fn: MsgListener) => {
+          const arr = listeners.get(t) ?? [];
+          arr.push(fn);
+          listeners.set(t, arr);
+        },
+        removeEventListener() {},
+        location: { origin: "http://localhost:4280", pathname: "/atoms/a1", search: "" },
+      },
+      document: doc,
+    });
+    (globalThis as { location?: unknown }).location = { origin: "http://localhost:4280", pathname: "/atoms/a1", search: "" };
+    globalThis.fetch = (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch;
+
+    const frameHostModPath = "../shell/frame-host";
+    const frameHost = (await import(frameHostModPath)) as {
+      requestFocusEditFrame(id: string, origin?: unknown): void;
+      mountOpened(open: Record<string, unknown>, box: unknown): void;
+      retireShown(): void;
+      closeShownImmediate(): void;
+      endDrawnFrame(frame: string, reason: "closed" | "replaced"): void;
+      teardownFramesSync(): void;
+    };
+    const emitMsg = (origin: string, source: unknown, data: unknown, ports: Array<{ postMessage: (v: unknown) => void; close: () => void; onmessage: (() => void) | null }> = []) => {
+      for (const fn of listeners.get("message") ?? []) fn({ origin, source, data, ports });
+    };
+    const mkPort = () => {
+      const p: { postMessage: (v: unknown) => void; close: () => void; onmessage: (() => void) | null; closed: boolean; sent: unknown[] } = {
+        closed: false,
+        sent: [],
+        onmessage: null,
+        postMessage(v: unknown) { p.sent.push(v); },
+        close() { p.closed = true; },
+      };
+      return p;
+    };
+    const mkOpen = (frame: string, atomId: string, builtin: boolean, mode: "read" | "edit") => ({
+      app: { id: builtin ? "app-bi" : "app-ext", name: "App", scope: "@x", version: "1.0.0", opens: [], grants: [], builtin: false },
+      atom: { id: atomId, name: "Doc", type: "atom.file.markdown" },
+      back: "Folder",
+      frame,
+      token: "tok",
+      mode,
+      can_edit: true,
+      builtin,
+      draft: null,
+      embedded: true,
+    });
+
+    try {
+      // 1) Replace by different atom drops pending focus request (and even if a new frame for atom-a mounts afterwards, focus is NOT fired).
+      doc.activeElement = doc.body;
+      frameHost.requestFocusEditFrame("atom-a");
+      frameHost.mountOpened(mkOpen("/f/1", "atom-b", true, "edit"), boxEl);
+      const f1 = createdFrames.at(-1)!;
+      emitMsg("null", f1.contentWindow, { atom: "editor-ready" });
+      expect(f1.focusCount).toBe(0);
+      expect(f1.posted).toEqual([]);
+      frameHost.mountOpened(mkOpen("/f/1b", "atom-a", true, "edit"), boxEl);
+      const f1b = createdFrames.at(-1)!;
+      emitMsg("null", f1b.contentWindow, { atom: "editor-ready" });
+      expect(f1b.focusCount).toBe(0);
+      // Independent check for entry.atomId === pendingFocusAtomId (request made after mountOpened).
+      frameHost.requestFocusEditFrame("other-atom");
+      emitMsg("null", f1b.contentWindow, { atom: "editor-ready" });
+      expect(f1b.focusCount).toBe(0);
+      frameHost.teardownFramesSync();
+
+      // 2) Replace by mode: "read" drops pending focus request, AND read frame rejects editor-ready even if requested afterwards.
+      doc.activeElement = doc.body;
+      frameHost.requestFocusEditFrame("atom-a");
+      frameHost.mountOpened(mkOpen("/f/2", "atom-a", true, "read"), boxEl);
+      const f2 = createdFrames.at(-1)!;
+      emitMsg("null", f2.contentWindow, { atom: "editor-ready" });
+      expect(f2.focusCount).toBe(0);
+      frameHost.requestFocusEditFrame("atom-a");
+      emitMsg("null", f2.contentWindow, { atom: "editor-ready" });
+      expect(f2.focusCount).toBe(0);
+      frameHost.teardownFramesSync();
+
+      // 3) retireShown, closeShownImmediate, and endDrawnFrame("closed") drop pending focus request
+      //    (verified by reopening the same atom in edit mode afterwards without a new request).
+      for (const closeFn of [
+        () => frameHost.retireShown(),
+        () => frameHost.closeShownImmediate(),
+        (fr: string) => frameHost.endDrawnFrame(fr, "closed"),
+      ]) {
+        const fid = `/f/close-${createdFrames.length}`;
+        frameHost.mountOpened(mkOpen(fid, "atom-c", true, "edit"), boxEl);
+        const fc = createdFrames.at(-1)!;
+        frameHost.requestFocusEditFrame("atom-c");
+        closeFn(fid);
+        emitMsg("null", fc.contentWindow, { atom: "editor-ready" });
+        expect(fc.focusCount).toBe(0);
+        // Reopen atom-c edit without re-requesting focus -> must still be 0!
+        frameHost.mountOpened(mkOpen(`${fid}-reopen`, "atom-c", true, "edit"), boxEl);
+        const fcr = createdFrames.at(-1)!;
+        emitMsg("null", fcr.contentWindow, { atom: "editor-ready" });
+        expect(fcr.focusCount).toBe(0);
+        frameHost.teardownFramesSync();
+      }
+
+      // 4) Second `frame` handshake (leave / handleSecondLoad) drops pending focus request
+      //    (verified by reopening the same atom in edit mode afterwards without a new request).
+      frameHost.mountOpened(mkOpen("/f/leave", "atom-l", true, "edit"), boxEl);
+      const fl = createdFrames.at(-1)!;
+      frameHost.requestFocusEditFrame("atom-l");
+      emitMsg("null", fl.contentWindow, { atom: "frame" }, [mkPort()]);
+      emitMsg("null", fl.contentWindow, { atom: "frame" }, [mkPort()]);
+      emitMsg("null", fl.contentWindow, { atom: "editor-ready" });
+      expect(fl.focusCount).toBe(0);
+      frameHost.mountOpened(mkOpen("/f/leave-reopen", "atom-l", true, "edit"), boxEl);
+      const flr = createdFrames.at(-1)!;
+      emitMsg("null", flr.contentWindow, { atom: "editor-ready" });
+      expect(flr.focusCount).toBe(0);
+      frameHost.teardownFramesSync();
+
+      // 5) Text input origin never counts as idle (E3).
+      const textInput = makeEl("input");
+      doc.activeElement = textInput;
+      frameHost.mountOpened(mkOpen("/f/input", "atom-i", true, "edit"), boxEl);
+      const fi = createdFrames.at(-1)!;
+      frameHost.requestFocusEditFrame("atom-i", textInput);
+      emitMsg("null", fi.contentWindow, { atom: "editor-ready" });
+      expect(fi.focusCount).toBe(0);
+      expect(fi.posted).toEqual([]);
+      frameHost.teardownFramesSync();
+
+      // 6) Post-focus check (E3): if el.focus() does not move activeElement onto el, focus-editor is NOT posted.
+      nextFocusMoves = false;
+      doc.activeElement = doc.body;
+      frameHost.mountOpened(mkOpen("/f/nomove", "atom-n", true, "edit"), boxEl);
+      const fnm = createdFrames.at(-1)!;
+      frameHost.requestFocusEditFrame("atom-n");
+      emitMsg("null", fnm.contentWindow, { atom: "editor-ready" });
+      expect(fnm.focusCount).toBe(1);
+      expect(fnm.posted).toEqual([]);
+      nextFocusMoves = true;
+      frameHost.teardownFramesSync();
+
+      // 7) Non-built-in app: 0 focus tries at post, exactly 1 at receipt, and ignores editor-ready even while pending.
+      doc.activeElement = doc.body;
+      frameHost.requestFocusEditFrame("atom-ext");
+      frameHost.mountOpened(mkOpen("/f/ext", "atom-ext", false, "edit"), boxEl);
+      const fe = createdFrames.at(-1)!;
+      const extPort = mkPort();
+      emitMsg("null", fe.contentWindow, { atom: "frame" }, [extPort]);
+      // Zero focus tries on post!
+      expect(fe.focusCount).toBe(0);
+      expect(fe.winFocusCount).toBe(0);
+      // Forged editor-ready ignored even while pending!
+      emitMsg("null", fe.contentWindow, { atom: "editor-ready" });
+      expect(fe.focusCount).toBe(0);
+      expect(fe.posted).toEqual([]);
+      // Exactly 1 focus try on receipt!
+      extPort.onmessage?.();
+      expect(fe.focusCount).toBe(1);
+      expect(fe.winFocusCount).toBe(1);
+      // Consumed: second receipt callback or editor-ready does nothing.
+      doc.activeElement = doc.body;
+      extPort.onmessage?.();
+      emitMsg("null", fe.contentWindow, { atom: "editor-ready" });
+      expect(fe.focusCount).toBe(1);
+      frameHost.teardownFramesSync();
+
+      // 8) Wrong origin (not "null") on built-in editor-ready does nothing and does not consume pending request.
+      doc.activeElement = doc.body;
+      frameHost.requestFocusEditFrame("atom-ok");
+      frameHost.mountOpened(mkOpen("/f/ok", "atom-ok", true, "edit"), boxEl);
+      const fok = createdFrames.at(-1)!;
+      emitMsg("http://localhost:4280", fok.contentWindow, { atom: "editor-ready" });
+      expect(fok.focusCount).toBe(0);
+      expect(fok.posted).toEqual([]);
+      emitMsg("null", fok.contentWindow, { atom: "editor-ready" });
+      expect(fok.focusCount).toBe(1);
+      expect(fok.posted).toEqual([{ atom: "focus-editor" }]);
+      // Consumed: second editor-ready does nothing.
+      emitMsg("null", fok.contentWindow, { atom: "editor-ready" });
+      expect(fok.focusCount).toBe(1);
+      expect(fok.posted).toEqual([{ atom: "focus-editor" }]);
+      frameHost.teardownFramesSync();
+    } finally {
+      frameHost.teardownFramesSync();
+      globalThis.fetch = origFetch;
+      if (origLocation === undefined) delete (globalThis as { location?: unknown }).location;
+      else (globalThis as { location?: unknown }).location = origLocation;
+      restoreGlobals();
+    }
+  });
+
+  test("F1 (e), F5 (Design 2, C1 seeking): failed reopen clears across visits for pendingOpenMode, standalone opened hides stale embedded frame, and seeking keeps standalone visible", async () => {
+    const restoreGlobals = installShellGlobals();
+    const origFetch = globalThis.fetch;
+    const origLocation = (globalThis as { location?: unknown }).location;
+    const origHistory = (globalThis as { history?: unknown }).history;
+    const loc = { pathname: "/atoms/f1", search: "", origin: "http://localhost:4280" };
+    (globalThis as { location?: unknown }).location = loc;
+    (globalThis as { history?: unknown }).history = { state: { pos: 0 }, replaceState() {}, pushState() {}, back() {} };
+    const hostEl = {
+      appendChild() {},
+      getBoundingClientRect: () => ({ top: 0, left: 0, right: 400, bottom: 300, width: 400, height: 300 }),
+    };
+    const makeEl = (tag: string) => ({
+      tagName: tag.toUpperCase(),
+      src: "",
+      className: "",
+      title: "",
+      inert: false,
+      tabIndex: 0,
+      isConnected: true,
+      dataset: {} as Record<string, string>,
+      style: {} as Record<string, string>,
+      offsetWidth: 400,
+      contentWindow: { postMessage() {}, focus() {} },
+      setAttribute() {},
+      removeAttribute() {},
+      addEventListener() {},
+      getBoundingClientRect: () => ({ top: 0, left: 0, right: 400, bottom: 300, width: 400, height: 300 }),
+      focus() {},
+      blur() {},
+      remove() {},
+    });
+    const createdFrames: ReturnType<typeof makeEl>[] = [];
+    const doc = {
+      body: { tagName: "BODY" },
+      documentElement: { tagName: "HTML" },
+      hidden: false,
+      activeElement: null as unknown,
+      querySelector: (sel: string) => (sel === ".main > .frame-host" ? hostEl : null),
+      createElement: (tag: string) => {
+        const el = makeEl(tag);
+        if (tag === "iframe") createdFrames.push(el);
+        return el;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    doc.activeElement = doc.body;
+    const restore2 = installShellGlobals({ document: doc });
+    globalThis.fetch = (async () => new Response(JSON.stringify({ apps: [] }), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+
+    const ownerModPath = "../shell/opening-owner";
+    const owner = (await import(ownerModPath)) as { shouldHideDrawnFrame: (pane: { kind: string }, seeking: boolean) => boolean };
+    const state = (await import(STATE_MOD)) as {
+      me: SignalLike<unknown>;
+      opened: SignalLike<Record<string, unknown> | null>;
+      pendingOpenMode: SignalLike<{ id: string; mode: string; caret?: string } | null>;
+      seeking: SignalLike<boolean>;
+    };
+    const frameHostModPath = "../shell/frame-host";
+    const frameHost = (await import(frameHostModPath)) as {
+      mountOpened(open: Record<string, unknown>, box: unknown): void;
+      setShownHidden(hidden: boolean): void;
+      teardownFramesSync(): void;
+    };
+    const addressModPath = "../shell/address";
+    const address = (await import(addressModPath)) as { show(view: unknown, step?: unknown, focus?: boolean): Promise<void>; currentVisit(): number };
+    const atomsStoreModPath = "../shell/atoms-store";
+    const atomsStore = (await import(atomsStoreModPath)) as {
+      resetAtomsStore(): void;
+      scheduleExplorerContent(atom: { id: string; name: string; type: string }, immediate: boolean): void;
+    };
+    const openingModPath = "../shell/opening";
+    const opening = (await import(openingModPath)) as {
+      openIn(app: Record<string, unknown>, atom: Record<string, unknown>, consent?: string, mode?: string): Promise<unknown>;
+      reopen(appId: string, atom: { id: string; name: string; type: string; updated_at?: string }, still: () => boolean, afterLoading?: boolean): void;
+      cancelOpenings(): void;
+    };
+
+    try {
+      // F5 (Design 2): embedded frame f1 stays hidden when opened switches to a different standalone frame f2.
+      state.me.value = { id: "u1", name: "Ada", directory: "d1" };
+      const boxEl = makeEl("div");
+      frameHost.mountOpened(
+        {
+          app: { id: "a1", name: "App", scope: "@x", version: "1.0.0", opens: [], grants: [], builtin: false },
+          atom: { id: "doc1", name: "One", type: "atom.file.markdown" },
+          back: "Folder",
+          frame: "/f/1",
+          token: "t1",
+          mode: "read",
+          can_edit: true,
+          builtin: false,
+          draft: null,
+          embedded: true,
+        },
+        boxEl,
+      );
+      const f1 = createdFrames.at(-1)!;
+      frameHost.setShownHidden(true);
+      state.opened.value = { frame: "/f/2", embedded: false };
+      frameHost.setShownHidden(false);
+      expect(f1.style.visibility).toBe("hidden");
+      expect(f1.inert).toBe(true);
+      frameHost.teardownFramesSync();
+
+      // F5 (C1 seeking half): exercise opening.ts:452 directly — standalone frame stays visible on pane restore
+      // while seeking.value === true, whereas embedded hides when seeking.value === true.
+      const standaloneAtom = { id: "doc-s", name: "Standalone.md", type: "atom.file.markdown", updated_at: "2026-12-26T00:00:00Z" };
+      const otherAtom = { id: "doc-other", name: "Other.md", type: "atom.file.markdown", updated_at: "2026-12-26T00:00:00Z" };
+      const standaloneApp = { id: "app-s", name: "AppS", scope: "@x", version: "1.0.0", opens: ["atom.file.markdown"], grants: ["atom.get"], builtin: false };
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (u.includes("/api/v1/apps/app-s/open")) {
+          return new Response(JSON.stringify({ frame: "/f/standalone", token: "tok-s", can_edit: false, builtin: false, draft: null }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (u.includes("/api/v1/apps?for=doc-other")) {
+          return new Promise<Response>(() => {});
+        }
+        return new Response(JSON.stringify({ apps: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }) as unknown as typeof fetch;
+      state.opened.value = null;
+      await opening.openIn(standaloneApp, standaloneAtom);
+      const openedStandalone = state.opened.value as Record<string, unknown> | null;
+      expect(openedStandalone?.frame).toBe("/f/standalone");
+      frameHost.mountOpened(openedStandalone!, boxEl);
+      const fs = createdFrames.at(-1)!;
+      state.seeking.value = true;
+      opening.reopen("app-s", otherAtom, () => true, true);
+      expect(fs.style.visibility).toBe("hidden");
+      opening.cancelOpenings();
+      expect(fs.style.visibility).toBe("");
+      // Flip embedded -> true and repeat: with seeking.value === true, pane restore MUST keep frame hidden.
+      state.opened.value = { ...openedStandalone!, embedded: true };
+      opening.reopen("app-s", otherAtom, () => true, true);
+      expect(fs.style.visibility).toBe("hidden");
+      opening.cancelOpenings();
+      expect(fs.style.visibility).toBe("hidden");
+      state.seeking.value = false;
+      expect(owner.shouldHideDrawnFrame({ kind: "waiting" }, false)).toBe(true);
+      frameHost.teardownFramesSync();
+
+      // F1 (e): fail reopen on draft-b in visit V, confirm same-visit scheduleExplorerContent returns early,
+      // then advance visit via show() and confirm pendingOpenMode IS consumed for draft-b.
+      atomsStore.resetAtomsStore();
+      state.opened.value = null;
+      const draftB = { id: "draft-b", name: "Draft.md", type: "atom.file.markdown", updated_at: "2026-12-26T00:00:00Z" };
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (u.includes("/api/v1/apps?for=draft-b")) {
+          return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+        }
+        return new Response(JSON.stringify({ apps: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }) as unknown as typeof fetch;
+      const v0 = address.currentVisit();
+      opening.reopen("app-x", draftB, () => true);
+      await new Promise(r => setTimeout(r, 40));
+      expect(address.currentVisit()).toBe(v0);
+      // Same visit: guarded (pendingOpenMode is NOT consumed).
+      state.pendingOpenMode.value = { id: "draft-b", mode: "edit", caret: "end" };
+      atomsStore.scheduleExplorerContent(draftB, true);
+      expect(state.pendingOpenMode.value).not.toBeNull();
+      // Next visit: guard expired automatically with the old visit, pendingOpenMode IS consumed.
+      await address.show({ place: "home" }, {}, false);
+      expect(address.currentVisit()).toBeGreaterThan(v0);
+      state.pendingOpenMode.value = { id: "draft-b", mode: "edit", caret: "end" };
+      atomsStore.scheduleExplorerContent(draftB, true);
+      expect(state.pendingOpenMode.value).toBeNull();
+
+      // G3: pendingOpenMode ends in show() when navigating to another place or another atom,
+      // and stays set only when navigating to that exact draft atom.
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (u.includes("/api/v1/roots")) return new Response(JSON.stringify({ atoms: [] }), { status: 200, headers: { "content-type": "application/json" } });
+        if (u.includes("/api/v1/atoms/draft-g3-fail")) return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+        if (u.includes("/api/v1/atoms/")) return new Response(JSON.stringify({ id: "d1", name: "Dir", type: "atom.folder", path: ["d1"] }), { status: 200, headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify({ apps: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }) as unknown as typeof fetch;
+      state.pendingOpenMode.value = { id: "draft-g3", mode: "edit", caret: "end" };
+      await address.show({ place: "atoms", id: "draft-g3" }, {}, false);
+      expect(state.pendingOpenMode.value).toEqual({ id: "draft-g3", mode: "edit", caret: "end" });
+      await address.show({ place: "atoms", id: "other-atom" }, {}, false);
+      expect(state.pendingOpenMode.value).toBeNull();
+      state.pendingOpenMode.value = { id: "draft-g3", mode: "edit", caret: "end" };
+      await address.show({ place: "settings", entry: null }, {}, false);
+      expect(state.pendingOpenMode.value).toBeNull();
+      // G3: wayTo failure inside showAtoms clears pendingOpenMode as well.
+      state.pendingOpenMode.value = { id: "draft-g3-fail", mode: "edit", caret: "end" };
+      await address.show({ place: "atoms", id: "draft-g3-fail" }, {}, false);
+      expect(state.pendingOpenMode.value).toBeNull();
+    } finally {
+      frameHost.teardownFramesSync();
+      state.seeking.value = false;
+      state.opened.value = null;
+      state.pendingOpenMode.value = null;
+      state.me.value = null;
+      globalThis.fetch = origFetch;
+      if (origLocation === undefined) delete (globalThis as { location?: unknown }).location;
+      else (globalThis as { location?: unknown }).location = origLocation;
+      if (origHistory === undefined) delete (globalThis as { history?: unknown }).history;
+      else (globalThis as { history?: unknown }).history = origHistory;
+      restore2();
+      restoreGlobals();
+    }
   });
 });

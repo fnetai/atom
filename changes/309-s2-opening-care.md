@@ -1,0 +1,7 @@
+- "Try again" after an app could not be opened now tries the same app and the same file.
+- When you go forward to an app that is slow to open, the file before it no longer shows for a moment.
+- If a file is gone or in the Bin when you go back or forward to it, avioos says so and closes what stood there.
+- While you go from one app to another, the Back button already names the right folder.
+- In Explorer, the arrow keys go on from the chosen row after an app could not be opened, and after "Don't allow".
+- If you sign out while several files are being copied or moved, the rest is left alone. A dialog that is answered late closes only itself.
+- On a computer the waiting sign for copying or moving stands over the content, and on a phone at the right, so that it covers less of what you read.

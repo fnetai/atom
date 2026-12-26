@@ -21,7 +21,7 @@ import {
   type ResolvedActionGroup,
 } from "../atoms-actions";
 import { openContentMode, selectAtom } from "../atoms-store";
-import { announce, asShown, binToast, focusRow, marked, plainShown, useHeld } from "../changing";
+import { announce, asShown, binToast, captureActionPress, focusRow, marked, plainShown, useHeld, type ActionDialogState } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { requestFocusEditFrame } from "../frame-host";
 import { iconKindOf, isFolder, readable } from "../kinds";
@@ -64,6 +64,25 @@ export function NewFileSheet({
 }
 
 /** Multi-select folder picker that moves each selected atom sequentially into the chosen destination. */
+/** Submits a batch move sheet, calling `onClose` only if the press still belongs to this session. */
+export async function submitBatchMove(
+  targets: readonly AtomActionTarget[],
+  dest: AtomSeen,
+  onClose: () => void,
+  setBusy: (b: boolean) => void,
+  runner: typeof executeBatchMove = executeBatchMove,
+): Promise<void> {
+  const press = captureActionPress();
+  setBusy(true);
+  await runner(targets, dest, press);
+  if (!press.still()) {
+    setBusy(false);
+    return;
+  }
+  setBusy(false);
+  onClose();
+}
+
 function BatchMoveSheet({ targets, onClose }: { targets: readonly AtomActionTarget[]; onClose: () => void }) {
   const initialTrail = targets[0]?.path.slice(0, -1) ?? way.value;
   const [trail, setTrail] = useState<AtomSeen[]>(() => [...initialTrail]);
@@ -111,10 +130,7 @@ function BatchMoveSheet({ targets, onClose }: { targets: readonly AtomActionTarg
 
   const moveAll = async () => {
     if (at === null) return;
-    setBusy(true);
-    await executeBatchMove(targets, at);
-    setBusy(false);
-    onClose();
+    await submitBatchMove(targets, at, onClose, setBusy);
   };
 
   return (
@@ -339,6 +355,13 @@ export function BinUndoToast() {
  * Single host mounted once inside `<Atoms />` that renders the active menu (desktop popover or phone sheet),
  * the active modal dialog (New folder / New file / Rename / Move / Batch Move / Permanent Delete), and the Undo toast.
  */
+/** Closes `actionDialog` only when it still holds `own` (never clearing a newer dialog). */
+export function closeOwnActionDialog(own: ActionDialogState): () => void {
+  return () => {
+    if (actionDialog.value === own) actionDialog.value = null;
+  };
+}
+
 export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget) => void }) {
   const menu = atomMenu.value;
   const dlg = actionDialog.value;
@@ -364,6 +387,8 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
     };
   }, [menuKey, menu !== null, showShortcuts]);
 
+  const closeOwn = closeOwnActionDialog;
+
   return (
     <>
       {menu !== null && groups !== null && groups.length > 0 ? (
@@ -375,26 +400,26 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
       ) : null}
 
       {dlg?.kind === "rename" ? (
-        <RenameSheet atom={dlg.target.atom} path={dlg.target.path} onClose={() => (actionDialog.value = null)} />
+        <RenameSheet atom={dlg.target.atom} path={dlg.target.path} onClose={closeOwn(dlg)} />
       ) : null}
       {dlg?.kind === "move" ? (
-        <MoveSheet atom={dlg.target.atom} path={dlg.target.path} onClose={() => (actionDialog.value = null)} />
+        <MoveSheet atom={dlg.target.atom} path={dlg.target.path} onClose={closeOwn(dlg)} />
       ) : null}
       {dlg?.kind === "batch-move" ? (
-        <BatchMoveSheet targets={dlg.targets} onClose={() => (actionDialog.value = null)} />
+        <BatchMoveSheet targets={dlg.targets} onClose={closeOwn(dlg)} />
       ) : null}
       {dlg?.kind === "delete" ? (
         <DeleteSheet
           atom={dlg.target.atom}
           path={dlg.target.path}
           reason={dlg.reason}
-          onClose={() => (actionDialog.value = null)}
+          onClose={closeOwn(dlg)}
         />
       ) : null}
       {dlg?.kind === "new-folder" ? (
         <NewFolderSheet
           folder={dlg.folder}
-          onClose={() => (actionDialog.value = null)}
+          onClose={closeOwn(dlg)}
           done={made => {
             selectAtom(made, { parentPath: dlg.parentPath });
             marked.value = made.id;
@@ -406,7 +431,7 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
         <NewFileSheet
           folder={dlg.folder}
           parentPath={dlg.parentPath}
-          onClose={() => (actionDialog.value = null)}
+          onClose={closeOwn(dlg)}
         />
       ) : null}
 

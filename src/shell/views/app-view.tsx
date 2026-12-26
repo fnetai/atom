@@ -5,10 +5,10 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { closeStep, go } from "../address";
-import { detachBox, mountOpened } from "../frame-host";
+import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
 import { nameOf } from "../names";
-import { openIn, openingWaitingAtom } from "../opening";
-import { frameLeft, openFind, type Opened } from "../state";
+import { openIn, openingWaitingAtom, openingWaitingBack } from "../opening";
+import { adoptPendingEditOrigin, frameLeft, hasPendingEditFocus, openFind, type Opened } from "../state";
 import { Banner, Button, IconButton, InfoIcon, LiveBanner, TopBar, Waiting } from "../ui/components";
 import { columns } from "../ui/layout";
 import { asWords } from "../wording";
@@ -23,11 +23,24 @@ export function AppView({ opened: open }: { opened: Opened }) {
   // SH17, FL14: trust ONLY the server-verified `builtin === true` (mark + shipped digest), never scope or name.
   const isBuiltin = builtin === true;
   const waitingAtom = openingWaitingAtom.value;
+  const waitingBack = openingWaitingBack.value;
   const waiting = waitingAtom !== null;
 
   useEffect(() => {
     setFailure("");
     setBusy(false);
+    // Design 4 / E5 / F3: after Try again, Forward, or Allow mounts AppView with focus left on body, move focus to its heading
+    // (and adopt it as the pending edit focus origin so a later editor-ready can still hand focus to the editor).
+    if (typeof document !== "undefined") {
+      const cur = document.activeElement;
+      if (cur === null || cur === document.body || cur === document.documentElement) {
+        const heading = document.querySelector<HTMLElement>(".app-view h1.top-bar-title");
+        heading?.focus();
+        if (heading !== null && hasPendingEditFocus() && document.activeElement === heading) {
+          adoptPendingEditOrigin(heading);
+        }
+      }
+    }
   }, [frame]);
 
   useLayoutEffect(() => {
@@ -54,6 +67,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
   const startEdit = async () => {
     setBusy(true);
     setFailure("");
+    requestFocusEditFrame(atom.id);
     const res = await openIn(app, atom, undefined, "edit");
     setBusy(false);
     if (res.kind === "failed") setFailure(res.message);
@@ -70,6 +84,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
   const openAgain = async () => {
     setBusy(true);
     setFailure("");
+    if (mode === "edit") requestFocusEditFrame(atom.id);
     const res = await openIn(app, atom, undefined, mode ?? "read");
     setBusy(false);
     if (res.kind === "failed") setFailure(res.message);
@@ -94,7 +109,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
             </span>
           )
         }
-        back={{ label: back, onClick: closeStep }}
+        back={{ label: waiting && waitingBack !== null ? waitingBack : back, onClick: closeStep }}
         actions={
           waiting ? undefined : (
           <>

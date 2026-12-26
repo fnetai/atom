@@ -169,6 +169,24 @@ let prefetchScheduled = false;
 let activeWaiters = 0;
 let signOutGen = 0;
 
+/** Captured person and sign-out generation bound to a single action press. */
+export interface ActionPress {
+  readonly who: string | null;
+  readonly gen: number;
+  still(): boolean;
+}
+
+/** Captures the signed-in person and sign-out generation at the moment an action is pressed. */
+export function captureActionPress(): ActionPress {
+  const who = me.value?.id ?? null;
+  const gen = signOutGen;
+  return {
+    who,
+    gen,
+    still: () => who !== null && gen === signOutGen && (me.value?.id ?? null) === who,
+  };
+}
+
 /** Monotonic counter incremented on every sign-out / user switch. */
 export function changingSignOutGen(): number {
   return signOutGen;
@@ -197,12 +215,16 @@ export async function loadChangingActions(opts?: {
   silent?: boolean;
   who?: string | null;
   signOutGen?: number;
+  press?: ActionPress;
   loader?: () => Promise<ChangingActionsModule>;
   classify?: typeof classifyChunkFailure;
 }): Promise<ChangingActionsLoadResult> {
-  const pressWho = opts?.who !== undefined ? opts.who : (me.value?.id ?? null);
-  const pressGen = opts?.signOutGen !== undefined ? opts.signOutGen : signOutGen;
-  const stillSame = (): boolean => pressGen === signOutGen && (me.value?.id ?? null) === pressWho;
+  const press = opts?.press;
+  const pressWho = press !== undefined ? press.who : opts?.who !== undefined ? opts.who : (me.value?.id ?? null);
+  const pressGen = press !== undefined ? press.gen : opts?.signOutGen !== undefined ? opts.signOutGen : signOutGen;
+  const stillSame = (): boolean =>
+    press !== undefined ? press.still() : pressGen === signOutGen && (me.value?.id ?? null) === pressWho;
+  if (!stillSame()) return { signedOut: true };
   if (actionsLoaded !== null) {
     return stillSame() ? actionsLoaded : { signedOut: true };
   }

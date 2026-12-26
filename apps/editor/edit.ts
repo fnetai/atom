@@ -1965,9 +1965,48 @@ export async function mountEditor(opts: {
   const onMqChange = () => syncMdPanes();
   mq?.addEventListener("change", onMqChange);
 
-  // SH11, SH22: flush any pending draft before a shell-confirmed Reload, reporting status to the parent shell origin alone.
+  // UX4: track Tab-key focus modality so programmatic Edit open / touch tap shows only the blinking
+  // caret while keyboard Tab arrival into the editor displays the clear inset accent ring.
+  let lastKeyWasTab = false;
+  const onCaptureKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Tab") lastKeyWasTab = true;
+  };
+  const onCapturePointerDown = () => {
+    lastKeyWasTab = false;
+    delete view.dom.dataset.kbFocus;
+  };
+  const onEditorFocusIn = () => {
+    if (lastKeyWasTab) view.dom.dataset.kbFocus = "true";
+    else delete view.dom.dataset.kbFocus;
+    lastKeyWasTab = false;
+  };
+  const onEditorFocusOut = () => {
+    delete view.dom.dataset.kbFocus;
+  };
+  doc.addEventListener("keydown", onCaptureKeyDown, true);
+  doc.addEventListener("pointerdown", onCapturePointerDown, true);
+  view.dom.addEventListener("focusin", onEditorFocusIn);
+  view.dom.addEventListener("focusout", onEditorFocusOut);
+
+  // Place caret inside the editor once the shell grants focus (SH11 `focus-editor`) or on later window focus while idle.
+  const focusEditorIfIdle = () => {
+    if (disposed || !canEdit) return;
+    const active = doc.activeElement;
+    if (active === null || active === doc.body || active === doc.documentElement) {
+      if (!lastKeyWasTab) delete view.dom.dataset.kbFocus;
+      view.focus();
+    }
+  };
+  const onWinFocus = () => focusEditorIfIdle();
+  win?.addEventListener("focus", onWinFocus);
+
+  // SH11, SH22: accept `focus-editor` and pre-Reload `flush-draft` from the parent shell origin alone.
   const onParentMessage = (event: MessageEvent) => {
     if (parentOrigin === null || event.source !== win?.parent || event.origin !== parentOrigin) return;
+    if (event.data?.atom === "focus-editor") {
+      focusEditorIfIdle();
+      return;
+    }
     if (event.data?.atom !== "flush-draft" || typeof event.data.id !== "number") return;
     const reqId = event.data.id as number;
     const reply = (ok: boolean, reason?: "too_large") => {
@@ -2009,29 +2048,6 @@ export async function mountEditor(opts: {
   };
   win?.addEventListener("message", onParentMessage);
 
-  // UX4: track Tab-key focus modality so programmatic Edit open / touch tap shows only the blinking
-  // caret while keyboard Tab arrival into the editor displays the clear inset accent ring.
-  let lastKeyWasTab = false;
-  const onCaptureKeyDown = (event: KeyboardEvent) => {
-    if (event.key === "Tab") lastKeyWasTab = true;
-  };
-  const onCapturePointerDown = () => {
-    lastKeyWasTab = false;
-    delete view.dom.dataset.kbFocus;
-  };
-  const onEditorFocusIn = () => {
-    if (lastKeyWasTab) view.dom.dataset.kbFocus = "true";
-    else delete view.dom.dataset.kbFocus;
-    lastKeyWasTab = false;
-  };
-  const onEditorFocusOut = () => {
-    delete view.dom.dataset.kbFocus;
-  };
-  doc.addEventListener("keydown", onCaptureKeyDown, true);
-  doc.addEventListener("pointerdown", onCapturePointerDown, true);
-  view.dom.addEventListener("focusin", onEditorFocusIn);
-  view.dom.addEventListener("focusout", onEditorFocusOut);
-
   applyAtom(opts.atom, opts.canEdit, opts.initialDraft);
 
   // UX12: when resuming a draft from Home Carry on, place the caret at the end and scroll it into view.
@@ -2040,19 +2056,17 @@ export async function mountEditor(opts: {
     view.dispatch({ selection: { anchor: end }, scrollIntoView: true });
   }
 
-  // Place caret inside the editor when the frame opens for editing (e.g. New file) or receives window focus while idle.
-  const focusEditorIfIdle = () => {
-    if (disposed || !canEdit) return;
-    const active = doc.activeElement;
-    if (active === null || active === doc.body || active === doc.documentElement) {
-      if (!lastKeyWasTab) delete view.dom.dataset.kbFocus;
-      view.focus();
-    }
-  };
-  const onWinFocus = () => focusEditorIfIdle();
-  win?.addEventListener("focus", onWinFocus);
+  // SH11: signal readiness once mounted, draft applied, and caret placed so the shell can hand over focus once.
   if (opts.canEdit) {
-    focusEditorIfIdle();
+    if (parentOrigin !== null) {
+      try {
+        win?.parent?.postMessage({ atom: "editor-ready" }, parentOrigin);
+      } catch {
+        // ignore cross-frame post failure
+      }
+    } else {
+      focusEditorIfIdle();
+    }
   }
 
   return {

@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromeOf, clickWhen, isFastTier, openChrome, parseCpuRate, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, type Page } from "./chrome";
+import { chromeOf, clickWhen, isFastTier, openChrome, parseCpuRate, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, typeInPage, type Page } from "./chrome";
 
 const SERVER_DIR = resolve(import.meta.dir, "..");
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -222,16 +222,21 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
     }
   });
 
-  test("typeInFrame waits for delayed text and reports focus/text diagnostics on timeout", async () => {
+  test("typeInFrame and typeInPage wait for delayed text and report focus/text diagnostics on timeout", async () => {
     const sent: Array<{ method: string; params?: Record<string, unknown> }> = [];
     let frameCalls = 0;
+    let pageCalls = 0;
     const fakePage: Page = {
       async send(method, params) {
         sent.push({ method, params });
         return {};
       },
-      async evaluate<T>(): Promise<T> {
-        return { active: "IFRAME.app-frame", hasFocus: true } as T;
+      async evaluate<T>(expr: string): Promise<T> {
+        if (expr.includes("hasFocus")) {
+          return { active: "IFRAME.app-frame", hasFocus: true } as T;
+        }
+        pageCalls++;
+        return (pageCalls >= 3 ? "hello page" : "") as T;
       },
       async go() {},
       async reload() {},
@@ -258,6 +263,10 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
     expect(okFrame.polls).toBe(3);
     expect(okFrame.elapsedMs).toBeGreaterThanOrEqual(0);
     expect(sent[0]).toEqual({ method: "Input.insertText", params: { text: "Typed" } });
+
+    const okPage = await typeInPage(fakePage, "hello", { timeoutMs: 500 });
+    expect(okPage.text).toBe("hello page");
+    expect(okPage.polls).toBe(3);
 
     await expect(
       typeInFrame(

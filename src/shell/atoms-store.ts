@@ -6,7 +6,7 @@
 
 import { batch, computed, effect, signal } from "@preact/signals";
 import { compareCodePoints, compareNames, sortKey } from "../shared/sort-key";
-import { addressOf, closeStep, go, here, replacePath, replaceStepState, syncDocumentTitle } from "./address";
+import { addressOf, clearPendingFocus, closeStep, currentVisit, go, here, replacePath, replaceStepState, syncDocumentTitle } from "./address";
 import { asShown, onSignOutClean } from "./announce";
 import { api, isRetryableStatus } from "./api";
 import { changedList, listedOf, marked, onChange } from "./changing";
@@ -120,6 +120,15 @@ export const contentState = signal<ExplorerContentState>({ kind: "idle" });
 export const searchingChosen = signal<string | null>(null);
 /** Incremented whenever the user picks a new sort order so views reset scroll to the top. */
 export const orderChangeSeq = signal(0);
+/** Incremented to trigger row focus return after a failed Forward or Don't allow. */
+export const focusChosenSeq = signal(0);
+
+function requestFocusChosenRow(): void {
+  if (!atomsWide.value || atomsOpen.value || atomsBin.value) return;
+  clearPendingFocus();
+  pendingFocusChosen.value = true;
+  focusChosenSeq.value++;
+}
 /** Folder IDs currently running a stale-listing refresh (so a slow deleted choice shows Waiting instead of a red flash). */
 export const staleRefreshingIds = signal<ReadonlySet<string>>(new Set());
 /** Atom ID that was deleted remotely while the user is actively editing it (keep frame open so text can be copied). */
@@ -269,6 +278,8 @@ export function resetAtomsStore(): void {
   draftIds.value = new Set();
   draftsLoaded = false;
   lastOpenedEditAtomId = null;
+  reopenNoticeText = null;
+  reopenFailed = null;
   deletedWhileEditing.value = null;
   changedWhileReading.value = null;
   pendingFocusChosen.value = false;
@@ -415,8 +426,9 @@ export async function ensureChosenInFolder(folderId: string, targetId: string): 
   searchingChosen.value = targetId;
 
   // Fetch the chosen atom directly in parallel so Explorer shows it immediately without waiting for page N.
+  const alreadyKnown = chosenAtom.value?.id === targetId;
   const directFetch =
-    chosenAtom.value?.id === targetId
+    alreadyKnown
       ? Promise.resolve<AtomSeen | null | "error">(chosenAtom.value)
       : api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(targetId)}`, { passive: true }).then(res => {
           if (res.ok && res.data !== null) return res.data;
@@ -436,7 +448,7 @@ export async function ensureChosenInFolder(folderId: string, targetId: string): 
     if (got !== "error") {
       chosenAtom.value = got;
       syncDocumentTitle();
-      if (atomsOpen.value || (atomsWide.value && atomsView.value === "explorer")) {
+      if (!alreadyKnown && (atomsOpen.value || (atomsWide.value && atomsView.value === "explorer"))) {
         scheduleExplorerContent(got, true);
       }
     }
@@ -1069,6 +1081,7 @@ export function enterFolder(folder: AtomSeen, parentPath?: readonly AtomSeen[], 
 
 /** Selects an atom inside the current folder without pushing a history step (updates place path via replace when crossing folders so reload keeps choice). */
 export function selectAtom(atom: AtomSeen, opts?: { immediate?: boolean; parentFolder?: AtomSeen; parentPath?: readonly AtomSeen[] }): void {
+  reopenFailed = null;
   marked.value = null;
   if (deletedWhileEditing.value !== null && deletedWhileEditing.value !== atom.id) {
     deletedWhileEditing.value = null;
@@ -1099,10 +1112,7 @@ export function selectAtom(atom: AtomSeen, opts?: { immediate?: boolean; parentF
     // without pushing a Back step, so reload and URL copy match the file shown.
     replacePath(addressOf({ place: "atoms", id: atom.id }));
   }
-  if (prevChosenId !== null && prevChosenId !== atom.id && reopenNoticeText !== null && notice.value?.text === reopenNoticeText) {
-    reopenNoticeText = null;
-    notice.value = null;
-  }
+  clearReopenNotice(prevChosenId === atom.id);
   chosenId.value = atom.id;
   chosenAtom.value = atom;
   chooseOpeningAtom(atom.id);
@@ -1173,6 +1183,7 @@ export async function openContentMode(atom: AtomSeen, mode: OpenMode, explicitAp
  * (or immediately on Enter/Open/direct link). Folders and unreadable/no-app atoms never call `/open`.
  */
 export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): void {
+  if (reopenFailed !== null && reopenFailed.atomId === atom.id && reopenFailed.visit === currentVisit()) return;
   wireFrameInteractionListener();
 
   if (isFolder(atom) || isProtectedFolder(atom, way.value.at(-1))) {
@@ -1190,7 +1201,7 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
   const pending = pendingOpenMode.value;
   if (pending !== null && pending.id === atom.id) {
     pendingOpenMode.value = null;
-    if (pending.mode === "edit") requestFocusEditFrame(atom.id);
+    if (pending.mode === "edit") requestFocusEditFrame(atom.id, pending.origin);
     void openContentMode(atom, pending.mode, undefined, undefined, pending.caret);
     return;
   }
@@ -1310,6 +1321,24 @@ export function handleReadRevisionUpdate(freshAtom: AtomSeen, confirmedSelfChang
 }
 
 let reopenNoticeText: string | null = null;
+let reopenFailed: { atomId: string; visit: number } | null = null;
+
+function clearReopenNotice(onlyFailure = false): void {
+  if (reopenNoticeText !== null && notice.value?.text === reopenNoticeText && (!onlyFailure || notice.value.tone === "failure")) {
+    reopenNoticeText = null;
+    notice.value = null;
+  }
+}
+
+function focusAtomsFallback(): void {
+  if (atomsWide.value && !atomsOpen.value && !atomsBin.value && opened.value?.embedded !== false) requestFocusChosenRow();
+  else if (typeof document !== "undefined") {
+    setTimeout(() => {
+      const cur = document.activeElement;
+      if (!cur || cur === document.body || cur === document.documentElement) focusViewTitle();
+    });
+  }
+}
 
 // Wire the single opening owner's pane and draft notifications into `atoms-store.ts`.
 registerOpeningStoreHooks({
@@ -1317,15 +1346,50 @@ registerOpeningStoreHooks({
   onClearStepApp: () => {
     replaceStepState({ app: undefined });
   },
-  onReopenFailed: message => {
+  onReopenFailed: (message, retry, failedAtomId) => {
     reopenNoticeText = message;
-    notice.value = { text: message, tone: "failure" };
+    if (message === VIEW_GONE) {
+      reopenFailed = null;
+      // C4, UX5: 403/404 on apps lookup is calm (info tone, no Try again) and steps up to the folder.
+      const curWay = way.value;
+      const parent = curWay.at(-1);
+      const nextWay = curWay.length > 0 ? curWay : levels.value?.mine ? [levels.value.mine] : [];
+      const targetId = parent?.id ?? (mineOnly.value ? (levels.value?.mine?.id ?? null) : null);
+      notice.value = { text: message, tone: "info" };
+      void import("./address-routes").then(m => {
+        m.stepUpFromGone({ place: "atoms", id: targetId }, [], message, nextWay);
+      });
+      return;
+    }
+    if (failedAtomId !== undefined && (opened.value === null || opened.value.atom.id !== failedAtomId)) {
+      reopenFailed = { atomId: failedAtomId, visit: currentVisit() };
+    }
+    notice.value = {
+      text: message,
+      tone: "failure",
+      ...(retry !== undefined
+        ? {
+            action: {
+              label: "Try again",
+              onClick: () => {
+                reopenFailed = null;
+                retry();
+              },
+            },
+          }
+        : {}),
+    };
+    focusAtomsFallback();
   },
   onReopenNotice: message => {
     reopenNoticeText = message;
     notice.value = { text: message, tone: "info" };
+    focusAtomsFallback();
   },
-  onFallbackOpen: atom => {
+  onRefused: () => {
+    focusAtomsFallback();
+  },
+  onFallbackOpen: (atom, keepReopenNotice) => {
     const curWay = way.value;
     if (curWay.length > 1 && curWay.at(-1)?.id === atom.id) {
       way.value = curWay.slice(0, -1);
@@ -1335,11 +1399,14 @@ registerOpeningStoreHooks({
     chosenId.value = atom.id;
     chosenAtom.value = atom;
     if (openSurface) atomsOpen.value = true;
+    else requestFocusChosenRow();
     chooseOpeningAtom(atom.id);
     setOpeningView(true);
-    requestWalkOpening(atom, true);
+    requestWalkOpening(atom, true, keepReopenNotice);
   },
-  onOpened: (atom, mode) => {
+  onOpened: (atom, mode, keepReopenNotice) => {
+    reopenFailed = null;
+    if (!keepReopenNotice) clearReopenNotice(true);
     if (mode === "edit") lastOpenedEditAtomId = atom.id;
     if (opened.value?.atom.id === atom.id) {
       markDraftState(atom.id, opened.value.draft !== null && opened.value.draft !== undefined);

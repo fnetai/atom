@@ -138,6 +138,7 @@ export function AtomsContent({
     if (atom === null || open === null) return;
     setBusy(true);
     setFailure("");
+    if (open.mode === "edit") requestFocusEditFrame(atom.id);
     const err = await openContentMode(atom, open.mode ?? "read", open.app);
     setBusy(false);
     if (err) setFailure(err);

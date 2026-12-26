@@ -98,7 +98,7 @@ export const pendingFocusChosen = signal(false);
 /** Requests the newly mounted AtomsBar to keep keyboard focus on the activated view-switcher button. */
 export const pendingFocusViewBtn = signal<string | null>(null);
 /** Requests Atoms to open a specific atom directly in Edit (or Read) mode once mounted (e.g. Home New note / unsaved draft). */
-export const pendingOpenMode = signal<{ id: string; mode: OpenMode; caret?: "end" } | null>(null);
+export const pendingOpenMode = signal<{ id: string; mode: OpenMode; caret?: "end"; origin?: Element | null } | null>(null);
 /** LV3, UX1: folder IDs currently expanded in Explorer so live watch covers visible tree folders. */
 export const watchedFolderIds = signal<string[]>([]);
 /** The host open in Sites (SC4, SC5): null when none is open. */
@@ -134,7 +134,7 @@ export const looking = signal(false);
 /** Atoms is finding the way to an atom an address names (SC2). */
 export const seeking = signal(false);
 /** What a view says of the address it was opened at: a link to what is not there (SC2), or that Atom could not be reached. */
-export const notice = signal<{ text: string; tone: "info" | "failure" } | null>(null);
+export const notice = signal<{ text: string; tone: "info" | "failure"; action?: { label: string; onClick: () => void } } | null>(null);
 /** Shown on the sign-in screen when a session ended remotely (`4401` / `401` on `/api/v1/me`, LV7, LV8). */
 export const signedOutNotice = signal<string | null>(null);
 /** OW11: guest setup state reported on loopback or the profile's socket (`GET /api/v1/me`). */
@@ -215,6 +215,8 @@ export interface FrameLifecycleHooks {
   cancelOpenings?: () => void;
   notifyDrawnClosed?: () => void;
   refuseOpening?: () => void;
+  hasPendingEditFocus?: () => boolean;
+  adoptPendingEditOrigin?: (el: Element) => void;
 }
 const frameHooks: FrameLifecycleHooks = {};
 
@@ -244,6 +246,14 @@ export function notifyDrawnClosedIfLoaded(): void {
 
 export function refuseOpeningIfLoaded(): void {
   frameHooks.refuseOpening?.();
+}
+
+export function hasPendingEditFocus(): boolean {
+  return frameHooks.hasPendingEditFocus?.() === true;
+}
+
+export function adoptPendingEditOrigin(el: Element): void {
+  frameHooks.adoptPendingEditOrigin?.(el);
 }
 
 /** Lazy hooks registered by `atoms-store.ts` so Home and `live-sync-apps.ts` never eagerly pull Atoms store code (SH4). */
