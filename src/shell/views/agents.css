@@ -106,27 +106,6 @@
   border-radius: var(--radius-small);
 }
 
-.agent-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-pill);
-  font-size: var(--text-caption);
-  font-weight: 600;
-  background: var(--selected);
-  color: var(--ink);
-}
-
-.agent-pill.active {
-  background: var(--tile);
-  color: var(--on-tile);
-}
-
-.agent-pill.warn {
-  background: var(--notice);
-  color: var(--ink);
-}
-
 .agent-desc,
 .agent-meta,
 .agent-note,

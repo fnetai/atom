@@ -71,7 +71,6 @@
 .ask-header,
 .held-group-item,
 .held-subblock,
-.held-kv,
 .held-touch-list,
 .held-footer {
   display: flex;
@@ -136,14 +135,11 @@
 }
 .held-touch-head { font-weight: 600; }
 .held-subblock,
-.held-kv,
 .held-touch-list,
 .held-footer { gap: var(--space-2); }
 .held-touch p,
 .held-reason p,
 .held-confirm p,
-.held-kv,
-.held-kv dd,
 .held-touch-list,
 .ask-from,
 .ask-timing,
@@ -153,8 +149,6 @@
 .held-reason-label { font-size: var(--text-caption); font-weight: 600; }
 .held-touch p,
 .held-touch li,
-.held-kv dt,
-.held-kv dd,
 .held-muted { font-size: var(--text-small); }
 .ask-from,
 .ask-timing,
@@ -162,7 +156,6 @@
 .held-label,
 .held-reason-label,
 .held-muted,
-.held-kv dt,
 .held-diff-before,
 .held-diff-arrow,
 .held-stop-body { color: var(--soft); }
@@ -171,7 +164,6 @@
 .ask-from { overflow-wrap: anywhere; min-width: 0; }
 .held-atom-ref { max-width: 100%; }
 .held-consequence { color: var(--soft); font-size: var(--text-small); }
-.held-kv-row { display: grid; grid-template-columns: minmax(5rem, auto) 1fr; gap: var(--space-2) var(--space-3); align-items: baseline; }
 .held-diff,
 .held-confirm-actions { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: baseline; }
 .held-diff-before { text-decoration: line-through; }

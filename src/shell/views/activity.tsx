@@ -86,7 +86,6 @@ import {
   Banner,
   Button,
   Chevron,
-  Empty,
   IconButton,
   List,
   LiveBanner,
@@ -97,8 +96,10 @@ import {
   Waiting as Spinner,
   WaitingIcon,
 } from "../ui/components";
-import { EmptyView } from "../ui/empty-view";
+import { Empty, EmptyView } from "../ui/empty-view";
+import { KeyValue } from "../ui/key-value";
 import { columns, sideBar } from "../ui/layout";
+import { DetailPane } from "../ui/detail-pane";
 import { SegmentedControl, type SegmentOption } from "../ui/segmented";
 import { Sheet } from "../ui/sheet";
 import { saidWhen } from "../when";
@@ -172,17 +173,6 @@ function StatusIcon({ kind, tone }: { kind: StatusIconKind; tone: Tone }) {
   );
 }
 
-function DetailPane({ split, id, label, children }: { split: boolean; id: string; label: string; children: ComponentChildren }) {
-  return split ? (
-    <>{children}</>
-  ) : (
-    <Pane key={id} id={id} label={label} main print>
-      {children}
-    </Pane>
-  );
-}
-
-/** Joins untrusted strings where each item is isolated individually in `<bdi dir="auto">` (MK13). */
 function isolatedJoin(items: readonly string[], sep = ", "): ComponentChildren {
   return items.map((text, idx) => (
     <>
@@ -565,99 +555,72 @@ function RunDetail({ run, split }: { run: ActivityRunItem; split: boolean }) {
             </List>
           ) : null}
 
-          <dl class="fields">
-            <div class="field-row">
-              <dt>Status</dt>
-              <dd>{info.label}</dd>
-            </div>
-            {run.flow ? (
-              <div class="field-row">
-                <dt>Flow</dt>
-                <dd>
-                  <bdi dir="auto">{plainShown(run.flow)}</bdi>
-                </dd>
-              </div>
-            ) : null}
-            {run.entry ? (
-              <div class="field-row">
-                <dt>Package</dt>
-                <dd>
-                  <bdi dir="auto">{plainShown(run.entry)}</bdi>
-                </dd>
-              </div>
-            ) : null}
-            {run.version ? (
-              <div class="field-row">
-                <dt>Version</dt>
-                <dd>
-                  {run.version.trim() === "*" ? "Latest" : <bdi dir="auto">{plainShown(run.version)}</bdi>}
-                </dd>
-              </div>
-            ) : null}
-            {run.source.openable ? (
-              <div class="field-row inside">
-                <dt>
-                  <button
-                    type="button"
-                    class="inside-open"
-                    aria-describedby="activity-started-by-val"
-                    onClick={() =>
-                      run.source.how === "trigger"
-                        ? go({ place: "activity", tab: "triggers", id: run.source.id }, {}, true, !split ? "down" : null)
-                        : go({ place: "atoms", id: run.source.id }, {}, true, !split ? "down" : null)
-                    }
-                  >
-                    Started by
-                  </button>
-                </dt>
-                <dd id="activity-started-by-val">
-                  <bdi dir="auto">{plainShown(run.source.name)}</bdi>
-                  <Chevron />
-                </dd>
-              </div>
-            ) : (
-              <div class="field-row">
-                <dt>Started by</dt>
-                <dd>
-                  <bdi dir="auto">{plainShown(run.source.name)}</bdi>
-                </dd>
-              </div>
-            )}
-            {run.leg > 1 || run.again > 0 ? (
-              <div class="field-row">
-                <dt>Step</dt>
-                <dd>{stepSummary(run.leg, run.again)}</dd>
-              </div>
-            ) : null}
-            {waitForList ? (
-              <div class="field-row">
-                <dt>Waiting for</dt>
-                <dd>{isolatedJoin(waitForList)}</dd>
-              </div>
-            ) : null}
-            {waitUntil ? (
-              <div class="field-row">
-                <dt>Wait ends</dt>
-                <dd>{saidUntilFully(waitUntil)}</dd>
-              </div>
-            ) : null}
-            {whyText !== null || (run.state === "refused" && (run.status !== undefined || run.name !== undefined)) ? (
-              <div class="field-row under">
-                <dt>Reason</dt>
-                <dd>
-                  {whyText !== null ? (
-                    whyText
-                  ) : (
-                    <>
-                      {run.status !== undefined ? `HTTP ${run.status}` : null}
-                      {run.status !== undefined && run.name ? " · " : null}
-                      {run.name ? <bdi dir="auto">{plainShown(run.name)}</bdi> : null}
-                    </>
-                  )}
-                </dd>
-              </div>
-            ) : null}
-          </dl>
+          <KeyValue
+            look="rows"
+            entries={[
+              { key: "status", label: "Status", value: <>{info.label}</> },
+              run.flow ? { key: "flow", label: "Flow", value: <bdi dir="auto">{plainShown(run.flow)}</bdi> } : null,
+              run.entry ? { key: "entry", label: "Package", value: <bdi dir="auto">{plainShown(run.entry)}</bdi> } : null,
+              run.version
+                ? {
+                    key: "version",
+                    label: "Version",
+                    value: run.version.trim() === "*" ? <>Latest</> : <bdi dir="auto">{plainShown(run.version)}</bdi>,
+                  }
+                : null,
+              run.source.openable
+                ? {
+                    key: "source",
+                    inside: true,
+                    valueId: "activity-started-by-val",
+                    labelContent: (
+                      <button
+                        type="button"
+                        class="inside-open"
+                        aria-describedby="activity-started-by-val"
+                        onClick={() =>
+                          run.source.how === "trigger"
+                            ? go({ place: "activity", tab: "triggers", id: run.source.id }, {}, true, !split ? "down" : null)
+                            : go({ place: "atoms", id: run.source.id }, {}, true, !split ? "down" : null)
+                        }
+                      >
+                        Started by
+                      </button>
+                    ),
+                    value: (
+                      <>
+                        <bdi dir="auto">{plainShown(run.source.name)}</bdi>
+                        <Chevron />
+                      </>
+                    ),
+                  }
+                : {
+                    key: "source",
+                    label: "Started by",
+                    value: <bdi dir="auto">{plainShown(run.source.name)}</bdi>,
+                  },
+              run.leg > 1 || run.again > 0 ? { key: "step", label: "Step", value: <>{stepSummary(run.leg, run.again)}</> } : null,
+              waitForList ? { key: "waitFor", label: "Waiting for", value: <>{isolatedJoin(waitForList)}</> } : null,
+              waitUntil ? { key: "waitUntil", label: "Wait ends", value: <>{saidUntilFully(waitUntil)}</> } : null,
+              whyText !== null || (run.state === "refused" && (run.status !== undefined || run.name !== undefined))
+                ? {
+                    key: "reason",
+                    label: "Reason",
+                    under: true,
+                    value:
+                      whyText !== null ? (
+                        <>{whyText}</>
+                      ) : (
+                        <>
+                          {run.status !== undefined ? `HTTP ${run.status}` : null}
+                          {run.status !== undefined && run.name ? " · " : null}
+                          {run.name ? <bdi dir="auto">{plainShown(run.name)}</bdi> : null}
+                        </>
+                      ),
+                  }
+                : null,
+            ]}
+          />
 
           {run.input ? <RunInputSection input={run.input} split={split} /> : null}
           {run.result ? <RunResultSection result={run.result} split={split} /> : null}
@@ -902,90 +865,75 @@ function TriggerDetail({ item, split }: { item: ActivityTriggerItem; split: bool
 
           {last?.missed === true ? <Banner tone="info">Some earlier changes may have been missed.</Banner> : null}
 
-          <dl class="fields">
-            <div class="field-row">
-              <dt>Status</dt>
-              <dd>{statusLabel}</dd>
-            </div>
-            {item.runs ? (
-              <>
-                <div class="field-row">
-                  <dt>Flow</dt>
-                  <dd>
-                    <bdi dir="auto">{plainShown(item.runs.flow)}</bdi>
-                  </dd>
-                </div>
-                <div class="field-row">
-                  <dt>Package</dt>
-                  <dd>
-                    <bdi dir="auto">{plainShown(item.runs.entry)}</bdi>
-                  </dd>
-                </div>
-                <div class="field-row">
-                  <dt>Version</dt>
-                  <dd>
-                    {item.runs.version.trim() === "*" ? "Latest" : <bdi dir="auto">{plainShown(item.runs.version)}</bdi>}
-                  </dd>
-                </div>
-              </>
-            ) : null}
-            {item.kind === "time" && item.schedule ? (
-              <div class="field-row">
-                <dt>Schedule</dt>
-                <dd>{scheduleSummary(item.schedule)}</dd>
-              </div>
-            ) : null}
-            {hasWatches ? (
-              <div class="field-row under">
-                <dt>Watches</dt>
-                <dd>
-                  {watchNodes.map((node, idx) => (
+          <KeyValue
+            look="rows"
+            entries={[
+              { key: "status", label: "Status", value: <>{statusLabel}</> },
+              item.runs ? { key: "flow", label: "Flow", value: <bdi dir="auto">{plainShown(item.runs.flow)}</bdi> } : null,
+              item.runs ? { key: "entry", label: "Package", value: <bdi dir="auto">{plainShown(item.runs.entry)}</bdi> } : null,
+              item.runs
+                ? {
+                    key: "version",
+                    label: "Version",
+                    value: item.runs.version.trim() === "*" ? <>Latest</> : <bdi dir="auto">{plainShown(item.runs.version)}</bdi>,
+                  }
+                : null,
+              item.kind === "time" && item.schedule ? { key: "schedule", label: "Schedule", value: <>{scheduleSummary(item.schedule)}</> } : null,
+              hasWatches
+                ? {
+                    key: "watches",
+                    label: "Watches",
+                    under: true,
+                    value: (
+                      <>
+                        {watchNodes.map((node, idx) => (
+                          <>
+                            {idx > 0 ? " · " : null}
+                            {node}
+                          </>
+                        ))}
+                      </>
+                    ),
+                  }
+                : null,
+              item.kind === "time" && (item.next !== null || !item.off)
+                ? { key: "next", label: "Next run", value: <>{item.next !== null ? saidUntilFully(item.next) : "Not scheduled"}</> }
+                : null,
+              {
+                key: "last",
+                label: "Last run",
+                under: Boolean(last),
+                value:
+                  last && lastInfo ? (
                     <>
-                      {idx > 0 ? " · " : null}
-                      {node}
+                      {lastInfo.label}
+                      {last.took !== null && last.came !== "waiting" ? ` · ${durationSummary(last.took)}` : null}
+                      {` · ${saidWhenFully(last.began)}`}
+                      {last.count !== undefined ? ` · ${last.count === 1 ? "1 change" : `${last.count} changes`}` : ""}
                     </>
-                  ))}
-                </dd>
-              </div>
-            ) : null}
-            {item.kind === "time" && (item.next !== null || !item.off) ? (
-              <div class="field-row">
-                <dt>Next run</dt>
-                <dd>{item.next !== null ? saidUntilFully(item.next) : "Not scheduled"}</dd>
-              </div>
-            ) : null}
-            <div class={last ? "field-row under" : "field-row"}>
-              <dt>Last run</dt>
-              <dd>
-                {last && lastInfo ? (
-                  <>
-                    {lastInfo.label}
-                    {last.took !== null && last.came !== "waiting" ? ` · ${durationSummary(last.took)}` : null}
-                    {` · ${saidWhenFully(last.began)}`}
-                    {last.count !== undefined ? ` · ${last.count === 1 ? "1 change" : `${last.count} changes`}` : ""}
-                  </>
-                ) : (
-                  "Hasn’t run yet"
-                )}
-              </dd>
-            </div>
-            {lastWhy !== null || (last?.came === "refused" && (last.status !== undefined || last.name !== undefined)) ? (
-              <div class="field-row under">
-                <dt>Reason</dt>
-                <dd>
-                  {lastWhy !== null ? (
-                    lastWhy
                   ) : (
-                    <>
-                      {last!.status !== undefined ? `HTTP ${last!.status}` : null}
-                      {last!.status !== undefined && last!.name ? " · " : null}
-                      {last!.name ? <bdi dir="auto">{plainShown(last!.name)}</bdi> : null}
-                    </>
-                  )}
-                </dd>
-              </div>
-            ) : null}
-          </dl>
+                    <>Hasn’t run yet</>
+                  ),
+              },
+              lastWhy !== null || (last?.came === "refused" && (last.status !== undefined || last.name !== undefined))
+                ? {
+                    key: "reason",
+                    label: "Reason",
+                    under: true,
+                    value:
+                      lastWhy !== null ? (
+                        <>{lastWhy}</>
+                      ) : (
+                        <>
+                          {last!.status !== undefined ? `HTTP ${last!.status}` : null}
+                          {last!.status !== undefined && last!.name ? " · " : null}
+                          {last!.name ? <bdi dir="auto">{plainShown(last!.name)}</bdi> : null}
+                        </>
+                      ),
+                  }
+                : null,
+            ]}
+          />
 
           {pauseError ? <Banner tone="failure">{pauseError}</Banner> : null}
 

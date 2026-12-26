@@ -1,0 +1,80 @@
+/* UX7: shared key/value definition lists (`rows` and `compact` looks). */
+.fields {
+  margin: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.field-row {
+  position: relative;
+  min-height: var(--row-list);
+  /* UX14: share one 16 px left edge with "Info", "More", and action rows in the Inspector panel. */
+  padding: var(--space-2) var(--space-4);
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: var(--space-3);
+  row-gap: var(--space-1);
+}
+.field-row + .field-row {
+  border-top: var(--hairline) solid var(--line);
+}
+.field-row dt {
+  color: var(--soft);
+}
+.field-row dd {
+  margin: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+/* UX14: a value that does not fit beside its name goes under it, from the same edge. */
+.field-row.under {
+  grid-template-columns: minmax(0, 1fr);
+}
+.field-row.under dd {
+  margin-left: 0;
+  text-align: start;
+}
+/* UX13: "Inside", the whole row pressed, a chevron at its end. */
+.field-row.inside dt {
+  color: var(--ink);
+}
+.field-row.inside:has(.inside-open:focus-visible) {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.field-row.inside:active {
+  background: var(--selected);
+}
+.field-row.inside dd {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--soft);
+}
+.inspector-quiet {
+  color: var(--soft);
+}
+
+/* Compact look (held-call details). */
+.held-kv {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+}
+.held-kv dt,
+.held-kv dd {
+  font-size: var(--text-small);
+}
+.held-kv dt {
+  color: var(--soft);
+}
+.held-kv dd {
+  margin: 0;
+}
+.held-kv-row {
+  display: grid;
+  grid-template-columns: minmax(5rem, auto) 1fr;
+  gap: var(--space-2) var(--space-3);
+  align-items: baseline;
+}

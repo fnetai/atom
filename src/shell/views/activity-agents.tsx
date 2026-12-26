@@ -30,8 +30,9 @@ import { bumpAgentsChanged, putBackAgentChange, signOutIfSessionEnded, stopAnyAg
 import { loadAsks } from "../asks";
 import { scheduleRefresh } from "../live";
 import { me, notice } from "../state";
-import { AgentIcon, Banner, Button, Empty, List, LiveBanner, Pane, Row, Section, Waiting as Spinner } from "../ui/components";
-import { EmptyView } from "../ui/empty-view";
+import { Badge } from "../ui/badge";
+import { AgentIcon, Banner, Button, List, LiveBanner, Pane, Row, Section, Waiting as Spinner } from "../ui/components";
+import { Empty, EmptyView } from "../ui/empty-view";
 import { Sheet } from "../ui/sheet";
 import { locale, saidWhen } from "../when";
 import { saidWhenFully } from "../when-fully";
@@ -284,9 +285,9 @@ function AgentActivityDetailBody({
           <Heading class="activity-title" tabindex={-1}>
             <bdi dir="auto">{plainShown(agent.name)}</bdi>
           </Heading>
-          <span class={isStopped ? "agent-pill" : "agent-pill active"}>
+          <Badge tone={isStopped ? "quiet" : "strong"} padded class="agent-pill">
             {isStopped ? AGENT_WORDS.statusStopped : AGENT_WORDS.statusActive}
-          </span>
+          </Badge>
         </div>
         <p class="activity-timing">
           {showOwner ? (

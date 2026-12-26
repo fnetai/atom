@@ -1,0 +1,40 @@
+/* UX15: empty inline message and whole-view empty state */
+.empty {
+  padding: var(--space-5) var(--space-4);
+  color: var(--soft);
+}
+.empty-view {
+  flex: 1;
+  min-height: 50vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+}
+.empty-sign .icon {
+  width: var(--icon-large);
+  height: var(--icon-large);
+  color: var(--soft);
+}
+.empty-title {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: 600;
+}
+.empty-sentence {
+  margin: 0;
+  max-width: var(--readable);
+  color: var(--soft);
+}
+.empty-said {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+}
+.empty-view > .button {
+  margin-top: var(--space-3);
+}

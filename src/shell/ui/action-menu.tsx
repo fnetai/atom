@@ -1,10 +1,10 @@
 // MK8, UX4, UX7: shared floating popover (desktop/tablet) and bottom action sheet (phone).
 // Zero domain imports: callers resolve actions, icons, and labels and pass them in.
 
-import { Fragment, type ComponentChildren } from "preact";
+import { Fragment, type ComponentChildren, type Ref } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Chevron } from "./components";
-import { CloseIcon } from "./icons";
+import { CloseIcon, DotsIcon } from "./icons";
 
 export interface ActionMenuSubItem {
   key: string;
@@ -334,5 +334,46 @@ function PhoneActionMenu({
         </div>
       ))}
     </dialog>
+  );
+}
+
+/** Shared "…" trigger button for row menus (`row`, `phone`, and `bin` looks). */
+export function MoreButton({
+  label,
+  variant,
+  popup,
+  expanded,
+  disabled,
+  hiddenFromTree,
+  class: cls,
+  buttonRef,
+  onClick,
+}: {
+  label: string;
+  variant: "row" | "phone" | "bin";
+  popup?: "menu" | "dialog";
+  expanded?: boolean;
+  disabled?: boolean;
+  hiddenFromTree?: boolean;
+  class?: string;
+  buttonRef?: Ref<HTMLButtonElement>;
+  onClick: (ev: MouseEvent) => void;
+}) {
+  const base = variant === "phone" ? "phone-row-dots" : variant === "bin" ? "atoms-bin-dots" : "row-dots-btn";
+  return (
+    <button
+      type="button"
+      ref={buttonRef}
+      class={cls ? `${base} ${cls}` : base}
+      disabled={disabled}
+      aria-label={label}
+      aria-haspopup={popup ?? (variant === "phone" ? "dialog" : "menu")}
+      aria-expanded={expanded !== undefined ? (expanded ? "true" : "false") : undefined}
+      aria-hidden={hiddenFromTree ? "true" : undefined}
+      tabIndex={hiddenFromTree ? -1 : undefined}
+      onClick={onClick}
+    >
+      <DotsIcon />
+    </button>
   );
 }

@@ -24,7 +24,8 @@ import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kind
 import { nameOf } from "../names";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel, useProtectedChildren } from "../protected";
 import { chosenId, notice, way, type AtomSeen } from "../state";
-import { Banner, Button, Empty, Waiting } from "../ui/components";
+import { Banner, Button, Waiting } from "../ui/components";
+import { Empty } from "../ui/empty-view";
 import {
   clearSelection,
   consumeLongPress,
@@ -42,7 +43,8 @@ import {
   targetsForAction,
   toggleMultiSelect,
 } from "../atoms-actions";
-import { AtomKindIcon, DotsIcon } from "../ui/icons";
+import { MoreButton } from "../ui/action-menu";
+import { AtomKindIcon } from "../ui/icons";
 import { saidWhen } from "../when";
 import { said } from "../words";
 import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
@@ -304,19 +306,16 @@ export function AtomsTiles() {
                       <span class="atom-tile-well">
                         <AtomKindIcon kind={iconKindOf(atom, folder ?? undefined)} large />
                         {isDraft ? <span class="tile-draft">Draft</span> : null}
-                        <button
-                          type="button"
-                          class="row-dots-btn tile-dots-btn"
-                          aria-label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
-                          aria-hidden="true"
-                          tabIndex={-1}
+                        <MoreButton
+                          variant="row"
+                          class="tile-dots-btn"
+                          label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
+                          hiddenFromTree
                           onClick={ev => {
                             ev.stopPropagation();
                             openTileMenu({ el: ev.currentTarget as HTMLElement }, ev.currentTarget as HTMLElement);
                           }}
-                        >
-                          <DotsIcon />
-                        </button>
+                        />
                       </span>
                       <span class="atom-tile-name">
                         <bdi dir="auto">{plainShown(nameOf(atom, underUserDirs))}</bdi>

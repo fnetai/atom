@@ -1,0 +1,58 @@
+/* Fields (UX7, MK4, AS13) */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.field-label {
+  font-size: var(--text-small);
+  font-weight: 500;
+  color: var(--soft);
+  padding: 0;
+}
+.field-optional {
+  font-size: var(--text-caption);
+  color: var(--soft);
+  flex: none;
+}
+.field-desc,
+.field-hint {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--soft);
+  line-height: var(--line-height);
+}
+.field-input {
+  min-height: var(--touch);
+  padding: 0 var(--space-3);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--pane);
+  color: var(--ink);
+}
+.field-input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+/* MK4, AS13: what is wrong with a field, under it */
+.field-error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  font-size: var(--text-small);
+  color: var(--danger);
+}
+.field-error:empty {
+  display: none;
+}
+.field-error .icon {
+  margin-top: 0.125rem;
+}

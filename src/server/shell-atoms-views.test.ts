@@ -244,7 +244,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
 
     // Switch to List -> Tiles -> Columns -> verify ⓘ stays at the exact same pixel and Columns toggles panel with ⓘ.
     for (const viewId of ["list", "tiles", "columns"] as const) {
-      await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="${viewId}"]').click()`);
+      expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="${viewId}"]')`)).toBe(true);
       const sel = viewId === "list" ? ".atoms-list-pane" : viewId === "tiles" ? ".atoms-tiles-pane" : ".atoms-columns";
       expect(await untilLaidOut(page!, sel)).toBe(true);
       expect(Math.abs((await infoLeft()) - leftExplorer)).toBeLessThanOrEqual(1);
@@ -259,19 +259,19 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
 
     // Switch to List at wide viewport (1440×900 -> pane >= 1,100px): Information panel auto-opens, and explicit close persists for session.
     await setViewport(1440, 900);
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector(".atoms-list-pane") !== null && document.querySelector(".atoms-info-pane") !== null`)).toBe(true);
     await page!.evaluate(`document.querySelector('.top-bar button[aria-label="About"]').click()`);
     expect(await page!.until(`!document.querySelector(".atoms-info-pane")`)).toBe(true);
     // Switching Tiles -> List respects explicit close for this session.
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="tiles"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector(".atoms-tiles-pane") !== null`)).toBe(true);
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector(".atoms-list-pane") !== null`)).toBe(true);
     expect(await page!.evaluate<boolean>(`!document.querySelector(".atoms-info-pane")`)).toBe(true);
 
     // Persist `atoms_view: "tiles"` across reload.
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="tiles"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector(".atoms-tiles-pane") !== null`)).toBe(true);
     expect(await page!.until(`window.__calls.some(c => c.method === "PUT" && c.url.includes("/api/v1/me/prefs") && (c.body || "").includes('"atoms_view":"tiles"'))`)).toBe(true);
     await page!.reload();
@@ -288,7 +288,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     // Returning to desktop restores persisted `tiles`, then switch back to `explorer` for next tests.
     await setViewport(1280, 800);
     expect(await page!.until(`document.querySelector(".atoms-tiles-pane") !== null`)).toBe(true);
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="explorer"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
   }, 45_000);
 
@@ -413,7 +413,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`!(document.querySelector(".banner.info")?.textContent ?? "").includes(${JSON.stringify(TOO_MANY_SORT_SENTENCE)})`)).toBe(true);
 
     // Switch to Explorer on 1,005-item folder: verify virtualized tree (< 80 treeitems) & aria-setsize="-1" while paginated.
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="explorer"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
     expect(await page!.until(`document.querySelectorAll('[role="treeitem"]').length >= 15`)).toBe(true);
     const treeStats = await page!.evaluate<{ count: number; setSize: string | null; level: string | null; pos: string | null }>(`(() => {
       const rows = [...document.querySelectorAll('[role="treeitem"]')];
@@ -472,7 +472,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await adminAsk("DELETE", `/api/v1/atoms/${liveAdded}`);
 
     // 2. Remote delete of chosen atom in Explorer moves choice cleanly to surviving neighbour.
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="explorer"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
     const victim1 = (await adminAsk("POST", "/api/v1/atoms", { parent_id: ids.notes, doc: { name: "aaa-victim.md", type: "atom.file.markdown", text: "bye" } })).body.id as Id;
     const watchesBefore = atom!.watch.watchCount;
     await page!.go(`${origin}/atoms/${ids.notes}`);
@@ -776,7 +776,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
         return window.__origPrefsFetch2(input, init);
       };
     })()`);
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
     expect(await page!.until(`window.__listPutFailed === true && document.querySelector(".atoms-list-grid") !== null`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll(".list-col-btn")].find(b => b.textContent?.startsWith("Changed")).click()`);
     expect(await page!.until(`window.__changedPutDone === true`)).toBe(true);
@@ -835,7 +835,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await page!.until(`document.querySelector(".atoms-tiles-pane") !== null && document.activeElement?.getAttribute?.("data-view") === "tiles"`)).toBe(true);
 
     // 6. Folder "Show source" lives inside "More" disclosure (not exposed before expanding More).
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="explorer"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector(".atoms-explorer") !== null`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "Subfolder").click()`);
     expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "Subfolder" && document.querySelector(".explorer-info-wrap .inspector-more-part button") !== null`)).toBe(true);
@@ -975,18 +975,18 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await page!.go(`${origin}/atoms/${ids.walk}`);
     await checkRowHeightParity(".explorer-tree", ".vlist-item");
 
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
     await checkRowHeightParity(".atoms-list-grid", ".vlist-item");
 
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="columns"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
     await checkRowHeightParity(".column:last-child .col-vlist", ".vlist-item");
 
     // 3. Tablet (1112x834 touch): Explorer and List row-height parity.
     await setViewport(1112, 834, { touch: true });
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="explorer"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
     await checkRowHeightParity(".explorer-tree", ".vlist-item");
 
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
     await checkRowHeightParity(".atoms-list-grid", ".vlist-item");
 
     // 4. Phone (390x844 touch): row-height parity AND 10 px scroll steps through 30 rows move a visible row by exactly 10 px each time.
@@ -1043,25 +1043,37 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
 
     // Delay the first PUT ("columns") so Explorer and Tiles are still queued in pendingPatch when reload fires.
     await page!.evaluate(`(() => {
+      window.__prefsPuts = [];
+      window.__columnsPutDone = false;
       window.__origReloadFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (init?.method === "PUT" && url.includes("/api/v1/me/prefs") && typeof init.body === "string" && init.body.includes('"columns"') && !init.keepalive) {
-          await new Promise(resolve => setTimeout(resolve, 600));
+        if (init?.method === "PUT" && url.includes("/api/v1/me/prefs") && !init.keepalive) {
+          const body = typeof init.body === "string" ? init.body : "";
+          window.__prefsPuts.push(body);
+          if (body.includes('"columns"')) {
+            await new Promise(resolve => setTimeout(resolve, 600));
+            if (!init.signal?.aborted) window.__columnsPutDone = true;
+          }
         }
         return window.__origReloadFetch(input, init);
       };
     })()`);
 
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="columns"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
     // timer-wait: queue Explorer 70 ms later while Columns PUT is held
     await Bun.sleep(70);
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="explorer"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
     // timer-wait: queue Tiles 70 ms later while Columns PUT is held
     await Bun.sleep(70);
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="tiles"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
     // timer-wait: reload 80 ms later while Tiles is still only in pendingPatch
     await Bun.sleep(80);
+    const beforeReload = await page!.evaluate<{ puts: string[]; columnsDone: boolean }>(`({ puts: window.__prefsPuts, columnsDone: window.__columnsPutDone })`);
+    expect(beforeReload.columnsDone).toBe(false);
+    expect(beforeReload.puts.length).toBe(1);
+    expect(beforeReload.puts[0]).toContain('"columns"');
+    expect(beforeReload.puts.some(b => b.includes('"explorer"') || b.includes('"tiles"'))).toBe(false);
     await page!.reload();
     expect(await page!.until(`document.querySelector(".atoms-tiles-pane") !== null`)).toBe(true);
     // Clean up view preference back to explorer.
@@ -1087,7 +1099,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
         return window.__origPrefsFetch(input, init);
       };
     })()`);
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
     // timer-wait: ensure first PUT is in flight before triggering pagehide
     await Bun.sleep(60);
     await page!.reload();
@@ -1109,10 +1121,10 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
         return window.__origPrefsFetch2(input, init);
       };
     })()`);
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="tiles"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
     // timer-wait: keep tiles PUT in flight while queuing columns PUT
     await Bun.sleep(60);
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="columns"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
     // timer-wait: let columns queue before pagehide aborts & merges
     await Bun.sleep(40);
     await page!.reload();

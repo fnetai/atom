@@ -33,7 +33,9 @@ import { putBackPane } from "../panes-back";
 import { showSystemAtoms } from "../prefs";
 import { useProtectedChildren } from "../protected";
 import { atomsOpen, chosenAtom, chosenId, frameLeft, inspecting, me, notice, openFind, opened, way, type AtomSeen } from "../state";
-import { Banner, Button, Chevron, Empty, IconButton, InfoIcon, Pane, Section, TopBar, Waiting } from "../ui/components";
+import { Banner, Button, Chevron, IconButton, InfoIcon, Pane, Section, TopBar, Waiting } from "../ui/components";
+import { Empty } from "../ui/empty-view";
+import { DraftBar } from "../ui/draft-bar";
 import {
   clearSelection,
   consumeLongPress,
@@ -47,6 +49,7 @@ import {
   startLongPress,
   toggleMultiSelect,
 } from "../atoms-actions";
+import { MoreButton } from "../ui/action-menu";
 import { AtomKindIcon, BinIcon, DotsIcon, PlusIcon } from "../ui/icons";
 import { VirtualList } from "../ui/virtual-list";
 import { saidWhen } from "../when";
@@ -202,27 +205,16 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
         }
       />
       {showDraftBanner ? (
-        <div class="draft-bar" role="status">
-          <span class="draft-bar-text">You have a draft that is not saved</span>
-          {open?.can_edit === true ? (
-            <button type="button" class="draft-bar-action" disabled={busy} onClick={() => void startEdit()}>
-              Continue
-            </button>
-          ) : null}
-        </div>
+        <DraftBar
+          message="You have a draft that is not saved"
+          action={open?.can_edit === true ? { label: "Continue", disabled: busy, onClick: () => void startEdit() } : undefined}
+        />
       ) : null}
       {showChangedNotice ? (
-        <div class="draft-bar" role="status">
-          <span class="draft-bar-text">This file has changed</span>
-          <button
-            type="button"
-            class="draft-bar-action"
-            disabled={busy}
-            onClick={() => void openContentMode(atom, "read")}
-          >
-            Show
-          </button>
-        </div>
+        <DraftBar
+          message="This file has changed"
+          action={{ label: "Show", disabled: busy, onClick: () => void openContentMode(atom, "read") }}
+        />
       ) : null}
       {open !== null && !isBuiltin ? (
         <p class="band-note">
@@ -618,14 +610,11 @@ export function AtomsPhone() {
                     {dir && !selectMode ? <Chevron /> : null}
                   </button>
                   {!selectMode ? (
-                    <button
-                      type="button"
-                      class="phone-row-dots"
-                      aria-label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
+                    <MoreButton
+                      variant="phone"
+                      label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
                       onClick={ev => openPhoneSheet(ev.currentTarget as HTMLElement)}
-                    >
-                      <DotsIcon />
-                    </button>
+                    />
                   ) : null}
                 </div>
               );

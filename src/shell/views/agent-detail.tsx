@@ -22,7 +22,9 @@ import {
 } from "../agents-data";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
 import { me, notice, openFind, youAgent, youAgentTitle } from "../state";
-import { AgentIcon, Banner, Button, Empty, List, LiveBanner, Pane, Row, Section, TopBar, Waiting } from "../ui/components";
+import { Badge } from "../ui/badge";
+import { AgentIcon, Banner, Button, List, LiveBanner, Pane, Row, Section, TopBar, Waiting } from "../ui/components";
+import { Empty } from "../ui/empty-view";
 import { sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { locale, saidWhen } from "../when";
@@ -247,13 +249,13 @@ export function AgentDetailView({ id }: { id: string }) {
                   <h1 class="agent-title" tabindex={-1}>
                     <bdi dir="auto">{plainShown(agent.name)}</bdi>
                   </h1>
-                  <span class={stopped ? "agent-pill" : expiring ? "agent-pill warn" : "agent-pill active"}>
+                  <Badge tone={stopped ? "quiet" : expiring ? "notice" : "strong"} padded class="agent-pill">
                     {stopped
                       ? AGENT_WORDS.statusStopped
                       : expiring
                         ? AGENT_WORDS.stopsWorkingSoon(saidUntil(agent.until))
                         : AGENT_WORDS.statusActive}
-                  </span>
+                  </Badge>
                 </div>
                 {agent.description ? (
                   <p class="agent-desc">

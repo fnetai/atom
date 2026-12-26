@@ -533,16 +533,6 @@ export function Waiting({ label = "Loading", immediate = false }: { label?: stri
   );
 }
 
-/** What a view says where it has nothing to show. */
-export function Empty({ children }: { children: ComponentChildren }) {
-  return <p class="empty">{children}</p>;
-}
-
-/** SR9: marks a matched piece of text in search results using its own contrast-checked tokens (UX4). */
-export function Mark({ children }: { children: ComponentChildren }) {
-  return <mark class="mark">{children}</mark>;
-}
-
 /**
  * UX16: a group of rows under a heading, one style for all. Inside a listbox (⌘K, SC6) it is a
  * group of options labelled by its heading, never a second list.

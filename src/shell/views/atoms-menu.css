@@ -1,21 +1,6 @@
 /* MK3, MK7, MK8, MK11, UX2, UX3, UX7: styles for the row "…" trigger, the phone's select box, and row helpers of Atoms. */
 
-/* ---- Row "…" action trigger (Door 3) ---- */
-.row-dots-btn {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: var(--row-tree);
-  min-height: var(--row-tree);
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-small);
-  background: transparent;
-  color: var(--soft);
-  cursor: pointer;
-}
-
+/* ---- Row "…" action trigger (Door 3): reveal rules live here; base styles live in ui/action-menu.css ---- */
 @media (hover: hover) and (pointer: fine) {
   .row-dots-btn {
     opacity: 0;
@@ -38,17 +23,6 @@
   .tile-card.menu-open .row-dots-btn {
     opacity: 1;
   }
-}
-
-.row-dots-btn:hover {
-  background: var(--selected);
-  color: var(--ink);
-}
-
-.row-dots-btn:focus-visible {
-  opacity: 1;
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: calc(-1 * var(--focus-ring));
 }
 
 /* Touch long-press: suppress text selection and native iOS callout on touch rows */
@@ -148,31 +122,6 @@
 
 .phone-row-wrap .phone-atom-row::after {
   display: none;
-}
-
-.phone-row-dots {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: var(--touch);
-  min-height: var(--touch);
-  border: 0;
-  background: transparent;
-  color: var(--soft);
-  cursor: pointer;
-}
-
-.phone-row-dots:active {
-  background: var(--selected);
-  color: var(--ink);
-}
-
-.phone-row-dots:focus-visible {
-  background: var(--selected);
-  color: var(--ink);
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: calc(-1 * var(--focus-ring));
 }
 
 .phone-select-box {

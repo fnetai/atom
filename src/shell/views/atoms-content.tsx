@@ -24,7 +24,9 @@ import { isFolder } from "../kinds";
 import { nameOf, rowByOf } from "../names";
 import { clearAppsTypeCache, openIn } from "../opening";
 import { chosenAtom, frameLeft, opened, way, type AtomSeen } from "../state";
-import { Banner, Button, Chevron, Empty, Pane, Waiting } from "../ui/components";
+import { Banner, Button, Chevron, Pane, Waiting } from "../ui/components";
+import { Empty } from "../ui/empty-view";
+import { DraftBar } from "../ui/draft-bar";
 import { ChevronDownIcon, ChevronUpIcon, TreeToggleIcon } from "../ui/icons";
 import { columns } from "../ui/layout";
 import { asWords } from "../wording";
@@ -240,27 +242,16 @@ export function AtomsContent({
         </div>
       </header>
       {showDraftNotice ? (
-        <div class="draft-bar" role="status">
-          <span class="draft-bar-text">You have a draft that is not saved</span>
-          {open?.can_edit === true ? (
-            <button type="button" class="draft-bar-action" disabled={busy} onClick={() => void startEdit()}>
-              Continue
-            </button>
-          ) : null}
-        </div>
+        <DraftBar
+          message="You have a draft that is not saved"
+          action={open?.can_edit === true ? { label: "Continue", disabled: busy, onClick: () => void startEdit() } : undefined}
+        />
       ) : null}
       {showChangedNotice ? (
-        <div class="draft-bar" role="status">
-          <span class="draft-bar-text">This file has changed</span>
-          <button
-            type="button"
-            class="draft-bar-action"
-            disabled={busy}
-            onClick={() => void openContentMode(atom, "read")}
-          >
-            Show
-          </button>
-        </div>
+        <DraftBar
+          message="This file has changed"
+          action={{ label: "Show", disabled: busy, onClick: () => void openContentMode(atom, "read") }}
+        />
       ) : null}
       {open !== null && !isBuiltin ? (
         <p class="band-note">

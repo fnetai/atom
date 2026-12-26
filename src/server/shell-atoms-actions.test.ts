@@ -434,12 +434,12 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       const expectShortcuts = await page!.evaluate<boolean>(`matchMedia("(hover: hover) and (pointer: fine)").matches`);
       const binHint = await page!.evaluate<string>(`document.querySelector('[role="menu"] [data-action="bin"] .atom-menu-hint')?.textContent?.trim() ?? ""`);
       expect(binHint).toBe(expectShortcuts ? (isMac ? "⌘⌫" : "Del") : "");
-      const menuOpenState = await page!.evaluate<{ hasClass: boolean; dotsOpacity: string }>(`(() => {
+      const menuOpenState = await page!.evaluate<{ hasClass: boolean; dotsOpacity: string; popup: string | null }>(`(() => {
         const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector('.tree-name')?.textContent?.trim() === "Plan.md");
         const dots = row.querySelector('.row-dots-btn');
-        return { hasClass: row.classList.contains("menu-open"), dotsOpacity: getComputedStyle(dots).opacity };
+        return { hasClass: row.classList.contains("menu-open"), dotsOpacity: getComputedStyle(dots).opacity, popup: dots.getAttribute("aria-haspopup") };
       })()`);
-      expect(menuOpenState).toEqual({ hasClass: true, dotsOpacity: "1" });
+      expect(menuOpenState).toEqual({ hasClass: true, dotsOpacity: "1", popup: "menu" });
       const menuText = await page!.evaluate<string>(`document.querySelector('[role="menu"]').textContent`);
       expect(menuText).not.toContain("Share");
 
@@ -506,6 +506,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(w => w.textContent?.includes("Plan.md"));
         wrap.querySelector('.phone-row-dots').click();
       })()`);
+      expect(await page!.evaluate<string | null>(`document.querySelector('.phone-row-dots')?.getAttribute('aria-haspopup') ?? null`)).toBe("dialog");
       expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open] [data-action="bin"]') !== null`)).toBe(true);
       const phoneActions = await page!.evaluate<string[]>(`[...document.querySelectorAll('dialog.atom-phone-sheet[open] [data-action]')].map(b => b.dataset.action)`);
       expect(phoneActions).toEqual(itemsDesktop);
@@ -689,6 +690,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       });
 
       // Delete Throwaway1.txt for good via its row "…" menu -> confirmation sheet.
+      expect(await page!.evaluate<string | null>(`document.querySelector('.atoms-bin-dots')?.getAttribute('aria-haspopup') ?? null`)).toBe("menu");
       await page!.evaluate(`(() => {
         const row = [...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Throwaway1.txt"));
         row.querySelector('.atoms-bin-dots').click();
@@ -711,7 +713,25 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       ).toBe(true);
       expect(await page!.until(`location.pathname === "/atoms/${w.sharedFolder!}"`)).toBe(true);
 
-      // Return to /atoms/bin and Empty Bin -> shows updated empty sentence.
+      // Return to /atoms/bin: check phone Bin "…" sheet & popup before emptying Bin.
+      await setEnv(390, 844, true);
+      await page!.go(`${origin}/atoms/bin`);
+      expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 1`)).toBe(true);
+      const binPhone = await page!.evaluate<{ popup: string | null }>(`(() => {
+        const dots = document.querySelector('.atoms-bin-dots');
+        const popup = dots?.getAttribute("aria-haspopup") ?? null;
+        dots?.click();
+        return { popup };
+      })()`);
+      expect(binPhone.popup).toBe("dialog");
+      expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open]') !== null`)).toBe(true);
+      const sheetLabel = await page!.evaluate<string | null>(`document.querySelector('dialog.atom-phone-sheet[open]')?.getAttribute("aria-label") ?? null`);
+      expect(sheetLabel !== null && sheetLabel.length > 0 && !sheetLabel.startsWith("More actions for")).toBe(true);
+      await page!.evaluate(`document.querySelector('dialog.atom-phone-sheet[open] .atom-phone-sheet-close').click()`);
+      expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open]') === null`)).toBe(true);
+
+      // Return to desktop /atoms/bin and Empty Bin -> shows updated empty sentence.
+      await setEnv(1280, 800, false);
       await page!.go(`${origin}/atoms/bin`);
       expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 1`)).toBe(true);
       await page!.evaluate(`[...document.querySelectorAll('.atoms-bin-section-head button')].find(b => b.textContent.trim() === "Empty Bin").click()`);
@@ -971,6 +991,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(w => w.textContent?.includes("Plan.md"));
         wrap.querySelector('.phone-row-dots').click();
       })()`);
+      expect(await page!.evaluate<string | null>(`document.querySelector('.phone-row-dots')?.getAttribute('aria-haspopup') ?? null`)).toBe("dialog");
       expect(await clickWhen(page!, `[...document.querySelectorAll('dialog.atom-phone-sheet[open] button')].find(b => b.textContent?.trim() === "Open with")`)).toBe(true);
       expect(await page!.until(`document.querySelectorAll('dialog.atom-phone-sheet[open] [data-action="open-with"]').length === 2`)).toBe(true);
       await page!.evaluate(`document.querySelector('dialog.atom-phone-sheet[open] .atom-phone-sheet-close').click()`);

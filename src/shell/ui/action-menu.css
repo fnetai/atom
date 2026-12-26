@@ -211,3 +211,82 @@
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: calc(-1 * var(--focus-ring));
 }
+
+/* Shared "…" trigger buttons (row, phone, bin). */
+.row-dots-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--row-tree);
+  min-height: var(--row-tree);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--soft);
+  cursor: pointer;
+}
+.row-dots-btn:hover {
+  background: var(--selected);
+  color: var(--ink);
+}
+.row-dots-btn:focus-visible {
+  opacity: 1;
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.phone-row-dots {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--touch);
+  min-height: var(--touch);
+  border: 0;
+  background: transparent;
+  color: var(--soft);
+  cursor: pointer;
+}
+.phone-row-dots:active {
+  background: var(--selected);
+  color: var(--ink);
+}
+.phone-row-dots:focus-visible {
+  background: var(--selected);
+  color: var(--ink);
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.atoms-bin-dots {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--toolbar-control);
+  min-height: var(--toolbar-control);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--soft);
+  cursor: pointer;
+}
+.atoms-bin-dots:hover:not(:disabled) {
+  background: var(--selected);
+  color: var(--ink);
+}
+.atoms-bin-dots:disabled {
+  opacity: var(--disabled);
+  cursor: default;
+}
+.atoms-bin-dots:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+@media (hover: none), (pointer: coarse) {
+  .atoms-bin-dots {
+    min-width: var(--touch);
+    min-height: var(--touch);
+  }
+}

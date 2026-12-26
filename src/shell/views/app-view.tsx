@@ -10,6 +10,7 @@ import { nameOf } from "../names";
 import { openIn, openingWaitingAtom, openingWaitingBack } from "../opening";
 import { adoptPendingEditOrigin, frameLeft, hasPendingEditFocus, openFind, type Opened } from "../state";
 import { Banner, Button, IconButton, InfoIcon, LiveBanner, TopBar, Waiting } from "../ui/components";
+import { DraftBar } from "../ui/draft-bar";
 import { columns } from "../ui/layout";
 import { asWords } from "../wording";
 
@@ -134,14 +135,10 @@ export function AppView({ opened: open }: { opened: Opened }) {
         search={openFind}
       />
       {!waiting && showDraftNotice ? (
-        <div class="draft-bar" role="status">
-          <span class="draft-bar-text">You have a draft that is not saved</span>
-          {can_edit === true ? (
-            <button type="button" class="draft-bar-action" disabled={busy} onClick={() => void startEdit()}>
-              Continue
-            </button>
-          ) : null}
-        </div>
+        <DraftBar
+          message="You have a draft that is not saved"
+          action={can_edit === true ? { label: "Continue", disabled: busy, onClick: () => void startEdit() } : undefined}
+        />
       ) : null}
       {!waiting && !isBuiltin ? (
         <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · avioos never asks you to sign in inside an app`}</p>

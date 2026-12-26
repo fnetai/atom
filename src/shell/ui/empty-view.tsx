@@ -4,6 +4,11 @@ import type { ComponentChildren } from "preact";
 import { ActivityIcon, AtomsIcon, Button, FolderIcon, SitesIcon, WaitingIcon } from "./components";
 import { VaultIcon } from "./icons";
 
+/** What a view says where it has nothing to show. */
+export function Empty({ children }: { children: ComponentChildren }) {
+  return <p class="empty">{children}</p>;
+}
+
 export function EmptyView({
   title,
   sign = "folder",

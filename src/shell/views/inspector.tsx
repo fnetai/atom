@@ -19,6 +19,7 @@ import { me, way, type App, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, List, Row, Section } from "../ui/components";
 import { ensureCss } from "../ui/css";
 import { AtomKindIcon, VaultIcon } from "../ui/icons";
+import { KeyValue } from "../ui/key-value";
 import { columns } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { saidDate, saidWhenFully } from "../when-fully";
@@ -301,19 +302,28 @@ export function Inspector({
     </header>
   );
   const insideRow = inside ? (
-    <dl class="fields about">
-      <div class="field-row inside">
-        <dt>
-          <button type="button" class="inside-open" data-live-id="inspector:inside" onClick={inside.open} aria-describedby="inside-said">
-            Inside
-          </button>
-        </dt>
-        <dd id="inside-said">
-          <span>{inside.said}</span>
-          <Chevron />
-        </dd>
-      </div>
-    </dl>
+    <KeyValue
+      look="rows"
+      class="about"
+      entries={[
+        {
+          key: "inside",
+          inside: true,
+          valueId: "inside-said",
+          labelContent: (
+            <button type="button" class="inside-open" data-live-id="inspector:inside" onClick={inside.open} aria-describedby="inside-said">
+              Inside
+            </button>
+          ),
+          value: (
+            <>
+              <span>{inside.said}</span>
+              <Chevron />
+            </>
+          ),
+        },
+      ]}
+    />
   ) : null;
   const openShown = canOpenProtected ? (
     <div class="inspector-open">
@@ -402,74 +412,61 @@ export function Inspector({
       {/* FL1, UX17: Content section only when user doc/config fields exist (never raw file text or bare Show source). */}
       {got && shown.doc !== undefined && (fields.length > 0 || configEntries.length > 0) ? (
         <Section id={contentHeadingId} title="Content">
-          <dl class="fields content" aria-labelledby={contentHeadingId}>
-            {fields.map(([key, value]) => (
-              <div key={key} class="field-row">
-                <dt>
-                  <bdi dir="auto">{plainShown(asWords(key))}</bdi>
-                </dt>
-                <dd class={typeof value === "object" && value !== null && !plainList(value) ? "inspector-quiet" : undefined}>
-                  <bdi dir="auto">{shownValue(value)}</bdi>
-                </dd>
-              </div>
-            ))}
-            {configEntries.length > 0 ? (
-              <div class="field-row">
-                <dt>Config</dt>
-                <dd class="inspector-quiet">{shownValue(shown.config)}</dd>
-              </div>
-            ) : null}
-          </dl>
+          <KeyValue
+            look="rows"
+            class="content"
+            labelledBy={contentHeadingId}
+            entries={[
+              ...fields.map(([key, value]) => ({
+                key: `f:${key}`,
+                labelContent: <bdi dir="auto">{plainShown(asWords(key))}</bdi>,
+                quiet: typeof value === "object" && value !== null && !plainList(value),
+                value: <bdi dir="auto">{shownValue(value)}</bdi>,
+              })),
+              configEntries.length > 0 ? { key: "s:config", label: "Config", quiet: true, value: <>{shownValue(shown.config)}</> } : null,
+            ]}
+          />
         </Section>
       ) : null}
       {/* FL1, UX10, UX14, AG12: Info section — read-only kernel & audit metadata, human essentials first, technical details last in quieter colour. */}
       <Section id={infoHeadingId} title="Info">
-        <dl class="fields info" aria-labelledby={infoHeadingId}>
-          <div class="field-row">
-            <dt>Kind</dt>
-            <dd>{kindLabelOf(shown, path.at(-2))}</dd>
-          </div>
-          <div class="field-row">
-            <dt>Path</dt>
-            <dd>
-              {path.map((step, i) => (
+        <KeyValue
+          look="rows"
+          class="info"
+          labelledBy={infoHeadingId}
+          entries={[
+            { key: "kind", label: "Kind", value: <>{kindLabelOf(shown, path.at(-2))}</> },
+            {
+              key: "path",
+              label: "Path",
+              value: (
                 <>
-                  {i > 0 ? " › " : null}
-                  <bdi dir="auto">{plainShown(nameOf(step))}</bdi>
+                  {path.map((step, i) => (
+                    <>
+                      {i > 0 ? " › " : null}
+                      <bdi dir="auto">{plainShown(nameOf(step))}</bdi>
+                    </>
+                  ))}
                 </>
-              ))}
-            </dd>
-          </div>
-          {got && shown.updated_at ? (
-            <div class="field-row">
-              <dt>Changed</dt>
-              <dd>{saidWhenFully(shown.updated_at)}</dd>
-            </div>
-          ) : null}
-          {updatedBy !== null ? (
-            <div class="field-row">
-              <dt>Updated by</dt>
-              <dd>
-                <bdi dir="auto">{plainShown(updatedBy.who)}</bdi>
-                {updatedBy.agent ? " · by an agent" : null}
-              </dd>
-            </div>
-          ) : null}
-          {owner !== null ? (
-            <div class="field-row">
-              <dt>Owner</dt>
-              <dd>
-                <bdi dir="auto">{plainShown(owner)}</bdi>
-              </dd>
-            </div>
-          ) : null}
-          {permWords !== null ? (
-            <div class="field-row">
-              <dt>Permissions</dt>
-              <dd>{permWords}</dd>
-            </div>
-          ) : null}
-        </dl>
+              ),
+            },
+            got && shown.updated_at ? { key: "changed", label: "Changed", value: <>{saidWhenFully(shown.updated_at)}</> } : null,
+            updatedBy !== null
+              ? {
+                  key: "updatedBy",
+                  label: "Updated by",
+                  value: (
+                    <>
+                      <bdi dir="auto">{plainShown(updatedBy.who)}</bdi>
+                      {updatedBy.agent ? " · by an agent" : null}
+                    </>
+                  ),
+                }
+              : null,
+            owner !== null ? { key: "owner", label: "Owner", value: <bdi dir="auto">{plainShown(owner)}</bdi> } : null,
+            permWords !== null ? { key: "permissions", label: "Permissions", value: <>{permWords}</> } : null,
+          ]}
+        />
       </Section>
       {/* Technical & provenance details kept under a closed "More" disclosure at the end of the panel. */}
       <div class="inspector-more-part">
@@ -477,42 +474,29 @@ export function Inspector({
           {more ? "Less" : "More"}
         </Button>
         {more ? (
-          <dl class="fields info-more">
-            {got && shown.created_at ? (
-              <div class="field-row">
-                <dt>Created</dt>
-                <dd>{saidWhenFully(shown.created_at)}</dd>
-              </div>
-            ) : null}
-            {createdBy !== null ? (
-              <div class="field-row">
-                <dt>Created by</dt>
-                <dd>
-                  <bdi dir="auto">{plainShown(createdBy.who)}</bdi>
-                  {createdBy.agent ? " · by an agent" : null}
-                </dd>
-              </div>
-            ) : null}
-            {got ? (
-              <div class="field-row">
-                <dt>ID</dt>
-                <dd class="inspector-quiet">{shown.id}</dd>
-              </div>
-            ) : null}
-            {/* UX10, MK13: raw type name in quieter colour, sanitized and BiDi-isolated. */}
-            <div class="field-row">
-              <dt>Type</dt>
-              <dd class="inspector-quiet">
-                <bdi dir="auto">{plainShown(shown.type)}</bdi>
-              </dd>
-            </div>
-            {got && shown.revision !== undefined ? (
-              <div class="field-row">
-                <dt>Revision</dt>
-                <dd class="inspector-quiet">{String(shown.revision)}</dd>
-              </div>
-            ) : null}
-          </dl>
+          <KeyValue
+            look="rows"
+            class="info-more"
+            entries={[
+              got && shown.created_at ? { key: "created", label: "Created", value: <>{saidWhenFully(shown.created_at)}</> } : null,
+              createdBy !== null
+                ? {
+                    key: "createdBy",
+                    label: "Created by",
+                    value: (
+                      <>
+                        <bdi dir="auto">{plainShown(createdBy.who)}</bdi>
+                        {createdBy.agent ? " · by an agent" : null}
+                      </>
+                    ),
+                  }
+                : null,
+              got ? { key: "id", label: "ID", quiet: true, value: <>{shown.id}</> } : null,
+              // UX10, MK13: raw type name in quieter colour, sanitized and BiDi-isolated.
+              { key: "type", label: "Type", quiet: true, value: <bdi dir="auto">{plainShown(shown.type)}</bdi> },
+              got && shown.revision !== undefined ? { key: "revision", label: "Revision", quiet: true, value: <>{String(shown.revision)}</> } : null,
+            ]}
+          />
         ) : null}
         {/* Technical folder source lives under "More" alongside ID, Type, and Revision. */}
         {more && folder && got && shown.doc !== undefined ? (
