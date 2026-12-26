@@ -394,6 +394,7 @@
   overflow-anchor: none;
   scrollbar-gutter: stable;
   scroll-snap-align: start;
+  scroll-padding-bottom: calc(var(--space-2) + var(--foot-height, 0rem));
 }
 .column:last-child {
   border-right: 0;
@@ -404,7 +405,7 @@
 }
 .col-list,
 .col-vlist {
-  padding: var(--space-2) var(--space-1);
+  padding: var(--space-2) var(--space-1) calc(var(--space-2) + var(--foot-height, 0rem));
 }
 .col-row {
   display: flex;

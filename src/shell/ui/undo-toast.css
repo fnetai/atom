@@ -44,6 +44,7 @@
   gap: var(--space-3);
   max-width: min(30rem, calc(100vw - var(--page-start, 0rem) - 2 * var(--space-4)));
   padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
+  border: var(--hairline) solid transparent;
   border-radius: var(--radius);
   background: var(--ink);
   color: var(--pane);
@@ -71,9 +72,11 @@
 
 .bin-toast-text {
   min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .bin-toast-undo {

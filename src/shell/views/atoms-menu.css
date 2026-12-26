@@ -82,7 +82,7 @@
 
 .tree-bin-foot {
   flex: none;
-  padding: 0 var(--space-2) var(--space-2);
+  padding: 0 var(--space-2) calc(var(--space-2) + var(--foot-height, 0rem));
 }
 
 .tree-bin-row {

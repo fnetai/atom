@@ -1423,4 +1423,89 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(activeTag.tag).not.toBe("BODY");
     });
   }, 45_000);
+
+  test("MK8: last row scrolls clear above the floating foot on phone at 200% text and on desktop", async () => {
+    const user = await makeLiveUser("foot-clear");
+    await withWorkFolder({ owner: user }, async w => {
+      await atom!.kernel.transaction(async tx => {
+        for (let i = 0; i < 30; i++) {
+          await tx.create({
+            parent_id: w.work,
+            doc: { name: `Item ${String(i).padStart(2, "0")}.txt`, type: "atom.file.text", text: "x" },
+          }, user.id);
+        }
+      });
+      await signInAs(user.token);
+
+      // 1. Phone at 200% text: scroll to end with Undo toast + Select bar open.
+      await setEnv(390, 844, true);
+      await page!.send("Page.setFontSizes", { fontSizes: { standard: 32, fixed: 26 } });
+      try {
+        await page!.go(`${origin}/atoms/${w.work}`);
+        expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 10`)).toBe(true);
+        await page!.evaluate(`(() => {
+          const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(r => r.textContent?.includes("Item 00.txt"));
+          wrap.querySelector('.phone-row-dots').click();
+        })()`);
+        expect(await clickWhen(page!, `document.querySelector('dialog.atom-phone-sheet[open] [data-action="bin"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
+
+        expect(await clickWhen(page!, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('.sheet button, dialog[open] button')].find(b => b.textContent?.trim() === "Select")`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone') !== null`)).toBe(true);
+        await page!.evaluate(`window.scrollTo(0, document.scrollingElement.scrollHeight)`);
+        expect(await page!.until(`(() => { const rows = [...document.querySelectorAll('.phone-atom-row')]; return rows.some(r => r.textContent?.includes("Shopping.txt")); })()`)).toBe(true);
+        // Scroll once more after VirtualList renders the tail items.
+        await page!.evaluate(`window.scrollTo(0, document.scrollingElement.scrollHeight)`);
+        expect(await page!.until(`(() => {
+          const foot = document.querySelector('.shell-foot');
+          const rows = [...document.querySelectorAll('.phone-atom-row')];
+          const last = rows.find(r => r.textContent?.includes("Shopping.txt"));
+          if (!foot || !last) return false;
+          const lr = last.getBoundingClientRect();
+          const fr = foot.getBoundingClientRect();
+          return lr.bottom <= fr.top + 1;
+        })()`)).toBe(true);
+        const phoneCheck = await page!.evaluate<{ lastBottom: number; footTop: number; hitInRow: boolean }>(`(() => {
+          const foot = document.querySelector('.shell-foot');
+          const last = [...document.querySelectorAll('.phone-atom-row')].find(r => r.textContent?.includes("Shopping.txt"));
+          const lr = last.getBoundingClientRect();
+          const fr = foot.getBoundingClientRect();
+          const hit = document.elementFromPoint(lr.left + 80, lr.top + lr.height / 2);
+          return { lastBottom: Math.round(lr.bottom), footTop: Math.round(fr.top), hitInRow: Boolean(hit && last.contains(hit)) };
+        })()`);
+        expect(phoneCheck.lastBottom).toBeLessThanOrEqual(phoneCheck.footTop + 1);
+        expect(phoneCheck.hitInRow).toBe(true);
+      } finally {
+        await page!.send("Page.setFontSizes", { fontSizes: { standard: 16, fixed: 13 } }).catch(() => {});
+        await setEnv(1280, 800, false);
+      }
+
+      // 2. Desktop List view: scroll to bottom with Undo toast + multi-select bar open.
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelectorAll('.atoms-list-row').length >= 15`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const rows = [...document.querySelectorAll('.atoms-list-row')];
+        rows[0]?.click();
+        rows[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+      })()`);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const scroller = document.querySelector('.atoms-list-grid');
+        scroller.scrollTop = scroller.scrollHeight;
+      })()`);
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Shopping.txt"))`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const scroller = document.querySelector('.atoms-list-grid');
+        scroller.scrollTop = scroller.scrollHeight;
+      })()`);
+      const deskCheck = await page!.evaluate<{ lastBottom: number; footTop: number }>(`(() => {
+        const foot = document.querySelector('.shell-foot');
+        const last = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Shopping.txt"));
+        return { lastBottom: Math.round(last.getBoundingClientRect().bottom), footTop: Math.round(foot.getBoundingClientRect().top) };
+      })()`);
+      expect(deskCheck.lastBottom).toBeLessThanOrEqual(deskCheck.footTop + 1);
+    });
+  }, 60_000);
 });

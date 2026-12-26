@@ -10,7 +10,8 @@
   background: var(--pane);
 }
 .atoms-list-grid {
-  padding: 0 var(--space-3) var(--space-4);
+  padding: 0 var(--space-3) calc(var(--space-4) + var(--foot-height, 0rem));
+  scroll-padding-bottom: calc(var(--space-4) + var(--foot-height, 0rem));
 }
 .atoms-list-header {
   position: sticky;
@@ -124,7 +125,8 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  padding: var(--space-4);
+  padding: var(--space-4) var(--space-4) calc(var(--space-4) + var(--foot-height, 0rem));
+  scroll-padding-bottom: calc(var(--space-4) + var(--foot-height, 0rem));
   background: var(--pane);
 }
 .atoms-tiles-grid {
@@ -207,7 +209,7 @@
   overflow-wrap: anywhere;
 }
 .phone-vlist {
-  padding-bottom: var(--space-6);
+  padding-bottom: calc(var(--space-6) + var(--foot-height, 0rem));
 }
 .phone-atom-row {
   position: relative;
