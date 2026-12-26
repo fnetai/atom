@@ -15,7 +15,19 @@ import { isFolder, isProtectedFolder, kindLabelOf, readable } from "./kinds";
 import { computeWatch, focusViewTitle, onLiveNotice, scheduleRefresh, sentWatchedAtoms } from "./live";
 import { refreshWay } from "./live-sync";
 import { nameOf } from "./names";
-import { closeOpened, isOpenInActive, openEmbedded, resolveAppsForAtom } from "./opening";
+import {
+  cancelOpenings,
+  chooseOpeningAtom,
+  closeOpened,
+  notifyOpeningFrameInteracted,
+  registerOpeningStoreHooks,
+  requestExplicitOpening,
+  requestLiveReloadOpening,
+  requestWalkOpening,
+  resolveAppsForAtom,
+  setOpeningView,
+  showNonFileOpening,
+} from "./opening";
 import { scrolled } from "./panes";
 import { atomsOrder, atomsView, setAtomsOrder, setAtomsView, showSystemAtoms, type AtomsOrder, type AtomsViewMode } from "./prefs";
 import {
@@ -155,14 +167,9 @@ let staleFlushQueued = false;
 let storeGen = 0;
 let draftsLoaded = false;
 let draftsTimer: ReturnType<typeof setTimeout> | null = null;
-let walkTimer: ReturnType<typeof setTimeout> | null = null;
-let walkWaitTimer: ReturnType<typeof setTimeout> | null = null;
 let readReloadTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingReadReloadAtom: AtomSeen | null = null;
 let lastReadSwap: { atomId: string; at: number } | null = null;
-let walkSeq = 0;
-let walkTarget: { id: string; mode: OpenMode; explicit: boolean } | null = null;
-let deferredWalkAtom: { atom: AtomSeen; immediate: boolean } | null = null;
 let lastOpenedEditAtomId: string | null = null;
 
 function bumpFolders(): void {
@@ -183,6 +190,7 @@ function wireFrameInteractionListener(): void {
   const check = () => {
     if (isFrameFocused() && opened.value?.embedded === true && opened.value.mode === "read") {
       markFrameInteracted(true);
+      notifyOpeningFrameInteracted();
     }
   };
   window.addEventListener("blur", () => {
@@ -201,17 +209,8 @@ function clearReadReloadTimer(): void {
   pendingReadReloadAtom = null;
 }
 
-/** Clears pending Explorer walk & reading-reload timers (DI14: called on Atoms unmount and sign-out). */
+/** Clears pending reading-reload timer (DI14: called on Atoms unmount). */
 export function clearWalkTimers(): void {
-  if (walkTimer !== null) {
-    clearTimeout(walkTimer);
-    walkTimer = null;
-    walkTarget = null;
-  }
-  if (walkWaitTimer !== null) {
-    clearTimeout(walkWaitTimer);
-    walkWaitTimer = null;
-  }
   clearReadReloadTimer();
 }
 
@@ -239,9 +238,6 @@ function putFolderEntry(folderId: string, entry: FolderEntry): void {
 
 export function resetAtomsStore(): void {
   storeGen++;
-  walkSeq++;
-  walkTarget = null;
-  deferredWalkAtom = null;
   clearWalkTimers();
   lastReadSwap = null;
   if (draftsTimer !== null) {
@@ -277,7 +273,7 @@ export function resetAtomsStore(): void {
   pendingFocusChosen.value = false;
   pendingFocusViewBtn.value = null;
   searchingChosen.value = null;
-  contentState.value = { kind: "idle" };
+  cancelOpenings();
   bumpFolders();
 }
 
@@ -750,14 +746,11 @@ export function switchAtomsView(next: AtomsViewMode, opts?: { focusViewBtn?: boo
     replaceStepState({ open: false, chosen: chosenId.value });
   }
   if (next !== "explorer") {
-    clearWalkTimers();
-    walkSeq++;
-    walkTarget = null;
+    clearReadReloadTimer();
     if (opened.value?.embedded === true) {
       notifyLeftEditFrame(opened.value.mode === "edit" ? opened.value.atom.id : null);
       closeOpened();
       changedWhileReading.value = null;
-      contentState.value = { kind: "idle" };
     }
   }
   if (opts?.focusViewBtn === true) {
@@ -827,6 +820,24 @@ const watchedAtomIds = computed<Set<string>>(() => {
     if (sent.has(id)) out.add(id);
   }
   return out;
+});
+
+effect(() => {
+  chooseOpeningAtom(chosenId.value);
+});
+
+function isShowingContentView(): boolean {
+  return (
+    me.value !== null &&
+    place.value === "atoms" &&
+    !atomsBin.value &&
+    !(opened.value !== null && opened.value.embedded !== true) &&
+    (atomsOpen.value || (atomsWide.value && atomsView.value === "explorer"))
+  );
+}
+
+effect(() => {
+  setOpeningView(isShowingContentView());
 });
 
 effect(() => {
@@ -1033,12 +1044,13 @@ export function enterFolder(folder: AtomSeen, parentPath?: readonly AtomSeen[], 
       chosenId.value = null;
       chosenAtom.value = null;
       atomsOpen.value = false;
-      contentState.value = { kind: "folder", atom: folder };
       way.value = nextWay;
       if (atomsWide.value && atomsView.value !== "columns") {
         pendingFocusChosen.value = true;
       }
     });
+    chooseOpeningAtom(null);
+    showNonFileOpening(folder, "folder");
     void ensureFolderLoaded(folder.id);
   });
 }
@@ -1075,13 +1087,17 @@ export function selectAtom(atom: AtomSeen, opts?: { immediate?: boolean; parentF
     // without pushing a Back step, so reload and URL copy match the file shown.
     replacePath(addressOf({ place: "atoms", id: atom.id }));
   }
+  if (prevChosenId !== null && prevChosenId !== atom.id && reopenNoticeText !== null && notice.value?.text === reopenNoticeText) {
+    reopenNoticeText = null;
+    notice.value = null;
+  }
   chosenId.value = atom.id;
   chosenAtom.value = atom;
-  replaceStepState({ chosen: atom.id });
+  chooseOpeningAtom(atom.id);
+  replaceStepState({ chosen: atom.id, app: undefined });
   syncDocumentTitle();
 
-  const showingContent = atomsOpen.value || (atomsWide.value && atomsView.value === "explorer");
-  if (showingContent) {
+  if (isShowingContentView()) {
     scheduleExplorerContent(atom, opts?.immediate === true);
   }
 }
@@ -1098,6 +1114,7 @@ export function openAtom(atom: AtomSeen, parentPath?: readonly AtomSeen[]): void
     enterFolder(atom, parentPath, !atomsWide.value);
     return;
   }
+  if (atomsOpen.value && chosenId.value === atom.id) return;
   const prevEditId = opened.value?.embedded === true && opened.value.mode === "edit" && opened.value.atom.id !== atom.id ? opened.value.atom.id : null;
   if (prevEditId !== null) notifyLeftEditFrame(prevEditId);
 
@@ -1105,6 +1122,7 @@ export function openAtom(atom: AtomSeen, parentPath?: readonly AtomSeen[]): void
     chosenId.value = atom.id;
     chosenAtom.value = atom;
     atomsOpen.value = true;
+    chooseOpeningAtom(atom.id);
   });
 }
 
@@ -1130,61 +1148,12 @@ export function leaveOpenSurface(): void {
 /** Opens the chosen atom in Explorer right pane (or switches mode to Edit/Read). */
 export async function openContentMode(atom: AtomSeen, mode: OpenMode, explicitApp?: App, consent?: string, initialCaret?: "end"): Promise<string | null> {
   wireFrameInteractionListener();
-  clearWalkTimers();
+  clearReadReloadTimer();
   changedWhileReading.value = null;
-  const myWalk = ++walkSeq;
-  walkTarget = { id: atom.id, mode, explicit: true };
-  const myStoreGen = storeGen;
-  try {
-    if (mode === "read" && opened.value?.embedded === true && opened.value.mode === "edit") {
-      notifyLeftEditFrame(opened.value.atom.id);
-    }
-    const apps = explicitApp ? [explicitApp] : await resolveAppsForAtom(atom);
-    if (walkSeq !== myWalk || storeGen !== myStoreGen) return null;
-    const app = apps[0];
-    if (app === undefined) {
-      closeOpened();
-      contentState.value = { kind: "no-app", atom };
-      return null;
-    }
-    walkWaitTimer = setTimeout(() => {
-      walkWaitTimer = null;
-      if (walkSeq === myWalk && storeGen === myStoreGen && opened.value?.atom.id !== atom.id) {
-        contentState.value = { kind: "waiting", atomId: atom.id };
-      }
-    }, 100);
-    const res = await openEmbedded(app, atom, mode, consent, () => walkSeq === myWalk && storeGen === myStoreGen, undefined, initialCaret);
-    if (walkWaitTimer !== null) {
-      clearTimeout(walkWaitTimer);
-      walkWaitTimer = null;
-    }
-    if (walkSeq !== myWalk || storeGen !== myStoreGen || "stale" in res) return null;
-    if ("ok" in res) {
-      if (mode === "edit") lastOpenedEditAtomId = atom.id;
-      if (opened.value?.atom.id === atom.id) {
-        markDraftState(atom.id, opened.value.draft !== null && opened.value.draft !== undefined);
-      }
-      contentState.value = { kind: "app", atomId: atom.id, app };
-      return null;
-    }
-    if ("unconsented" in res) {
-      closeOpened();
-      contentState.value = { kind: "unconsented", atom, app };
-      return null;
-    }
-    closeOpened();
-    contentState.value = { kind: "failed", atom, message: res.error };
-    return res.error;
-  } finally {
-    if (walkSeq === myWalk) walkTarget = null;
+  if (mode === "read" && opened.value?.embedded === true && opened.value.mode === "edit") {
+    notifyLeftEditFrame(opened.value.atom.id);
   }
-}
-
-/** Cancels any pending or in-flight background Explorer walk open before an explicit `openIn`. */
-function cancelScheduledExplorerContent(): void {
-  clearWalkTimers();
-  walkSeq++;
-  walkTarget = null;
+  return requestExplicitOpening(atom, mode, explicitApp, consent, initialCaret);
 }
 
 /**
@@ -1195,117 +1164,26 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
   wireFrameInteractionListener();
 
   if (isFolder(atom) || isProtectedFolder(atom, way.value.at(-1))) {
-    deferredWalkAtom = null;
-    clearWalkTimers();
-    walkSeq++;
-    walkTarget = null;
-    closeOpened();
+    clearReadReloadTimer();
     changedWhileReading.value = null;
-    contentState.value = { kind: "folder", atom };
+    showNonFileOpening(atom, "folder");
     return;
   }
   if (!readable(atom)) {
-    deferredWalkAtom = null;
-    clearWalkTimers();
-    walkSeq++;
-    walkTarget = null;
-    closeOpened();
+    clearReadReloadTimer();
     changedWhileReading.value = null;
-    contentState.value = { kind: "no-app", atom };
+    showNonFileOpening(atom, "no-app");
     return;
   }
   const pending = pendingOpenMode.value;
   if (pending !== null && pending.id === atom.id) {
-    deferredWalkAtom = null;
     pendingOpenMode.value = null;
     if (pending.mode === "edit") requestFocusEditFrame(atom.id);
     void openContentMode(atom, pending.mode, undefined, undefined, pending.caret);
     return;
   }
-  if (deferredWalkAtom !== null && deferredWalkAtom.atom.id !== atom.id) {
-    deferredWalkAtom = null;
-  }
-  if (isOpenInActive(atom.id)) {
-    if (deferredWalkAtom === null || deferredWalkAtom.atom.id !== atom.id || immediate) {
-      deferredWalkAtom = { atom, immediate };
-    }
-    return;
-  }
-  // Never let an automatic mount/effect or debounced read-open clobber an explicit in-flight
-  // `openContentMode` for the same atom (e.g. New file or Carry on draft opening in Edit mode
-  // while AtomsOpenSurface or PhoneRead mounts), or duplicate an already-in-flight read open.
-  if (walkTarget !== null && walkTarget.id === atom.id) {
-    if (walkTarget.explicit || !immediate || walkTimer === null) {
-      return;
-    }
-  }
-  if (opened.value?.embedded === true && opened.value.atom.id === atom.id) {
-    if (walkTarget?.id !== atom.id) {
-      contentState.value = { kind: "app", atomId: atom.id, app: opened.value.app };
-    }
-    return;
-  }
-  clearWalkTimers();
-  const myWalk = ++walkSeq;
-  walkTarget = { id: atom.id, mode: "read", explicit: false };
-  const myStoreGen = storeGen;
   changedWhileReading.value = null;
-
-  const run = async () => {
-    try {
-      if (walkSeq !== myWalk || storeGen !== myStoreGen) return;
-      if (chosenId.value !== atom.id) return;
-      const apps = await resolveAppsForAtom(atom);
-      if (walkSeq !== myWalk || storeGen !== myStoreGen || chosenId.value !== atom.id) return;
-      const first = apps[0];
-      if (first === undefined) {
-        closeOpened();
-        contentState.value = { kind: "no-app", atom };
-        return;
-      }
-      walkWaitTimer = setTimeout(() => {
-        walkWaitTimer = null;
-        if (
-          walkSeq === myWalk &&
-          storeGen === myStoreGen &&
-          chosenId.value === atom.id &&
-          opened.value?.atom.id !== atom.id &&
-          !(contentState.value.kind === "unconsented" && contentState.value.atom.id === atom.id)
-        ) {
-          contentState.value = { kind: "waiting", atomId: atom.id };
-        }
-      }, 100);
-      const res = await openEmbedded(first, atom, "read", undefined, () => walkSeq === myWalk && storeGen === myStoreGen && chosenId.value === atom.id);
-      if (walkWaitTimer !== null) {
-        clearTimeout(walkWaitTimer);
-        walkWaitTimer = null;
-      }
-      if (walkSeq !== myWalk || storeGen !== myStoreGen || chosenId.value !== atom.id || "stale" in res) return;
-      if ("ok" in res) {
-        if (opened.value?.atom.id === atom.id) {
-          markDraftState(atom.id, opened.value.draft !== null && opened.value.draft !== undefined);
-        }
-        contentState.value = { kind: "app", atomId: atom.id, app: first };
-      } else if ("unconsented" in res) {
-        closeOpened();
-        contentState.value = { kind: "unconsented", atom, app: first };
-      } else {
-        closeOpened();
-        contentState.value = { kind: "failed", atom, message: res.error };
-      }
-    } finally {
-      if (walkSeq === myWalk) walkTarget = null;
-    }
-  };
-
-  if (immediate) {
-    void run();
-  } else {
-    walkTimer = setTimeout(() => {
-      walkTimer = null;
-      void run();
-    }, WALK_REST_MS);
-  }
+  requestWalkOpening(atom, immediate);
 }
 
 /** Returns adjacent siblings of `chosenId` in the current folder for Previous / Next controls. */
@@ -1357,7 +1235,10 @@ export function handleReadRevisionUpdate(freshAtom: AtomSeen, confirmedSelfChang
     chosenAtom.value = { ...chosenAtom.value, ...freshAtom };
   }
 
-  if (isFrameFocused()) markFrameInteracted(true);
+  if (isFrameFocused()) {
+    markFrameInteracted(true);
+    notifyOpeningFrameInteracted();
+  }
   const openedAt = cur.openedAt ?? Date.now();
   const shownForMs = Date.now() - openedAt;
   if (wasFrameInteracted() || shownForMs > READ_AUTO_RELOAD_WINDOW_MS) {
@@ -1369,29 +1250,29 @@ export function handleReadRevisionUpdate(freshAtom: AtomSeen, confirmedSelfChang
   const runSwap = async (target: AtomSeen) => {
     const stillCur = opened.value;
     if (stillCur === null || stillCur.embedded !== true || stillCur.mode !== "read" || stillCur.atom.id !== target.id) return;
-    if (isFrameFocused()) markFrameInteracted(true);
+    if (isFrameFocused()) {
+      markFrameInteracted(true);
+      notifyOpeningFrameInteracted();
+    }
     if (wasFrameInteracted() || Date.now() - (stillCur.openedAt ?? openedAt) > READ_AUTO_RELOAD_WINDOW_MS) {
       changedWhileReading.value = target.id;
       return;
     }
     const myStoreGen = storeGen;
     lastReadSwap = { atomId: target.id, at: Date.now() };
-    const res = await openEmbedded(
+    const ok = await requestLiveReloadOpening(
       stillCur.app,
       target,
-      "read",
-      undefined,
+      stillCur.openedAt ?? openedAt,
       () =>
         storeGen === myStoreGen &&
         opened.value?.embedded === true &&
         opened.value.mode === "read" &&
         opened.value.atom.id === target.id &&
         !wasFrameInteracted(),
-      stillCur.openedAt ?? openedAt,
     );
     if (storeGen !== myStoreGen) return;
-    if ("ok" in res && opened.value?.atom.id === target.id) {
-      markDraftState(target.id, opened.value.draft !== null && opened.value.draft !== undefined);
+    if (ok && opened.value?.atom.id === target.id) {
       changedWhileReading.value = null;
     }
   };
@@ -1416,28 +1297,66 @@ export function handleReadRevisionUpdate(freshAtom: AtomSeen, confirmedSelfChang
   }
 }
 
+let reopenNoticeText: string | null = null;
+
+// Wire the single opening owner's pane and draft notifications into `atoms-store.ts`.
+registerOpeningStoreHooks({
+  onEditFrameEnded: atomId => notifyLeftEditFrame(atomId),
+  onClearStepApp: () => {
+    replaceStepState({ app: undefined });
+  },
+  onReopenFailed: message => {
+    reopenNoticeText = message;
+    notice.value = { text: message, tone: "failure" };
+  },
+  onReopenNotice: message => {
+    reopenNoticeText = message;
+    notice.value = { text: message, tone: "info" };
+  },
+  onFallbackOpen: atom => {
+    const curWay = way.value;
+    if (curWay.length > 1 && curWay.at(-1)?.id === atom.id) {
+      way.value = curWay.slice(0, -1);
+    }
+    const openSurface = !isShowingContentView();
+    replaceStepState({ app: undefined, chosen: atom.id, ...(openSurface ? { open: true } : {}) });
+    chosenId.value = atom.id;
+    chosenAtom.value = atom;
+    if (openSurface) atomsOpen.value = true;
+    chooseOpeningAtom(atom.id);
+    setOpeningView(true);
+    requestWalkOpening(atom, true);
+  },
+  onOpened: (atom, mode) => {
+    if (mode === "edit") lastOpenedEditAtomId = atom.id;
+    if (opened.value?.atom.id === atom.id) {
+      markDraftState(atom.id, opened.value.draft !== null && opened.value.draft !== undefined);
+    }
+  },
+  onPane: (pane, atoms, apps) => {
+    const k = pane.kind;
+    if (k === "idle") { contentState.value = { kind: "idle" }; return; }
+    if (k === "waiting") { contentState.value = { kind: "waiting", atomId: pane.atomId }; return; }
+    if (k === "app") {
+      const app = apps.get(pane.appId) ?? (opened.value?.app.id === pane.appId ? opened.value.app : undefined);
+      if (app) contentState.value = { kind: "app", atomId: pane.atomId, app };
+      return;
+    }
+    const atom = atoms.get(pane.atomId) ?? findKnownAtom(pane.atomId);
+    if (!atom) return;
+    if (k === "unconsented") {
+      const app = apps.get(pane.appId);
+      if (app) contentState.value = { kind: "unconsented", atom, app };
+    } else if (k === "failed") {
+      contentState.value = { kind: "failed", atom, message: pane.message };
+    } else {
+      contentState.value = { kind: k, atom };
+    }
+  },
+});
+
 // Wire lazy hooks from `live-sync-apps.ts` into `atoms-store.ts` without eager imports in Home (SH4).
 atomsStoreHooks.onReadRevision = freshAtom => handleReadRevisionUpdate(freshAtom, true);
-atomsStoreHooks.cancelScheduledWalk = cancelScheduledExplorerContent;
-atomsStoreHooks.clearDeferredWalk = () => {
-  deferredWalkAtom = null;
-};
-atomsStoreHooks.onOpenInSettled = (atomId, didOpen) => {
-  const held = deferredWalkAtom;
-  if (held === null || held.atom.id !== atomId) return;
-  deferredWalkAtom = null;
-  if (didOpen || chosenId.value !== atomId) return;
-  if (!atomsOpen.value && !(atomsWide.value && atomsView.value === "explorer")) return;
-  const cur = contentState.value;
-  const showingAtom =
-    (cur.kind === "app" && cur.atomId === atomId) ||
-    (cur.kind === "unconsented" && cur.atom.id === atomId) ||
-    (cur.kind === "failed" && cur.atom.id === atomId) ||
-    (cur.kind === "no-app" && cur.atom.id === atomId);
-  if (!showingAtom) {
-    scheduleExplorerContent(held.atom, held.immediate);
-  }
-};
 atomsStoreHooks.onEmbeddedGone = atom => {
   clearReadReloadTimer();
   const parentId = atom.parent_id ?? way.value.at(-1)?.id ?? null;
@@ -1445,7 +1364,7 @@ atomsStoreHooks.onEmbeddedGone = atom => {
     void ensureFolderLoaded(parentId, true);
   }
   if (chosenId.value === atom.id) {
-    contentState.value = { kind: "no-app", atom };
+    showNonFileOpening(atom, "no-app");
   }
 };
 atomsStoreHooks.onEmbeddedAppRevoked = (freshAtom, message) => {
@@ -1604,9 +1523,8 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
         chosenAtom.value = stillInThisFolder;
         // W7 downgrade (lost atom.get while still listable): close any open embedded read frame immediately.
         if (!readable(stillInThisFolder) && opened.value?.embedded === true && opened.value.mode === "read" && opened.value.atom.id === stillInThisFolder.id) {
-          closeOpened();
           changedWhileReading.value = null;
-          contentState.value = { kind: "no-app", atom: stillInThisFolder };
+          showNonFileOpening(stillInThisFolder, "no-app");
           return;
         }
         // Trigger live reading frame check if the shown reading file changed while parent folder refreshed.
@@ -1655,9 +1573,9 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
         chosenAtom.value = null;
         replaceStepState({ chosen: null });
         if (opened.value?.embedded === true && opened.value.atom.id === currentChoice) {
-          closeOpened();
           const folder = way.value.at(-1);
-          contentState.value = folder ? { kind: "folder", atom: folder } : { kind: "idle" };
+          if (folder) showNonFileOpening(folder, "folder");
+          else closeOpened();
         }
       }
     } finally {
@@ -1739,9 +1657,9 @@ onChange(change => {
       chosenAtom.value = null;
       replaceStepState({ chosen: null });
       if (opened.value?.embedded === true && opened.value.atom.id === change.id) {
-        closeOpened();
         const folder = way.value.at(-1);
-        contentState.value = folder ? { kind: "folder", atom: folder } : { kind: "idle" };
+        if (folder) showNonFileOpening(folder, "folder");
+        else closeOpened();
       }
     }
   }

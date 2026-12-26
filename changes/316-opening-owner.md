@@ -1,0 +1,4 @@
+- Pressing a file twice on a slow connection no longer leaves it at Loading…
+- Switching to another file on a slow connection hides the previous file once Loading… appears, instead of showing the old file under the new name.
+- Opening a file with another app from the row menu keeps the permission notice on screen until you answer, instead of replacing it with the default editor.
+- Choosing another file drops an Open with that has not answered yet.

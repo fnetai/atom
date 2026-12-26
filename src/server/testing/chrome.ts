@@ -68,11 +68,22 @@ function within<T>(promise: Promise<T>, what: string): Promise<T> {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
+/** Parses optional `ATOM_CPU_RATE` (1..20) for local Chrome slowdown runs; throws on invalid values. */
+export function parseCpuRate(raw: string | undefined): number | null {
+  if (raw === undefined || raw.trim() === "") return null;
+  const rate = Number(raw.trim());
+  if (!Number.isFinite(rate) || rate < 1 || rate > 20) {
+    throw new Error(`ATOM_CPU_RATE must be a number from 1 to 20 (got ${JSON.stringify(raw)})`);
+  }
+  return rate;
+}
+
 /**
  * Starts a Chrome with no window and opens a page in it. When it cannot, it says why (with what
  * Chrome wrote) and leaves neither a Chrome running nor its profile behind.
  */
 export async function openChrome(chrome: string): Promise<Page> {
+  const cpuRate = parseCpuRate(process.env.ATOM_CPU_RATE);
   const profile = mkdtempSync(join(tmpdir(), "atom-chrome-"));
   const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars"];
   // Avoid macOS "Keychain Not Found" dialogs when tests run under a throwaway HOME.
@@ -187,6 +198,9 @@ export async function openChrome(chrome: string): Promise<Page> {
     await send("Page.enable");
     await send("Runtime.enable");
     await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    if (cpuRate !== null && cpuRate > 1) {
+      await send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
+    }
     const evaluate = async <T>(expression: string): Promise<T> => {
       const answer = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
       if (answer.exceptionDetails) throw new Error(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text);
@@ -245,6 +259,32 @@ export async function nextFrames(page: Page, count = 2): Promise<void> {
   await page.evaluate(
     `new Promise(resolve => { let n = ${Math.max(1, Math.floor(count))}; const step = () => (--n <= 0 ? resolve(true) : requestAnimationFrame(step)); requestAnimationFrame(step); })`,
   );
+}
+
+/**
+ * Sets the emulated viewport metrics and waits until `window.innerWidth` matches `width`,
+ * `ready` evaluates truthy in the page (identifying the new layout, e.g. after a lazy view chunk
+ * loads across a breakpoint), and two animation frames have passed.
+ */
+export async function resize(
+  page: Page,
+  viewport: { width: number; height: number; mobile: boolean; deviceScaleFactor?: number },
+  ready: string,
+): Promise<void> {
+  await page.send("Emulation.setDeviceMetricsOverride", {
+    width: viewport.width,
+    height: viewport.height,
+    deviceScaleFactor: viewport.deviceScaleFactor ?? 1,
+    mobile: viewport.mobile,
+  });
+  const ok = await page.until(`window.innerWidth === ${viewport.width} && (${ready})`);
+  if (!ok) {
+    const info = await page
+      .evaluate<{ w: number; h: number }>(`({ w: window.innerWidth, h: window.innerHeight })`)
+      .catch(() => ({ w: -1, h: -1 }));
+    throw new Error(`resize to ${viewport.width}x${viewport.height} (got ${info.w}x${info.h}) did not satisfy ready: ${ready}`);
+  }
+  await nextFrames(page, 2);
 }
 
 /**

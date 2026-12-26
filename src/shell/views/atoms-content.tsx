@@ -269,20 +269,19 @@ export function AtomsContent({
       ) : null}
       {failure ? <Banner tone="failure">{failure}</Banner> : null}
       <div class="explorer-body">
+        {state.kind === "waiting" ? <Waiting immediate /> : null}
         {open !== null ? (
           left ? (
-            <div class="app-frame-left" role="status">
+            <div class="app-frame-left" role="status" hidden={state.kind === "waiting"}>
               <p class="app-frame-left-text">The app left its page.</p>
               <Button busy={busy} onClick={() => void openAgain()}>
                 Open again
               </Button>
             </div>
           ) : (
-            <div ref={boxRef} class="app-frame-box" />
+            <div ref={boxRef} class="app-frame-box" hidden={state.kind === "waiting"} />
           )
-        ) : state.kind === "waiting" ? (
-          <Waiting />
-        ) : state.kind === "unconsented" && state.atom.id === atom.id ? (
+        ) : state.kind === "waiting" ? null : state.kind === "unconsented" && state.atom.id === atom.id ? (
           <div class="explorer-unconsented" role="status">
             <p class="explorer-unconsented-text">{`${asWords(state.app.name)} opens “${plainShown(nameOf(state.atom))}”.`}</p>
             <Button busy={busy} onClick={() => void openUnconsented()}>
@@ -308,9 +307,7 @@ export function AtomsContent({
           <Pane id={`explorer:folder:${atom.id}`} label={nameOf(atom)} main print class="explorer-info-wrap">
             <Inspector key={atom.id} atom={atom} path={atomPath} hideTitle />
           </Pane>
-        ) : (
-          <Waiting />
-        )}
+        ) : null}
       </div>
     </div>
   );

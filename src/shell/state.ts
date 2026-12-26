@@ -213,6 +213,8 @@ export interface FrameLifecycleHooks {
   closeShownImmediate?: () => void;
   syncSpare?: (listed: readonly App[]) => void;
   cancelOpenings?: () => void;
+  notifyDrawnClosed?: () => void;
+  refuseOpening?: () => void;
 }
 const frameHooks: FrameLifecycleHooks = {};
 
@@ -236,14 +238,19 @@ export function cancelOpeningsIfLoaded(): void {
   frameHooks.cancelOpenings?.();
 }
 
+export function notifyDrawnClosedIfLoaded(): void {
+  frameHooks.notifyDrawnClosed?.();
+}
+
+export function refuseOpeningIfLoaded(): void {
+  frameHooks.refuseOpening?.();
+}
+
 /** Lazy hooks registered by `atoms-store.ts` so Home and `live-sync-apps.ts` never eagerly pull Atoms store code (SH4). */
 export interface AtomsStoreHooks {
   onReadRevision?: (atom: AtomSeen) => void;
   onEmbeddedGone?: (atom: AtomSeen) => void;
   onEmbeddedAppRevoked?: (atom: AtomSeen, message: string) => void;
-  cancelScheduledWalk?: () => void;
-  clearDeferredWalk?: () => void;
-  onOpenInSettled?: (atomId: string, opened: boolean) => void;
 }
 export const atomsStoreHooks: AtomsStoreHooks = {};
 

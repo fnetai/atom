@@ -511,12 +511,16 @@ export function Row({
 }
 
 /** UX5: where an answer has not come within 100 milliseconds, that it is on its way. */
-export function Waiting({ label = "Loading" }: { label?: string }) {
-  const [shown, show] = useState(false);
+export function Waiting({ label = "Loading", immediate = false }: { label?: string; immediate?: boolean }) {
+  const [shown, show] = useState(immediate);
   useEffect(() => {
+    if (immediate) {
+      show(true);
+      return;
+    }
     const timer = setTimeout(() => show(true), 100);
     return () => clearTimeout(timer);
-  }, []);
+  }, [immediate]);
   return (
     <div class="waiting" role="status" aria-live="polite">
       {shown ? (

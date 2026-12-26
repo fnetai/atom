@@ -4,10 +4,11 @@
 // lazily split so each route stays well within the SH4 incremental JS budget.
 
 import type { ComponentType } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import { refocusPending } from "../address";
 import {
   clearWalkTimers,
+  contentState,
   ensureChosenInFolder,
   ensureDraftMarks,
   ensureFolderLoaded,
@@ -17,6 +18,7 @@ import {
   selectAtom,
   syncChosenFromCache,
 } from "../atoms-store";
+import { setShownHidden } from "../frame-host";
 import { isFolder } from "../kinds";
 import { closeOpened } from "../opening";
 import { atomsView } from "../prefs";
@@ -25,8 +27,8 @@ import { Banner, TopBar, Waiting } from "../ui/components";
 import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from "../stale-build";
 import { atomsWide, sideBar } from "../ui/layout";
 import { NETWORK_FAILED } from "../common-words";
-import { actionDialog, atomMenu } from "../atoms-actions";
 import { binToast } from "../announce";
+import { actionDialog, atomMenu, prefetchChangingActions } from "../changing";
 import { go } from "../address";
 
 function lazyPart(load: () => Promise<ComponentType>): ComponentType {
@@ -115,9 +117,10 @@ export function Atoms() {
   const cId = chosenId.value;
   const fVer = foldersVersion.value;
 
-  // Load draft marks once on entering Atoms; clear walk/reload timers on unmount (DI14).
+  // Load draft marks once on entering Atoms; prefetch mutation actions on idle; clear walk/reload timers on unmount (DI14).
   useEffect(() => {
     void ensureDraftMarks();
+    prefetchChangingActions();
     return () => {
       clearWalkTimers();
     };
@@ -160,6 +163,15 @@ export function Atoms() {
       void ensureChosenInFolder(activeFolderId, cId);
     }
   }, [cId, activeFolderId]);
+
+  // UX11: hide the drawn frame (without ending it) while Atoms shows Loading for a slow navigation.
+  useLayoutEffect(() => {
+    if (!seeking.value) return;
+    setShownHidden(true);
+    return () => {
+      if (contentState.value.kind !== "waiting") setShownHidden(false);
+    };
+  }, [seeking.value]);
 
   if (seeking.value) {
     return (

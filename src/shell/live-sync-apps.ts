@@ -9,7 +9,7 @@ import { firstLevel, levels, mineOnly } from "./first-level";
 import { sameAtom, scheduleRefresh } from "./live";
 import { mergeWay, nearestSurviving, refreshWay } from "./live-sync";
 import { nameOf } from "./names";
-import { asking, atomsStoreHooks, changedWhileReading, closeShownFrameImmediate, deletedWhileEditing, me, nextAskingRev, notice, opened, place, way, type App, type AtomSeen } from "./state";
+import { asking, atomsStoreHooks, changedWhileReading, closeShownFrameImmediate, deletedWhileEditing, me, nextAskingRev, notice, notifyDrawnClosedIfLoaded, opened, place, refuseOpeningIfLoaded, way, type App, type AtomSeen } from "./state";
 import { asWords } from "./wording";
 import { appGone, VIEW_GONE } from "./common-words";
 
@@ -61,14 +61,16 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
         }
         closeShownFrameImmediate();
         opened.value = null;
+        notifyDrawnClosedIfLoaded();
         changedWhileReading.value = null;
         atomsStoreHooks.onEmbeddedGone?.(still.atom);
         return;
       }
       // SH11, LV7: dispose the standalone frame immediately once atom removal/revocation is confirmed.
-      const prevAncestors = way.value.slice(0, -1);
+      const prevAncestors = way.value.at(-1)?.id === atomId ? way.value.slice(0, -1) : way.value;
       closeShownFrameImmediate();
       opened.value = null;
+      notifyDrawnClosedIfLoaded();
       const res = await nearestSurviving(prevAncestors, who);
       if (me.value?.id !== who) return;
       if (res === "unreachable") {
@@ -115,6 +117,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
           if (still.embedded === true) {
             closeShownFrameImmediate();
             opened.value = null;
+            notifyDrawnClosedIfLoaded();
             changedWhileReading.value = null;
             atomsStoreHooks.onEmbeddedAppRevoked?.(freshAtom, msg);
             return;
@@ -173,6 +176,7 @@ export function refreshConsent(who: string): void {
     // LV6: only treat 404/403 as gone; transient 0/401/429/5xx leave the sheet untouched.
     if (atomRes.status === 404 || atomRes.status === 403 || appsRes.status === 404 || appsRes.status === 403) {
       asking.value = null;
+      refuseOpeningIfLoaded();
       if (place.value === "atoms" && way.value.at(-1)?.id === atomId) {
         refreshWay(who);
       } else {
@@ -185,6 +189,7 @@ export function refreshConsent(who: string): void {
     const match = appsRes.data.apps.find(a => a.id === appId);
     if (match === undefined) {
       asking.value = null;
+      refuseOpeningIfLoaded();
       notice.value = { text: appGone(asWords(still.app.name)), tone: "info" };
       return;
     }

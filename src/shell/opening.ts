@@ -1,61 +1,120 @@
-// SH10, SH13: opening an atom in an app. Where consent is needed, the shell asks it in a
-// sheet of its own (views/consent.tsx), never in the app's frame. An app open is a step of the
-// history at the atom's address (SC1): back closes it, and forward or a reload opens it again,
-// asked anew. Monotonic `openSeq` ensures the last opening requested wins and any late `/open`
-// answer is immediately dropped and passed to `POST /api/v1/apps/leave`.
+// SH10, SH13, UX11, SC1: carries out the decisions of `opening-owner.ts`.
+// Every decision lives in `opening-owner.ts`; this module performs requests, timers, frame calls,
+// and signal writes. Consent is asked in views/consent.tsx, never in the app's frame.
 
+import { signal } from "@preact/signals";
 import { go, here } from "./address";
 import { onSignOutClean } from "./announce";
 import { api } from "./api";
-import { discardSpare, leaveFrame, retireShown, spareUrlFor } from "./frame-host";
+import { discardSpare, endDrawnFrame, leaveFrame, setShownHidden, spareUrlFor } from "./frame-host";
 import { readable } from "./kinds";
 import { onLiveNotice } from "./live";
 import { nameOf } from "./names";
-import { scrolled } from "./panes";
-import { asking, atomsStoreHooks, changedWhileReading, frameLeft, markFrameInteracted, me, nextAskingRev, opened, registerFrameHooks, way, type App, type AtomSeen, type OpenMode } from "./state";
+import {
+  initialOpeningState,
+  reduceOpening,
+  type OpenOutcome,
+  type OpeningEffect,
+  type OpeningEvent,
+  type OpeningPaneState,
+} from "./opening-owner";
+import { scrolled, type Scrolls } from "./panes";
+import {
+  asking,
+  changedWhileReading,
+  frameLeft,
+  markFrameInteracted,
+  me,
+  nextAskingRev,
+  opened,
+  registerFrameHooks,
+  seeking,
+  way,
+  type App,
+  type AtomSeen,
+  type OpenMode,
+} from "./state";
 import { asWords } from "./wording";
 import { appGone, said, VIEW_GONE } from "./words";
 
-let openSeq = 0;
-let activeOpenInAtomId: string | null = null;
-let activeOpenInSeq = 0;
-
-/** True while an explicit `openIn` request is currently in flight for `atomId`. */
-export function isOpenInActive(atomId: string): boolean {
-  return activeOpenInAtomId === atomId && activeOpenInSeq === openSeq;
-}
 const KEEP_WAIT_MS = 3_000;
-interface PendingKeep {
-  frame: string;
-  promise: Promise<void>;
+type FrameReply = { token: string; can_edit: boolean; builtin: boolean; draft: { at: string } | null };
+interface PendingKeep { frame: string; promise: Promise<void>; }
+interface SeqMeta {
+  who: string;
+  atom: AtomSeen;
+  app?: App;
+  back?: string;
+  consent?: string;
+  mode: OpenMode;
+  embedded: boolean;
+  preserveOpenedAt?: number;
+  initialCaret?: "end";
+  still?: () => boolean;
+  scroll?: Scrolls;
+  spareUrl?: string | null;
+  reply?: FrameReply;
+  resolveOpenIn?: (res: OpenInResult) => void;
+  resolveExplicit?: (err: string | null) => void;
+  resolveLiveReload?: (ok: boolean) => void;
 }
+export interface OpeningStoreHooks {
+  onPane: (pane: OpeningPaneState, atoms: ReadonlyMap<string, AtomSeen>, apps: ReadonlyMap<string, App>) => void;
+  onOpened: (atom: AtomSeen, mode: OpenMode) => void;
+  onEditFrameEnded: (atomId: string) => void;
+  onFallbackOpen: (atom: AtomSeen) => void;
+  onClearStepApp: () => void;
+  onReopenFailed: (message: string) => void;
+  onReopenNotice: (message: string) => void;
+}
+export type OpenInResult =
+  | { kind: "opened" }
+  | { kind: "asked" }
+  | { kind: "replaced" }
+  | { kind: "failed"; message: string };
 
-/** In-flight `POST /api/v1/apps/keep` calls per app mark ID so a follow-up open waits and avoids re-prompting. */
+let ownerState = initialOpeningState();
+let restTimer: ReturnType<typeof setTimeout> | null = null;
+let waitTimer: ReturnType<typeof setTimeout> | null = null;
+let storeHooks: OpeningStoreHooks | null = null;
+let queuedHookCalls: Array<{ call: (hooks: OpeningStoreHooks) => void; still?: () => boolean }> = [];
+const seqMeta = new Map<number, SeqMeta>();
+const atomById = new Map<string, AtomSeen>();
+const appById = new Map<string, App>();
 const pendingKeeps = new Map<string, Set<PendingKeep>>();
-
-/** Per-type app list cache so walking 200 Markdown atoms in Explorer needs only 1 POST /open per resting atom. */
 const appsByType = new Map<string, App[]>();
 const appsByTypeInFlight = new Map<string, Promise<App[]>>();
 
-export function clearAppsTypeCache(): void {
-  appsByType.clear();
-  appsByTypeInFlight.clear();
+function runHook(call: (hooks: OpeningStoreHooks) => void, still?: () => boolean): void {
+  if (storeHooks !== null) {
+    if (still === undefined || still()) call(storeHooks);
+  } else {
+    queuedHookCalls.push({ call, still });
+  }
 }
 
+export function registerOpeningStoreHooks(hooks: OpeningStoreHooks): void {
+  storeHooks = hooks;
+  const queued = queuedHookCalls;
+  queuedHookCalls = [];
+  for (const entry of queued) {
+    if (entry.still === undefined || entry.still()) entry.call(hooks);
+  }
+}
+/** UX11: the atom currently showing a waiting sign over a drawn standalone frame. */
+export const openingWaitingAtom = signal<AtomSeen | null>(null);
+export let reopenAskedAtom: AtomSeen | null = null;
+let reopenAskedStill: (() => boolean) | undefined;
+
+function clearAppsTypeCache(): void { appsByType.clear(); appsByTypeInFlight.clear(); }
+
 function keepConsent(appId: string, frame: string): Promise<void> {
-  // SH13: never queue behind an older hung keep; each frame's keep runs immediately.
   const entry: PendingKeep = { frame, promise: Promise.resolve() };
   let set = pendingKeeps.get(appId);
-  if (set === undefined) {
-    set = new Set<PendingKeep>();
-    pendingKeeps.set(appId, set);
-  }
+  if (set === undefined) pendingKeeps.set(appId, (set = new Set()));
   set.add(entry);
-  const promise = api("/api/v1/apps/keep", { method: "POST", body: { frame } })
-    .then(
-      () => undefined,
-      () => undefined,
-    )
+  entry.promise = api("/api/v1/apps/keep", { method: "POST", body: { frame } })
+    .then(() => undefined, () => undefined)
     .finally(() => {
       const cur = pendingKeeps.get(appId);
       if (cur !== undefined) {
@@ -63,8 +122,7 @@ function keepConsent(appId: string, frame: string): Promise<void> {
         if (cur.size === 0) pendingKeeps.delete(appId);
       }
     });
-  entry.promise = promise;
-  return promise;
+  return entry.promise;
 }
 
 /** SH13: abandoning a consent question while an older keep of that app is in flight sends leave for its frame. */
@@ -75,32 +133,22 @@ export function abandonPendingKeeps(appId: string): void {
   for (const entry of set) leaveFrame(entry.frame);
 }
 
-export type OpenInResult =
-  | { kind: "opened" }
-  | { kind: "asked" }
-  | { kind: "replaced" }
-  | { kind: "failed"; message: string };
-
-onSignOutClean(() => {
-  clearAppsTypeCache();
-  pendingKeeps.clear();
-});
-onLiveNotice(ev => {
-  if (ev.kind === "reset" || ev.apps) clearAppsTypeCache();
-});
-
 /** Resolves apps that open `atom` (in SH12 order), caching by `atom.type` until apps change or sign-out. */
 export async function resolveAppsForAtom(atom: AtomSeen): Promise<App[]> {
   if (!readable(atom)) return [];
   const cached = appsByType.get(atom.type);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    for (const app of cached) appById.set(app.id, app);
+    return cached;
+  }
   const pending = appsByTypeInFlight.get(atom.type);
   if (pending !== undefined) return pending;
   const who = me.value?.id ?? null;
   const p = api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`, { passive: true }).then(res => {
-    appsByTypeInFlight.delete(atom.type);
     if (me.value?.id !== who) return [];
+    if (appsByTypeInFlight.get(atom.type) === p) appsByTypeInFlight.delete(atom.type);
     if (!res.ok || res.data === null) return [];
+    for (const app of res.data.apps) appById.set(app.id, app);
     appsByType.set(atom.type, res.data.apps);
     return res.data.apps;
   });
@@ -108,240 +156,394 @@ export async function resolveAppsForAtom(atom: AtomSeen): Promise<App[]> {
   return p;
 }
 
-/** Invalidates any in-flight `/open` requests (sign-out, leaving the place, Close, or a newer open). */
-export function cancelOpenings(): void {
-  activeOpenInAtomId = null;
-  activeOpenInSeq = 0;
-  atomsStoreHooks.clearDeferredWalk?.();
-  openSeq++;
-}
-
-/** Closes any active embedded or standalone opening cleanly. */
-export function closeOpened(): void {
-  openSeq++;
-  opened.value = null;
-  retireShown();
-}
-
-registerFrameHooks({ cancelOpenings });
-if (typeof window !== "undefined") window.addEventListener("pagehide", cancelOpenings);
-onSignOutClean(cancelOpenings);
-
-/** Opens the atom inside Atoms' embedded Explorer/Open/PhoneRead frame box without pushing an extra app step. */
-export async function openEmbedded(
-  app: App,
-  atom: AtomSeen,
-  mode: OpenMode = "read",
-  consent?: string,
-  still?: () => boolean,
-  preserveOpenedAt?: number,
-  initialCaret?: "end",
-): Promise<{ ok: true } | { unconsented: true } | { error: string } | { stale: true }> {
-  const who = me.value?.id ?? null;
-  if (who === null) return { stale: true };
-  const seq = ++openSeq;
+const clearRest = () => { if (restTimer !== null) { clearTimeout(restTimer); restTimer = null; } };
+const clearWait = () => { if (waitTimer !== null) { clearTimeout(waitTimer); waitTimer = null; } };
+const syncSignedIn = () => { if (me.value !== null && !ownerState.signedIn) dispatch({ type: "sign-in" }); };
+const backLabelFor = (atom: AtomSeen, app: App, keepCurrent: boolean): string => {
+  if (keepCurrent && opened.value !== null && opened.value.atom.id === atom.id) return opened.value.back;
   const list = way.value.at(-1);
-  const back = list !== undefined && list.id !== atom.id ? nameOf(list) : app.builtin === true ? "Info" : nameOf(atom);
-  const res = await openCore(app, atom, back, seq, consent, mode, true, still, preserveOpenedAt, initialCaret);
-  if (seq !== openSeq || me.value?.id !== who || (still && !still())) return { stale: true };
-  if ("ok" in res) {
-    if (consent !== undefined) void keepConsent(app.id, res.frame);
-    return { ok: true };
+  return list !== undefined && list.id !== atom.id ? nameOf(list) : app.builtin === true ? "Info" : nameOf(atom);
+};
+const endUndrawnFrame = (frame: string, meta?: SeqMeta) => {
+  if (meta?.app && meta.spareUrl && frame === meta.spareUrl && spareUrlFor(meta.app.id) === meta.spareUrl) discardSpare();
+  else leaveFrame(frame);
+};
+const settleLive = (seq: number, ok: boolean) => {
+  const meta = seqMeta.get(seq);
+  const fn = meta?.resolveLiveReload;
+  if (meta && fn) { meta.resolveLiveReload = undefined; fn(ok); }
+};
+const finishOpen = (seq: number, outcome: OpenOutcome, liveOk = false) => {
+  settleLive(seq, liveOk);
+  dispatch({ type: "open-answered", seq, outcome });
+  seqMeta.delete(seq);
+};
+
+function runLookupApps(seq: number, atomId: string, kind: "walk" | "explicit-mode" | "reopen"): void {
+  const atom = atomById.get(atomId);
+  const meta = seqMeta.get(seq);
+  const who = meta?.who ?? me.value?.id ?? null;
+  if (atom === undefined || who === null) {
+    dispatch({ type: "apps-answered", seq, appId: null });
+    seqMeta.delete(seq);
+    return;
   }
-  return res;
+  const lookup = kind === "reopen"
+    ? api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`).then(res => (res.ok && res.data !== null ? res.data.apps : []))
+    : resolveAppsForAtom(atom);
+  void lookup.then(apps => {
+    if (me.value?.id !== who || (meta?.still && !meta.still())) {
+      if (ownerState.current?.seq === seq) dispatch({ type: "cancel" });
+      seqMeta.delete(seq);
+      return;
+    }
+    const targetAppId = kind === "reopen" ? meta?.app?.id : undefined;
+    const picked = targetAppId !== undefined ? apps.find(a => a.id === targetAppId) : apps[0];
+    if (picked !== undefined) {
+      appById.set(picked.id, picked);
+      if (meta) { meta.app = picked; meta.back ??= backLabelFor(atom, picked, false); }
+    }
+    dispatch({ type: "apps-answered", seq, appId: picked?.id ?? null });
+    if (ownerState.current?.seq !== seq) seqMeta.delete(seq);
+  });
 }
 
-/** Opens the atom in the app; asks first where the app needs consent; returns a discriminated outcome. */
-export async function openIn(app: App, atom: AtomSeen, consent?: string, mode: OpenMode = "read"): Promise<OpenInResult> {
-  const who = me.value?.id ?? null;
-  if (who === null) return { kind: "replaced" };
-  // UX11: cancel any pending Explorer walk debounce so it cannot bump openSeq and swallow this explicit opening.
-  if (activeOpenInAtomId !== null && activeOpenInAtomId !== atom.id) {
-    atomsStoreHooks.clearDeferredWalk?.();
-  }
-  atomsStoreHooks.cancelScheduledWalk?.();
-  const seq = ++openSeq;
-  activeOpenInAtomId = atom.id;
-  activeOpenInSeq = seq;
-  // Where the list it was pressed in was scrolled, before the app is drawn over it (UX5).
-  const scroll = scrolled();
-  const list = way.value.at(-1);
-  const back =
-    opened.value !== null && opened.value.atom.id === atom.id
-      ? opened.value.back
-      : list !== undefined && list.id !== atom.id
-        ? nameOf(list)
-        : app.builtin === true
-          ? "Info"
-          : nameOf(atom);
-  let res: Awaited<ReturnType<typeof openCore>>;
-  try {
-    res = await openCore(app, atom, back, seq, consent, mode, false);
-  } finally {
-    if (activeOpenInSeq === seq) activeOpenInAtomId = null;
-  }
-  if (seq !== openSeq || me.value?.id !== who) {
-    if (me.value?.id === who && activeOpenInAtomId === null) atomsStoreHooks.onOpenInSettled?.(atom.id, false);
-    return { kind: "replaced" };
-  }
-  if ("error" in res) {
-    atomsStoreHooks.onOpenInSettled?.(atom.id, false);
-    return { kind: "failed", message: res.error };
-  }
-  if ("unconsented" in res) {
-    atomsStoreHooks.onOpenInSettled?.(atom.id, false);
-    return { kind: "asked" };
-  }
-  if ("stale" in res) {
-    atomsStoreHooks.onOpenInSettled?.(atom.id, false);
-    return { kind: "replaced" };
-  }
-  atomsStoreHooks.onOpenInSettled?.(atom.id, true);
-  if (opened.value !== null && opened.value.app.id === app.id && opened.value.atom.id === atom.id) {
-    way.value = wayTo(atom);
-    go(here(), { app: app.id }, true, null, scroll);
-  }
-  asking.value = null;
-  if (consent !== undefined) void keepConsent(app.id, res.frame);
-  return { kind: "opened" };
-}
+async function runOpenRequest(eff: Extract<OpeningEffect, { type: "start-open" }>): Promise<void> {
+  const { seq, atomId, appId, mode, embedded } = eff;
+  const meta = seqMeta.get(seq);
+  const atom = meta?.atom ?? atomById.get(atomId);
+  const app = meta?.app ?? appById.get(appId);
+  const who = meta?.who ?? me.value?.id ?? null;
+  const isCurrent = () => ownerState.current?.seq === seq && me.value?.id === who && (!meta?.still || meta.still());
+  const fail = (m: string) => finishOpen(seq, { kind: "failed", message: m });
+  const stale = () => finishOpen(seq, { kind: "stale" });
+  if (!atom || !app || !who) return stale();
 
-/**
- * SC1: a step of the history where the atom was open in an app, come to again (forward, a
- * reload): the app is asked for anew, and the atom opened in it where it still opens it. Where
- * it no longer does, the atom is shown, as the step's address says.
- */
-export async function reopen(id: string, atom: AtomSeen, still: () => boolean): Promise<void> {
-  const who = me.value?.id ?? null;
-  if (who === null) return;
-  const from = (history.state as { from?: string } | null)?.from;
-  const list = from !== undefined && from !== location.pathname ? way.value.at(-2) : undefined;
-  if (opened.value?.app.id === id && opened.value.atom.id === atom.id) return;
-  const seq = ++openSeq;
-  opened.value = null;
-  const listed = await api<{ apps: App[] }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`);
-  if (seq !== openSeq || me.value?.id !== who || !still()) return;
-  const app = listed.ok ? listed.data!.apps.find(each => each.id === id) : undefined;
-  if (app !== undefined) {
-    const back = list !== undefined ? nameOf(list) : app.builtin === true ? "Info" : nameOf(atom);
-    await openCore(app, atom, back, seq, undefined, "read", false, still);
-  }
-}
-
-async function openCore(
-  app: App,
-  atom: AtomSeen,
-  back: string,
-  seq: number,
-  consent: string | undefined,
-  mode: OpenMode,
-  embedded: boolean,
-  still?: () => boolean,
-  preserveOpenedAt?: number,
-  initialCaret?: "end",
-): Promise<{ ok: true; frame: string } | { unconsented: true } | { error: string } | { stale: true }> {
-  const who = me.value?.id ?? null;
-  if (who === null) return { stale: true };
-  // SH13: wait up to 3 s for any in-flight `keep` for this app before opening again (e.g. Edit right after Allow).
+  const consent = meta?.consent;
   if (consent === undefined) {
     const keeping = pendingKeeps.get(app.id);
-    if (keeping !== undefined && keeping.size > 0) {
+    if (keeping && keeping.size > 0) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        Promise.all([...keeping].map(entry => entry.promise)),
-        new Promise<void>(resolve => {
-          timer = setTimeout(resolve, KEEP_WAIT_MS);
-        }),
-      ]).finally(() => {
-        if (timer !== undefined) clearTimeout(timer);
-      });
-      if (seq !== openSeq || me.value?.id !== who || (still && !still())) return { stale: true };
+        Promise.all([...keeping].map(e => e.promise)),
+        new Promise<void>(r => { timer = setTimeout(r, KEEP_WAIT_MS); }),
+      ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+      if (!isCurrent()) return stale();
     }
   }
   const spareUrl = app.builtin === true ? spareUrlFor(app.id) : null;
-  const body: Record<string, unknown> = { atom: atom.id, mode };
-  if (consent !== undefined) {
-    body.consent = consent;
-    body.grants = [...app.grants];
-  }
-  if (spareUrl !== null) body.spare = spareUrl;
+  const entry: SeqMeta = meta ?? { who, atom, app, mode, embedded };
+  entry.spareUrl = spareUrl;
+  if (!meta) seqMeta.set(seq, entry);
+  const body: Record<string, unknown> = { atom: atom.id, mode, ...(consent !== undefined ? { consent, grants: [...app.grants] } : {}), ...(spareUrl !== null ? { spare: spareUrl } : {}) };
 
   const answer = await api(`/api/v1/apps/${encodeURIComponent(app.id)}/open`, { method: "POST", body });
   if (answer.ok && answer.data !== null && typeof answer.data.frame === "string") {
-    if (seq !== openSeq || me.value?.id !== who || (still && !still())) {
-      // SH10, SH13: a newer opening or refusal won while this request was in flight; drop it and end its token.
-      if (spareUrl !== null && answer.data.frame === spareUrl && spareUrlFor(app.id) === spareUrl) discardSpare();
-      else leaveFrame(answer.data.frame);
-      return { stale: true };
+    if (!isCurrent()) {
+      settleLive(seq, false);
+      if (ownerState.current?.seq === seq) dispatch({ type: "open-answered", seq, outcome: { kind: "stale" } });
+      return finishOpen(seq, { kind: "opened", frame: answer.data.frame, appId: app.id, mode });
     }
-    const draftRaw = answer.data.draft;
-    const draft =
-      draftRaw !== null && typeof draftRaw === "object" && typeof (draftRaw as { at?: unknown }).at === "string"
-        ? { at: (draftRaw as { at: string }).at }
-        : null;
-    frameLeft.value = null;
-    changedWhileReading.value = null;
-    markFrameInteracted(false);
-    opened.value = {
-      app,
-      atom,
-      back,
-      frame: answer.data.frame,
+    const d = answer.data.draft;
+    entry.reply = {
       token: answer.data.token,
-      mode,
       can_edit: answer.data.can_edit === true,
       builtin: answer.data.builtin === true,
-      draft,
-      embedded,
-      frameRevision: atom.revision,
-      frameUpdatedAt: atom.updated_at,
-      openedAt: preserveOpenedAt ?? Date.now(),
-      ...(initialCaret !== undefined ? { initialCaret } : {}),
+      draft: d && typeof d === "object" && typeof (d as { at?: unknown }).at === "string" ? { at: (d as { at: string }).at } : null,
     };
-    return { ok: true, frame: answer.data.frame };
+    return finishOpen(seq, { kind: "opened", frame: answer.data.frame, appId: app.id, mode }, true);
   }
-  if (seq !== openSeq || me.value?.id !== who || (still && !still())) return { stale: true };
-  if (answer.data?.error === "app.unconsented") {
-    if (embedded && consent === undefined && mode === "read") {
-      // While walking in Explorer, an outside app without consent on record is not opened automatically;
-      // the caller shows a calm prompt / button that opens Consent on demand.
-      return { unconsented: true };
-    }
-    const [listed, atomRes] = await Promise.all([
-      api<{ apps: App[]; error?: string }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`),
-      api<AtomSeen & { error?: string }>(`/api/v1/atoms/${encodeURIComponent(atom.id)}`),
-    ]);
-    if (seq !== openSeq || me.value?.id !== who || (still && !still())) return { stale: true };
-    // SH13: never fall back to old grants when refreshing the app list or atom fails.
-    if (!listed.ok || listed.data === null) return { error: said(listed.data?.error) };
-    if (atomRes.status === 404 || atomRes.status === 403) return { error: VIEW_GONE };
-    if (!atomRes.ok || atomRes.data === null) return { error: said(atomRes.data?.error) };
-    const fresh = listed.data.apps.find(each => each.id === app.id);
-    if (fresh === undefined) return { error: appGone(asWords(app.name)) };
-    const freshAtom = atomRes.data;
-    const prevParentId = asking.value?.atom.id === atom.id && asking.value?.app.id === app.id ? asking.value.parent?.id : undefined;
-    let freshParent: AtomSeen | undefined;
-    if (freshAtom.id !== me.value?.directory && freshAtom.parent_id !== null && freshAtom.parent_id !== undefined) {
-      const pRes = await api<AtomSeen & { error?: string }>(`/api/v1/atoms/${encodeURIComponent(freshAtom.parent_id)}`);
-      if (seq !== openSeq || me.value?.id !== who || (still && !still())) return { stale: true };
-      if (pRes.ok && pRes.data !== null) freshParent = pRes.data;
-      else if (pRes.status !== 404 && pRes.status !== 403) return { error: said(pRes.data?.error) };
-    }
-    const addedGrants = consent !== undefined ? fresh.grants.filter(g => !app.grants.includes(g)) : [];
-    const moved = consent !== undefined && freshParent?.id !== prevParentId;
-    asking.value = {
-      app: fresh,
-      atom: freshAtom,
-      parent: freshParent,
-      mode,
-      ...(addedGrants.length > 0 ? { addedGrants } : {}),
-      ...(moved ? { moved: true } : {}),
-      rev: nextAskingRev(),
-    };
-    return { unconsented: true };
+  if (!isCurrent()) return stale();
+  if (answer.data?.error !== "app.unconsented") return fail(said(answer.data?.error));
+  if (embedded && consent === undefined && mode === "read") return finishOpen(seq, { kind: "unconsented", appId: app.id });
+
+  const [listed, atomRes] = await Promise.all([
+    api<{ apps: App[]; error?: string }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`),
+    api<AtomSeen & { error?: string }>(`/api/v1/atoms/${encodeURIComponent(atom.id)}`),
+  ]);
+  if (!isCurrent()) return stale();
+  if (!listed.ok || !listed.data) return fail(said(listed.data?.error));
+  if (atomRes.status === 404 || atomRes.status === 403) return fail(VIEW_GONE);
+  if (!atomRes.ok || !atomRes.data) return fail(said(atomRes.data?.error));
+  const fresh = listed.data.apps.find(e => e.id === app.id);
+  if (!fresh) return fail(appGone(asWords(app.name)));
+  const freshAtom = atomRes.data;
+  appById.set(fresh.id, fresh);
+  atomById.set(freshAtom.id, freshAtom);
+  const ask = asking.value;
+  const prevParentId = ask?.atom.id === atom.id && ask.app.id === app.id ? ask.parent?.id : undefined;
+  let freshParent: AtomSeen | undefined;
+  if (freshAtom.id !== me.value?.directory && freshAtom.parent_id != null) {
+    const pRes = await api<AtomSeen & { error?: string }>(`/api/v1/atoms/${encodeURIComponent(freshAtom.parent_id)}`);
+    if (!isCurrent()) return stale();
+    if (pRes.ok && pRes.data) freshParent = pRes.data;
+    else if (pRes.status !== 404 && pRes.status !== 403) return fail(said(pRes.data?.error));
   }
-  return { error: said(answer.data?.error) };
+  const addedGrants = consent !== undefined ? fresh.grants.filter(g => !app.grants.includes(g)) : [];
+  asking.value = { app: fresh, atom: freshAtom, parent: freshParent, mode, ...(addedGrants.length ? { addedGrants } : {}), ...(consent !== undefined && freshParent?.id !== prevParentId ? { moved: true } : {}), rev: nextAskingRev() };
+  finishOpen(seq, { kind: "unconsented", appId: fresh.id });
 }
 
-/** The way to `atom`: the way shown, where it ends at it; else that way and the atom, one of its list. */
+function executeEffect(eff: OpeningEffect): void {
+  switch (eff.type) {
+    case "timer": {
+      const clear = eff.which === "rest" ? clearRest : clearWait;
+      clear();
+      if (eff.seq === null) return;
+      const t = setTimeout(() => {
+        if (eff.which === "rest") restTimer = null;
+        else waitTimer = null;
+        dispatch({ type: eff.which === "rest" ? "rest-timer-fired" : "wait-timer-fired", seq: eff.seq! });
+      }, eff.ms);
+      if (eff.which === "rest") restTimer = t;
+      else waitTimer = t;
+      return;
+    }
+    case "lookup-apps": {
+      const kind = ownerState.current?.seq === eff.seq ? ownerState.current.kind : "walk";
+      if (kind === "walk" || kind === "explicit-mode" || kind === "reopen") runLookupApps(eff.seq, eff.atomId, kind);
+      return;
+    }
+    case "start-open": void runOpenRequest(eff); return;
+    case "draw-frame": {
+      const meta = seqMeta.get(eff.seq);
+      const atom = meta?.atom ?? atomById.get(eff.atomId);
+      const app = meta?.app ?? appById.get(eff.appId);
+      if (!atom || !app || !meta?.reply) return endUndrawnFrame(eff.frame, meta);
+      frameLeft.value = null;
+      changedWhileReading.value = null;
+      openingWaitingAtom.value = null;
+      reopenAskedAtom = null;
+      reopenAskedStill = undefined;
+      markFrameInteracted(false);
+      opened.value = {
+        app, atom, back: meta.back ?? backLabelFor(atom, app, false), frame: eff.frame, token: meta.reply.token,
+        mode: eff.mode, can_edit: meta.reply.can_edit, builtin: meta.reply.builtin, draft: meta.reply.draft,
+        embedded: eff.embedded, frameRevision: atom.revision, frameUpdatedAt: atom.updated_at,
+        openedAt: meta.preserveOpenedAt ?? Date.now(), ...(meta.initialCaret !== undefined ? { initialCaret: meta.initialCaret } : {}),
+      };
+      if (eff.embedded) runHook(h => h.onOpened(atom, eff.mode));
+      if (meta.consent !== undefined) void keepConsent(app.id, eff.frame);
+      return;
+    }
+    case "end-frame":
+      if (eff.mode === "edit" && eff.atomId !== undefined) {
+        const atomId = eff.atomId;
+        runHook(h => h.onEditFrameEnded(atomId));
+      }
+      if (eff.reason === "stale") {
+        endUndrawnFrame(eff.frame, [...seqMeta.values()].find(m => m.spareUrl === eff.frame));
+      } else {
+        openingWaitingAtom.value = null;
+        if (eff.reason === "closed" && opened.value?.frame === eff.frame) opened.value = null;
+        endDrawnFrame(eff.frame, eff.reason);
+      }
+      return;
+    case "settled": {
+      if (eff.kind === "walk") {
+        if (eff.outcome === "replaced") settleLive(eff.seq, false);
+        return;
+      }
+      const meta = seqMeta.get(eff.seq);
+      if (!meta) return;
+      if (eff.kind === "reopen") {
+        const notDrawn = ownerState.drawn === null || ownerState.drawn.atomId !== meta.atom.id;
+        if (eff.outcome === "failed" && eff.message !== undefined) {
+          const message = eff.message;
+          runHook(h => h.onReopenFailed(message), meta.still);
+        }
+        if (eff.outcome === "asked") {
+          reopenAskedAtom = meta.atom;
+          reopenAskedStill = meta.still;
+        } else if (eff.outcome === "no-app" || eff.outcome === "failed") {
+          reopenAskedAtom = null;
+          reopenAskedStill = undefined;
+          runHook(h => h.onClearStepApp(), meta.still);
+          if (eff.outcome === "no-app") {
+            const name = appById.get(meta.app?.id ?? "")?.name ?? meta.app?.name;
+            const text = name ? appGone(asWords(name)) : "That app is no longer available.";
+            runHook(h => h.onReopenNotice(text), meta.still);
+          }
+          if (notDrawn) {
+            const atom = meta.atom;
+            runHook(h => h.onFallbackOpen(atom), meta.still);
+          }
+        }
+        return;
+      }
+      if (eff.kind === "open-in" && meta.resolveOpenIn) {
+        const resolve = meta.resolveOpenIn;
+        meta.resolveOpenIn = undefined;
+        if (eff.outcome === "opened") {
+          // Clear `asking` before navigating so address.ts knows Allow succeeded rather than the user leaving.
+          asking.value = null;
+          reopenAskedAtom = null;
+          reopenAskedStill = undefined;
+          if (meta.app && opened.value?.app.id === meta.app.id && opened.value.atom.id === meta.atom.id) {
+            way.value = wayTo(meta.atom);
+            go(here(), { app: meta.app.id }, true, null, meta.scroll);
+          }
+          resolve({ kind: "opened" });
+        } else if (eff.outcome === "asked") resolve({ kind: "asked" });
+        else if (eff.outcome === "failed") resolve({ kind: "failed", message: eff.message ?? said(undefined) });
+        else resolve({ kind: "replaced" });
+      } else if (eff.kind === "explicit-mode" && meta.resolveExplicit) {
+        const resolve = meta.resolveExplicit;
+        meta.resolveExplicit = undefined;
+        resolve(eff.outcome === "failed" ? (eff.message ?? said(undefined)) : null);
+      }
+      return;
+    }
+    case "pane-changed":
+      if (eff.pane.kind === "waiting" && ownerState.drawn !== null) {
+        setShownHidden(true);
+        openingWaitingAtom.value = atomById.get(eff.pane.atomId) ?? null;
+      } else {
+        if (!seeking.value) setShownHidden(false);
+        openingWaitingAtom.value = null;
+      }
+      runHook(h => h.onPane(eff.pane, atomById, appById));
+      return;
+  }
+}
+
+function dispatch(ev: OpeningEvent): void {
+  const { state, effects } = reduceOpening(ownerState, ev);
+  ownerState = state;
+  for (const eff of effects) executeEffect(eff);
+}
+
+function startOwner(ev: OpeningEvent, kind: NonNullable<typeof ownerState.current>["kind"], meta: SeqMeta): boolean {
+  syncSignedIn();
+  const prevSeq = ownerState.seq;
+  const { state, effects } = reduceOpening(ownerState, ev);
+  ownerState = state;
+  const accepted = state.seq !== prevSeq && state.current?.kind === kind;
+  if (accepted) seqMeta.set(state.current!.seq, meta);
+  for (const eff of effects) executeEffect(eff);
+  return accepted;
+}
+
+export const setOpeningView = (showingContent: boolean) => dispatch({ type: "set-view", showingContent });
+export const chooseOpeningAtom = (atomId: string | null) => dispatch({ type: "choose-atom", atomId });
+export const notifyOpeningFrameInteracted = () => dispatch({ type: "frame-interacted" });
+export const refuseOpening = () => {
+  const asked = reopenAskedAtom;
+  const askedStill = reopenAskedStill;
+  reopenAskedAtom = null;
+  reopenAskedStill = undefined;
+  dispatch({ type: "refuse" });
+  if (asked !== null) {
+    runHook(h => h.onClearStepApp(), askedStill);
+    const notDrawn = ownerState.drawn === null || ownerState.drawn.atomId !== asked.id;
+    if (notDrawn && ownerState.current === null) {
+      runHook(h => h.onFallbackOpen(asked), askedStill);
+    }
+  }
+};
+export const cancelOpenings = () => {
+  reopenAskedAtom = null;
+  reopenAskedStill = undefined;
+  queuedHookCalls = [];
+  dispatch({ type: "cancel" });
+};
+export const closeOpened = () => dispatch({ type: "close-opened" });
+
+export function showNonFileOpening(atom: AtomSeen, paneKind: "folder" | "no-app"): void {
+  syncSignedIn();
+  atomById.set(atom.id, atom);
+  dispatch({ type: "show-non-file", atomId: atom.id, paneKind });
+}
+
+export function requestWalkOpening(atom: AtomSeen, immediate: boolean): void {
+  syncSignedIn();
+  atomById.set(atom.id, atom);
+  dispatch({ type: "request-walk", atomId: atom.id, immediate });
+}
+
+function startAsync<K extends "resolveOpenIn" | "resolveExplicit" | "resolveLiveReload">(
+  ev: OpeningEvent,
+  kind: NonNullable<typeof ownerState.current>["kind"],
+  meta: SeqMeta,
+  key: K,
+  fallback: Parameters<NonNullable<SeqMeta[K]>>[0],
+): Promise<Parameters<NonNullable<SeqMeta[K]>>[0]> {
+  return new Promise(resolve => {
+    meta[key] = resolve as SeqMeta[K];
+    if (!startOwner(ev, kind, meta)) resolve(fallback);
+  });
+}
+
+export function requestExplicitOpening(atom: AtomSeen, mode: OpenMode, explicitApp?: App, consent?: string, initialCaret?: "end"): Promise<string | null> {
+  const who = me.value?.id ?? null;
+  if (!who) return Promise.resolve(null);
+  atomById.set(atom.id, atom);
+  if (explicitApp) appById.set(explicitApp.id, explicitApp);
+  return startAsync(
+    { type: "request-explicit-mode", atomId: atom.id, appId: explicitApp?.id ?? null, mode },
+    "explicit-mode",
+    { who, atom, app: explicitApp, back: explicitApp ? backLabelFor(atom, explicitApp, false) : undefined, consent, mode, embedded: true, initialCaret },
+    "resolveExplicit",
+    null,
+  );
+}
+
+export function requestLiveReloadOpening(app: App, atom: AtomSeen, preserveOpenedAt: number, still: () => boolean): Promise<boolean> {
+  const who = me.value?.id ?? null;
+  if (!who) return Promise.resolve(false);
+  atomById.set(atom.id, atom);
+  appById.set(app.id, app);
+  return startAsync(
+    { type: "request-live-reload", atomId: atom.id, appId: app.id },
+    "live-reload",
+    { who, atom, app, back: backLabelFor(atom, app, false), mode: "read", embedded: true, preserveOpenedAt, still },
+    "resolveLiveReload",
+    false,
+  );
+}
+
+export function openIn(app: App, atom: AtomSeen, consent?: string, mode: OpenMode = "read"): Promise<OpenInResult> {
+  const who = me.value?.id ?? null;
+  if (!who) return Promise.resolve({ kind: "replaced" });
+  atomById.set(atom.id, atom);
+  appById.set(app.id, app);
+  return startAsync(
+    { type: "request-open-in", atomId: atom.id, appId: app.id, mode },
+    "open-in",
+    { who, atom, app, back: backLabelFor(atom, app, true), consent, mode, embedded: false, scroll: scrolled() },
+    "resolveOpenIn",
+    { kind: "replaced" },
+  );
+}
+
+export function reopen(id: string, atom: AtomSeen, still: () => boolean): void {
+  const who = me.value?.id ?? null;
+  if (!who) return;
+  atomById.set(atom.id, atom);
+  const from = (history.state as { from?: string } | null)?.from;
+  const parent = way.value.at(-1)?.id === atom.id ? way.value.at(-2) : way.value.at(-1);
+  const list = from !== undefined && from !== location.pathname ? parent : undefined;
+  startOwner(
+    { type: "request-reopen", atomId: atom.id, appId: id },
+    "reopen",
+    { who, atom, app: { id, scope: "", name: "", version: "", grants: [] }, back: list ? nameOf(list) : undefined, mode: "read", embedded: false, still },
+  );
+}
+
+registerFrameHooks({ cancelOpenings, notifyDrawnClosed: () => dispatch({ type: "drawn-closed" }), refuseOpening });
+if (typeof window !== "undefined") window.addEventListener("pagehide", cancelOpenings);
+onSignOutClean(() => {
+  reopenAskedAtom = null;
+  reopenAskedStill = undefined;
+  openingWaitingAtom.value = null;
+  queuedHookCalls = [];
+  dispatch({ type: "sign-out" });
+  clearAppsTypeCache();
+  pendingKeeps.clear();
+  atomById.clear();
+  appById.clear();
+  seqMeta.clear();
+});
+onLiveNotice(ev => { if (ev.kind === "reset" || ev.apps) clearAppsTypeCache(); });
+
 const wayTo = (atom: AtomSeen): AtomSeen[] => (way.value.at(-1)?.id === atom.id ? way.value : [...way.value, atom]);

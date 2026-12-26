@@ -8,26 +8,26 @@ import { addressOf, go } from "./address";
 import { announce, asShown, binToast, onSignOutClean, plainShown } from "./announce";
 import { ensureFolderLoaded, openAtom, openContentMode, selectAtom } from "./atoms-store";
 import {
+  actionDialog,
+  atomMenu,
   can,
   changeable,
-  duplicateAtom,
+  changingSignOutGen,
   focusRow,
-  moveInto,
-  moveToBin,
+  loadChangingActions,
   tell,
-  undoBin,
+  type ActionDialogState,
+  type AtomActionTarget,
+  type AtomMenuState,
+  type ChangingActionsModule,
 } from "./changing";
+export { actionDialog, atomMenu, type ActionDialogState, type AtomActionTarget, type AtomMenuState };
 import { isFolder, isProtectedFolder, readable } from "./kinds";
 import { nameOf } from "./names";
 import { openIn, resolveAppsForAtom } from "./opening";
 import { atomsOpen, chosenAtom, chosenId, me, notice, way, type App, type AtomSeen } from "./state";
 import { atomsWide } from "./ui/layout";
 import { asWords } from "./wording";
-
-export interface AtomActionTarget {
-  atom: AtomSeen;
-  path: readonly AtomSeen[];
-}
 
 export type AtomActionId = "open" | "rename" | "duplicate" | "move" | "copy-link" | "about" | "bin";
 
@@ -45,21 +45,6 @@ export interface ResolvedActionGroup {
   items: ResolvedAction[];
 }
 
-export interface AtomMenuState {
-  targets: readonly AtomActionTarget[];
-  /** Screen coordinates for pointer right-click/long-press, an anchor element for "…", or "phone" for the bottom sheet. */
-  anchor: { x: number; y: number } | { el: HTMLElement } | "phone";
-  returnFocus?: HTMLElement | null;
-}
-
-export type ActionDialogState =
-  | { kind: "rename"; target: AtomActionTarget }
-  | { kind: "move"; target: AtomActionTarget }
-  | { kind: "batch-move"; targets: readonly AtomActionTarget[] }
-  | { kind: "delete"; target: AtomActionTarget; reason?: string }
-  | { kind: "new-folder"; folder: AtomSeen; parentPath: readonly AtomSeen[] }
-  | { kind: "new-file"; folder: AtomSeen; parentPath: readonly AtomSeen[] };
-
 // ---- Multi-select state ----
 
 /** IDs currently selected in multi-select mode (empty when single-choice mode is active). */
@@ -68,11 +53,6 @@ export const selectedIds = signal<Set<string>>(new Set());
 export const selectionAnchorId = signal<string | null>(null);
 /** Phone explicit selection mode (entered via folder "…" -> "Select"). */
 export const phoneSelectMode = signal(false);
-
-/** Active floating menu (desktop/tablet) or action sheet (phone). */
-export const atomMenu = signal<AtomMenuState | null>(null);
-/** Active modal sheet triggered by any action door. */
-export const actionDialog = signal<ActionDialogState | null>(null);
 
 // ---- Platform shortcut helpers & focus-return guard (MK11) ----
 
@@ -380,39 +360,71 @@ export async function executeOpenWith(target: AtomActionTarget, app: App): Promi
   }
 }
 
+const inFlightActions = new Set<string>();
+
+async function withChangingActions<T>(
+  key: string,
+  run: (actions: ChangingActionsModule) => Promise<T>,
+  fallback: T,
+  errorPrefix: string,
+): Promise<T> {
+  if (inFlightActions.has(key)) return fallback;
+  const gen = changingSignOutGen();
+  inFlightActions.add(key);
+  try {
+    const loaded = await loadChangingActions({ signOutGen: gen });
+    if ("updated" in loaded || "signedOut" in loaded) return fallback;
+    if ("failed" in loaded) {
+      notice.value = { text: `${errorPrefix}${loaded.failed.text}`, tone: "failure" };
+      return fallback;
+    }
+    return await run(loaded);
+  } finally {
+    if (gen === changingSignOutGen()) inFlightActions.delete(key);
+  }
+}
+
 /** Duplicates 1 or N atoms sequentially, reporting any per-item failures clearly. */
 export async function executeDuplicate(targets: readonly AtomActionTarget[]): Promise<void> {
-  const failures: string[] = [];
-  let lastMade: { atom: AtomSeen; parentPath: readonly AtomSeen[] } | null = null;
-  let okCount = 0;
+  const key = `duplicate:${targets.map(t => t.atom.id).join(",")}`;
+  await withChangingActions(
+    key,
+    async ({ duplicateAtom }) => {
+      const failures: string[] = [];
+      let lastMade: { atom: AtomSeen; parentPath: readonly AtomSeen[] } | null = null;
+      let okCount = 0;
 
-  for (const target of targets) {
-    const parentId = target.path.at(-2)?.id ?? target.atom.parent_id;
-    if (!parentId) {
-      failures.push(`${plainShown(nameOf(target.atom))}: no parent folder`);
-      continue;
-    }
-    const res = await duplicateAtom(target.atom, parentId);
-    if ("failed" in res) {
-      failures.push(`${plainShown(nameOf(target.atom))}: ${res.failed.text}`);
-    } else {
-      okCount++;
-      tell({ kind: "made", atom: res.atom, parent: parentId });
-      lastMade = { atom: res.atom, parentPath: target.path.slice(0, -1) };
-    }
-  }
+      for (const target of targets) {
+        const parentId = target.path.at(-2)?.id ?? target.atom.parent_id;
+        if (!parentId) {
+          failures.push(`${plainShown(nameOf(target.atom))}: no parent folder`);
+          continue;
+        }
+        const res = await duplicateAtom(target.atom, parentId);
+        if ("failed" in res) {
+          failures.push(`${plainShown(nameOf(target.atom))}: ${res.failed.text}`);
+        } else {
+          okCount++;
+          tell({ kind: "made", atom: res.atom, parent: parentId });
+          lastMade = { atom: res.atom, parentPath: target.path.slice(0, -1) };
+        }
+      }
 
-  clearSelection();
-  if (targets.length === 1 && lastMade !== null) {
-    selectAtom(lastMade.atom, { parentPath: lastMade.parentPath });
-    announce(`Duplicated as “${asShown(nameOf(lastMade.atom))}”.`);
-  } else if (okCount > 0 && failures.length === 0) {
-    announce(`Duplicated ${okCount} items.`);
-  }
-  if (failures.length > 0) {
-    const prefix = okCount > 0 ? `Duplicated ${okCount}; could not duplicate: ` : "Could not duplicate: ";
-    notice.value = { text: `${prefix}${failures.join(" · ")}`, tone: "failure" };
-  }
+      clearSelection();
+      if (targets.length === 1 && lastMade !== null) {
+        selectAtom(lastMade.atom, { parentPath: lastMade.parentPath });
+        announce(`Duplicated as “${asShown(nameOf(lastMade.atom))}”.`);
+      } else if (okCount > 0 && failures.length === 0) {
+        announce(`Duplicated ${okCount} items.`);
+      }
+      if (failures.length > 0) {
+        const prefix = okCount > 0 ? `Duplicated ${okCount}; could not duplicate: ` : "Could not duplicate: ";
+        notice.value = { text: `${prefix}${failures.join(" · ")}`, tone: "failure" };
+      }
+    },
+    undefined,
+    "Could not duplicate: ",
+  );
 }
 
 /** Moves 1 or N atoms sequentially into `destFolder`, reporting which failed. */
@@ -420,32 +432,40 @@ export async function executeBatchMove(
   targets: readonly AtomActionTarget[],
   destFolder: AtomSeen,
 ): Promise<{ succeeded: number; failures: Array<{ name: string; text: string }> }> {
-  const failures: Array<{ name: string; text: string }> = [];
-  let succeeded = 0;
-  for (const target of targets) {
-    const fromId = target.path.at(-2)?.id ?? target.atom.parent_id ?? "";
-    const res = await moveInto(target.atom, destFolder);
-    if ("failed" in res) {
-      failures.push({ name: plainShown(nameOf(target.atom)), text: res.failed.text });
-    } else {
-      succeeded++;
-      tell({ kind: "moved", atom: res.atom, from: fromId, to: destFolder.id });
-    }
-  }
-  clearSelection();
-  if (succeeded > 0 && failures.length === 0) {
-    const msg =
-      succeeded === 1
-        ? `Moved to “${asShown(nameOf(destFolder))}”.`
-        : `Moved ${succeeded} items to “${asShown(nameOf(destFolder))}”.`;
-    announce(msg);
-    notice.value = { text: msg, tone: "info" };
-  } else if (failures.length > 0) {
-    const detail = failures.map(f => `${f.name}: ${f.text}`).join(" · ");
-    const msg = succeeded > 0 ? `Moved ${succeeded}; failed: ${detail}` : `Could not move: ${detail}`;
-    notice.value = { text: msg, tone: "failure" };
-  }
-  return { succeeded, failures };
+  const key = `move:${destFolder.id}:${targets.map(t => t.atom.id).join(",")}`;
+  return withChangingActions(
+    key,
+    async ({ moveInto }) => {
+      const failures: Array<{ name: string; text: string }> = [];
+      let succeeded = 0;
+      for (const target of targets) {
+        const fromId = target.path.at(-2)?.id ?? target.atom.parent_id ?? "";
+        const res = await moveInto(target.atom, destFolder);
+        if ("failed" in res) {
+          failures.push({ name: plainShown(nameOf(target.atom)), text: res.failed.text });
+        } else {
+          succeeded++;
+          tell({ kind: "moved", atom: res.atom, from: fromId, to: destFolder.id });
+        }
+      }
+      clearSelection();
+      if (succeeded > 0 && failures.length === 0) {
+        const msg =
+          succeeded === 1
+            ? `Moved to “${asShown(nameOf(destFolder))}”.`
+            : `Moved ${succeeded} items to “${asShown(nameOf(destFolder))}”.`;
+        announce(msg);
+        notice.value = { text: msg, tone: "info" };
+      } else if (failures.length > 0) {
+        const detail = failures.map(f => `${f.name}: ${f.text}`).join(" · ");
+        const msg = succeeded > 0 ? `Moved ${succeeded}; failed: ${detail}` : `Could not move: ${detail}`;
+        notice.value = { text: msg, tone: "failure" };
+      }
+      return { succeeded, failures };
+    },
+    { succeeded: 0, failures: [] },
+    "Could not move: ",
+  );
 }
 
 /**
@@ -456,101 +476,116 @@ export async function executeBatchMove(
  */
 export async function executeMoveToBin(targets: readonly AtomActionTarget[]): Promise<void> {
   if (targets.length === 0) return;
+  const key = `bin:${targets.map(t => t.atom.id).join(",")}`;
+  await withChangingActions(
+    key,
+    async ({ moveToBin }) => {
+      const binned: Array<{ binId: string; name: string; parentId: string | null }> = [];
+      const failures: string[] = [];
+      let steppedUpTarget: AtomActionTarget | null = null;
 
-  const binned: Array<{ binId: string; name: string; parentId: string | null }> = [];
-  const failures: string[] = [];
-  let steppedUpTarget: AtomActionTarget | null = null;
-
-  for (const target of targets) {
-    const parentId = target.path.at(-2)?.id ?? target.atom.parent_id ?? null;
-    const res = await moveToBin(target.atom);
-    if ("bin" in res) {
-      binned.push({ binId: res.bin, name: nameOf(target.atom), parentId });
-      tell({ kind: "deleted", id: target.atom.id, from: parentId ?? "" });
-      if (targets.length === 1 && location.pathname === addressOf({ place: "atoms", id: target.atom.id })) {
-        steppedUpTarget = target;
+      for (const target of targets) {
+        const parentId = target.path.at(-2)?.id ?? target.atom.parent_id ?? null;
+        const res = await moveToBin(target.atom);
+        if ("bin" in res) {
+          binned.push({ binId: res.bin, name: nameOf(target.atom), parentId });
+          tell({ kind: "deleted", id: target.atom.id, from: parentId ?? "" });
+          if (targets.length === 1 && location.pathname === addressOf({ place: "atoms", id: target.atom.id })) {
+            steppedUpTarget = target;
+          }
+        } else if ("fallbackPermanent" in res) {
+          if (targets.length === 1) {
+            clearSelection();
+            actionDialog.value = { kind: "delete", target, reason: res.text };
+            return;
+          }
+          failures.push(`${plainShown(nameOf(target.atom))}: ${res.text}`);
+        } else {
+          failures.push(`${plainShown(nameOf(target.atom))}: ${res.failed.text}`);
+        }
       }
-    } else if ("fallbackPermanent" in res) {
-      if (targets.length === 1) {
-        clearSelection();
-        actionDialog.value = { kind: "delete", target, reason: res.text };
-        return;
-      }
-      failures.push(`${plainShown(nameOf(target.atom))}: ${res.text}`);
-    } else {
-      failures.push(`${plainShown(nameOf(target.atom))}: ${res.failed.text}`);
-    }
-  }
 
-  clearSelection();
-  if (steppedUpTarget !== null) {
-    const parent = steppedUpTarget.path.at(-2) ?? null;
-    const parentTarget = { place: "atoms" as const, id: parent?.id ?? null };
-    const { stepUpFromGone } = await import("./address-routes");
-    stepUpFromGone(
-      parentTarget,
-      addressOf({ place: "atoms", id: steppedUpTarget.atom.id }),
-      `${asShown(nameOf(steppedUpTarget.atom))} moved to the Bin.`,
-      steppedUpTarget.path.slice(0, -1) as AtomSeen[],
-    );
-  } else if (binned.length > 0) {
-    // MK9: keep keyboard focus on the surviving neighbour row (or the pane when the folder is now empty), never body.
-    focusRow(chosenId.value, ".explorer-tree-pane, [data-main], .main .top-bar-title");
-  }
-  if (binned.length > 0) {
-    showBinToast(binned);
-  }
-  if (failures.length > 0) {
-    const prefix = binned.length > 0 ? `Moved ${binned.length} to the Bin; could not move: ` : "Could not move to the Bin: ";
-    notice.value = { text: `${prefix}${failures.join(" · ")}`, tone: "failure" };
-  }
+      clearSelection();
+      if (steppedUpTarget !== null) {
+        const parent = steppedUpTarget.path.at(-2) ?? null;
+        const parentTarget = { place: "atoms" as const, id: parent?.id ?? null };
+        const { stepUpFromGone } = await import("./address-routes");
+        stepUpFromGone(
+          parentTarget,
+          addressOf({ place: "atoms", id: steppedUpTarget.atom.id }),
+          `${asShown(nameOf(steppedUpTarget.atom))} moved to the Bin.`,
+          steppedUpTarget.path.slice(0, -1) as AtomSeen[],
+        );
+      } else if (binned.length > 0) {
+        // MK9: keep keyboard focus on the surviving neighbour row (or the pane when the folder is now empty), never body.
+        focusRow(chosenId.value, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+      }
+      if (binned.length > 0) {
+        showBinToast(binned);
+      }
+      if (failures.length > 0) {
+        const prefix = binned.length > 0 ? `Moved ${binned.length} to the Bin; could not move: ` : "Could not move to the Bin: ";
+        notice.value = { text: `${prefix}${failures.join(" · ")}`, tone: "failure" };
+      }
+    },
+    undefined,
+    "Could not move to the Bin: ",
+  );
 }
 
 /** Undoes the active Bin toast entries sequentially via `POST /api/v1/bin/:id/undo`. */
 export async function executeUndoBin(): Promise<void> {
   const toast = binToast.value;
   if (toast === null || toast.entries.length === 0) return;
-  dismissBinToast();
+  const key = `undo:${toast.entries.map(e => e.binId).join(",")}`;
+  await withChangingActions(
+    key,
+    async ({ undoBin }) => {
+      dismissBinToast();
 
-  const failures: string[] = [];
-  let restoredCount = 0;
-  let lastAtom: AtomSeen | null = null;
-  const parentsToRefresh = new Set<string>();
+      const failures: string[] = [];
+      let restoredCount = 0;
+      let lastAtom: AtomSeen | null = null;
+      const parentsToRefresh = new Set<string>();
 
-  for (const entry of toast.entries) {
-    const res = await undoBin(entry.binId);
-    if ("failed" in res) {
-      failures.push(`${plainShown(entry.name)}: ${res.failed.text}`);
-    } else {
-      restoredCount++;
-      lastAtom = res.atom;
-      const parentId = res.atom.parent_id ?? entry.parentId;
-      if (parentId) {
-        tell({ kind: "made", atom: res.atom, parent: parentId });
-        parentsToRefresh.add(parentId);
+      for (const entry of toast.entries) {
+        const res = await undoBin(entry.binId);
+        if ("failed" in res) {
+          failures.push(`${plainShown(entry.name)}: ${res.failed.text}`);
+        } else {
+          restoredCount++;
+          lastAtom = res.atom;
+          const parentId = res.atom.parent_id ?? entry.parentId;
+          if (parentId) {
+            tell({ kind: "made", atom: res.atom, parent: parentId });
+            parentsToRefresh.add(parentId);
+          }
+        }
       }
-    }
-  }
 
-  for (const pid of parentsToRefresh) {
-    void ensureFolderLoaded(pid, true);
-  }
+      for (const pid of parentsToRefresh) {
+        void ensureFolderLoaded(pid, true);
+      }
 
-  if (restoredCount > 0 && failures.length === 0) {
-    const msg =
-      restoredCount === 1 && lastAtom !== null
-        ? `Restored “${asShown(nameOf(lastAtom))}”.`
-        : `Restored ${restoredCount} items.`;
-    announce(msg);
-    if (lastAtom !== null) {
-      chosenId.value = lastAtom.id;
-      chosenAtom.value = lastAtom;
-      // MK9: return keyboard focus directly to the restored row once the list draws it.
-      focusRow(lastAtom.id, ".explorer-tree-pane, [data-main], .main .top-bar-title");
-    }
-  } else if (failures.length > 0) {
-    notice.value = { text: `Could not undo: ${failures.join(" · ")}`, tone: "failure" };
-  }
+      if (restoredCount > 0 && failures.length === 0) {
+        const msg =
+          restoredCount === 1 && lastAtom !== null
+            ? `Restored “${asShown(nameOf(lastAtom))}”.`
+            : `Restored ${restoredCount} items.`;
+        announce(msg);
+        if (lastAtom !== null) {
+          chosenId.value = lastAtom.id;
+          chosenAtom.value = lastAtom;
+          // MK9: return keyboard focus directly to the restored row once the list draws it.
+          focusRow(lastAtom.id, ".explorer-tree-pane, [data-main], .main .top-bar-title");
+        }
+      } else if (failures.length > 0) {
+        notice.value = { text: `Could not undo: ${failures.join(" · ")}`, tone: "failure" };
+      }
+    },
+    undefined,
+    "Could not undo: ",
+  );
 }
 
 /** Dispatches an action selected from the desktop menu, phone sheet, or keyboard shortcut. */
@@ -722,6 +757,7 @@ export function shouldIgnoreMenuBackdropClick(): boolean {
 
 // Clear all action/menu/selection state cleanly on sign-out (SC3, DI14).
 onSignOutClean(() => {
+  inFlightActions.clear();
   clearBinToastTimer();
   binToastPaused = false;
   lastContainerFocusAt = 0;

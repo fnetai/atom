@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromeOf, isFastTier, openChrome, requireChromeInCi, START_PATIENCE } from "./chrome";
+import { chromeOf, isFastTier, openChrome, parseCpuRate, requireChromeInCi, START_PATIENCE } from "./chrome";
 
 const SERVER_DIR = resolve(import.meta.dir, "..");
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -146,6 +146,20 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
         }
       }
       rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("parseCpuRate accepts 1..20 and rejects invalid values", () => {
+    expect(parseCpuRate(undefined)).toBe(null);
+    expect(parseCpuRate("")).toBe(null);
+    expect(parseCpuRate("   ")).toBe(null);
+    expect(parseCpuRate("1")).toBe(1);
+    expect(parseCpuRate("1.5")).toBe(1.5);
+    expect(parseCpuRate("4")).toBe(4);
+    expect(parseCpuRate("14")).toBe(14);
+    expect(parseCpuRate("20")).toBe(20);
+    for (const bad of ["0", "-1", "21", "100", "abc", "NaN", "Infinity", "-Infinity"]) {
+      expect(() => parseCpuRate(bad)).toThrow(/ATOM_CPU_RATE/);
     }
   });
 });

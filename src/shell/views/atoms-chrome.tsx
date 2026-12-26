@@ -18,7 +18,7 @@ import {
   switchAtomsView,
 } from "../atoms-store";
 import { actionDialog, openBinPlace } from "../atoms-actions";
-import { makeableIn, marked, plainShown, sheetOpen, focusRow, useHeld } from "../changing";
+import { changingActionsWaiting, makeableIn, marked, plainShown, sheetOpen, focusRow, useHeld } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { MY_ATOMS, nameOf } from "../names";
@@ -92,6 +92,13 @@ export function AtomsBanners() {
         >
           {notice.value.text}
         </Banner>
+      ) : null}
+      {changingActionsWaiting.value && actionDialog.value === null && sheetOpen.value === null ? (
+        <div class="actions-waiting-holder">
+          <div class="actions-waiting-overlay">
+            <Waiting immediate />
+          </div>
+        </div>
       ) : null}
       <MovedBanner />
       <LiveBanner />
