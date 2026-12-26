@@ -23,6 +23,7 @@ import { changingActionsWaiting, makeableIn, marked, plainShown, sheetOpen, focu
 import { levels, mineOnly } from "../first-level";
 import { isFolder } from "../kinds";
 import { MY_ATOMS, nameOf } from "../names";
+import { keyScrolledThisVisit } from "../panes";
 import { atomsOrder, atomsView, setShowSystemAtoms, showSystemAtoms, type AtomsOrder, type AtomsViewMode } from "../prefs";
 import {
   openProtectedApp,
@@ -119,7 +120,7 @@ function canMovePlaceFocus(container: HTMLElement | null): boolean {
   if (container !== null && active === container) return true;
   if (active.classList.contains("view-switch-btn")) return true;
   if (active.classList.contains("explorer-back")) return true;
-  if (active.classList.contains("top-bar-title")) return true;
+  if (active.classList.contains("top-bar-title")) return !keyScrolledThisVisit();
   if (active.closest(".explorer-unconsented") !== null) return true;
   return false;
 }

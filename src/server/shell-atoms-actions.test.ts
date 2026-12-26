@@ -1371,7 +1371,10 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
 
       const got = await apiAs(user.token, "GET", `/api/v1/atoms/${w.plan}`);
       expect(got.status).toBe(200);
-      const renamed = await apiAs(user.token, "PATCH", `/api/v1/atoms/${w.plan}`, { doc: { ...got.body.doc, name: "Plan 2.md" }, revision: got.body.revision });
+      const renamed = await apiAs(user.token, "PATCH", `/api/v1/atoms/${w.plan}`, {
+        doc: { ...(got.body!.doc as Record<string, unknown>), name: "Plan 2.md" },
+        revision: got.body!.revision,
+      });
       expect(renamed.status).toBe(200);
       expect(await page!.until(`[...document.querySelectorAll('.phone-row-wrap .phone-atom-name')].some(e => e.textContent?.trim() === "Plan 2.md")`)).toBe(true);
 

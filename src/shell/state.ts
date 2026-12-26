@@ -276,6 +276,18 @@ export function wasFrameInteracted(): boolean {
   return frameInteracted;
 }
 
+let visit = 0;
+
+/** Current navigation visit number, incremented on every `show()` and sign-out (`forgetTrail()`). */
+export function currentVisit(): number {
+  return visit;
+}
+
+/** Advances the navigation visit counter and returns the new value. */
+export function bumpVisit(): number {
+  return ++visit;
+}
+
 /** Forgets all of who was signed in: nothing of one user is drawn for the next in the same tab. */
 export function forget(): void {
   frameHooks.cancelOpenings?.();
