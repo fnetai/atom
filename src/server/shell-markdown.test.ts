@@ -728,6 +728,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
       previewTabRect: { w: number; h: number };
       fieldsTabRect: { w: number; h: number };
       minCtrl: number;
+      fine: boolean;
       writePaneW: number;
       previewPaneW: number;
       fieldsPaneW: number;
@@ -760,6 +761,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
         previewTabRect: { w: pr.width, h: pr.height },
         fieldsTabRect: { w: fr.width, h: fr.height },
         minCtrl: matchMedia("(min-width: 43.75em) and (pointer: fine)").matches ? 32 : 44,
+        fine: matchMedia("(hover: hover) and (pointer: fine)").matches,
         writePaneW: document.querySelector('#md-pane-write').getBoundingClientRect().width,
         previewPaneW: document.querySelector('#md-pane-preview').getBoundingClientRect().width,
         fieldsPaneW: document.querySelector('#md-pane-fields').getBoundingClientRect().width,
@@ -778,7 +780,8 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(desktopLayout.writePaneW).toBeGreaterThan(200);
     expect(desktopLayout.previewPaneW).toBeGreaterThan(200);
     expect(desktopLayout.fieldsPaneW).toBe(0);
-    expect(desktopLayout.cmFontPx).toBe(15);
+    if (process.platform === "darwin") expect(desktopLayout.fine).toBe(true);
+    expect(desktopLayout.cmFontPx).toBe(desktopLayout.fine ? 15 : 17);
     expect(desktopLayout.programmaticOutlineStyle).toBe("none");
     expect(desktopLayout.kbOutlineStyle).not.toBe("none");
     expect(desktopLayout.tabDefaultPrevented).toBe(false);

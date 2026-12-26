@@ -1212,7 +1212,9 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
           { name: "prefers-reduced-motion", value: "reduce" },
         ],
       });
-      await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && matchMedia("(hover: hover) and (pointer: fine)").matches`);
+      await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800`);
+      const hostFine = await page.evaluate<boolean>(`matchMedia("(hover: hover) and (pointer: fine)").matches`);
+      if (process.platform === "darwin") expect(hostFine).toBe(true);
       await openRead(mdId);
       await clickEdit();
       expect(await untilFrameLaidOut(page, evalInAppFrame, ".cm-editor")).toBe(true);
@@ -1228,37 +1230,39 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         return prose;
       };
 
-      // Wide frame (>= 700 px) with fine pointer: collapse Explorer tree if open.
-      await page.evaluate(`(() => {
-        if (document.querySelector('.atoms-info-pane')) document.querySelector('button[aria-label="Information"], button[data-live-id="atoms:info"]')?.click();
-        if (document.querySelector('.explorer-tree-pane')) document.querySelector('button[aria-label="Hide folders"]')?.click();
-      })()`);
-      expect(await waitUntil(async () => (await readFrameMetrics()).frameW >= 700)).toBe(true);
-      const fineWide = await readFrameMetrics();
-      const fineWideProse = await readProseAtCurrentWidth();
-      expect(fineWide.fine).toBe(true);
-      expect(fineWide.frameW).toBeGreaterThanOrEqual(700);
-      expect(fineWide.cm).toBe("15px");
-      expect(fineWide.field).toBe("15px");
-      expect(fineWideProse).toBe("15px");
+      // Wide frame (>= 700 px) with fine pointer: only asserted where the host browser reports a fine pointer (headless Linux reports none).
+      if (hostFine) {
+        await page.evaluate(`(() => {
+          if (document.querySelector('.atoms-info-pane')) document.querySelector('button[aria-label="Information"], button[data-live-id="atoms:info"]')?.click();
+          if (document.querySelector('.explorer-tree-pane')) document.querySelector('button[aria-label="Hide folders"]')?.click();
+        })()`);
+        expect(await waitUntil(async () => (await readFrameMetrics()).frameW >= 700)).toBe(true);
+        const fineWide = await readFrameMetrics();
+        const fineWideProse = await readProseAtCurrentWidth();
+        expect(fineWide.fine).toBe(true);
+        expect(fineWide.frameW).toBeGreaterThanOrEqual(700);
+        expect(fineWide.cm).toBe("15px");
+        expect(fineWide.field).toBe("15px");
+        expect(fineWideProse).toBe("15px");
 
-      // Narrow frame (<= 550 px) at the same fine pointer: narrow desktop window (520px wide).
-      await resize(page, { width: 520, height: 800, mobile: false }, `innerWidth === 520 && innerHeight === 800`);
-      expect(await waitUntil(async () => (await readFrameMetrics()).frameW <= 550)).toBe(true);
-      const fineNarrow = await readFrameMetrics();
-      const fineNarrowProse = await readProseAtCurrentWidth();
-      expect(fineNarrow.fine).toBe(true);
-      expect(fineNarrow.frameW).toBeLessThanOrEqual(550);
-      expect(fineNarrow.cm).toBe("15px");
-      expect(fineNarrow.field).toBe("15px");
-      expect(fineNarrowProse).toBe("15px");
+        // Narrow frame (<= 550 px) at the same fine pointer: narrow desktop window (520px wide).
+        await resize(page, { width: 520, height: 800, mobile: false }, `innerWidth === 520 && innerHeight === 800`);
+        expect(await waitUntil(async () => (await readFrameMetrics()).frameW <= 550)).toBe(true);
+        const fineNarrow = await readFrameMetrics();
+        const fineNarrowProse = await readProseAtCurrentWidth();
+        expect(fineNarrow.fine).toBe(true);
+        expect(fineNarrow.frameW).toBeLessThanOrEqual(550);
+        expect(fineNarrow.cm).toBe("15px");
+        expect(fineNarrow.field).toBe("15px");
+        expect(fineNarrowProse).toBe("15px");
 
-      // Back to wide frame (>= 700 px) with fine pointer.
-      await resize(page, { width: 1280, height: 800, mobile: false }, `innerWidth === 1280 && innerHeight === 800`);
-      expect(await waitUntil(async () => (await readFrameMetrics()).frameW >= 700)).toBe(true);
-      const fineBack = await readFrameMetrics();
-      expect(fineBack.cm).toBe("15px");
-      expect(fineBack.field).toBe("15px");
+        // Back to wide frame (>= 700 px) with fine pointer.
+        await resize(page, { width: 1280, height: 800, mobile: false }, `innerWidth === 1280 && innerHeight === 800`);
+        expect(await waitUntil(async () => (await readFrameMetrics()).frameW >= 700)).toBe(true);
+        const fineBack = await readFrameMetrics();
+        expect(fineBack.cm).toBe("15px");
+        expect(fineBack.field).toBe("15px");
+      }
 
       // 2. Coarse / touch pointer: wide tablet (>= 700 px) and narrow (<= 550 px) both stay 17px!
       frameTouch = true;
