@@ -19,19 +19,17 @@ export function Foot({
 export function UndoToast({
   text,
   actionLabel = "Undo",
-  stacked = false,
   phone = false,
   onAction,
   onPause,
 }: {
   text: string;
   actionLabel?: string;
-  stacked?: boolean;
   phone?: boolean;
   onAction: () => void;
   onPause?: (paused: boolean) => void;
 }) {
-  const cls = `bin-toast${phone ? " phone" : ""}${stacked ? " stacked" : ""}`;
+  const cls = `bin-toast${phone ? " phone" : ""}`;
   return (
     <div
       class={cls}

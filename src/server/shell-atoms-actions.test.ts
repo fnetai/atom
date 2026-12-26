@@ -77,37 +77,59 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     sharedFolder?: Id;
   }
 
+  interface LiveUser {
+    id: Id;
+    token: string;
+    dir: Id;
+  }
+
+  async function makeLiveUser(name: string): Promise<LiveUser> {
+    const users = (await atom!.kernel.byUrn("users"))!;
+    const res = await apiAs(rootToken, "POST", "/api/v1/atoms", {
+      parent_id: users.id,
+      doc: { name, type: "atom.user" },
+    });
+    expect(res.status).toBe(201);
+    const id = res.body!.id as Id;
+    const sess = await makeSession(atom!.kernel, id, "password");
+    const meRes = await apiAs(sess.token, "GET", "/api/v1/me");
+    expect(meRes.status).toBe(200);
+    guardOf.set(sess.token, meRes.body!.guard as string);
+    return { id, token: sess.token, dir: meRes.body!.directory as Id };
+  }
+
   /** Creates a dedicated folder + files (and optional Archive / shared folder) for one test and removes all of them + empties Bin in `finally`. */
   async function withWorkFolder(
-    opts: { workName?: string; withDest?: boolean; withShared?: boolean },
+    opts: { workName?: string; withDest?: boolean; withShared?: boolean; owner?: LiveUser },
     fn: (w: IsolatedWork) => Promise<void>,
   ): Promise<void> {
     const k = atom!.kernel;
-    const work = (await k.create({ parent_id: rootDirId, doc: { name: opts.workName ?? "Work", type: "atom.folder" } }, rootId)).id;
+    const owner = opts.owner ?? { id: rootId, token: rootToken, dir: rootDirId };
+    const work = (await k.create({ parent_id: owner.dir, doc: { name: opts.workName ?? "Work", type: "atom.folder" } }, owner.id)).id;
     const dest = opts.withDest
-      ? (await k.create({ parent_id: rootDirId, doc: { name: "Archive", type: "atom.folder" } }, rootId)).id
+      ? (await k.create({ parent_id: owner.dir, doc: { name: "Archive", type: "atom.folder" } }, owner.id)).id
       : ("" as Id);
-    const plan = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Plan.md", type: "atom.file.markdown", text: "# Plan\n\nBody.\n" } })).body!.id as Id;
-    const budget = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Budget.yaml", type: "atom.file.yaml", text: "total: 100\n" } })).body!.id as Id;
-    const shopping = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Shopping.txt", type: "atom.file.text", text: "Milk\n" } })).body!.id as Id;
+    const plan = (await apiAs(owner.token, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Plan.md", type: "atom.file.markdown", text: "# Plan\n\nBody.\n" } })).body!.id as Id;
+    const budget = (await apiAs(owner.token, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Budget.yaml", type: "atom.file.yaml", text: "total: 100\n" } })).body!.id as Id;
+    const shopping = (await apiAs(owner.token, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Shopping.txt", type: "atom.file.text", text: "Milk\n" } })).body!.id as Id;
     let sharedFolder: Id | undefined;
     if (opts.withShared) {
-      sharedFolder = (await k.create({ parent_id: rootDirId, doc: { name: "Shared project", type: "atom.folder" } }, rootId)).id;
+      sharedFolder = (await k.create({ parent_id: owner.dir, doc: { name: "Shared project", type: "atom.folder" } }, owner.id)).id;
       const sharedRbac = await k.create({ parent_id: rbacRootId, doc: { name: sharedFolder, type: "atom.rbac" } }, rootId);
-      await k.create({ parent_id: sharedRbac.id, doc: { name: rootId, type: "atom.rbac.user", role_id: ownerRoleId } }, rootId);
+      await k.create({ parent_id: sharedRbac.id, doc: { name: owner.id, type: "atom.rbac.user", role_id: ownerRoleId } }, rootId);
       await k.create({ parent_id: sharedRbac.id, doc: { name: bobId, type: "atom.rbac.user", role_id: readerRoleId } }, rootId);
     }
     try {
       await fn({ work, dest, plan, budget, shopping, sharedFolder });
     } finally {
-      await apiAs(rootToken, "DELETE", "/api/v1/me/bin").catch(() => {});
+      await apiAs(owner.token, "DELETE", "/api/v1/me/bin").catch(() => {});
       for (const id of [work, dest, sharedFolder]) {
         if (!id) continue;
         try {
           if (await k.get(id)) await k.remove(id);
         } catch {}
       }
-      await apiAs(rootToken, "DELETE", "/api/v1/me/bin").catch(() => {});
+      await apiAs(owner.token, "DELETE", "/api/v1/me/bin").catch(() => {});
     }
   }
 
@@ -197,7 +219,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
   }
 
   beforeAll(async () => {
-    atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
+    atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { watch: { batchMs: 30, lookMs: 200 } });
     origin = `http://localhost:${atom.port}`;
     const setupRes = await fetch(`http://127.0.0.1:${atom.port}/api/v1/setup`, {
       method: "POST",
@@ -1085,8 +1107,8 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         r1.click();
         r2.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
       })()`);
-      expect(await page!.until(`document.querySelector('.atoms-selection-bar') !== null && document.querySelector('.bin-toast.stacked') !== null`)).toBe(true);
-      expect(await untilLaidOut(page!, ".bin-toast.stacked")).toBe(true);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar') !== null && document.querySelector('.shell-foot .bin-toast') !== null`)).toBe(true);
+      expect(await untilLaidOut(page!, ".shell-foot .bin-toast")).toBe(true);
       expect(await untilLaidOut(page!, ".atoms-selection-bar")).toBe(true);
       const rects = await page!.evaluate<{ toastBottom: number; barTop: number }>(`(() => {
         const t = document.querySelector('.bin-toast').getBoundingClientRect();
@@ -1120,10 +1142,11 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
   }, 60_000);
 
   test("ActionMenu focuses its first item once positioned and visible, and keeps focus across live updates", async () => {
-    await withWorkFolder({}, async w => {
+    const user = await makeLiveUser("menu-focus-live");
+    await withWorkFolder({ owner: user }, async w => {
       await setEnv(1280, 800, false);
-      await signInAs(rootToken);
-      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await signInAs(user.token);
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
       await page!.go(`${origin}/atoms/${w.work}`);
       expect(await page!.until(`document.querySelector('.atoms-list-row') !== null`)).toBe(true);
 
@@ -1150,7 +1173,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(rowFocus2).toEqual({ role: "menuitem", action: menuItems[1]! });
 
       // Live update while item 2 is focused keeps focus on item 2 inside the menu.
-      await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "LiveSibling.txt", type: "atom.file.text", text: "hi" } });
+      await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "LiveSibling.txt", type: "atom.file.text", text: "hi" } });
       expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("LiveSibling.txt"))`)).toBe(true);
       const afterLive = await page!.evaluate<{ action: string | null }>(`({
         action: document.activeElement?.getAttribute("data-action") ?? null,
@@ -1288,6 +1311,72 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(await page!.until(`document.querySelector('.shell.wide.rail') !== null`)).toBe(true);
       expect(await page!.until(`(() => { const el = document.querySelector('.shell-foot') ?? document.querySelector('.atoms-selection-bar'); const sw = document.querySelector('.side-bar').getBoundingClientRect().width; return el && el.getBoundingClientRect().left < ${wideLeft} - 20 && el.getBoundingClientRect().left >= sw; })()`)).toBe(true);
       await clickWhen(page!, `document.querySelector('button[aria-label="Show side bar"]')`);
+    });
+  }, 60_000);
+
+  test("MK8: phone selection bar clears on Forward over PhoneRead (toast kept, no 0 selected) and acts on live renamed atoms", async () => {
+    const user = await makeLiveUser("sel-bar-live");
+    await withWorkFolder({ owner: user }, async w => {
+      await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "Extra.txt", type: "atom.file.text", text: "x" } });
+      await signInAs(user.token);
+      await setEnv(390, 844, true);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 4`)).toBe(true);
+
+      // 1. Open Plan.md in PhoneRead, then go Back so Forward returns to PhoneRead.
+      await page!.evaluate(`[...document.querySelectorAll('.phone-row-wrap .phone-atom-row')].find(r => r.textContent?.includes("Plan.md")).click()`);
+      expect(await page!.until(`document.querySelector('.phone-read') !== null`)).toBe(true);
+      await page!.evaluate(`history.back()`);
+      expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 4`)).toBe(true);
+
+      // Move Extra.txt to Bin so the Undo toast stays visible while navigating forward.
+      await page!.evaluate(`(() => {
+        const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(r => r.textContent?.includes("Extra.txt"));
+        wrap.querySelector('.phone-row-dots').click();
+      })()`);
+      expect(await clickWhen(page!, `document.querySelector('dialog.atom-phone-sheet[open] [data-action="bin"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
+
+      // Enter Select mode, tick 2 rows, and navigate Forward to PhoneRead -> bar must vanish (no "Move to Bin" or "0 selected"), toast stays.
+      expect(await clickWhen(page!, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('.sheet button, dialog[open] button')].find(b => b.textContent?.trim() === "Select")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const rows = [...document.querySelectorAll('.phone-row-wrap .phone-atom-row')];
+        rows[0]?.click();
+        rows[1]?.click();
+      })()`);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone .atoms-selection-count')?.textContent?.includes("2") === true`)).toBe(true);
+      await page!.evaluate(`history.forward()`);
+      expect(await page!.until(`document.querySelector('.phone-read') !== null`)).toBe(true);
+      const onRead = await page!.evaluate<{ hasBar: boolean; barText: string; hasToast: boolean }>(`({
+        hasBar: document.querySelector('.atoms-selection-bar') !== null,
+        barText: document.querySelector('.atoms-selection-bar')?.textContent ?? "",
+        hasToast: document.querySelector('.bin-toast') !== null,
+      })`);
+      expect(onRead.hasToast).toBe(true);
+      expect(onRead.hasBar).toBe(false);
+
+      // 2. Back to list -> Select Plan.md -> live rename to "Plan 2.md" -> Move to Bin toast must say "Plan 2.md".
+      await page!.evaluate(`history.back()`);
+      expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 3`)).toBe(true);
+      // Clear any previous toast / selection before testing fresh rename.
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 3`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('.sheet button, dialog[open] button')].find(b => b.textContent?.trim() === "Select")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone') !== null`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll('.phone-row-wrap .phone-atom-row')].find(r => r.textContent?.includes("Plan.md")).click()`);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone .atoms-selection-count')?.textContent?.includes("1") === true`)).toBe(true);
+
+      const got = await apiAs(user.token, "GET", `/api/v1/atoms/${w.plan}`);
+      expect(got.status).toBe(200);
+      const renamed = await apiAs(user.token, "PATCH", `/api/v1/atoms/${w.plan}`, { doc: { ...got.body.doc, name: "Plan 2.md" }, revision: got.body.revision });
+      expect(renamed.status).toBe(200);
+      expect(await page!.until(`[...document.querySelectorAll('.phone-row-wrap .phone-atom-name')].some(e => e.textContent?.trim() === "Plan 2.md")`)).toBe(true);
+
+      expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-selection-bar.phone button')].find(b => b.textContent?.trim() === "Move to Bin")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.bin-toast-text')?.textContent?.includes("Plan 2.md") === true`)).toBe(true);
     });
   }, 60_000);
 });

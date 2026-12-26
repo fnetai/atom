@@ -20,16 +20,31 @@ import { atomsWide } from "../ui/layout";
 import { SelectionBar as BaseSelectionBar } from "../ui/selection-bar";
 import { Foot, UndoToast } from "../ui/undo-toast";
 
+function sameTargets(a: readonly AtomActionTarget[] | null, b: readonly AtomActionTarget[] | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (x.atom !== y.atom || x.path.length !== y.path.length) return false;
+    for (let j = 0; j < x.path.length; j++) {
+      if (x.path[j] !== y.path[j]) return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Publishes the current view's active multi-selection targets to Atoms' shared lazy `AtomsFoot`
- * synchronously before paint and clears them on unmount.
+ * synchronously before paint (updating whenever an atom or path object changes) and clears them
+ * on unmount.
  */
 export function useSelectionTargets(targets: readonly AtomActionTarget[] | null): void {
-  const key = targets !== null && targets.length > 0 ? targets.map(t => t.atom.id).join(",") : "";
-  const active = targets !== null;
   useLayoutEffect(() => {
-    selectionTargets.value = active ? (targets ?? []) : null;
-  }, [active, key]);
+    if (!sameTargets(selectionTargets.value, targets)) {
+      selectionTargets.value = targets;
+    }
+  });
   useLayoutEffect(() => {
     return () => {
       selectionTargets.value = null;
@@ -46,11 +61,11 @@ export function AtomsFoot() {
   const wide = atomsWide.value;
   const selSize = selectedIds.value.size;
   const phoneMode = !wide && phoneSelectMode.value;
-  const targets = selectionTargets.value ?? [];
-  const showBar = phoneMode || selSize >= 2;
+  const published = selectionTargets.value;
+  const targets = published ?? [];
+  const showBar = published !== null && (phoneMode || selSize >= 2);
   const [groups, setGroups] = useState<ResolvedActionGroup[]>([]);
 
-  const key = targets.map(t => t.atom.id).join(",");
   useEffect(() => {
     if (!showBar || targets.length === 0) {
       setGroups([]);
@@ -63,7 +78,7 @@ export function AtomsFoot() {
     return () => {
       gone = true;
     };
-  }, [key, showBar]);
+  }, [published, showBar]);
 
   if (toast === null && !showBar) return null;
 
@@ -92,7 +107,6 @@ export function AtomsFoot() {
         <UndoToast
           text={toast.text}
           phone={!wide}
-          stacked={showBar}
           onAction={() => void executeUndoBin()}
           onPause={pauseBinToast}
         />

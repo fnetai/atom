@@ -299,6 +299,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
 export function AtomsPhone() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
 
   const path = way.value;
   const folder = path.at(-1) ?? null;
@@ -319,32 +320,55 @@ export function AtomsPhone() {
   const { atoms, entry } = currentFolderAtoms();
   const folderPath = activeFolderPath(path);
   const making = useNewFolder(folderPath);
-  const showingList = !inspecting.value && !(atomsOpen.value && chosenId.value !== null) && atoms.length > 0;
+  const inspectingTarget = inspecting.value ? (chosenAtom.value ?? folder) : null;
+  const readingTarget = atomsOpen.value && chosenId.value !== null;
+  const protectedLocked = folder !== null && isProtectedFolder(folder, above) && pApp === null;
+  const showingSubView = inspectingTarget !== null || readingTarget || protectedLocked;
+  const showingList = !showingSubView && atoms.length > 0;
 
   useLayoutEffect(() => {
     if (showingList) putBackPane(scrollRef.current);
   }, [showingList, folder?.id]);
 
+  const isWaiting =
+    (folder === null && levels.value === null) ||
+    (folder !== null && pApp === null && (entry === null || entry.loading || entry.loadingSort));
+  const orderSeq = orderChangeSeq.value;
+  const resetOrderRef = useRef(orderSeq);
+
+  // LV6: a new order always starts at its top (also once a sorted load settles).
+  useEffect(() => {
+    if (showingSubView || orderSeq === resetOrderRef.current || isWaiting) return;
+    resetOrderRef.current = orderSeq;
+    window.scrollTo({ top: 0, left: window.scrollX, behavior: "instant" });
+  }, [showingSubView, orderSeq, isWaiting]);
+
+  const selectMode = phoneSelectMode.value;
+  const selSet = selectedIds.value;
+  const selectedTargets =
+    !showingSubView && (selectMode || selSet.size >= 2)
+      ? atoms.filter(a => selSet.has(a.id)).map(a => ({ atom: a, path: [...path, a] }))
+      : null;
+  useSelectionTargets(selectedTargets);
+
   // About / Inspector view on Phone when requested via ⓘ or More -> About.
-  if (inspecting.value) {
-    const target = chosenAtom.value ?? folder;
-    if (target !== null) {
-      const targetPath = path.some(a => a.id === target.id) ? path.slice(0, path.findIndex(a => a.id === target.id) + 1) : [...path, target];
-      const step = history.state as { over?: string } | null;
-      return (
-        <>
-          <TopBar title={plainShown(nameOf(target))} back={{ label: plainShown(step?.over ?? (folder ? nameOf(folder) : "Atoms")), onClick: closeStep }} />
-          <AtomsBanners />
-          <Pane id={`phone:about:${target.id}`} label={nameOf(target)} main print class="atoms-stack">
-            <Inspector key={target.id} atom={target} path={targetPath} stacked />
-          </Pane>
-        </>
-      );
-    }
+  if (inspectingTarget !== null) {
+    const target = inspectingTarget;
+    const targetPath = path.some(a => a.id === target.id) ? path.slice(0, path.findIndex(a => a.id === target.id) + 1) : [...path, target];
+    const step = history.state as { over?: string } | null;
+    return (
+      <>
+        <TopBar title={plainShown(nameOf(target))} back={{ label: plainShown(step?.over ?? (folder ? nameOf(folder) : "Atoms")), onClick: closeStep }} />
+        <AtomsBanners />
+        <Pane id={`phone:about:${target.id}`} label={nameOf(target)} main print class="atoms-stack">
+          <Inspector key={target.id} atom={target} path={targetPath} stacked />
+        </Pane>
+      </>
+    );
   }
 
   // PhoneRead when an atom is opened (or hydrating chosenAtom after forward/reload).
-  if (atomsOpen.value && chosenId.value !== null) {
+  if (readingTarget) {
     const target = chosenAtom.value ?? atoms.find(a => a.id === chosenId.value) ?? null;
     if (target === null) return <Waiting />;
     if (!isFolder(target)) {
@@ -355,7 +379,7 @@ export function AtomsPhone() {
   }
 
   // Protected non-app folder (e.g. system/sign-in) on Phone: show locked Inspector directly (never "This folder is empty").
-  if (folder !== null && isProtectedFolder(folder, above) && pApp === null) {
+  if (protectedLocked && folder !== null) {
     return (
       <>
         <TopBar
@@ -384,29 +408,9 @@ export function AtomsPhone() {
           onClick: () => up({ place: "atoms", id: above?.id ?? null }),
         };
 
-  const [newMenuOpen, setNewMenuOpen] = useState(false);
   const title = folder === null ? "Atoms" : nameOf(folder);
-  const isWaiting =
-    (folder === null && levels.value === null) ||
-    (folder !== null && pApp === null && (entry === null || entry.loading || entry.loadingSort));
   const failed = entry?.failed ?? null;
-  const orderSeq = orderChangeSeq.value;
-  const resetOrderRef = useRef(orderSeq);
-
-  // LV6: a new order always starts at its top (also once a sorted load settles).
-  useEffect(() => {
-    if (orderSeq === resetOrderRef.current || isWaiting) return;
-    resetOrderRef.current = orderSeq;
-    window.scrollTo({ top: 0, left: window.scrollX, behavior: "instant" });
-  }, [orderSeq, isWaiting]);
   const underUserDirs = folder?.urn === "userdirs";
-  const selectMode = phoneSelectMode.value;
-  const selSet = selectedIds.value;
-  const selectedTargets =
-    selectMode || selSet.size >= 2
-      ? atoms.filter(a => selSet.has(a.id)).map(a => ({ atom: a, path: [...path, a] }))
-      : [];
-  useSelectionTargets(selectMode || selSet.size >= 2 ? selectedTargets : null);
 
   return (
     <>
