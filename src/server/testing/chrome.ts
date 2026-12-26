@@ -262,6 +262,32 @@ export async function nextFrames(page: Page, count = 2): Promise<void> {
 }
 
 /**
+ * Sets the emulated viewport metrics and waits until `window.innerWidth` matches `width`,
+ * `ready` evaluates truthy in the page (identifying the new layout, e.g. after a lazy view chunk
+ * loads across a breakpoint), and two animation frames have passed.
+ */
+export async function resize(
+  page: Page,
+  viewport: { width: number; height: number; mobile: boolean; deviceScaleFactor?: number },
+  ready: string,
+): Promise<void> {
+  await page.send("Emulation.setDeviceMetricsOverride", {
+    width: viewport.width,
+    height: viewport.height,
+    deviceScaleFactor: viewport.deviceScaleFactor ?? 1,
+    mobile: viewport.mobile,
+  });
+  const ok = await page.until(`window.innerWidth === ${viewport.width} && (${ready})`);
+  if (!ok) {
+    const info = await page
+      .evaluate<{ w: number; h: number }>(`({ w: window.innerWidth, h: window.innerHeight })`)
+      .catch(() => ({ w: -1, h: -1 }));
+    throw new Error(`resize to ${viewport.width}x${viewport.height} (got ${info.w}x${info.h}) did not satisfy ready: ${ready}`);
+  }
+  await nextFrames(page, 2);
+}
+
+/**
  * Waits until `selector` exists in `page` and has non-zero laid-out dimensions (plus an optional
  * animation-frame flush), preventing "exists in DOM, measured before layout" flakes under CI load.
  */

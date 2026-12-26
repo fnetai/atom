@@ -13,7 +13,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { shellOf } from "./shell/files";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "SH13: CI has no Chrome to check consent sheet rules with");
@@ -614,8 +614,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     await openSheet();
     await waitAllowEnabled();
     for (const [w, h, mob] of [[1280, 800, false], [390, 844, true], [844, 390, true]] as const) {
-      await p.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: mob });
-      await nextFrames(p);
+      await resize(p, { width: w, height: h, mobile: mob }, "document.querySelector('dialog[open] .sheet-body') !== null");
       await waitAllowEnabled();
       const pre = await p.evaluate<{ allow: { top: number; left: number; bottom: number; right: number }; deny: { top: number; left: number; bottom: number; right: number }; allowParent: { top: number; left: number; bottom: number; right: number } | null }>(`(() => {
         const box = el => { if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, left: r.left, bottom: r.bottom, right: r.right }; };
@@ -663,8 +662,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.consent-title')`), Boolean, 3000, `closed after ${w}x${h}`);
       await openSheet();
     }
-    await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-    await nextFrames(p);
+    await resize(p, { width: 1280, height: 800, mobile: false }, "document.querySelector('dialog[open] .sheet-body') !== null");
     expect(await consentsOf(adminCookie, appId)).toEqual([]);
 
     // 5. Post-app.unconsented list failing with 429, 500, and 0 stops with failure Banner (never re-asks with old grants).

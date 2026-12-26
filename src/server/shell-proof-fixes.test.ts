@@ -23,7 +23,7 @@ import { shellOf } from "./shell/files";
 import { start, type Started } from "./start";
 import { said } from "../shell/words";
 import { endAllOf } from "./store/users";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, resize, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "#297 proof-run fixes: CI has no Chrome");
@@ -1444,12 +1444,36 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
 
       // Pill sits below the top bar across 1280x800, 820x1180, 390x844, and with a 47 px safe-area top.
       for (const vp of [
-        { width: 1280, height: 800, mobile: false, safeTop: 0 },
-        { width: 820, height: 1180, mobile: true, safeTop: 0 },
-        { width: 390, height: 844, mobile: true, safeTop: 0 },
-        { width: 390, height: 844, mobile: true, safeTop: 47 },
+        {
+          width: 1280,
+          height: 800,
+          mobile: false,
+          safeTop: 0,
+          ready: "document.querySelector('.atoms-phone-list') === null && document.querySelector('.top-bar') !== null && document.querySelector('.actions-waiting-overlay') !== null",
+        },
+        {
+          width: 820,
+          height: 1180,
+          mobile: true,
+          safeTop: 0,
+          ready: "document.querySelector('.atoms-phone-list') === null && document.querySelector('.top-bar') !== null && document.querySelector('.actions-waiting-overlay') !== null",
+        },
+        {
+          width: 390,
+          height: 844,
+          mobile: true,
+          safeTop: 0,
+          ready: "document.querySelector('.atoms-phone-list') !== null && document.querySelector('.top-bar') !== null && document.querySelector('.actions-waiting-overlay') !== null",
+        },
+        {
+          width: 390,
+          height: 844,
+          mobile: true,
+          safeTop: 47,
+          ready: "document.querySelector('.atoms-phone-list') !== null && document.querySelector('.top-bar') !== null && document.querySelector('.actions-waiting-overlay') !== null",
+        },
       ]) {
-        await p3.send("Emulation.setDeviceMetricsOverride", { width: vp.width, height: vp.height, deviceScaleFactor: 1, mobile: vp.mobile });
+        await resize(p3, vp, vp.ready);
         if (vp.safeTop > 0) {
           await p3.evaluate(`document.querySelector('.top-bar').style.paddingTop = "${vp.safeTop}px"`);
         }
@@ -1464,7 +1488,11 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
           await p3.evaluate(`document.querySelector('.top-bar').style.paddingTop = ""`);
         }
       }
-      await p3.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await resize(
+        p3,
+        { width: 1280, height: 800, mobile: false },
+        "document.querySelector('.atoms-phone-list') === null && document.querySelector('.top-bar') !== null",
+      );
 
       holdChunk = false;
       releaseChunk();
