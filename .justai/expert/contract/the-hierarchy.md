@@ -84,7 +84,7 @@ structure. Any atom can hold others: a folder is only one type among the rest.
 | H11 | An atom cannot be moved under itself or under anything below it. | new |
 | H12 | Removing an atom removes everything below it. | old |
 | H13 | Two roots cannot have the same name either. | new |
-| H14 | Children come in the order of their names, a page at a time, and a page says where the next begins. | new |
+| H14 | Children come in natural, case- and accent-folded name order (`file 2` before `file 10`, `drafts` before `Work`, `café` beside `cafe`), breaking ties by raw name in UTF-8 byte order, a page at a time, and a page says where the next begins. | new |
 | H15 | No list comes whole: a page has 100 atoms unless a size is asked for, and never more than 1,000; a size that is not a whole number from 1 to 1,000 is refused with `page.invalid`. | new |
 | H16 | A subtree comes with each atom after the one it is in, a page at a time. | new |
 | H17 | An atom is at most 64 levels deep; a create or a move that would go deeper is refused. | new |

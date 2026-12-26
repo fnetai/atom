@@ -11,8 +11,9 @@ import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { ASK_AT_MOST, asModel, Kernel, STATEMENTS, type ReadTx, type WriteTx } from "./kernel";
 import { LIGHT_ATOM_SQL_PG, LIGHT_ATOM_SQL_SQLITE } from "./format14";
 import { SORTING } from "./fold";
+import { Marks } from "./mark";
 import { backfillSortKeysSqlite, FORMAT, NEEDS, openStore, PLAN, STEPS, type Plan } from "./store";
-import { sortKey } from "../shared/sort-key";
+import { compareNames, sortKey } from "../shared/sort-key";
 
 const folder = mkdtempSync(join(tmpdir(), "atom-store-"));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -298,6 +299,15 @@ describe("kernel: store", () => {
     // Covering on SQLite 3.54; older SQLite 3.43 plans an index on an expression as a search that reads the row.
     expect(plan(STATEMENTS.names)).toMatch(/^SEARCH atom USING (COVERING )?INDEX atom_ix_sibling \(<expr>=\? AND name>\?\)$/);
     expect(plan(STATEMENTS.names)).not.toContain("TEMP B-TREE");
+    // H14 (#309): ordered children/lookByOrder statements use `atom_ix_order` with no TEMP B-TREE.
+    for (const sql of [STATEMENTS.children, STATEMENTS.childrenFrom, STATEMENTS.lookByOrder, STATEMENTS.lookByOrderFrom]) {
+      expect(plan(sql)).toContain("USING INDEX atom_ix_order (<expr>=? AND (sort_key,name)>(?,?))");
+      expect(plan(sql)).not.toContain("TEMP B-TREE");
+    }
+    for (const sql of [STATEMENTS.childrenFrom, STATEMENTS.lookByOrderFrom]) {
+      expect(plan(sql)).toContain("SCALAR SUBQUERY");
+      expect(plan(sql)).toContain("USING INDEX atom_ix_sibling");
+    }
     // C6, C7: what the record forgets and what a reader is given are found by the number, which is the key of the table.
     expect(plan(STATEMENTS.changesAfter)).toContain("USING INTEGER PRIMARY KEY (rowid>?)");
     expect(plan(STATEMENTS.changesAfter)).not.toContain("TEMP B-TREE");
@@ -1267,6 +1277,31 @@ describe("kernel: store", () => {
       } finally {
         mid.close(true);
       }
+
+      // Nested rollback restores sortingChecked so a subsequent outer create still clears the foreign mark.
+      const db2 = new Database(file);
+      try {
+        db2.run("insert or replace into store (name, value) values ('sorting', 'other-sorting-00')");
+      } finally {
+        db2.close(true);
+      }
+      await kA.transaction(async tx => {
+        try {
+          await tx.transaction(async inner => {
+            await inner.create({ parent_id: null, doc: { name: "rolled-back-309", type: "atom" } });
+            throw new Error("force rollback");
+          });
+        } catch {
+          // expected rollback
+        }
+        await tx.create({ parent_id: null, doc: { name: "outer-after-rb", type: "atom" } });
+      });
+      const mid2 = new Database(file);
+      try {
+        expect(mid2.query("select value from store where name = 'sorting'").get()).toBeNull();
+      } finally {
+        mid2.close(true);
+      }
     } finally {
       await kB.close();
       await kA.close();
@@ -1517,6 +1552,172 @@ describe("kernel: store", () => {
     expect(
       pgUpdates.every(m => (m.index! > writerStart && m.index! < writerEnd) || (m.index! > bfStart && m.index! < bfEnd)),
     ).toBe(true);
+  });
+
+  test("#309 H14 Commit 2 (SQLite): ordering, empty-key chars, 63x U+1D160 mark, v1 marks -> page 1, stale row, and renamed/deleted cursor", async () => {
+    const file = newFile();
+    const k = await Kernel.open(file);
+    await loadSnapshot(asModel(k), await readSnapshot(seedFile));
+    const rootUser = (await k.byUrn("user/root"))!.id;
+    const folder = await k.create({ parent_id: (await k.byUrn("userdir/root"))!.id, doc: { name: "OrderBox", type: "atom.folder" } }, rootUser);
+
+    // Collect legal BMP characters whose sortKey is empty (all combining marks stripped by fold/stripFolded).
+    const emptyChars: string[] = [];
+    for (let cp = 0x20; cp <= 0xffff; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      const c = String.fromCodePoint(cp);
+      if (sortKey(c) === "") emptyChars.push(c);
+    }
+    expect(emptyChars.length).toBeGreaterThanOrEqual(50);
+
+    const tricky = [
+      "Work",
+      "drafts",
+      "file 10",
+      "file 2",
+      "file 02",
+      "café",
+      "cafe",
+      "I",
+      "İ",
+      "i",
+      "ı",
+      "\uffff",
+      "\u{10000}",
+      "\u{1D160}".repeat(63),
+      ...emptyChars,
+    ];
+    for (const name of tricky) {
+      await k.create({ parent_id: folder.id, doc: { name, type: "atom" } }, rootUser);
+    }
+    const expected = tricky.toSorted(compareNames);
+
+    // Full pagination at limit 1 for children, childrenAs, and childrenAsLight (also proves 63x U+1D160 seals cleanly!).
+    const walk = async (
+      fn: (page: { limit: number; after?: string }) => Promise<{ atoms: { name: string }[]; next: string | null }>,
+      limit: number,
+    ): Promise<string[]> => {
+      const out: string[] = [];
+      let after: string | undefined;
+      for (let i = 0; i < tricky.length + 10; i++) {
+        const p = await fn(after === undefined ? { limit } : { limit, after });
+        out.push(...p.atoms.map(a => a.name));
+        if (p.next === null) return out;
+        after = p.next;
+      }
+      throw new Error("pagination did not terminate");
+    };
+
+    expect(await walk(p => k.children(folder.id, p), 1)).toEqual(expected);
+    expect(await walk(p => k.childrenAs(rootUser, "atom.list", folder.id, p), 1)).toEqual(expected);
+    expect(await walk(p => k.childrenAsLight(rootUser, "atom.list", folder.id, p), 1)).toEqual(expected);
+
+    // Legacy v1 marks -> page 1 (not middle, not page.invalid); wrong parent/user/permission -> page.invalid.
+    await k.close();
+    const markKey = keysIn(file)[0]!;
+    const marks = new Marks(markKey);
+    const k2 = await Kernel.open(file);
+    const midName = expected[Math.floor(expected.length / 2)]!;
+    const v1Children = marks.seal(JSON.stringify(["children", folder.id]), midName);
+    const v1As = marks.seal(JSON.stringify(["childrenAs", folder.id, rootUser, "atom.list"]), midName);
+    const v1Light = marks.seal(JSON.stringify(["childrenAsLight", folder.id, rootUser, "atom.list"]), midName);
+    expect((await k2.children(folder.id, { limit: 2, after: v1Children })).atoms.map(a => a.name)).toEqual(expected.slice(0, 2));
+    expect((await k2.childrenAs(rootUser, "atom.list", folder.id, { limit: 2, after: v1As })).atoms.map(a => a.name)).toEqual(expected.slice(0, 2));
+    expect((await k2.childrenAsLight(rootUser, "atom.list", folder.id, { limit: 2, after: v1Light })).atoms.map(a => a.name)).toEqual(expected.slice(0, 2));
+    const v1WrongParent = marks.seal(JSON.stringify(["children", "wrong-parent"]), midName);
+    expect(await codeOf(() => k2.children(folder.id, { limit: 2, after: v1WrongParent }))).toBe("page.invalid");
+    const v1WrongUser = marks.seal(JSON.stringify(["childrenAs", folder.id, "other-user", "atom.list"]), midName);
+    expect(await codeOf(() => k2.childrenAs(rootUser, "atom.list", folder.id, { limit: 2, after: v1WrongUser }))).toBe("page.invalid");
+    const v1WrongPerm = marks.seal(JSON.stringify(["childrenAsLight", folder.id, rootUser, "atom.get"]), midName);
+    expect(await codeOf(() => k2.childrenAsLight(rootUser, "atom.list", folder.id, { limit: 2, after: v1WrongPerm }))).toBe("page.invalid");
+    await k2.close();
+
+    // Stale sort_key at a page boundary: every row appears exactly once and pagination terminates.
+    const staleFile = newFile();
+    const ks = await Kernel.open(staleFile);
+    await loadSnapshot(asModel(ks), await readSnapshot(seedFile));
+    const sUser = (await ks.byUrn("user/root"))!.id;
+    const sFolder = await ks.create({ parent_id: (await ks.byUrn("userdir/root"))!.id, doc: { name: "StaleBox", type: "atom.folder" } }, sUser);
+    const sNames = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
+    for (const n of sNames) await ks.create({ parent_id: sFolder.id, doc: { name: n, type: "atom" } }, sUser);
+    await ks.close();
+
+    const db = new Database(staleFile);
+    // Give 'beta' a stale sort_key that places it after 'delta'.
+    db.run("update atom set sort_key = 'delta_stale' where coalesce(parent_id, '') = ? and name = 'beta'", [sFolder.id]);
+    db.close(true);
+
+    const ks2 = await Kernel.open(staleFile);
+    for (const limit of [1, 2]) {
+      const seenC = await walk(p => ks2.children(sFolder.id, p), limit);
+      const seenA = await walk(p => ks2.childrenAs(sUser, "atom.list", sFolder.id, p), limit);
+      const seenL = await walk(p => ks2.childrenAsLight(sUser, "atom.list", sFolder.id, p), limit);
+      expect(seenC).toHaveLength(sNames.length);
+      expect(new Set(seenC)).toEqual(new Set(sNames));
+      expect(seenA).toEqual(seenC);
+      expect(seenL).toEqual(seenC);
+    }
+
+    // Last row of page 1 deleted or renamed between pages: continues via computed fallback with no repeat.
+    const cleanFile = newFile();
+    const kc = await Kernel.open(cleanFile);
+    const cFolder = await kc.create({ parent_id: null, doc: { name: "MutBox", type: "atom.folder" } });
+    const cAtoms: Record<string, string> = {};
+    for (const n of ["file 1", "file 2", "file 3", "file 10", "file 20"]) {
+      cAtoms[n] = (await kc.create({ parent_id: cFolder.id, doc: { name: n, type: "atom" } })).id;
+    }
+    const p1Del = await kc.children(cFolder.id, { limit: 2 });
+    expect(p1Del.atoms.map(a => a.name)).toEqual(["file 1", "file 2"]);
+    await kc.remove(cAtoms["file 2"]!);
+    const p2Del = await kc.children(cFolder.id, { limit: 10, after: p1Del.next! });
+    expect(p2Del.atoms.map(a => a.name)).toEqual(["file 3", "file 10", "file 20"]);
+
+    const p1Ren = await kc.children(cFolder.id, { limit: 2 });
+    expect(p1Ren.atoms.map(a => a.name)).toEqual(["file 1", "file 3"]);
+    await kc.update(cAtoms["file 3"]!, { doc: { name: "file 30", type: "atom" } });
+    const p2Ren = await kc.children(cFolder.id, { limit: 10, after: p1Ren.next! });
+    expect(p2Ren.atoms.map(a => a.name)).toEqual(["file 10", "file 20", "file 30"]);
+    await kc.close();
+    await ks2.close();
+  });
+
+  test("#309 H14 tree (scanPlacesAs breadth) matches children order, truncates as a prefix, and works over multiple places", async () => {
+    const file = newFile();
+    const k = await Kernel.open(file);
+    await loadSnapshot(asModel(k), await readSnapshot(seedFile));
+    const rootUser = (await k.byUrn("user/root"))!.id;
+    const home = (await k.byUrn("userdir/root"))!.id;
+    const mixed = ["Work", "drafts", "file 10", "file 2", "file 02", "café", "cafe", "Bravo", "alpha", "I", "ı", "Zulu"];
+    const box = await k.create({ parent_id: home, doc: { name: "TreeBox", type: "atom.folder" } }, rootUser);
+    const placeA = await k.create({ parent_id: home, doc: { name: "PlaceA", type: "atom.folder" } }, rootUser);
+    const placeB = await k.create({ parent_id: home, doc: { name: "PlaceB", type: "atom.folder" } }, rootUser);
+    for (const name of mixed) {
+      await k.create({ parent_id: box.id, doc: { name, type: "atom" } }, rootUser);
+      await k.create({ parent_id: placeA.id, doc: { name, type: "atom" } }, rootUser);
+      await k.create({ parent_id: placeB.id, doc: { name, type: "atom" } }, rootUser);
+    }
+
+    const expected = (await k.children(box.id, { limit: 100 })).atoms.map(a => a.name);
+    expect(expected).toEqual(mixed.toSorted(compareNames));
+
+    const tree = await k.scanPlacesAs(rootUser, box.id, { permission: "atom.list", order: "breadth" });
+    expect(tree.truncated).toBe(false);
+    expect(tree.places.map(p => p.name)).toEqual(expected);
+    for (const p of tree.places) expect("sort_key" in (p as unknown as Record<string, unknown>)).toBe(false);
+
+    const cut = await k.scanPlacesAs(rootUser, box.id, { permission: "atom.list", order: "breadth", limit: 5 });
+    expect(cut.truncated).toBe(true);
+    expect(cut.places.map(p => p.name)).toEqual(expected.slice(0, 5));
+
+    const multi = await k.scanPlacesAs(rootUser, [placeA.id, placeB.id], { permission: "atom.list", order: "breadth" });
+    expect(multi.truncated).toBe(false);
+    expect(multi.places.map(p => p.name)).toEqual(["PlaceA", "PlaceB", ...expected, ...expected]);
+    for (const p of multi.places) expect("sort_key" in (p as unknown as Record<string, unknown>)).toBe(false);
+
+    const multiCut = await k.scanPlacesAs(rootUser, [placeA.id, placeB.id], { permission: "atom.list", order: "breadth", limit: 5 });
+    expect(multiCut.truncated).toBe(true);
+    expect(multiCut.places.map(p => p.name)).toEqual(["PlaceA", "PlaceB", ...expected.slice(0, 3)]);
+    await k.close();
   });
 
   test("#297 childrenAsLight SQL statements never select doc or config", () => {

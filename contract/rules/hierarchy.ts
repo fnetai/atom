@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { DEPTH_LIMIT, DOC_LIMIT, PAGE, PAGE_BYTES, PAGE_LIMIT, type Atom } from "../model";
+import { compareNames } from "../../src/shared/sort-key";
 import { all, bytesOf, chapter, fails, names, unique, type Subject } from "../rule";
 
 // .justai/expert/contract/the-hierarchy.md
@@ -136,13 +137,12 @@ export function hierarchyRules(subject: Subject) {
 
     c.rule("H14", "children come in the order of their names, a page at a time, and a page says where the next begins", "new", async m => {
       const root = await c.root();
-      // In the order of their bytes in UTF-8 these come otherwise than a dictionary or a
-      // comparison of JavaScript strings would have them.
+      // Natural, case- and accent-folded name order, breaking ties by raw name in UTF-8 byte order.
       const made = ["delta", "Zulu", "alpha", "10", "9", "éclair", "echo", "\uffff", "\u{10000}", "a b", "Bravo", "z"];
       for (const name of made) await m.create({ parent_id: root.id, doc: { name, type: "atom" } });
-      const inOrder = made.toSorted((a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")));
-      expect(inOrder).not.toEqual(made.toSorted());
-      expect(inOrder).not.toEqual(made.toSorted((a, b) => a.localeCompare(b)));
+      const inOrder = ["9", "10", "a b", "alpha", "Bravo", "delta", "echo", "éclair", "z", "Zulu", "\uffff", "\u{10000}"];
+      expect(made.toSorted(compareNames)).toEqual(inOrder);
+      expect(inOrder).not.toEqual(made.toSorted((a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"))));
 
       const first = await m.children(root.id, { limit: 5 });
       expect(first.atoms.map(a => a.name)).toEqual(inOrder.slice(0, 5));
@@ -293,9 +293,10 @@ export function hierarchyRules(subject: Subject) {
       const below = await m.create({ parent_id: holder.id, doc: { name: "c", type: "atom.folder" } });
       await m.create({ parent_id: below.id, doc: { name: "deeper", type: "atom" } });
       const ordered = ["1.0.0", "1.0.0-rc.1", "10.0.0", "9.0.0", "B", "a", "b", "c", "\uffff", "\u{10000}"];
-      // The order of the names, as the children come (H14): the bytes of their text. Only the children, not what is below them.
+      const h14Ordered = ["1.0.0", "1.0.0-rc.1", "9.0.0", "10.0.0", "a", "B", "b", "c", "\uffff", "\u{10000}"];
+      // `namesOfChildren` keeps raw UTF-8 byte order; `children` uses H14 order. Only the children, not what is below them.
       expect(await m.namesOfChildren(holder.id, 1000)).toEqual(ordered);
-      expect((await all(page => m.children(holder.id, page), 3)).map(atom => atom.name)).toEqual(ordered);
+      expect((await all(page => m.children(holder.id, page), 3)).map(atom => atom.name)).toEqual(h14Ordered);
       // As many as asked, and those after a name: a name that is there, or one that is not.
       expect(await m.namesOfChildren(holder.id, 3)).toEqual(ordered.slice(0, 3));
       expect(await m.namesOfChildren(holder.id, 3, "10.0.0")).toEqual(["9.0.0", "B", "a"]);

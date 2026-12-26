@@ -264,7 +264,7 @@ describe("server: MCP file tools (FL11, FL12, FL18)", () => {
         truncated: false,
       });
       const treePaths = (treeById.body.result.structuredContent.untrusted_data.nodes as Array<{ path: string }>).map(n => n.path);
-      expect(treePaths).toEqual(["/Work/Specs", "/Work/roadmap.md", "/Work/Specs/api.txt"]);
+      expect(treePaths).toEqual(["/Work/roadmap.md", "/Work/Specs", "/Work/Specs/api.txt"]);
       // Never leaks My Atoms user ID or `userdirs`!
       expect(JSON.stringify(treeById.body.result)).not.toContain(env.alice.userId);
       expect(JSON.stringify(treeById.body.result)).not.toContain("Personal");

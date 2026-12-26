@@ -160,6 +160,8 @@ export interface Place {
   system: number;
 }
 
+type OrderedPlace = Place & { sort_key: string };
+
 /** CL6: header metadata of a store snapshot for `ST8` streaming export. */
 export interface ExportMeta {
   format: number;
@@ -194,7 +196,7 @@ export interface ScanPlacesOptions {
   alsoPermission?: string;
   /**
    * Traversal order:
-   * - `"breadth"`: level-by-level BFS, siblings in ascending `name` order (for `tree`).
+   * - `"breadth"`: level-by-level BFS, siblings in H14 order (for `tree`).
    * - `"path"`: depth-first in ascending `path` order (for `grep`).
    */
   order?: "breadth" | "path";
@@ -606,10 +608,18 @@ export const STATEMENTS = {
   get: "select * from atom where id = ?",
   place: "select id, parent_id, path, name, type, system from atom where id = ?",
   child: "select * from atom where coalesce(parent_id, '') = ? and name = ?",
-  // H14: the children of ?1 whose names come after ?2, in the order of their names.
-  children: "select * from atom where coalesce(parent_id, '') = ?1 and name > ?2 order by name limit ?3",
-  // The same, without their docs: for looking at children that may not be shown. P11.
+  // H14: the children of ?1 whose `(sort_key, name)` come after (?2, ?3), in order.
+  children: "select * from atom where coalesce(parent_id, '') = ?1 and (sort_key, name) > (?2, ?3) order by sort_key, name limit ?4",
+  // H14: same, resuming from the stored `sort_key` of ?2 (falling back to computed ?3 if deleted/renamed).
+  childrenFrom:
+    "select * from atom where coalesce(parent_id, '') = ?1 and (sort_key, name) > (coalesce((select sort_key from atom where coalesce(parent_id, '') = ?1 and name = ?2), ?3), ?2) order by sort_key, name limit ?4",
+  // Plain name order, without docs: kept for `placesOfChildren` and `scanPlacesAs` `hasChildren` probing.
   look: "select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 and name > ?2 order by name limit ?3",
+  // H14, P11: ordered without docs (selecting `sort_key` internally only for in-call continuation).
+  lookByOrder:
+    "select id, parent_id, path, name, type, system, sort_key from atom where coalesce(parent_id, '') = ?1 and (sort_key, name) > (?2, ?3) order by sort_key, name limit ?4",
+  lookByOrderFrom:
+    "select id, parent_id, path, name, type, system, sort_key from atom where coalesce(parent_id, '') = ?1 and (sort_key, name) > (coalesce((select sort_key from atom where coalesce(parent_id, '') = ?1 and name = ?2), ?3), ?2) order by sort_key, name limit ?4",
   // The same for a subtree: the paths after ?1 and before ?2, without their docs. P20.
   lookBelow: "select id, parent_id, path, name, type, system from atom where path > ?1 and path < ?2 order by path limit ?3",
   // FL12, ST9: inclusive-lower subtree place scan on atom_ix_path after skipping hidden/excluded ranges.
@@ -826,8 +836,11 @@ export class SqliteKernel implements Kernel {
   readonly #get: Statement<Row, [string]>;
   readonly #place: Statement<Place, [string]>;
   readonly #child: Statement<Row, [string, string]>;
-  readonly #children: Statement<Row, [string, string, number]>;
+  readonly #children: Statement<Row, [string, string, string, number]>;
+  readonly #childrenFrom: Statement<Row, [string, string, string, number]>;
   readonly #look: Statement<Place, [string, string, number]>;
+  readonly #lookByOrder: Statement<OrderedPlace, [string, string, string, number]>;
+  readonly #lookByOrderFrom: Statement<OrderedPlace, [string, string, string, number]>;
   readonly #lookBelow: Statement<Place, [string, string, number]>;
   readonly #lookBelowFrom: Statement<Place, [string, string, number]>;
   readonly #range: Statement<Row, [string, string, number]>;
@@ -953,7 +966,10 @@ export class SqliteKernel implements Kernel {
     this.#place = db.prepare(STATEMENTS.place);
     this.#child = db.prepare(STATEMENTS.child);
     this.#children = db.prepare(STATEMENTS.children);
+    this.#childrenFrom = db.prepare(STATEMENTS.childrenFrom);
     this.#look = db.prepare(STATEMENTS.look);
+    this.#lookByOrder = db.prepare(STATEMENTS.lookByOrder);
+    this.#lookByOrderFrom = db.prepare(STATEMENTS.lookByOrderFrom);
     this.#lookBelow = db.prepare(STATEMENTS.lookBelow);
     this.#lookBelowFrom = db.prepare(STATEMENTS.lookBelowFrom);
     this.#range = db.prepare(STATEMENTS.range);
@@ -1799,12 +1815,35 @@ export class SqliteKernel implements Kernel {
     return row ? toAtom(row) : null;
   }
 
+  /** Opens a `:2` H14 page mark; a valid legacy v1 mark restarts at page 1 (`null`). */
+  #openOrderedMark(newList: string, oldList: string, after: string | null): string | null {
+    if (after === null) return null;
+    try {
+      return this.#marks.open(newList, after);
+    } catch (error) {
+      if (error instanceof AtomError && error.code === "page.invalid") {
+        try {
+          this.#marks.open(oldList, after);
+          return null;
+        } catch {
+          throw error;
+        }
+      }
+      throw error;
+    }
+  }
+
   #childrenSync(parent_id: Id | null, page?: PageRequest): Page {
     const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
-    const list = listOf("children", parent);
+    const list = listOf("children:2", parent);
+    const oldList = listOf("children", parent);
     const { after, limit } = asked(page);
-    const from = after === null ? ROOTS : this.#marks.open(list, after);
-    return this.#page(this.#children.iterate(parent, from, limit + 1), limit, row => this.#marks.seal(list, row.name));
+    const from = this.#openOrderedMark(list, oldList, after);
+    const rows =
+      from === null
+        ? this.#children.iterate(parent, "", "", limit + 1)
+        : this.#childrenFrom.iterate(parent, from, sortKey(from), limit + 1);
+    return this.#page(rows, limit, row => this.#marks.seal(list, row.name));
   }
 
   #subtreeSync(id: Id, page?: PageRequest): Page {
@@ -3331,9 +3370,12 @@ export class SqliteKernel implements Kernel {
     const user = text(user_id, "user_id");
     const parent = textOrNull(parent_id, "parent_id");
     const asking = this.#askingAs(user, permission, also);
-    const list = listOf("childrenAs", parent ?? ROOTS, user, ...asking.names);
+    const list = listOf("childrenAs:2", parent ?? ROOTS, user, ...asking.names);
+    const oldList = listOf("childrenAs", parent ?? ROOTS, user, ...asking.names);
     const { after, limit } = asked(page);
-    let cursor = after === null ? ROOTS : this.#marks.open(list, after);
+    const from = this.#openOrderedMark(list, oldList, after);
+    let cursorName = from ?? "";
+    let cursorKey: string | null = from === null ? "" : null;
 
     const who = this.#who();
     if (!who) return asking.empty();
@@ -3350,27 +3392,32 @@ export class SqliteKernel implements Kernel {
     let left = LOOK_AT_MOST;
     for (;;) {
       const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
-      const looked = this.#look.all(parent ?? ROOTS, cursor, step);
+      const looked =
+        cursorKey === null
+          ? this.#lookByOrderFrom.all(parent ?? ROOTS, cursorName, sortKey(cursorName), step)
+          : this.#lookByOrder.all(parent ?? ROOTS, cursorKey, cursorName, step);
       left -= looked.length;
 
       const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(place => place.id))).map(found => [found.name, found.id]));
-      for (const place of looked) {
+      for (const rawPlace of looked) {
+        const { sort_key: rowKey, ...place } = rawPlace;
         const verdict = asking.verdict(who, own.get(place.id) ?? inherited, place);
         // P14: enough asked for one answer. This child is for the next one: the list
         // goes on after the child before it.
-        if (verdict === null) return this.#shown(seen, list, cursor, asking.also);
+        if (verdict === null) return this.#shown(seen, list, cursorName, asking.also);
         if (verdict.holds) {
           // One more than the page holds: the list goes on after the last atom of the page.
           if (seen.length === limit) return this.#shown(seen, list, seen[limit - 1]!.place.name, asking.also);
           seen.push({ place, held: verdict.held, mark: place.name });
         }
-        cursor = place.name;
+        cursorName = place.name;
+        cursorKey = rowKey;
       }
 
       if (looked.length < step) return this.#shown(seen, list, null, asking.also);
       // Enough looked at for one answer. The place to go on from may be a child the user
       // may not see; the mark is sealed, and says only that the list goes on.
-      if (left <= 0) return this.#shown(seen, list, cursor, asking.also);
+      if (left <= 0) return this.#shown(seen, list, cursorName, asking.also);
     }
   }
 
@@ -3378,9 +3425,12 @@ export class SqliteKernel implements Kernel {
     const user = text(user_id, "user_id");
     const parent = textOrNull(parent_id, "parent_id");
     const asking = this.#askingAs(user, permission, also);
-    const list = listOf("childrenAsLight", parent ?? ROOTS, user, ...asking.names);
+    const list = listOf("childrenAsLight:2", parent ?? ROOTS, user, ...asking.names);
+    const oldList = listOf("childrenAsLight", parent ?? ROOTS, user, ...asking.names);
     const { after, limit } = asked(page);
-    let cursor = after === null ? ROOTS : this.#marks.open(list, after);
+    const from = this.#openOrderedMark(list, oldList, after);
+    let cursorName = from ?? "";
+    let cursorKey: string | null = from === null ? "" : null;
 
     const who = this.#who();
     if (!who) return asking.also ? { atoms: [], next: null, held: [] } : { atoms: [], next: null };
@@ -3396,22 +3446,27 @@ export class SqliteKernel implements Kernel {
     let left = LOOK_AT_MOST;
     for (;;) {
       const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
-      const looked = this.#look.all(parent ?? ROOTS, cursor, step);
+      const looked =
+        cursorKey === null
+          ? this.#lookByOrderFrom.all(parent ?? ROOTS, cursorName, sortKey(cursorName), step)
+          : this.#lookByOrder.all(parent ?? ROOTS, cursorKey, cursorName, step);
       left -= looked.length;
 
       const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(place => place.id))).map(found => [found.name, found.id]));
-      for (const place of looked) {
+      for (const rawPlace of looked) {
+        const { sort_key: rowKey, ...place } = rawPlace;
         const verdict = asking.verdict(who, own.get(place.id) ?? inherited, place);
-        if (verdict === null) return this.#shownLight(seen, list, cursor, asking.also);
+        if (verdict === null) return this.#shownLight(seen, list, cursorName, asking.also);
         if (verdict.holds) {
           if (seen.length === limit) return this.#shownLight(seen, list, seen[limit - 1]!.place.name, asking.also);
           seen.push({ place, held: verdict.held, mark: place.name });
         }
-        cursor = place.name;
+        cursorName = place.name;
+        cursorKey = rowKey;
       }
 
       if (looked.length < step) return this.#shownLight(seen, list, null, asking.also);
-      if (left <= 0) return this.#shownLight(seen, list, cursor, asking.also);
+      if (left <= 0) return this.#shownLight(seen, list, cursorName, asking.also);
     }
   }
 
@@ -3611,7 +3666,8 @@ export class SqliteKernel implements Kernel {
         for (const parent of frontier) {
           const need = target - fetched.length;
           if (need <= 0) break;
-          for (const child of this.#look.iterate(parent.id, "", need)) {
+          for (const rawChild of this.#lookByOrder.iterate(parent.id, "", "", need)) {
+            const { sort_key: _, ...child } = rawChild;
             fetched.push(child);
             if (fetched.length >= target) break;
           }

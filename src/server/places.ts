@@ -5,6 +5,7 @@
 import { AtomError, PAGE_LIMIT, type Atom, type Id, type PageRequest } from "../../contract/model";
 import type { KernelReader } from "../kernel/kernel";
 import { asked } from "../kernel/rules";
+import { compareNamesWithId } from "../shared/sort-key";
 import type { Seen } from "./agents/seen";
 import { within, type Asker } from "./asker";
 import { out } from "./atoms";
@@ -31,15 +32,11 @@ export interface PlaceItem {
   place: true;
 }
 
-const PLACE_CURSOR_PREFIX = "pl:";
+const PLACE_CURSOR_PREFIX = "pl2:";
 
-/** Code-unit `(name, id)` order shared by every door and cursor over places. */
+/** Natural, folded `(sortKey(name), name, id)` code-point order shared by every door and cursor over places. */
 export function comparePlaces(a: Pick<PlaceRecord, "name" | "id">, b: Pick<PlaceRecord, "name" | "id">): number {
-  if (a.name < b.name) return -1;
-  if (a.name > b.name) return 1;
-  if (a.id < b.id) return -1;
-  if (a.id > b.id) return 1;
-  return 0;
+  return compareNamesWithId(a, b);
 }
 
 /** True when the asker is bound to an explicit list of atoms (`scope.atoms !== null`). */

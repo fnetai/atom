@@ -2717,17 +2717,52 @@ export class PostgresKernel implements Kernel {
     return row ? toAtom(row) : null;
   }
 
+  /** Opens a `:2` H14 page mark; a valid legacy v1 mark restarts at page 1 (`null`). */
+  #openOrderedMark(newList: string, oldList: string, after: string | null): string | null {
+    if (after === null) return null;
+    try {
+      return this.#marks.open(newList, after);
+    } catch (error) {
+      if (error instanceof AtomError && error.code === "page.invalid") {
+        try {
+          this.#marks.open(oldList, after);
+          return null;
+        } catch {
+          throw error;
+        }
+      }
+      throw error;
+    }
+  }
+
   async #childrenPg(pg: TransactionSQL, parent_id: Id | null, page?: PageRequest): Promise<Page> {
     const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
-    const list = listOf("children", parent);
+    const list = listOf("children:2", parent);
+    const oldList = listOf("children", parent);
     const { after, limit } = asked(page);
-    const from = after === null ? ROOTS : this.#marks.open(list, after);
-    const rows = await pg<Row[]>`
-      SELECT * FROM atom
-      WHERE coalesce(parent_id, '') = ${parent} AND name > ${from}
-      ORDER BY name ASC
-      LIMIT ${limit + 1}
-    `;
+    const from = this.#openOrderedMark(list, oldList, after);
+    const rows =
+      from === null
+        ? await pg<Row[]>`
+            SELECT * FROM atom
+            WHERE (coalesce(parent_id, '') COLLATE "C") = ${parent}
+              AND (sort_key COLLATE "C", name COLLATE "C") > (''::text COLLATE "C", ''::text COLLATE "C")
+            ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+            LIMIT ${limit + 1}
+          `
+        : await pg<Row[]>`
+            SELECT * FROM atom
+            WHERE (coalesce(parent_id, '') COLLATE "C") = ${parent}
+              AND (sort_key COLLATE "C", name COLLATE "C") > (
+                coalesce(
+                  (SELECT sort_key FROM atom WHERE (coalesce(parent_id, '') COLLATE "C") = ${parent} AND (name COLLATE "C") = ${from}),
+                  ${sortKey(from)}
+                ) COLLATE "C",
+                ${from}::text COLLATE "C"
+              )
+            ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+            LIMIT ${limit + 1}
+          `;
     return this.#page(rows.map(normalizeRow), limit, row => this.#marks.seal(list, row.name));
   }
 
@@ -4653,10 +4688,14 @@ export class PostgresKernel implements Kernel {
   ): Promise<PageAs> {
     const user = text(user_id, "user_id");
     const parent = textOrNull(parent_id, "parent_id");
+    const parentKey = parent ?? ROOTS;
     const asking = await this.#askingAsPg(pg, user, permission, also);
-    const list = listOf("childrenAs", parent ?? ROOTS, user, ...asking.names);
+    const list = listOf("childrenAs:2", parentKey, user, ...asking.names);
+    const oldList = listOf("childrenAs", parentKey, user, ...asking.names);
     const { after, limit } = asked(page);
-    let cursor = after === null ? ROOTS : this.#marks.open(list, after);
+    const from = this.#openOrderedMark(list, oldList, after);
+    let cursorName = from ?? "";
+    let cursorKey: string | null = from === null ? "" : null;
 
     const who = await this.#whoPg(pg);
     if (!who) return asking.empty();
@@ -4672,29 +4711,48 @@ export class PostgresKernel implements Kernel {
     let left = LOOK_AT_MOST;
     for (;;) {
       const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
-      const lookedRaw = await pg<Place[]>`
-        SELECT id, parent_id, path, name, type, system
-        FROM atom
-        WHERE coalesce(parent_id, '') = ${parent ?? ROOTS} AND name > ${cursor}
-        ORDER BY name ASC
-        LIMIT ${step}
-      `;
-      const looked = lookedRaw.map(normalizePlace);
-      left -= looked.length;
+      const lookedRaw =
+        cursorKey === null
+          ? await pg<(Place & { sort_key: string })[]>`
+              SELECT id, parent_id, path, name, type, system, sort_key
+              FROM atom
+              WHERE (coalesce(parent_id, '') COLLATE "C") = ${parentKey}
+                AND (sort_key COLLATE "C", name COLLATE "C") > (
+                  coalesce(
+                    (SELECT sort_key FROM atom WHERE (coalesce(parent_id, '') COLLATE "C") = ${parentKey} AND (name COLLATE "C") = ${cursorName}),
+                    ${sortKey(cursorName)}
+                  ) COLLATE "C",
+                  ${cursorName}::text COLLATE "C"
+                )
+              ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+              LIMIT ${step}
+            `
+          : await pg<(Place & { sort_key: string })[]>`
+              SELECT id, parent_id, path, name, type, system, sort_key
+              FROM atom
+              WHERE (coalesce(parent_id, '') COLLATE "C") = ${parentKey}
+                AND (sort_key COLLATE "C", name COLLATE "C") > (${cursorKey}::text COLLATE "C", ${cursorName}::text COLLATE "C")
+              ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+              LIMIT ${step}
+            `;
+      left -= lookedRaw.length;
 
-      const own = await this.#listsForMapPg(pg, who.lists, looked.map(p => p.id));
-      for (const place of looked) {
+      const own = await this.#listsForMapPg(pg, who.lists, lookedRaw.map(p => p.id));
+      for (const rawPlace of lookedRaw) {
+        const { sort_key: rowKey, ...rest } = rawPlace;
+        const place = normalizePlace(rest);
         const verdict = await asking.verdict(who, own.get(place.id) ?? inherited, place);
-        if (verdict === null) return await this.#shownPg(pg, seen, list, cursor, asking.also);
+        if (verdict === null) return await this.#shownPg(pg, seen, list, cursorName, asking.also);
         if (verdict.holds) {
           if (seen.length === limit) return await this.#shownPg(pg, seen, list, seen[limit - 1]!.place.name, asking.also);
           seen.push({ place, held: verdict.held, mark: place.name });
         }
-        cursor = place.name;
+        cursorName = place.name;
+        cursorKey = rowKey;
       }
 
-      if (looked.length < step) return await this.#shownPg(pg, seen, list, null, asking.also);
-      if (left <= 0) return await this.#shownPg(pg, seen, list, cursor, asking.also);
+      if (lookedRaw.length < step) return await this.#shownPg(pg, seen, list, null, asking.also);
+      if (left <= 0) return await this.#shownPg(pg, seen, list, cursorName, asking.also);
     }
   }
 
@@ -4708,10 +4766,14 @@ export class PostgresKernel implements Kernel {
   ): Promise<LightPageAs> {
     const user = text(user_id, "user_id");
     const parent = textOrNull(parent_id, "parent_id");
+    const parentKey = parent ?? ROOTS;
     const asking = await this.#askingAsPg(pg, user, permission, also);
-    const list = listOf("childrenAsLight", parent ?? ROOTS, user, ...asking.names);
+    const list = listOf("childrenAsLight:2", parentKey, user, ...asking.names);
+    const oldList = listOf("childrenAsLight", parentKey, user, ...asking.names);
     const { after, limit } = asked(page);
-    let cursor = after === null ? ROOTS : this.#marks.open(list, after);
+    const from = this.#openOrderedMark(list, oldList, after);
+    let cursorName = from ?? "";
+    let cursorKey: string | null = from === null ? "" : null;
 
     const who = await this.#whoPg(pg);
     if (!who) return asking.also ? { atoms: [], next: null, held: [] } : { atoms: [], next: null };
@@ -4727,29 +4789,48 @@ export class PostgresKernel implements Kernel {
     let left = LOOK_AT_MOST;
     for (;;) {
       const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
-      const lookedRaw = await pg<Place[]>`
-        SELECT id, parent_id, path, name, type, system
-        FROM atom
-        WHERE coalesce(parent_id, '') = ${parent ?? ROOTS} AND name > ${cursor}
-        ORDER BY name ASC
-        LIMIT ${step}
-      `;
-      const looked = lookedRaw.map(normalizePlace);
-      left -= looked.length;
+      const lookedRaw =
+        cursorKey === null
+          ? await pg<(Place & { sort_key: string })[]>`
+              SELECT id, parent_id, path, name, type, system, sort_key
+              FROM atom
+              WHERE (coalesce(parent_id, '') COLLATE "C") = ${parentKey}
+                AND (sort_key COLLATE "C", name COLLATE "C") > (
+                  coalesce(
+                    (SELECT sort_key FROM atom WHERE (coalesce(parent_id, '') COLLATE "C") = ${parentKey} AND (name COLLATE "C") = ${cursorName}),
+                    ${sortKey(cursorName)}
+                  ) COLLATE "C",
+                  ${cursorName}::text COLLATE "C"
+                )
+              ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+              LIMIT ${step}
+            `
+          : await pg<(Place & { sort_key: string })[]>`
+              SELECT id, parent_id, path, name, type, system, sort_key
+              FROM atom
+              WHERE (coalesce(parent_id, '') COLLATE "C") = ${parentKey}
+                AND (sort_key COLLATE "C", name COLLATE "C") > (${cursorKey}::text COLLATE "C", ${cursorName}::text COLLATE "C")
+              ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+              LIMIT ${step}
+            `;
+      left -= lookedRaw.length;
 
-      const own = await this.#listsForMapPg(pg, who.lists, looked.map(p => p.id));
-      for (const place of looked) {
+      const own = await this.#listsForMapPg(pg, who.lists, lookedRaw.map(p => p.id));
+      for (const rawPlace of lookedRaw) {
+        const { sort_key: rowKey, ...rest } = rawPlace;
+        const place = normalizePlace(rest);
         const verdict = await asking.verdict(who, own.get(place.id) ?? inherited, place);
-        if (verdict === null) return await this.#shownLightPg(pg, seen, list, cursor, asking.also);
+        if (verdict === null) return await this.#shownLightPg(pg, seen, list, cursorName, asking.also);
         if (verdict.holds) {
           if (seen.length === limit) return await this.#shownLightPg(pg, seen, list, seen[limit - 1]!.place.name, asking.also);
           seen.push({ place, held: verdict.held, mark: place.name });
         }
-        cursor = place.name;
+        cursorName = place.name;
+        cursorKey = rowKey;
       }
 
-      if (looked.length < step) return await this.#shownLightPg(pg, seen, list, null, asking.also);
-      if (left <= 0) return await this.#shownLightPg(pg, seen, list, cursor, asking.also);
+      if (lookedRaw.length < step) return await this.#shownLightPg(pg, seen, list, null, asking.also);
+      if (left <= 0) return await this.#shownLightPg(pg, seen, list, cursorName, asking.also);
     }
   }
 
@@ -4996,13 +5077,14 @@ export class PostgresKernel implements Kernel {
             OFFSET 0
           ) p
           JOIN LATERAL (
-            SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system
+            SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system, a.sort_key
             FROM atom a
-            WHERE coalesce(a.parent_id, '') = p.pid
-            ORDER BY a.name ASC
+            WHERE (coalesce(a.parent_id, '') COLLATE "C") = p.pid
+              AND (a.sort_key COLLATE "C", a.name COLLATE "C") > (''::text COLLATE "C", ''::text COLLATE "C")
+            ORDER BY a.sort_key COLLATE "C" ASC, a.name COLLATE "C" ASC
             LIMIT ${remaining + 1}
           ) c ON true
-          ORDER BY p.ord ASC, c.name ASC
+          ORDER BY p.ord ASC, c.sort_key COLLATE "C" ASC, c.name COLLATE "C" ASC
           LIMIT ${remaining + 1}
         `;
         const fetched = fetchedRaw.map(normalizePlace);

@@ -13,6 +13,7 @@
 
 import { AtomError, type Id, type JsonObject, type PageRequest } from "../../../contract/model";
 import type { Kernel, KernelReader } from "../../kernel/kernel";
+import { compareCodePoints, compareNames } from "../../shared/sort-key";
 import { askedBy, may, type Asker } from "../asker";
 import type { AskerOf } from "../atoms";
 import { bodyOf, changing, OTHER_BODY_LIMIT, type Guard } from "../changes";
@@ -607,6 +608,14 @@ function listTargets(at: VaultRoutesAt): Handler {
         if (scopes.length < 100) break;
         scopeAfter = scopes.at(-1)!.name;
       }
+
+      targets.sort(
+        (a, b) =>
+          compareNames(String(a.scope), String(b.scope)) ||
+          compareNames(String(a.entry_name), String(b.entry_name)) ||
+          compareNames(String(a.version), String(b.version)) ||
+          compareCodePoints(String(a.entry_id), String(b.entry_id)),
+      );
 
       return answer({ targets, truncated });
     });

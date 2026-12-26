@@ -153,7 +153,7 @@ died at that moment would show.
 | ST16 | **An upgrade asks first whether the store can be what the newer Atom needs.** The Atom of format 1 kept fewer limits. A store that holds what this Atom does not allow (an id longer than Atom gives or with a slash in it, an atom whose path is not its parent's path and its own id, a name, a type or a urn over 255 bytes, a urn that is empty, a doc or a config that this Atom would not take, an atom below level 64, a name, a type or a system mark that is not what the doc says, a grant list with more than a thousand grants to groups, a grant over a kibibyte) is not upgraded: `store.failed` says what is in the way and which atom, and the store is as it was. |
 | ST17 | **What is given to open a store is a path, and its options an object.** Or nothing, for a store in memory and for the options. Anything else, a `durability` that is neither `full` nor `normal` included, is refused with `input.invalid`; a path that the system cannot take is `store.failed`. |
 | ST18 | **A reading is for reads.** Several reads asked as one reading are answered from one state of the store, and hold no other Atom from writing. A write inside a reading, also a transaction inside it, is refused with `input.invalid`: there it could neither wait for another Atom (ST11) nor see what was written since the reading began. |
-| ST19 | **The sort key knows its version of Unicode.** `store['sorting']` holds a fingerprint (`SORTING`) derived from `FOLDING`, a rule version, the runtime Unicode and ICU versions (plus `os.release()` on macOS, where Bun uses system ICU), and digit/astral samples, kept separately from `name_index` and preserved in upgrade copies. At open, before anything is answered, an Atom whose `SORTING` differs recomputes every `atom.sort_key` in bounded batches inside one transaction, writing only rows whose key changed, and updates `store['sorting']`. Any write transaction that writes an atom's name (on both SQLite with several Atoms on one file and PostgreSQL) checks `store['sorting']` once and deletes it in the same transaction when it differs from its own `SORTING`, so the next open rebuilds; no write is refused. |
+| ST19 | **The sort key knows its version of Unicode.** `store['sorting']` holds a fingerprint (`SORTING`) derived from `FOLDING`, a rule version, the runtime Unicode and ICU versions (plus `os.release()` on macOS, where Bun uses system ICU), and digit/astral samples, kept separately from `name_index` and preserved in upgrade copies. At open, before anything is answered, an Atom whose `SORTING` differs recomputes every `atom.sort_key` in bounded batches inside one transaction, writing only rows whose key changed, and updates `store['sorting']`. Any write transaction that writes an atom's name (on both SQLite with several Atoms on one file and PostgreSQL) checks `store['sorting']` once and deletes it in the same transaction when it differs from its own `SORTING`, so the next open rebuilds; no write is refused. A row written by another version may stand out of place until the next open; pages still show every row once. |
 
 ## Two kinds of store
 
@@ -163,8 +163,8 @@ died at that moment would show.
 | PostgreSQL | several Atoms as a cluster in a cloud | exists (`the-cloud.md`, CL1 to CL5) |
 
 They are two kernels under one contract, each written in the terms of its store, and what
-the contract says is what makes them one product: the order of a list is by the bytes of
-the name (H14), a change is counted by the store and not read from a clock (R12), and a rule
+the contract says is what makes them one product: the order of a list is natural, case- and
+accent-folded name order with raw name in UTF-8 byte order breaking ties (H14), a change is counted by the store and not read from a clock (R12), and a rule
 about more than one row holds under load (ST9). The way from one to the other is ST8: all
 atoms out of one store and into the other.
 

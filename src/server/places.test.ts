@@ -7,6 +7,7 @@ import { recordAsker, type Asker } from "./asker";
 import { tryMoveAtomToBin } from "./bin";
 import { fromItsPlace, paginatePlaces, placeItemOf, placesOf, placesOnPaths } from "./places";
 import { readSettings } from "./settings";
+import { compareNames } from "../shared/sort-key";
 import { start, type Started } from "./start";
 
 const dirs: string[] = [];
@@ -178,14 +179,71 @@ test("placesOf handles single, two, nested, deleted, bin, unreadable, banned, du
       const onExact = await placesOnPaths(tx, makeAsker(ids.alice, [ids.topB, ids.dup2], { exact: true }), [dup2Atom.path]);
       expect([...onExact]).toEqual([]);
 
-      // paginatePlaces over duplicate names and invalid cursor
+      // paginatePlaces over duplicate names and invalid cursor (`pl2:` prefix; old `pl:` refused)
       const p1 = paginatePlaces(dups, { limit: 1 });
       expect(p1.places.map(p => p.id)).toEqual([expectedDupOrder[0]!]);
-      expect(p1.next).not.toBeNull();
+      expect(p1.next?.startsWith("pl2:")).toBe(true);
       const p2 = paginatePlaces(dups, { limit: 1, after: p1.next! });
       expect(p2.places.map(p => p.id)).toEqual([expectedDupOrder[1]!]);
       expect(p2.next).toBeNull();
+      const oldPlCursor = "pl:" + p1.next!.slice("pl2:".length);
+      expect(() => paginatePlaces(dups, { after: oldPlCursor })).toThrow(AtomError);
       expect(() => paginatePlaces(dups, { after: "bad-cursor" })).toThrow(AtomError);
+    });
+  } finally {
+    await atom.stop();
+  }
+});
+
+test("#309 H14 parity: placesOf (pl2:), children, and shell comparators agree on mixed names", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "atom-places-309-"));
+  dirs.push(dir);
+  const atom: Started = await start(
+    readSettings({
+      AVIOOS_STORE: join(dir, "atom.db"),
+      AVIOOS_FILES: join(dir, "files"),
+      AVIOOS_KEY_FILE: join(dir, "key"),
+      AVIOOS_PORT: "0",
+    }),
+    { info: () => {}, error: () => {} },
+  );
+  try {
+    const mixed = ["Work", "drafts", "file 10", "file 2", "café", "cafe", "I", "İ", "i", "ı", "\uffff", "\u{10000}"];
+    const ids: Id[] = [];
+    const owner = await atom.kernel.transaction(async tx => {
+      const root = await tx.byUrn("user/root");
+      const holder = await tx.create({ parent_id: (await tx.byUrn("userdir/root"))!.id, doc: { name: "Parity309", type: "atom.folder" } }, root!.id);
+      for (const name of mixed) {
+        const made = await tx.create({ parent_id: holder.id, doc: { name, type: "atom" } }, root!.id);
+        ids.push(made.id);
+      }
+      return { rootId: root!.id, holderId: holder.id };
+    });
+
+    await atom.kernel.reading(async tx => {
+      const asPlaces = await placesOf(tx, makeAsker(owner.rootId, ids));
+      const asChildren = (await tx.children(owner.holderId, { limit: 100 })).atoms;
+      const expected = asChildren.map(a => a.name);
+
+      expect(asPlaces.map(p => p.name)).toEqual(expected);
+      expect(expected.indexOf("file 2")).toBeLessThan(expected.indexOf("file 10"));
+      expect(expected.indexOf("drafts")).toBeLessThan(expected.indexOf("Work"));
+
+      // Paginate placesOf with pl2: at limit 1 and confirm old pl: fails page.invalid.
+      const walked: string[] = [];
+      let after: string | undefined;
+      for (;;) {
+        const p = paginatePlaces(asPlaces, after === undefined ? { limit: 1 } : { limit: 1, after });
+        walked.push(...p.places.map(x => x.name));
+        if (p.next === null) break;
+        expect(p.next.startsWith("pl2:")).toBe(true);
+        expect(() => paginatePlaces(asPlaces, { after: "pl:" + p.next!.slice("pl2:".length) })).toThrow(AtomError);
+        after = p.next;
+      }
+      expect(walked).toEqual(expected);
+
+      // Shared comparator produces the exact same order.
+      expect([...asChildren].reverse().sort((a, b) => compareNames(a.name, b.name)).map(a => a.name)).toEqual(expected);
     });
   } finally {
     await atom.stop();

@@ -5,6 +5,7 @@
 // the user's choice or scroll (moving choice to its neighbour if the chosen atom disappears).
 
 import { batch, computed, effect, signal } from "@preact/signals";
+import { compareCodePoints, compareNames } from "../shared/sort-key";
 import { addressOf, closeStep, go, here, replacePath, replaceStepState, syncDocumentTitle } from "./address";
 import { asShown, onSignOutClean } from "./announce";
 import { api, isRetryableStatus } from "./api";
@@ -279,9 +280,9 @@ export function resetAtomsStore(): void {
 
 onSignOutClean(resetAtomsStore);
 
-/** H14: code-point name order matching the store's own ordering. */
+/** H14: natural, case- and accent-folded name order (tie-breaking by raw name and id by code point) matching the store. */
 export function compareByCodePoint(a: AtomSeen, b: AtomSeen): number {
-  return a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  return compareNames(a.name, b.name) || compareCodePoints(a.id, b.id);
 }
 
 /** Sorts light rows in the shell by Name, Changed, or Kind (W7 listed-not-got always last on Changed). */

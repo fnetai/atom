@@ -4,6 +4,7 @@
 
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
+import { compareNames } from "../shared/sort-key";
 import { announce, announced, asShown, binToast, movedBanner, onSignOutClean, plainShown, sheetOpen } from "./announce";
 import { api } from "./api";
 export { announce, announced, asShown, binToast, movedBanner, plainShown, sheetOpen };
@@ -294,14 +295,9 @@ export function changedList(parent: string, atoms: readonly AtomSeen[], change: 
   }
 }
 
-/** By the name's code points, as the store orders names (H14): `New folder 10` before `New folder 2`. */
+/** By natural, case- and accent-folded name order with UTF-8 byte tie-breaker (H14): `New folder 2` before `New folder 10`. */
 function inOrder(atoms: AtomSeen[]): AtomSeen[] {
-  const points = (text: string) => [...text].map(char => char.codePointAt(0)!);
-  return atoms.sort((a, b) => {
-    const [x, y] = [points(a.name), points(b.name)];
-    for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i]! - y[i]!;
-    return x.length - y.length;
-  });
+  return atoms.sort((a, b) => compareNames(a.name, b.name));
 }
 
 // MK9: what is said to a reader of the screen, and where the focus goes.
