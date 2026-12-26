@@ -282,6 +282,13 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       await page!.go(`${origin}/atoms/${w.work}`);
       expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
 
+      // Open + New popover, click outside with a real mouse click, and verify focus returns to the "+ New" button (desktop/tablet).
+      await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
+      expect(await page!.until(`(() => { const m = document.querySelector('[role="menu"]'); return m !== null && getComputedStyle(m).visibility === "visible"; })()`)).toBe(true);
+      await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 20, y: 200, button: "left", clickCount: 1 });
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 20, y: 200, button: "left", clickCount: 1 });
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null && document.activeElement?.getAttribute("aria-label") === "New"`)).toBe(true);
+
       // Open + New popover and pick New file.
       await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
       expect(await page!.until(`[...document.querySelectorAll('[role="menuitem"]')].map(b => b.textContent.trim()).join(",") === "New file,New folder"`)).toBe(true);

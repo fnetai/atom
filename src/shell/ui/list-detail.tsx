@@ -8,7 +8,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import { openFind, pendingFocusListDetail } from "../state";
-import { Banner, Chevron, LiveBanner, Pane, TopBar, Waiting } from "./components";
+import { Banner, Chevron, LiveBanner, Pane, Section, TopBar, Waiting } from "./components";
 import { sideBar } from "./layout";
 
 export interface ListDetailEntry<K extends string> {
@@ -275,16 +275,19 @@ export function ListDetail<K extends string>({
           {sections !== undefined ? (
             <div class="ld-sections" ref={el => { listRef.current = el; }}>
               {sections.map(section => (
-                <section class="ld-list-section" key={section.id} aria-labelledby={section.title ? `${placeId}-sec-${section.id}` : undefined}>
-                  {section.title ? (
-                    <h3 class="ld-list-section-title" id={`${placeId}-sec-${section.id}`}>
-                      {section.title}
-                    </h3>
-                  ) : null}
-                  <ul class="ld-phone-group" aria-label={section.title ?? placeTitle}>
-                    {section.entries.map(entry => renderPhoneRow(entry, flatIdx++))}
-                  </ul>
-                </section>
+                section.title ? (
+                  <Section key={section.id} id={`${placeId}-sec-${section.id}`} title={section.title}>
+                    <ul class="ld-phone-group" aria-label={section.title}>
+                      {section.entries.map(entry => renderPhoneRow(entry, flatIdx++))}
+                    </ul>
+                  </Section>
+                ) : (
+                  <section class="ld-list-section" key={section.id}>
+                    <ul class="ld-phone-group" aria-label={placeTitle}>
+                      {section.entries.map(entry => renderPhoneRow(entry, flatIdx++))}
+                    </ul>
+                  </section>
+                )
               ))}
               {phoneFooter ? <ul class="ld-phone-group">{phoneFooter}</ul> : null}
             </div>
@@ -340,16 +343,19 @@ export function ListDetail<K extends string>({
           {sections !== undefined ? (
             <div class="ld-sections" ref={el => { listRef.current = el; }}>
               {sections.map(section => (
-                <section class="ld-list-section" key={section.id} aria-labelledby={section.title ? `${placeId}-sec-${section.id}` : undefined}>
-                  {section.title ? (
-                    <h3 class="ld-list-section-title" id={`${placeId}-sec-${section.id}`}>
-                      {section.title}
-                    </h3>
-                  ) : null}
-                  <ul class="ld-list" aria-label={section.title ?? placeTitle}>
-                    {section.entries.map(entry => renderDesktopRow(entry, desktopFlatIdx++))}
-                  </ul>
-                </section>
+                section.title ? (
+                  <Section key={section.id} id={`${placeId}-sec-${section.id}`} title={section.title}>
+                    <ul class="ld-list" aria-label={section.title}>
+                      {section.entries.map(entry => renderDesktopRow(entry, desktopFlatIdx++))}
+                    </ul>
+                  </Section>
+                ) : (
+                  <section class="ld-list-section" key={section.id}>
+                    <ul class="ld-list" aria-label={placeTitle}>
+                      {section.entries.map(entry => renderDesktopRow(entry, desktopFlatIdx++))}
+                    </ul>
+                  </section>
+                )
               ))}
             </div>
           ) : (

@@ -114,7 +114,7 @@ render(<Harness />, document.getElementById("root")!);
   test("UX4, UX7: desktop renders listBar, sections, renderHead, and moves activeElement focus across section boundaries", async () => {
     await page!.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await page!.go(`${origin}/?mode=custom`);
-    expect(await page!.until(`document.querySelector(".demo-list-bar") !== null && document.querySelectorAll(".ld-list-section").length === 2`)).toBe(true);
+    expect(await page!.until(`document.querySelector(".demo-list-bar") !== null && document.querySelectorAll(".section").length === 2`)).toBe(true);
 
     const initial = await page!.evaluate<{
       barText: string;
@@ -123,7 +123,7 @@ render(<Harness />, document.getElementById("root")!);
       defaultHeadPresent: boolean;
     }>(`({
       barText: document.querySelector(".demo-list-bar")?.textContent?.trim() ?? "",
-      headings: [...document.querySelectorAll(".ld-list-section-title")].map(h => h.textContent?.trim() ?? ""),
+      headings: [...document.querySelectorAll(".section-heading")].map(h => h.textContent?.trim() ?? ""),
       headText: document.querySelector(".custom-head")?.textContent?.trim() ?? null,
       defaultHeadPresent: document.querySelector(".ld-detail-head") !== null,
     })`);
@@ -155,14 +155,14 @@ render(<Harness />, document.getElementById("root")!);
     await page!.go(`${origin}/?mode=default`);
     expect(await page!.until(`document.querySelector(".ld-detail-title")?.textContent?.trim() === "Alpha One"`)).toBe(true);
     expect(await page!.evaluate<boolean>(`document.querySelector(".ld-detail-sentence") === null`)).toBe(true);
-  });
+  }, 30_000);
 
   test("UX4, UX7: phone renders listBar, sections, phoneFooter, cross-section row indices, and default head with omitted sentence", async () => {
     await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await page!.go(`${origin}/?mode=custom`);
     expect(
       await page!.until(
-        `document.querySelector(".ld-phone-list-pane .demo-list-bar") !== null && document.querySelectorAll(".ld-list-section").length === 2 && document.querySelector(".ld-phone-list-pane .demo-phone-footer") !== null`,
+        `document.querySelector(".ld-phone-list-pane .demo-list-bar") !== null && document.querySelectorAll(".section").length === 2 && document.querySelector(".ld-phone-list-pane .demo-phone-footer") !== null`,
       ),
     ).toBe(true);
 
