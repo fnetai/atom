@@ -1,0 +1,4 @@
+- Text and controls in the built-in editor now follow the pointer type instead of the frame's width: a touch tablet reads at 17 px to match the shell beside it, and a narrow window on a desk stays at 15 px.
+- Opening a desktop action menu or the New menu now moves keyboard focus to its first item once the menu is positioned and visible, so arrow keys move inside the menu rather than the list behind it.
+- An open desktop action menu now stays inside the window when the window is resized (keeping keyboard focus where it is), and closes cleanly if its button disappears.
+- On a phone at large text sizes (such as 200%), the Undo bar and the multi-select bar now stack cleanly in one foot without overlapping, so buttons like Duplicate stay reachable.

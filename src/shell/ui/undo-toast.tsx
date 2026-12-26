@@ -1,4 +1,20 @@
-// Shared floating Undo toast anchored cleanly above the bottom edge (or stacked above a selection bar).
+// Shared floating Undo toast and stacking Foot anchored by `--page-start` (UX2, UX3, UX7).
+
+import type { ComponentChildren } from "preact";
+
+/** Single fixed foot container that stacks UndoToast and SelectionBar without overlap at any text size. */
+export function Foot({
+  phone = false,
+  hasBar = false,
+  children,
+}: {
+  phone?: boolean;
+  hasBar?: boolean;
+  children: ComponentChildren;
+}) {
+  const cls = `shell-foot${phone ? " phone" : ""}${hasBar ? " has-bar" : ""}`;
+  return <div class={cls}>{children}</div>;
+}
 
 export function UndoToast({
   text,

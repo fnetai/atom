@@ -53,7 +53,7 @@ import { VirtualList } from "../ui/virtual-list";
 import { saidWhenFully } from "../when-fully";
 import { said } from "../words";
 import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
-import { SelectionBar } from "./atoms-selection-bar";
+import { useSelectionTargets } from "./atoms-selection-bar";
 
 export function AtomsList() {
   const paneRef = useRef<HTMLDivElement>(null);
@@ -220,12 +220,13 @@ export function AtomsList() {
   const selectedTargets =
     selSet.size >= 2 ? atoms.filter(a => selSet.has(a.id)).map(a => ({ atom: a, path: [...path, a] })) : [];
 
+  useSelectionTargets(selSet.size >= 2 ? selectedTargets : null);
+
   return (
     <>
       <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} onMakeFile={making.openFile} protectedAction={protectedAction} />
       <AtomsBanners />
       {showTooManySortNotice(entry, order) ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
-      <SelectionBar targets={selectedTargets} />
       {making.sheet}
       <div class="atoms-body-split">
         <div

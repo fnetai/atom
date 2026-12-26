@@ -56,7 +56,7 @@ import { saidWhen } from "../when";
 import { asWords } from "../wording";
 import { said } from "../words";
 import { AtomsBanners, AtomsOptionsSheet, EmptyOf, ProtectedChildren, activeFolderPath, useNewFolder } from "./atoms-chrome";
-import { SelectionBar } from "./atoms-selection-bar";
+import { useSelectionTargets } from "./atoms-selection-bar";
 import { Inspector } from "./inspector";
 
 function LazyPhoneNewMenu(props: { onNewFile: () => void; onNewFolder: () => void; onClose: () => void }) {
@@ -406,6 +406,7 @@ export function AtomsPhone() {
     selectMode || selSet.size >= 2
       ? atoms.filter(a => selSet.has(a.id)).map(a => ({ atom: a, path: [...path, a] }))
       : [];
+  useSelectionTargets(selectMode || selSet.size >= 2 ? selectedTargets : null);
 
   return (
     <>
@@ -636,7 +637,6 @@ export function AtomsPhone() {
           </>
         ) : null}
       </Pane>
-      <SelectionBar targets={selectedTargets} />
     </>
   );
 }

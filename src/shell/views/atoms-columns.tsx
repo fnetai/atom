@@ -57,7 +57,7 @@ import { VirtualList } from "../ui/virtual-list";
 import { UpdateSheet, useSystemUpdate } from "../update-data";
 import { said } from "../words";
 import { AtomsBanners, AtomsBar, EmptyOf, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
-import { SelectionBar } from "./atoms-selection-bar";
+import { useSelectionTargets } from "./atoms-selection-bar";
 import { Inspector } from "./inspector";
 
 function chooseInColumn(depth: number, atom: AtomSeen, parentPath: readonly AtomSeen[]): void {
@@ -671,6 +671,7 @@ export function AtomsColumns() {
     selSet.size >= 2
       ? lastFolderAtoms.filter(a => selSet.has(a.id)).map(a => ({ atom: a, path: [...folderPath, a] }))
       : [];
+  useSelectionTargets(selSet.size >= 2 ? selectedTargets : null);
   return (
     <>
       <AtomsBar
@@ -684,7 +685,6 @@ export function AtomsColumns() {
       />
       <AtomsBanners />
       {anyTooMany ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
-      <SelectionBar targets={selectedTargets} />
       {making.sheet}
       <div class="atoms-columns" onFocusIn={noteAtomsContainerFocus} onPointerDown={noteAtomsRowPointerDown}>
         <div class={panelOpen ? "columns" : "columns full"} ref={columnsRef} tabIndex={-1} data-main="last">

@@ -1218,4 +1218,76 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
     });
   }, 45_000);
+
+  test("Undo toast and selection bar stack without overlap at 200% phone text and follow --page-start on desktop", async () => {
+    await withWorkFolder({}, async w => {
+      await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "Extra.txt", type: "atom.file.text", text: "x" } });
+      await signInAs(rootToken);
+      await setEnv(390, 844, true);
+      await page!.send("Page.setFontSizes", { fontSizes: { standard: 32, fixed: 26 } });
+      try {
+        await page!.go(`${origin}/atoms/${w.work}`);
+        expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 4`)).toBe(true);
+
+        // Move Extra.txt to Bin via phone row "…" sheet so Undo toast appears.
+        await page!.evaluate(`(() => {
+          const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(r => r.textContent?.includes("Extra.txt"));
+          wrap.querySelector('.phone-row-dots').click();
+        })()`);
+        expect(await clickWhen(page!, `document.querySelector('dialog.atom-phone-sheet[open] [data-action="bin"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
+
+        // Enter Phone Select mode via top-bar More menu -> Select, then select 2 rows.
+        expect(await clickWhen(page!, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('.sheet button, dialog[open] button')].find(b => b.textContent?.trim() === "Select")`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone') !== null`)).toBe(true);
+        await page!.evaluate(`(() => {
+          const rows = [...document.querySelectorAll('.phone-row-wrap .phone-atom-row')];
+          rows[0]?.click();
+          rows[1]?.click();
+        })()`);
+        expect(await page!.until(`[...document.querySelectorAll('.atoms-selection-bar.phone button')].some(b => b.textContent?.trim() === "Duplicate")`)).toBe(true);
+        expect(await untilLaidOut(page!, ".bin-toast")).toBe(true);
+        expect(await untilLaidOut(page!, ".atoms-selection-bar.phone")).toBe(true);
+
+        const check = await page!.evaluate<{ toastBottom: number; barTop: number; hitText: string }>(`(() => {
+          const t = document.querySelector('.bin-toast').getBoundingClientRect();
+          const b = document.querySelector('.atoms-selection-bar.phone').getBoundingClientRect();
+          const dup = [...document.querySelectorAll('.atoms-selection-bar.phone button')].find(el => el.textContent?.trim() === "Duplicate");
+          const dr = dup.getBoundingClientRect();
+          const hit = document.elementFromPoint(dr.left + dr.width / 2, dr.top + dr.height / 2);
+          return {
+            toastBottom: Math.round(t.bottom * 10) / 10,
+            barTop: Math.round(b.top * 10) / 10,
+            hitText: hit?.textContent?.trim() ?? "",
+          };
+        })()`);
+        expect(check.toastBottom).toBeLessThanOrEqual(check.barTop);
+        expect(check.hitText).toBe("Duplicate");
+      } finally {
+        await page!.send("Page.setFontSizes", { fontSizes: { standard: 16, fixed: 13 } }).catch(() => {});
+        await setEnv(1280, 800, false);
+      }
+
+      // Desktop: --page-start moves the foot from --side-width (wide) to --rail-width (rail).
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelectorAll('.atoms-list-row').length >= 2`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const rows = [...document.querySelectorAll('.atoms-list-row')];
+        rows[0]?.click();
+        rows[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+      })()`);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar') !== null`)).toBe(true);
+      expect(await untilLaidOut(page!, ".atoms-selection-bar")).toBe(true);
+      const wideLeft = await page!.evaluate<number>(`Math.round((document.querySelector('.shell-foot') ?? document.querySelector('.atoms-selection-bar')).getBoundingClientRect().left)`);
+      const sideW = await page!.evaluate<number>(`Math.round(document.querySelector('.side-bar').getBoundingClientRect().width)`);
+      expect(wideLeft).toBeGreaterThanOrEqual(sideW);
+
+      expect(await clickWhen(page!, `document.querySelector('button[aria-label="Hide side bar"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.shell.wide.rail') !== null`)).toBe(true);
+      expect(await page!.until(`(() => { const el = document.querySelector('.shell-foot') ?? document.querySelector('.atoms-selection-bar'); const sw = document.querySelector('.side-bar').getBoundingClientRect().width; return el && el.getBoundingClientRect().left < ${wideLeft} - 20 && el.getBoundingClientRect().left >= sw; })()`)).toBe(true);
+      await clickWhen(page!, `document.querySelector('button[aria-label="Show side bar"]')`);
+    });
+  }, 60_000);
 });

@@ -29,7 +29,7 @@ import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from
 import { atomsWide, sideBar } from "../ui/layout";
 import { NETWORK_FAILED } from "../common-words";
 import { binToast } from "../announce";
-import { actionDialog, atomMenu, prefetchChangingActions } from "../changing";
+import { actionDialog, atomMenu, prefetchChangingActions, selectionTargets } from "../changing";
 import { go } from "../address";
 
 function lazyPart(load: () => Promise<ComponentType>): ComponentType {
@@ -93,6 +93,7 @@ const AtomsTiles = lazyPart(() => import("./atoms-tiles").then(m => m.AtomsTiles
 const AtomsPhone = lazyPart(() => import("./atoms-phone").then(m => m.AtomsPhone));
 const AtomsOpenSurface = lazyPart(() => import("./atoms-content").then(m => m.AtomsOpenSurface));
 const AtomsBin = lazyPart(() => import("./atoms-bin").then(m => m.AtomsBin));
+const LazyAtomsFoot = lazyPart(() => import("./atoms-selection-bar").then(m => m.AtomsFoot));
 const LazyAtomMenuHost = lazyPart(() =>
   import("./atoms-menu").then(m => {
     const Host = m.AtomMenuHost;
@@ -207,11 +208,13 @@ export function Atoms() {
     else body = <AtomsExplorer />;
   }
 
-  const needMenuHost = atomMenu.value !== null || actionDialog.value !== null || binToast.value !== null;
+  const needMenuHost = atomMenu.value !== null || actionDialog.value !== null;
+  const needFoot = binToast.value !== null || selectionTargets.value !== null;
 
   return (
     <>
       {body}
+      {needFoot ? <LazyAtomsFoot /> : null}
       {needMenuHost ? <LazyAtomMenuHost /> : null}
     </>
   );

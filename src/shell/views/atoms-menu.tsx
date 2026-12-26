@@ -1,5 +1,5 @@
 // MK3, MK7, MK8, MK11: unified Atoms action menu (desktop/tablet floating popover & phone bottom sheet),
-// + New menu (New file / New folder), NewFileSheet, BatchMoveSheet, and Bin Undo toast.
+// + New menu (New file / New folder), NewFileSheet, and BatchMoveSheet.
 
 import { useEffect, useState } from "preact/hooks";
 import { NewFileSheet as BaseNewFileSheet } from "./new-file-sheet";
@@ -10,18 +10,14 @@ import {
   closeAtomMenu,
   executeBatchMove,
   executeOpenWith,
-  executeUndoBin,
-  pauseBinToast,
-  phoneSelectMode,
   resolveActionsForTargets,
   runAtomAction,
-  selectedIds,
   shouldIgnoreMenuBackdropClick,
   type AtomActionTarget,
   type ResolvedActionGroup,
 } from "../atoms-actions";
 import { openContentMode, selectAtom } from "../atoms-store";
-import { announce, asShown, binToast, captureActionPress, focusRow, marked, plainShown, useHeld, type ActionDialogState } from "../changing";
+import { announce, asShown, captureActionPress, focusRow, marked, plainShown, useHeld, type ActionDialogState } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { requestFocusEditFrame } from "../frame-host";
 import { iconKindOf, isFolder, readable } from "../kinds";
@@ -32,7 +28,6 @@ import { Chevron, List, Row, Waiting } from "../ui/components";
 import { AtomKindIcon } from "../ui/icons";
 import { atomsWide, finePointer } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
-import { UndoToast } from "../ui/undo-toast";
 import { saidWhen } from "../when";
 import { DeleteSheet, MoveSheet, NewFolderSheet, RenameSheet } from "./changes";
 import { api } from "../api";
@@ -331,28 +326,8 @@ function PhoneAtomMenu({
 }
 
 /**
- * MK7, MK11: Dark floating Undo toast shown immediately after Move to Bin succeeds.
- * Stacks cleanly above the floating multi-select bar whenever both are shown simultaneously.
- */
-export function BinUndoToast() {
-  const toast = binToast.value;
-  if (toast === null) return null;
-  const wide = atomsWide.value;
-  const selectionBarVisible = (!wide && phoneSelectMode.value) || selectedIds.value.size >= 2;
-  return (
-    <UndoToast
-      text={toast.text}
-      phone={!wide}
-      stacked={selectionBarVisible}
-      onAction={() => void executeUndoBin()}
-      onPause={pauseBinToast}
-    />
-  );
-}
-
-/**
- * Single host mounted once inside `<Atoms />` that renders the active menu (desktop popover or phone sheet),
- * the active modal dialog (New folder / New file / Rename / Move / Batch Move / Permanent Delete), and the Undo toast.
+ * Single host mounted once inside `<Atoms />` that renders the active menu (desktop popover or phone sheet)
+ * and the active modal dialog (New folder / New file / Rename / Move / Batch Move / Permanent Delete).
  */
 /** Closes `actionDialog` only when it still holds `own` (never clearing a newer dialog). */
 export function closeOwnActionDialog(own: ActionDialogState): () => void {
@@ -433,8 +408,6 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
           onClose={closeOwn(dlg)}
         />
       ) : null}
-
-      <BinUndoToast />
     </>
   );
 }

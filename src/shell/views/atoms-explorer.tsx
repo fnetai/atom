@@ -57,7 +57,7 @@ import { explorerCanSplit, finePointer } from "../ui/layout";
 import { VirtualList } from "../ui/virtual-list";
 import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 import { AtomsContent } from "./atoms-content";
-import { SelectionBar } from "./atoms-selection-bar";
+import { useSelectionTargets } from "./atoms-selection-bar";
 
 function DelayedTreeLoading({ level }: { level: number }) {
   const [shown, setShown] = useState(false);
@@ -640,12 +640,13 @@ export function AtomsExplorer() {
     return atomEntries.filter(n => set.has(n.atom.id)).map(n => ({ atom: n.atom, path: n.path }));
   }, [atomEntries, selCount, selectedIds.value]);
 
+  useSelectionTargets(selCount >= 2 ? selectedTargets : null);
+
   return (
     <>
       <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} onMakeFile={making.openFile} protectedAction={protectedAction} />
       <AtomsBanners />
       {tooManyFolder ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
-      <SelectionBar targets={selectedTargets} />
       {making.sheet}
       <div class={canSplit ? "atoms-explorer" : "atoms-explorer narrow-split"}>
         {!treeHidden && !canSplit ? (

@@ -15,6 +15,7 @@ import {
   changeable,
   focusRow,
   loadChangingActions,
+  selectionTargets,
   tell,
   type ActionDialogState,
   type ActionPress,
@@ -101,6 +102,7 @@ export function clearSelection(): void {
   if (selectedIds.value.size > 0) selectedIds.value = new Set();
   selectionAnchorId.value = null;
   phoneSelectMode.value = false;
+  selectionTargets.value = null;
 }
 
 /** Toggles `atom.id` in multi-select (Cmd/Ctrl+Click or Phone select checkbox). */
