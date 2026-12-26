@@ -1178,4 +1178,44 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     });
   }, 45_000);
+
+  test("ActionMenu repositions on window resize keeping focus, and closes when its anchor disappears", async () => {
+    await withWorkFolder({}, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelector('.atoms-list-row') !== null`)).toBe(true);
+
+      expect(await clickWhen(page!, `[...document.querySelectorAll('button')].find(b => b.textContent?.trim() === "New")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null && getComputedStyle(document.querySelector('[role="menu"]')).visibility === "visible"`)).toBe(true);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New folder");
+
+      // Resize narrower: menu stays open, clamps inside viewport, and keeps focus on "New folder".
+      await setEnv(820, 800, false);
+      const afterResize = await page!.evaluate<{ left: number; right: number; innerW: number; focused: string }>(`(() => {
+        const m = document.querySelector('[role="menu"]');
+        const r = m.getBoundingClientRect();
+        return {
+          left: r.left,
+          right: r.right,
+          innerW: window.innerWidth,
+          focused: document.activeElement?.textContent?.trim() ?? "",
+        };
+      })()`);
+      expect(afterResize.left).toBeGreaterThanOrEqual(12);
+      expect(afterResize.right).toBeLessThanOrEqual(afterResize.innerW - 12);
+      expect(afterResize.focused).toBe("New folder");
+
+      // Hide the anchor and trigger resize: desktop menu closes cleanly.
+      await page!.evaluate(`(() => {
+        const btn = document.querySelector('button[aria-label="New"]');
+        if (btn) btn.style.display = "none";
+        window.dispatchEvent(new Event("resize"));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+    });
+  }, 45_000);
 });

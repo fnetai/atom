@@ -2,7 +2,7 @@
 // Zero domain imports: callers resolve actions, icons, and labels and pass them in.
 
 import { Fragment, type ComponentChildren, type Ref } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Chevron } from "./components";
 import { CloseIcon, DotsIcon } from "./icons";
 
@@ -91,13 +91,15 @@ function DesktopActionMenu({
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const focusedOnceRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
   const anchorEl = "el" in anchor ? anchor.el : null;
   const anchorX = "el" in anchor ? null : anchor.x;
   const anchorY = "el" in anchor ? null : anchor.y;
 
-  useLayoutEffect(() => {
+  const placeMenu = useCallback(() => {
     const menu = menuRef.current;
     if (menu === null) return;
     const mw = menu.offsetWidth || 224;
@@ -105,7 +107,15 @@ function DesktopActionMenu({
     let x: number;
     let y: number;
     if (anchorEl !== null) {
+      if (!anchorEl.isConnected) {
+        onCloseRef.current(false);
+        return;
+      }
       const rect = anchorEl.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        onCloseRef.current(false);
+        return;
+      }
       x = rect.right - mw;
       y = rect.bottom + 4;
       if (x < 12) x = rect.left;
@@ -115,8 +125,17 @@ function DesktopActionMenu({
     }
     const left = Math.max(12, Math.min(x, window.innerWidth - mw - 12));
     const top = Math.max(12, Math.min(y, window.innerHeight - mh - 12));
-    setPos({ left, top });
-  }, [anchorEl, anchorX, anchorY, groups.length]);
+    setPos(prev => (prev !== null && prev.left === left && prev.top === top ? prev : { left, top }));
+  }, [anchorEl, anchorX, anchorY]);
+
+  useLayoutEffect(() => {
+    placeMenu();
+  }, [placeMenu, groups.length]);
+
+  useEffect(() => {
+    window.addEventListener("resize", placeMenu);
+    return () => window.removeEventListener("resize", placeMenu);
+  }, [placeMenu]);
 
   useLayoutEffect(() => {
     if (pos === null || focusedOnceRef.current) return;
