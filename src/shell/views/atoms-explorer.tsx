@@ -878,9 +878,19 @@ export function AtomsExplorer() {
           controlsId="explorer-tree-pane"
           measureSelector=".tree-row"
           nameSelector=".tree-name"
-          measureExtra={(row, rootPx) => {
+          measureExtra={(row, rootPx, measureText) => {
+            const draft = row.querySelector<HTMLElement>(".tree-draft");
+            if (draft) {
+              const cs = getComputedStyle(draft);
+              const startMargin = parseFloat(cs.marginInlineStart || cs.marginLeft) || 0;
+              const drawnW = draft.getBoundingClientRect().width;
+              const wordW = measureText(draft);
+              const marginDelta = Math.max(0, rootPx * 0.5 - startMargin);
+              const wordDelta = Math.max(0, wordW - drawnW);
+              return rootPx * 0.5 + marginDelta + wordDelta;
+            }
             const over = row.querySelector<HTMLElement>(".row-dots-btn");
-            return row.querySelector(".tree-draft") || !over ? rootPx * 0.5 : over.offsetWidth;
+            return over ? over.offsetWidth : rootPx * 0.5;
           }}
           paneMode={canSplit ? "split" : "overlay"}
           pane={treeAside}

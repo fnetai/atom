@@ -266,7 +266,7 @@ export function autoFitSplit(opts: {
   restMin?: string;
   measureSelector?: string;
   nameSelector?: string;
-  measureExtra?: (row: HTMLElement, rootPx: number) => number;
+  measureExtra?: (row: HTMLElement, rootPx: number, measureText: (el: HTMLElement) => number) => number;
   hasStoredWidth: boolean;
   onScheduleRem: (rem: number | null) => void;
 }): void {
@@ -304,21 +304,26 @@ export function autoFitSplit(opts: {
     return;
   }
 
+  const measureText = (el: HTMLElement): number => {
+    const t = el.textContent?.trim() ?? "";
+    if (!t) return 0;
+    const cs = getComputedStyle(el);
+    ctx.font = cs.font || `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    return ctx.measureText(t).width;
+  };
+
   let widestPx = 0;
   for (const row of rows) {
     const nameEl = row.querySelector<HTMLElement>(nameSelector);
     if (nameEl === null) continue;
-    const text = nameEl.textContent?.trim() ?? "";
-    if (!text) continue;
-    const cs = getComputedStyle(nameEl);
-    ctx.font = cs.font || `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-    const textW = ctx.measureText(text).width;
+    const textW = measureText(nameEl);
+    if (textW <= 0) continue;
     const rowRect = row.getBoundingClientRect();
     const nameRect = nameEl.getBoundingClientRect();
     const paneRect = paneEl.getBoundingClientRect();
     const rowChrome = Math.max(0, rowRect.width - nameRect.width);
     const paneChrome = Math.max(0, paneRect.width - rowRect.width);
-    const extra = measureExtra ? measureExtra(row, limits.rootPx) : limits.rootPx * 0.5;
+    const extra = measureExtra ? measureExtra(row, limits.rootPx, measureText) : limits.rootPx * 0.5;
     const total = Math.ceil(textW + rowChrome + paneChrome + extra);
     if (total > widestPx) widestPx = total;
   }

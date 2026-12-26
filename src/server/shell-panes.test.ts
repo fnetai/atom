@@ -387,6 +387,37 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     await dragHandle(page!, '.split-handle[data-split-name="tree"]', 60, { mode: "up" });
     await dragHandle(page!, '.split-handle[data-split-name="info"]', -60, { mode: "up" });
     expect(await page!.evaluate<string | null>(`localStorage.getItem("atom.panes")`)).toBeNull();
+
+    // Pressing a disabled divider with the mouse never steals focus from the open editor.
+    expect(await page!.until(`document.querySelector('iframe.app-frame[data-frame-state="shown"]') !== null`)).toBe(true);
+    expect(await clickWhen(page!, `[...document.querySelectorAll('.explorer-bar .explorer-action-btn')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+    expect(await page!.until(`document.querySelector('.explorer-bar .explorer-action-btn')?.textContent?.trim() === "Done"`)).toBe(true);
+    let cm820 = false;
+    for (let i = 0; i < 40 && !cm820; i++) {
+      // timer-wait: allow newly adopted edit frame to finish swapping in before attaching
+      await Bun.sleep(100);
+      cm820 = await evalInAppFrame<boolean>(page!, `Boolean(document.querySelector(".cm-content"))`).catch(() => false);
+    }
+    expect(cm820).toBe(true);
+    await page!.evaluate(`document.querySelector("iframe.app-frame")?.focus()`);
+    await evalInAppFrame(page!, `document.querySelector(".cm-content").focus();`);
+    expect(await page!.until(`document.activeElement?.tagName === "IFRAME"`)).toBe(true);
+    await typeInFrame(page!, expr => evalInAppFrame(page!, expr), "keep", { expected: "keep" });
+    const stuckPt = await handlePoint(page!, '.split-handle[data-split-name="tree"]');
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: stuckPt.x, y: stuckPt.y, button: "left", buttons: 1, clickCount: 1 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: stuckPt.x, y: stuckPt.y, button: "left", buttons: 0, clickCount: 1 });
+    await nextFrames(page!, 2);
+    expect(await page!.evaluate<string | null>(`document.activeElement?.tagName ?? null`)).toBe("IFRAME");
+    await dispatchChar(page!, "_");
+    await dispatchChar(page!, "o");
+    await dispatchChar(page!, "k");
+    let keptText = false;
+    for (let i = 0; i < 20 && !keptText; i++) {
+      keptText = (await evalInAppFrame<string>(page!, `document.querySelector(".cm-content")?.textContent ?? ""`)).includes("keep_ok");
+      // timer-wait: wait for keystrokes dispatched into editor iframe
+      if (!keptText) await Bun.sleep(50);
+    }
+    expect(keptText).toBe(true);
     await setDesktop(page!, 1280, 800);
   }, 60_000);
 
@@ -554,6 +585,44 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     await dispatchKey(page!, "Enter", "Enter", 13);
     await assertFrameAligned(page!, "1280-after-reset");
 
+    // Animated fit with motion allowed keeps frame and box aligned in every sampled animation frame.
+    await page!.send("Emulation.setEmulatedMedia", {
+      features: [
+        { name: "prefers-color-scheme", value: "light" },
+        { name: "prefers-reduced-motion", value: "no-preference" },
+      ],
+    });
+    await page!.evaluate(`document.querySelector('.split-handle[data-split-name="tree"]').focus()`);
+    const animResult = await page!.evaluate<{ sawAnimating: boolean; frames: number; maxDiffL: number; maxDiffW: number }>(`(async () => {
+      const h = document.querySelector('.split-handle[data-split-name="tree"]');
+      h.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      let sawAnimating = false;
+      let maxDiffL = 0;
+      let maxDiffW = 0;
+      for (let i = 0; i < 12; i++) {
+        // Sample after rAF + ResizeObserver flush so both animation sync and ResizeObserver have run for this frame.
+        await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+        if (document.querySelector('.split-pane.split-animating')) sawAnimating = true;
+        const b = document.querySelector('.app-frame-box')?.getBoundingClientRect();
+        const f = document.querySelector('iframe.app-frame')?.getBoundingClientRect();
+        if (b && f) {
+          maxDiffL = Math.max(maxDiffL, Math.abs(b.left - f.left));
+          maxDiffW = Math.max(maxDiffW, Math.abs(b.width - f.width));
+        }
+      }
+      return { sawAnimating, frames: 12, maxDiffL, maxDiffW };
+    })()`);
+    expect(animResult.sawAnimating).toBe(true);
+    expect(animResult.maxDiffL).toBeLessThanOrEqual(1);
+    expect(animResult.maxDiffW).toBeLessThanOrEqual(1);
+    await page!.send("Emulation.setEmulatedMedia", {
+      features: [
+        { name: "prefers-color-scheme", value: "light" },
+        { name: "prefers-reduced-motion", value: "reduce" },
+      ],
+    });
+    await assertFrameAligned(page!, "1280-after-animated-fit");
+
     // 1,000 px with no chosen width and About open: frame stays aligned across ArrowRight/Home.
     await page!.evaluate(`localStorage.removeItem("atom.panes")`);
     await setDesktop(page!, 1000, 800);
@@ -574,6 +643,12 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect(await page!.until(`document.querySelector('iframe.app-frame') !== null`)).toBe(true);
     expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.split-handle[data-split-name="info"]') !== null`)).toBe(true);
+    expect(await page!.until(`(() => {
+      const b = document.querySelector('.app-frame-box')?.getBoundingClientRect();
+      const f = document.querySelector('iframe.app-frame')?.getBoundingClientRect();
+      return Boolean(b && f && Math.abs(b.left - f.left) <= 1 && Math.abs(b.width - f.width) <= 1);
+    })()`)).toBe(true);
+    await nextFrames(page!, 2);
     await dragHandle(page!, '.split-handle[data-split-name="info"]', -80, {
       mode: "up",
       midCheck: async () => {
@@ -583,15 +658,18 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     await assertFrameAligned(page!, "open-view-after-about-drag");
 
     // Escape from inside editor cancels and restores caret; resize key mid-drag is ignored; window blur and About close clean up.
+    await page!.evaluate(`localStorage.removeItem("atom.panes")`);
     await openExplorerOnNote(page!, origin);
     expect(await page!.until(`document.querySelector('iframe.app-frame') !== null`)).toBe(true);
     const baseW = await page!.evaluate<number>(`Math.round(document.querySelector('.explorer-tree-pane').getBoundingClientRect().width)`);
+    expect(baseW).toBeGreaterThan(220);
     expect(await clickWhen(page!, `[...document.querySelectorAll('.explorer-bar .explorer-action-btn')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+    expect(await page!.until(`document.querySelector('.explorer-bar .explorer-action-btn')?.textContent?.trim() === "Done"`)).toBe(true);
     let cmReady = false;
     for (let i = 0; i < 40 && !cmReady; i++) {
-      cmReady = await evalInAppFrame<boolean>(page!, `Boolean(document.querySelector(".cm-content"))`).catch(() => false);
       // timer-wait: wait for CodeMirror to mount inside sandboxed editor iframe
-      if (!cmReady) await Bun.sleep(100);
+      await Bun.sleep(100);
+      cmReady = await evalInAppFrame<boolean>(page!, `Boolean(document.querySelector(".cm-content"))`).catch(() => false);
     }
     expect(cmReady).toBe(true);
     await page!.evaluate(`document.querySelector("iframe.app-frame")?.focus()`);
@@ -599,18 +677,22 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect(await page!.until(`document.activeElement?.tagName === "IFRAME"`)).toBe(true);
     await typeInFrame(page!, expr => evalInAppFrame(page!, expr), "draft", { expected: "draft" });
 
-    await dragHandle(page!, '.split-handle[data-split-name="tree"]', -80, {
+    await dragHandle(page!, '.split-handle[data-split-name="tree"]', 80, {
       mode: "escape",
       midCheck: async () => {
+        const midW = await page!.evaluate<number>(`Math.round(document.querySelector('.explorer-tree-pane').getBoundingClientRect().width)`);
+        expect(midW).toBeGreaterThanOrEqual(baseW + 40);
         await dispatchKey(page!, "ArrowRight", "ArrowRight", 39);
       },
     });
-    const afterEsc = await page!.evaluate<{ bodyDragging: boolean; treeW: number }>(`({
+    const afterEsc = await page!.evaluate<{ bodyDragging: boolean; treeW: number; stored: string | null }>(`({
       bodyDragging: document.body.classList.contains("split-dragging"),
       treeW: Math.round(document.querySelector('.explorer-tree-pane').getBoundingClientRect().width),
+      stored: localStorage.getItem("atom.panes"),
     })`);
     expect(afterEsc.bodyDragging).toBe(false);
     expect(Math.abs(afterEsc.treeW - baseW)).toBeLessThanOrEqual(2);
+    expect(afterEsc.stored).toBeNull();
 
     await dispatchChar(page!, "!");
     let landed = false;
@@ -622,11 +704,18 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     }
     expect(landed).toBe(true);
 
-    await dragHandle(page!, '.split-handle[data-split-name="tree"]', -60, { mode: "blur" });
+    await dragHandle(page!, '.split-handle[data-split-name="tree"]', 80, {
+      mode: "blur",
+      midCheck: async () => {
+        const midW = await page!.evaluate<number>(`Math.round(document.querySelector('.explorer-tree-pane').getBoundingClientRect().width)`);
+        expect(midW).toBeGreaterThanOrEqual(baseW + 40);
+      },
+    });
     expect(await page!.evaluate<boolean>(`document.body.classList.contains("split-dragging")`)).toBe(false);
     expect(Math.abs((await page!.evaluate<number>(`Math.round(document.querySelector('.explorer-tree-pane').getBoundingClientRect().width)`)) - baseW)).toBeLessThanOrEqual(2);
+    expect(await page!.evaluate<string | null>(`localStorage.getItem("atom.panes")`)).toBeNull();
 
-    await dragHandle(page!, '.split-handle[data-split-name="tree"]', -60, { mode: "cancel" });
+    await dragHandle(page!, '.split-handle[data-split-name="tree"]', 60, { mode: "cancel" });
     expect(await page!.evaluate<boolean>(`document.body.classList.contains("split-dragging")`)).toBe(false);
 
     // Closing About while dragging About divider cleans up body.split-dragging cleanly.
@@ -746,18 +835,30 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     await openExplorerOnNote(page!, origin);
     expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector('.atoms-info-pane') !== null`)).toBe(true);
+    expect(await page!.until(`document.querySelector('.tree-row[data-tree-id]') !== null`)).toBe(true);
+    await page!.evaluate(`(() => { const r = document.querySelector('.tree-row[data-tree-id="${rootDir}"][aria-expanded="false"]'); if (r) r.click(); })()`);
+    expect(await clickWhen(page!, `(() => { const el = document.querySelector('[data-tree-id="${noteId}"]'); if (el) el.scrollIntoView({ block: 'nearest' }); return el; })()`)).toBe(true);
+    expect(await page!.until(`document.querySelector('iframe.app-frame') !== null`)).toBe(true);
     await nextFrames(page!, 2);
 
-    // Non-draft tree row's "…" button is absolute and lies over the end of .tree-name.
-    const dotsGeo = await page!.evaluate<{ pos: string; dotsLeft: number; nameRight: number; hasDraft: boolean }>(`(() => {
+    // Non-draft tree row's "…" button is absolute, lies over the end of .tree-name, and carries a linear-gradient fade ::before.
+    const dotsGeo = await page!.evaluate<{ pos: string; dotsLeft: number; nameRight: number; hasDraft: boolean; fadeBg: string }>(`(() => {
       const row = [...document.querySelectorAll('.tree-row')].find(r => !r.classList.contains('tree-bin-row') && !r.querySelector('.tree-draft') && r.querySelector('.row-dots-btn'));
-      const dots = row.querySelector('.row-dots-btn').getBoundingClientRect();
+      const btn = row.querySelector('.row-dots-btn');
+      const dots = btn.getBoundingClientRect();
       const name = row.querySelector('.tree-name').getBoundingClientRect();
-      return { pos: getComputedStyle(row.querySelector('.row-dots-btn')).position, dotsLeft: dots.left, nameRight: name.right, hasDraft: Boolean(row.querySelector('.tree-draft')) };
+      return {
+        pos: getComputedStyle(btn).position,
+        dotsLeft: dots.left,
+        nameRight: name.right,
+        hasDraft: Boolean(row.querySelector('.tree-draft')),
+        fadeBg: getComputedStyle(btn, '::before').backgroundImage,
+      };
     })()`);
     expect(dotsGeo.hasDraft).toBe(false);
     expect(dotsGeo.pos).toBe("absolute");
     expect(dotsGeo.dotsLeft).toBeLessThan(dotsGeo.nameRight + 1);
+    expect(dotsGeo.fadeBg).toContain("linear-gradient");
 
     // Narrow About (15 rem = 240 px) stacks label above value for every KeyValue row.
     const kv = await page!.evaluate<{ total: number; bad: number }>(`(() => {
@@ -776,11 +877,12 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
 
     // Draft row shows a dot (8x8 px, text "Draft" preserved) when tree is narrow (11 rem), and clears "…" when wide.
     expect(await clickWhen(page!, `[...document.querySelectorAll('.explorer-bar .explorer-action-btn')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+    expect(await page!.until(`document.querySelector('.explorer-bar .explorer-action-btn')?.textContent?.trim() === "Done"`)).toBe(true);
     let cmReady = false;
     for (let i = 0; i < 40 && !cmReady; i++) {
-      cmReady = await evalInAppFrame<boolean>(page!, `Boolean(document.querySelector(".cm-content"))`).catch(() => false);
       // timer-wait: wait for CodeMirror to mount inside sandboxed editor iframe
-      if (!cmReady) await Bun.sleep(100);
+      await Bun.sleep(100);
+      cmReady = await evalInAppFrame<boolean>(page!, `Boolean(document.querySelector(".cm-content"))`).catch(() => false);
     }
     expect(cmReady).toBe(true);
     await page!.evaluate(`document.querySelector("iframe.app-frame")?.focus()`);
@@ -793,6 +895,38 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       return { w: Math.round(r.width), h: Math.round(r.height), text: d.textContent?.trim() ?? "" };
     })()`);
     expect(dotGeo).toEqual({ w: 8, h: 8, text: "Draft" });
+
+    // Close About so maxPx has room for the whole draft row name, then double-click once from 11 rem (while Draft is a dot).
+    expect(await clickWhen(page!, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
+    expect(await page!.until(`document.querySelector('.atoms-info-pane') === null`)).toBe(true);
+    await nextFrames(page!, 2);
+    const tp = await handlePoint(page!, '.split-handle[data-split-name="tree"]');
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tp.x, y: tp.y, button: "left", clickCount: 2 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tp.x, y: tp.y, button: "left", clickCount: 2 });
+    await nextFrames(page!, 4);
+    const afterDotFit = await page!.evaluate<{ treeW: number; trunc: number; draftW: number; draftRight: number; dotsLeft: number }>(`(() => {
+      const row = [...document.querySelectorAll('.tree-row')].find(r => r.textContent?.includes("Very Long Quarterly Planning Note.md"));
+      const n = row.querySelector('.tree-name');
+      const d = row.querySelector('.tree-draft').getBoundingClientRect();
+      const b = row.querySelector('.row-dots-btn').getBoundingClientRect();
+      return {
+        treeW: Math.round(document.querySelector('.explorer-tree-pane').getBoundingClientRect().width),
+        trunc: n ? n.scrollWidth - n.clientWidth : 999,
+        draftW: Math.round(d.width),
+        draftRight: d.right,
+        dotsLeft: b.left,
+      };
+    })()`);
+    expect(afterDotFit.draftW).toBeGreaterThan(20);
+    expect(afterDotFit.draftRight).toBeLessThanOrEqual(afterDotFit.dotsLeft + 1);
+    expect(afterDotFit.trunc).toBeLessThanOrEqual(1);
+
+    // Second double-click resets cleanly back to default (~260 px).
+    const tpReset = await handlePoint(page!, '.split-handle[data-split-name="tree"]');
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tpReset.x, y: tpReset.y, button: "left", clickCount: 2 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tpReset.x, y: tpReset.y, button: "left", clickCount: 2 });
+    await nextFrames(page!, 4);
+    expect(Math.abs((await page!.evaluate<number>(`Math.round(document.querySelector('.explorer-tree-pane').getBoundingClientRect().width)`)) - 260)).toBeLessThanOrEqual(2);
 
     // Widen tree to 22 rem: Draft expands to readable text and sits clear of "…".
     await page!.evaluate(`localStorage.setItem("atom.panes", JSON.stringify({ tree: 22 }))`);

@@ -62,7 +62,7 @@ export interface SplitHandleProps {
   /** Optional name text selector inside each measured row. */
   nameSelector?: string;
   /** Optional extra trailing room (in px) reserved beyond a row's measured chrome during auto-fit. */
-  measureExtra?: (row: HTMLElement, rootPx: number) => number;
+  measureExtra?: (row: HTMLElement, rootPx: number, measureText: (el: HTMLElement) => number) => number;
   /** Roving tabIndex override. */
   tabIndex?: number;
   /** Optional callback when handle receives focus. */
@@ -168,6 +168,7 @@ export function SplitHandle({
 
     const limits = measureLimits({ containerEl, min, restMin });
     if (Math.round(limits.maxPx) <= Math.round(limits.minPx)) {
+      ev.preventDefault();
       syncHandleAria(handleEl, paneEl, limits);
       return;
     }
@@ -359,6 +360,9 @@ export function SplitHandle({
       tabIndex={tabIndex}
       data-split-name={name}
       onPointerEnter={() => void loadSplitDrag().catch(() => {})}
+      onMouseDown={ev => {
+        if (ev.currentTarget.getAttribute("aria-disabled") === "true") ev.preventDefault();
+      }}
       onPointerDown={handlePointerDown}
       onKeyDown={handleKeyDown}
       onDblClick={runAutoFit}
@@ -393,7 +397,7 @@ export interface SplitProps {
   /** Optional name text selector inside each measured row. */
   nameSelector?: string;
   /** Optional extra trailing room (in px) reserved beyond a row's measured chrome during auto-fit. */
-  measureExtra?: (row: HTMLElement, rootPx: number) => number;
+  measureExtra?: (row: HTMLElement, rootPx: number, measureText: (el: HTMLElement) => number) => number;
   /** Whether the resizable pane should remain visible when printing (defaults to `false`). */
   print?: boolean;
   /** Layout mode for the optional pane (`"overlay"` hides divider and uses `display: contents` without remounting). */
