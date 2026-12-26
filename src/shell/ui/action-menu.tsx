@@ -98,6 +98,10 @@ function DesktopActionMenu({
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
+  const anchorEl = "el" in anchor ? anchor.el : null;
+  const anchorX = "el" in anchor ? null : anchor.x;
+  const anchorY = "el" in anchor ? null : anchor.y;
+
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (menu === null) return;
@@ -105,8 +109,8 @@ function DesktopActionMenu({
     const mh = menu.offsetHeight || (fullKeyboard ? 240 : 88);
     let x: number;
     let y: number;
-    if ("el" in anchor) {
-      const rect = anchor.el.getBoundingClientRect();
+    if (anchorEl !== null) {
+      const rect = anchorEl.getBoundingClientRect();
       if (fullKeyboard) {
         x = rect.right - mw;
         y = rect.bottom + 4;
@@ -116,14 +120,14 @@ function DesktopActionMenu({
         y = rect.bottom + 6;
       }
     } else {
-      x = anchor.x;
-      y = anchor.y;
+      x = anchorX ?? 0;
+      y = anchorY ?? 0;
     }
     const left = Math.max(12, Math.min(x, window.innerWidth - mw - 12));
     const top = Math.max(12, Math.min(y, window.innerHeight - mh - 12));
     setPos({ left, top });
     menu.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus(fullKeyboard ? { preventScroll: true } : undefined);
-  }, [anchor, groups.length, fullKeyboard]);
+  }, [anchorEl, anchorX, anchorY, groups.length, fullKeyboard]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {

@@ -1,0 +1,1 @@
+- Closing the "+ New" menu by clicking outside returns keyboard focus to the "+ New" button, and live changes in a folder leave focus on the chosen menu item.

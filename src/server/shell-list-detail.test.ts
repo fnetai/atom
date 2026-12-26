@@ -12,7 +12,7 @@ let page: Page | null = null;
 let bundleJs = "";
 let origin = "";
 
-describe("shared ListDetail extensions (sections, listBar, renderHead)", () => {
+describe.skipIf(chrome === null)("UX4, UX7: shared ListDetail extensions (sections, listBar, renderHead)", () => {
   beforeAll(async () => {
     if (chrome === null) return;
     const shellDir = join(import.meta.dir, "..", "shell");
@@ -68,6 +68,7 @@ function Harness() {
             else setSelected(id);
           }}
           onBackToList={() => setPhoneStep(null)}
+          phoneFooter={<li class="demo-phone-footer"><button type="button">Phone footer</button></li>}
         />
       </main>
     </div>
@@ -110,13 +111,12 @@ render(<Harness />, document.getElementById("root")!);
     server?.stop(true);
   });
 
-  test("desktop renders listBar, sections, renderHead, and navigates cleanly across section boundaries", async () => {
-    if (page === null) return;
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-    await page.go(`${origin}/?mode=custom`);
-    expect(await page.until(`document.querySelector(".demo-list-bar") !== null && document.querySelectorAll(".ld-list-section").length === 2`)).toBe(true);
+  test("UX4, UX7: desktop renders listBar, sections, renderHead, and moves activeElement focus across section boundaries", async () => {
+    await page!.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page!.go(`${origin}/?mode=custom`);
+    expect(await page!.until(`document.querySelector(".demo-list-bar") !== null && document.querySelectorAll(".ld-list-section").length === 2`)).toBe(true);
 
-    const initial = await page.evaluate<{
+    const initial = await page!.evaluate<{
       barText: string;
       headings: string[];
       headText: string | null;
@@ -134,34 +134,54 @@ render(<Harness />, document.getElementById("root")!);
       defaultHeadPresent: false,
     });
 
-    // Move from Alpha One -> Alpha Two -> Beta One across section boundary via ArrowDown
-    await page.evaluate(`document.querySelector('[data-entry-id="a1"]').focus()`);
-    await page.evaluate(`document.querySelector('[data-entry-id="a1"]').dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))`);
-    expect(await page.until(`document.querySelector(".custom-head")?.getAttribute("data-head-for") === "a2"`)).toBe(true);
-    await page.evaluate(`document.querySelector('[data-entry-id="a2"]').dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))`);
-    expect(await page.until(`document.querySelector(".custom-head")?.getAttribute("data-head-for") === "b1"`)).toBe(true);
-    // ArrowUp crosses back into section 1
-    await page.evaluate(`document.querySelector('[data-entry-id="b1"]').dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }))`);
-    expect(await page.until(`document.querySelector(".custom-head")?.getAttribute("data-head-for") === "a2"`)).toBe(true);
-    // Home jumps to first item across sections, End jumps to last
-    await page.evaluate(`document.querySelector('[data-entry-id="a2"]').dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }))`);
-    expect(await page.until(`document.querySelector(".custom-head")?.getAttribute("data-head-for") === "b1"`)).toBe(true);
-    await page.evaluate(`document.querySelector('[data-entry-id="b1"]').dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }))`);
-    expect(await page.until(`document.querySelector(".custom-head")?.getAttribute("data-head-for") === "a1"`)).toBe(true);
+    // Dispatch keys strictly to document.activeElement and assert focus moves via listRef across section boundaries.
+    const sendToFocused = (key: string) =>
+      page!.evaluate(
+        `document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(key)}, bubbles: true }))`,
+      );
+    await page!.evaluate(`document.querySelector('[data-entry-id="a1"]').focus()`);
+    await sendToFocused("ArrowDown");
+    expect(await page!.until(`document.activeElement?.getAttribute("data-entry-id") === "a2" && document.querySelector(".custom-head")?.getAttribute("data-head-for") === "a2"`)).toBe(true);
+    await sendToFocused("ArrowDown");
+    expect(await page!.until(`document.activeElement?.getAttribute("data-entry-id") === "b1" && document.querySelector(".custom-head")?.getAttribute("data-head-for") === "b1"`)).toBe(true);
+    await sendToFocused("ArrowUp");
+    expect(await page!.until(`document.activeElement?.getAttribute("data-entry-id") === "a2" && document.querySelector(".custom-head")?.getAttribute("data-head-for") === "a2"`)).toBe(true);
+    await sendToFocused("End");
+    expect(await page!.until(`document.activeElement?.getAttribute("data-entry-id") === "b1" && document.querySelector(".custom-head")?.getAttribute("data-head-for") === "b1"`)).toBe(true);
+    await sendToFocused("Home");
+    expect(await page!.until(`document.activeElement?.getAttribute("data-entry-id") === "a1" && document.querySelector(".custom-head")?.getAttribute("data-head-for") === "a1"`)).toBe(true);
 
     // Default head with omitted sentence renders title and no empty sentence element
-    await page.go(`${origin}/?mode=default`);
-    expect(await page.until(`document.querySelector(".ld-detail-title")?.textContent?.trim() === "Alpha One"`)).toBe(true);
-    expect(await page.evaluate<boolean>(`document.querySelector(".ld-detail-sentence") === null`)).toBe(true);
+    await page!.go(`${origin}/?mode=default`);
+    expect(await page!.until(`document.querySelector(".ld-detail-title")?.textContent?.trim() === "Alpha One"`)).toBe(true);
+    expect(await page!.evaluate<boolean>(`document.querySelector(".ld-detail-sentence") === null`)).toBe(true);
   });
 
-  test("phone renders listBar, sections, and custom renderHead in detail step", async () => {
-    if (page === null) return;
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-    await page.go(`${origin}/?mode=custom`);
-    expect(await page.until(`document.querySelector(".ld-phone-list-pane .demo-list-bar") !== null && document.querySelectorAll(".ld-list-section").length === 2`)).toBe(true);
-    await page.evaluate(`document.querySelector('[data-entry-id="b1"]').click()`);
-    expect(await page.until(`document.querySelector(".ld-phone-detail-pane .custom-head")?.textContent?.trim() === "Custom: Beta One"`)).toBe(true);
-    expect(await page.evaluate<boolean>(`document.querySelector(".ld-detail-sentence") === null`)).toBe(true);
-  });
+  test("UX4, UX7: phone renders listBar, sections, phoneFooter, cross-section row indices, and default head with omitted sentence", async () => {
+    await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await page!.go(`${origin}/?mode=custom`);
+    expect(
+      await page!.until(
+        `document.querySelector(".ld-phone-list-pane .demo-list-bar") !== null && document.querySelectorAll(".ld-list-section").length === 2 && document.querySelector(".ld-phone-list-pane .demo-phone-footer") !== null`,
+      ),
+    ).toBe(true);
+
+    // Cross-section keyboard move on phone proves row indices count continuously across sections (not reset per section).
+    await page!.evaluate(`document.querySelector('[data-entry-id="a2"]').focus()`);
+    await page!.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))`);
+    expect(await page!.until(`document.activeElement?.getAttribute("data-entry-id") === "b1"`)).toBe(true);
+    await page!.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }))`);
+    expect(await page!.until(`document.activeElement?.getAttribute("data-entry-id") === "a2"`)).toBe(true);
+
+    await page!.evaluate(`document.querySelector('[data-entry-id="b1"]').click()`);
+    expect(await page!.until(`document.querySelector(".ld-phone-detail-pane .custom-head")?.textContent?.trim() === "Custom: Beta One"`)).toBe(true);
+
+    // mode=default exercises the default phone detail head branch: omitted sentence renders no empty element.
+    await page!.go(`${origin}/?mode=default`);
+    expect(await page!.until(`document.querySelector('[data-entry-id="b1"]') !== null`)).toBe(true);
+    await page!.evaluate(`document.querySelector('[data-entry-id="b1"]').click()`);
+    expect(await page!.until(`document.querySelector(".ld-phone-detail-pane") !== null`)).toBe(true);
+    expect(await page!.evaluate<string>(`document.querySelector(".top-bar-title")?.textContent?.trim() ?? ""`)).toBe("Beta One");
+    expect(await page!.evaluate<boolean>(`document.querySelector(".ld-phone-detail-pane .ld-detail-sentence") === null`)).toBe(true);
+  }, 30_000);
 });
