@@ -106,6 +106,7 @@ export function AtomsFoot() {
       {toast !== null ? (
         <UndoToast
           text={toast.text}
+          spoken={toast.spoken}
           phone={!wide}
           onAction={() => void executeUndoBin()}
           onPause={pauseBinToast}

@@ -51,6 +51,13 @@ function collectScrolledIntoDelta(delta: number): Element[] {
   return out;
 }
 
+/** Releases any held bottom room immediately (e.g. when a view switches in place without a visit change). */
+export function releaseHeldFootRoom(): void {
+  if (appliedPx === targetPx && heldElements.length === 0) return;
+  detachListeners();
+  applyRoom(targetPx);
+}
+
 /** Updates reserved bottom foot clearance in pixels without shifting rows under a scrolled view. */
 export function setFootRoom(nextPx: number): void {
   const clamped = Math.max(0, Math.ceil(nextPx));
@@ -69,8 +76,12 @@ export function setFootRoom(nextPx: number): void {
   }
   heldElements = found;
   if (unsubScroll === null) {
-    const onScroll = () => {
+    const onScroll = (ev: Event) => {
       const remaining = appliedPx - targetPx;
+      const scrolled = ev.target === document ? document.scrollingElement : ev.target instanceof Element ? ev.target : null;
+      if (scrolled !== null && elementScrolledIntoRoom(scrolled, remaining) && !heldElements.includes(scrolled)) {
+        heldElements.push(scrolled);
+      }
       heldElements = heldElements.filter(el => elementScrolledIntoRoom(el, remaining));
       if (heldElements.length === 0) {
         detachListeners();

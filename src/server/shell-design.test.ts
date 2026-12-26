@@ -364,4 +364,20 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
     }
     expect(errors).toEqual([]);
   });
+
+  test("UX2 built-in editor selects 0.9375rem by fine pointer and hover without a width condition", () => {
+    for (const rel of ["apps/editor/theme.ts", "apps/editor/styles.ts", "apps/editor/edit.ts"]) {
+      const text = readFileSync(join(ROOT, rel), "utf8");
+      const matches = [...text.matchAll(/@media\s+([^{]+)\{([\s\S]*?)\n\}/g)];
+      const fineBlocks = matches.filter(m => m[1]!.includes("(hover: hover)") && m[1]!.includes("(pointer: fine)"));
+      expect(fineBlocks.length, rel).toBeGreaterThanOrEqual(1);
+      for (const block of fineBlocks) {
+        expect(block[1]!, rel).not.toMatch(/width/i);
+      }
+      expect(
+        fineBlocks.some(block => /font-size:\s*0\.9375rem\s*;/.test(block[2]!)),
+        `${rel} fine-pointer @media block sets font-size: 0.9375rem`,
+      ).toBe(true);
+    }
+  });
 });

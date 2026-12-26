@@ -43,18 +43,21 @@ export function Foot({
 
 export function UndoToast({
   text,
+  spoken,
   actionLabel = "Undo",
   phone = false,
   onAction,
   onPause,
 }: {
   text: string;
+  spoken?: string;
   actionLabel?: string;
   phone?: boolean;
   onAction: () => void;
   onPause?: (paused: boolean) => void;
 }) {
   const cls = `bin-toast${phone ? " phone" : ""}`;
+  const hasSeparateSpoken = spoken !== undefined && spoken !== text;
   return (
     <div
       class={cls}
@@ -65,9 +68,10 @@ export function UndoToast({
       onFocusIn={onPause ? () => onPause(true) : undefined}
       onFocusOut={onPause ? () => onPause(false) : undefined}
     >
-      <span class="bin-toast-text">
+      <span class="bin-toast-text" aria-hidden={hasSeparateSpoken ? "true" : undefined}>
         <bdi dir="auto">{text}</bdi>
       </span>
+      {hasSeparateSpoken ? <span class="visually-hidden">{spoken}</span> : null}
       <button type="button" class="bin-toast-undo" onClick={onAction}>
         {actionLabel}
       </button>

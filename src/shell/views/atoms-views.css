@@ -199,6 +199,7 @@
 .atoms-phone-list {
   flex: 1;
   background: var(--pane);
+  padding-bottom: var(--foot-height, 0rem);
 }
 .phone-folder-title {
   margin: 0;
@@ -209,7 +210,7 @@
   overflow-wrap: anywhere;
 }
 .phone-vlist {
-  padding-bottom: calc(var(--space-6) + var(--foot-height, 0rem));
+  padding-bottom: var(--space-6);
 }
 .phone-atom-row {
   position: relative;

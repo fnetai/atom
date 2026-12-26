@@ -14,7 +14,7 @@ import { archive } from "./registry/files/testing";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, shellReady, typeInFrame, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, shellReady, typeInFrame, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 5b: CI has no Chrome to check Atoms actions & Bin with");
@@ -1706,13 +1706,33 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       })()`);
       expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
       expect(await page!.until(`document.querySelector('.bin-toast-text') !== null`)).toBe(true);
-      const toastInfo = await page!.evaluate<{ text: string; lineClamp: string }>(`({
+      const toastInfo = await page!.evaluate<{ text: string; ariaHidden: string | null; spoken: string }>(`({
         text: document.querySelector('.bin-toast-text').textContent ?? "",
-        lineClamp: getComputedStyle(document.querySelector('.bin-toast-text')).webkitLineClamp,
+        ariaHidden: document.querySelector('.bin-toast-text').getAttribute("aria-hidden"),
+        spoken: document.querySelector('.bin-toast .visually-hidden')?.textContent ?? "",
       })`);
       expect(toastInfo.text).toContain("…");
       expect(toastInfo.text).toContain("2026.md\u2069 moved to the Bin.");
-      expect(toastInfo.lineClamp).toBe("3");
+      expect(toastInfo.ariaHidden).toBe("true");
+      expect(toastInfo.spoken).toContain(longName);
+      expect(toastInfo.spoken).toContain("moved to the Bin.");
+
+      // Phone at 100% and 200% text: full shortened toast text fits with zero clipping.
+      await setEnv(390, 844, true);
+      try {
+        for (const rootSize of ["", "32px"]) {
+          await page!.evaluate(`document.documentElement.style.fontSize = ${JSON.stringify(rootSize)}`);
+          await nextFrames(page!, 3);
+          const fit = await page!.evaluate<{ scrollH: number; clientH: number }>(`(() => {
+            const el = document.querySelector('.bin-toast-text');
+            return { scrollH: el.scrollHeight, clientH: el.clientHeight };
+          })()`);
+          expect(fit.scrollH).toBeLessThanOrEqual(fit.clientH + 1);
+        }
+      } finally {
+        await page!.evaluate(`document.documentElement.style.fontSize = ""`);
+        await setEnv(1280, 800, false);
+      }
 
       // 2. Columns inspector clears the floating foot (switch view in place so Undo toast stays open).
       expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
@@ -1756,39 +1776,202 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     });
   }, 60_000);
 
-  test("MK8: opening the menu for a page-2 atom reached by direct address keeps the menu open", async () => {
-    const user = await makeLiveUser("page2-menu");
+  test("MK7, MK8: phone first-level Bin clears the floating foot when scrolled to end with Undo toast up", async () => {
+    const user = await makeLiveUser("phone-first-level-foot");
+    const rootDir = (await apiAs(user.token, "GET", "/api/v1/me")).body!.directory as Id;
+    await atom!.kernel.transaction(async tx => {
+      for (let i = 0; i < 25; i++) {
+        await tx.create({
+          parent_id: rootDir,
+          doc: { name: `First-${String(i).padStart(2, "0")}.txt`, type: "atom.file.text", text: "x" },
+        }, user.id);
+      }
+    });
+    await signInAs(user.token);
+    await setEnv(390, 844, true);
+    try {
+      await page!.go(`${origin}/atoms`);
+      expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 10 && document.querySelector('[data-bin-nav]') !== null`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.phone-row-wrap .phone-row-dots')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open]') !== null`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('dialog.atom-phone-sheet button')].find(b => b.textContent?.includes("Move to Bin"))`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.shell-foot') !== null && document.querySelector('.bin-toast') !== null`)).toBe(true);
+      await nextFrames(page!, 3);
+      await page!.evaluate(`window.scrollTo(0, document.documentElement.scrollHeight)`);
+      await nextFrames(page!, 3);
+      const geo = await page!.evaluate<{ binBottom: number; footTop: number }>(`(() => {
+        const bin = document.querySelector('[data-bin-nav]').getBoundingClientRect();
+        const foot = document.querySelector('.shell-foot').getBoundingClientRect();
+        return { binBottom: bin.bottom, footTop: foot.top };
+      })()`);
+      expect(geo.binBottom).toBeLessThanOrEqual(geo.footTop + 1);
+    } finally {
+      await apiAs(user.token, "DELETE", "/api/v1/me/bin").catch(() => {});
+      await setEnv(1280, 800, false);
+    }
+  }, 45_000);
+
+  test("MK7, MK8: a second pane scrolled into held foot room stays put when the first scrolls up, and view switch or navigation clears the hold", async () => {
+    const user = await makeLiveUser("foot-two-panes-release");
     await withWorkFolder({ owner: user }, async w => {
-      let page2Id!: Id;
       await atom!.kernel.transaction(async tx => {
-        for (let i = 0; i < 120; i++) {
-          const made = await tx.create({
+        for (let i = 0; i < 35; i++) {
+          await tx.create({
             parent_id: w.work,
-            doc: { name: `P${String(i).padStart(3, "0")}.txt`, type: "atom.file.text", text: `item ${i}` },
+            doc: { name: `Col-${String(i).padStart(2, "0")}.txt`, type: "atom.file.text", text: "x" },
           }, user.id);
-          if (i === 115) page2Id = made.id;
         }
       });
       await signInAs(user.token);
+      await setEnv(1280, 560, false);
+      try {
+        expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "columns", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+        await page!.go(`${origin}/atoms/${w.work}`);
+        expect(await page!.until(`document.querySelectorAll('.column').length >= 1 && document.querySelector('.inspector-pane') !== null && document.querySelectorAll('.col-row').length >= 10`)).toBe(true);
+
+        // Expand inspector "More" so the inspector pane overflows and scrolls at 1280x560.
+        await clickWhen(page!, `[...document.querySelectorAll('.inspector-pane button, .inspector-pane summary')].find(el => el.textContent?.trim() === "More")`);
+        await nextFrames(page!, 2);
+        const inspCanScroll = await page!.evaluate<boolean>(`(() => { const i = document.querySelector('.inspector-pane'); return i.scrollHeight > i.clientHeight; })()`);
+        expect(inspCanScroll).toBe(true);
+
+        // Bin Col-00.txt so Undo toast appears.
+        await page!.evaluate(`(() => {
+          const row = [...document.querySelectorAll('.col-row')].find(r => r.textContent?.includes("Col-00.txt"));
+          const rc = row.getBoundingClientRect();
+          row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 40, clientY: rc.top + 12 }));
+        })()`);
+        expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.bin-toast') !== null`)).toBe(true);
+
+        // Scroll column to bottom and wait for real 10 s toast expiry -> room stays held.
+        await page!.evaluate(`(() => { const c = [...document.querySelectorAll('.column')].at(-1); c.scrollTop = c.scrollHeight; })()`);
+        const expireDeadline = Date.now() + 13_000;
+        let toastGone = false;
+        while (Date.now() < expireDeadline) {
+          if (await page!.evaluate<boolean>(`document.querySelector('.bin-toast') === null`)) {
+            toastGone = true;
+            break;
+          }
+          // timer-wait: wait for real 10 s Undo toast timer to expire
+          await Bun.sleep(100);
+        }
+        expect(toastGone).toBe(true);
+        const heldH = await page!.evaluate<string>(`document.documentElement.style.getPropertyValue("--foot-height")`);
+        expect(parseInt(heldH, 10)).toBeGreaterThan(0);
+
+        // Now scroll the SECOND pane (inspector) into the held room.
+        await page!.evaluate(`(() => { const i = document.querySelector('.inspector-pane'); i.scrollTop = i.scrollHeight; })()`);
+        await nextFrames(page!, 2);
+        const inspBefore = await page!.evaluate<number>(`(() => {
+          const i = document.querySelector('.inspector-pane');
+          return i.lastElementChild ? i.lastElementChild.getBoundingClientRect().bottom : i.getBoundingClientRect().bottom;
+        })()`);
+
+        // Scroll the FIRST pane (column) back to top: room must stay held because the inspector is still in it.
+        await page!.evaluate(`(() => { const c = [...document.querySelectorAll('.column')].at(-1); c.scrollTop = 0; })()`);
+        await nextFrames(page!, 3);
+        const stillHeld = await page!.evaluate<{ footH: string; inspAfter: number }>(`(() => {
+          const i = document.querySelector('.inspector-pane');
+          return {
+            footH: document.documentElement.style.getPropertyValue("--foot-height"),
+            inspAfter: i.lastElementChild ? i.lastElementChild.getBoundingClientRect().bottom : i.getBoundingClientRect().bottom,
+          };
+        })()`);
+        expect(stillHeld.footH).toBe(heldH);
+        expect(Math.abs(stillHeld.inspAfter - inspBefore)).toBeLessThanOrEqual(1);
+
+        // Switching view in place releases the held room immediately.
+        expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
+        expect(await page!.until(`document.documentElement.style.getPropertyValue("--foot-height") === ""`)).toBe(true);
+
+        // Hold room again in Tiles, then navigate to another place (visit change) -> room clears immediately.
+        expect(await page!.until(`document.querySelectorAll('.atom-tile').length >= 1`)).toBe(true);
+        await page!.evaluate(`(() => {
+          const t = [...document.querySelectorAll('.atom-tile')][0];
+          const rc = t.getBoundingClientRect();
+          t.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 40, clientY: rc.top + 20 }));
+        })()`);
+        expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.bin-toast') !== null`)).toBe(true);
+        await page!.evaluate(`(() => { const p = document.querySelector('.atoms-tiles-pane'); p.scrollTop = p.scrollHeight; })()`);
+        const expire2 = Date.now() + 13_000;
+        let toastGone2 = false;
+        while (Date.now() < expire2) {
+          if (await page!.evaluate<boolean>(`document.querySelector('.bin-toast') === null`)) {
+            toastGone2 = true;
+            break;
+          }
+          // timer-wait: wait for real 10 s Undo toast timer to expire
+          await Bun.sleep(100);
+        }
+        expect(toastGone2).toBe(true);
+        expect(parseInt(await page!.evaluate<string>(`document.documentElement.style.getPropertyValue("--foot-height")`), 10)).toBeGreaterThan(0);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('.side-bar a, .side-bar button')].find(el => el.getAttribute("aria-label") === "Home" || el.textContent?.trim() === "Home")`)).toBe(true);
+        expect(await page!.until(`document.documentElement.style.getPropertyValue("--foot-height") === ""`)).toBe(true);
+      } finally {
+        await setEnv(1280, 800, false);
+      }
+    });
+  }, 60_000);
+
+  test("MK8: menu closes when its parent folder is deleted remotely, and stays open when target leaves page 1 of a paginated list", async () => {
+    const user = await makeLiveUser("menu-parent-and-paged");
+    await withWorkFolder({ owner: user }, async w => {
+      // 1. Parent folder deleted while a child's menu is open -> menu closes.
+      const sub = (await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "ParentSub", type: "atom.folder" } })).body!.id as Id;
+      await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: sub, doc: { name: "Inside.txt", type: "atom.file.text", text: "inside" } });
+
+      // 2. Folder with 115 items so page 1 has entry.next !== null (keep scrollTop at 0 so page 2 never loads).
+      const big = (await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "BigPaged", type: "atom.folder" } })).body!.id as Id;
+      let item0Id!: Id;
+      await atom!.kernel.transaction(async tx => {
+        for (let i = 0; i < 115; i++) {
+          const made = await tx.create({
+            parent_id: big,
+            doc: { name: `Item ${String(i).padStart(3, "0")}.txt`, type: "atom.file.text", text: `item ${i}` },
+          }, user.id);
+          if (i === 0) item0Id = made.id;
+        }
+      });
+
+      await signInAs(user.token);
       await setEnv(1280, 800, false);
-      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
 
-      // Direct address to a file on page 2 (not in page 1's loaded 100 children), then switch to Explorer.
-      await page!.go(`${origin}/atoms/${page2Id}`);
-      expect(await page!.until(`document.querySelector('.explorer-title')?.textContent?.includes("P115.txt") === true`)).toBe(true);
-      expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
-      expect(await page!.until(`document.querySelector('.explorer-tree') !== null && document.querySelectorAll('.tree-row').length >= 10`)).toBe(true);
-
-      // Scroll tree to load page 2 so P115.txt renders, then open its "…" menu and confirm it stays open.
-      await page!.evaluate(`(() => { const t = document.querySelector('.explorer-tree'); t.scrollTop = t.scrollHeight; })()`);
-      expect(await page!.until(`document.querySelector('[data-tree-id="${page2Id}"]') !== null`)).toBe(true);
+      // Part 1: parent deleted while point-anchored menu open.
+      await page!.go(`${origin}/atoms/${sub}`);
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Inside.txt"))`)).toBe(true);
       await page!.evaluate(`(() => {
-        const row = document.querySelector('[data-tree-id="${page2Id}"]');
-        row.querySelector('.row-dots-btn').click();
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Inside.txt"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 60, clientY: rc.top + 12 }));
       })()`);
       expect(await page!.until(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
-      // timer-wait: confirm menu stays open after settle frames without falsely closing
-      await Bun.sleep(150);
+      expect((await apiAs(user.token, "DELETE", `/api/v1/atoms/${sub}?bin=required`)).status).toBe(200);
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+
+      // Part 2: paginated list (entry.next !== null): open point-anchored menu on Item 000.txt, rename it to Z-page2.txt so it leaves page 1.
+      await page!.go(`${origin}/atoms/${big}`);
+      expect(await page!.until(`document.querySelector('[data-list-id="${item0Id}"]') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = document.querySelector('[data-list-id="${item0Id}"]');
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 60, clientY: rc.top + 12 }));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
+      const got = await apiAs(user.token, "GET", `/api/v1/atoms/${item0Id}`);
+      expect(got.status).toBe(200);
+      const rev = got.body!.revision as number;
+      const renamed = await apiAs(user.token, "PATCH", `/api/v1/atoms/${item0Id}`, {
+        doc: { ...(got.body!.doc as Record<string, unknown>), name: "Z-page2.txt" },
+        revision: rev,
+      });
+      expect(renamed.status).toBe(200);
+      // Confirm live refresh dropped Item 000.txt off page 1 (or updated list) while menu stays open because entry.next !== null.
+      expect(await page!.until(`document.querySelector('[data-list-id="${item0Id}"]') === null`)).toBe(true);
+      // timer-wait: confirm menu remains open after settle frames when entry.next !== null
+      await Bun.sleep(200);
       expect(await page!.evaluate<boolean>(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
     });
   }, 45_000);

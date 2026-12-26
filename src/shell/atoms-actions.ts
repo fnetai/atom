@@ -235,8 +235,12 @@ function showBinToast(entries: ReadonlyArray<{ binId: string; name: string; pare
     entries.length === 1
       ? `${asShown(shortenToastName(entries[0]!.name))} moved to the Bin.`
       : `${entries.length} items moved to the Bin.`;
-  binToast.value = { text, entries, seq: ++binToastSeq };
-  announce(text);
+  const spoken =
+    entries.length === 1
+      ? `${asShown(entries[0]!.name)} moved to the Bin.`
+      : text;
+  binToast.value = { text, spoken, entries, seq: ++binToastSeq };
+  announce(spoken);
   scheduleBinToastDismiss();
 }
 

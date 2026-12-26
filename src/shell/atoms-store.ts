@@ -29,6 +29,7 @@ import {
   showNonFileOpening,
 } from "./opening";
 import { scrolled } from "./panes";
+import { releaseHeldFootRoom } from "./ui/foot-room";
 import { atomsOrder, atomsView, setAtomsOrder, setAtomsView, showSystemAtoms, type AtomsOrder, type AtomsViewMode } from "./prefs";
 import {
   atomsBin,
@@ -757,6 +758,7 @@ export function changeOrder(by: AtomsOrder["by"]): void {
 /** Switches the active wide/tablet view while keeping place, choice, expanded folders, and order intact. */
 export function switchAtomsView(next: AtomsViewMode, opts?: { focusViewBtn?: boolean }): void {
   if (!atomsWide.value) return;
+  releaseHeldFootRoom();
   if (atomsOpen.value) {
     // Leaving the Open surface when explicitly choosing another view restores the folder surface cleanly.
     atomsOpen.value = false;
