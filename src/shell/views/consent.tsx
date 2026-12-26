@@ -3,7 +3,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { nameOf } from "../names";
-import { abandonPendingKeeps, cancelOpenings, openIn } from "../opening";
+import { abandonPendingKeeps, openIn, refuseOpening } from "../opening";
 import { asking, me, type App, type AtomSeen, type OpenMode } from "../state";
 import { Banner, Button, InfoIcon } from "../ui/components";
 import { Sheet } from "../ui/sheet";
@@ -88,7 +88,7 @@ export function Consent({
 
   const close = () => {
     attemptRef.current++;
-    if (busyRef.current) cancelOpenings();
+    if (busyRef.current) refuseOpening();
     abandonPendingKeeps(app.id);
     busyRef.current = false;
     asking.value = null;

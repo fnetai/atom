@@ -9,7 +9,7 @@ import { firstLevel, levels, mineOnly } from "./first-level";
 import { sameAtom, scheduleRefresh } from "./live";
 import { mergeWay, nearestSurviving, refreshWay } from "./live-sync";
 import { nameOf } from "./names";
-import { asking, atomsStoreHooks, changedWhileReading, closeShownFrameImmediate, deletedWhileEditing, me, nextAskingRev, notice, opened, place, way, type App, type AtomSeen } from "./state";
+import { asking, atomsStoreHooks, changedWhileReading, closeShownFrameImmediate, deletedWhileEditing, me, nextAskingRev, notice, notifyDrawnClosedIfLoaded, opened, place, way, type App, type AtomSeen } from "./state";
 import { asWords } from "./wording";
 import { appGone, VIEW_GONE } from "./common-words";
 
@@ -61,6 +61,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
         }
         closeShownFrameImmediate();
         opened.value = null;
+        notifyDrawnClosedIfLoaded();
         changedWhileReading.value = null;
         atomsStoreHooks.onEmbeddedGone?.(still.atom);
         return;
@@ -69,6 +70,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
       const prevAncestors = way.value.slice(0, -1);
       closeShownFrameImmediate();
       opened.value = null;
+      notifyDrawnClosedIfLoaded();
       const res = await nearestSurviving(prevAncestors, who);
       if (me.value?.id !== who) return;
       if (res === "unreachable") {
@@ -115,6 +117,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
           if (still.embedded === true) {
             closeShownFrameImmediate();
             opened.value = null;
+            notifyDrawnClosedIfLoaded();
             changedWhileReading.value = null;
             atomsStoreHooks.onEmbeddedAppRevoked?.(freshAtom, msg);
             return;

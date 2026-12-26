@@ -68,11 +68,22 @@ function within<T>(promise: Promise<T>, what: string): Promise<T> {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
+/** Parses optional `ATOM_CPU_RATE` (1..20) for local Chrome slowdown runs; throws on invalid values. */
+export function parseCpuRate(raw: string | undefined): number | null {
+  if (raw === undefined || raw.trim() === "") return null;
+  const rate = Number(raw.trim());
+  if (!Number.isFinite(rate) || rate < 1 || rate > 20) {
+    throw new Error(`ATOM_CPU_RATE must be a number from 1 to 20 (got ${JSON.stringify(raw)})`);
+  }
+  return rate;
+}
+
 /**
  * Starts a Chrome with no window and opens a page in it. When it cannot, it says why (with what
  * Chrome wrote) and leaves neither a Chrome running nor its profile behind.
  */
 export async function openChrome(chrome: string): Promise<Page> {
+  const cpuRate = parseCpuRate(process.env.ATOM_CPU_RATE);
   const profile = mkdtempSync(join(tmpdir(), "atom-chrome-"));
   const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars"];
   // Avoid macOS "Keychain Not Found" dialogs when tests run under a throwaway HOME.
@@ -187,6 +198,9 @@ export async function openChrome(chrome: string): Promise<Page> {
     await send("Page.enable");
     await send("Runtime.enable");
     await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    if (cpuRate !== null && cpuRate > 1) {
+      await send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
+    }
     const evaluate = async <T>(expression: string): Promise<T> => {
       const answer = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
       if (answer.exceptionDetails) throw new Error(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text);

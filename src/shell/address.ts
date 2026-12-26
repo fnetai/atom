@@ -11,7 +11,7 @@ import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { atomsWide, sideBar } from "./ui/layout";
-import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, inspecting, looking, me, nameHooks, notice, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
+import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, inspecting, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 import { chunkFailureMessage, classifyChunkFailure } from "./stale-build";
 
@@ -355,20 +355,27 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
       // SH8, SH10: only keep an embedded frame alive when the destination still renders that
       // embedded surface (entering Open/PhoneRead, or staying in Explorer on the same atom).
       // Never retain a standalone `.app-view` (`embedded !== true`) when stepping back to a step without `app`.
-      const keepEmbedded =
-        opened.value?.embedded === true &&
+      const inEmbeddedStep =
         view?.place === "atoms" &&
         step.about !== true &&
         step.inside !== true &&
         !leavingOpen &&
-        (step.open === true || (embeddedExplorerActive.value && step.chosen === opened.value.atom.id));
+        (step.open === true || embeddedExplorerActive.value);
+      const keepEmbedded =
+        opened.value?.embedded === true &&
+        inEmbeddedStep &&
+        (step.open === true || step.chosen === opened.value.atom.id);
       if (!keepEmbedded) {
-        cancelOpeningsIfLoaded();
+        if (!(inEmbeddedStep && opened.value === null)) {
+          cancelOpeningsIfLoaded();
+        }
         opened.value = null;
+        notifyDrawnClosedIfLoaded();
         changedWhileReading.value = null;
       }
     } else {
       opened.value = null;
+      notifyDrawnClosedIfLoaded();
       changedWhileReading.value = null;
     }
   }

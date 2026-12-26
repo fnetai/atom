@@ -9,7 +9,7 @@ import { firstLevel, levels, mineOnly } from "./first-level";
 import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
 import { atomsWide } from "./ui/layout";
-import { activity, activityTitle, asking, atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, opened, seeking, site, way, type AtomSeen } from "./state";
+import { activity, activityTitle, asking, atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, notifyDrawnClosedIfLoaded, opened, seeking, site, way, type AtomSeen } from "./state";
 import { ASK_LINK_GONE, LINK_GONE, said } from "./words";
 
 /**
@@ -245,6 +245,7 @@ export function stepUpFromGone(target: View, gone: string | readonly string[], m
   looking.value = false;
   closeShownFrameImmediate();
   opened.value = null;
+  notifyDrawnClosedIfLoaded();
   changedWhileReading.value = null;
   asking.value = null;
   if (target.place === "sites") {
@@ -294,6 +295,7 @@ export function leaveRevokedApp(atom: AtomSeen, message: string): void {
   const prev = _nav.trail.get(nowPos - 1);
   closeShownFrameImmediate();
   opened.value = null;
+  notifyDrawnClosedIfLoaded();
   inspecting.value = false;
   looking.value = false;
   if (now.app !== undefined && prev !== undefined && prev.path === atomAddress && !prev.stepped) {

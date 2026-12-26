@@ -1,0 +1,749 @@
+// SH10, SH13, UX11, SC1: single pure owner for all opening decisions.
+// Knows no fetch, no timer, no signal, and no DOM: takes the current state and an event,
+// and returns the next state together with the effects the shell must carry out.
+//
+// Precedence across the five opening sources:
+// - `open-in` (Open / Open with / Allow): press of the person. Replaces walk, live-reload,
+//   explicit-mode, reopen, and an older open-in. A walk for the same atom is held and
+//   replayed if open-in ends without opening while the content view is showing that atom.
+// - `explicit-mode` (Edit / Done / Continue / Show / Open again): press of the person.
+//   Replaces walk, live-reload, explicit-mode, reopen, and open-in.
+// - `reopen` (history forward / reload at an app step): navigation by the person. Starts
+//   in the `apps` lookup phase, replaces all other sources, and accepts only the app named
+//   by the history step.
+// - `walk` (Explorer / Open / PhoneRead automatic preview): replaces only another walk or
+//   live-reload.
+// - `live-reload` (background refresh of an uninteracted embedded reading frame): starts
+//   only when idle on an uninteracted embedded read frame for the currently chosen atom.
+//   Replaced by any other source or by frame interaction.
+//
+// `seq` only ever increases, including across cancel, refuse, close, and sign-out, so a late
+// answer from an earlier request can never match a later one.
+
+export type OwnerOpenMode = "read" | "edit";
+export type OpeningKind = "walk" | "explicit-mode" | "open-in" | "live-reload" | "reopen";
+export type OpeningPhase = "rest" | "apps" | "open";
+export type SettleOutcome = "opened" | "asked" | "failed" | "no-app" | "replaced";
+
+export type OpeningPaneState =
+  | { kind: "idle" }
+  | { kind: "waiting"; atomId: string }
+  | { kind: "app"; atomId: string; appId: string }
+  | { kind: "folder"; atomId: string }
+  | { kind: "no-app"; atomId: string }
+  | { kind: "unconsented"; atomId: string; appId: string }
+  | { kind: "failed"; atomId: string; message: string };
+
+export interface ActiveOpening {
+  seq: number;
+  kind: OpeningKind;
+  phase: OpeningPhase;
+  atomId: string;
+  appId: string | null;
+  mode: OwnerOpenMode;
+  embedded: boolean;
+}
+
+export interface DrawnFrame {
+  frame: string;
+  atomId: string;
+  appId: string;
+  mode: OwnerOpenMode;
+  embedded: boolean;
+}
+
+export interface HeldWalk {
+  atomId: string;
+  immediate: boolean;
+}
+
+export interface OpeningState {
+  seq: number;
+  signedIn: boolean;
+  showingContent: boolean;
+  chosenAtomId: string | null;
+  current: ActiveOpening | null;
+  heldWalk: HeldWalk | null;
+  drawn: DrawnFrame | null;
+  pane: OpeningPaneState;
+  frameInteracted: boolean;
+  restTimerSeq: number | null;
+  waitTimerSeq: number | null;
+}
+
+export type OpenOutcome =
+  | { kind: "opened"; frame: string; appId: string; mode?: OwnerOpenMode }
+  | { kind: "unconsented"; appId: string }
+  | { kind: "failed"; message: string }
+  | { kind: "stale" };
+
+export type OpeningEvent =
+  | { type: "sign-in" }
+  | { type: "sign-out" }
+  | { type: "set-view"; showingContent: boolean }
+  | { type: "choose-atom"; atomId: string | null }
+  | { type: "show-non-file"; atomId: string; paneKind: "folder" | "no-app" }
+  | { type: "request-walk"; atomId: string; immediate: boolean }
+  | { type: "request-explicit-mode"; atomId: string; appId: string | null; mode: OwnerOpenMode }
+  | { type: "request-open-in"; atomId: string; appId: string; mode: OwnerOpenMode }
+  | { type: "request-reopen"; atomId: string; appId: string }
+  | { type: "request-live-reload"; atomId: string; appId: string }
+  | { type: "frame-interacted" }
+  | { type: "rest-timer-fired"; seq: number }
+  | { type: "wait-timer-fired"; seq: number }
+  | { type: "apps-answered"; seq: number; appId: string | null }
+  | { type: "open-answered"; seq: number; outcome: OpenOutcome }
+  | { type: "refuse" }
+  | { type: "cancel" }
+  | { type: "close-opened" }
+  | { type: "drawn-closed" };
+
+export type OpeningEffect =
+  | { type: "timer"; which: "rest" | "wait"; seq: number | null; ms?: number }
+  | { type: "lookup-apps"; seq: number; atomId: string }
+  | { type: "start-open"; seq: number; kind: OpeningKind; atomId: string; appId: string; mode: OwnerOpenMode; embedded: boolean }
+  | { type: "draw-frame"; seq: number; frame: string; atomId: string; appId: string; mode: OwnerOpenMode; embedded: boolean }
+  | { type: "end-frame"; frame: string; reason: "stale" | "replaced" | "closed"; atomId?: string; mode?: OwnerOpenMode }
+  | { type: "settled"; kind: OpeningKind; seq: number; atomId: string; outcome: SettleOutcome; message?: string }
+  | { type: "pane-changed"; pane: OpeningPaneState };
+
+export const OPENING_REST_MS = 60;
+export const OPENING_WAIT_MS = 100;
+
+const IDLE_PANE: OpeningPaneState = { kind: "idle" };
+
+export function initialOpeningState(): OpeningState {
+  return {
+    seq: 0,
+    signedIn: false,
+    showingContent: false,
+    chosenAtomId: null,
+    current: null,
+    heldWalk: null,
+    drawn: null,
+    pane: IDLE_PANE,
+    frameInteracted: false,
+    restTimerSeq: null,
+    waitTimerSeq: null,
+  };
+}
+
+interface Context {
+  state: OpeningState;
+  effects: OpeningEffect[];
+}
+
+function samePane(a: OpeningPaneState, b: OpeningPaneState): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case "idle":
+      return true;
+    case "waiting":
+      return b.kind === "waiting" && a.atomId === b.atomId;
+    case "app":
+      return b.kind === "app" && a.atomId === b.atomId && a.appId === b.appId;
+    case "folder":
+      return b.kind === "folder" && a.atomId === b.atomId;
+    case "no-app":
+      return b.kind === "no-app" && a.atomId === b.atomId;
+    case "unconsented":
+      return b.kind === "unconsented" && a.atomId === b.atomId && a.appId === b.appId;
+    case "failed":
+      return b.kind === "failed" && a.atomId === b.atomId && a.message === b.message;
+  }
+}
+
+function isPaneSettledFor(pane: OpeningPaneState, atomId: string): boolean {
+  return pane.kind !== "idle" && pane.kind !== "waiting" && pane.atomId === atomId;
+}
+
+function isUserPress(kind: OpeningKind): boolean {
+  return kind === "open-in" || kind === "explicit-mode" || kind === "reopen";
+}
+
+function isEmbeddedStale(state: OpeningState, active: ActiveOpening): boolean {
+  if (!active.embedded) return false;
+  if (!state.showingContent) return true;
+  return state.chosenAtomId !== null && state.chosenAtomId !== active.atomId;
+}
+
+function setPane(ctx: Context, next: OpeningPaneState): void {
+  if (samePane(ctx.state.pane, next)) return;
+  ctx.state.pane = next;
+  ctx.effects.push({ type: "pane-changed", pane: next });
+}
+
+function clearWaitingPane(ctx: Context): void {
+  if (ctx.state.pane.kind === "waiting") {
+    setPane(ctx, IDLE_PANE);
+  }
+}
+
+function clearContentPane(ctx: Context): void {
+  if (ctx.state.pane.kind === "waiting" || ctx.state.pane.kind === "app") {
+    setPane(ctx, IDLE_PANE);
+  }
+}
+
+function setTimer(ctx: Context, which: "rest" | "wait", seq: number | null, ms?: number): void {
+  const key = which === "rest" ? "restTimerSeq" : "waitTimerSeq";
+  if (seq === null && ctx.state[key] === null) return;
+  ctx.state[key] = seq;
+  if (seq === null) {
+    ctx.effects.push({ type: "timer", which, seq: null });
+  } else {
+    ctx.effects.push({ type: "timer", which, seq, ms });
+  }
+}
+
+function emitSettled(ctx: Context, active: ActiveOpening, outcome: SettleOutcome, message?: string): void {
+  if (active.kind !== "walk" && active.kind !== "explicit-mode" && active.kind !== "open-in") return;
+  if (message !== undefined) {
+    ctx.effects.push({ type: "settled", kind: active.kind, seq: active.seq, atomId: active.atomId, outcome, message });
+  } else {
+    ctx.effects.push({ type: "settled", kind: active.kind, seq: active.seq, atomId: active.atomId, outcome });
+  }
+}
+
+function clearCurrent(ctx: Context, notify = true): void {
+  setTimer(ctx, "rest", null);
+  setTimer(ctx, "wait", null);
+  const active = ctx.state.current;
+  ctx.state.current = null;
+  if (active !== null && notify) {
+    emitSettled(ctx, active, "replaced");
+  }
+}
+
+function closeDrawn(ctx: Context, reason: "closed" | "replaced"): void {
+  const drawn = ctx.state.drawn;
+  if (drawn === null) return;
+  ctx.state.drawn = null;
+  ctx.state.frameInteracted = false;
+  ctx.effects.push({ type: "end-frame", frame: drawn.frame, reason, atomId: drawn.atomId, mode: drawn.mode });
+}
+
+function endStaleFrame(ctx: Context, frame: string): void {
+  ctx.effects.push({ type: "end-frame", frame, reason: "stale" });
+}
+
+function emitStartOpen(ctx: Context, active: ActiveOpening, appId: string): void {
+  const needsWait =
+    (active.kind === "walk" || active.kind === "explicit-mode") &&
+    ctx.state.drawn?.atomId !== active.atomId &&
+    !(active.kind === "walk" && ctx.state.pane.kind === "unconsented" && ctx.state.pane.atomId === active.atomId);
+  if (needsWait) {
+    setTimer(ctx, "wait", active.seq, OPENING_WAIT_MS);
+  }
+  ctx.effects.push({
+    type: "start-open",
+    seq: active.seq,
+    kind: active.kind,
+    atomId: active.atomId,
+    appId,
+    mode: active.mode,
+    embedded: active.embedded,
+  });
+}
+
+function startOpening(
+  ctx: Context,
+  kind: OpeningKind,
+  atomId: string,
+  appId: string | null,
+  mode: OwnerOpenMode,
+  embedded: boolean,
+  phase: OpeningPhase = appId !== null ? "open" : "apps",
+): void {
+  const seq = ++ctx.state.seq;
+  const active: ActiveOpening = { seq, kind, phase, atomId, appId, mode, embedded };
+  ctx.state.current = active;
+  if (phase === "rest") {
+    setTimer(ctx, "rest", seq, OPENING_REST_MS);
+  } else if (phase === "apps") {
+    ctx.effects.push({ type: "lookup-apps", seq, atomId });
+  } else {
+    emitStartOpen(ctx, active, appId!);
+  }
+}
+
+function replayHeldWalk(ctx: Context): void {
+  const { state } = ctx;
+  const held = state.heldWalk;
+  if (held === null) return;
+  state.heldWalk = null;
+  if (!state.signedIn || !state.showingContent) return;
+  if (state.chosenAtomId !== held.atomId) return;
+  if (isPaneSettledFor(state.pane, held.atomId)) return;
+  if (state.current !== null) return;
+  if (state.drawn !== null && state.drawn.embedded && state.drawn.atomId === held.atomId) {
+    setPane(ctx, { kind: "app", atomId: held.atomId, appId: state.drawn.appId });
+    return;
+  }
+  startOpening(ctx, "walk", held.atomId, null, "read", true, held.immediate ? "apps" : "rest");
+}
+
+function onSignIn(ctx: Context): void {
+  ctx.state.signedIn = true;
+}
+
+function onSignOut(ctx: Context): void {
+  // `seq` only ever grows across sign-out so no late answer can match a new session.
+  ctx.state.seq++;
+  ctx.state.signedIn = false;
+  ctx.state.showingContent = false;
+  ctx.state.chosenAtomId = null;
+  ctx.state.heldWalk = null;
+  clearCurrent(ctx);
+  closeDrawn(ctx, "closed");
+  setPane(ctx, IDLE_PANE);
+}
+
+function onSetView(ctx: Context, event: Extract<OpeningEvent, { type: "set-view" }>): void {
+  ctx.state.showingContent = event.showingContent;
+  if (event.showingContent) return;
+  ctx.state.heldWalk = null;
+  if (ctx.state.current !== null && ctx.state.current.embedded) {
+    ctx.state.seq++;
+    clearCurrent(ctx);
+  }
+  if (ctx.state.drawn !== null && ctx.state.drawn.embedded) {
+    closeDrawn(ctx, "closed");
+  }
+  setPane(ctx, IDLE_PANE);
+}
+
+function onChooseAtom(ctx: Context, event: Extract<OpeningEvent, { type: "choose-atom" }>): void {
+  const { state } = ctx;
+  const previousChosen = state.chosenAtomId;
+  state.chosenAtomId = event.atomId;
+  if (state.heldWalk !== null && state.heldWalk.atomId !== event.atomId) {
+    state.heldWalk = null;
+  }
+  const active = state.current;
+  const shouldCancel =
+    active !== null &&
+    active.atomId !== event.atomId &&
+    (event.atomId !== null || active.embedded || previousChosen === active.atomId);
+  if (shouldCancel) {
+    state.seq++;
+    clearCurrent(ctx);
+    replayHeldWalk(ctx);
+    if (state.current === null) {
+      clearWaitingPane(ctx);
+    }
+    return;
+  }
+  if (event.atomId === null && previousChosen !== null) {
+    clearWaitingPane(ctx);
+  }
+}
+
+function onShowNonFile(ctx: Context, event: Extract<OpeningEvent, { type: "show-non-file" }>): void {
+  ctx.state.heldWalk = null;
+  ctx.state.seq++;
+  clearCurrent(ctx);
+  if (ctx.state.drawn !== null && ctx.state.drawn.embedded) {
+    closeDrawn(ctx, "closed");
+  }
+  setPane(ctx, { kind: event.paneKind, atomId: event.atomId });
+}
+
+function onRequestWalk(ctx: Context, event: Extract<OpeningEvent, { type: "request-walk" }>): void {
+  const { state } = ctx;
+  if (!state.signedIn || !state.showingContent || state.chosenAtomId !== event.atomId) return;
+  if (state.heldWalk !== null && state.heldWalk.atomId !== event.atomId) {
+    state.heldWalk = null;
+  }
+  const active = state.current;
+  if (active !== null && isUserPress(active.kind)) {
+    if (active.kind === "open-in") {
+      const alreadyImmediate = state.heldWalk !== null && state.heldWalk.atomId === event.atomId && state.heldWalk.immediate;
+      state.heldWalk = { atomId: event.atomId, immediate: alreadyImmediate || event.immediate };
+    }
+    return;
+  }
+  if (active !== null && active.kind === "walk" && active.atomId === event.atomId) {
+    if (event.immediate && active.phase === "rest") {
+      setTimer(ctx, "rest", null);
+      active.phase = "apps";
+      ctx.effects.push({ type: "lookup-apps", seq: active.seq, atomId: event.atomId });
+    }
+    return;
+  }
+  const drawn = state.drawn;
+  if (drawn !== null && drawn.embedded && drawn.atomId === event.atomId) {
+    if (active === null) {
+      setPane(ctx, { kind: "app", atomId: event.atomId, appId: drawn.appId });
+    }
+    return;
+  }
+  clearCurrent(ctx);
+  startOpening(ctx, "walk", event.atomId, null, "read", true, event.immediate ? "apps" : "rest");
+}
+
+function onRequestExplicitMode(ctx: Context, event: Extract<OpeningEvent, { type: "request-explicit-mode" }>): void {
+  if (!ctx.state.signedIn) return;
+  if (ctx.state.heldWalk !== null && ctx.state.heldWalk.atomId === event.atomId) {
+    ctx.state.heldWalk = null;
+  }
+  clearCurrent(ctx);
+  startOpening(ctx, "explicit-mode", event.atomId, event.appId, event.mode, true);
+}
+
+function onRequestOpenIn(ctx: Context, event: Extract<OpeningEvent, { type: "request-open-in" }>): void {
+  const { state } = ctx;
+  if (!state.signedIn) return;
+  const active = state.current;
+  const replacesChosenView =
+    state.showingContent &&
+    state.chosenAtomId !== null &&
+    active !== null &&
+    (active.kind === "walk" || active.kind === "explicit-mode") &&
+    active.atomId === state.chosenAtomId;
+  if (replacesChosenView) {
+    state.heldWalk = { atomId: state.chosenAtomId!, immediate: true };
+  } else if (state.heldWalk !== null && state.heldWalk.atomId !== state.chosenAtomId) {
+    state.heldWalk = null;
+  }
+  clearCurrent(ctx);
+  startOpening(ctx, "open-in", event.atomId, event.appId, event.mode, false);
+}
+
+function onRequestReopen(ctx: Context, event: Extract<OpeningEvent, { type: "request-reopen" }>): void {
+  const { state } = ctx;
+  if (!state.signedIn) return;
+  if (state.drawn !== null && state.drawn.appId === event.appId && state.drawn.atomId === event.atomId) return;
+  state.heldWalk = null;
+  clearCurrent(ctx);
+  closeDrawn(ctx, "closed");
+  clearContentPane(ctx);
+  startOpening(ctx, "reopen", event.atomId, event.appId, "read", false, "apps");
+}
+
+function onRequestLiveReload(ctx: Context, event: Extract<OpeningEvent, { type: "request-live-reload" }>): void {
+  const { state } = ctx;
+  if (!state.signedIn || !state.showingContent || state.chosenAtomId !== event.atomId) return;
+  if (state.current !== null) return;
+  const drawn = state.drawn;
+  if (drawn === null || !drawn.embedded || drawn.mode !== "read") return;
+  if (drawn.atomId !== event.atomId || state.frameInteracted) return;
+  startOpening(ctx, "live-reload", event.atomId, event.appId, "read", true);
+}
+
+function onFrameInteracted(ctx: Context): void {
+  ctx.state.frameInteracted = true;
+  if (ctx.state.current !== null && ctx.state.current.kind === "live-reload") {
+    ctx.state.seq++;
+    clearCurrent(ctx);
+  }
+}
+
+function onRestTimerFired(ctx: Context, event: Extract<OpeningEvent, { type: "rest-timer-fired" }>): void {
+  const { state } = ctx;
+  if (state.restTimerSeq === event.seq) {
+    state.restTimerSeq = null;
+  }
+  const active = state.current;
+  if (!state.signedIn || active === null || active.seq !== event.seq || active.phase !== "rest") return;
+  if (isEmbeddedStale(state, active)) {
+    clearCurrent(ctx);
+    clearWaitingPane(ctx);
+    return;
+  }
+  active.phase = "apps";
+  ctx.effects.push({ type: "lookup-apps", seq: event.seq, atomId: active.atomId });
+}
+
+function onWaitTimerFired(ctx: Context, event: Extract<OpeningEvent, { type: "wait-timer-fired" }>): void {
+  const { state } = ctx;
+  if (state.waitTimerSeq === event.seq) {
+    state.waitTimerSeq = null;
+  }
+  const active = state.current;
+  if (!state.signedIn || active === null || active.seq !== event.seq) return;
+  if (active.kind !== "walk" && active.kind !== "explicit-mode") return;
+  if (state.drawn !== null && state.drawn.atomId === active.atomId) return;
+  if (active.kind === "walk" && state.pane.kind === "unconsented" && state.pane.atomId === active.atomId) return;
+  if (isEmbeddedStale(state, active)) return;
+  setPane(ctx, { kind: "waiting", atomId: active.atomId });
+}
+
+function onAppsAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "apps-answered" }>): void {
+  const { state } = ctx;
+  const active = state.current;
+  if (!state.signedIn || active === null || active.seq !== event.seq || active.phase !== "apps") return;
+  if (isEmbeddedStale(state, active)) {
+    clearCurrent(ctx);
+    clearWaitingPane(ctx);
+    return;
+  }
+  const appId = event.appId;
+  if (appId === null || (active.kind === "reopen" && active.appId !== null && appId !== active.appId)) {
+    clearCurrent(ctx, false);
+    if (active.kind === "reopen") {
+      clearWaitingPane(ctx);
+      return;
+    }
+    if (state.drawn !== null && state.drawn.embedded) {
+      closeDrawn(ctx, "closed");
+    }
+    setPane(ctx, { kind: "no-app", atomId: active.atomId });
+    emitSettled(ctx, active, "no-app");
+    return;
+  }
+  active.appId = appId;
+  active.phase = "open";
+  emitStartOpen(ctx, active, appId);
+}
+
+function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open-answered" }>): void {
+  const { state } = ctx;
+  const outcome = event.outcome;
+  const active = state.current;
+  if (!state.signedIn || active === null || active.seq !== event.seq || active.phase !== "open") {
+    if (outcome.kind === "opened") {
+      endStaleFrame(ctx, outcome.frame);
+    }
+    return;
+  }
+  if (isEmbeddedStale(state, active)) {
+    if (outcome.kind === "opened") {
+      endStaleFrame(ctx, outcome.frame);
+    }
+    clearCurrent(ctx);
+    clearWaitingPane(ctx);
+    return;
+  }
+  state.current = null;
+  setTimer(ctx, "wait", null);
+
+  if (outcome.kind === "opened") {
+    if (active.kind === "live-reload" && state.frameInteracted) {
+      endStaleFrame(ctx, outcome.frame);
+      return;
+    }
+    if (state.drawn !== null) {
+      closeDrawn(ctx, "replaced");
+    }
+    state.frameInteracted = false;
+    const mode = outcome.mode ?? active.mode;
+    state.drawn = {
+      frame: outcome.frame,
+      atomId: active.atomId,
+      appId: outcome.appId,
+      mode,
+      embedded: active.embedded,
+    };
+    ctx.effects.push({
+      type: "draw-frame",
+      seq: active.seq,
+      frame: outcome.frame,
+      atomId: active.atomId,
+      appId: outcome.appId,
+      mode,
+      embedded: active.embedded,
+    });
+    if (active.kind === "open-in") {
+      state.heldWalk = null;
+      setPane(ctx, IDLE_PANE);
+    } else if (active.kind === "reopen") {
+      setPane(ctx, IDLE_PANE);
+    } else {
+      setPane(ctx, { kind: "app", atomId: active.atomId, appId: outcome.appId });
+    }
+    emitSettled(ctx, active, "opened");
+    return;
+  }
+
+  if (active.kind === "live-reload") return;
+
+  if (outcome.kind === "stale") {
+    emitSettled(ctx, active, "replaced");
+    if (active.kind === "open-in") {
+      replayHeldWalk(ctx);
+    }
+    if (state.current === null) {
+      clearWaitingPane(ctx);
+    }
+    return;
+  }
+
+  const nextPane: OpeningPaneState =
+    outcome.kind === "unconsented"
+      ? { kind: "unconsented", atomId: active.atomId, appId: outcome.appId }
+      : { kind: "failed", atomId: active.atomId, message: outcome.message };
+  const settledOutcome: SettleOutcome = outcome.kind === "unconsented" ? "asked" : "failed";
+  const message = outcome.kind === "failed" ? outcome.message : undefined;
+
+  if (active.kind === "open-in") {
+    emitSettled(ctx, active, settledOutcome, message);
+    const held = state.heldWalk;
+    const canReplay =
+      held !== null &&
+      state.showingContent &&
+      state.chosenAtomId === held.atomId &&
+      !isPaneSettledFor(state.pane, held.atomId);
+    if (canReplay) {
+      replayHeldWalk(ctx);
+      return;
+    }
+    state.heldWalk = null;
+    if (state.pane.kind === "waiting" || (state.showingContent && state.chosenAtomId === active.atomId && state.pane.kind === "idle")) {
+      setPane(ctx, nextPane);
+    }
+    return;
+  }
+
+  if (active.kind === "reopen") {
+    clearWaitingPane(ctx);
+    return;
+  }
+
+  if (state.drawn !== null && state.drawn.embedded) {
+    closeDrawn(ctx, "closed");
+  }
+  setPane(ctx, nextPane);
+  emitSettled(ctx, active, settledOutcome, message);
+}
+
+function onRefuse(ctx: Context): void {
+  const active = ctx.state.current;
+  if (active !== null && active.kind === "open-in") {
+    ctx.state.seq++;
+    clearCurrent(ctx);
+    replayHeldWalk(ctx);
+  }
+  if (ctx.state.current === null) {
+    clearWaitingPane(ctx);
+  }
+}
+
+function onCancel(ctx: Context): void {
+  ctx.state.seq++;
+  ctx.state.heldWalk = null;
+  clearCurrent(ctx);
+  clearWaitingPane(ctx);
+}
+
+function onCloseOpened(ctx: Context): void {
+  ctx.state.seq++;
+  ctx.state.heldWalk = null;
+  clearCurrent(ctx);
+  closeDrawn(ctx, "closed");
+  setPane(ctx, IDLE_PANE);
+}
+
+function onDrawnClosed(ctx: Context): void {
+  const { state } = ctx;
+  const drawn = state.drawn;
+  state.drawn = null;
+  state.frameInteracted = false;
+  if (drawn !== null) {
+    ctx.effects.push({ type: "end-frame", frame: drawn.frame, reason: "closed", atomId: drawn.atomId, mode: drawn.mode });
+  }
+  if (state.current !== null && state.current.kind === "live-reload") {
+    state.seq++;
+    clearCurrent(ctx);
+  }
+  if (state.pane.kind === "app") {
+    setPane(ctx, IDLE_PANE);
+  }
+  if (
+    drawn !== null &&
+    state.showingContent &&
+    state.chosenAtomId === drawn.atomId &&
+    state.current !== null &&
+    state.current.kind === "open-in" &&
+    state.heldWalk === null
+  ) {
+    state.heldWalk = { atomId: drawn.atomId, immediate: true };
+  }
+  const active = state.current;
+  const needsWait =
+    active !== null &&
+    (active.kind === "walk" || active.kind === "explicit-mode") &&
+    active.phase === "open" &&
+    state.waitTimerSeq === null &&
+    state.pane.kind !== "waiting" &&
+    !(active.kind === "walk" && state.pane.kind === "unconsented" && state.pane.atomId === active.atomId);
+  if (needsWait) {
+    setTimer(ctx, "wait", active.seq, OPENING_WAIT_MS);
+  }
+}
+
+/** Pure transition function for all opening state. */
+export function reduceOpening(prev: OpeningState, event: OpeningEvent): { state: OpeningState; effects: OpeningEffect[] } {
+  const ctx: Context = {
+    state: {
+      ...prev,
+      current: prev.current !== null ? { ...prev.current } : null,
+      heldWalk: prev.heldWalk !== null ? { ...prev.heldWalk } : null,
+      drawn: prev.drawn !== null ? { ...prev.drawn } : null,
+    },
+    effects: [],
+  };
+
+  switch (event.type) {
+    case "sign-in":
+      onSignIn(ctx);
+      break;
+    case "sign-out":
+      onSignOut(ctx);
+      break;
+    case "set-view":
+      onSetView(ctx, event);
+      break;
+    case "choose-atom":
+      onChooseAtom(ctx, event);
+      break;
+    case "show-non-file":
+      onShowNonFile(ctx, event);
+      break;
+    case "request-walk":
+      onRequestWalk(ctx, event);
+      break;
+    case "request-explicit-mode":
+      onRequestExplicitMode(ctx, event);
+      break;
+    case "request-open-in":
+      onRequestOpenIn(ctx, event);
+      break;
+    case "request-reopen":
+      onRequestReopen(ctx, event);
+      break;
+    case "request-live-reload":
+      onRequestLiveReload(ctx, event);
+      break;
+    case "frame-interacted":
+      onFrameInteracted(ctx);
+      break;
+    case "rest-timer-fired":
+      onRestTimerFired(ctx, event);
+      break;
+    case "wait-timer-fired":
+      onWaitTimerFired(ctx, event);
+      break;
+    case "apps-answered":
+      onAppsAnswered(ctx, event);
+      break;
+    case "open-answered":
+      onOpenAnswered(ctx, event);
+      break;
+    case "refuse":
+      onRefuse(ctx);
+      break;
+    case "cancel":
+      onCancel(ctx);
+      break;
+    case "close-opened":
+      onCloseOpened(ctx);
+      break;
+    case "drawn-closed":
+      onDrawnClosed(ctx);
+      break;
+  }
+
+  return ctx;
+}

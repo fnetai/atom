@@ -1,0 +1,751 @@
+import { describe, expect, test } from "bun:test";
+import {
+  initialOpeningState,
+  reduceOpening,
+  type OpeningEffect,
+  type OpeningEvent,
+  type OpeningState,
+} from "../shell/opening-owner";
+
+const A = "atom-a";
+const B = "atom-b";
+const APP1 = "app-1";
+const APP2 = "app-2";
+
+interface PendingReq {
+  seq: number;
+  atomId: string;
+  phase: "apps" | "open";
+  kind: "walk" | "explicit-mode" | "open-in" | "live-reload" | "reopen";
+  frameId: string;
+}
+
+interface Sim {
+  state: OpeningState;
+  nextFrame: number;
+  pending: PendingReq[];
+  openedFrames: Set<string>;
+  endedFrames: Set<string>;
+  drawnFrame: string | null;
+  /** Active press of the person that has not yet been replaced by another user action or sign-out/leave. */
+  trackedPress: { seq: number; kind: "open-in" | "explicit-mode" | "reopen"; atomId: string; settled: boolean } | null;
+  /** Whether the person has signed out without signing back in. */
+  signedOut: boolean;
+  /** Atoms explicitly left by choosing a different atom or clearing choice while viewing content. */
+  leftAtoms: Set<string>;
+  /** True when the chosen file in a content view expects a non-idle settled pane once `current` finishes. */
+  chosenNeedsContent: boolean;
+}
+
+function makeSim(initialEvents: OpeningEvent[] = []): Sim {
+  const sim: Sim = {
+    state: initialOpeningState(),
+    nextFrame: 1,
+    pending: [],
+    openedFrames: new Set(),
+    endedFrames: new Set(),
+    drawnFrame: null,
+    trackedPress: null,
+    signedOut: false,
+    leftAtoms: new Set(),
+    chosenNeedsContent: false,
+  };
+  for (const ev of initialEvents) step(sim, ev);
+  return sim;
+}
+
+function cloneSim(sim: Sim): Sim {
+  return {
+    state: {
+      ...sim.state,
+      current: sim.state.current ? { ...sim.state.current } : null,
+      heldWalk: sim.state.heldWalk ? { ...sim.state.heldWalk } : null,
+      drawn: sim.state.drawn ? { ...sim.state.drawn } : null,
+    },
+    nextFrame: sim.nextFrame,
+    pending: sim.pending.map(p => ({ ...p })),
+    openedFrames: new Set(sim.openedFrames),
+    endedFrames: new Set(sim.endedFrames),
+    drawnFrame: sim.drawnFrame,
+    trackedPress: sim.trackedPress ? { ...sim.trackedPress } : null,
+    signedOut: sim.signedOut,
+    leftAtoms: new Set(sim.leftAtoms),
+    chosenNeedsContent: sim.chosenNeedsContent,
+  };
+}
+
+function isEmbeddedStaleFor(s: OpeningState, active: NonNullable<OpeningState["current"]>): boolean {
+  if (!active.embedded) return false;
+  if (!s.showingContent) return true;
+  return s.chosenAtomId !== null && s.chosenAtomId !== active.atomId;
+}
+
+function step(sim: Sim, ev: OpeningEvent): OpeningEffect[] {
+  const prevState = {
+    ...sim.state,
+    current: sim.state.current ? { ...sim.state.current } : null,
+    heldWalk: sim.state.heldWalk ? { ...sim.state.heldWalk } : null,
+    drawn: sim.state.drawn ? { ...sim.state.drawn } : null,
+  };
+  const prevSeq = prevState.seq;
+  const prevChosen = prevState.chosenAtomId;
+  const prevCurrent = prevState.current;
+  const wasEmbeddedStale = prevCurrent !== null ? isEmbeddedStaleFor(prevState, prevCurrent) : false;
+
+  if (ev.type === "sign-out") {
+    sim.signedOut = true;
+    sim.trackedPress = null;
+    sim.leftAtoms.clear();
+    sim.chosenNeedsContent = false;
+  } else if (ev.type === "sign-in") {
+    sim.signedOut = false;
+  } else if (ev.type === "choose-atom") {
+    if (prevChosen !== null && prevChosen !== ev.atomId) {
+      sim.leftAtoms.add(prevChosen);
+    }
+    if (ev.atomId !== null) sim.leftAtoms.delete(ev.atomId);
+    if (prevChosen !== ev.atomId) sim.chosenNeedsContent = false;
+    if (sim.trackedPress !== null && sim.trackedPress.atomId !== ev.atomId) {
+      sim.trackedPress = null;
+    }
+  } else if (ev.type === "open-answered" && ev.outcome.kind === "stale") {
+    // A `stale` report means the caller's external `still()` check already became false (navigation/sign-out).
+    if (sim.trackedPress !== null && sim.trackedPress.seq === ev.seq) {
+      sim.trackedPress = null;
+    }
+    if (prevCurrent !== null && prevCurrent.seq === ev.seq && prevCurrent.kind !== "open-in") {
+      sim.chosenNeedsContent = false;
+    }
+  } else if (
+    ev.type === "request-open-in" ||
+    ev.type === "request-explicit-mode" ||
+    ev.type === "request-reopen" ||
+    ev.type === "refuse" ||
+    ev.type === "cancel" ||
+    ev.type === "close-opened" ||
+    ev.type === "show-non-file" ||
+    (ev.type === "set-view" && !ev.showingContent)
+  ) {
+    // A later act of the person replaces the tracked press.
+    sim.trackedPress = null;
+    if (ev.type === "request-open-in" || ev.type === "request-explicit-mode" || ev.type === "request-reopen") {
+      sim.leftAtoms.delete(ev.atomId);
+    }
+    if (
+      ev.type === "cancel" ||
+      ev.type === "close-opened" ||
+      ev.type === "show-non-file" ||
+      ev.type === "request-reopen" ||
+      (ev.type === "set-view" && !ev.showingContent)
+    ) {
+      sim.chosenNeedsContent = false;
+    }
+  }
+
+  // Record frames that are returned by the simulated network before reducing.
+  if (ev.type === "open-answered" && ev.outcome.kind === "opened") {
+    sim.openedFrames.add(ev.outcome.frame);
+  }
+  if (ev.type === "apps-answered") {
+    sim.pending = sim.pending.filter(p => !(p.seq === ev.seq && p.phase === "apps"));
+  }
+  if (ev.type === "open-answered") {
+    sim.pending = sim.pending.filter(p => !(p.seq === ev.seq && p.phase === "open"));
+  }
+
+  const { state, effects } = reduceOpening(sim.state, ev);
+  sim.state = state;
+
+  if (
+    prevState.signedIn &&
+    prevState.showingContent &&
+    (ev.type === "request-walk" || ev.type === "request-explicit-mode") &&
+    ev.atomId === state.chosenAtomId &&
+    ((state.current !== null && (state.current.kind === "walk" || state.current.kind === "explicit-mode") && state.current.atomId === ev.atomId) ||
+      state.heldWalk?.atomId === ev.atomId ||
+      state.drawn?.atomId === ev.atomId)
+  ) {
+    sim.chosenNeedsContent = true;
+  }
+  if (ev.type === "drawn-closed" && state.current === null) {
+    sim.chosenNeedsContent = false;
+  }
+  if (ev.type === "open-answered" && ev.outcome.kind === "stale" && state.current === null) {
+    sim.chosenNeedsContent = false;
+  }
+  if (
+    ev.type === "open-answered" &&
+    ev.outcome.kind === "opened" &&
+    prevCurrent !== null &&
+    prevCurrent.seq === ev.seq &&
+    prevCurrent.kind === "open-in"
+  ) {
+    sim.chosenNeedsContent = false;
+  }
+
+  // seq strictly never decreases across any event, including sign-out.
+  expect(state.seq).toBeGreaterThanOrEqual(prevSeq);
+
+  // Check 1: Open-in or explicit-mode always becomes current with a new seq when signed in.
+  if (prevState.signedIn && (ev.type === "request-open-in" || ev.type === "request-explicit-mode")) {
+    const expectedKind = ev.type === "request-open-in" ? "open-in" : "explicit-mode";
+    expect(state.current).not.toBe(null);
+    expect(state.current!.kind).toBe(expectedKind);
+    expect(state.current!.seq).toBeGreaterThan(prevSeq);
+    expect(state.current!.atomId).toBe(ev.atomId);
+  }
+
+  // Check 2: Answering a current walk or explicit-mode yields the matching pane or a frame with the asked mode.
+  if (
+    prevState.signedIn &&
+    prevCurrent !== null &&
+    !wasEmbeddedStale &&
+    (prevCurrent.kind === "walk" || prevCurrent.kind === "explicit-mode")
+  ) {
+    if (ev.type === "apps-answered" && ev.seq === prevCurrent.seq && prevCurrent.phase === "apps" && ev.appId === null) {
+      expect(state.pane).toEqual({ kind: "no-app", atomId: prevCurrent.atomId });
+    }
+    if (ev.type === "open-answered" && ev.seq === prevCurrent.seq && prevCurrent.phase === "open") {
+      if (ev.outcome.kind === "opened") {
+        const expectedMode = ev.outcome.mode ?? prevCurrent.mode;
+        expect(state.drawn?.atomId).toBe(prevCurrent.atomId);
+        expect(state.drawn?.mode).toBe(expectedMode);
+        expect(state.pane).toEqual({ kind: "app", atomId: prevCurrent.atomId, appId: ev.outcome.appId });
+        expect(effects.some(e => e.type === "draw-frame" && e.seq === prevCurrent.seq && e.mode === expectedMode)).toBe(true);
+      } else if (ev.outcome.kind === "unconsented") {
+        expect(state.pane).toEqual({ kind: "unconsented", atomId: prevCurrent.atomId, appId: ev.outcome.appId });
+      } else if (ev.outcome.kind === "failed") {
+        expect(state.pane).toEqual({ kind: "failed", atomId: prevCurrent.atomId, message: ev.outcome.message });
+      }
+    }
+  }
+
+  // Check 3: An opening in phase "open" with nothing drawn has its wait timer or "waiting" (unless keeping walk's unconsented notice).
+  if (
+    state.current !== null &&
+    (state.current.kind === "walk" || state.current.kind === "explicit-mode") &&
+    state.current.phase === "open" &&
+    state.drawn?.atomId !== state.current.atomId &&
+    !(state.current.kind === "walk" && state.pane.kind === "unconsented" && state.pane.atomId === state.current.atomId)
+  ) {
+    const hasWaitTimer = state.waitTimerSeq === state.current.seq;
+    const isWaitingPane = state.pane.kind === "waiting" && state.pane.atomId === state.current.atomId;
+    expect(hasWaitTimer || isWaitingPane).toBe(true);
+  }
+
+  // Check 4: live-reload starts if and only if idle on an uninteracted embedded reading frame for the chosen atom.
+  if (ev.type === "request-live-reload") {
+    const eligible =
+      prevState.signedIn &&
+      prevState.showingContent &&
+      prevState.chosenAtomId === ev.atomId &&
+      prevState.current === null &&
+      prevState.drawn !== null &&
+      prevState.drawn.embedded &&
+      prevState.drawn.mode === "read" &&
+      prevState.drawn.atomId === ev.atomId &&
+      !prevState.frameInteracted;
+    const started = state.current?.kind === "live-reload" && state.current.seq > prevSeq;
+    expect(started).toBe(eligible);
+  }
+
+  if (
+    (ev.type === "request-open-in" || ev.type === "request-explicit-mode" || ev.type === "request-reopen") &&
+    state.current !== null &&
+    state.current.kind !== "walk" &&
+    state.current.kind !== "live-reload" &&
+    state.current.seq > prevSeq
+  ) {
+    sim.trackedPress = {
+      seq: state.current.seq,
+      kind: state.current.kind,
+      atomId: state.current.atomId,
+      settled: false,
+    };
+  }
+
+  // Process effects and check invariants against them.
+  for (const eff of effects) {
+    if (eff.type === "lookup-apps") {
+      expect(sim.signedOut).toBe(false);
+      expect(sim.leftAtoms.has(eff.atomId)).toBe(false);
+      sim.pending.push({
+        seq: eff.seq,
+        atomId: eff.atomId,
+        phase: "apps",
+        kind: state.current?.seq === eff.seq ? state.current.kind : "walk",
+        frameId: `f-${sim.nextFrame++}`,
+      });
+    } else if (eff.type === "start-open") {
+      expect(sim.signedOut).toBe(false);
+      expect(sim.leftAtoms.has(eff.atomId)).toBe(false);
+      sim.pending.push({
+        seq: eff.seq,
+        atomId: eff.atomId,
+        phase: "open",
+        kind: eff.kind,
+        frameId: `f-${sim.nextFrame++}`,
+      });
+    } else if (eff.type === "draw-frame") {
+      expect(sim.signedOut).toBe(false);
+      expect(sim.leftAtoms.has(eff.atomId)).toBe(false);
+      expect(sim.endedFrames.has(eff.frame)).toBe(false);
+      sim.drawnFrame = eff.frame;
+    } else if (eff.type === "end-frame") {
+      expect(sim.endedFrames.has(eff.frame)).toBe(false);
+      sim.endedFrames.add(eff.frame);
+      if (sim.drawnFrame === eff.frame) sim.drawnFrame = null;
+    } else if (eff.type === "settled" && (eff.kind === "open-in" || eff.kind === "explicit-mode")) {
+      if (sim.trackedPress !== null && sim.trackedPress.seq === eff.seq) {
+        if (eff.outcome === "replaced") {
+          // A walk, live-reload, or timer may NEVER replace a press of the person.
+          throw new Error(
+            `Tracked ${sim.trackedPress.kind} (seq=${eff.seq}) was replaced by ${ev.type}`,
+          );
+        }
+        sim.trackedPress.settled = true;
+      }
+    }
+  }
+
+  // Invariant 2 (direct check): a walk or live-reload never replaces a press of the person.
+  if (
+    prevCurrent !== null &&
+    (prevCurrent.kind === "open-in" || prevCurrent.kind === "explicit-mode" || prevCurrent.kind === "reopen") &&
+    (ev.type === "request-walk" || ev.type === "request-live-reload" || ev.type === "rest-timer-fired" || ev.type === "wait-timer-fired")
+  ) {
+    expect(state.current?.seq).toBe(prevCurrent.seq);
+    expect(state.current?.kind).toBe(prevCurrent.kind);
+  }
+
+  // Invariant 1: when nothing is on its way, the pane does not say "Loading...",
+  // and a chosen file in a content view is never left idle with nothing on its way.
+  if (state.current === null) {
+    expect(state.pane.kind).not.toBe("waiting");
+    if (sim.chosenNeedsContent && state.signedIn && state.showingContent && state.chosenAtomId !== null) {
+      expect(state.pane.kind).not.toBe("idle");
+    }
+  }
+
+  // Invariant 3: every opened frame is exclusively either drawn or ended.
+  for (const f of sim.openedFrames) {
+    const isDrawn = sim.drawnFrame === f;
+    const isEnded = sim.endedFrames.has(f);
+    expect(isDrawn !== isEnded).toBe(true);
+  }
+
+  // Invariant 4: nothing is drawn after sign-out.
+  if (sim.signedOut) {
+    expect(sim.drawnFrame).toBe(null);
+    expect(state.current).toBe(null);
+    expect(state.heldWalk).toBe(null);
+  }
+
+  return effects;
+}
+
+/** Drains any active rest timer / pending apps / open requests to verify a press reaches a terminal outcome. */
+function assertDrainable(sim: Sim): void {
+  const probe = cloneSim(sim);
+  for (let i = 0; i < 8; i++) {
+    if (probe.state.restTimerSeq !== null) {
+      step(probe, { type: "rest-timer-fired", seq: probe.state.restTimerSeq });
+      continue;
+    }
+    const cur = probe.state.current;
+    if (cur === null) break;
+    const match = probe.pending.find(p => p.seq === cur.seq && p.phase === cur.phase);
+    if (!match) break;
+    if (match.phase === "apps") {
+      step(probe, { type: "apps-answered", seq: match.seq, appId: APP1 });
+    } else {
+      step(probe, {
+        type: "open-answered",
+        seq: match.seq,
+        outcome: { kind: "opened", frame: match.frameId, appId: cur.appId ?? APP1 },
+      });
+    }
+  }
+  expect(probe.state.current).toBe(null);
+  expect(probe.state.pane.kind).not.toBe("waiting");
+  if (probe.trackedPress !== null) {
+    expect(probe.trackedPress.settled || probe.trackedPress.kind === "reopen").toBe(true);
+  }
+}
+
+function stateKey(sim: Sim): string {
+  const s = sim.state;
+  const cur = s.current ? `${s.current.kind}:${s.current.phase}:${s.current.atomId}:${s.current.appId ?? ""}` : "-";
+  const held = s.heldWalk ? `${s.heldWalk.atomId}:${s.heldWalk.immediate ? 1 : 0}` : "-";
+  const dr = s.drawn ? `${s.drawn.atomId}:${s.drawn.appId}:${s.drawn.mode}:${s.drawn.embedded ? 1 : 0}` : "-";
+  const pn = s.pane.kind === "idle" ? "-" : `${s.pane.kind}:${"atomId" in s.pane ? s.pane.atomId : ""}`;
+  const pr = sim.trackedPress ? `${sim.trackedPress.kind}:${sim.trackedPress.atomId}:${sim.trackedPress.settled ? 1 : 0}` : "-";
+  const pend = sim.pending
+    .map(p => `${p.seq === s.current?.seq ? "C" : "S"}:${p.phase}:${p.atomId}`)
+    .sort()
+    .join(",");
+  return `${s.signedIn ? 1 : 0}|${s.showingContent ? 1 : 0}|${s.chosenAtomId ?? "-"}|${cur}|${held}|${dr}|${pn}|${s.frameInteracted ? 1 : 0}|${s.restTimerSeq !== null ? 1 : 0}|${s.waitTimerSeq !== null ? 1 : 0}|${sim.chosenNeedsContent ? 1 : 0}|${pr}|${pend}`;
+}
+
+function candidateEvents(sim: Sim): OpeningEvent[] {
+  const s = sim.state;
+  const evs: OpeningEvent[] = [];
+
+  if (!s.signedIn) {
+    evs.push({ type: "sign-in" });
+    // Late answers after sign-out must never draw or ask for anything.
+    const staleOpen = sim.pending.find(p => p.phase === "open");
+    if (staleOpen) {
+      evs.push({
+        type: "open-answered",
+        seq: staleOpen.seq,
+        outcome: { kind: "opened", frame: staleOpen.frameId, appId: APP1 },
+      });
+    }
+    return evs;
+  }
+
+  // User navigation / selection / view switching.
+  evs.push({ type: "choose-atom", atomId: A });
+  evs.push({ type: "choose-atom", atomId: B });
+  evs.push({ type: "choose-atom", atomId: null });
+  evs.push({ type: "set-view", showingContent: !s.showingContent });
+
+  // Opening sources.
+  if (s.showingContent) {
+    const active = s.chosenAtomId ?? A;
+    const other = active === A ? B : A;
+    evs.push({ type: "request-walk", atomId: active, immediate: false });
+    evs.push({ type: "request-walk", atomId: active, immediate: true });
+    evs.push({ type: "request-walk", atomId: other, immediate: true });
+    evs.push({ type: "request-open-in", atomId: active, appId: APP2, mode: "read" });
+    evs.push({ type: "request-open-in", atomId: other, appId: APP2, mode: "read" });
+    evs.push({ type: "request-explicit-mode", atomId: active, appId: APP1, mode: "edit" });
+    evs.push({ type: "show-non-file", atomId: active, paneKind: "folder" });
+    evs.push({ type: "show-non-file", atomId: active, paneKind: "no-app" });
+  } else {
+    evs.push({ type: "request-open-in", atomId: A, appId: APP2, mode: "read" });
+  }
+  evs.push({ type: "request-reopen", atomId: A, appId: APP1 });
+  evs.push({ type: "request-live-reload", atomId: A, appId: APP1 });
+  evs.push({ type: "frame-interacted" });
+
+  // Consent refusal, cancel, Back / close, external drawn-closed, sign-out.
+  evs.push({ type: "refuse" });
+  evs.push({ type: "cancel" });
+  evs.push({ type: "close-opened" });
+  if (s.drawn !== null) evs.push({ type: "drawn-closed" });
+  evs.push({ type: "sign-out" });
+
+  // Timers (60 ms rest, 100 ms wait).
+  if (s.restTimerSeq !== null) evs.push({ type: "rest-timer-fired", seq: s.restTimerSeq });
+  if (s.waitTimerSeq !== null) evs.push({ type: "wait-timer-fired", seq: s.waitTimerSeq });
+
+  // Network answers (both current and at most one stale in-flight request).
+  const currentPending = sim.pending.find(p => p.seq === s.current?.seq);
+  const stalePending = sim.pending.find(p => p.seq !== s.current?.seq);
+  for (const p of [currentPending, stalePending]) {
+    if (!p) continue;
+    if (p.phase === "apps") {
+      evs.push({ type: "apps-answered", seq: p.seq, appId: APP1 });
+      evs.push({ type: "apps-answered", seq: p.seq, appId: null });
+    } else {
+      evs.push({
+        type: "open-answered",
+        seq: p.seq,
+        outcome: { kind: "opened", frame: p.frameId, appId: s.current?.appId ?? APP1 },
+      });
+      evs.push({ type: "open-answered", seq: p.seq, outcome: { kind: "unconsented", appId: APP2 } });
+      evs.push({ type: "open-answered", seq: p.seq, outcome: { kind: "failed", message: "boom" } });
+      evs.push({ type: "open-answered", seq: p.seq, outcome: { kind: "stale" } });
+    }
+  }
+
+  return evs;
+}
+
+describe("opening-owner exhaustive order check", () => {
+  test("all explored orders up to depth 5 hold all four invariants", () => {
+    const start = makeSim([
+      { type: "sign-in" },
+      { type: "set-view", showingContent: true },
+      { type: "choose-atom", atomId: A },
+    ]);
+
+    const visited = new Set<string>();
+    const maxDepth = 5;
+    let transitions = 0;
+    let states = 0;
+
+    const queue: Array<{ sim: Sim; depth: number }> = [{ sim: start, depth: 0 }];
+    visited.add(stateKey(start));
+
+    while (queue.length > 0) {
+      const { sim, depth } = queue.shift()!;
+      states++;
+      assertDrainable(sim);
+      if (depth >= maxDepth) continue;
+      for (const ev of candidateEvents(sim)) {
+        const next = cloneSim(sim);
+        step(next, ev);
+        transitions++;
+        const key = stateKey(next);
+        if (!visited.has(key)) {
+          visited.add(key);
+          queue.push({ sim: next, depth: depth + 1 });
+        }
+      }
+    }
+
+    expect(states).toBeGreaterThan(500);
+    expect(transitions).toBeGreaterThan(5_000);
+  });
+
+  test("focused fault & precedence checks across all five opening sources", () => {
+    // 1. Interrupted walk is held during open-in and replayed on Don't allow (refuse).
+    {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      const walkApps = sim.pending.find(p => p.phase === "apps")!;
+      step(sim, { type: "request-open-in", atomId: A, appId: APP2, mode: "read" });
+      expect(sim.state.heldWalk).toEqual({ atomId: A, immediate: true });
+      // Late walk apps answer must be ignored.
+      step(sim, { type: "apps-answered", seq: walkApps.seq, appId: APP1 });
+      expect(sim.state.current?.kind).toBe("open-in");
+      // Refusing open-in replays the held walk immediately.
+      const refuseEffects = step(sim, { type: "refuse" });
+      expect(sim.state.current?.kind).toBe("walk");
+      expect(refuseEffects.some(e => e.type === "lookup-apps" && e.atomId === A)).toBe(true);
+    }
+
+    // 2. Hidden view drops held walk so no editor opens behind Columns.
+    {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-open-in", atomId: A, appId: APP2, mode: "read" });
+      const openSeq = sim.state.current!.seq;
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      expect(sim.state.heldWalk).toEqual({ atomId: A, immediate: true });
+      step(sim, { type: "set-view", showingContent: false });
+      expect(sim.state.heldWalk).toBe(null);
+      const effs = step(sim, { type: "open-answered", seq: openSeq, outcome: { kind: "unconsented", appId: APP2 } });
+      expect(effs.some(e => e.type === "lookup-apps" || e.type === "start-open")).toBe(false);
+    }
+
+    // 3. Replaced open-in never blocks a later walk or traps Loading.
+    {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-open-in", atomId: A, appId: APP2, mode: "read" });
+      const firstSeq = sim.state.current!.seq;
+      step(sim, { type: "choose-atom", atomId: B });
+      step(sim, { type: "choose-atom", atomId: A });
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      expect(sim.state.current?.kind).toBe("walk");
+      const effs = step(sim, { type: "open-answered", seq: firstSeq, outcome: { kind: "opened", frame: "late-1", appId: APP2 } });
+      expect(effs.some(e => e.type === "end-frame" && e.frame === "late-1" && e.reason === "stale")).toBe(true);
+      expect(sim.drawnFrame).toBe(null);
+    }
+
+    // 4. Refuse does not cancel a walk that already replayed after Consent opened.
+    {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-open-in", atomId: A, appId: APP2, mode: "read" });
+      const openSeq = sim.state.current!.seq;
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      step(sim, { type: "open-answered", seq: openSeq, outcome: { kind: "unconsented", appId: APP2 } });
+      expect(sim.state.current?.kind).toBe("walk");
+      const walkSeq = sim.state.current!.seq;
+      step(sim, { type: "refuse" });
+      expect(sim.state.current?.seq).toBe(walkSeq);
+    }
+
+    // 5. live-reload only runs when idle on uninteracted read frame; failure keeps drawn frame; interaction cancels it.
+    {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      const wApps = sim.pending.find(p => p.phase === "apps")!;
+      step(sim, { type: "apps-answered", seq: wApps.seq, appId: APP1 });
+      const wOpen = sim.pending.find(p => p.phase === "open")!;
+      step(sim, { type: "open-answered", seq: wOpen.seq, outcome: { kind: "opened", frame: "f-read", appId: APP1 } });
+      expect(sim.drawnFrame).toBe("f-read");
+
+      // Failure leaves the drawn reading frame intact.
+      step(sim, { type: "request-live-reload", atomId: A, appId: APP1 });
+      expect(sim.state.current?.kind).toBe("live-reload");
+      const lr1 = sim.state.current!.seq;
+      step(sim, { type: "open-answered", seq: lr1, outcome: { kind: "failed", message: "offline" } });
+      expect(sim.drawnFrame).toBe("f-read");
+
+      // Frame interaction cancels in-flight live-reload and ends its late frame.
+      step(sim, { type: "request-live-reload", atomId: A, appId: APP1 });
+      const lr2 = sim.state.current!.seq;
+      step(sim, { type: "frame-interacted" });
+      expect(sim.state.current).toBe(null);
+      const late = step(sim, { type: "open-answered", seq: lr2, outcome: { kind: "opened", frame: "f-lr-late", appId: APP1 } });
+      expect(late.some(e => e.type === "end-frame" && e.frame === "f-lr-late" && e.reason === "stale")).toBe(true);
+      expect(sim.drawnFrame).toBe("f-read");
+    }
+
+    // 6. reopen replaces walk and is never replaced by walk; mismatched app settles cleanly.
+    {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      step(sim, { type: "request-reopen", atomId: A, appId: APP1 });
+      expect(sim.state.current?.kind).toBe("reopen");
+      const reopenSeq = sim.state.current!.seq;
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      expect(sim.state.current?.seq).toBe(reopenSeq);
+      step(sim, { type: "apps-answered", seq: reopenSeq, appId: APP2 });
+      expect(sim.state.current).toBe(null);
+      expect(sim.state.pane.kind).not.toBe("waiting");
+    }
+
+    // 7. seq strictly grows across sign-out and sign-in.
+    {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-open-in", atomId: A, appId: APP2, mode: "read" });
+      const beforeSeq = sim.state.seq;
+      step(sim, { type: "sign-out" });
+      expect(sim.state.seq).toBeGreaterThan(beforeSeq);
+      const outSeq = sim.state.seq;
+      step(sim, { type: "sign-in" });
+      step(sim, { type: "set-view", showingContent: true });
+      step(sim, { type: "choose-atom", atomId: A });
+      step(sim, { type: "request-open-in", atomId: A, appId: APP2, mode: "read" });
+      expect(sim.state.seq).toBeGreaterThan(outSeq);
+      const late = step(sim, { type: "open-answered", seq: beforeSeq, outcome: { kind: "opened", frame: "f-prev-user", appId: APP2 } });
+      expect(late.some(e => e.type === "end-frame" && e.frame === "f-prev-user" && e.reason === "stale")).toBe(true);
+    }
+
+    // 8. choose-atom(null) from chosenAtomId === null does not cancel standalone reopen.
+    {
+      const sim = makeSim([{ type: "sign-in" }]);
+      step(sim, { type: "request-reopen", atomId: A, appId: APP1 });
+      const reopenSeq = sim.state.current!.seq;
+      step(sim, { type: "choose-atom", atomId: null });
+      expect(sim.state.current?.seq).toBe(reopenSeq);
+      expect(sim.state.current?.kind).toBe("reopen");
+    }
+
+    // 9. drawn-closed clears drawn state so a subsequent reopen for the same (app, atom) runs again.
+    {
+      const sim = makeSim([{ type: "sign-in" }]);
+      step(sim, { type: "request-reopen", atomId: A, appId: APP1 });
+      const seq1 = sim.state.current!.seq;
+      step(sim, { type: "apps-answered", seq: seq1, appId: APP1 });
+      step(sim, { type: "open-answered", seq: seq1, outcome: { kind: "opened", frame: "f-reopen-1", appId: APP1 } });
+      expect(sim.drawnFrame).toBe("f-reopen-1");
+      step(sim, { type: "drawn-closed" });
+      expect(sim.drawnFrame).toBe(null);
+      expect(sim.state.drawn).toBe(null);
+      const effs = step(sim, { type: "request-reopen", atomId: A, appId: APP1 });
+      expect(effs.some(e => e.type === "lookup-apps" && e.atomId === A)).toBe(true);
+      expect(sim.state.current?.kind).toBe("reopen");
+    }
+
+    // 10. Open for B interrupting the walk of chosen A, then Don't allow, restores A.
+    {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      step(sim, { type: "request-open-in", atomId: B, appId: APP2, mode: "read" });
+      expect(sim.state.current?.kind).toBe("open-in");
+      expect(sim.state.heldWalk).toEqual({ atomId: A, immediate: true });
+      const refuseEffects = step(sim, { type: "refuse" });
+      expect(sim.state.current?.kind).toBe("walk");
+      expect(sim.state.current?.atomId).toBe(A);
+      expect(refuseEffects.some(e => e.type === "lookup-apps" && e.atomId === A)).toBe(true);
+    }
+
+    // 11. Walk -> Edit -> Open (for B or A) -> Don't allow restores chosen A cleanly.
+    for (const openTarget of [A, B]) {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      step(sim, { type: "request-explicit-mode", atomId: A, appId: APP1, mode: "edit" });
+      step(sim, { type: "request-open-in", atomId: openTarget, appId: APP2, mode: "read" });
+      expect(sim.state.current?.kind).toBe("open-in");
+      expect(sim.state.heldWalk).toEqual({ atomId: A, immediate: true });
+      const refuseEffects = step(sim, { type: "refuse" });
+      expect(sim.state.current?.kind).toBe("walk");
+      expect(sim.state.current?.atomId).toBe(A);
+      expect(refuseEffects.some(e => e.type === "lookup-apps" && e.atomId === A)).toBe(true);
+    }
+
+    // 12. Leaving an edit frame via set-view(false) emits end-frame carrying atomId and mode: "edit".
+    {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-explicit-mode", atomId: A, appId: APP1, mode: "edit" });
+      const editOpen = sim.pending.find(p => p.phase === "open")!;
+      step(sim, { type: "open-answered", seq: editOpen.seq, outcome: { kind: "opened", frame: "f-edit-1", appId: APP1, mode: "edit" } });
+      const leaveEffects = step(sim, { type: "set-view", showingContent: false });
+      expect(leaveEffects.some(e => e.type === "end-frame" && e.frame === "f-edit-1" && e.reason === "closed" && e.atomId === A && e.mode === "edit")).toBe(true);
+    }
+
+    // 13. drawn-closed on an open frame emits end-frame with reason "closed", atomId, and mode.
+    {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-explicit-mode", atomId: A, appId: APP1, mode: "edit" });
+      const editOpen = sim.pending.find(p => p.phase === "open")!;
+      step(sim, { type: "open-answered", seq: editOpen.seq, outcome: { kind: "opened", frame: "f-edit-2", appId: APP1, mode: "edit" } });
+      const closedEffects = step(sim, { type: "drawn-closed" });
+      expect(closedEffects.some(e => e.type === "end-frame" && e.frame === "f-edit-2" && e.reason === "closed" && e.atomId === A && e.mode === "edit")).toBe(true);
+    }
+
+    // 14. open-answered while embedded-stale ends the frame as stale and clears current.
+    {
+      const prev = {
+        ...initialOpeningState(),
+        seq: 1,
+        signedIn: true,
+        showingContent: false,
+        chosenAtomId: A,
+        current: { seq: 1, kind: "walk" as const, phase: "open" as const, atomId: A, appId: APP1, mode: "read" as const, embedded: true },
+      };
+      const out = reduceOpening(prev, { type: "open-answered", seq: 1, outcome: { kind: "opened", frame: "f-stale", appId: APP1 } });
+      expect(out.state.current).toBe(null);
+      expect(out.effects.some(e => e.type === "end-frame" && e.frame === "f-stale" && e.reason === "stale")).toBe(true);
+    }
+  });
+});

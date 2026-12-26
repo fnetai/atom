@@ -40,6 +40,7 @@ let listenersWired = false;
 let pendingFocusAtomId: string | null = null;
 let flushSeq = 0;
 const pendingFlushes = new Map<number, (result: { ok: boolean; reason?: "too_large" }) => void>();
+const everMounted = new Set<string>();
 
 function cancelPendingFlushes(): void {
   const active = [...pendingFlushes.values()];
@@ -429,6 +430,8 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
 
   frameLeft.value = null;
   retireOrRemoveShown(false);
+  if (everMounted.size > 64) everMounted.clear();
+  everMounted.add(open.frame);
 
   const isBuiltin = open.builtin === true;
   const props: Record<string, unknown> = {
@@ -493,6 +496,18 @@ export function detachBox(box: HTMLElement): void {
 /** SH8, SH10: retires or removes any shown frame when `opened` is cleared regardless of Preact unmount order. */
 export function retireShown(): void {
   retireOrRemoveShown(false);
+}
+
+/** SH8, SH10: ensures every frame that ends is retired or left, including frames whose view never mounted. */
+export function endDrawnFrame(frame: string, reason: "closed" | "replaced"): void {
+  const mounted = shown?.frame === frame || retiring?.frame === frame || everMounted.has(frame);
+  if (reason === "closed") {
+    retireOrRemoveShown(false);
+  }
+  if (!mounted) {
+    if (spare !== null && spare.frame === frame) discardSpare();
+    else leaveFrame(frame);
+  }
 }
 
 /** SH8, SH16, LV7: immediately removes the shown and retiring frames (and matching spare) on revocation or atom removal. */
@@ -572,6 +587,7 @@ function onShellPageHide(): void {
   hostObserver = null;
   targetBox = null;
   frameLeft.value = null;
+  everMounted.clear();
 }
 
 /** Immediately tears down every frame (shown, retiring, spare) on sign-out or user switch. */
@@ -600,6 +616,7 @@ export function teardownFramesSync(): void {
   hostObserver = null;
   targetBox = null;
   frameLeft.value = null;
+  everMounted.clear();
 }
 
 registerFrameHooks({
