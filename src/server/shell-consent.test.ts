@@ -12,6 +12,7 @@ import { digestOf } from "./secrets";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
+import { shellOf } from "./shell/files";
 import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
@@ -2302,4 +2303,228 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     }
     await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
   }, 90_000);
+
+  test("UX11: Back during a slow reopen wait restores the drawn frame and leaves no waiting sign", async () => {
+    const appId = await publishOutsideApp("@cs", "back-wait-316", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "BackWait316", type: "atom.folder" } })).body.id as Id;
+    const doc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Stay.md", type: "atom.file.markdown", text: "# Stay" } })).body.id as Id;
+    const opened = await adminAsk("POST", `/api/v1/apps/${appId}/open`, { atom: doc, mode: "read", consent: doc, grants: ["atom.get"] });
+    expect(opened.status).toBe(200);
+    expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: opened.body.frame })).status).toBe(200);
+
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${doc}"]'))`), Boolean, 5000, "Stay.md listed");
+      await p.evaluate(`document.querySelector('[data-tree-id="${doc}"]')?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Stay.md frame shown");
+      const explorerSrc = await p.evaluate<string>(`document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src ?? ""`);
+
+      // Push an app step for the same file, then go Back so Forward triggers reopen over the drawn frame.
+      await p.evaluate(`history.pushState({ pos: (history.state?.pos ?? 0) + 1, app: ${JSON.stringify(appId)}, chosen: ${JSON.stringify(doc)} }, "", "/atoms/${doc}"); history.back();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "back in Explorer with frame drawn");
+
+      // Delay `/apps?for=<doc>` for 1.8 s so Forward enters waiting and hides the drawn frame.
+      await p.evaluate(`(() => {
+        window.__appsDone316 = false;
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (u.includes(${JSON.stringify(`/api/v1/apps?for=${encodeURIComponent(doc)}`)})) {
+            await new Promise(resolve => setTimeout(resolve, 1800));
+            const res = await orig(input, init);
+            window.__appsDone316 = true;
+            return res;
+          }
+          return orig(input, init);
+        };
+      })()`);
+
+      await p.evaluate(`history.forward()`);
+      await waitFor(() => p.evaluate<boolean>(`(() => {
+        const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
+        return f !== null && getComputedStyle(f).visibility === "hidden" && f.inert === true && document.querySelector('.explorer-body .waiting') !== null;
+      })()`), Boolean, 1500, "reopen waiting sign hides drawn frame");
+
+      // Press Back mid-wait (~0.9 s into the 1.8 s delay).
+      await p.evaluate(`history.back()`);
+      await waitFor(() => p.evaluate<boolean>(`window.__appsDone316 === true`), Boolean, 4000, "delayed /apps?for= settled");
+      await nextFrames(p);
+      expect(await p.evaluate<{ sameSrc: boolean; visible: boolean; inert: boolean; waiting: boolean }>(`(() => {
+        const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
+        return {
+          sameSrc: f !== null && f.src === ${JSON.stringify(explorerSrc)},
+          visible: f !== null && getComputedStyle(f).visibility !== "hidden",
+          inert: f !== null && f.inert === true,
+          waiting: document.querySelector('.explorer-body .waiting') !== null,
+        };
+      })()`)).toEqual({ sameSrc: true, visible: true, inert: false, waiting: false });
+    } finally {
+      await p.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("UX11: reload with a withdrawn app clears history.state.app and opens the file even when atoms-store loads after /apps?for=", async () => {
+    const appId = await publishOutsideApp("@cs", "late-store-316", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "LateStore316", type: "atom.folder" } })).body.id as Id;
+    const doc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "LateStore.md", type: "atom.file.markdown", text: "# Late" } })).body.id as Id;
+    const opened = await adminAsk("POST", `/api/v1/apps/${appId}/open`, { atom: doc, mode: "read", consent: doc, grants: ["atom.get"] });
+    expect(opened.status).toBe(200);
+    expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: opened.body.frame })).status).toBe(200);
+
+    // Find the lazy chunk that registers `atoms-store` hooks (separate from `opening.ts`).
+    const built = await shellOf();
+    const dec = new TextDecoder();
+    let storeChunk = "";
+    for (const [name, entry] of built.files.entries()) {
+      if (!name.endsWith(".js")) continue;
+      const body = typeof entry === "string" ? entry : entry instanceof Uint8Array ? dec.decode(entry) : dec.decode((entry as { body: Uint8Array }).body);
+      if (body.includes("onClearStepApp") && !body.includes("That app is no longer available")) {
+        storeChunk = `/${name}`;
+        break;
+      }
+    }
+    expect(storeChunk.endsWith(".js")).toBe(true);
+
+    // Proxy that holds back ONLY the `atoms-store` chunk until `/api/v1/apps?for=<doc>` has answered
+    // with the app omitted (simulating a withdrawn app while keeping the built-in fallback app).
+    let holdStore = false;
+    let releaseStore!: () => void;
+    const storeGate = new Promise<void>(r => { releaseStore = r; });
+    let appsAnswered = false;
+    const targetOrigin = origin!;
+    const targetHost = new URL(targetOrigin).host;
+    const proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        const headers = new Headers(req.headers);
+        headers.set("host", targetHost);
+        if (headers.has("origin")) headers.set("origin", targetOrigin);
+        if (headers.has("referer")) headers.set("referer", headers.get("referer")!.replace(u.origin, targetOrigin));
+        headers.delete("accept-encoding");
+        if (holdStore && u.pathname === storeChunk) {
+          await storeGate;
+        }
+        const upstream = await fetch(`${targetOrigin}${u.pathname}${u.search}`, {
+          method: req.method,
+          headers,
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer(),
+          redirect: "manual",
+        });
+        const resHeaders = new Headers(upstream.headers);
+        resHeaders.delete("content-encoding");
+        resHeaders.delete("content-length");
+        if (holdStore && u.pathname === "/api/v1/apps" && u.searchParams.get("for") === doc) {
+          const data = (await upstream.json()) as { apps: Array<{ id: string }> };
+          const filtered = { ...data, apps: data.apps.filter(a => a.id !== appId) };
+          appsAnswered = true;
+          // Give `opening.ts`'s microtasks time to settle `reopen` before releasing `atoms-store`.
+          setTimeout(() => releaseStore(), 150);
+          return new Response(JSON.stringify(filtered), { status: upstream.status, headers: resHeaders });
+        }
+        return new Response(upstream.body, { status: upstream.status, headers: resHeaders });
+      },
+    });
+    const proxyOrigin = `http://127.0.0.1:${proxy.port}`;
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await p.go(proxyOrigin);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sign-in"))`), Boolean, 5000, "sign-in screen on proxy");
+      await showPasswordSignIn(p);
+      await p.evaluate(`(() => {
+        const set = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); };
+        set(document.querySelector('input[autocomplete="username"]'), ${JSON.stringify(ADMIN.name)});
+        set(document.querySelector('input[type="password"]'), ${JSON.stringify(ADMIN.password)});
+        document.querySelector("form").requestSubmit();
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`!document.querySelector(".sign-in") && Boolean(document.querySelector(".shell"))`), Boolean, 5000, "signed in on proxy");
+      await p.go(`${proxyOrigin}/atoms/${doc}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "initial file opened on proxy");
+      await p.evaluate(`history.replaceState({ ...history.state, app: ${JSON.stringify(appId)} }, "", location.pathname)`);
+
+      holdStore = true;
+      await p.reload();
+      await waitFor(() => Promise.resolve(appsAnswered), Boolean, 6000, "/apps?for= answered while atoms-store chunk held");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.banner.info'))`), Boolean, 6000, "no-app banner flushed when atoms-store registered");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 6000, "fallback file frame opened");
+      expect(await p.evaluate<{ app: unknown; text: string }>(`({ app: history.state?.app ?? null, text: document.querySelector('.banner.info')?.textContent ?? "" })`)).toEqual({
+        app: null,
+        text: "That app is no longer available.",
+      });
+    } finally {
+      releaseStore();
+      await p.close();
+      proxy.stop(true);
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("UX11: switching between two standalone app steps with a slow lookup shows Waiting under the opening file's name", async () => {
+    const appA = await publishOutsideApp("@cs", "switch-a-316", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const appB = await publishOutsideApp("@cs", "switch-b-316", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "SwitchApp316", type: "atom.folder" } })).body.id as Id;
+    const docA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Alpha.md", type: "atom.file.markdown", text: "# Alpha" } })).body.id as Id;
+    const docB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Beta.md", type: "atom.file.markdown", text: "# Beta" } })).body.id as Id;
+    for (const [app, doc] of [[appA, docA], [appB, docB]] as const) {
+      const o = await adminAsk("POST", `/api/v1/apps/${app}/open`, { atom: doc, mode: "read", consent: doc, grants: ["atom.get"] });
+      expect(o.status).toBe(200);
+      expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: o.body.frame })).status).toBe(200);
+    }
+
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/atoms/${docA}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Alpha.md opened");
+      await p.evaluate(`(() => {
+        history.replaceState({ ...history.state, app: ${JSON.stringify(appA)}, chosen: ${JSON.stringify(docA)} }, "", "/atoms/${docA}");
+        history.pushState({ pos: (history.state?.pos ?? 0) + 1 }, "", "/");
+        history.pushState({ pos: (history.state?.pos ?? 0) + 1, app: ${JSON.stringify(appB)}, chosen: ${JSON.stringify(docB)} }, "", "/atoms/${docB}");
+      })()`);
+      // Trigger standalone reopen on Beta.md (`appB`) by reloading at its step.
+      await p.reload();
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view') && document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "standalone AppView on Beta.md");
+
+      // Delay `/apps?for=<docA>` so switching directly via `history.go(-2)` keeps AppView waiting.
+      await p.evaluate(`(() => {
+        window.__releaseSwitchA = null;
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (u.includes(${JSON.stringify(`/api/v1/apps?for=${encodeURIComponent(docA)}`)})) {
+            await new Promise(resolve => { window.__releaseSwitchA = resolve; });
+          }
+          return orig(input, init);
+        };
+      })()`);
+
+      await p.evaluate(`history.go(-2)`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(window.__releaseSwitchA !== null && document.querySelector('.app-view .waiting'))`), Boolean, 3000, "AppView shows Waiting while switching to Alpha.md");
+      const waitingView = await p.evaluate<{ title: string; boxHidden: boolean; frameHidden: boolean }>(`(() => {
+        const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
+        return {
+          title: document.querySelector('.app-view .band-title')?.textContent?.trim() ?? "",
+          boxHidden: Boolean(document.querySelector('.app-view .app-frame-box')?.hasAttribute('hidden')),
+          frameHidden: f !== null && getComputedStyle(f).visibility === "hidden",
+        };
+      })()`);
+      expect(waitingView).toEqual({ title: "Alpha.md", boxHidden: true, frameHidden: true });
+
+      await p.evaluate(`window.__releaseSwitchA(); window.__releaseSwitchA = null;`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view') && !document.querySelector('.app-view .waiting') && document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src.includes(${JSON.stringify(`/api/v1/apps/${appA}/`)}))`), Boolean, 5000, "Alpha.md standalone frame shown");
+    } finally {
+      await p.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
 });

@@ -7,9 +7,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { closeStep, go } from "../address";
 import { detachBox, mountOpened } from "../frame-host";
 import { nameOf } from "../names";
-import { openIn } from "../opening";
+import { openIn, openingWaitingAtom } from "../opening";
 import { frameLeft, openFind, type Opened } from "../state";
-import { Banner, Button, IconButton, InfoIcon, LiveBanner, TopBar } from "../ui/components";
+import { Banner, Button, IconButton, InfoIcon, LiveBanner, TopBar, Waiting } from "../ui/components";
 import { columns } from "../ui/layout";
 import { asWords } from "../wording";
 
@@ -22,6 +22,8 @@ export function AppView({ opened: open }: { opened: Opened }) {
   const left = frameLeft.value === frame;
   // SH17, FL14: trust ONLY the server-verified `builtin === true` (mark + shipped digest), never scope or name.
   const isBuiltin = builtin === true;
+  const waitingAtom = openingWaitingAtom.value;
+  const waiting = waitingAtom !== null;
 
   useEffect(() => {
     setFailure("");
@@ -81,7 +83,9 @@ export function AppView({ opened: open }: { opened: Opened }) {
     <div class="app-view">
       <TopBar
         title={
-          isBuiltin ? (
+          waiting ? (
+            <span class="band-title">{nameOf(waitingAtom)}</span>
+          ) : isBuiltin ? (
             <span class="band-title">{nameOf(atom)}</span>
           ) : (
             <span class="band-title with-icon">
@@ -92,6 +96,7 @@ export function AppView({ opened: open }: { opened: Opened }) {
         }
         back={{ label: back, onClick: closeStep }}
         actions={
+          waiting ? undefined : (
           <>
             {showEdit ? (
               <Button kind="plain" busy={busy} onClick={() => void startEdit()}>
@@ -109,10 +114,11 @@ export function AppView({ opened: open }: { opened: Opened }) {
               </IconButton>
             )}
           </>
+          )
         }
         search={openFind}
       />
-      {showDraftNotice ? (
+      {!waiting && showDraftNotice ? (
         <div class="draft-bar" role="status">
           <span class="draft-bar-text">You have a draft that is not saved</span>
           {can_edit === true ? (
@@ -122,20 +128,21 @@ export function AppView({ opened: open }: { opened: Opened }) {
           ) : null}
         </div>
       ) : null}
-      {isBuiltin ? null : (
+      {!waiting && !isBuiltin ? (
         <p class="band-note">{`${app.scope} ${app.version} · in “${atom.name}” · avioos never asks you to sign in inside an app`}</p>
-      )}
+      ) : null}
       <LiveBanner />
-      {failure ? <Banner tone="failure">{failure}</Banner> : null}
+      {!waiting && failure ? <Banner tone="failure">{failure}</Banner> : null}
+      {waiting ? <Waiting immediate /> : null}
       {left ? (
-        <div class="app-frame-left" role="status">
+        <div class="app-frame-left" role="status" hidden={waiting}>
           <p class="app-frame-left-text">The app left its page.</p>
           <Button busy={busy} onClick={() => void openAgain()}>
             Open again
           </Button>
         </div>
       ) : (
-        <div ref={boxRef} class="app-frame-box" />
+        <div ref={boxRef} class="app-frame-box" hidden={waiting} />
       )}
     </div>
   );

@@ -355,7 +355,8 @@ function onSetView(ctx: Context, event: Extract<OpeningEvent, { type: "set-view"
     ctx.state.pane.kind === "waiting" &&
     ctx.state.pane.atomId === ctx.state.current.atomId;
   if (!keepReopenWaiting) {
-    setPane(ctx, IDLE_PANE);
+    if (ctx.state.drawn !== null && ctx.state.pane.kind === "waiting") restoreDrawnPane(ctx);
+    else setPane(ctx, IDLE_PANE);
   }
   const active = ctx.state.current;
   if (active !== null && (active.phase === "apps" || active.phase === "open")) {
@@ -384,7 +385,7 @@ function onChooseAtom(ctx: Context, event: Extract<OpeningEvent, { type: "choose
     clearCurrent(ctx);
     replayHeldWalk(ctx);
     if (state.current === null) {
-      clearWaitingPane(ctx);
+      if (state.pane.kind === "waiting") restoreDrawnPane(ctx);
     }
     return;
   }
@@ -392,7 +393,7 @@ function onChooseAtom(ctx: Context, event: Extract<OpeningEvent, { type: "choose
     replayHeldWalk(ctx, true);
   }
   if (event.atomId === null && previousChosen !== null && state.current === null) {
-    clearWaitingPane(ctx);
+    if (state.pane.kind === "waiting") restoreDrawnPane(ctx);
   }
 }
 
@@ -530,7 +531,7 @@ function onRestTimerFired(ctx: Context, event: Extract<OpeningEvent, { type: "re
   if (!state.signedIn || active === null || active.seq !== event.seq || active.phase !== "rest") return;
   if (isEmbeddedStale(state, active)) {
     clearCurrent(ctx);
-    clearWaitingPane(ctx);
+    if (state.pane.kind === "waiting") restoreDrawnPane(ctx);
     return;
   }
   active.phase = "apps";
@@ -558,7 +559,7 @@ function onAppsAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "apps
   if (!state.signedIn || active === null || active.seq !== event.seq || active.phase !== "apps") return;
   if (isEmbeddedStale(state, active)) {
     clearCurrent(ctx);
-    clearWaitingPane(ctx);
+    if (state.pane.kind === "waiting") restoreDrawnPane(ctx);
     return;
   }
   const appId = event.appId;
@@ -608,7 +609,7 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
       endStaleFrame(ctx, outcome.frame);
     }
     clearCurrent(ctx);
-    clearWaitingPane(ctx);
+    if (state.pane.kind === "waiting") restoreDrawnPane(ctx);
     return;
   }
   state.current = null;
@@ -668,8 +669,7 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
       replayHeldWalk(ctx);
     }
     if (state.current === null) {
-      if (reopenSameDrawn) restoreDrawnPane(ctx);
-      else clearWaitingPane(ctx);
+      if (reopenSameDrawn || state.pane.kind === "waiting") restoreDrawnPane(ctx);
     }
     return;
   }
@@ -775,7 +775,7 @@ function onCancel(ctx: Context): void {
   ctx.state.standingAskAtomId = null;
   ctx.state.heldWalk = null;
   clearCurrent(ctx);
-  clearWaitingPane(ctx);
+  if (ctx.state.pane.kind === "waiting") restoreDrawnPane(ctx);
 }
 
 function onCloseOpened(ctx: Context): void {

@@ -29,6 +29,8 @@ interface Sim {
   openedFrames: Set<string>;
   endedFrames: Set<string>;
   drawnFrame: string | null;
+  /** Mirrors `setShownHidden` calls performed by `opening.ts` on `pane-changed` / frame lifecycle. */
+  frameHidden: boolean;
   /** Active press of the person that has not yet been replaced by another user action or sign-out/leave. */
   trackedPress: { seq: number; kind: "open-in" | "explicit-mode" | "reopen"; atomId: string; settled: boolean } | null;
   /** Whether the person has signed out without signing back in. */
@@ -47,6 +49,7 @@ function makeSim(initialEvents: OpeningEvent[] = []): Sim {
     openedFrames: new Set(),
     endedFrames: new Set(),
     drawnFrame: null,
+    frameHidden: false,
     trackedPress: null,
     signedOut: false,
     leftAtoms: new Set(),
@@ -69,6 +72,7 @@ function cloneSim(sim: Sim): Sim {
     openedFrames: new Set(sim.openedFrames),
     endedFrames: new Set(sim.endedFrames),
     drawnFrame: sim.drawnFrame,
+    frameHidden: sim.frameHidden,
     trackedPress: sim.trackedPress ? { ...sim.trackedPress } : null,
     signedOut: sim.signedOut,
     leftAtoms: new Set(sim.leftAtoms),
@@ -322,10 +326,22 @@ function step(sim: Sim, ev: OpeningEvent): OpeningEffect[] {
       expect(sim.leftAtoms.has(eff.atomId)).toBe(false);
       expect(sim.endedFrames.has(eff.frame)).toBe(false);
       sim.drawnFrame = eff.frame;
+      sim.frameHidden = false;
     } else if (eff.type === "end-frame") {
       expect(sim.endedFrames.has(eff.frame)).toBe(false);
       sim.endedFrames.add(eff.frame);
-      if (sim.drawnFrame === eff.frame) sim.drawnFrame = null;
+      if (sim.drawnFrame === eff.frame) {
+        sim.drawnFrame = null;
+        sim.frameHidden = false;
+      } else if (eff.reason !== "stale") {
+        sim.frameHidden = false;
+      }
+    } else if (eff.type === "pane-changed") {
+      if (eff.pane.kind === "waiting" && state.drawn !== null) {
+        sim.frameHidden = true;
+      } else {
+        sim.frameHidden = false;
+      }
     } else if (eff.type === "settled" && (eff.kind === "open-in" || eff.kind === "explicit-mode")) {
       if (sim.trackedPress !== null && sim.trackedPress.seq === eff.seq) {
         if (eff.outcome === "replaced") {
@@ -349,11 +365,17 @@ function step(sim: Sim, ev: OpeningEvent): OpeningEffect[] {
     expect(state.current?.kind).toBe(prevCurrent.kind);
   }
 
-  // Invariant 1: when nothing is on its way, the pane does not say "Loading...",
-  // and a chosen file in a content view is never left idle with nothing on its way
-  // (unless a user-initiated consent question stands).
+  // Frame visibility property: a hidden drawn frame always means the pane is `waiting`;
+  // when nothing is pending, no frame is hidden and no `waiting` sign stands.
+  if (state.drawn !== null && sim.frameHidden) {
+    expect(state.pane.kind).toBe("waiting");
+  }
   if (state.current === null) {
+    expect(sim.frameHidden).toBe(false);
     expect(state.pane.kind).not.toBe("waiting");
+    if (state.drawn !== null && state.drawn.embedded) {
+      expect(state.pane.kind).not.toBe("idle");
+    }
     if (
       sim.chosenNeedsContent &&
       state.signedIn &&
@@ -445,7 +467,7 @@ function stateKey(sim: Sim): string {
     .map(p => `${p.seq === s.current?.seq ? "C" : "S"}:${p.phase}:${p.atomId}`)
     .sort()
     .join(",");
-  return `${s.signedIn ? 1 : 0}|${s.showingContent ? 1 : 0}|${s.chosenAtomId ?? "-"}|${s.standingAskAtomId ?? "-"}|${cur}|${held}|${dr}|${pn}|${s.frameInteracted ? 1 : 0}|${s.restTimerSeq !== null ? 1 : 0}|${s.waitTimerSeq !== null ? 1 : 0}|${sim.chosenNeedsContent ? 1 : 0}|${pr}|${pend}`;
+  return `${s.signedIn ? 1 : 0}|${s.showingContent ? 1 : 0}|${s.chosenAtomId ?? "-"}|${s.standingAskAtomId ?? "-"}|${cur}|${held}|${dr}|${sim.frameHidden ? 1 : 0}|${pn}|${s.frameInteracted ? 1 : 0}|${s.restTimerSeq !== null ? 1 : 0}|${s.waitTimerSeq !== null ? 1 : 0}|${sim.chosenNeedsContent ? 1 : 0}|${pr}|${pend}`;
 }
 
 function candidateEvents(sim: Sim): OpeningEvent[] {
@@ -1079,6 +1101,14 @@ describe("opening-owner exhaustive order check", () => {
       step(simAsk, { type: "open-answered", seq: simAsk.state.current!.seq, outcome: { kind: "failed", message: "err" } });
       expect(simAsk.state.standingAskAtomId).toBe(A);
       expect(simAsk.state.heldWalk).toEqual({ atomId: A, immediate: true });
+      // Refuse while a reopen is already current must NOT replace it with a replayed walk.
+      step(simAsk, { type: "request-reopen", atomId: A, appId: APP1 });
+      const activeReopenSeq = simAsk.state.current!.seq;
+      expect(simAsk.state.heldWalk).toEqual({ atomId: A, immediate: true });
+      step(simAsk, { type: "refuse" });
+      expect(simAsk.state.current?.kind).toBe("reopen");
+      expect(simAsk.state.current?.seq).toBe(activeReopenSeq);
+      expect(simAsk.state.heldWalk).toEqual({ atomId: A, immediate: true });
 
       // (g) Break 5: close-opened clears standingAskAtomId.
       step(simAsk, { type: "close-opened" });
@@ -1108,6 +1138,137 @@ describe("opening-owner exhaustive order check", () => {
       expect(simDC.state.pane.kind).toBe("app");
       step(simDC, { type: "drawn-closed" });
       expect(simDC.state.pane).toEqual({ kind: "idle" });
+
+      // (j) Back (cancel) during reopen wait with same file's frame drawn restores app pane and frame visibility.
+      const simBackWait = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(simBackWait, { type: "request-walk", atomId: A, immediate: true });
+      step(simBackWait, { type: "apps-answered", seq: simBackWait.state.current!.seq, appId: APP1 });
+      step(simBackWait, { type: "open-answered", seq: simBackWait.state.current!.seq, outcome: { kind: "opened", frame: "f-bw", appId: APP1 } });
+      step(simBackWait, { type: "request-reopen", atomId: A, appId: APP2 });
+      step(simBackWait, { type: "wait-timer-fired", seq: simBackWait.state.current!.seq });
+      expect(simBackWait.state.pane).toEqual({ kind: "waiting", atomId: A });
+      expect(simBackWait.frameHidden).toBe(true);
+      step(simBackWait, { type: "cancel" });
+      expect(simBackWait.state.current).toBe(null);
+      expect(simBackWait.state.pane).toEqual({ kind: "app", atomId: A, appId: APP1 });
+      expect(simBackWait.frameHidden).toBe(false);
+
+      // (k) Stale open answer while another file's frame is hidden restores the drawn frame.
+      const simStaleHidden = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: B },
+      ]);
+      step(simStaleHidden, { type: "request-walk", atomId: B, immediate: true });
+      step(simStaleHidden, { type: "apps-answered", seq: simStaleHidden.state.current!.seq, appId: APP1 });
+      step(simStaleHidden, { type: "open-answered", seq: simStaleHidden.state.current!.seq, outcome: { kind: "opened", frame: "f-sh", appId: APP1 } });
+      step(simStaleHidden, { type: "request-reopen", atomId: A, appId: APP2 });
+      const shSeq = simStaleHidden.state.current!.seq;
+      step(simStaleHidden, { type: "apps-answered", seq: shSeq, appId: APP2 });
+      step(simStaleHidden, { type: "wait-timer-fired", seq: shSeq });
+      expect(simStaleHidden.frameHidden).toBe(true);
+      step(simStaleHidden, { type: "open-answered", seq: shSeq, outcome: { kind: "stale" } });
+      expect(simStaleHidden.state.current).toBe(null);
+      expect(simStaleHidden.state.pane).toEqual({ kind: "app", atomId: B, appId: APP1 });
+      expect(simStaleHidden.frameHidden).toBe(false);
+
+      // (l) Reopen with nothing drawn waits OPENING_WAIT_MS (100 ms), not OPENING_SWAP_WAIT_MS (250 ms).
+      const simEmptyReopen = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+      ]);
+      const emptyReopenEff = step(simEmptyReopen, { type: "request-reopen", atomId: A, appId: APP2 });
+      expect(emptyReopenEff.some(e => e.type === "timer" && e.which === "wait" && e.seq === simEmptyReopen.state.current!.seq && e.ms === OPENING_WAIT_MS)).toBe(true);
     }
+  });
+
+  test("seeded random-order property: drawn frame hidden iff waiting; idle has no hidden frame or waiting sign", () => {
+    let seed = 0x31688901;
+    const nextRand = () => {
+      seed = (seed + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    const walks = 2_000;
+    const stepsPerWalk = 25;
+    let totalSteps = 0;
+
+    for (let w = 0; w < walks; w++) {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: w % 2 === 0 },
+      ]);
+      for (let i = 0; i < stepsPerWalk; i++) {
+        const evs = candidateEvents(sim);
+        if (sim.state.signedIn) {
+          evs.push({ type: "request-reopen", atomId: B, appId: APP2 });
+        }
+        const ev = evs[Math.floor(nextRand() * evs.length)]!;
+        // For random-walk visibility checking we run `reduceOpening` directly with our mirrored
+        // `frameHidden` state so cross-atom `reopen(B)` orders do not trip the single-file BFS tracker.
+        const { state, effects } = reduceOpening(sim.state, ev);
+        sim.state = state;
+        for (const eff of effects) {
+          if (eff.type === "lookup-apps") {
+            sim.pending.push({
+              seq: eff.seq,
+              atomId: eff.atomId,
+              phase: "apps",
+              kind: state.current?.kind ?? "walk",
+              frameId: `f-${sim.nextFrame++}`,
+            });
+          } else if (eff.type === "start-open") {
+            sim.pending.push({
+              seq: eff.seq,
+              atomId: eff.atomId,
+              phase: "open",
+              kind: eff.kind,
+              frameId: `f-${sim.nextFrame++}`,
+            });
+          } else if (eff.type === "draw-frame") {
+            sim.drawnFrame = eff.frame;
+            sim.frameHidden = false;
+          } else if (eff.type === "end-frame") {
+            if (sim.drawnFrame === eff.frame) {
+              sim.drawnFrame = null;
+              sim.frameHidden = false;
+            } else if (eff.reason !== "stale") {
+              sim.frameHidden = false;
+            }
+          } else if (eff.type === "pane-changed") {
+            if (eff.pane.kind === "waiting" && state.drawn !== null) {
+              sim.frameHidden = true;
+            } else {
+              sim.frameHidden = false;
+            }
+          }
+        }
+        if (ev.type === "apps-answered") {
+          sim.pending = sim.pending.filter(p => !(p.seq === ev.seq && p.phase === "apps"));
+        }
+        if (ev.type === "open-answered") {
+          sim.pending = sim.pending.filter(p => !(p.seq === ev.seq && p.phase === "open"));
+        }
+        if (state.drawn !== null && sim.frameHidden) {
+          expect(state.pane.kind).toBe("waiting");
+        }
+        if (state.current === null) {
+          expect(sim.frameHidden).toBe(false);
+          expect(state.pane.kind).not.toBe("waiting");
+          if (state.drawn !== null && state.drawn.embedded) {
+            expect(state.pane.kind).not.toBe("idle");
+          }
+        }
+        totalSteps++;
+      }
+    }
+
+    expect(totalSteps).toBe(walks * stepsPerWalk);
   });
 });

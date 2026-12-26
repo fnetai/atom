@@ -2,6 +2,7 @@
 // Every decision lives in `opening-owner.ts`; this module performs requests, timers, frame calls,
 // and signal writes. Consent is asked in views/consent.tsx, never in the app's frame.
 
+import { signal } from "@preact/signals";
 import { go, here } from "./address";
 import { onSignOutClean } from "./announce";
 import { api } from "./api";
@@ -25,9 +26,9 @@ import {
   markFrameInteracted,
   me,
   nextAskingRev,
-  notice,
   opened,
   registerFrameHooks,
+  seeking,
   way,
   type App,
   type AtomSeen,
@@ -58,13 +59,13 @@ interface SeqMeta {
   resolveLiveReload?: (ok: boolean) => void;
 }
 export interface OpeningStoreHooks {
-  onPane?: (pane: OpeningPaneState, atoms: ReadonlyMap<string, AtomSeen>, apps: ReadonlyMap<string, App>) => void;
-  onOpened?: (atom: AtomSeen, mode: OpenMode) => void;
-  onEditFrameEnded?: (atomId: string) => void;
-  onFallbackOpen?: (atom: AtomSeen) => void;
-  onClearStepApp?: () => void;
-  onReopenFailed?: (message: string) => void;
-  onReopenNotice?: (message: string) => void;
+  onPane: (pane: OpeningPaneState, atoms: ReadonlyMap<string, AtomSeen>, apps: ReadonlyMap<string, App>) => void;
+  onOpened: (atom: AtomSeen, mode: OpenMode) => void;
+  onEditFrameEnded: (atomId: string) => void;
+  onFallbackOpen: (atom: AtomSeen) => void;
+  onClearStepApp: () => void;
+  onReopenFailed: (message: string) => void;
+  onReopenNotice: (message: string) => void;
 }
 export type OpenInResult =
   | { kind: "opened" }
@@ -75,7 +76,8 @@ export type OpenInResult =
 let ownerState = initialOpeningState();
 let restTimer: ReturnType<typeof setTimeout> | null = null;
 let waitTimer: ReturnType<typeof setTimeout> | null = null;
-let storeHooks: OpeningStoreHooks = {};
+let storeHooks: OpeningStoreHooks | null = null;
+let queuedHookCalls: Array<(hooks: OpeningStoreHooks) => void> = [];
 const seqMeta = new Map<number, SeqMeta>();
 const atomById = new Map<string, AtomSeen>();
 const appById = new Map<string, App>();
@@ -83,7 +85,19 @@ const pendingKeeps = new Map<string, Set<PendingKeep>>();
 const appsByType = new Map<string, App[]>();
 const appsByTypeInFlight = new Map<string, Promise<App[]>>();
 
-export function registerOpeningStoreHooks(hooks: OpeningStoreHooks): void { storeHooks = hooks; }
+function runHook(call: (hooks: OpeningStoreHooks) => void): void {
+  if (storeHooks !== null) call(storeHooks);
+  else queuedHookCalls.push(call);
+}
+
+export function registerOpeningStoreHooks(hooks: OpeningStoreHooks): void {
+  storeHooks = hooks;
+  const queued = queuedHookCalls;
+  queuedHookCalls = [];
+  for (const call of queued) call(hooks);
+}
+/** UX11: the atom currently showing a waiting sign over a drawn standalone frame. */
+export const openingWaitingAtom = signal<AtomSeen | null>(null);
 export let reopenAskedAtom: AtomSeen | null = null;
 
 function clearAppsTypeCache(): void { appsByType.clear(); appsByTypeInFlight.clear(); }
@@ -292,6 +306,7 @@ function executeEffect(eff: OpeningEffect): void {
       if (!atom || !app || !meta?.reply) return endUndrawnFrame(eff.frame, meta);
       frameLeft.value = null;
       changedWhileReading.value = null;
+      openingWaitingAtom.value = null;
       reopenAskedAtom = null;
       markFrameInteracted(false);
       opened.value = {
@@ -300,17 +315,19 @@ function executeEffect(eff: OpeningEffect): void {
         embedded: eff.embedded, frameRevision: atom.revision, frameUpdatedAt: atom.updated_at,
         openedAt: meta.preserveOpenedAt ?? Date.now(), ...(meta.initialCaret !== undefined ? { initialCaret: meta.initialCaret } : {}),
       };
-      if (eff.embedded) storeHooks.onOpened?.(atom, eff.mode);
+      if (eff.embedded) runHook(h => h.onOpened(atom, eff.mode));
       if (meta.consent !== undefined) void keepConsent(app.id, eff.frame);
       return;
     }
     case "end-frame":
       if (eff.mode === "edit" && eff.atomId !== undefined) {
-        storeHooks.onEditFrameEnded?.(eff.atomId);
+        const atomId = eff.atomId;
+        runHook(h => h.onEditFrameEnded(atomId));
       }
       if (eff.reason === "stale") {
         endUndrawnFrame(eff.frame, [...seqMeta.values()].find(m => m.spareUrl === eff.frame));
       } else {
+        openingWaitingAtom.value = null;
         if (eff.reason === "closed" && opened.value?.frame === eff.frame) opened.value = null;
         endDrawnFrame(eff.frame, eff.reason);
       }
@@ -325,21 +342,23 @@ function executeEffect(eff: OpeningEffect): void {
       if (eff.kind === "reopen") {
         const notDrawn = ownerState.drawn === null || ownerState.drawn.atomId !== meta.atom.id;
         if (eff.outcome === "failed" && eff.message !== undefined) {
-          if (storeHooks.onReopenFailed) storeHooks.onReopenFailed(eff.message);
-          else notice.value = { text: eff.message, tone: "failure" };
+          const message = eff.message;
+          runHook(h => h.onReopenFailed(message));
         }
         if (eff.outcome === "asked") {
           reopenAskedAtom = meta.atom;
         } else if (eff.outcome === "no-app" || eff.outcome === "failed") {
           reopenAskedAtom = null;
-          storeHooks.onClearStepApp?.();
+          runHook(h => h.onClearStepApp());
           if (eff.outcome === "no-app") {
             const name = appById.get(meta.app?.id ?? "")?.name ?? meta.app?.name;
-            const text = appGone(name ? asWords(name) : "This app");
-            if (storeHooks.onReopenNotice) storeHooks.onReopenNotice(text);
-            else notice.value = { text, tone: "info" };
+            const text = name ? appGone(asWords(name)) : "That app is no longer available.";
+            runHook(h => h.onReopenNotice(text));
           }
-          if (notDrawn) storeHooks.onFallbackOpen?.(meta.atom);
+          if (notDrawn) {
+            const atom = meta.atom;
+            runHook(h => h.onFallbackOpen(atom));
+          }
         }
         return;
       }
@@ -368,10 +387,12 @@ function executeEffect(eff: OpeningEffect): void {
     case "pane-changed":
       if (eff.pane.kind === "waiting" && ownerState.drawn !== null) {
         setShownHidden(true);
-      } else if (eff.pane.kind === "app") {
-        setShownHidden(false);
+        openingWaitingAtom.value = atomById.get(eff.pane.atomId) ?? null;
+      } else {
+        if (!seeking.value) setShownHidden(false);
+        openingWaitingAtom.value = null;
       }
-      storeHooks.onPane?.(eff.pane, atomById, appById);
+      runHook(h => h.onPane(eff.pane, atomById, appById));
       return;
   }
 }
@@ -401,15 +422,16 @@ export const refuseOpening = () => {
   reopenAskedAtom = null;
   dispatch({ type: "refuse" });
   if (asked !== null) {
-    storeHooks.onClearStepApp?.();
+    runHook(h => h.onClearStepApp());
     const notDrawn = ownerState.drawn === null || ownerState.drawn.atomId !== asked.id;
     if (notDrawn && ownerState.current === null) {
-      storeHooks.onFallbackOpen?.(asked);
+      runHook(h => h.onFallbackOpen(asked));
     }
   }
 };
 export const cancelOpenings = () => {
   reopenAskedAtom = null;
+  queuedHookCalls = [];
   dispatch({ type: "cancel" });
 };
 export const closeOpened = () => dispatch({ type: "close-opened" });
@@ -499,6 +521,8 @@ registerFrameHooks({ cancelOpenings, notifyDrawnClosed: () => dispatch({ type: "
 if (typeof window !== "undefined") window.addEventListener("pagehide", cancelOpenings);
 onSignOutClean(() => {
   reopenAskedAtom = null;
+  openingWaitingAtom.value = null;
+  queuedHookCalls = [];
   dispatch({ type: "sign-out" });
   clearAppsTypeCache();
   pendingKeeps.clear();
