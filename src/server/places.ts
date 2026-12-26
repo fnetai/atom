@@ -9,8 +9,18 @@ import type { Seen } from "./agents/seen";
 import { within, type Asker } from "./asker";
 import { out } from "./atoms";
 
+/** Lightweight metadata record for a caller's place (no `doc`/`config` loaded). */
+export interface PlaceRecord {
+  id: Id;
+  parent_id: Id | null;
+  path: Id[];
+  name: string;
+  type: string;
+  system: boolean;
+}
+
 /** Optional extra ban predicate (e.g. FL11 bans for MCP file tools, or `settings/sign-in` for MCP). */
-export type PlaceBans = (atom: Atom) => boolean | Promise<boolean>;
+export type PlaceBans = (place: PlaceRecord) => boolean | Promise<boolean>;
 
 /** Short place record returned in lists (`GET /api/v1/roots`, MCP `atom_list_roots`). */
 export interface PlaceItem {
@@ -24,7 +34,7 @@ export interface PlaceItem {
 const PLACE_CURSOR_PREFIX = "pl:";
 
 /** Code-unit `(name, id)` order shared by every door and cursor over places. */
-export function comparePlaces(a: Pick<Atom, "name" | "id">, b: Pick<Atom, "name" | "id">): number {
+export function comparePlaces(a: Pick<PlaceRecord, "name" | "id">, b: Pick<PlaceRecord, "name" | "id">): number {
   if (a.name < b.name) return -1;
   if (a.name > b.name) return 1;
   if (a.id < b.id) return -1;
@@ -42,16 +52,25 @@ async function readableAmong(
   asker: Asker,
   candidateIds: readonly Id[],
   bans?: PlaceBans,
-): Promise<Atom[]> {
+): Promise<PlaceRecord[]> {
   const scope = asker.scope;
   if (scope === undefined || candidateIds.length === 0) return [];
 
   const uniqueIds = [...new Set(candidateIds)];
-  const fetched: Atom[] = [];
+  const fetched: PlaceRecord[] = [];
   for (let i = 0; i < uniqueIds.length; i += PAGE_LIMIT) {
     const chunk = uniqueIds.slice(i, i + PAGE_LIMIT);
-    const batch = await tx.getMany(chunk);
-    for (const atom of batch) fetched.push(atom);
+    const batch = await tx.places(chunk);
+    for (const p of batch.values()) {
+      fetched.push({
+        id: p.id,
+        parent_id: p.parent_id,
+        path: p.path.split("/"),
+        name: p.name,
+        type: p.type,
+        system: p.system !== 0,
+      });
+    }
   }
   if (fetched.length === 0) return [];
 
@@ -60,27 +79,27 @@ async function readableAmong(
   const perms = await tx.canMany(asker.user, ["atom.get"], fetched.map(a => a.id));
   const bound = new Map<Id, boolean>();
 
-  const readable: Atom[] = [];
-  for (const atom of fetched) {
-    if (await hidden.ofReach(atom)) continue;
-    if (signInId !== null && (atom.id === signInId || atom.path.includes(signInId))) continue;
-    if (bans !== undefined && (await bans(atom))) continue;
-    if (perms.get(atom.id)?.has("atom.get") !== true) continue;
-    if (!(await within(tx, scope, "atom.get", atom, bound))) continue;
-    readable.push(atom);
+  const readable: PlaceRecord[] = [];
+  for (const place of fetched) {
+    if (await hidden.ofReach(place)) continue;
+    if (signInId !== null && (place.id === signInId || place.path.includes(signInId))) continue;
+    if (bans !== undefined && (await bans(place))) continue;
+    if (perms.get(place.id)?.has("atom.get") !== true) continue;
+    if (!(await within(tx, scope, "atom.get", place, bound))) continue;
+    readable.push(place);
   }
   return readable;
 }
 
 /**
  * Resolves the maximal readable places of a caller with `scope.atoms !== null` using batched
- * `getMany` + `canMany` reads (never one by one). Always enforces W14 secret-folder bans and
- * MC8 `settings/sign-in` for agents, plus optional door-specific `bans`.
+ * `places` (doc-free) + `canMany` reads (never one by one). Always enforces W14 secret-folder
+ * bans and MC8 `settings/sign-in` for agents, plus optional door-specific `bans`.
  * For `exact: true` tokens (app windows), each readable atom in `scope.atoms` stays its own
  * place because it opens nothing below it.
  * Callers with `scope.atoms === null` receive `[]` (callers should guard with `isPlaceScoped`).
  */
-export async function placesOf(tx: KernelReader, asker: Asker, bans?: PlaceBans): Promise<Atom[]> {
+export async function placesOf(tx: KernelReader, asker: Asker, bans?: PlaceBans): Promise<PlaceRecord[]> {
   const scope = asker.scope;
   if (scope === undefined || scope.atoms === null || scope.atoms.length === 0) return [];
 
@@ -147,11 +166,11 @@ export function fromItsPlace<T extends Atom | Seen>(atom: T, placeIds: ReadonlyS
 }
 
 /** Short place record for list doors (`GET /api/v1/roots`, MCP `atom_list_roots`). */
-export function placeItemOf(atom: Pick<Atom, "id" | "name" | "type">): PlaceItem {
+export function placeItemOf(atom: Pick<PlaceRecord, "id" | "name" | "type">): PlaceItem {
   return { id: atom.id, name: atom.name, type: atom.type, path: [atom.id], place: true };
 }
 
-function encodePlaceCursor(place: Pick<Atom, "name" | "id">): string {
+function encodePlaceCursor(place: Pick<PlaceRecord, "name" | "id">): string {
   return PLACE_CURSOR_PREFIX + Buffer.from(JSON.stringify([place.name, place.id]), "utf8").toString("base64url");
 }
 
@@ -179,7 +198,10 @@ function decodePlaceCursor(raw: string): [string, Id] {
  * Paginates an already-sorted (`comparePlaces`) list of places purely from those places.
  * Never reads roots, so `next` depends on the caller's places alone.
  */
-export function paginatePlaces(places: readonly Atom[], page?: PageRequest): { places: Atom[]; next: string | null } {
+export function paginatePlaces<T extends Pick<PlaceRecord, "name" | "id">>(
+  places: readonly T[],
+  page?: PageRequest,
+): { places: T[]; next: string | null } {
   const { after, limit } = asked(page);
   let start = 0;
   if (after !== null) {

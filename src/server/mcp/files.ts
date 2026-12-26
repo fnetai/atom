@@ -12,7 +12,7 @@ import { createAtom, updateAtom, type HoldContext } from "../changes";
 import { directoryOf } from "../directory";
 import { fileKindOf, type FileKind } from "../files/prepare";
 import { isHeldNotice } from "../agents/held";
-import { isPlaceScoped, placesOf } from "../places";
+import { isPlaceScoped, placesOf, type PlaceRecord } from "../places";
 import { BLOCKED_SUBTREE_URNS, refuseCreate, refuseUpdate, SIGN_IN_SETTINGS_URN } from "./bans";
 import {
   LIST_LIMIT_BYTES,
@@ -85,7 +85,7 @@ export const FILE_TOOLS: readonly McpToolDefinition[] = Object.freeze([
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", minLength: 1, description: "POSIX-style path (relative to My Atoms, or leading / from readable roots). Mutually exclusive with id." },
+        path: { type: "string", minLength: 1, description: "POSIX-style path (relative to My Atoms, or leading / from readable roots or places). Mutually exclusive with id." },
         id: { type: "string", minLength: 1, maxLength: 255, description: "Atom ID of the file to read. Mutually exclusive with path." },
         offset: { type: "integer", minimum: 0, description: "Starting Unicode code-point offset (default 0)." },
         length: { type: "integer", minimum: 1, maximum: FILE_READ_MAX_LENGTH, description: "Maximum Unicode code points to return (1 to 65536, default 65536)." },
@@ -101,7 +101,7 @@ export const FILE_TOOLS: readonly McpToolDefinition[] = Object.freeze([
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", minLength: 1, description: "POSIX-style path (relative to My Atoms, or leading / from readable roots). Mutually exclusive with id." },
+        path: { type: "string", minLength: 1, description: "POSIX-style path (relative to My Atoms, or leading / from readable roots or places). Mutually exclusive with id." },
         id: { type: "string", minLength: 1, maxLength: 255, description: "Existing file Atom ID to update. Mutually exclusive with path." },
         text: { type: "string", description: "UTF-8 file content to write." },
         type: {
@@ -210,7 +210,7 @@ async function loadFileMcpBans(tx: KernelReader): Promise<FileMcpBans> {
   return { subtreeIds, exactIds, hidden };
 }
 
-async function isBannedAtom(bans: FileMcpBans, atom: Atom): Promise<boolean> {
+async function isBannedAtom(bans: FileMcpBans, atom: Pick<PlaceRecord, "id" | "path" | "type" | "name">): Promise<boolean> {
   if (bans.exactIds.has(atom.id)) return true;
   for (const seg of atom.path) {
     if (bans.subtreeIds.has(seg)) return true;
@@ -251,7 +251,7 @@ async function resolveAbsoluteRoot(
   if (matches.length > 1) {
     throw new AtomError("input.invalid", "ambiguous root path; address by id");
   }
-  return matches[0]!;
+  return await tx.get(matches[0]!.id);
 }
 
 /** True when `name` can be parsed back cleanly as a single segment of a POSIX file path. */
@@ -275,16 +275,15 @@ function duplicatePlaceNames(places: readonly Pick<Place, "name">[]): Set<string
   return dups;
 }
 
-/** Returns `/<name>` when the place is uniquely and cleanly reachable by that path, else its atom ID. */
-function placeDisplayPath(place: Pick<Place, "id" | "name">, dupNames?: ReadonlySet<string>): string {
-  return isPathSegmentUsable(place.name) && !dupNames?.has(place.name) ? `/${place.name}` : place.id;
+/** Returns `/<name>` when the place is uniquely and cleanly reachable by that path, else `null` (use `id`). */
+function placeDisplayPath(place: Pick<Place, "name">, dupNames?: ReadonlySet<string>): string | null {
+  return isPathSegmentUsable(place.name) && !dupNames?.has(place.name) ? `/${place.name}` : null;
 }
 
-/** Joins a child name onto a parent display path; falls back to the child ID when the path cannot be parsed back. */
-function childDisplayPath(parentPath: string, child: Pick<Place, "id" | "name">): string {
-  if (!isPathSegmentUsable(child.name)) return child.id;
+/** Joins a child name onto a parent display path; returns `null` when the path cannot be sent back. */
+function childDisplayPath(parentPath: string | null, child: Pick<Place, "name">): string | null {
+  if (parentPath === null || !isPathSegmentUsable(child.name)) return null;
   if (parentPath === "") return child.name;
-  if (!parentPath.startsWith("/")) return child.id;
   return `${parentPath}/${child.name}`;
 }
 
@@ -337,27 +336,31 @@ async function displayPathOf(
   asker: Asker & { how: "token"; scope: Scope },
   atom: Atom,
   bans: FileMcpBans,
-): Promise<string> {
+): Promise<string | null> {
   const ownDir = await directoryOf(tx, asker.user);
   const ownReadable = ownDir !== null ? (await readableForFileMcp(tx, asker, ownDir.id, bans)) !== null : false;
   if (ownReadable && ownDir !== null && atom.id === ownDir.id) {
     return "";
   }
   if (!isPathSegmentUsable(atom.name)) {
-    return atom.id;
+    return null;
   }
-  const formatAbsolute = async (joined: string): Promise<string> => {
-    if (!isPlaceScoped(asker)) return joined;
+  const formatAbsolute = async (joined: string, walkedLen: number): Promise<string | null> => {
+    if (!isPlaceScoped(asker)) {
+      return walkedLen === atom.path.length ? joined : null;
+    }
     const places = await placesOf(tx, asker, a => isBannedAtom(bans, a));
     const dupNames = duplicatePlaceNames(places);
     if (asker.scope.exact === true) {
-      return dupNames.has(atom.name) ? atom.id : `/${atom.name}`;
+      return places.some(p => p.id === atom.id) && !dupNames.has(atom.name) ? `/${atom.name}` : null;
     }
     const placeById = new Map(places.map(p => [p.id, p]));
     const topPlace = atom.path.map(id => placeById.get(id)).find(p => p !== undefined);
     if (topPlace === undefined || !isPathSegmentUsable(topPlace.name) || dupNames.has(topPlace.name)) {
-      return atom.id;
+      return null;
     }
+    const expectedLen = atom.path.length - atom.path.indexOf(topPlace.id);
+    if (walkedLen !== expectedLen) return null;
     return joined;
   };
   const names: string[] = [atom.name];
@@ -365,18 +368,18 @@ async function displayPathOf(
     const ancId = atom.path[i]!;
     if (ownDir !== null && ancId === ownDir.id) {
       if (ownReadable) return names.join("/");
-      return await formatAbsolute(`/${names.join("/")}`);
+      return await formatAbsolute(`/${names.join("/")}`, names.length);
     }
     const anc = await readableForFileMcp(tx, asker, ancId, bans);
     if (anc === null) {
-      return await formatAbsolute(`/${names.join("/")}`);
+      return await formatAbsolute(`/${names.join("/")}`, names.length);
     }
     if (!isPathSegmentUsable(anc.name)) {
-      return atom.id;
+      return null;
     }
     names.unshift(anc.name);
   }
-  return await formatAbsolute(`/${names.join("/")}`);
+  return await formatAbsolute(`/${names.join("/")}`, names.length);
 }
 
 function assertOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): void {
@@ -616,7 +619,7 @@ export async function handleFileRead(
   const derived = derivedFileFields(kind, atom.doc);
   const baseMeta: Record<string, unknown> = {
     name: mcpShown(atom.name),
-    path: mcpShown(displayPath),
+    path: displayPath === null ? null : mcpShown(displayPath),
     content_type: mcpShown(contentType),
     ...derived,
   };
@@ -828,7 +831,7 @@ export async function handleFileWrite(
     typeof atom.doc.content_type === "string" ? atom.doc.content_type : DEFAULT_CONTENT_TYPE_BY_KIND[fileKind];
   const rawUntrusted: Record<string, unknown> = {
     name: mcpShown(atom.name),
-    path: mcpShown(displayPath),
+    path: displayPath === null ? null : mcpShown(displayPath),
     content_type: mcpShown(contentType),
     ...derivedFileFields(fileKind, atom.doc),
   };
@@ -896,28 +899,48 @@ export async function handleTree(
             maxVisited: TREE_MAX_VISITED,
             excluding: [...bans.subtreeIds],
             allow: place =>
-              scopeAllowsPlace(asker.scope, place, "atom.list") && scopeAllowsPlace(asker.scope, place, "atom.get"),
+              (asker.scope.exact !== true || asker.scope.atoms!.includes(place.id)) &&
+              scopeAllowsPlace(asker.scope, place, "atom.list") &&
+              scopeAllowsPlace(asker.scope, place, "atom.get"),
             probeChildren: true,
           },
         );
-        const pathById = new Map<Id, string>();
-        const nodes: Array<{ id: Id; name: string; type: string; path: string; has_children: boolean; place?: true }> = [];
-        for (const place of scan.places) {
-          const isTop = topIds.has(place.id);
-          const nodePath = isTop
-            ? placeDisplayPath(place, dupNames)
-            : childDisplayPath(pathById.get(place.parent_id!) ?? "", place);
+        const pathById = new Map<Id, string | null>();
+        const nodes: Array<{ id: Id; name: string; type: string; path: string | null; has_children: boolean; place?: true }> = [];
+        let extraTruncated = false;
+        for (const place of places) {
+          if (nodes.length >= limit) {
+            extraTruncated = true;
+            break;
+          }
+          const nodePath = placeDisplayPath(place, dupNames);
           pathById.set(place.id, nodePath);
           nodes.push({
             id: place.id,
             name: mcpShown(place.name),
             type: mcpShown(place.type),
-            path: mcpShown(nodePath),
+            path: nodePath === null ? null : mcpShown(nodePath),
             has_children: scan.hasChildren.has(place.id),
-            ...(isTop ? { place: true as const } : {}),
+            place: true as const,
           });
         }
-        return { rootId: null, nodes, truncated: scan.truncated };
+        for (const place of scan.places) {
+          if (topIds.has(place.id)) continue;
+          if (nodes.length >= limit) {
+            extraTruncated = true;
+            break;
+          }
+          const nodePath = childDisplayPath(pathById.get(place.parent_id!) ?? null, place);
+          pathById.set(place.id, nodePath);
+          nodes.push({
+            id: place.id,
+            name: mcpShown(place.name),
+            type: mcpShown(place.type),
+            path: nodePath === null ? null : mcpShown(nodePath),
+            has_children: scan.hasChildren.has(place.id),
+          });
+        }
+        return { rootId: null, nodes, truncated: scan.truncated || extraTruncated };
       }
       return { error: "atom.not_found" as const };
     }
@@ -942,17 +965,17 @@ export async function handleTree(
       probeChildren: true,
     });
 
-    const pathById = new Map<Id, string>([[root.id, rootDisplayPath]]);
-    const nodes: Array<{ id: Id; name: string; type: string; path: string; has_children: boolean; place?: true }> = [];
+    const pathById = new Map<Id, string | null>([[root.id, rootDisplayPath]]);
+    const nodes: Array<{ id: Id; name: string; type: string; path: string | null; has_children: boolean; place?: true }> = [];
     for (const place of scan.places) {
-      const parentPath = pathById.get(place.parent_id!) ?? "";
+      const parentPath = pathById.get(place.parent_id!) ?? null;
       const nodePath = childDisplayPath(parentPath, place);
       pathById.set(place.id, nodePath);
       nodes.push({
         id: place.id,
         name: mcpShown(place.name),
         type: mcpShown(place.type),
-        path: mcpShown(nodePath),
+        path: nodePath === null ? null : mcpShown(nodePath),
         has_children: scan.hasChildren.has(place.id),
       });
     }
@@ -1067,10 +1090,10 @@ export async function handleGrep(
       return cached !== null;
     };
 
-    const candidateFiles: Array<{ id: Id; path: string; placeId: Id; atom?: Atom }> = [];
+    const candidateFiles: Array<{ id: Id; path: string | null; placeId: Id; atom?: Atom }> = [];
     const scannedTopIds = new Set<Id>();
     let truncated = false;
-    const orderedPlaces: readonly Atom[] = multiPlaces ?? [];
+    const orderedPlaces: readonly PlaceRecord[] = multiPlaces ?? [];
     const placeIdByAtom = new Map<Id, Id>();
 
     if (multiPlaces !== null) {
@@ -1087,11 +1110,13 @@ export async function handleGrep(
           maxVisited: GREP_MAX_VISITED,
           excluding: [...bans.subtreeIds],
           allow: place =>
-            scopeAllowsPlace(asker.scope, place, "atom.list") && scopeAllowsPlace(asker.scope, place, "atom.get"),
+            (asker.scope.exact !== true || asker.scope.atoms!.includes(place.id)) &&
+            scopeAllowsPlace(asker.scope, place, "atom.list") &&
+            scopeAllowsPlace(asker.scope, place, "atom.get"),
         },
       );
       truncated = scan.truncated;
-      const pathById = new Map<Id, string>();
+      const pathById = new Map<Id, string | null>();
       for (const place of scan.places) {
         const isTop = topIds.has(place.id);
         const ownerPlaceId = isTop ? place.id : (placeIdByAtom.get(place.parent_id!) ?? place.id);
@@ -1099,7 +1124,7 @@ export async function handleGrep(
         placeIdByAtom.set(place.id, ownerPlaceId);
         const nodePath = isTop
           ? placeDisplayPath(place, dupNames)
-          : childDisplayPath(pathById.get(place.parent_id!) ?? "", place);
+          : childDisplayPath(pathById.get(place.parent_id!) ?? null, place);
         pathById.set(place.id, nodePath);
         if (await isFileType(place.type)) {
           candidateFiles.push({ id: place.id, path: nodePath, placeId: ownerPlaceId });
@@ -1121,12 +1146,12 @@ export async function handleGrep(
           scopeAllowsPlace(asker.scope, place, "atom.list") && scopeAllowsPlace(asker.scope, place, "atom.get"),
       });
 
-      const pathById = new Map<Id, string>([[singleRoot.id, rootDisplayPath]]);
+      const pathById = new Map<Id, string | null>([[singleRoot.id, rootDisplayPath]]);
       if (rootIsFile) {
         candidateFiles.push({ id: singleRoot.id, path: rootDisplayPath, placeId: singleRoot.id, atom: singleRoot });
       }
       for (const place of scan.places) {
-        const parentPath = pathById.get(place.parent_id!) ?? "";
+        const parentPath = pathById.get(place.parent_id!) ?? null;
         const nodePath = childDisplayPath(parentPath, place);
         pathById.set(place.id, nodePath);
         if (await isFileType(place.type)) {
@@ -1137,13 +1162,13 @@ export async function handleGrep(
     }
 
     const skippedPlaceSet = new Set<Id>();
-    if (multiPlaces !== null && truncated) {
+    if (multiPlaces !== null) {
       let lastScannedPlaceId: Id | null = null;
       for (const place of orderedPlaces) {
         if (scannedTopIds.has(place.id)) lastScannedPlaceId = place.id;
         else skippedPlaceSet.add(place.id);
       }
-      if (lastScannedPlaceId !== null) skippedPlaceSet.add(lastScannedPlaceId);
+      if (truncated && lastScannedPlaceId !== null) skippedPlaceSet.add(lastScannedPlaceId);
     }
 
     if (candidateFiles.length > GREP_MAX_FILES) {
@@ -1154,13 +1179,13 @@ export async function handleGrep(
       truncated = true;
     }
 
-    const matches: Array<{ id: Id; path: string; name: string; line: number; snippet: string }> = [];
+    const matches: Array<{ id: Id; path: string | null; name: string; line: number; snippet: string }> = [];
     const matchPlaceIds: Id[] = [];
     let inspectedBytes = 0;
     let stopAll = false;
     let stoppedAtIdx = candidateFiles.length;
 
-    const scanAtomText = (atom: Atom, displayPath: string, ownerPlaceId: Id): void => {
+    const scanAtomText = (atom: Atom, displayPath: string | null, ownerPlaceId: Id): void => {
       const text = typeof atom.doc.text === "string" ? atom.doc.text : "";
       const bytes = Buffer.byteLength(text, "utf8");
       if (inspectedBytes + bytes > GREP_MAX_BYTES) {
@@ -1185,7 +1210,7 @@ export async function handleGrep(
         }
         matches.push({
           id: atom.id,
-          path: mcpShown(displayPath),
+          path: displayPath === null ? null : mcpShown(displayPath),
           name: mcpShown(atom.name),
           line: i + 1,
           snippet: buildGrepSnippet(line, idx, needle.length, hay.length === line.length),

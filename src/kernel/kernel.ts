@@ -349,7 +349,11 @@ export interface KernelReader {
   placeByUrn(urn: string): Promise<Place | null>;
   childPlace(parent_id: Id | null, name: string): Promise<Place | null>;
   placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]>;
-  /** FL12, ST9: bounded batched index-only permission-checked subtree scan (`tree`, `grep`) without N+1 RTTs. */
+  /**
+   * FL12, ST9: bounded batched index-only permission-checked subtree scan (`tree`, `grep`) without N+1 RTTs.
+   * When `root_id` is a list of multiple tops, `maxDepth` is measured below each top and `"path"` order
+   * follows the order of `root_id` (earlier tops claim overlapping subtrees first).
+   */
   scanPlacesAs(user_id: Id, root_id: Id | readonly Id[], options: ScanPlacesOptions): Promise<ScanPlacesResult>;
   /** AG9, AG10: bounded subtree atom count (default cap 10,000) and newest change number touching it; null if not found. */
   subtreeSummary(id: Id, limit?: number): Promise<SubtreeSummary | null>;
@@ -3541,6 +3545,7 @@ export class SqliteKernel implements Kernel {
       const governs = new Map<Id, Id | null>();
       const places: Place[] = [];
       const hasChildren = new Set<Id>();
+      const emittedTopIds = new Set<Id>();
       const fullyExpanded = new Set<Id>();
       let visited = 0;
       let truncated = false;
@@ -3573,6 +3578,7 @@ export class SqliteKernel implements Kernel {
             break;
           }
           places.push(top);
+          emittedTopIds.add(top.id);
           governs.set(top.id, grants);
           frontier.push(top);
         }
@@ -3610,7 +3616,11 @@ export class SqliteKernel implements Kernel {
         const nextFrontier: Place[] = [];
         for (const place of fetched) {
           visited++;
-          if (excluded.has(place.id) || (isMulti && seenIds.has(place.id))) continue;
+          if (excluded.has(place.id)) continue;
+          if (isMulti && seenIds.has(place.id)) {
+            if (probeChildren && emittedTopIds.has(place.id)) hasChildren.add(place.parent_id!);
+            continue;
+          }
           if (isMulti) seenIds.add(place.id);
           const grants = own.get(place.id) ?? governs.get(place.parent_id!) ?? null;
           const ok = passes(grants, place);
@@ -3747,6 +3757,7 @@ export class SqliteKernel implements Kernel {
     let truncated = false;
 
     for (const top of tops) {
+      let topGrants: Id | null;
       if (isMulti) {
         if (visited >= maxVisited) {
           truncated = true;
@@ -3755,7 +3766,7 @@ export class SqliteKernel implements Kernel {
         if (seenIds.has(top.id)) continue;
         seenIds.add(top.id);
         visited++;
-        const topGrants = this.#governing(who, top.path);
+        topGrants = this.#governing(who, top.path);
         const topOk = passes(topGrants, top);
         if (topOk === null) {
           truncated = true;
@@ -3771,6 +3782,14 @@ export class SqliteKernel implements Kernel {
         }
         places.push(top);
         scannedTopPaths.push(top.path);
+        if (visited >= maxVisited) {
+          // Conservative: when `top` consumes the final visit of `maxVisited`, we cannot check
+          // for unvisited children below `top` without exceeding `maxVisited`.
+          truncated = true;
+          break;
+        }
+      } else {
+        topGrants = this.#governing(who, top.path);
       }
 
       const rootLevel = levelOf(top.path);
@@ -3778,7 +3797,7 @@ export class SqliteKernel implements Kernel {
       const shut = [...excludedPaths, ...(isMulti ? scannedTopPaths : [])]
         .filter(p => p >= lower && p < upper)
         .sort();
-      const governs = new Map<string, Id | null>([[top.path, this.#governing(who, top.path)]]);
+      const governs = new Map<string, Id | null>([[top.path, topGrants]]);
       let from = lower;
       let fromInclusive = true;
       let hidden: string | null = null;

@@ -48,7 +48,7 @@ import { readHeldCallForAgent } from "../agents/held-answer";
 import { matchesHold } from "../agents/holds";
 import type { AgentReads } from "../agents/reads";
 import { type Seen, seenBy } from "../agents/seen";
-import { fromItsPlace, isPlaceScoped, paginatePlaces, placeItemOf, placesOf, placesOnPaths } from "../places";
+import { fromItsPlace, isPlaceScoped, paginatePlaces, placeItemOf, placesOf, placesOnPaths, type PlaceRecord } from "../places";
 import { assertNoProtectedDescendants, isBlockedTargetOnly, isForbiddenMcpType, isInBlockedSubtree, isSignInSettingsAtom, refuseCreate, refuseMove, refuseRemove, refuseUpdate, SIGN_IN_SETTINGS_URN } from "./bans";
 import { FILE_TOOLS, handleFileRead, handleFileWrite, handleGrep, handleTree } from "./files";
 import {
@@ -150,7 +150,7 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
   },
   {
     name: "atom_list_roots",
-    description: "List root Atom records visible to this token, paginated. For a token limited to places, answers those places (path is [place.id]); file tools reach a place by / and its name, or by its id.",
+    description: "List root Atom records visible to this token, paginated. For a token limited to places, answers those places with path [id] and place: true; file tools reach a place by / and its name, or by id when path is null.",
     inputSchema: {
       type: "object",
       properties: {
@@ -336,7 +336,7 @@ export function toolsForScope(scope: Scope, isAgent = false): readonly McpToolDe
       case "atom_get":
         return hasGet;
       case "atom_list_roots":
-        return hasList;
+        return hasList || (scope.atoms !== null && hasGet);
       case "atom_list_children":
         return hasGet && hasList;
       case "atom_create":
@@ -425,7 +425,7 @@ export async function readableForMcp(kernel: KernelReader, asker: Asker, id: Id)
 }
 
 /** Resolves the readable maximal places for a place-scoped MCP caller, enforcing `settings/sign-in` (MC8). */
-export async function mcpPlacesOf(tx: KernelReader, asker: Asker): Promise<Atom[]> {
+export async function mcpPlacesOf(tx: KernelReader, asker: Asker): Promise<PlaceRecord[]> {
   const signInId = (await tx.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null;
   return await placesOf(tx, asker, atom => signInId !== null && (atom.id === signInId || atom.path.includes(signInId)));
 }

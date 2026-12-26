@@ -1716,7 +1716,7 @@ describe("PT12: CLI stop, profile remove, and uninstall crash-leftover recovery"
   }, 25_000);
 });
 
-describe("CLI walkPath for place-scoped keys (#309)", () => {
+describe("DI8: CLI walkPath for place-scoped keys (#309)", () => {
   test("reads all pages when place: true, refuses duplicate names, and stops on first hit for plain roots", async () => {
     const { home, env } = freshHome("walk-places");
     const privDir = join(home, "p");
@@ -1830,14 +1830,14 @@ describe("CLI walkPath for place-scoped keys (#309)", () => {
 
       // 3. Duplicate place name across pages (with child segment)
       const dupPath = await dispatch(["--profile", "p", "get", "Beta/note.md", "--json"], ctx);
-      expect(dupPath.exitCode).toBe(EXIT_FAIL);
+      expect(dupPath.exitCode).toBe(EXIT_USAGE);
       const dupBody = JSON.parse(dupPath.stderr);
       expect(dupBody.error).toBe("input.invalid");
       expect(dupBody.message).toContain("ambiguous root path; address by id");
 
       // 4. Single-segment ambiguous place name surfaces input.invalid instead of 404
       const dupSingle = await dispatch(["--profile", "p", "get", "Beta", "--json"], ctx);
-      expect(dupSingle.exitCode).toBe(EXIT_FAIL);
+      expect(dupSingle.exitCode).toBe(EXIT_USAGE);
       const dupSingleBody = JSON.parse(dupSingle.stderr);
       expect(dupSingleBody.error).toBe("input.invalid");
       expect(dupSingleBody.message).toContain("ambiguous root path; address by id");

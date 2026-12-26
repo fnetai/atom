@@ -106,9 +106,11 @@ async function rootByName(kernel: KernelReader, asker: Asker, name: string, agen
   const matches = places.filter(p => p.name === name);
   if (matches.length === 0) return failure("atom.not_found");
   if (matches.length > 1) return failure("input.invalid", {}, { hint: "ambiguous root path; address by id" });
+  const whole = await kernel.get(matches[0]!.id);
+  if (whole === null) return failure("atom.not_found");
   const placeIds = new Set(places.map(p => p.id));
   agentReads?.record(asker);
-  return await shownTo(kernel, asker, matches[0]!, 200, placeIds);
+  return await shownTo(kernel, asker, whole, 200, placeIds);
 }
 
 /**

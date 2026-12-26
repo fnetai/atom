@@ -1213,6 +1213,32 @@ try {
         expect(multiPathLimited.places.length).toBe(5);
         expect(multiPathLimited.truncated).toBe(true);
 
+        // Path-mode visit-budget boundary and breadth-mode overlapping-top hasChildren parity.
+        const exactBudgetScan = await k.scanPlacesAs(alice, [alpha.id, gamma.id], {
+          permission: "atom.list",
+          alsoPermission: "atom.get",
+          order: "path",
+          maxVisited: 5,
+          excluding: [secret.id, hidden.id],
+        });
+        expect(exactBudgetScan.visited).toBe(5);
+        expect(exactBudgetScan.truncated).toBe(true);
+
+        const overlapParentOnly = await k.transaction(async tx => {
+          const p = await tx.create({ parent_id: root.id, doc: { name: "pg-only-parent", type: "atom.folder" } });
+          const c = await tx.create({ parent_id: p.id, doc: { name: "pg-only-child", type: "atom.folder" } });
+          return { p, c };
+        });
+        const overlapHasChild = await k.scanPlacesAs(alice, [overlapParentOnly.p.id, overlapParentOnly.c.id], {
+          permission: "atom.list",
+          alsoPermission: "atom.get",
+          order: "breadth",
+          maxDepth: 1,
+          probeChildren: true,
+          excluding: [secret.id, hidden.id],
+        });
+        expect(overlapHasChild.hasChildren.has(overlapParentOnly.p.id)).toBe(true);
+
         // Batched getMany preserves requested order, keeps duplicates, omits missing IDs.
         const many = await k.getMany([aDeep.id, "missing-pg", aChild.id, aDeep.id]);
         expect(many.map(a => a.id)).toEqual([aDeep.id, aChild.id, aDeep.id]);

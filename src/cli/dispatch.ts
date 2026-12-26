@@ -389,7 +389,7 @@ async function walkPath(client: ProfileClient, rawPath: string): Promise<Atom> {
     }
     if (isPlaceList) {
       if (placeMatches.length > 1) {
-        throw new CliError("input.invalid", "ambiguous root path; address by id", { exitCode: EXIT_FAIL });
+        throw new CliError("input.invalid", "ambiguous root path; address by id", { exitCode: EXIT_USAGE });
       }
       found = placeMatches[0] ?? null;
     }

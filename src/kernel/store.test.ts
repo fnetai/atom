@@ -2430,6 +2430,41 @@ describe("kernel: store", () => {
       expect(multiPathLimited.places.length).toBe(5);
       expect(multiPathLimited.truncated).toBe(true);
 
+      // Path-mode visit-budget boundary (#309): when the last top consumes maxVisited, truncated is true.
+      const exactBudgetScan = await kernel.scanPlacesAs(alice, [alpha.id, gamma.id], {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "path",
+        maxVisited: 5,
+        excluding: [secret.id, hidden.id, listOnly.id],
+      });
+      expect(exactBudgetScan.visited).toBe(5);
+      expect(exactBudgetScan.truncated).toBe(true);
+      const belowBudgetScan = await kernel.scanPlacesAs(alice, [gamma.id], {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "path",
+        maxVisited: 1,
+        excluding: [secret.id, hidden.id, listOnly.id],
+      });
+      expect(belowBudgetScan.truncated).toBe(true);
+
+      // Overlapping tops in breadth order: parent reports hasChildren when its only visible child is also a top.
+      const overlapParentOnly = await kernel.transaction(async tx => {
+        const p = await tx.create({ parent_id: root.id, doc: { name: "only-parent", type: "atom.folder" } });
+        const c = await tx.create({ parent_id: p.id, doc: { name: "only-child", type: "atom.folder" } });
+        return { p, c };
+      });
+      const overlapHasChild = await kernel.scanPlacesAs(alice, [overlapParentOnly.p.id, overlapParentOnly.c.id], {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "breadth",
+        maxDepth: 1,
+        probeChildren: true,
+        excluding: [secret.id, hidden.id, listOnly.id],
+      });
+      expect(overlapHasChild.hasChildren.has(overlapParentOnly.p.id)).toBe(true);
+
       const sparse = new Array<string>(2);
       sparse[0] = aChild.id;
       expect(await codeOf(() => kernel.getMany(sparse))).toBe("input.invalid");

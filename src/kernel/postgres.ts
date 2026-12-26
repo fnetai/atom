@@ -4966,6 +4966,7 @@ export class PostgresKernel implements Kernel {
       const governs = new Map<Id, Id | null>();
       const places: Place[] = [];
       const hasChildren = new Set<Id>();
+      const emittedTopIds = new Set<Id>();
       const fullyExpanded = new Set<Id>();
       let visited = 0;
       let truncated = false;
@@ -4974,6 +4975,16 @@ export class PostgresKernel implements Kernel {
       let frontier: Place[] = [];
 
       if (isMulti) {
+        const allTopAncIds = [...new Set(tops.flatMap(t => t.path.split(SEPARATOR)))];
+        const topListMap = await this.#listsForMapPg(pg, who.lists, allTopAncIds);
+        const topGoverning = (path: string): Id | null => {
+          const segs = path.split(SEPARATOR);
+          for (let k = segs.length - 1; k >= 0; k--) {
+            const lid = topListMap.get(segs[k]!);
+            if (lid !== undefined) return lid;
+          }
+          return null;
+        };
         for (const top of tops) {
           if (visited >= maxVisited) {
             truncated = true;
@@ -4983,7 +4994,7 @@ export class PostgresKernel implements Kernel {
           if (seenIds.has(top.id)) continue;
           seenIds.add(top.id);
           visited++;
-          const grants = await this.#governingPg(pg, who, top.path);
+          const grants = topGoverning(top.path);
           const ok = await passes(grants, top);
           if (ok === null) {
             truncated = true;
@@ -4998,6 +5009,7 @@ export class PostgresKernel implements Kernel {
             break;
           }
           places.push(top);
+          emittedTopIds.add(top.id);
           governs.set(top.id, grants);
           frontier.push(top);
         }
@@ -5042,7 +5054,11 @@ export class PostgresKernel implements Kernel {
         const nextFrontier: Place[] = [];
         for (const place of fetched) {
           visited++;
-          if (excluded.has(place.id) || (isMulti && seenIds.has(place.id))) continue;
+          if (excluded.has(place.id)) continue;
+          if (isMulti && seenIds.has(place.id)) {
+            if (probeChildren && emittedTopIds.has(place.id)) hasChildren.add(place.parent_id!);
+            continue;
+          }
           if (isMulti) seenIds.add(place.id);
           const grants = own.get(place.id) ?? governs.get(place.parent_id!) ?? null;
           const ok = await passes(grants, place);
@@ -5196,7 +5212,20 @@ export class PostgresKernel implements Kernel {
     let visited = 0;
     let truncated = false;
 
+    const topListMap = isMulti
+      ? await this.#listsForMapPg(pg, who.lists, [...new Set(tops.flatMap(t => t.path.split(SEPARATOR)))])
+      : null;
+    const topGoverning = (path: string): Id | null => {
+      const segs = path.split(SEPARATOR);
+      for (let k = segs.length - 1; k >= 0; k--) {
+        const lid = topListMap!.get(segs[k]!);
+        if (lid !== undefined) return lid;
+      }
+      return null;
+    };
+
     for (const top of tops) {
+      let topGrants: Id | null;
       if (isMulti) {
         if (visited >= maxVisited) {
           truncated = true;
@@ -5205,7 +5234,7 @@ export class PostgresKernel implements Kernel {
         if (seenIds.has(top.id)) continue;
         seenIds.add(top.id);
         visited++;
-        const topGrants = await this.#governingPg(pg, who, top.path);
+        topGrants = topGoverning(top.path);
         const topOk = await passes(topGrants, top);
         if (topOk === null) {
           truncated = true;
@@ -5221,6 +5250,14 @@ export class PostgresKernel implements Kernel {
         }
         places.push(top);
         scannedTopPaths.push(top.path);
+        if (visited >= maxVisited) {
+          // Conservative: when `top` consumes the final visit of `maxVisited`, we cannot check
+          // for unvisited children below `top` without exceeding `maxVisited`.
+          truncated = true;
+          break;
+        }
+      } else {
+        topGrants = await this.#governingPg(pg, who, top.path);
       }
 
       const rootLevel = levelOf(top.path);
@@ -5228,7 +5265,7 @@ export class PostgresKernel implements Kernel {
       const shut = [...excludedPaths, ...(isMulti ? scannedTopPaths : [])]
         .filter(p => p >= lower && p < upper)
         .sort();
-      const governs = new Map<string, Id | null>([[top.path, await this.#governingPg(pg, who, top.path)]]);
+      const governs = new Map<string, Id | null>([[top.path, topGrants]]);
       let from = lower;
       let fromInclusive = true;
       let hidden: string | null = null;

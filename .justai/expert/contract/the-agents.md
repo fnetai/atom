@@ -63,6 +63,9 @@ queries:
   - "What did my agents change today?"
   - "Can an agent do more than I can?"
   - "Can an agent read the Vault?"
+  - "What does an agent limited to a folder see?"
+  - "Limit an agent to one folder"
+  - "How does an agent find the folders it may use?"
   - "Can an agent be an administrator?"
   - "Can an agent bypass approval through the API?"
   - "Can an agent copy my private atoms somewhere else?"
@@ -459,6 +462,9 @@ Built (Part 3a):
 - `src/kernel/store.test.ts` and `src/kernel/postgres.test.ts`: `AG13` `ST7` format-10 → format-11 upgrade from `src/kernel/fixtures/format-10.sqlite` on SQLite and `PG_STEPS[11]` on PostgreSQL, `agent_trail` caps/expiry/revision counts, and lock-free additive `agent_reads` with zero `C1` changes;
 - `src/server/agent-activity.test.ts`: `POST /me/agents` `key_name` single-proof creation (and pre-proof validation); trail recording across REST API, `/mcp`, and held-call allow (`allowed_by_owner: true`); put-back restoring `doc`/`config`/`urn` as owner across multiple same-agent edits and moves even past `C6` pruning, returning `409 atom.changed` on owner/other-agent/replay conflict (while `If-Match` stays `412`), and working on held-call-allowed updates; `409 agent.trail_full` count and byte caps rolling back REST/MCP writes and rolling back held-call allow nested savepoints (`failed: "agent.trail_full"`) with 30-day expiry freeing capacity; approximate daily read counts across REST, search, `/mcp` (excluding `held_call_get`/`held-call://`), and gateway with `DI14` `timerCount === 0` at idle, zero `C1` changes, and cleanup on agent and owner removal (`AG11`); `can_see_agents`, `GET /api/v1/activity/agents` & `/:id` pagination, pre-auth `Origin: null` `403`, W3 revocation hiding, strict owner-vs-admin held-call redaction, and `watch: { activity: true }` owner/admin-only notices;
 - `src/server/activity.test.ts`, `src/server/shell-design.test.ts`, and `src/server/shell-words.test.ts`: `can_see_agents` parity, `UX6` plain-English `SAID["agent.trail_full"]` coverage (`shell-design.test.ts`), and door/waiting jargon guard (`shell-words.test.ts`).
+
+Place-scoped doors:
+- `src/server/places.test.ts`, `src/server/agent-door.test.ts`, `src/server/mcp-files.test.ts`, and `src/cli/cli.test.ts`: `AG2`/`A33`/`W7`/`MC5`/`MC6`/`FL11`/`FL12`/`DI8` maximal readable places, whole-atom clipping, `path: string | null` round-trip property, `skipped_places`, and CLI exit `2` on ambiguous names.
 
 Built (Part 3b):
 - `src/server/shell.test.ts` and `src/server/one-program.test.ts`: `SH3`/`SH4` lazy view CSS (`ensureCss` path validation, deduplication, listener cleanup, sync/async retry), zero orphaned CSS check, entry CSS (≤ 32 KiB), per-file lazy CSS (≤ 16 KiB), and per-route incremental JS (≤ 96 KiB) budgets, Home compiled payload ≤ 150 KiB, and compiled single-binary embedding of lazy CSS/JS.

@@ -367,8 +367,8 @@ describe("Part 2: place-scoped agent doors (#309)", () => {
       expect(nodes.slice(0, 3).map(n => [n.id, n.place, n.path])).toEqual([
         [f.topRoot, true, "/Alpha"],
         [f.nestedPlace, true, "/Beta"],
-        // Name holds '/': printed as ID so callers are never handed an unreachable path.
-        [f.slashPlace, true, f.slashPlace],
+        // Name holds '/': printed as null so callers use id and are never handed an unreachable path.
+        [f.slashPlace, true, null],
       ]);
 
       // Normal printed path "/Alpha" is reachable by tree({ path }).
@@ -437,20 +437,22 @@ describe("Part 2: place-scoped agent doors (#309)", () => {
       const dupRoundTripMcp = await env.openMcp(dupRoundTripTok);
       const rtTree = await dupRoundTripMcp.call("tree", { depth: 3 });
       expect(rtTree.isError).toBeFalsy();
-      const rtNodes = rtTree.structuredContent.untrusted_data.nodes as Array<{ id: string; name: string; type: string; path: string; place?: true }>;
-      // Confirm descendants under both duplicate "Beta" places and the '/' place are present and use IDs (never "/Beta").
+      const rtNodes = rtTree.structuredContent.untrusted_data.nodes as Array<{ id: string; name: string; type: string; path: string | null; place?: true }>;
+      // Confirm descendants under both duplicate "Beta" places and the '/' place are present and use path: null (never "/Beta" or an ID).
       for (const expectedId of [f.nestedPlace, f.dupBeta, f.slashPlace, f.nestedChild, f.deepFile, extraFiles.slashFile, extraFiles.dupBetaFile]) {
         const node = rtNodes.find(n => n.id === expectedId);
         expect(node).toBeDefined();
-        expect(node!.path).toBe(expectedId);
+        expect(node!.path).toBeNull();
       }
       for (const n of rtNodes) {
-        expect(n.path).not.toBe("/Beta");
-        expect(n.path).not.toContain("/Beta/");
+        if (n.path !== null) {
+          expect(n.path).not.toBe("/Beta");
+          expect(n.path).not.toContain("/Beta/");
+        }
       }
-      // Every printed path must be accepted back by file_read (for files) or tree (for folders) and return the exact same id.
+      // Every non-null printed path (else id) must be accepted back by file_read (for files) or tree (for folders) and return the exact same id.
       for (const n of rtNodes) {
-        const arg = n.path.startsWith("/") ? { path: n.path } : { id: n.path };
+        const arg = n.path !== null ? { path: n.path } : { id: n.id };
         if (n.type.startsWith("atom.file")) {
           const readRes = await dupRoundTripMcp.call("file_read", arg);
           expect(readRes.isError).toBeFalsy();
@@ -462,10 +464,10 @@ describe("Part 2: place-scoped agent doors (#309)", () => {
           expect(subTree.structuredContent.trusted.root_id).toBe(n.id);
         }
       }
-      // file_write on a descendant below a duplicate-named place also prints its ID (never "/Beta/b.md").
+      // file_write on a descendant below a duplicate-named place also prints null (never "/Beta/b.md" or an ID).
       const writeRes = await dupRoundTripMcp.call("file_write", { id: f.nestedChild, text: "needle two updated" });
       expect(writeRes.isError).toBeFalsy();
-      expect(writeRes.structuredContent.untrusted_data.path).toBe(f.nestedChild);
+      expect(writeRes.structuredContent.untrusted_data.path).toBeNull();
     } finally {
       await env.atom.stop();
     }
@@ -507,6 +509,378 @@ describe("Part 2: place-scoped agent doors (#309)", () => {
       const eleventh = await fileMcp.call("grep", { pattern: "needle", limit: 1 });
       expect(eleventh.isError).toBe(true);
       expect(eleventh.structuredContent.error).toBe("search.too_many");
+    } finally {
+      await env.atom.stop();
+    }
+  });
+
+  test("FL11, FL12: path round-trip property across all caller kinds (relative My Atoms, places, duplicates, hidden hole, '/')", async () => {
+    const env = await makeEnv();
+    try {
+      const f = env.fixture;
+      const extra = await env.atom.kernel.transaction(async tx => {
+        const rbac = (await tx.byUrn("rbac"))!;
+        const roles = (await tx.byUrn("roles"))!;
+        const perms = (await tx.byUrn("permissions"))!;
+        const userdirs = (await tx.byUrn("userdirs"))!;
+        const aliceDir =
+          (await tx.child(userdirs.id, f.alice)) ??
+          (await tx.create({ parent_id: userdirs.id, doc: { name: f.alice, type: "atom.user.directory" } }));
+        const getPerm = (await tx.child(perms.id, "atom.get"))!;
+        const listPerm = (await tx.child(perms.id, "atom.list"))!;
+        const editPerm = (await tx.child(perms.id, "atom.edit"))!;
+        const rEdit = await tx.create({ parent_id: roles.id, doc: { name: "prop-editor", type: "atom.role" } });
+        for (const p of [getPerm, listPerm, editPerm]) {
+          await tx.create({ parent_id: rEdit.id, doc: { name: p.id, type: "atom.role.permission" } });
+        }
+        const grantAlice = async (id: Id) => {
+          const list = (await tx.child(rbac.id, id)) ?? (await tx.create({ parent_id: rbac.id, doc: { name: id, type: "atom.rbac", system: true } }));
+          await tx.create({ parent_id: list.id, doc: { name: f.alice, type: "atom.rbac.user", role_id: rEdit.id, system: true } });
+        };
+
+        // 2- and 3-level hierarchy inside My Atoms
+        const work = await tx.create({ parent_id: aliceDir.id, doc: { name: "Work", type: "atom.folder" } });
+        const specs = await tx.create({ parent_id: work.id, doc: { name: "Specs", type: "atom.folder" } });
+        const apiFile = await tx.create({ parent_id: specs.id, doc: { name: "api.txt", type: "atom.file.text", text: "prop-token" } });
+        await grantAlice(aliceDir.id);
+
+        // Hidden hole: Place `OuterHole` -> unreadable `HiddenMid` -> readable `Gamma` -> `h.md`,
+        // alongside a separate place also named `Gamma` with `h.md`.
+        const outerHole = await tx.create({ parent_id: null, doc: { name: "OuterHole", type: "atom.folder" } });
+        const hiddenMid = await tx.create({ parent_id: outerHole.id, doc: { name: "HiddenMid", type: "atom.folder" } });
+        const holeGamma = await tx.create({ parent_id: hiddenMid.id, doc: { name: "Gamma", type: "atom.folder" } });
+        const holeFile = await tx.create({ parent_id: holeGamma.id, doc: { name: "h.md", type: "atom.file.markdown", text: "prop-token" } });
+        const realGamma = await tx.create({ parent_id: null, doc: { name: "Gamma", type: "atom.folder" } });
+        const realFile = await tx.create({ parent_id: realGamma.id, doc: { name: "h.md", type: "atom.file.markdown", text: "prop-token" } });
+        await tx.create({ parent_id: rbac.id, doc: { name: hiddenMid.id, type: "atom.rbac", system: true } });
+        await grantAlice(outerHole.id);
+        await grantAlice(holeGamma.id);
+        await grantAlice(realGamma.id);
+
+        // File inside slash place
+        const slashFile = await tx.create({ parent_id: f.slashPlace, doc: { name: "s.md", type: "atom.file.markdown", text: "prop-token" } });
+        return { aliceDir: aliceDir.id, work: work.id, specs: specs.id, apiFile: apiFile.id, outerHole: outerHole.id, holeGamma: holeGamma.id, holeFile: holeFile.id, realGamma: realGamma.id, realFile: realFile.id, slashFile: slashFile.id };
+      });
+
+      const callers = [
+        { name: "unlimited", token: await env.makeScopedToken("p-unlim", null) },
+        { name: "my-atoms", token: await env.makeScopedToken("p-mine", [extra.aliceDir]) },
+        { name: "places", token: await env.makeScopedToken("p-places", [f.topRoot, f.nestedPlace]) },
+        { name: "dup-and-slash", token: await env.makeScopedToken("p-dup", [f.nestedPlace, f.dupBeta, f.slashPlace]) },
+        { name: "hole-and-gamma", token: await env.makeScopedToken("p-hole", [extra.outerHole, extra.realGamma]) },
+      ];
+
+      for (const c of callers) {
+        const mcp = await env.openMcp(c.token);
+        const tr = await mcp.call("tree", { depth: 4 });
+        expect(tr.isError).toBeFalsy();
+        const nodes = tr.structuredContent.untrusted_data.nodes as Array<{ id: string; type: string; path: string | null }>;
+        for (const n of nodes) {
+          if (n.path === null) continue;
+          if (n.type.startsWith("atom.file")) {
+            const rd = await mcp.call("file_read", { path: n.path });
+            expect(rd.isError).toBeFalsy();
+            expect(rd.structuredContent.trusted.id).toBe(n.id);
+            const wr = await mcp.call("file_write", { path: n.path, text: "prop-token" });
+            expect(wr.isError).toBeFalsy();
+            expect(wr.structuredContent.trusted.id).toBe(n.id);
+            expect(wr.structuredContent.untrusted_data.path).toBe(n.path);
+          } else {
+            const st = await mcp.call("tree", { path: n.path, depth: 1 });
+            expect(st.isError).toBeFalsy();
+            expect(st.structuredContent.trusted.root_id).toBe(n.id);
+          }
+        }
+        const gr = await mcp.call("grep", { pattern: "prop-token", limit: 20 });
+        expect(gr.isError).toBeFalsy();
+        for (const m of gr.structuredContent.untrusted_data.matches as Array<{ id: string; path: string | null }>) {
+          if (m.path === null) continue;
+          const rd = await mcp.call("file_read", { path: m.path });
+          expect(rd.isError).toBeFalsy();
+          expect(rd.structuredContent.trusted.id).toBe(m.id);
+        }
+        if (c.name === "unlimited" || c.name === "my-atoms") {
+          const apiNode = nodes.find(n => n.id === extra.apiFile);
+          expect(apiNode?.path).toBe("Work/Specs/api.txt");
+        }
+        if (c.name === "hole-and-gamma") {
+          const holeRead = await mcp.call("file_read", { id: extra.holeFile });
+          expect(holeRead.isError).toBeFalsy();
+          expect(holeRead.structuredContent.untrusted_data.path).toBeNull();
+          const holeWrite = await mcp.call("file_write", { id: extra.holeFile, text: "prop-token" });
+          expect(holeWrite.isError).toBeFalsy();
+          expect(holeWrite.structuredContent.untrusted_data.path).toBeNull();
+        }
+        if (c.name === "dup-and-slash") {
+          const slashRead = await mcp.call("file_read", { id: extra.slashFile });
+          expect(slashRead.isError).toBeFalsy();
+          expect(slashRead.structuredContent.untrusted_data.path).toBeNull();
+        }
+      }
+    } finally {
+      await env.atom.stop();
+    }
+  });
+
+  test("A33, W7, MC5, MC6, FL11, FL12: get-only vs list-only places, unlistable place in tree/grep, empty 200, and exact default tree/grep", async () => {
+    const env = await makeEnv();
+    try {
+      const f = env.fixture;
+      const setup = await env.atom.kernel.transaction(async tx => {
+        const rbac = (await tx.byUrn("rbac"))!;
+        const roles = (await tx.byUrn("roles"))!;
+        const perms = (await tx.byUrn("permissions"))!;
+        const getPerm = (await tx.child(perms.id, "atom.get"))!;
+        const listPerm = (await tx.child(perms.id, "atom.list"))!;
+        const rGetOnly = await tx.create({ parent_id: roles.id, doc: { name: "only-get", type: "atom.role" } });
+        await tx.create({ parent_id: rGetOnly.id, doc: { name: getPerm.id, type: "atom.role.permission" } });
+        const noListPlace = await tx.create({ parent_id: null, doc: { name: "NoList", type: "atom.folder" } });
+        await tx.create({ parent_id: noListPlace.id, doc: { name: "hidden.md", type: "atom.file.markdown", text: "needle" } });
+        const list = await tx.create({ parent_id: rbac.id, doc: { name: noListPlace.id, type: "atom.rbac", system: true } });
+        await tx.create({ parent_id: list.id, doc: { name: f.alice, type: "atom.rbac.user", role_id: rGetOnly.id, system: true } });
+        return { noListPlace: noListPlace.id };
+      });
+
+      // get-only key sees atom_list_roots in tools/list and gets its place from REST, atom_list_roots, resources/list.
+      const getOnlyTok = await env.makeScopedToken("get-only-tok", [f.topRoot], ["atom.get"]);
+      const getOnlyMcp = await env.openMcp(getOnlyTok);
+      const getTools = await getOnlyMcp.rpc("tools/list");
+      expect(getTools.result.tools.some((t: any) => t.name === "atom_list_roots")).toBe(true);
+      expect((await env.req("GET", "/api/v1/roots", { token: getOnlyTok })).body.atoms.map((a: any) => a.id)).toEqual([f.topRoot]);
+      expect((await getOnlyMcp.call("atom_list_roots")).structuredContent.untrusted_data.atoms.map((a: any) => a.id)).toEqual([f.topRoot]);
+      expect((await getOnlyMcp.rpc("resources/list")).result.resources.map((r: any) => r.uri)).toEqual([`atom://${f.topRoot}`]);
+
+      // Default tree/grep without atom.list -> permission.denied naming atom.list.
+      const getTree = await getOnlyMcp.call("tree");
+      expect(getTree.isError).toBe(true);
+      expect(getTree.structuredContent.error).toBe("permission.denied");
+      expect(getTree.structuredContent.permission).toBe("atom.list");
+      const getGrep = await getOnlyMcp.call("grep", { pattern: "needle" });
+      expect(getGrep.isError).toBe(true);
+      expect(getGrep.structuredContent.error).toBe("permission.denied");
+      expect(getGrep.structuredContent.permission).toBe("atom.list");
+
+      // list-only key gets empty list from REST, atom_list_roots, resources/list.
+      const listOnlyTok = await env.makeScopedToken("list-only-tok", [f.topRoot], ["atom.list"]);
+      const listOnlyMcp = await env.openMcp(listOnlyTok);
+      expect((await env.req("GET", "/api/v1/roots", { token: listOnlyTok })).body.atoms).toEqual([]);
+      expect((await listOnlyMcp.call("atom_list_roots")).structuredContent.untrusted_data.atoms).toEqual([]);
+      expect((await listOnlyMcp.rpc("resources/list")).result.resources).toEqual([]);
+
+      // Place with atom.get and no atom.list appears in default tree (no children) and in grep skipped_places even when not truncated.
+      const mixedTok = await env.makeScopedToken("mixed-tok", [f.topRoot, setup.noListPlace]);
+      const mixedMcp = await env.openMcp(mixedTok);
+      const mixedTree = await mixedMcp.call("tree", { depth: 2 });
+      expect(mixedTree.isError).toBeFalsy();
+      const mixedNodes = mixedTree.structuredContent.untrusted_data.nodes as Array<any>;
+      const noListNode = mixedNodes.find(n => n.id === setup.noListPlace);
+      expect(noListNode).toBeDefined();
+      expect(noListNode.place).toBe(true);
+      expect(noListNode.has_children).toBe(false);
+      expect(mixedNodes.filter(n => n.name === "hidden.md")).toEqual([]);
+      const mixedGrep = await mixedMcp.call("grep", { pattern: "no-such-match-xyz" });
+      expect(mixedGrep.isError).toBeFalsy();
+      expect(mixedGrep.structuredContent.trusted.truncated).toBe(false);
+      expect(mixedGrep.structuredContent.trusted.skipped_places).toContain(setup.noListPlace);
+
+      // Place-limited key with no readable place returns empty 200 on default tree and grep.
+      const emptyTok = await env.makeScopedToken("empty-tok", ["missing-atom-id"]);
+      const emptyMcp = await env.openMcp(emptyTok);
+      const emptyTree = await emptyMcp.call("tree");
+      expect(emptyTree.isError).toBeFalsy();
+      expect(emptyTree.structuredContent.untrusted_data.nodes).toEqual([]);
+      const emptyGrep = await emptyMcp.call("grep", { pattern: "needle" });
+      expect(emptyGrep.isError).toBeFalsy();
+      expect(emptyGrep.structuredContent.untrusted_data.matches).toEqual([]);
+
+      // exact: true token never returns descendants from default tree or grep.
+      const exactTok = await env.makeScopedToken("exact-file-tok", [f.nestedPlace], ["atom.get", "atom.list"], { exact: true });
+      const exactMcp = await env.openMcp(exactTok);
+      const exactTree = await exactMcp.call("tree", { depth: 3 });
+      expect(exactTree.isError).toBeFalsy();
+      expect(exactTree.structuredContent.untrusted_data.nodes.map((n: any) => n.id)).toEqual([f.nestedPlace]);
+      const exactGrep = await exactMcp.call("grep", { pattern: "needle" });
+      expect(exactGrep.isError).toBeFalsy();
+      expect(exactGrep.structuredContent.untrusted_data.matches).toEqual([]);
+    } finally {
+      await env.atom.stop();
+    }
+  });
+
+  test("A33, W7, MC5, MC6, MC8, FL11, FL12: write clipping, exact resources/list, My Atoms precedence, ban filters, settings/sign-in, and grep caps", async () => {
+    const env = await makeEnv();
+    try {
+      const f = env.fixture;
+      const setup = await env.atom.kernel.transaction(async tx => {
+        const userdirs = (await tx.byUrn("userdirs"))!;
+        const aliceDir =
+          (await tx.child(userdirs.id, f.alice)) ??
+          (await tx.create({ parent_id: userdirs.id, doc: { name: f.alice, type: "atom.user.directory" } }));
+        const rbac = (await tx.byUrn("rbac"))!;
+        const roles = (await tx.byUrn("roles"))!;
+        const perms = (await tx.byUrn("permissions"))!;
+        const signIn = (await tx.placeByUrn("settings/sign-in"))!;
+        const rAll = await tx.create({ parent_id: roles.id, doc: { name: "full-user", type: "atom.role" } });
+        for (const pn of ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete", "system.get", "system.list"]) {
+          const p = (await tx.child(perms.id, pn))!;
+          await tx.create({ parent_id: rAll.id, doc: { name: p.id, type: "atom.role.permission" } });
+        }
+        const list = (await tx.child(rbac.id, aliceDir.id)) ?? (await tx.create({ parent_id: rbac.id, doc: { name: aliceDir.id, type: "atom.rbac", system: true } }));
+        await tx.create({ parent_id: list.id, doc: { name: f.alice, type: "atom.rbac.user", role_id: rAll.id, system: true } });
+        // Also grant alice on nestedPlace with delete for atom_move clipping test
+        const nList = await tx.child(rbac.id, f.nestedPlace);
+        if (nList) {
+          const existingGrant = await tx.child(nList.id, f.alice);
+          if (existingGrant) {
+            await tx.update(existingGrant.id, { doc: { ...existingGrant.doc, role_id: rAll.id } });
+          } else {
+            await tx.create({ parent_id: nList.id, doc: { name: f.alice, type: "atom.rbac.user", role_id: rAll.id, system: true } });
+          }
+        }
+        // Grant alice on settings/sign-in to prove personal key still filters it out (MC8).
+        const sList = (await tx.child(rbac.id, signIn.id)) ?? (await tx.create({ parent_id: rbac.id, doc: { name: signIn.id, type: "atom.rbac", system: true } }));
+        await tx.create({ parent_id: sList.id, doc: { name: f.alice, type: "atom.rbac.user", role_id: rAll.id, system: true } });
+        const sys = (await tx.byUrn("system"))!;
+        const sysList = (await tx.child(rbac.id, sys.id)) ?? (await tx.create({ parent_id: rbac.id, doc: { name: sys.id, type: "atom.rbac", system: true } }));
+        await tx.create({ parent_id: sysList.id, doc: { name: f.alice, type: "atom.rbac.user", role_id: rAll.id, system: true } });
+        const mineNote = await tx.create({ parent_id: aliceDir.id, doc: { name: "mine.md", type: "atom.file.markdown", text: "mine-needle" } });
+        return { aliceDir: aliceDir.id, signIn: signIn.id, system: sys.id, mineNote: mineNote.id };
+      });
+
+      // 1. Clipping on atom_create, atom_update, atom_move, atom_copy, atom_list_children.
+      const clipTok = await env.makeScopedToken(
+        "write-clip-tok",
+        [f.nestedPlace],
+        ["atom.get", "atom.list", "atom.create", "atom.edit", "atom.delete"],
+      );
+      const clipMcp = await env.openMcp(clipTok);
+      const cr = await clipMcp.call("atom_create", { parent_id: f.nestedPlace, doc: { name: "new.md", type: "atom.file.markdown", text: "hi" } });
+      expect(cr.isError).toBeFalsy();
+      expect(cr.structuredContent.untrusted_data.atom.path).toEqual([f.nestedPlace, cr.structuredContent.trusted.id]);
+      expect(JSON.stringify(cr.structuredContent)).not.toContain(f.secretOuter);
+      const up = await clipMcp.call("atom_update", { id: cr.structuredContent.trusted.id, doc: { name: "new.md", type: "atom.file.markdown", text: "hi2" } });
+      expect(up.isError).toBeFalsy();
+      expect(up.structuredContent.untrusted_data.atom.path).toEqual([f.nestedPlace, cr.structuredContent.trusted.id]);
+      expect(JSON.stringify(up.structuredContent)).not.toContain(f.secretOuter);
+      const mv = await clipMcp.call("atom_move", { id: cr.structuredContent.trusted.id, parent_id: f.nestedGrandChild });
+      expect(mv.isError).toBeFalsy();
+      expect(mv.structuredContent.untrusted_data.atom.path).toEqual([f.nestedPlace, f.nestedGrandChild, cr.structuredContent.trusted.id]);
+      expect(JSON.stringify(mv.structuredContent)).not.toContain(f.secretOuter);
+      const cp = await clipMcp.call("atom_copy", { id: cr.structuredContent.trusted.id, parent_id: f.nestedPlace, name: "copy.md" });
+      expect(cp.isError).toBeFalsy();
+      expect(cp.structuredContent.untrusted_data.atom.path).toEqual([f.nestedPlace, cp.structuredContent.trusted.id]);
+      expect(JSON.stringify(cp.structuredContent)).not.toContain(f.secretOuter);
+      const lc = await clipMcp.call("atom_list_children", { id: f.nestedPlace });
+      expect(lc.isError).toBeFalsy();
+      expect(JSON.stringify(lc.structuredContent)).not.toContain(f.secretOuter);
+
+      // 2. Exact resources/list URIs (no store roots).
+      const rl = await clipMcp.rpc("resources/list");
+      expect(rl.result.resources.map((r: any) => r.uri)).toEqual([`atom://${f.nestedPlace}`]);
+
+      // 3. My Atoms before places: default tree/grep uses My Atoms (with root_id).
+      const mineTok = await env.makeScopedToken("mine-first-tok", [setup.aliceDir, f.nestedPlace]);
+      const mineMcp = await env.openMcp(mineTok);
+      const mineTree = await mineMcp.call("tree");
+      expect(mineTree.structuredContent.trusted.root_id).toBe(setup.aliceDir);
+      const mineGrep = await mineMcp.call("grep", { pattern: "mine-needle" });
+      expect(mineGrep.structuredContent.trusted.root_id).toBe(setup.aliceDir);
+      expect(mineGrep.structuredContent.untrusted_data.matches.map((m: any) => m.id)).toEqual([setup.mineNote]);
+
+      // 4. Ban filter & MC8 settings/sign-in ban on a person's own (non-agent) place-limited key.
+      const banTok = await env.makeScopedToken(
+        "ban-tok",
+        [f.topRoot, setup.signIn, setup.system],
+        ["atom.get", "atom.list", "system.get", "system.list"],
+      );
+      const banMcp = await env.openMcp(banTok);
+      const banRoots = await banMcp.call("atom_list_roots");
+      expect(banRoots.structuredContent.untrusted_data.atoms.map((a: any) => a.id)).toEqual([f.topRoot, setup.system]);
+      const banRes = await banMcp.rpc("resources/list");
+      expect(banRes.result.resources.map((r: any) => r.uri)).toEqual([`atom://${f.topRoot}`, `atom://${setup.system}`]);
+      const banTree = await banMcp.call("tree", { depth: 1 });
+      expect(banTree.structuredContent.untrusted_data.nodes.map((n: any) => n.id)).not.toContain(setup.signIn);
+      expect(banTree.structuredContent.untrusted_data.nodes.map((n: any) => n.id)).not.toContain(setup.system);
+      const banGrep = await banMcp.call("grep", { pattern: "needle" });
+      expect(banGrep.structuredContent.trusted.skipped_places).not.toContain(setup.signIn);
+      expect(banGrep.structuredContent.trusted.skipped_places).not.toContain(setup.system);
+
+      // 5. skipped_places for (a) 1,000-visit scan cap, (b) 500-file cap (GREP_MAX_FILES), and (c) 64 KiB output cap.
+      const capIds = await env.atom.kernel.transaction(async tx => {
+        const rbac = (await tx.byUrn("rbac"))!;
+        const roles = (await tx.byUrn("roles"))!;
+        const rAll = (await tx.child(roles.id, "full-user"))!;
+        const grantFull = async (id: Id) => {
+          const list = await tx.create({ parent_id: rbac.id, doc: { name: id, type: "atom.rbac", system: true } });
+          await tx.create({ parent_id: list.id, doc: { name: f.alice, type: "atom.rbac.user", role_id: rAll.id, system: true } });
+        };
+
+        // (a) 1,000-visit cap: 1,001 non-file folders under V1 + matching file under V2.
+        const v1 = await tx.create({ parent_id: null, doc: { name: "Vis1", type: "atom.folder" } });
+        const v2 = await tx.create({ parent_id: null, doc: { name: "Vis2", type: "atom.folder" } });
+        for (let i = 0; i < 1001; i++) {
+          await tx.create({ parent_id: v1.id, doc: { name: `d-${String(i).padStart(4, "0")}`, type: "atom.folder" } });
+        }
+        await tx.create({ parent_id: v2.id, doc: { name: "late.txt", type: "atom.file.text", text: "visit-word" } });
+        await grantFull(v1.id);
+        await grantFull(v2.id);
+
+        // (b) 500-file cap: 499 non-matching files in C1 + 10 files in C2 (match only on last).
+        const c1 = await tx.create({ parent_id: null, doc: { name: "Cap1", type: "atom.folder" } });
+        const c2 = await tx.create({ parent_id: null, doc: { name: "Cap2", type: "atom.folder" } });
+        for (let i = 0; i < 499; i++) {
+          await tx.create({ parent_id: c1.id, doc: { name: `a-${String(i).padStart(3, "0")}.txt`, type: "atom.file.text", text: "nope" } });
+        }
+        for (let i = 0; i < 10; i++) {
+          await tx.create({ parent_id: c2.id, doc: { name: `b-${String(i).padStart(2, "0")}.txt`, type: "atom.file.text", text: i === 9 ? "cap-word" : "nope" } });
+        }
+        await grantFull(c1.id);
+        await grantFull(c2.id);
+
+        // (c) 64 KiB output cap: deep long-named path (~1.3 KiB/match) pushing 50 matches well past 64 KiB across B1/B2.
+        const b1 = await tx.create({ parent_id: null, doc: { name: "Big1", type: "atom.folder" } });
+        const b2 = await tx.create({ parent_id: null, doc: { name: "Big2", type: "atom.folder" } });
+        const makeDeep = async (rootId: Id, tag: string) => {
+          let cur = rootId;
+          for (let d = 0; d < 6; d++) {
+            cur = (await tx.create({ parent_id: cur, doc: { name: `${tag}${"d".repeat(180)}-${d}`, type: "atom.folder" } })).id;
+          }
+          return cur;
+        };
+        const b1Leaf = await makeDeep(b1.id, "x");
+        const b2Leaf = await makeDeep(b2.id, "y");
+        const longPrefix = "p".repeat(180);
+        for (let i = 0; i < 50; i++) {
+          const parent = i < 25 ? b1Leaf : b2Leaf;
+          await tx.create({
+            parent_id: parent,
+            doc: { name: `${longPrefix}-${String(i).padStart(3, "0")}.txt`, type: "atom.file.text", text: `${"q".repeat(90)} byte-word ${"r".repeat(90)}` },
+          });
+        }
+        await grantFull(b1.id);
+        await grantFull(b2.id);
+
+        return { v1: v1.id, v2: v2.id, c1: c1.id, c2: c2.id, b1: b1.id, b2: b2.id };
+      });
+
+      const visMcp = await env.openMcp(await env.makeScopedToken("vis-tok", [capIds.v1, capIds.v2]));
+      const visGrep = await visMcp.call("grep", { pattern: "visit-word", limit: 20 });
+      expect(visGrep.structuredContent.trusted.truncated).toBe(true);
+      expect(visGrep.structuredContent.untrusted_data.matches).toEqual([]);
+      expect(visGrep.structuredContent.trusted.skipped_places).toContain(capIds.v2);
+
+      const capMcp = await env.openMcp(await env.makeScopedToken("cap-tok", [capIds.c1, capIds.c2]));
+      const capGrep = await capMcp.call("grep", { pattern: "cap-word", limit: 50 });
+      expect(capGrep.structuredContent.trusted.truncated).toBe(true);
+      expect(capGrep.structuredContent.untrusted_data.matches).toEqual([]);
+      expect(capGrep.structuredContent.trusted.skipped_places).toContain(capIds.c2);
+
+      const byteMcp = await env.openMcp(await env.makeScopedToken("byte-tok", [capIds.b1, capIds.b2]));
+      const byteGrep = await byteMcp.call("grep", { pattern: "byte-word", limit: 50 });
+      expect(byteGrep.structuredContent.trusted.truncated).toBe(true);
+      expect(byteGrep.structuredContent.untrusted_data.matches.length).toBeGreaterThan(0);
+      expect(byteGrep.structuredContent.untrusted_data.matches.length).toBeLessThan(50);
+      expect(byteGrep.structuredContent.trusted.skipped_places).toContain(capIds.b2);
     } finally {
       await env.atom.stop();
     }
