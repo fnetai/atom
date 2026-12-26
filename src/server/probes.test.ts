@@ -82,13 +82,14 @@ describe("CL14 & CL16: graceful drain, AVIOOS_FRONT CIDRs, direct-peer loopback,
     await stopPromise;
   });
 
-  test("CL14: hung in-flight request is bounded by AVIOOS_SHUTDOWN_SECONDS and never hangs shutdown forever", async () => {
+  test("CL14: hung in-flight request is bounded by AVIOOS_SHUTDOWN_SECONDS and logs method+path on timeout", async () => {
     let enteredHung!: () => void;
     const hungEntered = new Promise<void>(r => (enteredHung = r));
+    const errors: string[] = [];
 
     const atom = await start(
       readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_SHUTDOWN_SECONDS: "1" }),
-      silentLog,
+      { info: () => {}, error: line => errors.push(line) },
       {
         routes: {
           "/api/v1/test-hung": {
@@ -102,7 +103,7 @@ describe("CL14 & CL16: graceful drain, AVIOOS_FRONT CIDRs, direct-peer loopback,
       },
     );
 
-    const hungPromise = fetch(`http://127.0.0.1:${atom.port}/api/v1/test-hung`, { headers: { host: `localhost:${atom.port}` } }).catch(() => null);
+    const hungPromise = fetch(`http://127.0.0.1:${atom.port}/api/v1/test-hung?secret=never-log`, { headers: { host: `localhost:${atom.port}` } }).catch(() => null);
     await hungEntered;
 
     const t0 = Date.now();
@@ -110,6 +111,7 @@ describe("CL14 & CL16: graceful drain, AVIOOS_FRONT CIDRs, direct-peer loopback,
     const elapsed = Date.now() - t0;
     expect(elapsed).toBeGreaterThanOrEqual(900);
     expect(elapsed).toBeLessThan(4_000);
+    expect(errors.some(line => line.includes("GET /api/v1/test-hung") && !line.includes("never-log"))).toBe(true);
     await hungPromise;
   });
 

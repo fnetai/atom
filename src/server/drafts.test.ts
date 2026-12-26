@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Id } from "../../contract/model";
 import { packDeterministicTgz } from "./apps/builtin-pack";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { digestOf, guardOf } from "./secrets";
 import { makeSession } from "./store/sessions";
 import { start, type Started } from "./start";
@@ -110,7 +110,7 @@ describe("FL15, FL18 (Threat 10): Drafts HTTP API, strict app token isolation, /
   let programToken: string;
 
   beforeAll(async () => {
-    atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, { terminal: false });
+    atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, { terminal: false });
     const setupRes = await req(atom, "POST", "/api/v1/setup", {
       body: { code: atom.gate.setup!.code, name: "admin@atom.test", password: ADMIN_PASS },
       headers: { origin: atom.origin },
@@ -490,7 +490,7 @@ describe("FL15, FL18 (Threat 10): Drafts HTTP API, strict app token isolation, /
   });
 
   test("admin hitting 409 draft.full via app edit token reports accurate in_bin count matching /api/v1/me/drafts", async () => {
-    const isolated = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, { terminal: false });
+    const isolated = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, { terminal: false });
     try {
       const setupRes = await req(isolated, "POST", "/api/v1/setup", {
         body: { code: isolated.gate.setup!.code, name: "admin2@atom.test", password: ADMIN_PASS },
@@ -568,7 +568,7 @@ describe("FL15, FL18 (Threat 10): Drafts HTTP API, strict app token isolation, /
   test("FL15: post-commit deleteDraft failure on PATCH is caught & logged (save still answers 200), and listDraftMetas computes UTF-8 byte size in SQL", async () => {
     const loggedErrors: string[] = [];
     const isolated = await start(
-      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }),
       { info() {}, error(msg) { loggedErrors.push(msg); } },
       { terminal: false },
     );

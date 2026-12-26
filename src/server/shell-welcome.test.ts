@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 
@@ -42,7 +42,7 @@ describe("the owner in Chrome (OW4, OW8 to OW14)", () => {
     dir = mkdtempSync(join(tmpdir(), "av-shell-welcome-"));
     sock = join(dir, "a.sock");
     atom = await start(
-      readSettings({
+      testSettings({
         AVIOOS_STORE: join(dir, "atom.db"),
         AVIOOS_FILES: join(dir, "files"),
         AVIOOS_KEY: TEST_KEY,

@@ -8,9 +8,9 @@ import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:
 import type { Id } from "../../contract/model";
 import { TOO_MANY_SORT_SENTENCE } from "../shell/words";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 import { installShellGlobals } from "./testing/shell-globals";
 
 const chrome = chromeOf();
@@ -48,14 +48,18 @@ async function setViewport(
   { touch = false }: { touch?: boolean } = {},
 ): Promise<void> {
   await page!.send("Emulation.setTouchEmulationEnabled", touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
-  await page!.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: touch });
   await page!.send("Emulation.setEmulatedMedia", {
     features: [
       { name: "prefers-color-scheme", value: "light" },
       { name: "prefers-reduced-motion", value: "reduce" },
     ],
   });
-  await page!.until(`innerWidth === ${width} && innerHeight === ${height}`);
+  const expectWide = width >= 700 && (height >= 500 || !touch);
+  await resize(
+    page!,
+    { width, height, mobile: touch },
+    `innerHeight === ${height} && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+  );
 }
 
 async function signIn(): Promise<void> {
@@ -87,7 +91,7 @@ async function key(name: string, code: string, keyCode: number): Promise<void> {
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     watch: { batchMs: 30, lookMs: 200 },
   });
   origin = `http://localhost:${atom.port}`;

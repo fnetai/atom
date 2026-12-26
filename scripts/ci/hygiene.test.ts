@@ -503,6 +503,46 @@ describe("P3 determinism and hygiene guards", () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  test("raw setDeviceMetricsOverride guard catches helper-wrapped and post-load calls without flagging pre-load setup", () => {
+    const sample = [
+      `beforeAll(async () => {`,
+      `  page = await openChrome(chrome);`,
+      `  await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });`,
+      `  await page.go(origin);`,
+      `});`,
+      `async function helper(p) {`,
+      `  await p.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });`,
+      `}`,
+      `test("resizes after load", async () => {`,
+      `  await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });`,
+      `});`,
+      `test("fresh page pre-load ok", async () => {`,
+      `  const p2 = await openChrome(chrome);`,
+      `  await p2.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });`,
+      `  await p2.go(origin);`,
+      `});`,
+      `test("fresh page post-load caught", async () => {`,
+      `  const p3 = await openChrome(chrome);`,
+      `  await p3.go(origin);`,
+      `  await p3.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });`,
+      `});`,
+    ].join("\n");
+    expect(findPostLoadSetDeviceMetricsOverride("sample.test.ts", sample)).toEqual([
+      `sample.test.ts:7: raw Emulation.setDeviceMetricsOverride inside helper — use resize(page, viewport, ready)`,
+      `sample.test.ts:10: raw Emulation.setDeviceMetricsOverride after load on page — use resize(page, viewport, ready)`,
+      `sample.test.ts:20: raw Emulation.setDeviceMetricsOverride after load on p3 — use resize(page, viewport, ready)`,
+    ]);
+  });
+
+  test("server Chrome tests do not call raw Emulation.setDeviceMetricsOverride after page load or in helpers", () => {
+    const testFiles = walkFiles(join(REPO_ROOT, "src/server"), rel => /^src\/server\/.*\.test\.ts$/.test(rel));
+    const offenders: string[] = [];
+    for (const rel of testFiles) {
+      offenders.push(...findPostLoadSetDeviceMetricsOverride(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+    }
+    expect(offenders).toEqual([]);
+  });
 });
 
 const SHELL_GLOBAL_KEY_PATTERN = "window|document|localStorage|getComputedStyle";
@@ -540,6 +580,81 @@ function findDirectGlobalDomWrites(rel: string, source: string): string[] {
     }
   }
   return offenders;
+}
+
+function findPostLoadSetDeviceMetricsOverride(rel: string, rawText: string): string[] {
+  const lines = rawText.split(/\r?\n/);
+  const out: string[] = [];
+  const loadedInBeforeAll = new Set<string>();
+  const goRe = /\b(\w+)!?\.(?:go|reload)\s*\(/g;
+  const openRe = /(?:const|let)\s+(\w+)\s*=\s*await\s+openChrome\b|\b(\w+)\s*=\s*await\s+openChrome\b/;
+  const setRe = /\b(\w+)!?\.\s*send\(\s*["']Emulation\.setDeviceMetricsOverride["']/;
+
+  let depth = 0;
+  let blockKind: "beforeAll" | "test" | "helper" | null = null;
+  let blockDepth = 0;
+  const loadedLocal = new Set<string>();
+  const freshLocal = new Set<string>();
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!;
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("//")) continue;
+
+    if (blockKind === null || depth <= blockDepth) {
+      if (
+        raw.includes("{") &&
+        (/^(?:export\s+)?(?:async\s+)?function\s+\w+\s*\(/.test(trimmed) ||
+          /^(?:const|let)\s+\w+\s*=\s*(?:async\s*)?\([^)]*\)\s*(?::[^=]+)?=>/.test(trimmed))
+      ) {
+        blockKind = "helper";
+        blockDepth = depth;
+        loadedLocal.clear();
+        freshLocal.clear();
+      } else if (/^\s*(?:beforeAll|beforeEach)\s*\(/.test(raw)) {
+        blockKind = "beforeAll";
+        blockDepth = depth;
+        loadedLocal.clear();
+        freshLocal.clear();
+      } else if (/^\s*test(?:\.\w+)?\s*\(/.test(raw)) {
+        blockKind = "test";
+        blockDepth = depth;
+        loadedLocal.clear();
+        freshLocal.clear();
+      }
+    }
+
+    const openMatch = openRe.exec(raw);
+    if (openMatch) {
+      const name = openMatch[1] ?? openMatch[2]!;
+      freshLocal.add(name);
+      loadedLocal.delete(name);
+    }
+
+    const setMatch = setRe.exec(raw);
+    if (setMatch) {
+      const name = setMatch[1]!;
+      if (blockKind === "helper" && !freshLocal.has(name)) {
+        out.push(`${rel}:${i + 1}: raw Emulation.setDeviceMetricsOverride inside helper — use resize(page, viewport, ready)`);
+      } else if (loadedLocal.has(name) || (!freshLocal.has(name) && loadedInBeforeAll.has(name))) {
+        out.push(`${rel}:${i + 1}: raw Emulation.setDeviceMetricsOverride after load on ${name} — use resize(page, viewport, ready)`);
+      }
+    }
+
+    for (const m of raw.matchAll(goRe)) {
+      const name = m[1]!;
+      loadedLocal.add(name);
+      if (blockKind === "beforeAll") loadedInBeforeAll.add(name);
+    }
+
+    const opens = (raw.match(/\{/g) ?? []).length;
+    const closes = (raw.match(/\}/g) ?? []).length;
+    depth += opens - closes;
+    if (blockKind !== null && depth < blockDepth) {
+      blockKind = null;
+    }
+  }
+  return out;
 }
 
 function findWaitThenClickPairs(rel: string, rawText: string): string[] {

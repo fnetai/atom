@@ -9,9 +9,9 @@ import { ASK_ANSWER_SENT, ASK_GONE_OPEN, ASK_LINK_GONE, SAID } from "../shell/wo
 import { archive } from "./registry/files/testing";
 import { runOf } from "./runs/places";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AS11: CI has no Chrome to check Waiting with");
@@ -180,14 +180,13 @@ async function triggerAsk(flowPath: string, params: Record<string, unknown> = {}
 }
 
 async function resize(p: Page, width: number, height: number, mobile: boolean, scheme: "light" | "dark" = "light"): Promise<void> {
-  await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
   await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
   const expectWide = width >= 700 && (height >= 500 || !mobile);
-  expect(
-    await p.until(
-      `innerWidth === ${width} && innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
-    ),
-  ).toBe(true);
+  await chromeResize(
+    p,
+    { width, height, mobile },
+    `innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+  );
 }
 
 async function userSessions(userId: Id) {
@@ -242,7 +241,7 @@ async function clearOpenAsks(): Promise<void> {
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     watch: { batchMs: 30, lookMs: 200 },
   });
   origin = `http://localhost:${atom.port}`;

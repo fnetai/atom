@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { AtomError } from "../../contract/model";
 import { asModel, Kernel, SqliteKernel } from "../kernel/kernel";
 import { answer, goesWithout, openStartingServer, type Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { SEED, start, type Started } from "./start";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 
@@ -21,7 +21,7 @@ const lines: string[] = [];
 const log: Log = { info: line => lines.push(line), error: line => lines.push(line) };
 
 async function running(env: Record<string, string> = {}, routes?: Parameters<typeof start>[2]): Promise<Started> {
-  return start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", ...env }), log, routes);
+  return start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", ...env }), log, routes);
 }
 
 /** A request to `address` that says `host` in its Host header. */
@@ -308,7 +308,7 @@ describe("server: starting", () => {
 
   test("CL14, GW3: /health/live & /health/ready enforce GET/HEAD Host-exemption, zero CORS, 421/405 on other methods, and GW3 gateway precedence in starting and active modes", async () => {
     const allowedOrigin = "https://console.example";
-    const settings = readSettings({
+    const settings = testSettings({
       AVIOOS_STORE: ":memory:",
       AVIOOS_PORT: "0",
       AVIOOS_ORIGINS: allowedOrigin,

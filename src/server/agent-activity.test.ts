@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { Id } from "../../contract/model";
 import { AGENT_TRAIL_RETENTION_MS, type AgentTrailLimits } from "../kernel/kernel";
 import { type Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { hashOf, keepPassword } from "./store/passwords";
 import { makeToken } from "./store/tokens";
@@ -54,7 +54,7 @@ async function makeEnv(opts: { limits?: AgentTrailLimits; changesKept?: number; 
   const clock = () => nowMs;
   const log: Log = { info() {}, error() {} };
   const atom = await start(
-    readSettings({
+    testSettings({
       AVIOOS_STORE: join(dir, "store.sqlite"),
       AVIOOS_FILES: join(dir, "files"),
       AVIOOS_KEY_FILE: join(dir, "key"),

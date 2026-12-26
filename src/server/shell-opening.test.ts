@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Id } from "../../contract/model";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
 import { digestOf, guardOf } from "./secrets";
@@ -188,7 +188,7 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
   }
 
   beforeAll(async () => {
-    atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, {
+    atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, {
       terminal: false,
       flows: { now: () => watchNow },
     });

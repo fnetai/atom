@@ -15,7 +15,7 @@ import { runOf } from "./runs/places";
 import { docOf, runIn } from "./runs/said";
 import { guardOf } from "./secrets";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { endSession, makeSession } from "./store/sessions";
 import { AGENT, ownerFolderOf } from "./agents/kept";
@@ -275,7 +275,7 @@ async function openEnv(opts: {
 } = {}): Promise<Env> {
   const dir = opts.dir ?? tempDir();
   ahead = 0;
-  const settings = readSettings({
+  const settings = testSettings({
     AVIOOS_STORE: join(dir, "store.sqlite"),
     AVIOOS_FILES: join(dir, "files"),
     AVIOOS_PORT: "0",
@@ -1255,7 +1255,7 @@ describe("Activity AC3: POST /api/v1/runs/<id>/cancel — atomic & cooperative w
   test("cross-Atom cancel aborts in-flight leg on Atom A via sync() reconciliation", async () => {
     const sharedDir = tempDir("atom-activity-multi-");
     const envA = await openEnv({ dir: sharedDir });
-    const settingsB = readSettings({
+    const settingsB = testSettings({
       AVIOOS_STORE: join(sharedDir, "store.sqlite"),
       AVIOOS_FILES: join(sharedDir, "files"),
       AVIOOS_PORT: "0",
@@ -1866,7 +1866,7 @@ describe("Activity AC5: GET /api/v1/activity/processes", () => {
       info: (line: string) => logs.push(line),
       error: (line: string) => logs.push(`ERROR: ${line}`),
     };
-    const settings = readSettings({
+    const settings = testSettings({
       AVIOOS_STORE: join(dir, "store.sqlite"),
       AVIOOS_FILES: join(dir, "files"),
       AVIOOS_PORT: "0",
@@ -2342,7 +2342,7 @@ describe("Activity AC6 & AC7: watch: { activity: true } live updates & older sto
 
   test("AC7: older store without runs/triggers/firings returns 200 empty on lists, 404 on detail/cancel, and empty processes", async () => {
     const dir = tempDir("atom-activity-old-");
-    const settings = readSettings({
+    const settings = testSettings({
       AVIOOS_STORE: join(dir, "store.sqlite"),
       AVIOOS_FILES: join(dir, "files"),
       AVIOOS_PORT: "0",

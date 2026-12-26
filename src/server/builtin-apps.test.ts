@@ -28,10 +28,10 @@ import { archive } from "./registry/files/testing";
 import { BUILTIN_SCOPE_URN } from "./registry/names";
 import { inferRevision } from "./seed/upgrade";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { SEED, start, type Started } from "./start";
 import { hashOf, keepPassword } from "./store/passwords";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, resize, showPasswordSignIn, untilFrameLaidOut, type Page } from "./testing/chrome";
 
 const tempRoot = mkdtempSync(join(tmpdir(), "atom-builtin-apps-"));
 afterAll(() => rmSync(tempRoot, { recursive: true, force: true }));
@@ -238,7 +238,7 @@ describe("FL13: byte-deterministic built-in app archives and data-only manifest"
 describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery, sync, rollback, admin disable, and SH12 precedence", () => {
   test("FL14, G22, W17: HTTP registry/flow writes to @avioos and look-alikes return 409 atom.kept; /can reports false", async () => {
     const cap = captureLog();
-    const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log);
+    const atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log);
     try {
       const admin = await setupWithLog(atom, cap.lines);
       const sent = archive([{ path: "package/index.js", content: "export default {};" }]);
@@ -320,7 +320,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
     const cap = captureLog();
     const atom = await start(
-      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       cap.log,
       { terminal: true, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -363,7 +363,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
     const cap = captureLog();
     const atom = await start(
-      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       cap.log,
       { terminal: true, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -425,7 +425,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
   test("FL14, FL18: builtin: true is unforgeable via SH6 or crafted ST8 snapshot import, and startup sync purges forged marks", async () => {
     const cap = captureLog();
-    const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log);
+    const atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log);
     try {
       const admin = await setupWithLog(atom, cap.lines);
 
@@ -538,7 +538,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
   test("FL14, CL8, G21: shared-backend upload-before-lock ordering and tidy() archive retention", async () => {
     const cap = captureLog();
-    const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log);
+    const atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log);
     try {
       const inner = openFiles(null);
       const events: string[] = [];
@@ -622,7 +622,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     // 1. Boot on v1 manifest, open & consent to BOTH `@avioos/editor@1.0.0` and `@avioos/companion@1.0.0`.
     const cap1 = captureLog();
     const a1 = await start(
-      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       cap1.log,
       { builtinApps: v1Manifest, terminal: true, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -663,7 +663,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     // 2. Forward upgrade to v2Manifest (`@avioos/editor` 1.1.0, `@avioos/companion` unchanged at 1.0.0).
     const cap2 = captureLog();
     const a2 = await start(
-      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       cap2.log,
       { builtinApps: v2Manifest, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -702,7 +702,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     // 3. Rollback (`DI10` `avioos rollback` back to v1Manifest): retires next mark and restores current mark without withdrawing.
     const cap3 = captureLog();
     const a3 = await start(
-      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       cap3.log,
       { builtinApps: v1Manifest, terminal: true, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -737,7 +737,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
     const cap1 = captureLog();
     const a1 = await start(
-      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       cap1.log,
       { terminal: true, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -785,7 +785,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
     // Restart on upgraded v2Manifest: `@avioos/editor` MUST stay disabled!
     const a2 = await start(
-      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       captureLog().log,
       { builtinApps: v2Manifest, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -799,7 +799,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
     // Rollback to v1Manifest: `@avioos/editor` STILL stays disabled, until explicit admin `{ app: true, ... }` with A27 proof re-enables it!
     const a3 = await start(
-      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       captureLog().log,
       { builtinApps: BUILTIN_APPS, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -832,7 +832,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
   test("FL14, SH7, SH12: non-admin lists & opens @avioos/editor; precedence is user choice > admin default > built-in default > earliest let mark", async () => {
     const cap = captureLog();
-    const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log);
+    const atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log);
     try {
       const admin = await setupWithLog(atom, cap.lines);
       const alice = await createUser(atom, admin, "alice@atom.test");
@@ -1029,7 +1029,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     // 1. Start on v1 and narrow ONLY `@avioos/editor` to `["atom.get"]`; leave `@avioos/companion` un-narrowed.
     const cap1 = captureLog();
     const a1 = await start(
-      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       cap1.log,
       { builtinApps: v1Manifest, terminal: true, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -1051,7 +1051,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     // 2. Upgrade to v2Manifest: `@avioos/editor` keeps ONLY `["atom.get"]` (newly added `atom.create` stays out!),
     // while un-narrowed `@avioos/companion@1.1.0` gets the full manifest asks `["atom.get", "atom.edit", "atom.create"]`.
     const a2 = await start(
-      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       captureLog().log,
       { builtinApps: v2Manifest, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -1067,7 +1067,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     // 3. Roll back to v1: `@avioos/editor` STILL has ONLY `["atom.get"]`!
     // Also verify ST8 snapshot tampering widening its mark past `builtin:grants` is rejected by `appOf` and repaired on sync.
     const a3 = await start(
-      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       captureLog().log,
       { builtinApps: v1Manifest, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -1101,7 +1101,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
     // 4. Upgrading again to v2Manifest after clearing narrowing now grants the new manifest's full asks!
     const a4 = await start(
-      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       captureLog().log,
       { builtinApps: v2Manifest, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -1139,7 +1139,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     const filesNarrow = tmpFiles("consolidate-narrow");
     const capN1 = captureLog();
     const n1 = await start(
-      readSettings({ AVIOOS_STORE: storeNarrow, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesNarrow, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: storeNarrow, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesNarrow, AVIOOS_PORT: "0" }),
       capN1.log,
       { builtinApps: legacyManifest(), terminal: true, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -1166,7 +1166,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
     // Start 1 on `@avioos/editor`
     const n2 = await start(
-      readSettings({ AVIOOS_STORE: storeNarrow, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesNarrow, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: storeNarrow, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesNarrow, AVIOOS_PORT: "0" }),
       captureLog().log,
       { builtinApps: BUILTIN_APPS, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -1187,7 +1187,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
     // Start 2 on `@avioos/editor` (idempotency check): narrowed `["atom.get"]` and migrated choice MUST remain intact!
     const n3 = await start(
-      readSettings({ AVIOOS_STORE: storeNarrow, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesNarrow, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: storeNarrow, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesNarrow, AVIOOS_PORT: "0" }),
       captureLog().log,
       { builtinApps: BUILTIN_APPS, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -1216,7 +1216,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       await n3.stop();
     }
     const n4 = await start(
-      readSettings({ AVIOOS_STORE: storeNarrow, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesNarrow, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: storeNarrow, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesNarrow, AVIOOS_PORT: "0" }),
       captureLog().log,
       { builtinApps: BUILTIN_APPS, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -1235,7 +1235,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     const filesOff = tmpFiles("consolidate-disabled");
     const capD1 = captureLog();
     const d1 = await start(
-      readSettings({ AVIOOS_STORE: storeOff, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesOff, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: storeOff, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesOff, AVIOOS_PORT: "0" }),
       capD1.log,
       { builtinApps: legacyManifest(), terminal: true, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -1256,7 +1256,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     // Start 1 on `@avioos/editor` -> disabled + clear log line explaining how to switch on!
     const capD2 = captureLog();
     const d2 = await start(
-      readSettings({ AVIOOS_STORE: storeOff, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesOff, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: storeOff, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesOff, AVIOOS_PORT: "0" }),
       capD2.log,
       { builtinApps: BUILTIN_APPS, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -1273,7 +1273,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
     // Start 2 on `@avioos/editor` -> STILL disabled, and explicit admin re-enable persists on Start 3!
     const d3 = await start(
-      readSettings({ AVIOOS_STORE: storeOff, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesOff, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: storeOff, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesOff, AVIOOS_PORT: "0" }),
       captureLog().log,
       { builtinApps: BUILTIN_APPS, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -1298,7 +1298,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
       await d3.stop();
     }
     const d4 = await start(
-      readSettings({ AVIOOS_STORE: storeOff, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesOff, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: storeOff, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: filesOff, AVIOOS_PORT: "0" }),
       captureLog().log,
       { builtinApps: BUILTIN_APPS, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -1335,7 +1335,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
     const cap1 = captureLog();
     const a1 = await start(
-      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       cap1.log,
       { terminal: true, fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -1384,7 +1384,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
     // Restart after repair: no warning logged!
     const cap2 = captureLog();
     const a2 = await start(
-      readSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: store, AVIOOS_KEY: TEST_KEY, AVIOOS_FILES: files, AVIOOS_PORT: "0" }),
       cap2.log,
       { fires: { readMs: 60_000, lookMs: 60_000 }, flows: { lookMs: 60_000 } },
     );
@@ -1428,7 +1428,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
   test("FL14, SH6: enableBuiltin self-heals a corrupted non-mark builtin:grants atom when an admin narrows grants", async () => {
     const cap = captureLog();
-    const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log);
+    const atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log);
     try {
       const admin = await setupWithLog(atom, cap.lines);
       const scope = (await atom.kernel.byUrn("registry/avioos"))!;
@@ -1460,7 +1460,7 @@ describe("FL10, FL14, FL18: @avioos reservation, squatting guards, anti-forgery,
 
   test("SH20: when permission/app.grant is absent, minting a token with app.grant returns 400 permission.unknown while an administrator session still lets an app", async () => {
     const cap = captureLog();
-    const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log);
+    const atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log);
     try {
       const admin = await setupWithLog(atom, cap.lines);
       // Remove `permission/app.grant` as an administrator (simulating a store lacking it).
@@ -1560,7 +1560,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
 
   beforeAll(async () => {
     const cap = captureLog();
-    atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log, {
+    atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log, {
       watch: { batchMs: 30, lookMs: 200 },
     });
     admin = await setupWithLog(atom, cap.lines);
@@ -1626,7 +1626,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     ).body.id;
 
     page = await openChrome(chrome!);
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     await page.send("Emulation.setEmulatedMedia", {
       features: [
         { name: "prefers-color-scheme", value: "light" },
@@ -1857,7 +1857,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     expect(errText).toContain("does not match its required format");
 
     // Switch to phone (`390x844`) and dark mode (`prefers-color-scheme: dark`) -> single-pane Edit/Tree switcher, 17px font, >= 44px touch targets.
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await resize(page, { width: 390, height: 844, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
     await page.send("Emulation.setEmulatedMedia", {
       features: [
         { name: "prefers-color-scheme", value: "dark" },
@@ -1897,7 +1897,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
   }, 30_000);
 
   test("FL15: read-only mode renders clean zero-CodeMirror text view without Edit/Save, and load failure shows error + Try again", async () => {
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     await signInBrowser("reader@atom.test", USER_PASS);
     await openAtomInShellApp(readOnlyFileId, false);
 

@@ -12,10 +12,10 @@ import type { Asker } from "./asker";
 import { archive } from "./registry/files/testing";
 import { digestOf } from "./secrets";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, untilLaidOut, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -82,7 +82,7 @@ async function app(name: string, icon?: string, scope = "@ux12"): Promise<void> 
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, builtinApps: [] });
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, builtinApps: [] });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
   rootId = (await kernel.byUrn("user/root"))!.id;
@@ -136,7 +136,14 @@ afterAll(async () => {
 });
 
 const as = (who: string) => page!.evaluate(who === "root" ? `document.cookie = "as=; max-age=0; path=/"` : `document.cookie = "as=${who}; path=/"`);
-const size = (width: number, height: number, mobile: boolean) => page!.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
+const size = (width: number, height: number, mobile: boolean) => {
+  const expectWide = width >= 700 && (height >= 500 || !mobile);
+  return resize(
+    page!,
+    { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile },
+    `innerHeight === ${height} && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+  );
+};
 const scheme = (value: "light" | "dark") => page!.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value }] });
 const visit = async (who: string, path: string) => {
   await page!.go(origin);

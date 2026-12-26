@@ -6,7 +6,7 @@ import { AtomError, type Id } from "../../contract/model";
 import { recordAsker, type Asker } from "./asker";
 import { tryMoveAtomToBin } from "./bin";
 import { fromItsPlace, paginatePlaces, placeItemOf, placesOf, placesOnPaths } from "./places";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { compareNames } from "../shared/sort-key";
 import { start, type Started } from "./start";
 
@@ -33,7 +33,7 @@ test("placesOf handles single, two, nested, deleted, bin, unreadable, banned, du
   const dir = mkdtempSync(join(tmpdir(), "atom-places-"));
   dirs.push(dir);
   const atom: Started = await start(
-    readSettings({
+    testSettings({
       AVIOOS_STORE: join(dir, "store.sqlite"),
       AVIOOS_FILES: join(dir, "files"),
       AVIOOS_KEY_FILE: join(dir, "key"),

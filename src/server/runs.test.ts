@@ -18,7 +18,7 @@ import { AT_A_LOOK, openRuns } from "./runs/open";
 import { digestOf, ID, runOf } from "./runs/places";
 import { AGAIN_AT_MOST, docOf, KEPT_AT_LEAST_MS, KEPT_OVER_MS, LEGS_AT_MOST, runIn, VALUE_BYTES, type Run } from "./runs/said";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { KINDS, matches } from "./triggers/said";
 
@@ -135,7 +135,7 @@ const servers: Server[] = [];
 async function served(settings: Record<string, string> = {}, files: string | null = null, publishes = true): Promise<Server> {
   let guest!: Id;
   const where = files === null ? {} : { AVIOOS_STORE: join(files, "atom.db"), AVIOOS_KEY_FILE: join(files, "atom.key"), AVIOOS_FILES: join(files, "files") };
-  const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "5", AVIOOS_GATEWAY_HOSTS: "api.localhost", ...where, ...settings }), log, {
+  const atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "5", AVIOOS_GATEWAY_HOSTS: "api.localhost", ...where, ...settings }), log, {
     askedBy: tested(() => guest),
     askedOnHost: tested(() => guest),
     flows: { now, readyMs: 1500 },
@@ -1079,7 +1079,7 @@ describe("runs: what bounds them (RN13, RN14, RN16, RN19)", () => {
   });
 
   test("RN19 A47 the two settings are whole numbers in their range, or Atom does not start", () => {
-    const read = (settings: Record<string, string>) => readSettings({ AVIOOS_STORE: ":memory:", ...settings });
+    const read = (settings: Record<string, string>) => testSettings({ AVIOOS_STORE: ":memory:", ...settings });
     expect([read({}).runs, read({}).runDays]).toEqual([10_000, 30]);
     expect([read({ AVIOOS_RUNS: "1" }).runs, read({ AVIOOS_RUNS: "100000" }).runs, read({ AVIOOS_RUN_DAYS: "1" }).runDays, read({ AVIOOS_RUN_DAYS: "365" }).runDays]).toEqual([1, 100_000, 1, 365]);
     const wrongs: Record<string, string>[] = [{ AVIOOS_RUNS: "0" }, { AVIOOS_RUNS: "100001" }, { AVIOOS_RUNS: "1.5" }, { AVIOOS_RUNS: "many" }, { AVIOOS_RUN_DAYS: "0" }, { AVIOOS_RUN_DAYS: "366" }];

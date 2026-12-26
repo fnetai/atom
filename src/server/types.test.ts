@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Atom, Id, Json, JsonObject } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const log: Log = { info: () => {}, error: () => {} };
@@ -38,7 +38,7 @@ async function make(parent: Atom | Id | null, doc: JsonObject, config?: JsonObje
 
 beforeAll(async () => {
   let guestId: Id;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     askedBy: req => {
       const as = req.headers.get("x-test-as");
       return as === null ? { user: guestId, how: "guest" } : { user: as, how: "token" };

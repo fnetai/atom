@@ -6,9 +6,9 @@ import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:
 import type { Id, JsonObject } from "../../contract/model";
 import type { Asker } from "./asker";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -63,7 +63,7 @@ const day = (days: number, hour: number) => new Date(NOW.getFullYear(), NOW.getM
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested });
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested });
   origin = `http://localhost:${atom.port}`;
   const kernel = atom.kernel;
   rootId = (await kernel.byUrn("user/root"))!.id;
@@ -129,7 +129,14 @@ afterAll(async () => {
 });
 
 const as = (who: string) => page!.evaluate(who === "root" ? `document.cookie = "as=; max-age=0; path=/"` : `document.cookie = "as=${who}; path=/"`);
-const size = (width: number, height: number, mobile: boolean) => page!.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
+const size = (width: number, height: number, mobile: boolean) => {
+  const expectWide = width >= 700 && (height >= 500 || !mobile);
+  return resize(
+    page!,
+    { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile },
+    `innerHeight === ${height} && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+  );
+};
 const wide = () => size(1280, 800, false);
 const phone = () => size(390, 844, true);
 /** The rows' titles of the view's lists, in order. */

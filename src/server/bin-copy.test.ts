@@ -25,7 +25,7 @@ import { SAID } from "../shared/words";
 import { openCopyGuard, withCopyGuard } from "./copy";
 import { purgeExpiredBinOnStart } from "./bin";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const PASSWORD = "a long enough password";
@@ -77,7 +77,7 @@ async function makeServer(extra: Parameters<typeof start>[2] = {}, storePath = "
   makeGroup: (name: string, members: Id[]) => Promise<Id>;
 }> {
   const atom = await start(
-    readSettings({ AVIOOS_STORE: storePath, AVIOOS_KEY: TEST_KEY, AVIOOS_PORT: "0" }),
+    testSettings({ AVIOOS_STORE: storePath, AVIOOS_KEY: TEST_KEY, AVIOOS_PORT: "0" }),
     log,
     {
       flows: { now: () => clockMs, lookMs: 60_000 },

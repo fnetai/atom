@@ -11,7 +11,7 @@ import type { Kernel, OpenedEntry } from "../kernel/kernel";
 import { parsePostgresUrl } from "../kernel/pg-url";
 import { openOpenedTracker } from "./apps/opened";
 import { directoryOf } from "./directory";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeToken } from "./store/tokens";
 
@@ -170,7 +170,7 @@ describe("SH22 & W15: HTTP session recording, token/spare exclusion, and zero bu
   beforeAll(async () => {
     let setupCode = "";
     atom = await start(
-      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0" }),
       {
         info: msg => {
           if (msg.startsWith("the setup code: ")) setupCode = msg.slice("the setup code: ".length).trim();
@@ -338,7 +338,7 @@ function defineA50ParitySuite(label: string, createStore: () => Promise<{ storeP
       const { storePath, cleanup } = await createStore();
       let setupCode = "";
       const srv = await start(
-        readSettings({
+        testSettings({
           AVIOOS_STORE: storePath,
           AVIOOS_LISTEN: "127.0.0.1",
           AVIOOS_PORT: "0",

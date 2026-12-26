@@ -10,10 +10,10 @@ import { askerOf } from "./signin/who";
 import { archive } from "./registry/files/testing";
 import { digestOf } from "./secrets";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 import { LINK_GONE, SAID } from "../shell/words";
 
@@ -79,7 +79,7 @@ const shownWay = async (id: Id): Promise<string[]> => {
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     askedBy: tested as unknown as (req: Request) => Asker,
     askedOnHost: tested as unknown as (req: Request) => Asker,
   });
@@ -350,7 +350,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
   }, 30_000);
 
   test("SC1 on a phone, an atom's inspector over what is below it, and an app open on an atom, are steps of the history at its address", async () => {
-    await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await resize(page!, { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
     try {
       await as("root");
       await page!.go(`${origin}/atoms/${ids.year}`);
@@ -453,7 +453,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       await page!.go(`${origin}/you`);
       expect(await page!.until(`document.querySelector(".you") && location.pathname === "/you"`)).toBe(true);
     } finally {
-      await page!.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await resize(page!, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     }
   }, 30_000);
 });

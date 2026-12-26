@@ -22,9 +22,9 @@ import { archive } from "./registry/files/testing";
 import { chance, runOf } from "./runs/places";
 import { docOf as runDocOf } from "./runs/said";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize as chromeResize, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 import { firingsOf, triggersOf } from "./triggers/places";
 
 const chrome = chromeOf();
@@ -136,14 +136,13 @@ async function startRunAt(addrPath: string, params: Record<string, unknown> = {}
 }
 
 async function resize(p: Page, width: number, height: number, mobile: boolean, scheme: "light" | "dark" = "light"): Promise<void> {
-  await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
   await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
   const expectWide = width >= 700 && (height >= 500 || !mobile);
-  expect(
-    await p.until(
-      `innerWidth === ${width} && innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
-    ),
-  ).toBe(true);
+  await chromeResize(
+    p,
+    { width, height, mobile },
+    `innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+  );
 }
 
 async function browserSignIn(p: Page, creds: { name: string; password: string }): Promise<void> {
@@ -171,7 +170,7 @@ async function browserSignIn(p: Page, creds: { name: string; password: string })
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     watch: { batchMs: 30, lookMs: 200 },
   });
   origin = `http://localhost:${atom.port}`;

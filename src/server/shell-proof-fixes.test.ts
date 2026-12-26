@@ -18,7 +18,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Id } from "../../contract/model";
 import { directoryOf } from "./directory";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { shellOf } from "./shell/files";
 import { start, type Started } from "./start";
 import { said } from "../shell/words";
@@ -141,7 +141,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
   beforeAll(async () => {
     let setupCode = "";
     atom = await start(
-      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0" }),
       {
         info: msg => {
           if (msg.startsWith("the setup code: ")) setupCode = msg.slice("the setup code: ".length).trim();
@@ -231,7 +231,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     if (CPU_THROTTLE > 1) {
       await page.send("Emulation.setCPUThrottlingRate", { rate: CPU_THROTTLE });
     }
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     await signIn(page, origin);
   }, 60_000);
 
@@ -779,7 +779,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
 
     // MK7 phone conditional check: at 390x844, root folder already shows inline Bin (so … sheet omits Bin),
     // while subfolder Notes does NOT show inline Bin (so … sheet includes Bin).
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await resize(page, { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
     await page.go(`${origin}/atoms/${adaDir}`);
     expect(await clickWhen(page, `document.querySelector(".atoms-phone-list") !== null ? document.querySelector('button[aria-label="More"]') : null`)).toBe(true);
     expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
@@ -815,11 +815,11 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
     // Restore desktop viewport for stale-build tests.
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
   }, 45_000);
 
   test("SH22: stale-build chunk 404 shows calm info Reload banner (signed in, signed out -> sign in, and while signed out); unsaved editor draft flushes before Reload (failure tone only on flush error); 401 signs out", async () => {
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     await page.send("Network.enable");
     let step3ProbeScriptId: string | null = null;
     try {
@@ -1148,7 +1148,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       expect(code).not.toMatch(new RegExp(`(?:import|export)[^"]*from\\s*"/${changingChunk}"|import\\s*"/${changingChunk}"`));
     }
 
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     await page.send("Network.enable");
     try {
       // Sign back in if the previous test ended the session.
@@ -1183,8 +1183,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
 
       // 1. Offline: open New folder, go offline, press Create -> exact offline sentence + Try again.
       await page.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
-      expect(await page.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent.trim() === "New folder")`)).toBe(true);
-      await page.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New folder").click()`);
+      expect(await clickWhen(page, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New folder")`)).toBe(true);
       expect(await page.until(`document.querySelector("dialog[open] input") !== null && document.querySelector("dialog[open] input").value.length > 0`)).toBe(true);
 
       await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
@@ -1208,8 +1207,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       // 2. Stale build (404 / updated program): changing-actions blocked + upgraded entry page -> SH22 calm info Reload banner.
       simulatedUpgradeHash = "upg31600";
       await page.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
-      expect(await page.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent.trim() === "New folder")`)).toBe(true);
-      await page.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New folder").click()`);
+      expect(await clickWhen(page, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New folder")`)).toBe(true);
       expect(await page.until(`document.querySelector("dialog[open] input") !== null && document.querySelector("dialog[open] input").value.length > 0`)).toBe(true);
       await page.evaluate(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Create").click()`);
       expect(
@@ -1296,8 +1294,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
 
       // Open New folder and submit while changing-actions chunk is held.
       await p2.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
-      expect(await p2.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent.trim() === "New folder")`)).toBe(true);
-      await p2.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New folder").click()`);
+      expect(await clickWhen(p2, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New folder")`)).toBe(true);
       expect(await p2.until(`document.querySelector("dialog[open] input") !== null && document.querySelector("dialog[open] input").value.length > 0`)).toBe(true);
       await p2.evaluate(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Create").click()`);
       expect(await waitUntil(async () => chunkHit)).toBe(true);
@@ -1420,8 +1417,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
         const r = row.getBoundingClientRect();
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 20, clientY: r.y + r.height / 2 }));
       })()`);
-      expect(await p3.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent.trim() === "Duplicate")`)).toBe(true);
-      await p3.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "Duplicate").click()`);
+      expect(await clickWhen(p3, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "Duplicate")`)).toBe(true);
       expect(await waitUntil(async () => chunkHit)).toBe(true);
 
       // Overlay waiting sign appears after 100 ms with no open dialog and zero layout shift on the row.

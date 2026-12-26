@@ -10,10 +10,10 @@ import type { Id } from "../../contract/model";
 import { packDeterministicTgz } from "./apps/builtin-pack";
 import { digestOf, guardOf } from "./secrets";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const ADMIN_PASS = "editor-e2e-admin-2026";
 const silentLog: Log = { info() {}, error() {} };
@@ -84,7 +84,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
   let overOneMibId: Id;
 
   beforeAll(async () => {
-    atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, {
+    atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, {
       terminal: false,
       watch: { batchMs: 30, lookMs: 200 },
     });
@@ -112,7 +112,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     overOneMibId = await makeFile("over-mib.txt", "atom.file.text", "small\n");
 
     page = await openChrome(chrome!);
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     await page.send("Emulation.setEmulatedMedia", {
       features: [
         { name: "prefers-color-scheme", value: "light" },
@@ -490,7 +490,8 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         ],
       });
       for (const vp of viewports) {
-        await page.send("Emulation.setDeviceMetricsOverride", { width: vp.width, height: vp.height, deviceScaleFactor: 1, mobile: vp.isPhone || vp.isTablet });
+        const vpMobile = vp.isPhone || vp.isTablet;
+        await resize(page, { width: vp.width, height: vp.height, mobile: vpMobile }, `innerHeight === ${vp.height} && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(vp.width >= 700 && (vp.height >= 500 || !vpMobile) ? ".shell.wide" : ".shell.narrow")}))`);
         await page.send("Emulation.setTouchEmulationEnabled", vp.isPhone || vp.isTablet ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
         await openRead(mdId);
         expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector('[data-role="preview-content"] h1')?.textContent === "Welcome"`))).toBe(true);
@@ -607,7 +608,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
     // Restore desktop light mode and clean up draft.
     await page.send("Emulation.setTouchEmulationEnabled", { enabled: false });
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
     await req(atom, "DELETE", `/api/v1/atoms/${mdId}/draft`, { session: admin });
   }, 60_000);
@@ -691,12 +692,12 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
     try {
       // Direct link to a file opens straight into PhoneRead; Back leads directly to the parent folder ("Kitchen renovation 2027")!
-      await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+      await resize(page, { width: 390, height: 844, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
       await openRead(longFileId);
       expect(await page.evaluate<string>(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") ?? ""`)).toBe("Back to Kitchen renovation 2027");
 
       for (const width of [390, 360] as const) {
-        await page.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: true });
+        await resize(page, { width, height: 844, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(width >= 700 ? ".shell.wide" : ".shell.narrow")}))`);
         await page.go(`${atom.origin}/`);
         expect(await page.until(`!!document.querySelector(".home-title")`)).toBe(true);
         await page.go(`${atom.origin}/atoms/${longFolderId}`);
@@ -771,7 +772,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         expect(editBar.hasReadBar).toBe(false);
       }
     } finally {
-      await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     }
   }, 30_000);
 
@@ -1137,7 +1138,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
 
     try {
       // 1. Phone read mode at 390px: zero broken words/numbers, table scrolls inside itself, zero page overflow.
-      await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+      await resize(page, { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
       await openRead(tableId);
       expect(await untilFrameLaidOut(page, evalInAppFrame, ".md-preview table")).toBe(true);
       const phoneMetrics = await evalInAppFrame<{
@@ -1152,7 +1153,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
       expect(phoneMetrics.docScrollW).toBeLessThanOrEqual(phoneMetrics.innerW);
 
       // 2. Desktop edit split preview at 1280px: zero broken words/numbers, zero page overflow.
-      await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
       expect(await page.until(`!!document.querySelector(".explorer-bar")`)).toBe(true);
       await clickEdit();
       expect(await untilFrameLaidOut(page, evalInAppFrame, ".md-preview table")).toBe(true);
@@ -1166,7 +1167,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
       expect(desktopMetrics.broken).toEqual([]);
       expect(desktopMetrics.docScrollW).toBeLessThanOrEqual(desktopMetrics.innerW);
     } finally {
-      await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     }
   }, 30_000);
 });

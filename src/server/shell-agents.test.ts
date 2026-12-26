@@ -14,9 +14,9 @@ import { AGENT, ownerFolderOf } from "./agents/kept";
 import type { Asker } from "./asker";
 import type { HelperRequest, NotificationPermission } from "./notifications/macos";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize as chromeResize, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AG13: CI has no Chrome to check Agents shell views");
@@ -74,14 +74,13 @@ async function signInApi(creds: { name: string; password: string }): Promise<{ c
 }
 
 async function resize(p: Page, width: number, height: number, mobile: boolean, scheme: "light" | "dark" = "light"): Promise<void> {
-  await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
   await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
   const expectWide = width >= 700 && (height >= 500 || !mobile);
-  expect(
-    await p.until(
-      `innerWidth === ${width} && innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
-    ),
-  ).toBe(true);
+  await chromeResize(
+    p,
+    { width, height, mobile },
+    `innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+  );
 }
 
 async function setInput(p: Page, selector: string, value: string): Promise<void> {
@@ -106,7 +105,7 @@ async function browserSignIn(p: Page, creds: { name: string; password: string })
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
   origin = `http://localhost:${atom.port}`;
   const setupCode = atom.gate.setup!.code;
   const setupRes = await fetch(`${origin}/api/v1/setup`, {
@@ -625,7 +624,7 @@ describe.skipIf(chrome === null)("Agents in the shell (AG4, AG5, AG11, AG13, AG1
     let perm: NotificationPermission = "not_asked";
     let denyNextRequest = false;
     let failNextRequest = false;
-    const macAtom = await start(readSettings({ AVIOOS_SETTINGS: settingsPath }), log, {
+    const macAtom = await start(testSettings({ AVIOOS_SETTINGS: settingsPath }), log, {
       notifications: {
         platform: "darwin",
         runner: async req => {

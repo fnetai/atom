@@ -17,7 +17,7 @@ import { expectedAssetForTarget, isBundleTarget, RELEASE_EXPIRED_MESSAGE, RELEAS
 import type { CommandRunner } from "../cli/service";
 import { buildTestMacBundleZip } from "../cli/testing-zip";
 import { checkForUpdate, writeFeedUrl, writeUpdatesEnabled } from "../cli/updates";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const repoRoot = realpathSync(join(dirname(import.meta.path), "../.."));
@@ -203,7 +203,7 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
     const capLog = { info: (m: string) => logs.push(m), error: (m: string) => logs.push(m) };
 
     let restarted = false;
-    const settings = readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "yes" });
+    const settings = testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "yes" });
     const atom: Started = await start(settings, capLog, {
       terminal: true,
       updates: {
@@ -391,7 +391,7 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
       },
     ]) {
       const sLogs: string[] = [];
-      const a = await start(readSettings(scenario.envVars), { info: m => sLogs.push(m), error: m => sLogs.push(m) }, {
+      const a = await start(testSettings(scenario.envVars), { info: m => sLogs.push(m), error: m => sLogs.push(m) }, {
         terminal: true,
         updates: { env, execPath, ...scenario.opts },
       });
@@ -454,7 +454,7 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
 
     const logs: string[] = [];
     const atom = await start(
-      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "yes" }),
+      testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "yes" }),
       { info: m => logs.push(m), error: m => logs.push(m) },
       {
         terminal: true,
@@ -523,7 +523,7 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
     let restarted = false;
     const logs: string[] = [];
     const atom = await start(
-      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "yes" }),
+      testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "yes" }),
       { info: m => logs.push(m), error: m => logs.push(m) },
       {
         terminal: true,
@@ -652,7 +652,7 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
 
     const logs: string[] = [];
     const atom = await start(
-      readSettings({ AVIOOS_STORE: selfStore, AVIOOS_KEY_FILE: join(home, "atom.key"), AVIOOS_PORT: "0", AVIOOS_UPDATES: "yes" }),
+      testSettings({ AVIOOS_STORE: selfStore, AVIOOS_KEY_FILE: join(home, "atom.key"), AVIOOS_PORT: "0", AVIOOS_UPDATES: "yes" }),
       { info: m => logs.push(m), error: m => logs.push(m) },
       {
         terminal: true,
@@ -716,7 +716,7 @@ describe("DI9 & DI10: daily update check and /api/v1/system/update", () => {
 
     const logs: string[] = [];
     const atom = await start(
-      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "yes" }),
+      testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "yes" }),
       { info: m => logs.push(m), error: m => logs.push(m) },
       {
         terminal: true,

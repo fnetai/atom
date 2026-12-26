@@ -17,7 +17,7 @@ import { fromElsewhere } from "./flows/origin";
 import { pathOf, queryOf } from "./flows/request";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const lines: string[] = [];
@@ -134,7 +134,7 @@ async function ask(on: Server, method: string, path: string, more: { name?: stri
 /** A server of its own, with a version published and let run, and a host. */
 async function served(settings: Record<string, string> = {}, files: string | null = null, lookMs?: number, graceMs?: number): Promise<Server> {
   let kernel!: Kernel;
-  const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "1", ...(files === null ? {} : { AVIOOS_FILES: files }), ...settings }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel), flows: { now, readyMs: 1500, lookMs, graceMs } });
+  const atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "1", ...(files === null ? {} : { AVIOOS_FILES: files }), ...settings }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel), flows: { now, readyMs: 1500, lookMs, graceMs } });
   kernel = atom.kernel;
   const root = (await kernel.byUrn("user/root"))!.id;
   const on: Server = { atom, kernel, root, entry: "", host: "" };
@@ -1095,7 +1095,7 @@ describe("flows: the order, and what unpacking answers (F13)", () => {
 
 describe("flows: the settings (F14)", () => {
   test("F14 A47 AVIOOS_FLOWS and AVIOOS_FLOW_SECONDS are whole numbers within their ranges; out of them, Atom does not start", () => {
-    const read = (more: Record<string, string>) => readSettings({ AVIOOS_STORE: ":memory:", ...more });
+    const read = (more: Record<string, string>) => testSettings({ AVIOOS_STORE: ":memory:", ...more });
     expect([read({}).flows, read({}).flowSeconds]).toEqual([8, 30]);
     expect([read({ AVIOOS_FLOWS: "1" }).flows, read({ AVIOOS_FLOWS: "256" }).flows]).toEqual([1, 256]);
     expect([read({ AVIOOS_FLOW_SECONDS: "1" }).flowSeconds, read({ AVIOOS_FLOW_SECONDS: "240" }).flowSeconds]).toEqual([1, 240]);

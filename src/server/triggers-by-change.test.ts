@@ -15,7 +15,7 @@ import { BY_CHANGE_AT_ONCE } from "./flows/pool";
 import { since } from "./record/testing";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { APART_MS, TAKEN_AT_MOST } from "./triggers/follow";
 import { KINDS, matches, readSaid, TYPES_AT_MOST, type On } from "./triggers/said";
@@ -96,7 +96,7 @@ async function ask(on: Server, method: string, path: string, more: { as?: Id; bo
 async function served(files: string | null = null, publishes = true, more: { changesKept?: number; settings?: Record<string, string> } = {}): Promise<Server> {
   let guest!: Id;
   const where = files === null ? {} : { AVIOOS_STORE: join(files, "atom.db"), AVIOOS_KEY_FILE: join(files, "atom.key"), AVIOOS_FILES: join(files, "files") };
-  const atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "5", ...where, ...more.settings }), log, {
+  const atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FLOW_SECONDS: "5", ...where, ...more.settings }), log, {
     askedBy: tested(() => guest),
     askedOnHost: tested(() => guest),
     flows: { now, readyMs: 1500 },

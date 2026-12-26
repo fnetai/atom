@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromeOf, clickWhen, isFastTier, openChrome, parseCpuRate, requireChromeInCi, START_PATIENCE, type Page } from "./chrome";
+import { chromeOf, clickWhen, isFastTier, openChrome, parseCpuRate, requireChromeInCi, START_PATIENCE, terminateChromeProcess, type Page } from "./chrome";
 
 const SERVER_DIR = resolve(import.meta.dir, "..");
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -193,5 +193,32 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
     // Returns false cleanly when never found before timeoutMs.
     const missing = makePage(async () => false);
     expect(await clickWhen(missing, `document.querySelector(".never")`, { timeoutMs: 80 })).toBe(false);
+  });
+
+  test("terminateChromeProcess escalates to SIGKILL when Chrome ignores SIGTERM, removes profile, and logs caller", async () => {
+    const profile = mkdtempSync(join(tmpdir(), "atom-chrome-sigkill-"));
+    const readyFile = join(profile, "ready");
+    const child = Bun.spawn(
+      ["bun", "-e", `import { writeFileSync } from "node:fs"; process.on("SIGTERM", () => {}); writeFileSync(${JSON.stringify(readyFile)}, "ok"); setInterval(() => {}, 1000);`],
+      { stdout: "ignore", stderr: "ignore" },
+    );
+    const waitReady = Date.now() + 3_000;
+    while (!existsSync(readyFile) && Date.now() < waitReady) await Bun.sleep(10);
+    expect(existsSync(readyFile)).toBe(true);
+    const logged: string[] = [];
+    const origError = console.error;
+    console.error = (...args: unknown[]) => logged.push(args.map(String).join(" "));
+    try {
+      const exitedEarly = await terminateChromeProcess(child, profile, "src/server/sample-chrome.test.ts:42", 120);
+      expect(exitedEarly).toBe(false);
+      expect(existsSync(profile)).toBe(false);
+      expect(logged.some(line => line.includes("SIGKILL") && line.includes("sample-chrome.test.ts:42"))).toBe(true);
+    } finally {
+      console.error = origError;
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+      rmSync(profile, { recursive: true, force: true });
+    }
   });
 });

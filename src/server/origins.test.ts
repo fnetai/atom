@@ -2,7 +2,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 /** The headers of an answer that say what other origins may do. */
@@ -22,7 +22,7 @@ async function ask(method: string, path: string, headers: Record<string, string>
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_ORIGINS: `${NAMED}, https://other.example` }), log);
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_ORIGINS: `${NAMED}, https://other.example` }), log);
 });
 
 afterAll(async () => {
@@ -103,11 +103,11 @@ describe("server: other origins", () => {
     const free = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
     const port = free.port!;
     free.stop(true);
-    const refused = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: String(port), AVIOOS_ORIGINS: `http://localhost:${port}` }), log).catch(error => error);
+    const refused = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: String(port), AVIOOS_ORIGINS: `http://localhost:${port}` }), log).catch(error => error);
     expect(refused.code).toBe("settings.invalid");
     expect(refused.message).toContain("own origin");
     // And it let go of the port.
-    const after = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: String(port) }), log);
+    const after = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: String(port) }), log);
     expect(after.port).toBe(port);
     await after.stop();
   });

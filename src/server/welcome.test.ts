@@ -25,7 +25,7 @@ function cbor(value: CborValue): Uint8Array {
   if (Array.isArray(value)) return Buffer.concat([cborHead(4, value.length), ...value.map(cbor)]);
   return Buffer.concat([cborHead(5, value.size), ...[...value].flatMap(([k, v]) => [cbor(k), cbor(v)])]);
 }
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeToken } from "./store/tokens";
 
@@ -101,7 +101,7 @@ function cookiePair(cookies: string[], prefix: string): string {
 async function boot(extraEnv: Record<string, string> = {}): Promise<{ atom: Started; dir: string; sock: string; stop: () => Promise<void> }> {
   const dir = mkdtempSync(join(tmpdir(), "av-welcome-"));
   const sock = join(dir, "a.sock");
-  const settings = readSettings({
+  const settings = testSettings({
     AVIOOS_STORE: join(dir, "atom.db"),
     AVIOOS_FILES: join(dir, "files"),
     AVIOOS_KEY: TEST_KEY,

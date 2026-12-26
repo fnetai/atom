@@ -11,10 +11,10 @@ import type { Id } from "../../contract/model";
 import { newId } from "../kernel/rules";
 import { inferFileType as sharedInferFileType, inferredFileKindWords } from "../shared/file-type";
 import { archive } from "./registry/files/testing";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 5b: CI has no Chrome to check Atoms actions & Bin with");
@@ -142,12 +142,6 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
   }
 
   async function setEnv(width: number, height: number, touch = false) {
-    await page!.send("Emulation.setDeviceMetricsOverride", {
-      width,
-      height,
-      deviceScaleFactor: 1,
-      mobile: touch,
-    });
     await page!.send("Emulation.setTouchEmulationEnabled", touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
     await page!.send("Emulation.setEmulatedMedia", {
       features: [
@@ -155,7 +149,12 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         { name: "pointer", value: touch ? "coarse" : "fine" },
       ],
     });
-    await page!.until(`innerWidth === ${width} && innerHeight === ${height}`);
+    const expectWide = width >= 700 && (height >= 500 || !touch);
+    await resize(
+      page!,
+      { width, height, mobile: touch },
+      `innerHeight === ${height} && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+    );
   }
 
   async function evalInAppFrame<T = unknown>(expression: string): Promise<T> {
@@ -199,7 +198,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
   }
 
   beforeAll(async () => {
-    atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
+    atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
     origin = `http://localhost:${atom.port}`;
     const setupRes = await fetch(`http://127.0.0.1:${atom.port}/api/v1/setup`, {
       method: "POST",

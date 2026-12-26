@@ -11,7 +11,7 @@ import { choose } from "./apps/consent";
 import { keepFrameConsent, OPEN_MS, parseFrameUrl } from "./apps/tokens";
 import { digestOf } from "./secrets";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { shellOf } from "./shell/files";
 import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
@@ -140,7 +140,7 @@ async function consentsOf(cookie: string, appId: Id): Promise<Array<{ app: Id; p
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     watch: { batchMs: 30, lookMs: 200 },
   });
   origin = `http://localhost:${atom.port}`;
@@ -400,12 +400,10 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
 
     await browserSignIn(p, ADMIN);
     await p.go(`${origin}/atoms/${srcFolder}`);
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${doc}"]'))`), Boolean, 5000, "consent-doc listed");
-
     // Deterministic CI regression check (#314 macOS queue failure):
     // delay POST /open by 120 ms, click unconsented row in Explorer, and immediately click
     // `.explorer-unconsented button` before the background walk finishes.
-    await p.evaluate(`document.querySelector('[data-live-id="${doc}"]')?.click()`);
+    expect(await clickWhen(p, `document.querySelector('[data-live-id="${doc}"]')`, { timeoutMs: 5000 })).toBe(true);
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "unconsented prompt mounted");
     await p.evaluate(`(() => {
       window.__delayOpenMs = 120;
@@ -427,8 +425,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     } finally {
       await p.evaluate(`if (window.__reproOrigFetch) window.fetch = window.__reproOrigFetch;`);
     }
-    await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow"))`), Boolean, 3000, "Don't allow ready");
-    await p.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow")).click()`);
+    expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow")`, { timeoutMs: 3000 })).toBe(true);
     await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.consent-title')`), Boolean, 3000, "consent closed after regression check");
 
     const openSheet = async () => {
@@ -449,8 +446,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         return false;
       })()`);
       if (!direct) {
-        await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet .row-title')].find(e => e.textContent === "Ui app"))`), Boolean, 4000, "Ui app in Open with");
-        await p.evaluate(`([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Ui app")))?.click()`);
+        expect(await clickWhen(p, `[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Ui app"))`, { timeoutMs: 4000 })).toBe(true);
       }
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 5000, "consent sheet open");
     };
@@ -861,8 +857,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     const goneLiveDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: dstFolder, doc: { name: "gone-live-doc", type: "cs.gonelive" } })).body.id as Id;
     await p.evaluate(`if (window.__origFetch) window.fetch = window.__origFetch;`);
     await p.go(`${origin}/atoms/${dstFolder}`);
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${goneLiveDoc}"]'))`), Boolean, 5000, "gone-live-doc listed");
-    await p.evaluate(`document.querySelector('[data-live-id="${goneLiveDoc}"]')?.click()`);
+    expect(await clickWhen(p, `document.querySelector('[data-live-id="${goneLiveDoc}"]')`, { timeoutMs: 5000 })).toBe(true);
     await waitFor(
       () => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button') || [...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open with") || b.textContent?.includes("Open in")))`),
       Boolean,
@@ -878,8 +873,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       return false;
     })()`);
     if (!directGone) {
-      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Gone live app")))`), Boolean, 4000, "Gone live app row");
-      await p.evaluate(`([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Gone live app")))?.click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Gone live app"))`, { timeoutMs: 4000 })).toBe(true);
     }
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 5000, "consent open for gone-live-doc");
     expect((await adminAsk("DELETE", `/api/v1/atoms/${goneLiveDoc}`)).status).toBe(200);
@@ -907,10 +901,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       const row = document.querySelector('[data-live-id="${doc}"]');
       row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 120 }));
     })()`);
-    await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent?.includes("Move to Bin")))`), Boolean, 4000, "Move to Bin menu item");
-    await p.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent?.includes("Move to Bin")).click()`);
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] button.danger:not(:disabled)'))`), Boolean, 4000, "Delete sheet open");
-    await p.evaluate(`document.querySelector('dialog[open] button.danger:not(:disabled)').click()`);
+    expect(await clickWhen(p, `[...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent?.includes("Move to Bin"))`, { timeoutMs: 4000 })).toBe(true);
+    expect(await clickWhen(p, `document.querySelector('dialog[open] button.danger:not(:disabled)')`, { timeoutMs: 4000 })).toBe(true);
     await waitFor(() => p.evaluate<boolean>(`window.__delRelease !== null`), Boolean, 4000, "DELETE held");
     // Simulate Close-Watcher native close (second Escape) -> Sheet MUST re-open AND focus Cancel!
     await p.evaluate(`document.querySelector('dialog[open]')?.close()`);
@@ -950,8 +942,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         return false;
       })()`);
       if (!direct) {
-        await waitFor(() => tab.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes(${JSON.stringify(label)})))`), Boolean, 4000, `${label} row`);
-        await tab.evaluate(`([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes(${JSON.stringify(label)})))?.click()`);
+        expect(await clickWhen(tab, `[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes(${JSON.stringify(label)}))`, { timeoutMs: 4000 })).toBe(true);
       }
       await waitFor(() => tab.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow" && !x.disabled))`), Boolean, 4000, `Allow enabled for ${label}`);
     };
@@ -1050,8 +1041,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       })()`);
       await openAppConsent(pSlow, docHung2, "Last wins app");
       await pSlow.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow")).click()`);
-      await waitFor(() => pSlow.evaluate<boolean>(`Boolean(window.__slowKeepStarted && [...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit shown while 5 s keep running");
-      await pSlow.evaluate(`([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")).click()`);
+      expect(await clickWhen(pSlow, `(window.__slowKeepStarted) ? ([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")) : null`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => pSlow.evaluate<boolean>(`Boolean([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Done"))`), Boolean, 8000, "Edit opened after 5 s keep without re-asking");
       expect(await pSlow.evaluate<boolean>(`!document.querySelector('.consent-title')`)).toBe(true);
       expect((await consentsOf(adminCookie, appLastWins)).length).toBe(1);
@@ -1084,18 +1074,14 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       })()`);
       await openAppConsent(pHung, docHung, "Hung keep app");
       await pHung.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow")).click()`);
-      await waitFor(() => pHung.evaluate<boolean>(`Boolean(window.__keepCount === 1 && [...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit shown while first keep hung");
-      await pHung.evaluate(`([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")).click()`);
+      expect(await clickWhen(pHung, `(window.__keepCount === 1) ? ([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")) : null`, { timeoutMs: 5000 })).toBe(true);
       const t0 = Date.now();
       await waitFor(() => pHung.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 13000, "Edit asked once after 10 s keep abort");
       expect(Date.now() - t0).toBeGreaterThanOrEqual(9000);
-      await waitFor(() => pHung.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow" && !x.disabled))`), Boolean, 4000, "Allow enabled for second attempt");
-      await pHung.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow")).click()`);
+      expect(await clickWhen(pHung, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow" && !x.disabled)`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => consentsOf(adminCookie, appHung).then(cs => cs.length === 1), Boolean, 6000, "second keep recorded 1 consent after abort");
-      await waitFor(() => pHung.evaluate<boolean>(`Boolean([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Done"))`), Boolean, 5000, "Done shown after second Allow");
-      await pHung.evaluate(`([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Done")).click()`);
-      await waitFor(() => pHung.evaluate<boolean>(`Boolean([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit shown after Done");
-      await pHung.evaluate(`([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")).click()`);
+      expect(await clickWhen(pHung, `[...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Done")`, { timeoutMs: 5000 })).toBe(true);
+      expect(await clickWhen(pHung, `[...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => pHung.evaluate<boolean>(`Boolean([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Done"))`), Boolean, 5000, "next Edit opened at once without re-asking");
       expect(await pHung.evaluate<boolean>(`!document.querySelector('.consent-title')`)).toBe(true);
     } finally {
@@ -1129,8 +1115,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       })()`);
       await openAppConsent(pBack, docBack, "Back keep app");
       await pBack.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow")).click()`);
-      await waitFor(() => pBack.evaluate<boolean>(`Boolean(window.__backKeepStarted && [...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit shown while keep held");
-      await pBack.evaluate(`([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")).click()`);
+      expect(await clickWhen(pBack, `(window.__backKeepStarted) ? ([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")) : null`, { timeoutMs: 5000 })).toBe(true);
       const tBack = Date.now();
       await pBack.evaluate(`document.querySelector('.app-view .top-bar button[aria-label^="Back"]')?.click() ?? history.back()`);
       await waitFor(() => pBack.evaluate<boolean>(`!document.querySelector('.app-view')`), Boolean, 2000, "Back closed app immediately");
@@ -1188,8 +1173,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await browserSignIn(p, ADMIN);
       await p.go(`${origin}/atoms/${adminDir}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${rootDoc}"]'))`), Boolean, 5000, "in-my-atoms listed");
-      await p.evaluate(`document.querySelector('[data-live-id="${rootDoc}"]')?.click()`);
+      expect(await clickWhen(p, `document.querySelector('[data-live-id="${rootDoc}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(
         () => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button') || [...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open with") || b.textContent?.includes("Open in")))`),
         Boolean,
@@ -1205,8 +1189,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         return false;
       })()`);
       if (!direct) {
-        await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("My atoms app")))`), Boolean, 4000, "My atoms app row");
-        await p.evaluate(`([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("My atoms app")))?.click()`);
+        expect(await clickWhen(p, `[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("My atoms app"))`, { timeoutMs: 4000 })).toBe(true);
       }
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-folder-note'))`), Boolean, 4000, "consent folder note visible");
       const info = await p.evaluate<{ note: string; btn: string }>(`({
@@ -1263,11 +1246,9 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         return false;
       })()`);
       if (!direct) {
-        await waitFor(() => p2.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Second tab app")))`), Boolean, 4000, "Second tab app row");
-        await p2.evaluate(`([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Second tab app")))?.click()`);
+        expect(await clickWhen(p2, `[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Second tab app"))`, { timeoutMs: 4000 })).toBe(true);
       }
-      await waitFor(() => p2.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow" && !x.disabled))`), Boolean, 4000, "Allow enabled");
-      await p2.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow")).click()`);
+      expect(await clickWhen(p2, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow" && !x.disabled)`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p2.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame') && window.__tab2Open?.token)`), Boolean, 5000, "second tab iframe open");
       const opened = await p2.evaluate<{ token: string; frame: string }>(`({ token: window.__tab2Open.token, frame: window.__tab2Open.frame })`);
       await waitFor(() => consentsOf(adminCookie, appId).then(cs => cs.length === 1), Boolean, 5000, "consent recorded before DELETE");
@@ -1302,8 +1283,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await browserSignIn(p3, ADMIN);
       expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
       await p3.go(`${origin}/atoms/${folder}`);
-      await waitFor(() => p3.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${unconsented}"]'))`), Boolean, 5000, "z-unconsented in tree");
-      await p3.evaluate(`document.querySelector('[data-tree-id="${unconsented}"]')?.click()`);
+      expect(await clickWhen(p3, `document.querySelector('[data-tree-id="${unconsented}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p3.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "unconsented notice visible");
 
       // Hold GET /api/v1/apps?for= for the newly created file with an explicit resolver and count /open calls for it.
@@ -1337,10 +1317,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       })()`);
 
       await p3.evaluate(`document.querySelector('.top-bar button[aria-label="New"]')?.click()`);
-      await waitFor(() => p3.evaluate<boolean>(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent?.trim() === "New file")`), Boolean, 4000, "New file menu item");
-      await p3.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent?.trim() === "New file")?.click()`);
-      await waitFor(() => p3.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] input'))`), Boolean, 4000, "New file sheet open");
-      await p3.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent?.trim() === "Create")?.click()`);
+      expect(await clickWhen(p3, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent?.trim() === "New file")`, { timeoutMs: 4000 })).toBe(true);
+      expect(await clickWhen(p3, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent?.trim() === "Create")`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p3.evaluate<boolean>(`window.__newFileAppsStarted === true && Boolean(document.querySelector('.open-surface')) && Boolean(document.querySelector('.view-switch-btn[data-view="explorer"]'))`), Boolean, 5000, "slow GET /apps?for= started and Open surface mounted");
 
       // Return to Explorer via view switcher so contentState remains on z-unconsented, then ArrowDown from Untitled.md onto z-unconsented.
@@ -1383,8 +1361,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await browserSignIn(p4, ADMIN);
       expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
       await p4.go(`${origin}/atoms/${folder}`);
-      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${unconsented}"]'))`), Boolean, 5000, "keep-ask-doc in tree");
-      await p4.evaluate(`document.querySelector('[data-tree-id="${unconsented}"]')?.click()`);
+      expect(await clickWhen(p4, `document.querySelector('[data-tree-id="${unconsented}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "unconsented notice visible");
 
       // Delay POST /api/v1/apps/<appId>/open past the 100 ms walkWaitTimer.
@@ -1412,8 +1389,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
 
       // Press Open, then Don't allow; question stays drawn with no Loading spinner.
       await p4.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
-      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 4000, "consent sheet open");
-      await p4.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")?.click()`);
+      expect(await clickWhen(p4, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p4.evaluate<boolean>(`!document.querySelector('dialog[open] .consent-title')`), Boolean, 4000, "consent sheet closed");
       // timer-wait: confirm no late walk timer replaces the question with Loading after Don't allow
       await Bun.sleep(200);
@@ -1440,8 +1416,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p5.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
       await browserSignIn(p5, ADMIN);
       await p5.go(`${origin}/atoms/${folder}`);
-      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${unconsented}"]'))`), Boolean, 5000, "phone-fast-doc listed on phone");
-      await p5.evaluate(`document.querySelector('[data-live-id="${unconsented}"]')?.click()`);
+      expect(await clickWhen(p5, `document.querySelector('[data-live-id="${unconsented}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "initial unconsented notice on phone");
       await p5.evaluate(`history.back()`);
       await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${unconsented}"]'))`), Boolean, 5000, "returned to folder list on phone");
@@ -1466,13 +1441,12 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => p5.evaluate<boolean>(`!document.querySelector('dialog[open] .consent-title')`), Boolean, 4000, "consent sheet closed on phone");
 
       // 2. Desktop (1280x800): delay POST /open 250 ms, press Open, click the same tree row 100 ms later -> Consent still opens!
-      await p5.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await resize(p5, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
       expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
       await p5.go(`${origin}/`);
       await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('.home-title'))`), Boolean, 5000, "home loaded before desktop Explorer check");
       await p5.go(`${origin}/atoms/${folder}`);
-      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${unconsented}"]'))`), Boolean, 5000, "phone-fast-doc in desktop tree");
-      await p5.evaluate(`document.querySelector('[data-tree-id="${unconsented}"]')?.click()`);
+      expect(await clickWhen(p5, `document.querySelector('[data-tree-id="${unconsented}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "desktop unconsented notice visible");
       await p5.evaluate(`(() => {
         window.__origFastFetch = window.fetch.bind(window);
@@ -1539,14 +1513,10 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         };
       })()`);
       await p6.evaluate(`document.querySelector('.col-row[data-col-id="${note}"]')?.click()`);
-      await waitFor(() => p6.evaluate<boolean>(`[...document.querySelectorAll('.inspector button')].some(b => b.textContent?.includes("Open with"))`), Boolean, 5000, "Open with button in Columns inspector");
-      await p6.evaluate(`[...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open with"))?.click()`);
-      await waitFor(() => p6.evaluate<boolean>(`[...document.querySelectorAll('.sheet .row')].some(r => r.textContent?.includes("Col defer app"))`), Boolean, 4000, "Col defer app in sheet");
-      await p6.evaluate(`[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Col defer app"))?.click()`);
-      await waitFor(() => p6.evaluate<boolean>(`window.__extOpenStarted === true`), Boolean, 5000, "ext /open started");
-      await p6.evaluate(`document.querySelector('.view-switch-btn[data-view="explorer"]')?.click()`);
-      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.atoms-explorer'))`), Boolean, 4000, "switched to Explorer");
-      await p6.evaluate(`document.querySelector('.view-switch-btn[data-view="columns"]')?.click()`);
+      expect(await clickWhen(p6, `[...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open with"))`, { timeoutMs: 5000 })).toBe(true);
+      expect(await clickWhen(p6, `[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Col defer app"))`, { timeoutMs: 4000 })).toBe(true);
+      expect(await clickWhen(p6, `(window.__extOpenStarted) ? (document.querySelector('.view-switch-btn[data-view="explorer"]')) : null`, { timeoutMs: 5000 })).toBe(true);
+      expect(await clickWhen(p6, `document.querySelector('.view-switch-btn[data-view="columns"]')`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.atoms-columns'))`), Boolean, 4000, "switched back to Columns");
       await p6.evaluate(`window.__releaseExtOpen()`);
       await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 5000, "consent sheet opened in Columns");
@@ -1560,17 +1530,14 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       //    the deferred walk runs and fills Explorer with note.md.
       await p6.evaluate(`window.__extOpenStarted = false; window.__builtinOpenCalls = 0;`);
       await p6.evaluate(`[...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open with"))?.click()`);
-      await waitFor(() => p6.evaluate<boolean>(`[...document.querySelectorAll('.sheet .row')].some(r => r.textContent?.includes("Col defer app"))`), Boolean, 4000, "Col defer app in sheet again");
-      await p6.evaluate(`[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Col defer app"))?.click()`);
-      await waitFor(() => p6.evaluate<boolean>(`window.__extOpenStarted === true`), Boolean, 5000, "second ext /open started");
-      await p6.evaluate(`document.querySelector('.view-switch-btn[data-view="explorer"]')?.click()`);
+      expect(await clickWhen(p6, `[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Col defer app"))`, { timeoutMs: 4000 })).toBe(true);
+      expect(await clickWhen(p6, `(window.__extOpenStarted) ? (document.querySelector('.view-switch-btn[data-view="explorer"]')) : null`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.atoms-explorer'))`), Boolean, 4000, "stayed in Explorer");
       // timer-wait: ensure Explorer's mount effect runs while ext /open is still held (so the walk is deferred)
       await Bun.sleep(120);
       expect(await p6.evaluate<number>(`window.__builtinOpenCalls`)).toBe(0);
       await p6.evaluate(`window.__releaseExtOpen()`);
-      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 5000, "consent sheet opened over Explorer");
-      await p6.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow")?.click()`);
+      expect(await clickWhen(p6, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow")`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p6.evaluate<boolean>(`window.__builtinOpenCalls >= 1 && Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 5000, "deferred walk filled Explorer with note.md");
       expect(await p6.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`)).toBe(true);
 
@@ -1598,10 +1565,8 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         };
       })()`);
       await p6.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
-      await waitFor(() => p6.evaluate<boolean>(`window.__stuckCount === 1`), Boolean, 4000, "first open held");
-      await p6.evaluate(`document.querySelector('[data-tree-id="${otherDoc}"]')?.click()`);
-      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.explorer-title')?.textContent?.includes("bb-other"))`), Boolean, 4000, "switched to bb-other");
-      await p6.evaluate(`document.querySelector('[data-tree-id="${unconDoc}"]')?.click()`);
+      expect(await clickWhen(p6, `(window.__stuckCount === 1) ? (document.querySelector('[data-tree-id="${otherDoc}"]')) : null`, { timeoutMs: 4000 })).toBe(true);
+      expect(await clickWhen(p6, `document.querySelector('[data-tree-id="${unconDoc}"]')`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 3000, "aa-uncon prompt shown while old open still held");
       expect(await p6.evaluate<boolean>(`!document.querySelector('.explorer-body .waiting')`)).toBe(true);
       await p6.evaluate(`window.__releaseStuckOpen()`);
@@ -1624,17 +1589,9 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await browserSignIn(p, ADMIN);
       await p.go(`${origin}/atoms/${folder}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${doc}"]'))`), Boolean, 5000, "ab-doc listed");
-      await p.evaluate(`document.querySelector('[data-tree-id="${doc}"]')?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "unconsented notice");
-      await p.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
-      await waitFor(
-        () => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled))`),
-        Boolean,
-        4000,
-        "Allow enabled after guard",
-      );
-      await p.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")?.click()`);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${doc}"]')`, { timeoutMs: 5000 })).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`, { timeoutMs: 5000 })).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled)`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view'))`), Boolean, 5000, "standalone app opened");
       await p.evaluate(`history.back()`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.atoms-explorer'))`), Boolean, 5000, "back in Explorer");
@@ -1672,23 +1629,20 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
       await browserSignIn(p, ADMIN);
       await p.go(`${origin}/atoms/${folder}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${uncon}"]'))`), Boolean, 5000, "phone u-doc listed");
-      await p.evaluate(`document.querySelector('[data-live-id="${uncon}"]')?.click()`);
+      expect(await clickWhen(p, `document.querySelector('[data-live-id="${uncon}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "phone first notice");
       await p.evaluate(`history.back()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${sub}"]'))`), Boolean, 5000, "phone back to folder");
-      await p.evaluate(`document.querySelector('[data-live-id="${sub}"]')?.click()`);
+      expect(await clickWhen(p, `document.querySelector('[data-live-id="${sub}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`document.body.innerText.includes("inner.md")`), Boolean, 5000, "phone inside sub");
       await p.evaluate(`history.back()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${uncon}"]'))`), Boolean, 5000, "phone back from sub");
-      await p.evaluate(`document.querySelector('[data-live-id="${uncon}"]')?.click()`);
+      expect(await clickWhen(p, `document.querySelector('[data-live-id="${uncon}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "phone second notice");
 
       // Desktop List and Tiles (1280x800)
       for (const view of ["list", "tiles"] as const) {
         const attr = view === "list" ? "data-list-id" : "data-tile-id";
         await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: view, atoms_order: { by: "name", dir: "asc" } });
-        await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+        await resize(p, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
         await p.go(`${origin}/`);
         await p.go(`${origin}/atoms/${folder}`);
         await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[${attr}="${uncon}"]'))`), Boolean, 5000, `${view} u-doc listed`);
@@ -1756,7 +1710,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       }
 
       // Phone 390x844 (0 ms and 120 ms double-tap)
-      await p.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+      await resize(p, { width: 390, height: 844, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
       for (const gap of [0, 120]) {
         await p.go(`${origin}/`);
         await p.go(`${origin}/atoms/${folder}`);
@@ -1810,12 +1764,9 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         };
       })()`);
       await p.evaluate(`document.querySelector('.col-row[data-col-id="${note}"]')?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('.inspector button')].some(b => b.textContent?.includes("Open with"))`), Boolean, 5000, "Open with button");
-      await p.evaluate(`[...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open with"))?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('.sheet .row')].some(r => r.textContent?.includes("Col drop 316"))`), Boolean, 4000, "Col drop 316 option");
-      await p.evaluate(`[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Col drop 316"))?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`window.__openStarted === true`), Boolean, 4000, "Open with request started");
-      await p.evaluate(`document.querySelector('.col-row[data-col-id="${other}"]')?.click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open with"))`, { timeoutMs: 5000 })).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Col drop 316"))`, { timeoutMs: 4000 })).toBe(true);
+      expect(await clickWhen(p, `(window.__openStarted) ? (document.querySelector('.col-row[data-col-id="${other}"]')) : null`, { timeoutMs: 4000 })).toBe(true);
       await p.evaluate(`window.__releaseColDrop()`);
       await waitFor(() => p.evaluate<boolean>(`window.__openDone === true`), Boolean, 4000, "Open with response finished");
       await nextFrames(p);
@@ -1854,8 +1805,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         };
       })()`);
       await p.evaluate(`document.querySelector('[data-tree-id="${note}"]')?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('.explorer-bar button')].some(b => b.textContent?.trim() === "Edit")`), Boolean, 5000, "Edit button");
-      await p.evaluate(`[...document.querySelectorAll('.explorer-bar button')].find(b => b.textContent?.trim() === "Edit")?.click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-bar button')].find(b => b.textContent?.trim() === "Edit")`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('.explorer-bar button')].some(b => b.textContent?.trim() === "Done")`), Boolean, 5000, "Done button");
       const before = await p.evaluate<number>(`window.__draftCalls`);
       await p.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]')?.click()`);
@@ -1888,8 +1838,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         };
       })()`);
       await p.evaluate(`document.querySelector('[data-tree-id="${doc}"]')?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "u-unmount notice");
-      await p.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
+      expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(
         () => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled))`),
         Boolean,
@@ -1924,8 +1873,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await browserSignIn(p, ADMIN);
       await p.go(`${origin}/atoms/${folder}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${aurora}"]'))`), Boolean, 5000, "Aurora listed");
-      await p.evaluate(`document.querySelector('[data-tree-id="${aurora}"]')?.click()`);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${aurora}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Aurora frame shown");
       const auroraSrc = await p.evaluate<string>(`document.querySelector('iframe.app-frame[data-frame-state="shown"]').src`);
 
@@ -1987,8 +1935,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await browserSignIn(p, ADMIN);
       await p.go(`${origin}/atoms/${folder}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${birch}"]'))`), Boolean, 5000, "Birch listed");
-      await p.evaluate(`document.querySelector('[data-tree-id="${birch}"]')?.click()`);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${birch}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Birch frame shown");
 
       await p.evaluate(`(() => {
@@ -1996,8 +1943,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         const r = row.getBoundingClientRect();
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 20, clientY: r.y + r.height / 2 }));
       })()`);
-      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('[data-action="open-with"]')].some(b => /Ctx open 316/i.test(b.textContent ?? ""))`), Boolean, 4000, "Ctx open 316 menu item");
-      await p.evaluate(`[...document.querySelectorAll('[data-action="open-with"]')].find(b => /Ctx open 316/i.test(b.textContent ?? ""))?.click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('[data-action="open-with"]')].find(b => /Ctx open 316/i.test(b.textContent ?? ""))`, { timeoutMs: 4000 })).toBe(true);
 
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "permission notice drawn");
       // timer-wait: confirm automatic Open surface walk stays held while the permission notice stands
@@ -2005,8 +1951,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await p.evaluate<{ notice: boolean; frames: number }>(`({ notice: Boolean(document.querySelector('.explorer-unconsented button')), frames: document.querySelectorAll('iframe.app-frame').length })`)).toEqual({ notice: true, frames: 0 });
 
       await p.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 4000, "Consent sheet shown");
-      await p.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")?.click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "default editor opens after Don't allow");
     } finally {
       await p.close();
@@ -2024,8 +1969,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await browserSignIn(p, ADMIN);
       await p.go(`${origin}/atoms/${folder}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${doc}"]'))`), Boolean, 5000, "Reopen.md listed");
-      await p.evaluate(`document.querySelector('[data-tree-id="${doc}"]')?.click()`);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${doc}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "default frame shown");
 
       // Open with outside app and Allow -> moves to standalone step with history.state.app = appId.
@@ -2034,12 +1978,9 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         const r = row.getBoundingClientRect();
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 20, clientY: r.y + r.height / 2 }));
       })()`);
-      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('[data-action="open-with"]')].some(b => /Reopen 316/i.test(b.textContent ?? ""))`), Boolean, 4000, "Reopen 316 menu item");
-      await p.evaluate(`[...document.querySelectorAll('[data-action="open-with"]')].find(b => /Reopen 316/i.test(b.textContent ?? ""))?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "notice shown");
-      await p.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled))`), Boolean, 4000, "Allow enabled");
-      await p.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")?.click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('[data-action="open-with"]')].find(b => /Reopen 316/i.test(b.textContent ?? ""))`, { timeoutMs: 4000 })).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`, { timeoutMs: 5000 })).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled)`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view') && document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "standalone Reopen 316 shown");
       const appUrl = await p.evaluate<string>(`location.href`);
 
@@ -2082,8 +2023,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-body') && document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "back before revoke");
       expect((await adminAsk("DELETE", `/api/v1/me/apps/${appId}`)).status).toBeLessThan(300);
       await p.evaluate(`history.forward()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 5000, "consent sheet on revoked Forward");
-      await p.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")?.click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`document.querySelector('dialog[open]') === null`), Boolean, 4000, "consent sheet closed");
       expect(await p.evaluate<{ frame: boolean; waiting: boolean; app: unknown }>(`({ frame: document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src === ${JSON.stringify(explorerSrc)}, waiting: Boolean(document.querySelector('.explorer-body .waiting')), app: history.state?.app ?? null })`)).toEqual({ frame: true, waiting: false, app: null });
       await p.reload();
@@ -2094,8 +2034,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.go(appUrl);
       await p.evaluate(`history.replaceState({ ...history.state, app: ${JSON.stringify(appId)} }, "", location.pathname);`);
       await p.reload();
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 5000, "consent sheet on reload");
-      await p.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")?.click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "default editor opens after reload Don't allow");
     } finally {
       await p.close();
@@ -2148,12 +2087,10 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         const r = row.getBoundingClientRect();
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 20, clientY: r.y + r.height / 2 }));
       })()`);
-      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('[data-action="open-with"]')].some(b => /Leave ask 316/i.test(b.textContent ?? ""))`), Boolean, 4000, "Leave ask 316 menu item");
-      await p.evaluate(`[...document.querySelectorAll('[data-action="open-with"]')].find(b => /Leave ask 316/i.test(b.textContent ?? ""))?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "notice shown");
-      await p.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled))`), Boolean, 4000, "Allow enabled");
-      await p.evaluate(`window.__mode316 = "hold"; [...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")?.click();`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('[data-action="open-with"]')].find(b => /Leave ask 316/i.test(b.textContent ?? ""))`, { timeoutMs: 4000 })).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`, { timeoutMs: 5000 })).toBe(true);
+      await p.evaluate(`window.__mode316 = "hold";`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled)`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`window.__releaseOpen !== null`), Boolean, 5000, "Allow /open held");
       await p.evaluate(`history.forward()`);
       await waitFor(() => p.evaluate<boolean>(`document.querySelector('dialog[open]') === null`), Boolean, 4000, "sheet closed on Forward");
@@ -2171,12 +2108,10 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         const r = row.getBoundingClientRect();
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 20, clientY: r.y + r.height / 2 }));
       })()`);
-      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('[data-action="open-with"]')].some(b => /Leave ask 316/i.test(b.textContent ?? ""))`), Boolean, 4000, "Leave ask 316 menu item again");
-      await p.evaluate(`[...document.querySelectorAll('[data-action="open-with"]')].find(b => /Leave ask 316/i.test(b.textContent ?? ""))?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "notice shown again");
-      await p.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled))`), Boolean, 4000, "Allow enabled again");
-      await p.evaluate(`window.__mode316 = "fail"; [...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")?.click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('[data-action="open-with"]')].find(b => /Leave ask 316/i.test(b.textContent ?? ""))`, { timeoutMs: 4000 })).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`, { timeoutMs: 5000 })).toBe(true);
+      await p.evaluate(`window.__mode316 = "fail";`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled)`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-feedback'))`), Boolean, 5000, "failure shown inside consent sheet");
       // timer-wait: confirm held automatic walk did not start behind the standing sheet
       await Bun.sleep(200);
@@ -2207,8 +2142,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await browserSignIn(p, ADMIN);
       await p.go(`${origin}/atoms/${folder}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${first}"]'))`), Boolean, 5000, "A.md listed");
-      await p.evaluate(`document.querySelector('[data-tree-id="${first}"]')?.click()`);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${first}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "A.md frame shown");
 
       await p.evaluate(`(() => {
@@ -2276,18 +2210,14 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         const r = row.getBoundingClientRect();
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 20, clientY: r.y + r.height / 2 }));
       })()`);
-      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('[data-action="open-with"]')].some(b => /Reopen other 316/i.test(b.textContent ?? ""))`), Boolean, 4000, "Reopen other 316 menu item");
-      await p.evaluate(`[...document.querySelectorAll('[data-action="open-with"]')].find(b => /Reopen other 316/i.test(b.textContent ?? ""))?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "notice shown");
-      await p.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled))`), Boolean, 4000, "Allow enabled");
-      await p.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")?.click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('[data-action="open-with"]')].find(b => /Reopen other 316/i.test(b.textContent ?? ""))`, { timeoutMs: 4000 })).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`, { timeoutMs: 5000 })).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled)`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view') && document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "standalone app shown");
 
       // Back to Explorer, click note.md so note.md's frame is drawn, revoke consent, then Forward to u-doc's app step.
       await p.evaluate(`history.back()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${note}"]'))`), Boolean, 5000, "back to Explorer");
-      await p.evaluate(`document.querySelector('[data-tree-id="${note}"]')?.click()`);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${note}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "note.md frame drawn");
       const noteSrc = await p.evaluate<string>(`document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src ?? ""`);
       expect((await adminAsk("DELETE", `/api/v1/me/apps/${appId}`)).status).toBeLessThan(300);
@@ -2327,7 +2257,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       { name: "desktop", width: 1280, height: 800, mobile: false, selector: ".explorer-body .waiting, .app-view .waiting" },
       { name: "phone", width: 390, height: 844, mobile: true, selector: ".phone-read-body .waiting, .app-view .waiting" },
     ]) {
-      const p = await openFreshPage();
+      const p = await openChrome(chrome!);
       try {
         await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
         await p.send("Emulation.setDeviceMetricsOverride", { width: cfg.width, height: cfg.height, deviceScaleFactor: 1, mobile: cfg.mobile });
@@ -2378,8 +2308,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await browserSignIn(p, ADMIN);
       await p.go(`${origin}/atoms/${folder}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${doc}"]'))`), Boolean, 5000, "Stay.md listed");
-      await p.evaluate(`document.querySelector('[data-tree-id="${doc}"]')?.click()`);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${doc}"]')`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Stay.md frame shown");
       const explorerSrc = await p.evaluate<string>(`document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src ?? ""`);
 

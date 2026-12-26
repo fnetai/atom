@@ -9,7 +9,7 @@ import { decode, decodeAll } from "./cbor";
 import { passkeysOffered, rawOf, relyingPartyOf } from "./passkeys";
 import { newest, writers } from "./record/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const PASSWORD = "a long enough password";
@@ -188,7 +188,7 @@ async function passkeySignIn(device: Device, change: Parameters<Device["get"]>[1
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
   kernel = atom.kernel;
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
@@ -521,7 +521,7 @@ describe("server: passkeys", () => {
     const free = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
     const port = free.port!;
     free.stop(true);
-    const bare = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: String(port), AVIOOS_ORIGIN: `http://127.0.0.1:${port}` }), log, { terminal: false });
+    const bare = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: String(port), AVIOOS_ORIGIN: `http://127.0.0.1:${port}` }), log, { terminal: false });
     try {
       const asked = await fetch(`http://127.0.0.1:${port}/api/v1/sign-in/passkey/challenge`, { method: "POST", headers: { host: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}`, "content-type": "application/json" }, body: "{}" });
       expect([asked.status, await asked.json()]).toEqual([403, { error: "sign_in.way_off" }]);

@@ -22,7 +22,7 @@ import {
 } from "./registry/files/object";
 import { tidy } from "./registry/files/waiting";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { SEED, start } from "./start";
 import { readSnapshot } from "../../contract/snapshot";
 
@@ -225,7 +225,7 @@ describe("CL8: object storage validation, S3, workload-identity HTTPS, and 20-mi
     chmodSync(credsFile, 0o600);
 
     try {
-      const settings = readSettings({
+      const settings = testSettings({
         AVIOOS_STORE: ":memory:",
         AVIOOS_PORT: "0",
         AVIOOS_FILES: "s3://atom-bucket/env1",

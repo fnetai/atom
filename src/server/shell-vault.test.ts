@@ -10,9 +10,9 @@ import type { Id } from "../../contract/model";
 import { SAID } from "../shell/words";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "VT11: CI has no Chrome to check Vault in the shell");
@@ -81,14 +81,13 @@ async function apiReq(
 
 async function setViewport(p: Page, width: number, height: number, scheme: "light" | "dark"): Promise<void> {
   const mobile = width < 600;
-  await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile });
   await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
   const expectWide = width >= 700 && (height >= 500 || !mobile);
-  expect(
-    await p.until(
-      `innerWidth === ${width} && innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
-    ),
-  ).toBe(true);
+  await chromeResize(
+    p,
+    { width, height, mobile, deviceScaleFactor: 2 },
+    `innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+  );
 }
 
 async function browserSignIn(p: Page, creds: { name: string; password: string }): Promise<void> {
@@ -130,7 +129,7 @@ async function setInputValue(p: Page, selector: string, value: string): Promise<
 describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
   beforeAll(async () => {
     atom = await start(
-      readSettings({
+      testSettings({
         AVIOOS_STORE: ":memory:",
         AVIOOS_PORT: "0",
         AVIOOS_GATEWAY_HOSTS: HOST,

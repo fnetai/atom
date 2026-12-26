@@ -223,6 +223,8 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
   let readyInFlight: Promise<boolean> | null = null;
   const inFlightPings = new Set<Promise<unknown>>();
   let inFlightHttp = 0;
+  let nextReqId = 0;
+  const inFlightRequests = new Map<number, string>();
   let drainWaiters: Array<() => void> = [];
 
   const trackPing = <T>(p: Promise<T>): Promise<T> => {
@@ -397,11 +399,18 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
 
     // CL14: track active non-probe HTTP requests so `stop(drainMs)` drains them cleanly before closing sockets.
     const tracked = pathname !== "/health";
-    if (tracked) inFlightHttp++;
+    const reqId = tracked ? ++nextReqId : 0;
+    if (tracked) {
+      inFlightHttp++;
+      inFlightRequests.set(reqId, `${req.method} ${pathname}`);
+    }
     try {
       return await dispatchTracked(req, server, pathname, isGatewayHost, hosting, under);
     } finally {
-      if (tracked) finishInFlight();
+      if (tracked) {
+        inFlightRequests.delete(reqId);
+        finishInFlight();
+      }
     }
   };
 
@@ -717,11 +726,14 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
         })();
         await waitBudget(remainingMs(), waitAll);
       } else if (inFlightPings.size > 0) {
-        // Even with drainMs = 0 (test default), wait briefly for any in-flight /health or /health/ready ping to finish its reading (ST13).
+        // When drainMs = 0, wait briefly for any in-flight /health or /health/ready ping to finish its reading (ST13).
         await waitBudget(2_000, Promise.allSettled([...inFlightPings]));
       }
       // Stop HTTP/Unix listeners cleanly (or force-close if drain window expired).
       if (timedOut) {
+        if (inFlightRequests.size > 0) {
+          log.error(`stop gave up with ${inFlightRequests.size} request(s) in flight: ${[...inFlightRequests.values()].join(", ")}`);
+        }
         for (const server of servers) server.stop(true);
       } else {
         let forceTimer: ReturnType<typeof setTimeout> | null = null;

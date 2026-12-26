@@ -10,7 +10,7 @@ import { parsePostgresUrl } from "../kernel/pg-url";
 import { makeAgent } from "./agents/agents";
 import { directoryOf } from "./directory";
 import { archive } from "./registry/files/testing";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { sessionLabelFromUserAgent } from "./signin/session-label";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
@@ -77,7 +77,7 @@ describe("Part 6a: server doors (sessions, /me admin, /me/shares, /me/agents pla
   beforeAll(async () => {
     let setupCode = "";
     atom = await start(
-      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0" }),
       {
         info: msg => {
           if (msg.startsWith("the setup code: ")) setupCode = msg.slice("the setup code: ".length).trim();
@@ -370,7 +370,7 @@ function defineLargeSharesSuite(
       const { storePath, cleanup } = await makeStore();
       let setupCode = "";
       const srv = await start(
-        readSettings({ AVIOOS_STORE: storePath, AVIOOS_KEY: "44".repeat(32), AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0", AVIOOS_UPDATES: "no" }),
+        testSettings({ AVIOOS_STORE: storePath, AVIOOS_KEY: "44".repeat(32), AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0", AVIOOS_UPDATES: "no" }),
         {
           info: msg => {
             if (msg.startsWith("the setup code: ")) setupCode = msg.slice("the setup code: ".length).trim();

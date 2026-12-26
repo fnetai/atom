@@ -78,11 +78,46 @@ export function parseCpuRate(raw: string | undefined): number | null {
   return rate;
 }
 
+/** Stops a spawned Chrome subprocess cleanly, escalating to `SIGKILL` after `graceMs` and logging `caller` on stderr. */
+export async function terminateChromeProcess(
+  proc: { kill: (sig?: NodeJS.Signals | number) => void; exited: Promise<number> },
+  profile: string,
+  caller: string,
+  graceMs = 2_000,
+): Promise<boolean> {
+  proc.kill();
+  let killTimer: Timer | undefined;
+  const exitedEarly = await Promise.race([
+    proc.exited.then(() => true),
+    new Promise<boolean>(resolve => {
+      killTimer = setTimeout(() => resolve(false), graceMs);
+    }),
+  ]);
+  if (killTimer !== undefined) clearTimeout(killTimer);
+  if (!exitedEarly) {
+    console.error(`Chrome did not exit within ${graceMs} ms after SIGTERM; sending SIGKILL (opened at ${caller})`);
+    try {
+      proc.kill("SIGKILL");
+    } catch {
+      // already exited
+    }
+    await proc.exited;
+  }
+  rmSync(profile, { recursive: true, force: true });
+  return exitedEarly;
+}
+
 /**
  * Starts a Chrome with no window and opens a page in it. When it cannot, it says why (with what
  * Chrome wrote) and leaves neither a Chrome running nor its profile behind.
  */
 export async function openChrome(chrome: string): Promise<Page> {
+  const caller =
+    new Error().stack
+      ?.split("\n")
+      .slice(2)
+      .find(l => !l.includes("/testing/chrome.ts"))
+      ?.trim() ?? "unknown";
   const cpuRate = parseCpuRate(process.env.ATOM_CPU_RATE);
   const profile = mkdtempSync(join(tmpdir(), "atom-chrome-"));
   const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars"];
@@ -129,9 +164,7 @@ export async function openChrome(chrome: string): Promise<Page> {
     ended = true;
     process.off("exit", onExit);
     for (const s of signals) process.off(s, onSignal);
-    process_.kill();
-    await process_.exited;
-    rmSync(profile, { recursive: true, force: true });
+    await terminateChromeProcess(process_, profile, caller);
   };
   let socket: WebSocket | undefined;
   try {

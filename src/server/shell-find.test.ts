@@ -9,10 +9,10 @@ import type { Id } from "../../contract/model";
 import type { Asker } from "./asker";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { askerOf } from "./signin/who";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, type Page } from "./testing/chrome";
 import { SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -65,7 +65,7 @@ const key = (k: string, opts: { metaKey?: boolean; ctrlKey?: boolean; shiftKey?:
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     askedBy: tested as unknown as (req: Request) => Asker,
     askedOnHost: tested as unknown as (req: Request) => Asker,
   });
@@ -253,7 +253,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     expect(await page!.until(`!document.querySelector(".find-box") && document.querySelector(".app-view")`)).toBe(true);
 
     // On a phone: search button in the top bar works on Home, Atoms, Sites, and You.
-    await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await resize(page!, { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
     try {
       for (const path of ["/", "/waiting", "/atoms", "/sites", "/activity", "/you"]) {
         await page!.go(`${origin}${path}`);
@@ -267,7 +267,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
         expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
       }
     } finally {
-      await page!.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await resize(page!, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     }
   }, 30_000);
 
@@ -611,7 +611,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
       await closed();
 
       // A list scrolled by hand while the first is chosen is not scrolled back to it by a late item (Chrome keeps the row in its place besides).
-      await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 480, deviceScaleFactor: 2, mobile: true });
+      await resize(page!, { width: 390, height: 480, deviceScaleFactor: 2, mobile: true }, `innerHeight === 480 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
       try {
         await page!.go(origin);
         expect(await page!.until(`document.querySelector('button[aria-label="Search"]')`)).toBe(true);
@@ -628,7 +628,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
         expect(Math.abs((await page!.evaluate<number>(`${row}.getBoundingClientRect().top`)) - at)).toBeLessThan(2);
         await closed();
       } finally {
-        await page!.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+        await resize(page!, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
       }
     } finally {
       await page!.evaluate(`window.fetch = window.heldBack.real; delete window.heldBack`);

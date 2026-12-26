@@ -17,7 +17,7 @@ import { runOf } from "./runs/places";
 import { runIn, VALUE_BYTES } from "./runs/said";
 import { guardOf } from "./secrets";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
 import { makeToken } from "./store/tokens";
@@ -294,7 +294,7 @@ async function grantRead(atom: Started, targetId: Id, subjectId: Id, isGroup = f
 async function openEnv(settings: Record<string, string> = {}, dir: string | null = null, withHost = true): Promise<Env> {
   const where = dir === null ? {} : { AVIOOS_STORE: join(dir, "atom.db"), AVIOOS_KEY_FILE: join(dir, "atom.key"), AVIOOS_FILES: join(dir, "files") };
   const atom = await start(
-    readSettings({
+    testSettings({
       AVIOOS_STORE: ":memory:",
       AVIOOS_PORT: "0",
       AVIOOS_FLOW_SECONDS: "5",

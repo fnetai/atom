@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { AGENT_RATE_PER_MINUTE, OWNER_AGENTS_RATE_PER_MINUTE } from "./agents/rate";
 import { MCP_REQUESTS_PER_MINUTE } from "./mcp/rate";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { hashOf, keepPassword } from "./store/passwords";
 import { makeToken } from "./store/tokens";
@@ -32,7 +32,7 @@ async function boot(now: () => number): Promise<{
 }> {
   const dir = mkdtempSync(join(tmpdir(), "atom-ag17-"));
   const atom = await start(
-    readSettings({
+    testSettings({
       AVIOOS_STORE: ":memory:",
       AVIOOS_FILES: join(dir, "files"),
       AVIOOS_PORT: "0",

@@ -23,10 +23,10 @@ import type { Id } from "../../contract/model";
 import { BUILTIN_APPS } from "./apps/builtin";
 import { compileBuiltinApps } from "./apps/builtin-macro";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { hashOf, keepPassword } from "./store/passwords";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, showPasswordSignIn, untilFrameLaidOut, type Page } from "./testing/chrome";
 
 const ADMIN_PASS = "pass-fl16-markdown-1";
 const USER_PASS = "pass-fl16-reader-1";
@@ -291,7 +291,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
 
   beforeAll(async () => {
     const cap = captureLog();
-    atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log, {
+    atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), cap.log, {
       watch: { batchMs: 30, lookMs: 200 },
     });
     admin = await setupWithLog(atom, cap.lines);
@@ -390,7 +390,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     ).body.id;
 
     page = await openChrome(chrome!);
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     await page.send("Emulation.setEmulatedMedia", {
       features: [
         { name: "prefers-color-scheme", value: "light" },
@@ -663,7 +663,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(await waitFor(`document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
 
     // 5. Phone viewport (390x844): click external link in Preview -> >= 44x44 Copy/Close, >= 17px prompt/URL, zero horizontal overflow.
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await resize(page, { width: 390, height: 844, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
     await evalInAppFrame(`document.querySelector('[data-mode="preview"]').click()`);
     expect(await waitFor(`document.querySelector('#md-pane-preview').getBoundingClientRect().width > 200 && document.querySelector('#md-pane-write').getBoundingClientRect().width === 0`)).toBe(true);
     await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'Safe link').click()`);
@@ -695,7 +695,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(phoneLinkMetrics.overflowX).toBe(false);
 
     // Restore desktop viewport for subsequent tests.
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
   }, 30_000);
 
   test("FL16: CodeMirror 6 + Fields form preserves CRLF, BOM, and non-text doc fields, and handles 412 conflict recovery", async () => {
@@ -914,7 +914,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(await evalInAppFrame<string>(`document.querySelector('.cm-content').textContent`)).toContain("foo: *alias");
 
     // 2. Phone viewport (390x844) + dark mode: single-pane Write / Preview / Fields switcher + >= 44x44 targets + >= 17px font.
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await resize(page, { width: 390, height: 844, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
     await page.send("Emulation.setEmulatedMedia", {
       features: [
         { name: "prefers-color-scheme", value: "dark" },
@@ -966,7 +966,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(await waitFor(`document.querySelector('#md-pane-preview').getBoundingClientRect().width > 200 && document.querySelector('#md-pane-write').getBoundingClientRect().width === 0 && document.querySelector('#md-pane-fields').getBoundingClientRect().width === 0`)).toBe(true);
 
     // Restore desktop viewport for read-only check.
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     await page.send("Emulation.setEmulatedMedia", {
       features: [
         { name: "prefers-color-scheme", value: "light" },

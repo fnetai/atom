@@ -18,6 +18,7 @@ import { keyOfStore } from "./key";
 import { digestOf } from "./secrets";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { newChallenge, takeChallenge } from "./signin/passkey";
 import { newProof } from "./signin/proof";
 import { start, type Started } from "./start";
@@ -103,7 +104,7 @@ async function startReplica(
 ): Promise<{ atom: Started; logs: { info: string[]; error: string[] } }> {
   const logs = makeLog();
   const storeFile = makeStoreFile(tempDir, pgUrl);
-  const settings = readSettings({
+  const settings = testSettings({
     AVIOOS_STORE_FILE: storeFile,
     AVIOOS_KEY_FILE: keyFile,
     AVIOOS_PORT: "0",
@@ -245,7 +246,7 @@ describe.skipIf(!PG_URL)("CL5, CL9, CL10, CL14: multi-replica PostgreSQL cluster
 import { start } from ${JSON.stringify(startMod)};
 const info: string[] = [];
 const error: string[] = [];
-const settings = readSettings({
+const settings = testSettings({
   AVIOOS_STORE_FILE: process.env.TEST_STORE_FILE!,
   AVIOOS_KEY_FILE: process.env.TEST_KEY_FILE!,
   AVIOOS_CACHE: process.env.TEST_CACHE_DIR!,
@@ -764,7 +765,7 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
         await repA.gate.ephemeral!.put("proof", digestOf("before-a45"), { x: 1 }, Date.now() + 60_000, 100);
         const keptFp = await repA.kernel.keyFingerprint();
         const newKeyFile = makeKeyFile(tempDir);
-        const replaceSettings = readSettings({
+        const replaceSettings = testSettings({
           AVIOOS_STORE_FILE: makeStoreFile(tempDir, url),
           AVIOOS_KEY_FILE: newKeyFile,
           AVIOOS_KEY_REPLACED: keptFp!.slice(0, 16),
@@ -976,7 +977,7 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
       let clock = base;
       const now = () => clock;
       const repA = await start(
-        readSettings({
+        testSettings({
           AVIOOS_STORE: url,
           AVIOOS_FILES: join(dir, "files-a"),
           AVIOOS_KEY_FILE: keyFile,
@@ -986,7 +987,7 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
         { agents: { now }, mcp: { now } },
       );
       const repB = await start(
-        readSettings({
+        testSettings({
           AVIOOS_STORE: url,
           AVIOOS_FILES: join(dir, "files-b"),
           AVIOOS_KEY_FILE: keyFile,
@@ -1158,7 +1159,7 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
       // an existing pre-sliding-window format-10 store and prove startup `PG_OPERATIONAL_DDL`
       // idempotently adds `prev_count` without requiring a format bump.
       const boot = await start(
-        readSettings({
+        testSettings({
           AVIOOS_STORE: url,
           AVIOOS_FILES: join(dir, "files-a"),
           AVIOOS_KEY_FILE: keyFile,
@@ -1176,7 +1177,7 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
       }
 
       const repA = await start(
-        readSettings({
+        testSettings({
           AVIOOS_STORE: url,
           AVIOOS_FILES: join(dir, "files-a"),
           AVIOOS_KEY_FILE: keyFile,
@@ -1186,7 +1187,7 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
         { agents: { now }, mcp: { now } },
       );
       const repB = await start(
-        readSettings({
+        testSettings({
           AVIOOS_STORE: url,
           AVIOOS_FILES: join(dir, "files-b"),
           AVIOOS_KEY_FILE: keyFile,
@@ -1320,12 +1321,12 @@ console.log(JSON.stringify({ replica: process.env.TEST_REPLICA_ID, code, seedRev
       let clock = Date.now();
       const now = () => clock;
       const repA = await start(
-        readSettings({ AVIOOS_STORE: url, AVIOOS_FILES: join(dir, "files-a"), AVIOOS_KEY_FILE: keyFile, AVIOOS_PORT: "0" }),
+        testSettings({ AVIOOS_STORE: url, AVIOOS_FILES: join(dir, "files-a"), AVIOOS_KEY_FILE: keyFile, AVIOOS_PORT: "0" }),
         logA,
         { flows: { now }, agents: { now }, mcp: { now } },
       );
       const repB = await start(
-        readSettings({ AVIOOS_STORE: url, AVIOOS_FILES: join(dir, "files-b"), AVIOOS_KEY_FILE: keyFile, AVIOOS_PORT: "0" }),
+        testSettings({ AVIOOS_STORE: url, AVIOOS_FILES: join(dir, "files-b"), AVIOOS_KEY_FILE: keyFile, AVIOOS_PORT: "0" }),
         logB,
         { flows: { now }, agents: { now }, mcp: { now } },
       );

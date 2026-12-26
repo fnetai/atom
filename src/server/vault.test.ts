@@ -15,7 +15,7 @@ import { Kernel } from "../kernel/kernel";
 import { FORMAT, formatOf, STEPS } from "../kernel/store";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { newProof } from "./signin/proof";
 import { digestOf } from "./secrets";
@@ -180,7 +180,7 @@ async function createEnv(opts: { storeFile?: string; keyFile?: string; filesDir?
   let clockMs = opts.initialNow ?? Date.now();
   const host = "app.test.local";
   const atom = await start(
-    readSettings({
+    testSettings({
       AVIOOS_STORE: storeFile,
       AVIOOS_KEY_FILE: keyFile,
       AVIOOS_FILES: filesDir,
@@ -561,7 +561,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       const newKey = "ab".repeat(32);
       const logs2: string[] = [];
       const atom2 = await start(
-        readSettings({
+        testSettings({
           AVIOOS_STORE: storeFile,
           AVIOOS_KEY: newKey,
           AVIOOS_KEY_REPLACED: fp.slice(0, 16),
@@ -1181,7 +1181,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       // Start second Atom on the same SQLite store & key!
       let clock2 = baseTime + 10_000; // 10s later (< 60s)
       atom2 = await start(
-        readSettings({
+        testSettings({
           AVIOOS_STORE: env1.storeFile,
           AVIOOS_KEY_FILE: env1.keyFile,
           AVIOOS_FILES: env1.filesDir,
@@ -1715,7 +1715,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       });
       customServer = serve(
         raceEnv.kernel,
-        readSettings({ AVIOOS_STORE: raceEnv.storeFile, AVIOOS_KEY_FILE: raceEnv.keyFile, AVIOOS_FILES: raceEnv.filesDir, AVIOOS_PORT: "0" }),
+        testSettings({ AVIOOS_STORE: raceEnv.storeFile, AVIOOS_KEY_FILE: raceEnv.keyFile, AVIOOS_FILES: raceEnv.filesDir, AVIOOS_PORT: "0" }),
         { info: () => {}, error: () => {} },
         { routes: customRoutes, cookie: () => raceEnv.atom.gate.cookie },
       );
@@ -1864,7 +1864,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       const { storeFile, filesDir } = env;
       await env.atom.stop();
       const atomAfterA45 = await start(
-        readSettings({
+        testSettings({
           AVIOOS_STORE: storeFile,
           AVIOOS_KEY: "cd".repeat(32),
           AVIOOS_KEY_REPLACED: fp.slice(0, 16),
@@ -2071,7 +2071,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       });
       const burstServer = serve(
         env.kernel,
-        readSettings({ AVIOOS_STORE: env.storeFile, AVIOOS_KEY_FILE: env.keyFile, AVIOOS_FILES: env.filesDir, AVIOOS_PORT: "0" }),
+        testSettings({ AVIOOS_STORE: env.storeFile, AVIOOS_KEY_FILE: env.keyFile, AVIOOS_FILES: env.filesDir, AVIOOS_PORT: "0" }),
         { info: () => {}, error: () => {} },
         { routes: burstRoutes, cookie: () => env.atom.gate.cookie },
       );

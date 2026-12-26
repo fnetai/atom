@@ -15,7 +15,7 @@ import type { Id } from "../../contract/model";
 import { newest, since } from "./record/testing";
 import { archive } from "./registry/files/testing";
 import { type Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { hashOf, keepPassword } from "./store/passwords";
 import { makeToken } from "./store/tokens";
@@ -92,7 +92,7 @@ async function makeEnv(opts: { beforeStartRun?: (heldCallId: string) => void | P
   const clock = () => nowMs;
   const log: Log = { info() {}, error() {} };
   const atom = await start(
-    readSettings({
+    testSettings({
       AVIOOS_STORE: join(dir, "store.sqlite"),
       AVIOOS_FILES: join(dir, "files"),
       AVIOOS_KEY_FILE: join(dir, "key"),
