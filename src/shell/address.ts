@@ -11,7 +11,7 @@ import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { atomsWide, sideBar } from "./ui/layout";
-import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, inspecting, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
+import { activity, activityTitle, adoptPendingEditOrigin, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, hasPendingEditFocus, inspecting, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 import { chunkFailureMessage, classifyChunkFailure } from "./stale-build";
 
@@ -282,11 +282,19 @@ export function closeStep(): void {
   settle();
   cancelOpeningsIfLoaded();
   if (stepped(stepOf(history.state))) history.back();
-  else void show(here(), {});
+  else {
+    replaceStepState({ chosen: null });
+    void show(here(), {});
+  }
 }
 
 let showing = 0;
 let cachedRoutes: typeof import("./address-routes") | null = null;
+
+/** Current navigation visit number, incremented on every `show()` and sign-out (`forgetTrail()`). */
+export function currentVisit(): number {
+  return showing;
+}
 
 /** SH4, SH22: loads a lazy chunk and handles stale/offline/failed errors consistently. */
 export async function loadChunk<T>(
@@ -349,6 +357,9 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
   }
   finding.value = false;
   notice.value = null;
+  if (pendingOpenMode.value !== null && (view?.place !== "atoms" || view.bin === true || view.id !== pendingOpenMode.value.id)) {
+    pendingOpenMode.value = null;
+  }
   if (view?.place !== "settings" || view.entry !== "apps") chosenApp.value = null;
   const leavingOpen = atomsOpen.value && step.open !== true;
   if (view?.place !== "atoms" || view.bin === true) {
@@ -589,16 +600,30 @@ export function syncDocumentTitle(): void {
 
 let pendingFocus = false;
 
+/** Cancels any deferred title focus so programmatic row focus after failed Forward or Don't allow wins. */
+export function clearPendingFocus(): void {
+  pendingFocus = false;
+}
+
 /** Focuses the active view title once a lazy-loaded view mounts after navigation (UX4, SH4). */
 export function refocusPending(): void {
   if (!pendingFocus) return;
-  if (pendingFocusChosen.value || pendingFocusListDetail.value || pendingOpenMode.value?.mode === "edit" || opened.value?.mode === "edit") {
+  if (pendingFocusChosen.value || pendingFocusListDetail.value || pendingOpenMode.value?.mode === "edit") {
     pendingFocus = false;
     return;
   }
   const target =
     document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title") ??
     document.querySelector<HTMLElement>(".main h1.top-bar-title");
+  if (hasPendingEditFocus() || opened.value?.mode === "edit") {
+    const cur = document.activeElement;
+    if (target && (cur === null || cur === document.body || cur === document.documentElement)) {
+      target.focus({ preventScroll: true });
+      if (hasPendingEditFocus() && document.activeElement === target) adoptPendingEditOrigin(target);
+    }
+    pendingFocus = false;
+    return;
+  }
   if (target) {
     pendingFocus = false;
     target.focus({ preventScroll: true });

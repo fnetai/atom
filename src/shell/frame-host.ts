@@ -7,7 +7,7 @@
 
 import { api, currentGuard } from "./api";
 import { classifyChunkFailure, registerStaleBuildHooks, updateReloadNeeded } from "./stale-build";
-import { frameLeft, hasSpare, me, opened, registerFrameHooks, type App, type Opened, type OpenMode } from "./state";
+import { asking, frameLeft, hasSpare, me, opened, registerFrameHooks, type App, type Opened, type OpenMode } from "./state";
 import { asWords } from "./wording";
 
 /** Hidden retiring grace window for editing frames so a last blur draft can flush. */
@@ -18,6 +18,7 @@ interface FrameEntry {
   appId: string;
   appVersion: string;
   entryId?: string;
+  atomId?: string;
   builtin: boolean;
   mode?: OpenMode;
   state: "spare" | "shown" | "retiring";
@@ -38,7 +39,22 @@ let hostObserver: ResizeObserver | null = null;
 let spareSeq = 0;
 let listenersWired = false;
 let pendingFocusAtomId: string | null = null;
+let pendingFocusOrigin: Element | null = null;
 let flushSeq = 0;
+
+function clearPendingFocusRequest(): void {
+  pendingFocusAtomId = null;
+  pendingFocusOrigin = null;
+}
+
+/** Clears any pending edit-mode focus handover when its opening ends without opening in edit mode (F2). */
+export function clearPendingFocusEditFrame(): void {
+  clearPendingFocusRequest();
+}
+
+function adoptPendingEditOrigin(el: Element): void {
+  if (pendingFocusAtomId !== null) pendingFocusOrigin = el;
+}
 const pendingFlushes = new Map<number, (result: { ok: boolean; reason?: "too_large" }) => void>();
 const everMounted = new Set<string>();
 
@@ -76,8 +92,9 @@ async function flushShownDraftForReload(): Promise<{ ok: boolean; reason?: "too_
 registerStaleBuildHooks({ flushDraft: flushShownDraftForReload });
 
 /** Requests focus on the edit iframe once `atomId` opens in edit mode (e.g. right after New file). */
-export function requestFocusEditFrame(atomId: string): void {
+export function requestFocusEditFrame(atomId: string, origin?: Element | null): void {
   pendingFocusAtomId = atomId;
+  pendingFocusOrigin = origin !== undefined ? origin : (typeof document !== "undefined" ? document.activeElement : null);
 }
 
 function ensureHost(): HTMLElement | null {
@@ -92,10 +109,47 @@ function closePort(port: MessagePort | null): void {
   } catch {}
 }
 
-/** SH10: notifies the server that a frame was left so its token ends in 10 s (or unused spare is removed). */
+/** SH10: notifies the server that a frame was left so its token ends in 10 s (or unused spare is removed). Retries once on failure in the same session. */
 export function leaveFrame(frame: string): void {
-  if (currentGuard() === null) return;
-  void api("/api/v1/apps/leave", { method: "POST", body: { frame }, keepalive: true });
+  const g = currentGuard();
+  if (g === null) return;
+  const send = () => api("/api/v1/apps/leave", { method: "POST", body: { frame }, keepalive: true });
+  void send().then(
+    res => {
+      if (!res.ok && res.status !== 401 && currentGuard() === g) {
+        void send().then(undefined, () => undefined);
+      }
+    },
+    () => {
+      if (currentGuard() === g) {
+        void send().then(undefined, () => undefined);
+      }
+    },
+  );
+}
+
+function isTextEntry(el: Element | null): boolean {
+  if (el === null) return false;
+  const tag = el.tagName;
+  if (tag === "TEXTAREA") return true;
+  if (tag === "INPUT") {
+    const type = (el as HTMLInputElement).type;
+    return type !== "button" && type !== "submit" && type !== "reset" && type !== "checkbox" && type !== "radio";
+  }
+  return (el as HTMLElement).isContentEditable === true;
+}
+
+function isShellFocusIdle(el: HTMLIFrameElement, origin: Element | null): boolean {
+  if (typeof document === "undefined") return false;
+  const active = document.activeElement;
+  if (isTextEntry(active)) return false;
+  return (
+    active === null ||
+    active === document.body ||
+    active === document.documentElement ||
+    active === el ||
+    (origin !== null && active === origin)
+  );
 }
 
 function deliverProps(entry: FrameEntry, port: MessagePort, props: Record<string, unknown>): void {
@@ -103,28 +157,29 @@ function deliverProps(entry: FrameEntry, port: MessagePort, props: Record<string
   entry.readyPort = null;
   entry.pendingProps = null;
   const atomId = (props.atom as { id?: string } | undefined)?.id ?? null;
-  const shouldFocus =
+  if (atomId !== null) entry.atomId = atomId;
+  // Non-built-in apps keep a single focus try on receipt; verified built-ins hand over once on `editor-ready`.
+  const shouldFocusExternal =
+    !entry.builtin &&
     entry === shown &&
     entry.mode === "edit" &&
     pendingFocusAtomId !== null &&
-    atomId === pendingFocusAtomId;
-  if (shouldFocus) pendingFocusAtomId = null;
-  const focusFrame = () => {
-    if (shouldFocus && shown === entry && entry.el.isConnected) {
-      entry.el.focus({ preventScroll: true });
-      entry.el.contentWindow?.focus();
-    }
-  };
+    entry.atomId === pendingFocusAtomId;
   // SH11: close the shell's end once the frame page confirms receipt.
   port.onmessage = () => {
     closePort(port);
-    focusFrame();
+    if (shouldFocusExternal && shown === entry && entry.atomId === pendingFocusAtomId && entry.el.isConnected) {
+      const origin = pendingFocusOrigin;
+      clearPendingFocusRequest();
+      if (isShellFocusIdle(entry.el, origin)) {
+        entry.el.focus({ preventScroll: true });
+        if (document.activeElement === entry.el) {
+          entry.el.contentWindow?.focus();
+        }
+      }
+    }
   };
   port.postMessage(props);
-  focusFrame();
-  if (shouldFocus) {
-    requestAnimationFrame(focusFrame);
-  }
 }
 
 function syncGeometry(target: FrameEntry | null = shown): void {
@@ -196,6 +251,7 @@ function setSpare(next: FrameEntry | null): void {
 function handleSecondLoad(entry: FrameEntry): void {
   const wasShown = shown === entry;
   if (shown === entry) shown = null;
+  if (wasShown) clearPendingFocusRequest();
   if (spare === entry) setSpare(null);
   if (retiring === entry) retiring = null;
   destroyEntry(entry, true);
@@ -235,6 +291,29 @@ function onWindowMessage(event: MessageEvent): void {
         ok: event.data.ok === true,
         ...(reason !== undefined ? { reason } : {}),
       });
+    }
+    return;
+  }
+  if (event.data?.atom === "editor-ready") {
+    if (
+      entry === shown &&
+      entry.builtin &&
+      entry.mode === "edit" &&
+      pendingFocusAtomId !== null &&
+      entry.atomId === pendingFocusAtomId
+    ) {
+      const origin = pendingFocusOrigin;
+      clearPendingFocusRequest();
+      if (entry.el.isConnected && isShellFocusIdle(entry.el, origin)) {
+        entry.el.focus({ preventScroll: true });
+        if (document.activeElement === entry.el) {
+          try {
+            entry.el.contentWindow?.postMessage({ atom: "focus-editor" }, "*");
+          } catch {
+            // ignore cross-frame post failure
+          }
+        }
+      }
     }
     return;
   }
@@ -278,6 +357,7 @@ function createIframeEntry(
     appId: string;
     appVersion: string;
     entryId?: string;
+    atomId?: string;
     builtin: boolean;
     mode?: OpenMode;
     state: "spare" | "shown";
@@ -294,6 +374,7 @@ function createIframeEntry(
     appId: init.appId,
     appVersion: init.appVersion,
     entryId: init.entryId,
+    atomId: init.atomId,
     builtin: init.builtin,
     mode: init.mode,
     state: init.state,
@@ -421,6 +502,10 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
     hostObserver.observe(host);
   }
 
+  if (pendingFocusAtomId !== null && (open.atom.id !== pendingFocusAtomId || open.mode !== "edit")) {
+    clearPendingFocusRequest();
+  }
+
   const title = `${asWords(open.app.name)}: ${open.atom.name}`;
   if (shown !== null && shown.frame === open.frame) {
     // LV7: live metadata update (e.g. atom renamed) keeps the exact same frame without reloading.
@@ -448,6 +533,7 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
     const adopted = spare;
     setSpare(null);
     adopted.state = "shown";
+    adopted.atomId = open.atom.id;
     adopted.builtin = isBuiltin;
     adopted.mode = open.mode;
     adopted.el.title = title;
@@ -468,6 +554,7 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
       appId: open.app.id,
       appVersion: open.app.version,
       entryId: open.app.entry,
+      atomId: open.atom.id,
       builtin: isBuiltin,
       mode: open.mode,
       state: "shown",
@@ -482,6 +569,10 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
   }
 }
 
+function shouldKeepEditFocusForConsent(): boolean {
+  return asking.value?.mode === "edit" && (shown === null || shown.mode !== "edit");
+}
+
 /** Detaches an unmounting `AppView` box; if no opening remains, retires or removes the shown frame. */
 export function detachBox(box: HTMLElement): void {
   if (targetBox === box) {
@@ -490,19 +581,21 @@ export function detachBox(box: HTMLElement): void {
     targetBox = null;
   }
   if (opened.value === null) {
+    if (!shouldKeepEditFocusForConsent()) clearPendingFocusRequest();
     retireOrRemoveShown(false);
   }
 }
 
 /** SH8, SH10: retires or removes any shown frame when `opened` is cleared regardless of Preact unmount order. */
 export function retireShown(): void {
+  clearPendingFocusRequest();
   retireOrRemoveShown(false);
 }
 
 /** UX11: hides the shown frame without ending it while another atom's waiting sign is shown. */
 export function setShownHidden(hidden: boolean): void {
   if (shown === null) return;
-  if (hidden) {
+  if (hidden || (opened.value !== null && !opened.value.embedded && opened.value.frame !== shown.frame)) {
     if (typeof document !== "undefined" && document.activeElement === shown.el) {
       shown.el.blur();
     }
@@ -519,6 +612,7 @@ export function setShownHidden(hidden: boolean): void {
 export function endDrawnFrame(frame: string, reason: "closed" | "replaced"): void {
   const mounted = shown?.frame === frame || retiring?.frame === frame || everMounted.has(frame);
   if (reason === "closed") {
+    if (!shouldKeepEditFocusForConsent()) clearPendingFocusRequest();
     retireOrRemoveShown(false);
   }
   if (!mounted) {
@@ -530,7 +624,7 @@ export function endDrawnFrame(frame: string, reason: "closed" | "replaced"): voi
 /** SH8, SH16, LV7: immediately removes the shown and retiring frames (and matching spare) on revocation or atom removal. */
 export function closeShownImmediate(): void {
   cancelPendingFlushes();
-  pendingFocusAtomId = null;
+  clearPendingFocusRequest();
   const revokedAppId = shown?.appId ?? null;
   if (shown !== null) {
     retireOrRemoveShown(true);
@@ -582,7 +676,7 @@ function detachEntryForPageHide(entry: FrameEntry): void {
 /** Releases frames on real tab pagehide without cutting off an active edit frame's own pagehide draft flush. */
 function onShellPageHide(): void {
   spareSeq++;
-  pendingFocusAtomId = null;
+  clearPendingFocusRequest();
   if (shown !== null) {
     const s = shown;
     shown = null;
@@ -611,7 +705,7 @@ function onShellPageHide(): void {
 export function teardownFramesSync(): void {
   cancelPendingFlushes();
   spareSeq++;
-  pendingFocusAtomId = null;
+  clearPendingFocusRequest();
   if (shown !== null) {
     const s = shown;
     shown = null;
@@ -640,4 +734,6 @@ registerFrameHooks({
   teardown: teardownFramesSync,
   closeShownImmediate,
   syncSpare: syncSpareWithApps,
+  hasPendingEditFocus: () => pendingFocusAtomId !== null,
+  adoptPendingEditOrigin,
 });

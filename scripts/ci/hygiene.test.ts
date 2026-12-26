@@ -565,9 +565,9 @@ describe("P3 determinism and hygiene guards", () => {
       `await typeInFrame(p, evalFrame, "ok");`,
     ].join("\n");
     expect(findRawInsertTextCalls("sample.test.ts", sample)).toEqual([
-      `sample.test.ts:2: raw Input.insertText — use typeInFrame()`,
-      `sample.test.ts:3: raw Input.insertText — use typeInFrame()`,
-      `sample.test.ts:4: raw Input.insertText — use typeInFrame()`,
+      `sample.test.ts:2: raw Input.insertText — use typeInFrame() or typeInPage()`,
+      `sample.test.ts:3: raw Input.insertText — use typeInFrame() or typeInPage()`,
+      `sample.test.ts:4: raw Input.insertText — use typeInFrame() or typeInPage()`,
     ]);
   });
 
@@ -623,7 +623,7 @@ function findRawInsertTextCalls(rel: string, rawText: string): string[] {
   const re = /["'`]Input\.insertText["'`]/;
   for (let i = 0; i < lines.length; i++) {
     if (re.test(lines[i]!)) {
-      out.push(`${rel}:${i + 1}: raw Input.insertText — use typeInFrame()`);
+      out.push(`${rel}:${i + 1}: raw Input.insertText — use typeInFrame() or typeInPage()`);
     }
   }
   return out;

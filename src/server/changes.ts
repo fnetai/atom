@@ -1005,6 +1005,23 @@ function expected(req: Request): number | undefined {
   return Number(match[1]);
 }
 
+/** Raised when a client disconnects while streaming a request body (not a server failure). */
+export class ClientDisconnected extends Error {
+  constructor(cause?: unknown) {
+    super("client disconnected while reading request body", cause !== undefined ? { cause } : undefined);
+    this.name = "ClientDisconnected";
+  }
+}
+
+/** Reads the next chunk from a request body stream, mapping disconnect errors to `ClientDisconnected`. */
+export async function readBodyStep<T>(reader: { read(): Promise<T> }): Promise<T> {
+  try {
+    return await reader.read();
+  } catch (err) {
+    throw new ClientDisconnected(err);
+  }
+}
+
 /**
  * W9: a body is JSON (`Content-Type: application/json`), an object, and at most `limit`
  * bytes, whether or not it said its length: it is cut off when it is longer.
@@ -1019,14 +1036,14 @@ export async function bodyOf(req: Request, limit: number, tooLarge: "atom.too_la
   if (req.body !== null) {
     const reader = req.body.getReader();
     for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      length += value.byteLength;
+      const step = await readBodyStep(reader);
+      if (step.done) break;
+      length += step.value.byteLength;
       if (length > limit) {
-        await reader.cancel();
+        await reader.cancel().catch(() => undefined);
         throw new AtomError(tooLarge);
       }
-      chunks.push(value);
+      chunks.push(step.value);
     }
   }
   let parsed: unknown;

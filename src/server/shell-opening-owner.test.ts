@@ -1407,5 +1407,110 @@ describe("opening-owner exhaustive order check", () => {
       expect(sim.state.pane).toEqual({ kind: "unconsented", atomId: A, appId: APP1 });
       expect(effs.some(e => e.type === "end-frame" && e.frame === "f-aborted" && e.reason === "closed")).toBe(true);
     }
+
+    // S2 item 2: reopen immediately after view Loading enters waiting with 0 ms delay (no timer).
+    {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      const openSeq = sim.state.current!.seq;
+      step(sim, { type: "apps-answered", seq: openSeq, appId: APP1 });
+      step(sim, { type: "open-answered", seq: openSeq, outcome: { kind: "opened", frame: "/f/a", appId: APP1 } });
+
+      const afterLoadRes = reduceOpening(sim.state, { type: "request-reopen", atomId: B, appId: APP2, afterLoading: true });
+      expect(afterLoadRes.state.pane).toEqual({ kind: "waiting", atomId: B });
+      expect(afterLoadRes.effects.some(e => e.type === "timer" && e.which === "wait" && e.seq !== null)).toBe(false);
+
+      const delayedRes = reduceOpening(sim.state, { type: "request-reopen", atomId: B, appId: APP2, afterLoading: false });
+      expect(delayedRes.state.pane).toEqual({ kind: "app", atomId: A, appId: APP1 });
+      expect(delayedRes.effects.some(e => e.type === "timer" && e.which === "wait" && e.ms === OPENING_SWAP_WAIT_MS)).toBe(true);
+    }
+
+    // S2 item 8: reopen apps-answered with goneMessage closes drawn frame and does not start a walk.
+    {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      const openSeq = sim.state.current!.seq;
+      step(sim, { type: "apps-answered", seq: openSeq, appId: APP1 });
+      step(sim, { type: "open-answered", seq: openSeq, outcome: { kind: "opened", frame: "/f/a", appId: APP1 } });
+
+      step(sim, { type: "request-reopen", atomId: B, appId: APP2 });
+      const reopenSeq = sim.state.current!.seq;
+      const goneEffs = step(sim, { type: "apps-answered", seq: reopenSeq, appId: null, goneMessage: "That item is no longer here." });
+      expect(sim.state.drawn).toBe(null);
+      expect(sim.state.current).toBe(null);
+      expect(goneEffs.some(e => e.type === "end-frame" && e.frame === "/f/a")).toBe(true);
+      expect(goneEffs.some(e => e.type === "settled" && e.outcome === "failed" && e.message === "That item is no longer here.")).toBe(true);
+      expect(goneEffs.some(e => e.type === "lookup-apps")).toBe(false);
+    }
+
+    // C1: Forward back to the already-drawn standalone app B while slow reopen A is waiting clears A and restores B.
+    {
+      const sim = makeSim([{ type: "sign-in" }, { type: "set-view", showingContent: true }, { type: "choose-atom", atomId: B }]);
+      step(sim, { type: "request-open-in", atomId: B, appId: APP2, mode: "read" });
+      const bSeq = sim.state.current!.seq;
+      step(sim, { type: "open-answered", seq: bSeq, outcome: { kind: "opened", frame: "/f/b", appId: APP2 } });
+      step(sim, { type: "request-reopen", atomId: A, appId: APP1 });
+      const aSeq = sim.state.current!.seq;
+      step(sim, { type: "wait-timer-fired", seq: aSeq });
+      expect(sim.state.pane.kind).toBe("waiting");
+      step(sim, { type: "request-reopen", atomId: B, appId: APP2 });
+      expect(sim.state.current).toBe(null);
+      expect(sim.state.pane).toEqual({ kind: "app", atomId: B, appId: APP2 });
+      expect(sim.state.seq).toBeGreaterThan(aSeq);
+    }
+
+    // D7: explicit-mode onto a DIFFERENT app on the same atom shows waiting once wait-timer fires.
+    {
+      const sim = makeSim([{ type: "sign-in" }, { type: "set-view", showingContent: true }, { type: "choose-atom", atomId: A }]);
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      const wSeq = sim.state.current!.seq;
+      step(sim, { type: "apps-answered", seq: wSeq, appId: APP1 });
+      step(sim, { type: "open-answered", seq: wSeq, outcome: { kind: "opened", frame: "/f/a1", appId: APP1 } });
+      step(sim, { type: "request-explicit-mode", atomId: A, appId: APP2, mode: "read" });
+      const eSeq = sim.state.current!.seq;
+      step(sim, { type: "wait-timer-fired", seq: eSeq });
+      expect(sim.state.pane).toEqual({ kind: "waiting", atomId: A });
+    }
+
+    // E1 (Design 1): reopen apps lookup failing (500/offline) closes another file's frame, clears waiting, and settles failed.
+    {
+      const sim = makeSim([{ type: "sign-in" }, { type: "set-view", showingContent: true }, { type: "choose-atom", atomId: A }]);
+      step(sim, { type: "request-open-in", atomId: A, appId: APP1, mode: "read" });
+      const aSeq = sim.state.current!.seq;
+      step(sim, { type: "open-answered", seq: aSeq, outcome: { kind: "opened", frame: "/f/a1", appId: APP1 } });
+      step(sim, { type: "request-reopen", atomId: B, appId: APP2 });
+      const rSeq = sim.state.current!.seq;
+      step(sim, { type: "wait-timer-fired", seq: rSeq });
+      const effs = step(sim, { type: "apps-answered", seq: rSeq, appId: null, failedMessage: "Server error." });
+      expect(sim.state.current).toBe(null);
+      expect(sim.state.drawn).toBe(null);
+      expect(sim.state.pane).toEqual({ kind: "idle" });
+      expect(effs.some(e => e.type === "end-frame" && e.frame === "/f/a1" && e.reason === "closed")).toBe(true);
+      expect(effs.some(e => e.type === "settled" && e.outcome === "failed" && e.message === "Server error.")).toBe(true);
+    }
+
+    // E1 (same atom): reopen apps lookup failing for the already-drawn atom keeps that atom's frame drawn.
+    {
+      const sim = makeSim([{ type: "sign-in" }, { type: "set-view", showingContent: true }, { type: "choose-atom", atomId: A }]);
+      step(sim, { type: "request-open-in", atomId: A, appId: APP1, mode: "read" });
+      const aSeq = sim.state.current!.seq;
+      step(sim, { type: "open-answered", seq: aSeq, outcome: { kind: "opened", frame: "/f/a1", appId: APP1 } });
+      step(sim, { type: "request-reopen", atomId: A, appId: APP2 });
+      const rSeq = sim.state.current!.seq;
+      step(sim, { type: "wait-timer-fired", seq: rSeq });
+      const effs = step(sim, { type: "apps-answered", seq: rSeq, appId: null, failedMessage: "Server error." });
+      expect(sim.state.current).toBe(null);
+      expect(sim.state.pane).toEqual({ kind: "app", atomId: A, appId: APP1 });
+      expect(effs.some(e => e.type === "end-frame")).toBe(false);
+      expect(effs.some(e => e.type === "settled" && e.outcome === "failed" && e.message === "Server error.")).toBe(true);
+    }
   });
 });

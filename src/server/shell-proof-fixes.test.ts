@@ -23,7 +23,7 @@ import { shellOf } from "./shell/files";
 import { start, type Started } from "./start";
 import { said } from "../shell/words";
 import { endAllOf } from "./store/users";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, showPasswordSignIn, typeInPage, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "#297 proof-run fixes: CI has no Chrome");
@@ -391,18 +391,23 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
         }),
       ).toBe(true);
 
-      // UX12: wait for CodeMirror's initial measure/scroll frame to settle so the last line is scrolled
-      // into view (the caret before the first key is held by the change that hands the focus over once).
-      type CaretViewState = { activeLineInView: boolean; scrollTop: number; kbFocus: string | null };
-      let endState: CaretViewState = { activeLineInView: false, scrollTop: 0, kbFocus: null };
+      // UX12: wait for CodeMirror's initial measure/scroll frame to settle so the caret stands in the
+      // editor at the end of the draft, scrolled into view, before the first key is sent.
+      type CaretViewState = { atEnd: boolean; activeLineInView: boolean; scrollTop: number; kbFocus: string | null; cmActive: boolean };
+      let endState: CaretViewState = { atEnd: false, activeLineInView: false, scrollTop: 0, kbFocus: null, cmActive: false };
       const settledScrolled = await waitUntil(async () => {
         endState = await evalInAppFrame<CaretViewState>(
           page,
           `(() => {
             const cm = document.querySelector(".cm-editor");
+            const content = document.querySelector(".cm-content");
             const scroller = document.querySelector(".cm-scroller");
             const lines = document.querySelectorAll(".cm-line");
             const lastLine = lines.length > 0 ? lines[lines.length - 1] : null;
+            const sel = document.getSelection();
+            const anchorText = sel?.anchorNode?.textContent ?? "";
+            const atEnd = anchorText.includes("Draft ending line here") && (sel?.anchorOffset ?? 0) === anchorText.length;
+            const cmActive = content !== null && (document.activeElement === content || content.contains(document.activeElement));
             let activeLineInView = false;
             if (scroller && lastLine) {
               const sr = scroller.getBoundingClientRect();
@@ -410,18 +415,22 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
               activeLineInView = lr.height > 0 && sr.height > 0 && lr.top >= sr.top - 1 && lr.bottom <= sr.bottom + 1;
             }
             return {
+              atEnd,
               activeLineInView,
               scrollTop: scroller?.scrollTop ?? 0,
               kbFocus: cm?.getAttribute("data-kb-focus") ?? null,
+              cmActive,
             };
           })()`,
         );
-        return endState.activeLineInView && endState.scrollTop > 0;
+        return endState.atEnd && endState.cmActive && endState.activeLineInView && endState.scrollTop > 0;
       });
       if (!settledScrolled) {
-        console.error(`UX12 draft open did not scroll to end: ${JSON.stringify(endState)}`);
+        console.error(`UX12 draft open did not place caret at end before first key: ${JSON.stringify(endState)}`);
       }
       expect(settledScrolled).toBe(true);
+      expect(endState.atEnd).toBe(true);
+      expect(endState.cmActive).toBe(true);
       expect(endState.activeLineInView).toBe(true);
       expect(endState.scrollTop).toBeGreaterThan(0);
 
@@ -429,7 +438,6 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       expect(endState.kbFocus).toBeNull();
 
       // UX12: real typing arrives at the end of the draft with no extra click into the frame.
-      // The caret before the first key is held by the change that hands the focus over once.
       await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Z", code: "KeyZ", text: "Z", windowsVirtualKeyCode: 90 });
       await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Z", code: "KeyZ", windowsVirtualKeyCode: 90 });
       type TypedState = { arrived: boolean; atEnd: boolean; cmActive: boolean };
@@ -1565,4 +1573,249 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       proxy.stop(true);
     }
   }, 60_000);
+
+  test("SH11, UX12: focus handover keeps focus when user clicks elsewhere before editor-ready, and rejects untrusted editor-ready/focus-editor messages", async () => {
+    // 1) User moves focus to a shell control before `editor-ready` arrives -> shell must NOT steal focus.
+    await page.go(`${origin}/`);
+    expect(await page.until(`document.querySelector('[data-carry-id="${longDraftId}"]') !== null`)).toBe(true);
+    await page.evaluate(`(() => {
+      window.__heldEditorReady = null;
+      window.__editorReadyCount = 0;
+      window.__d8Interceptor = (ev) => {
+        if (ev.data && ev.data.atom === "editor-ready" && window.__heldEditorReady === null) {
+          ev.stopImmediatePropagation();
+          window.__editorReadyCount++;
+          window.__heldEditorReady = { origin: ev.origin, source: ev.source, data: ev.data };
+        }
+      };
+      window.addEventListener("message", window.__d8Interceptor, true);
+    })()`);
+    try {
+      expect(
+        await clickWhen(page, `document.querySelector('[data-carry-id="${longDraftId}"]')`),
+      ).toBe(true);
+      expect(await page.until(`window.__heldEditorReady !== null && document.querySelector('iframe[data-frame-state="shown"]') !== null`)).toBe(true);
+      // Focus the non-navigating "Home" sidebar control while `editor-ready` is held.
+      const focusedShellBtn = await page.evaluate<boolean>(`(() => {
+        const btn = [...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Home");
+        if (!btn) return false;
+        btn.focus();
+        return document.activeElement === btn;
+      })()`);
+      expect(focusedShellBtn).toBe(true);
+
+      // Remove the interceptor and replay the captured `editor-ready` event.
+      await page.evaluate(`(() => {
+        window.removeEventListener("message", window.__d8Interceptor, true);
+        const saved = window.__heldEditorReady;
+        window.dispatchEvent(new MessageEvent("message", { origin: saved.origin, source: saved.source, data: saved.data }));
+      })()`);
+      // timer-wait: negative check confirming shell focus stays on the sidebar control after editor-ready
+      await Bun.sleep(150);
+      const afterReplay = await page.evaluate<{ onHome: boolean; onFrame: boolean }>(`(() => {
+        const btn = [...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Home");
+        const frame = document.querySelector('iframe[data-frame-state="shown"]');
+        return { onHome: document.activeElement === btn, onFrame: document.activeElement === frame };
+      })()`);
+      expect(afterReplay).toEqual({ onHome: true, onFrame: false });
+      const cmActiveAfterReplay = await evalInAppFrame<boolean>(
+        page,
+        `(() => { const c = document.querySelector(".cm-content"); return c !== null && (document.activeElement === c || c.contains(document.activeElement)); })()`,
+      );
+      expect(cmActiveAfterReplay).toBe(false);
+
+      // 2) Editor ignores `focus-editor` from wrong origin (with real parent source) or non-parent source (with real parent origin).
+      const forgedIgnored = await evalInAppFrame<boolean>(
+        page,
+        `(() => {
+          const ed = document.querySelector(".cm-content");
+          if (ed && document.activeElement && typeof document.activeElement.blur === "function") document.activeElement.blur();
+          window.dispatchEvent(new MessageEvent("message", { origin: "https://evil.example", source: window.parent, data: { atom: "focus-editor" } }));
+          window.dispatchEvent(new MessageEvent("message", { origin: ${JSON.stringify(origin)}, source: window, data: { atom: "focus-editor" } }));
+          return !(ed !== null && (document.activeElement === ed || ed.contains(document.activeElement)));
+        })()`,
+      );
+      expect(forgedIgnored).toBe(true);
+    } finally {
+      await page.evaluate(`window.removeEventListener("message", window.__d8Interceptor, true)`).catch(() => {});
+    }
+
+    // 3) E4: while a real edit focus request IS actively pending (held `editor-ready`), forged `editor-ready`
+    // from a spare frame, wrong origin, or null source must NOT move focus or consume the request.
+    await page.go(`${origin}/`);
+    expect(await page.until(`document.querySelector('[data-carry-id="${longDraftId}"]') !== null`)).toBe(true);
+    await page.evaluate(`(() => {
+      window.__heldEditorReady2 = null;
+      window.__d8Interceptor2 = (ev) => {
+        if (ev.data && ev.data.atom === "editor-ready" && window.__heldEditorReady2 === null) {
+          ev.stopImmediatePropagation();
+          window.__heldEditorReady2 = { origin: ev.origin, source: ev.source, data: ev.data };
+        }
+      };
+      window.addEventListener("message", window.__d8Interceptor2, true);
+    })()`);
+    try {
+      expect(await clickWhen(page, `document.querySelector('[data-carry-id="${longDraftId}"]')`)).toBe(true);
+      expect(await page.until(`window.__heldEditorReady2 !== null && document.querySelector('iframe[data-frame-state="shown"]') !== null && document.querySelector('iframe.app-frame-spare') !== null`)).toBe(true);
+      const forgedWithPending = await page.evaluate<{ stayedOnBody: boolean }>(`(() => {
+        if (document.activeElement && typeof document.activeElement.blur === "function") document.activeElement.blur();
+        const shown = document.querySelector('iframe[data-frame-state="shown"]');
+        const spare = document.querySelector('iframe.app-frame-spare');
+        window.dispatchEvent(new MessageEvent("message", { origin: "null", source: spare?.contentWindow ?? null, data: { atom: "editor-ready" } }));
+        window.dispatchEvent(new MessageEvent("message", { origin: "https://evil.example", source: shown?.contentWindow ?? null, data: { atom: "editor-ready" } }));
+        window.dispatchEvent(new MessageEvent("message", { origin: "null", source: null, data: { atom: "editor-ready" } }));
+        return { stayedOnBody: document.activeElement === document.body };
+      })()`);
+      expect(forgedWithPending).toEqual({ stayedOnBody: true });
+
+      // Prove the real pending request was NOT consumed by the forged messages: replaying the genuine event focuses the iframe!
+      await page.evaluate(`(() => {
+        window.removeEventListener("message", window.__d8Interceptor2, true);
+        const saved = window.__heldEditorReady2;
+        window.dispatchEvent(new MessageEvent("message", { origin: saved.origin, source: saved.source, data: saved.data }));
+      })()`);
+      expect(await page.until(`document.activeElement === document.querySelector('iframe[data-frame-state="shown"]')`)).toBe(true);
+    } finally {
+      await page.evaluate(`window.removeEventListener("message", window.__d8Interceptor2, true)`).catch(() => {});
+    }
+
+    // 4) Read frame ignores forged `editor-ready` with origin "null" and real shown source.
+    await page.go(`${origin}/atoms/${tasksMdId}`);
+    expect(await page.until(`document.querySelector('iframe[data-frame-state="shown"]') !== null && document.querySelector('iframe.app-frame-spare') !== null`)).toBe(true);
+    const readRejected = await page.evaluate<{ stayedOnBody: boolean }>(`(() => {
+      if (document.activeElement && typeof document.activeElement.blur === "function") document.activeElement.blur();
+      const shown = document.querySelector('iframe[data-frame-state="shown"]');
+      window.dispatchEvent(new MessageEvent("message", { origin: "null", source: shown?.contentWindow ?? null, data: { atom: "editor-ready" } }));
+      return { stayedOnBody: document.activeElement === document.body };
+    })()`);
+    expect(readRejected).toEqual({ stayedOnBody: true });
+  }, 30_000);
+
+  test("E3: pressing ⌘K while a Home Carry-on draft atom lookup is still loading keeps focus and typed text in the search field", async () => {
+    await page.go(`${origin}/`);
+    expect(await page.until(`document.querySelector('[data-carry-id="${longDraftId}"]') !== null`)).toBe(true);
+    await page.evaluate(`(() => {
+      window.__releaseDraftAtom = null;
+      window.__iframeFocusCallsE3 = 0;
+      const origFocus = HTMLElement.prototype.focus;
+      window.__origFocusE3 = origFocus;
+      HTMLElement.prototype.focus = function(...args) {
+        if (this.tagName === "IFRAME") window.__iframeFocusCallsE3++;
+        return origFocus.apply(this, args);
+      };
+      const orig = window.fetch.bind(window);
+      window.__origFetchE3 = orig;
+      window.fetch = async (input, init) => {
+        const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (u.includes(${JSON.stringify(`/api/v1/atoms/${longDraftId}`)}) && (!init?.method || init.method === "GET") && window.__releaseDraftAtom === null) {
+          await new Promise(r => { window.__releaseDraftAtom = r; });
+        }
+        return orig(input, init);
+      };
+    })()`);
+    try {
+      expect(await clickWhen(page, `document.querySelector('[data-carry-id="${longDraftId}"]')`)).toBe(true);
+      expect(await page.until(`typeof window.__releaseDraftAtom === "function"`)).toBe(true);
+      // Open ⌘K search before GET /api/v1/atoms/<id> finishes (before requestFocusEditFrame is called!), and type into it.
+      await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "k", code: "KeyK", modifiers: 4, windowsVirtualKeyCode: 75 });
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "k", code: "KeyK", modifiers: 4, windowsVirtualKeyCode: 75 });
+      const searchOpen = await page.until(`document.activeElement?.matches('.find-input, dialog[open] input[type="search"], dialog[open] input')`);
+      if (!searchOpen) {
+        expect(await clickWhen(page, `[...document.querySelectorAll('button[aria-label="Search"]')][0]`)).toBe(true);
+        expect(await page.until(`document.activeElement?.matches('.find-input, dialog[open] input[type="search"], dialog[open] input')`)).toBe(true);
+      }
+      await typeInPage(page, "keepme");
+      await page.evaluate(`window.__releaseDraftAtom()`);
+      expect(await page.until(`document.querySelector('iframe[data-frame-state="shown"]') !== null`)).toBe(true);
+      // timer-wait: confirm editor-ready does not steal focus back from the search field
+      await Bun.sleep(200);
+      // G4 (E3): type more letters after release and verify focus stayed in search and never entered the editor.
+      await typeInPage(page, "more", { expected: "keepmemore" });
+      const searchState = await page.evaluate<{ inInput: boolean; value: string }>(`(() => {
+        const el = document.activeElement;
+        const isInput = Boolean(el && el.tagName === "INPUT");
+        return { inInput: isInput, value: isInput ? el.value : "" };
+      })()`);
+      expect(searchState).toEqual({ inInput: true, value: "keepmemore" });
+      const cmActiveE3 = await evalInAppFrame<boolean>(
+        page,
+        `(() => { const c = document.querySelector(".cm-content"); return c !== null && (document.activeElement === c || c.contains(document.activeElement)); })()`,
+      );
+      expect(cmActiveE3).toBe(false);
+      // Since focus-editor is only posted when entry.el.focus() moves focus onto the iframe, 0 iframe focus calls proves 0 focus-editor posts.
+      expect(await page.evaluate<number>(`window.__iframeFocusCallsE3`)).toBe(0);
+    } finally {
+      await page.evaluate(`if (window.__releaseDraftAtom) window.__releaseDraftAtom(); if (window.__origFetchE3) window.fetch = window.__origFetchE3; if (window.__origFocusE3) HTMLElement.prototype.focus = window.__origFocusE3;`).catch(() => {});
+    }
+  }, 30_000);
+
+  test("F2: failed Home Carry-on draft opening clears pending edit focus so the next place title takes focus", async () => {
+    await page.go(`${origin}/`);
+    expect(await page.until(`document.querySelector('[data-carry-id="${longDraftId}"]') !== null`)).toBe(true);
+    await page.evaluate(`(() => {
+      window.__failDraftOpenF2 = true;
+      const orig = window.fetch.bind(window);
+      window.__origFetchF2 = orig;
+      window.fetch = async (input, init) => {
+        const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (window.__failDraftOpenF2 && u.includes("/open") && init?.method === "POST" && init?.body && String(init.body).includes(${JSON.stringify(longDraftId)})) {
+          window.__failDraftOpenF2 = false;
+          return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+        }
+        return orig(input, init);
+      };
+    })()`);
+    try {
+      expect(await clickWhen(page, `document.querySelector('[data-carry-id="${longDraftId}"]')`)).toBe(true);
+      expect(await page.until(`Boolean(document.querySelector('.banner.failure'))`)).toBe(true);
+      // Navigate to Settings via sidebar: its title heading MUST take focus (pending edit focus was cleared on failed open).
+      expect(await clickWhen(page, `[...document.querySelectorAll('.side-place')].find(b => b.textContent?.trim() === "Settings")`)).toBe(true);
+      expect(await page.until(`location.pathname.startsWith("/settings") && document.activeElement?.matches('.main h1.top-bar-title, .main h1')`)).toBe(true);
+    } finally {
+      await page.evaluate(`if (window.__origFetchF2) window.fetch = window.__origFetchF2;`).catch(() => {});
+    }
+  }, 30_000);
+
+  test("E2, E5: AppView focuses h1.top-bar-title in read mode, and Edit / Open again in AppView place caret in editor before any key", async () => {
+    await resize(page, { width: 390, height: 844, mobile: true }, `Boolean(document.querySelector('.shell.narrow'))`);
+    try {
+      await page.go(`${origin}/atoms/${tasksMdId}`);
+      expect(await page.until(`document.querySelector('iframe[data-frame-state="shown"]') !== null`)).toBe(true);
+      // Open About -> Open with Editor -> enters standalone AppView in read mode.
+      expect(await clickWhen(page, `document.querySelector('button[aria-label^="About "]')`)).toBe(true);
+      expect(await clickWhen(page, `[...document.querySelectorAll('button')].find(b => b.textContent?.trim()?.startsWith("Open in "))`)).toBe(true);
+      expect(await page.until(`document.querySelector('.app-view h1.top-bar-title') !== null`)).toBe(true);
+      // Blur and check E5: focusing .app-view h1.top-bar-title (not inner .band-title).
+      const headingCheck = await page.evaluate<{ tag: string; isTopBarTitle: boolean; bandTabIndex: string | null }>(`(() => {
+        const h = document.querySelector('.app-view h1.top-bar-title');
+        const b = document.querySelector('.app-view .band-title');
+        h?.focus();
+        return { tag: document.activeElement?.tagName ?? "", isTopBarTitle: document.activeElement === h, bandTabIndex: b?.getAttribute("tabindex") ?? null };
+      })()`);
+      expect(headingCheck).toEqual({ tag: "H1", isTopBarTitle: true, bandTabIndex: null });
+
+      // E2: press Edit inside .app-view -> caret stands inside .cm-content BEFORE any key.
+      expect(await clickWhen(page, `[...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+      expect(
+        await waitUntil(async () => {
+          const onFrame = await page.evaluate<boolean>(`document.activeElement === document.querySelector('.app-view iframe[data-frame-state="shown"], .frame-host iframe[data-frame-state="shown"]')`);
+          if (!onFrame) return false;
+          return evalInAppFrame<boolean>(page, `(() => { const c = document.querySelector(".cm-content"); return c !== null && (document.activeElement === c || c.contains(document.activeElement)); })()`);
+        }),
+      ).toBe(true);
+
+      // E2: trigger second load inside edit iframe -> Open again -> caret stands inside .cm-content BEFORE any key.
+      await evalInAppFrame<void>(page, `location.reload()`);
+      expect(await clickWhen(page, `[...document.querySelectorAll('.app-view .app-frame-left button')].find(b => b.textContent?.trim() === "Open again")`)).toBe(true);
+      expect(
+        await waitUntil(async () => {
+          const onFrame = await page.evaluate<boolean>(`document.activeElement === document.querySelector('.frame-host iframe[data-frame-state="shown"]')`);
+          if (!onFrame) return false;
+          return evalInAppFrame<boolean>(page, `(() => { const c = document.querySelector(".cm-content"); return c !== null && (document.activeElement === c || c.contains(document.activeElement)); })()`);
+        }),
+      ).toBe(true);
+    } finally {
+      await resize(page, { width: 1280, height: 800, mobile: false }, `Boolean(document.querySelector('.shell.wide'))`);
+    }
+  }, 45_000);
 });

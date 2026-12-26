@@ -11,12 +11,13 @@ import {
   actionDialog,
   atomMenu,
   can,
+  captureActionPress,
   changeable,
-  changingSignOutGen,
   focusRow,
   loadChangingActions,
   tell,
   type ActionDialogState,
+  type ActionPress,
   type AtomActionTarget,
   type AtomMenuState,
   type ChangingActionsModule,
@@ -364,43 +365,48 @@ const inFlightActions = new Set<string>();
 
 async function withChangingActions<T>(
   key: string,
-  run: (actions: ChangingActionsModule) => Promise<T>,
+  run: (actions: ChangingActionsModule, press: ActionPress) => Promise<T>,
   fallback: T,
   errorPrefix: string,
+  press: ActionPress = captureActionPress(),
 ): Promise<T> {
-  if (inFlightActions.has(key)) return fallback;
-  const gen = changingSignOutGen();
+  if (!press.still() || inFlightActions.has(key)) return fallback;
   inFlightActions.add(key);
   try {
-    const loaded = await loadChangingActions({ signOutGen: gen });
-    if ("updated" in loaded || "signedOut" in loaded) return fallback;
+    const loaded = await loadChangingActions({ press });
+    if ("updated" in loaded || "signedOut" in loaded || !press.still()) return fallback;
     if ("failed" in loaded) {
       notice.value = { text: `${errorPrefix}${loaded.failed.text}`, tone: "failure" };
       return fallback;
     }
-    return await run(loaded);
+    return await run(loaded, press);
   } finally {
-    if (gen === changingSignOutGen()) inFlightActions.delete(key);
+    if (press.still()) inFlightActions.delete(key);
   }
 }
 
 /** Duplicates 1 or N atoms sequentially, reporting any per-item failures clearly. */
-export async function executeDuplicate(targets: readonly AtomActionTarget[]): Promise<void> {
+export async function executeDuplicate(
+  targets: readonly AtomActionTarget[],
+  press: ActionPress = captureActionPress(),
+): Promise<void> {
   const key = `duplicate:${targets.map(t => t.atom.id).join(",")}`;
   await withChangingActions(
     key,
-    async ({ duplicateAtom }) => {
+    async ({ duplicateAtom }, active) => {
       const failures: string[] = [];
       let lastMade: { atom: AtomSeen; parentPath: readonly AtomSeen[] } | null = null;
       let okCount = 0;
 
       for (const target of targets) {
+        if (!active.still()) return;
         const parentId = target.path.at(-2)?.id ?? target.atom.parent_id;
         if (!parentId) {
           failures.push(`${plainShown(nameOf(target.atom))}: no parent folder`);
           continue;
         }
         const res = await duplicateAtom(target.atom, parentId);
+        if (!active.still()) return;
         if ("failed" in res) {
           failures.push(`${plainShown(nameOf(target.atom))}: ${res.failed.text}`);
         } else {
@@ -410,6 +416,7 @@ export async function executeDuplicate(targets: readonly AtomActionTarget[]): Pr
         }
       }
 
+      if (!active.still()) return;
       clearSelection();
       if (targets.length === 1 && lastMade !== null) {
         selectAtom(lastMade.atom, { parentPath: lastMade.parentPath });
@@ -424,6 +431,7 @@ export async function executeDuplicate(targets: readonly AtomActionTarget[]): Pr
     },
     undefined,
     "Could not duplicate: ",
+    press,
   );
 }
 
@@ -431,16 +439,19 @@ export async function executeDuplicate(targets: readonly AtomActionTarget[]): Pr
 export async function executeBatchMove(
   targets: readonly AtomActionTarget[],
   destFolder: AtomSeen,
+  press: ActionPress = captureActionPress(),
 ): Promise<{ succeeded: number; failures: Array<{ name: string; text: string }> }> {
   const key = `move:${destFolder.id}:${targets.map(t => t.atom.id).join(",")}`;
   return withChangingActions(
     key,
-    async ({ moveInto }) => {
+    async ({ moveInto }, active) => {
       const failures: Array<{ name: string; text: string }> = [];
       let succeeded = 0;
       for (const target of targets) {
+        if (!active.still()) return { succeeded, failures };
         const fromId = target.path.at(-2)?.id ?? target.atom.parent_id ?? "";
-        const res = await moveInto(target.atom, destFolder);
+        const res = await moveInto(target.atom, destFolder, active);
+        if (!active.still()) return { succeeded, failures };
         if ("failed" in res) {
           failures.push({ name: plainShown(nameOf(target.atom)), text: res.failed.text });
         } else {
@@ -448,6 +459,7 @@ export async function executeBatchMove(
           tell({ kind: "moved", atom: res.atom, from: fromId, to: destFolder.id });
         }
       }
+      if (!active.still()) return { succeeded, failures };
       clearSelection();
       if (succeeded > 0 && failures.length === 0) {
         const msg =
@@ -465,6 +477,7 @@ export async function executeBatchMove(
     },
     { succeeded: 0, failures: [] },
     "Could not move: ",
+    press,
   );
 }
 
@@ -474,19 +487,24 @@ export async function executeBatchMove(
  *   to the permanent Delete confirmation sheet.
  * - Succeeded items emit `tell({ kind: "deleted" })` and display the Undo toast.
  */
-export async function executeMoveToBin(targets: readonly AtomActionTarget[]): Promise<void> {
-  if (targets.length === 0) return;
+export async function executeMoveToBin(
+  targets: readonly AtomActionTarget[],
+  press: ActionPress = captureActionPress(),
+): Promise<void> {
+  if (targets.length === 0 || !press.still()) return;
   const key = `bin:${targets.map(t => t.atom.id).join(",")}`;
   await withChangingActions(
     key,
-    async ({ moveToBin }) => {
+    async ({ moveToBin }, active) => {
       const binned: Array<{ binId: string; name: string; parentId: string | null }> = [];
       const failures: string[] = [];
       let steppedUpTarget: AtomActionTarget | null = null;
 
       for (const target of targets) {
+        if (!active.still()) return;
         const parentId = target.path.at(-2)?.id ?? target.atom.parent_id ?? null;
         const res = await moveToBin(target.atom);
+        if (!active.still()) return;
         if ("bin" in res) {
           binned.push({ binId: res.bin, name: nameOf(target.atom), parentId });
           tell({ kind: "deleted", id: target.atom.id, from: parentId ?? "" });
@@ -505,11 +523,13 @@ export async function executeMoveToBin(targets: readonly AtomActionTarget[]): Pr
         }
       }
 
+      if (!active.still()) return;
       clearSelection();
       if (steppedUpTarget !== null) {
         const parent = steppedUpTarget.path.at(-2) ?? null;
         const parentTarget = { place: "atoms" as const, id: parent?.id ?? null };
         const { stepUpFromGone } = await import("./address-routes");
+        if (!active.still()) return;
         stepUpFromGone(
           parentTarget,
           addressOf({ place: "atoms", id: steppedUpTarget.atom.id }),
@@ -530,17 +550,18 @@ export async function executeMoveToBin(targets: readonly AtomActionTarget[]): Pr
     },
     undefined,
     "Could not move to the Bin: ",
+    press,
   );
 }
 
 /** Undoes the active Bin toast entries sequentially via `POST /api/v1/bin/:id/undo`. */
-export async function executeUndoBin(): Promise<void> {
+export async function executeUndoBin(press: ActionPress = captureActionPress()): Promise<void> {
   const toast = binToast.value;
-  if (toast === null || toast.entries.length === 0) return;
+  if (toast === null || toast.entries.length === 0 || !press.still()) return;
   const key = `undo:${toast.entries.map(e => e.binId).join(",")}`;
   await withChangingActions(
     key,
-    async ({ undoBin }) => {
+    async ({ undoBin }, active) => {
       dismissBinToast();
 
       const failures: string[] = [];
@@ -549,7 +570,9 @@ export async function executeUndoBin(): Promise<void> {
       const parentsToRefresh = new Set<string>();
 
       for (const entry of toast.entries) {
+        if (!active.still()) return;
         const res = await undoBin(entry.binId);
+        if (!active.still()) return;
         if ("failed" in res) {
           failures.push(`${plainShown(entry.name)}: ${res.failed.text}`);
         } else {
@@ -563,6 +586,7 @@ export async function executeUndoBin(): Promise<void> {
         }
       }
 
+      if (!active.still()) return;
       for (const pid of parentsToRefresh) {
         void ensureFolderLoaded(pid, true);
       }
@@ -585,6 +609,7 @@ export async function executeUndoBin(): Promise<void> {
     },
     undefined,
     "Could not undo: ",
+    press,
   );
 }
 
@@ -593,8 +618,9 @@ export async function runAtomAction(
   id: AtomActionId,
   targets: readonly AtomActionTarget[],
   opts?: { onAbout?: (target: AtomActionTarget) => void },
+  press: ActionPress = captureActionPress(),
 ): Promise<void> {
-  if (targets.length === 0) return;
+  if (targets.length === 0 || !press.still()) return;
   const first = targets[0]!;
   switch (id) {
     case "open":
@@ -605,7 +631,7 @@ export async function runAtomAction(
       actionDialog.value = { kind: "rename", target: first };
       return;
     case "duplicate":
-      await executeDuplicate(targets);
+      await executeDuplicate(targets, press);
       return;
     case "move":
       if (targets.length === 1) {
@@ -625,7 +651,7 @@ export async function runAtomAction(
       }
       return;
     case "bin":
-      await executeMoveToBin(targets);
+      await executeMoveToBin(targets, press);
       return;
   }
 }
@@ -646,14 +672,14 @@ export function handleAtomsActionKey(
   if (document.querySelector("dialog[open]") !== null) return false;
 
   const noMods = !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey;
-  const who = me.value?.id ?? null;
+  const press = captureActionPress();
 
   if (noMods && ev.key === "F2" && targets.length === 1) {
     const t = targets[0]!;
     if (!changeable(t.path) || isProtectedFolder(t.atom, t.path.at(-2))) return false;
     ev.preventDefault();
     void can(t.atom.id, "atom.edit").then(ok => {
-      if (ok && me.value?.id === who) actionDialog.value = { kind: "rename", target: t };
+      if (ok && press.still()) actionDialog.value = { kind: "rename", target: t };
     });
     return true;
   }
@@ -670,7 +696,7 @@ export function handleAtomsActionKey(
     void Promise.all(
       targets.map(async t => (await can(t.atom.id, "atom.delete")) && (await can(t.atom.id, "atom.share"))),
     ).then(okList => {
-      if (okList.every(Boolean) && me.value?.id === who) void executeMoveToBin(targets);
+      if (okList.every(Boolean) && press.still()) void executeMoveToBin(targets, press);
     });
     return true;
   }

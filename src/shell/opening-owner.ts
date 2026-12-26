@@ -42,6 +42,7 @@ export interface ActiveOpening {
   appId: string | null;
   mode: OwnerOpenMode;
   embedded: boolean;
+  afterLoading?: boolean;
 }
 
 export interface DrawnFrame {
@@ -87,12 +88,12 @@ export type OpeningEvent =
   | { type: "request-walk"; atomId: string; immediate: boolean }
   | { type: "request-explicit-mode"; atomId: string; appId: string | null; mode: OwnerOpenMode }
   | { type: "request-open-in"; atomId: string; appId: string; mode: OwnerOpenMode }
-  | { type: "request-reopen"; atomId: string; appId: string }
+  | { type: "request-reopen"; atomId: string; appId: string; afterLoading?: boolean }
   | { type: "request-live-reload"; atomId: string; appId: string }
   | { type: "frame-interacted" }
   | { type: "rest-timer-fired"; seq: number }
   | { type: "wait-timer-fired"; seq: number }
-  | { type: "apps-answered"; seq: number; appId: string | null }
+  | { type: "apps-answered"; seq: number; appId: string | null; goneMessage?: string; failedMessage?: string }
   | { type: "open-answered"; seq: number; outcome: OpenOutcome }
   | { type: "refuse"; abandonDrawn?: boolean }
   | { type: "cancel" }
@@ -252,6 +253,9 @@ function restoreDrawnPane(ctx: Context): void {
 
 function needsWaitTimer(state: OpeningState, active: ActiveOpening): boolean {
   if (active.kind === "reopen") return true;
+  if (active.kind === "explicit-mode" && state.drawn !== null && active.appId !== null && state.drawn.appId !== active.appId) {
+    return true;
+  }
   return (
     (active.kind === "walk" || active.kind === "explicit-mode") &&
     !drawnIsAtom(state, active.atomId) &&
@@ -260,6 +264,7 @@ function needsWaitTimer(state: OpeningState, active: ActiveOpening): boolean {
 }
 
 function waitDelayFor(state: OpeningState, active: ActiveOpening): number {
+  if (active.kind === "reopen" && active.afterLoading === true) return 0;
   if (active.kind === "reopen") return state.drawn !== null ? OPENING_SWAP_WAIT_MS : OPENING_WAIT_MS;
   return state.drawn !== null && state.drawn.atomId !== active.atomId ? OPENING_SWAP_WAIT_MS : OPENING_WAIT_MS;
 }
@@ -268,7 +273,12 @@ function ensureWaitTimer(ctx: Context, active: ActiveOpening): void {
   if (!needsWaitTimer(ctx.state, active)) return;
   if (ctx.state.waitTimerSeq === active.seq) return;
   if (ctx.state.pane.kind === "waiting" && ctx.state.pane.atomId === active.atomId) return;
-  setTimer(ctx, "wait", active.seq, waitDelayFor(ctx.state, active));
+  const delay = waitDelayFor(ctx.state, active);
+  if (delay === 0) {
+    setPane(ctx, { kind: "waiting", atomId: active.atomId });
+    return;
+  }
+  setTimer(ctx, "wait", active.seq, delay);
 }
 
 function emitStartOpen(ctx: Context, active: ActiveOpening, appId: string): void {
@@ -292,9 +302,10 @@ function startOpening(
   mode: OwnerOpenMode,
   embedded: boolean,
   phase: OpeningPhase = appId !== null ? "open" : "apps",
+  afterLoading?: boolean,
 ): void {
   const seq = ++ctx.state.seq;
-  const active: ActiveOpening = { seq, kind, phase, atomId, appId, mode, embedded };
+  const active: ActiveOpening = { seq, kind, phase, atomId, appId, mode, embedded, ...(afterLoading ? { afterLoading: true } : {}) };
   ctx.state.current = active;
   if (phase === "rest") {
     setTimer(ctx, "rest", seq, OPENING_REST_MS);
@@ -486,7 +497,14 @@ function onRequestOpenIn(ctx: Context, event: Extract<OpeningEvent, { type: "req
 function onRequestReopen(ctx: Context, event: Extract<OpeningEvent, { type: "request-reopen" }>): void {
   const { state } = ctx;
   if (!state.signedIn) return;
-  if (state.drawn !== null && !state.drawn.embedded && state.drawn.appId === event.appId && state.drawn.atomId === event.atomId) return;
+  if (state.drawn !== null && !state.drawn.embedded && state.drawn.appId === event.appId && state.drawn.atomId === event.atomId) {
+    if (state.current?.kind === "reopen") {
+      state.seq++;
+      clearCurrent(ctx);
+      if (state.pane.kind === "waiting") restoreDrawnPane(ctx);
+    }
+    return;
+  }
   state.standingAskAtomId = null;
   const active = state.current;
   const replacesChosenView =
@@ -503,7 +521,7 @@ function onRequestReopen(ctx: Context, event: Extract<OpeningEvent, { type: "req
   }
   clearCurrent(ctx);
   // UX11: leave the drawn frame and pane in place until the reopen has a frame to draw.
-  startOpening(ctx, "reopen", event.atomId, event.appId, "read", false, "apps");
+  startOpening(ctx, "reopen", event.atomId, event.appId, "read", false, "apps", event.afterLoading);
 }
 
 function onRequestLiveReload(ctx: Context, event: Extract<OpeningEvent, { type: "request-live-reload" }>): void {
@@ -544,7 +562,7 @@ function onWaitTimerFired(ctx: Context, event: Extract<OpeningEvent, { type: "wa
   const active = state.current;
   if (!state.signedIn || active === null || active.seq !== event.seq) return;
   if (active.kind !== "walk" && active.kind !== "explicit-mode" && active.kind !== "reopen") return;
-  if (active.kind !== "reopen" && drawnIsAtom(state, active.atomId)) return;
+  if (!needsWaitTimer(state, active)) return;
   if (active.kind === "walk" && state.pane.kind === "unconsented" && state.pane.atomId === active.atomId) return;
   if (isEmbeddedStale(state, active)) return;
   setPane(ctx, { kind: "waiting", atomId: active.atomId });
@@ -557,6 +575,29 @@ function onAppsAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "apps
   if (isEmbeddedStale(state, active)) {
     clearCurrent(ctx);
     if (state.pane.kind === "waiting") restoreDrawnPane(ctx);
+    return;
+  }
+  if (event.failedMessage !== undefined && active.kind === "reopen") {
+    clearCurrent(ctx, false);
+    const notDrawn = !drawnIsAtom(state, active.atomId);
+    if (notDrawn && state.drawn !== null) {
+      closeDrawn(ctx, "closed");
+    }
+    if (notDrawn) {
+      clearWaitingPane(ctx);
+    } else if (state.pane.kind === "waiting") {
+      restoreDrawnPane(ctx);
+    }
+    emitSettled(ctx, active, "failed", event.failedMessage);
+    return;
+  }
+  if (event.goneMessage !== undefined && active.kind === "reopen") {
+    clearCurrent(ctx, false);
+    clearWaitingPane(ctx);
+    if (state.drawn !== null) {
+      closeDrawn(ctx, "closed");
+    }
+    emitSettled(ctx, active, "failed", event.goneMessage);
     return;
   }
   const appId = event.appId;

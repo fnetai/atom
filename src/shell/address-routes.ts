@@ -8,7 +8,7 @@ import { firstLevel, levels, mineOnly } from "./first-level";
 import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
 import { atomsWide } from "./ui/layout";
-import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, notifyDrawnClosedIfLoaded, opened, seeking, site, way, type AtomSeen } from "./state";
+import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, notifyDrawnClosedIfLoaded, opened, pendingOpenMode, seeking, site, way, type AtomSeen } from "./state";
 import { ASK_LINK_GONE, LINK_GONE, said } from "./words";
 
 /**
@@ -44,6 +44,9 @@ export async function wayTo(id: string, passive = false): Promise<AtomSeen[] | n
   return [...above.map(one => one.data!), atom.data];
 }
 
+/** Returns true when navigation `now` is still active and owned by `who`. */
+const isCurrentNav = (now: number, who: string | null): boolean => _nav.isCurrent(now) && me.value?.id === who;
+
 /** AS5, AS13, AS14: deep link to `/waiting/<id>` past page 1 (or cold open). */
 export async function showWaitingDetail(
   id: string,
@@ -68,7 +71,7 @@ export async function showWaitingDetail(
   );
   if (asksMore === null) return;
   const found = await asksMore.fetchAskById(id);
-  if (!_nav.isCurrent(now) || me.value === null || me.value.id !== who) return;
+  if (!isCurrentNav(now, who)) return;
   _nav.clearPendingFocus();
   seeking.value = false;
   if (found === "unreachable") {
@@ -99,7 +102,7 @@ export async function showSiteDetail(id: string, now: number, who: string | null
   if (site.value?.id !== id) {
     seeking.value = true;
     const found = await siteTo(id);
-    if (!_nav.isCurrent(now) || me.value === null || me.value.id !== who) return;
+    if (!isCurrentNav(now, who)) return;
     _nav.clearPendingFocus();
     seeking.value = false;
     if (found === "unreachable" || found === null) {
@@ -114,8 +117,18 @@ export async function showSiteDetail(id: string, now: number, who: string | null
   finish(first);
 }
 
+/** Closes any drawn frame and cancels pending openings when a reopen target cannot be loaded. */
+function closeStaleFrame(): void {
+  cancelOpeningsIfLoaded();
+  closeShownFrameImmediate();
+  opened.value = null;
+  notifyDrawnClosedIfLoaded();
+  changedWhileReading.value = null;
+}
+
 /** UX9, SC1, SC2: loads Atoms' first level and/or the way to an atom for `/atoms`, `/atoms/bin`, and `/atoms/<id>`. */
 export async function showAtoms(view: { place: "atoms"; id: string | null; bin?: boolean }, step: Step, now: number, who: string | null, first: boolean, finish: (skipFocus: boolean) => void): Promise<void> {
+  const alive = () => isCurrentNav(now, who);
   if (view.bin === true) {
     atomsBin.value = true;
     way.value = [];
@@ -125,7 +138,7 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
     if (levels.value === null) {
       seeking.value = true;
       await firstLevel();
-      if (!_nav.isCurrent(now) || me.value?.id !== who) return;
+      if (!alive()) return;
       _nav.clearPendingFocus();
       seeking.value = false;
     }
@@ -141,10 +154,11 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
     seeking.value = true;
     if (view.id !== null && way.value.every(atom => atom.id !== view.id)) early = wayTo(view.id);
     const got = await firstLevel();
-    if (!_nav.isCurrent(now) || me.value?.id !== who) return;
+    if (!alive()) return;
     _nav.clearPendingFocus();
     seeking.value = false;
     if (got === "unreachable") {
+      if (opened.value !== null && opened.value.atom.id !== view.id) closeStaleFrame();
       way.value = [];
       notice.value = { text: said("network.failed"), tone: "failure" };
       finish(first);
@@ -165,15 +179,19 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
   const id = view.id;
   let found: AtomSeen[] | null = null;
   const known = way.value.findIndex(atom => atom.id === id);
-  if (known !== -1) found = way.value.slice(0, known + 1);
+  if (known !== -1 && (step.app === undefined || (opened.value !== null && opened.value.embedded !== true && opened.value.app.id === step.app && opened.value.atom.id === id))) {
+    found = way.value.slice(0, known + 1);
+  }
   else {
     seeking.value = true;
     const loaded = await (early ?? wayTo(id));
     // A later showing (another click, back again), or another who signed in, is the one drawn.
-    if (!_nav.isCurrent(now) || me.value?.id !== who) return;
+    if (!alive()) return;
     _nav.clearPendingFocus();
-    seeking.value = false;
     if (loaded === "unreachable" || loaded === null) {
+      seeking.value = false;
+      pendingOpenMode.value = null;
+      if (loaded === null || (opened.value !== null && opened.value.atom.id !== id)) closeStaleFrame();
       // The first level, saying so: where it is My Atoms alone, what is in it (UX9).
       way.value = loaded === null && mineOnly.value ? [levels.value!.mine!] : [];
       chosenId.value = null;
@@ -233,16 +251,17 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
     if (chosenAtom.value?.id !== nextChosen) chosenAtom.value = null;
     atomsOpen.value = step.open === true;
   }
-  seeking.value = false;
-  finish(first);
   if (step.app !== undefined) {
     try {
       const m = await import("./opening");
-      if (_nav.isCurrent(now) && me.value?.id === who) await m.reopen(step.app, target, () => _nav.isCurrent(now));
+      if (alive()) m.reopen(step.app, target, () => _nav.isCurrent(now));
     } catch {
-      if (_nav.isCurrent(now) && me.value?.id === who) notice.value = { text: said("network.failed"), tone: "failure" };
+      if (alive()) notice.value = { text: said("network.failed"), tone: "failure" };
     }
+    if (!alive()) return;
   }
+  seeking.value = false;
+  finish(first);
 }
 
 /**
@@ -271,14 +290,8 @@ export function stepUpFromGone(target: View, gone: string | readonly string[], m
   }
   inspecting.value = false;
   looking.value = false;
-  closeShownFrameImmediate();
-  opened.value = null;
-  notifyDrawnClosedIfLoaded();
-  changedWhileReading.value = null;
-  if (asking.value !== null) {
-    asking.value = null;
-    cancelOpeningsIfLoaded();
-  }
+  closeStaleFrame();
+  asking.value = null;
   if (target.place === "sites") {
     site.value = null;
   } else if (target.place === "activity") {

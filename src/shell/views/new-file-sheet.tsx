@@ -4,7 +4,7 @@
 
 import { useLayoutEffect, useState } from "preact/hooks";
 import { inferredFileKindWords } from "../../shared/file-type";
-import { announce, asShown, loadChangingActions, tell } from "../changing";
+import { announce, asShown, captureActionPress, loadChangingActions, tell } from "../changing";
 import { nameWrong } from "../changing-names";
 import { nameOf } from "../names";
 import type { AtomSeen } from "../state";
@@ -46,11 +46,12 @@ export function NewFileSheet({
       setTimeout(() => document.querySelector<HTMLInputElement>("dialog[open] input")?.focus());
       return;
     }
+    const press = captureActionPress();
     setBusy(true);
-    const loaded = await loadChangingActions();
-    if ("updated" in loaded || "signedOut" in loaded) {
+    const loaded = await loadChangingActions({ press });
+    if ("updated" in loaded || "signedOut" in loaded || !press.still()) {
       setBusy(false);
-      onClose();
+      if ("updated" in loaded || "signedOut" in loaded) onClose();
       return;
     }
     if ("failed" in loaded) {
@@ -61,6 +62,10 @@ export function NewFileSheet({
       return;
     }
     const made = await loaded.makeFile(folder, name);
+    if (!press.still()) {
+      setBusy(false);
+      return;
+    }
     setBusy(false);
     setRetry("failed" in made && made.failed.retry === true);
     if ("failed" in made) {

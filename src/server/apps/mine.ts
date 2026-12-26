@@ -2,7 +2,7 @@
 // with its guard: `GET /api/v1/me/apps`, `PUT` and `DELETE /api/v1/me/apps/<id>`.
 
 import { AtomError, type Id, type JsonObject } from "../../../contract/model";
-import type { Kernel } from "../../kernel/kernel";
+import type { Kernel, KernelReader } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import type { AskerOf } from "../atoms";
 import { readable } from "../atoms";
@@ -19,6 +19,19 @@ export interface Mine {
   kernel: Kernel;
   askerOf: AskerOf;
   guard: Guard;
+}
+
+/** True when `user` holds any choice, consent, or token for `entryId` or `markIds`. */
+async function userHoldsAppState(tx: KernelReader, user: Id, entryId: Id, markIds: readonly Id[]): Promise<boolean> {
+  const choiceIds = new Set<Id>([entryId, ...markIds]);
+  const markSet = new Set<Id>(markIds);
+  const hasRecord = (await records(tx, user)).some(
+    atom =>
+      typeof atom.doc.app === "string" &&
+      (atom.type === CHOICE ? choiceIds.has(atom.doc.app) : atom.type === CONSENT && markSet.has(atom.doc.app)),
+  );
+  if (hasRecord) return true;
+  return (await everyOne(tx, "tokens", user, TOKEN)).some(tok => typeof tok.doc.app === "string" && markSet.has(tok.doc.app));
 }
 
 /** A34: a session, and for a change its guard (W11). No token, an app's least of all. */
@@ -65,6 +78,16 @@ export function chooseApp(at: Mine): Handler {
     return await changing(at.kernel, asker, async tx => {
       const app = await appByMarkOrEntry(tx, params.id!, manifest);
       if (app === null) throw new AtomError("atom.not_found");
+      const canReadEntry = (await readable(tx, asker, app.entry)) !== null;
+      if (!canReadEntry) {
+        const clearing = Array.isArray(body.default_for) && body.default_for.length === 0;
+        if (!clearing) throw new AtomError("atom.not_found");
+        const found = await entryAppMarks(tx, app.entry.id);
+        const allMarkIds = found !== null ? found.marks.map(m => m.id) : [app.mark.id];
+        if (!(await userHoldsAppState(tx, asker.user, app.entry.id, allMarkIds))) {
+          throw new AtomError("atom.not_found");
+        }
+      }
       const versions = await appsOfEntry(tx, app.entry.id, manifest);
       const allowedOpens = new Set<string>(versions.flatMap(v => v.let.opens));
       const types = body.default_for;
@@ -85,6 +108,10 @@ export function forgetMine(at: Mine): Handler {
     return await changing(at.kernel, asker, async tx => {
       const byMark = await appById(tx, params.id!, manifest);
       if (byMark !== null) {
+        const canReadEntry = (await readable(tx, asker, byMark.entry)) !== null;
+        if (!canReadEntry && !(await userHoldsAppState(tx, asker.user, byMark.entry.id, [byMark.mark.id]))) {
+          throw new AtomError("atom.not_found");
+        }
         await takeBack(tx, asker.user, byMark.entry.id, [byMark.mark.id]);
         if (await isShippedBuiltin(tx, byMark, manifest)) {
           await clearUserAppPendingConsents(tx, asker.user, [byMark.mark.id]);
@@ -97,18 +124,8 @@ export function forgetMine(at: Mine): Handler {
       if (found === null || found.marks.length === 0) throw new AtomError("atom.not_found");
       const allMarkIds = found.marks.map(m => m.id);
       const canReadEntry = (await readable(tx, asker, found.entry)) !== null;
-      if (!canReadEntry) {
-        const choiceIds = new Set<Id>([found.entry.id, ...allMarkIds]);
-        const markSet = new Set<Id>(allMarkIds);
-        const hasRecord = (await records(tx, asker.user)).some(
-          atom =>
-            typeof atom.doc.app === "string" &&
-            (atom.type === CHOICE ? choiceIds.has(atom.doc.app) : atom.type === CONSENT && markSet.has(atom.doc.app)),
-        );
-        const hasToken =
-          hasRecord ||
-          (await everyOne(tx, "tokens", asker.user, TOKEN)).some(tok => typeof tok.doc.app === "string" && markSet.has(tok.doc.app));
-        if (!hasRecord && !hasToken) throw new AtomError("atom.not_found");
+      if (!canReadEntry && !(await userHoldsAppState(tx, asker.user, found.entry.id, allMarkIds))) {
+        throw new AtomError("atom.not_found");
       }
       const active = await appsOfEntry(tx, found.entry.id, manifest);
       const builtinIds = new Set<Id>();

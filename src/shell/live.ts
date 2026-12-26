@@ -8,7 +8,7 @@ import type { RefObject } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { api, currentGuard } from "./api";
 import { Coalescer, MIN_REFRESH_GAP_MS, nextSurvivingId, parse4429WaitMs, sameAtom, WatchBudget } from "./coalesce";
-import { asking, chosenId, gatewayId, hasSpare, homeWatchedAtomIds, me, opened, place, site, watchedFolderIds, way } from "./state";
+import { adoptPendingEditOrigin, asking, chosenId, gatewayId, hasPendingEditFocus, hasSpare, homeWatchedAtomIds, me, opened, place, site, watchedFolderIds, way } from "./state";
 
 export { Coalescer, nextSurvivingId, parse4429WaitMs, sameAtom, WatchBudget };
 
@@ -662,6 +662,15 @@ export function focusViewTitle(): void {
     const target =
       document.querySelector<HTMLElement>(".main .home-title, .main .ask-title, .main .activity-title, .main .vault-title, .main .agent-title, .main .phone-folder-title") ??
       document.querySelector<HTMLElement>(".main h1.top-bar-title");
+    if (hasPendingEditFocus()) {
+      const cur = document.activeElement;
+      if (target && (cur === null || cur === document.body || cur === document.documentElement)) {
+        target.focus({ preventScroll: true });
+        if (document.activeElement === target) adoptPendingEditOrigin(target);
+      }
+      return;
+    }
+    if (opened.value?.mode === "edit" && document.activeElement?.tagName === "IFRAME") return;
     target?.focus({ preventScroll: true });
   });
 }

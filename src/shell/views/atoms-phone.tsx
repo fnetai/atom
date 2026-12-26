@@ -150,6 +150,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     if (open === null) return;
     setBusy(true);
     setFailure("");
+    if (open.mode === "edit") requestFocusEditFrame(atom.id);
     const err = await openContentMode(atom, open.mode ?? "read", open.app);
     setBusy(false);
     if (err) setFailure(err);

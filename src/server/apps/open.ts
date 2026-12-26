@@ -69,7 +69,9 @@ function saidBy(body: JsonObject): { atom: string; mode: OpenMode | undefined; c
 async function found(kernel: KernelReader, asker: Asker, id: string, atomId: string, manifest: readonly BuiltinAppSpec[]): Promise<{ app: App; atom: Atom }> {
   const app = await appById(kernel, id, manifest);
   const atom = await readable(kernel, asker, await kernel.get(atomId));
-  if (app === null || atom === null || (await appsFor(kernel, [app], atom)).length === 0) throw new AtomError("atom.not_found");
+  if (app === null || atom === null || !(await may(kernel, asker, "atom.get", app.entry.id)) || (await appsFor(kernel, [app], atom)).length === 0) {
+    throw new AtomError("atom.not_found");
+  }
   return { app, atom };
 }
 

@@ -504,7 +504,7 @@ export function Home() {
                                 data-carry-id={item.id}
                                 onClick={() => {
                                   if (item.kind === "draft") {
-                                    pendingOpenMode.value = { id: item.id, mode: "edit", caret: "end" };
+                                    pendingOpenMode.value = { id: item.id, mode: "edit", caret: "end", origin: document.activeElement };
                                   }
                                   go({ place: "atoms", id: item.id });
                                 }}

@@ -6,7 +6,7 @@ import { AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import { PROCESS_UUID_RE, type ProcessFirstAsker } from "../../process/records";
 import type { AskerOf } from "../atoms";
-import type { Guard } from "../changes";
+import { readBodyStep, type Guard } from "../changes";
 import type { Flows, PoolProcessSnapshot, PoolProcessSource } from "../flows/pool";
 import { runOf } from "../runs/places";
 import { runIn } from "../runs/said";
@@ -40,14 +40,14 @@ async function readEndBody(req: Request): Promise<void> {
   if (req.body !== null) {
     const reader = req.body.getReader();
     for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      length += value.byteLength;
+      const step = await readBodyStep(reader);
+      if (step.done) break;
+      length += step.value.byteLength;
       if (length > END_BODY_LIMIT) {
-        await reader.cancel();
+        await reader.cancel().catch(() => undefined);
         throw new AtomError("request.too_large");
       }
-      chunks.push(value);
+      chunks.push(step.value);
     }
   }
   if (length === 0) return;

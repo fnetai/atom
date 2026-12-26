@@ -275,6 +275,12 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     const tab2Open = await apiReq("POST", `/api/v1/apps/${revokeApp}/open`, { cookie: tab2.cookie, guard: tab2.guard, body: { atom: doc, mode: "read", consent: doc, grants: ["atom.get", "atom.edit"] } });
     const otherAppOpen = await adminAsk("POST", `/api/v1/apps/${otherApp}/open`, { atom: doc, mode: "read", consent: doc, grants: ["atom.get"] });
     const aliceDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: aliceDir, doc: { name: "alice-doc", type: "atom" } })).body.id as Id;
+    // SH10: grant Alice atom.get on revokeApp's entry so she is allowed to open it.
+    const revokeEntry = ((await adminAsk("GET", "/api/v1/apps")).body.apps as Array<{ id: Id; entry: Id }>).find(a => a.id === revokeApp)!.entry;
+    const rbacRoot = (await atom!.kernel.byUrn("rbac"))!.id;
+    const readerRole = (await atom!.kernel.byUrn("role/builtin-app-reader"))!.id;
+    const revokeRbac = await atom!.kernel.create({ parent_id: rbacRoot, doc: { name: revokeEntry, type: "atom.rbac" } });
+    await atom!.kernel.create({ parent_id: revokeRbac.id, doc: { name: aliceId, type: "atom.rbac.user", role_id: readerRole } });
     const aliceOpen = await apiReq("POST", `/api/v1/apps/${revokeApp}/open`, { cookie: aliceCookie, guard: aliceGuard, body: { atom: aliceDoc, mode: "read", consent: aliceDoc, grants: ["atom.get", "atom.edit"] } });
     expect([adminOpen.status, tab2Open.status, otherAppOpen.status, aliceOpen.status]).toEqual([200, 200, 200, 200]);
 
@@ -366,10 +372,26 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       apiReq(method, path, { cookie: bobSess.cookie, guard: method === "GET" ? undefined : bobSess.guard, body });
     expect((await bobAsk("GET", `/api/v1/atoms/${privApp.entry}`)).status).toBe(404);
     expect((await bobAsk("DELETE", `/api/v1/me/apps/${privApp.entry}`)).status).toBe(404);
+    expect((await bobAsk("DELETE", `/api/v1/me/apps/${privApp.id}`)).status).toBe(404);
+    // PUT by mark id and entry id also returns 404 alike when entry is unreadable and Bob holds no state.
+    expect((await bobAsk("PUT", `/api/v1/me/apps/${privApp.id}`, { default_for: ["atom"] })).status).toBe(404);
+    expect((await bobAsk("PUT", `/api/v1/me/apps/${privApp.entry}`, { default_for: ["not.a.type"] })).status).toBe(404);
+    expect((await bobAsk("PUT", `/api/v1/me/apps/${privApp.entry}`, { default_for: [] })).status).toBe(404);
     await writingAs(atom!.kernel, { how: "session", user: bobId, kind: "person" } as any, tx => choose(tx, bobId, privApp.entry, ["atom"]));
-    // Even without read permission on the entry, Bob can still take back his own choice (200), and then gets 404 once nothing remains.
-    expect((await bobAsk("DELETE", `/api/v1/me/apps/${privApp.entry}`)).status).toBe(200);
+    // Even without read permission on the entry, Bob can clear his own choice with default_for: [] (never set new ones),
+    // and can still take back his own choice via DELETE (by entry or mark id), then gets 404 once nothing remains.
+    expect((await bobAsk("PUT", `/api/v1/me/apps/${privApp.id}`, { default_for: ["atom"] })).status).toBe(404);
+    expect((await bobAsk("PUT", `/api/v1/me/apps/${privApp.entry}`, { default_for: [] })).status).toBe(200);
     expect((await bobAsk("DELETE", `/api/v1/me/apps/${privApp.entry}`)).status).toBe(404);
+    await writingAs(atom!.kernel, { how: "session", user: bobId, kind: "person" } as any, tx => choose(tx, bobId, privApp.entry, ["atom"]));
+    expect((await bobAsk("DELETE", `/api/v1/me/apps/${privApp.id}`)).status).toBe(200);
+    expect((await bobAsk("DELETE", `/api/v1/me/apps/${privApp.id}`)).status).toBe(404);
+    // SH15 (E7): when no mark of the entry stands, PUT { default_for: [] } returns 404 even if Bob holds a choice.
+    const noMarkAppId = await publishOutsideApp("@cs", "no-mark-put", "1.0.0", ["atom.get"]);
+    const noMarkEntry = ((await adminAsk("GET", "/api/v1/apps")).body.apps as Array<{ id: Id; entry: Id }>).find(a => a.id === noMarkAppId)!.entry;
+    await writingAs(atom!.kernel, { how: "session", user: bobId, kind: "person" } as any, tx => choose(tx, bobId, noMarkEntry, ["atom"]));
+    expect((await adminAsk("PUT", `/api/v1/registry/@cs/no-mark-put/1.0.0/app`, { app: false })).status).toBe(200);
+    expect((await bobAsk("PUT", `/api/v1/me/apps/${noMarkEntry}`, { default_for: [] })).status).toBe(404);
 
     // 13. (C) keepFrameConsent refuses an expired token (tokenEndedAt check) and writes NO consent.
     const expApp = await publishOutsideApp("@cs", "exp-keep", "1.0.0", ["atom.get"]);
@@ -2982,12 +3004,11 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         await pErr.go(`${origin}/atoms/${fileA}`);
         await waitFor(() => pErr.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, `notice shown at ${vp.width}`);
         await pErr.evaluate(`(() => {
-          window.__openFailsLeft = 2;
+          window.__failOpen = true;
           const orig = window.fetch.bind(window);
           window.fetch = async (input, init) => {
             const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-            if (url.includes("/open") && init?.method === "POST" && window.__openFailsLeft > 0) {
-              window.__openFailsLeft--;
+            if (url.includes("/open") && init?.method === "POST" && window.__failOpen) {
               return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
             }
             return orig(input, init);
@@ -3002,6 +3023,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         );
         expect(await pErr.evaluate<number>(`document.querySelectorAll('.banner.failure').length`)).toBe(1);
         expect(await pErr.evaluate<number>(`[...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === "Try again").length`)).toBe(1);
+        await pErr.evaluate(`window.__failOpen = false;`);
         expect(await clickWhen(pErr, `[...document.querySelectorAll('button')].find(b => b.textContent?.trim() === "Try again")`)).toBe(true);
         await waitFor(
           () => pErr.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button')) && document.querySelectorAll('.banner.failure').length === 0`),
@@ -3014,6 +3036,844 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await pErr.close();
       await adminAsk("DELETE", `/api/v1/apps/${encodeURIComponent(appB)}`);
       await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("S2 UX5/UX11: failed reopen Try again retries app without reloading Explorer, keeps history.state.app cleared, and returns focus for ArrowDown", async () => {
+    const appId = await publishOutsideApp("@cs", "s2-retry-reopen", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "S2Retry", type: "atom.folder" } })).body.id as Id;
+    const docA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Alpha.md", type: "atom.file.markdown", text: "# A" } })).body.id as Id;
+    const docB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Beta.md", type: "atom.file.markdown", text: "# B" } })).body.id as Id;
+    const oA = await adminAsk("POST", `/api/v1/apps/${appId}/open`, { atom: docA, mode: "read", consent: docA, grants: ["atom.get"] });
+    expect(oA.status).toBe(200);
+    expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: oA.body.frame })).status).toBe(200);
+
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${docA}"]') && document.querySelector('[data-tree-id="${docB}"]'))`), Boolean, 5000, "both docs listed");
+
+      await p.evaluate(`(() => {
+        window.__failReopen = true;
+        window.__childrenCalls = 0;
+        window.__reopenAttempts = 0;
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (u.includes(${JSON.stringify(`/api/v1/atoms/${folder}/children`)})) window.__childrenCalls++;
+          if (u.includes(${JSON.stringify(`/api/v1/apps/${appId}/open`)})) {
+            window.__reopenAttempts++;
+            if (window.__failReopen) return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+          }
+          return orig(input, init);
+        };
+        history.pushState({ pos: (history.state?.pos ?? 0) + 1, app: ${JSON.stringify(appId)}, chosen: ${JSON.stringify(docA)} }, "", "/atoms/${docA}");
+        history.back();
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`history.state?.app === undefined`), Boolean, 3000, "back at folder");
+      await p.evaluate(`window.__childrenCalls = 0; history.forward();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.banner.failure .banner-action'))`), Boolean, 5000, "failure banner shown");
+
+      // history.state.app stays cleared and focus returns to Alpha.md row.
+      expect(await p.evaluate<unknown>(`history.state?.app`)).toBeUndefined();
+      await waitFor(() => p.evaluate<string>(`document.activeElement?.getAttribute("data-tree-id") ?? ""`), id => id === docA, 3000, "focus returned to Alpha.md after failed Forward");
+
+      // Clicking "Try again" retries the same app & file WITHOUT reloading Explorer's folder list.
+      const beforeChildren = await p.evaluate<number>(`window.__childrenCalls`);
+      await p.evaluate(`window.__failReopen = false;`);
+      expect(await clickWhen(p, `document.querySelector('.banner.failure .banner-action')`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view') && document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Try again reopened app");
+      expect(await p.evaluate<number>(`window.__reopenAttempts`)).toBeGreaterThanOrEqual(2);
+      expect(await p.evaluate<number>(`window.__childrenCalls`)).toBe(beforeChildren);
+
+      // Go back and fail reopen a second time, then confirm ArrowDown immediately moves from Alpha.md to Beta.md.
+      await p.evaluate(`window.__failReopen = true; history.back();`);
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${folder}" && !document.querySelector('.app-view')`), Boolean, 4000, "returned to Explorer");
+      await p.evaluate(`history.pushState({ pos: (history.state?.pos ?? 0) + 1, app: ${JSON.stringify(appId)}, chosen: ${JSON.stringify(docA)} }, "", "/atoms/${docA}"); history.back();`);
+      await waitFor(() => p.evaluate<boolean>(`history.state?.app === undefined`), Boolean, 3000, "back at folder again");
+      await p.evaluate(`history.forward();`);
+      await waitFor(() => p.evaluate<string>(`document.activeElement?.getAttribute("data-tree-id") ?? ""`), id => id === docA, 3000, "focus on Alpha.md after second failed Forward");
+      await p.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }))`);
+      await waitFor(() => p.evaluate<string>(`document.activeElement?.getAttribute("data-tree-id") ?? ""`), id => id === docB, 3000, "ArrowDown moved to Beta.md");
+    } finally {
+      await p.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("S2 UX11: focus returns to chosen row after Don't allow on unconsented Explorer app", async () => {
+    const appId = await publishOutsideApp("@cs", "s2-refuse-focus", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "S2RefuseFocus", type: "atom.folder" } })).body.id as Id;
+    const docA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Alpha.md", type: "atom.file.markdown", text: "# A" } })).body.id as Id;
+    const docB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Beta.md", type: "atom.file.markdown", text: "# B" } })).body.id as Id;
+    expect((await adminAsk("PUT", `/api/v1/me/apps/${appId}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
+
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/atoms/${folder}`);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docA}"]')`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`, { timeoutMs: 5000 })).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")`, { timeoutMs: 4000 })).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`!document.querySelector('dialog[open]')`), Boolean, 3000, "consent closed");
+      await waitFor(() => p.evaluate<string>(`document.activeElement?.getAttribute("data-tree-id") ?? ""`), id => id === docA, 3000, "focus returned to Alpha.md after Don't allow");
+      await p.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }))`);
+      await waitFor(() => p.evaluate<string>(`document.activeElement?.getAttribute("data-tree-id") ?? ""`), id => id === docB, 3000, "ArrowDown moved to Beta.md");
+    } finally {
+      await p.close();
+      await adminAsk("PUT", `/api/v1/me/apps/${appId}`, { default_for: [] });
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("S2 UX11: slow Forward after Loading never flashes old file; back button names target folder; gone/binned atom closes old frame; leaveFrame retries once", async () => {
+    const appA = await publishOutsideApp("@cs", "s2-sw-a", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const appB = await publishOutsideApp("@cs", "s2-sw-b", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const folderA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "FolderAlpha", type: "atom.folder" } })).body.id as Id;
+    const folderB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "FolderBeta", type: "atom.folder" } })).body.id as Id;
+    const docA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folderA, doc: { name: "Alpha.md", type: "atom.file.markdown", text: "# A" } })).body.id as Id;
+    const docB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folderB, doc: { name: "Beta.md", type: "atom.file.markdown", text: "# B" } })).body.id as Id;
+    for (const [app, doc] of [[appA, docA], [appB, docB]] as const) {
+      const o = await adminAsk("POST", `/api/v1/apps/${app}/open`, { atom: doc, mode: "read", consent: doc, grants: ["atom.get"] });
+      expect(o.status).toBe(200);
+      expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: o.body.frame })).status).toBe(200);
+    }
+
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/atoms/${docA}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Alpha.md opened");
+      await p.evaluate(`(() => {
+        history.replaceState({ ...history.state, app: ${JSON.stringify(appA)}, chosen: ${JSON.stringify(docA)} }, "", "/atoms/${docA}");
+        history.pushState({ pos: (history.state?.pos ?? 0) + 1 }, "", "/");
+        history.pushState({ pos: (history.state?.pos ?? 0) + 1, app: ${JSON.stringify(appB)}, chosen: ${JSON.stringify(docB)} }, "", "/atoms/${docB}");
+      })()`);
+      await p.reload();
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view') && document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Beta.md standalone");
+
+      // Delay GET /apps?for=<docA> while switching from Beta.md (FolderBeta) to Alpha.md (FolderAlpha);
+      // verify back button names FolderAlpha while waiting, leaveFrame retries once and stops at 2,
+      // and reopening a binned/gone atom shows the gone notice and leaves no old frame open.
+      await p.evaluate(`(() => {
+        window.__releaseAtom = null;
+        window.__releaseApps = null;
+        window.__leaveAttempts = 0;
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (u.includes("/api/v1/apps/leave")) {
+            window.__leaveAttempts++;
+            if (window.__leaveAttempts === 1) return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+            if (window.__leaveAttempts === 2) return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+          }
+          if (u.endsWith(${JSON.stringify(`/api/v1/atoms/${docA}`)})) {
+            await new Promise(r => { window.__releaseAtom = r; });
+          }
+          if (u.includes(${JSON.stringify(`/api/v1/apps?for=${encodeURIComponent(docA)}`)})) {
+            await new Promise(r => { window.__releaseApps = r; });
+          }
+          return orig(input, init);
+        };
+      })()`);
+
+      await p.evaluate(`history.go(-2);`);
+      await waitFor(() => p.evaluate<boolean>(`typeof window.__releaseAtom === "function"`), Boolean, 3000, "atom fetch held");
+      // timer-wait: hold wayTo past 100 ms so switching proceeds cleanly
+      await Bun.sleep(160);
+      await p.evaluate(`window.__releaseAtom();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(window.__releaseApps !== null)`), Boolean, 3000, "apps lookup held");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view .waiting'))`), Boolean, 1000, "AppView waiting");
+      const mid = await p.evaluate<{ title: string; back: string }>(`({
+        title: document.querySelector('.app-view .band-title')?.textContent?.trim() ?? "",
+        back: document.querySelector('.app-view .back')?.textContent?.trim() ?? "",
+      })`);
+      expect(mid.title).toBe("Alpha.md");
+      expect(mid.back).toContain("FolderAlpha");
+      await p.evaluate(`window.__releaseApps();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view') && document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src.includes(${JSON.stringify(`/api/v1/apps/${appA}/`)}))`), Boolean, 5000, "Alpha.md opened");
+      await waitFor(() => p.evaluate<number>(`window.__leaveAttempts`), n => n >= 2, 3000, "leaveFrame retried once");
+      // timer-wait: confirm leaveFrame stops after one retry
+      await Bun.sleep(150);
+      expect(await p.evaluate<number>(`window.__leaveAttempts`)).toBe(2);
+
+      // Reopen of a binned/gone atom shows gone notice and leaves no old frame open.
+      expect((await adminAsk("DELETE", `/api/v1/atoms/${docB}?bin=required`)).status).toBe(200);
+      await p.evaluate(`history.go(2);`);
+      await waitFor(() => p.evaluate<boolean>(`!document.querySelector('iframe.app-frame[data-frame-state="shown"]') && Boolean(document.querySelector('.banner.info'))`), Boolean, 5000, "binned reopen shows notice and closes old frame");
+    } finally {
+      await p.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${folderA}`);
+      await adminAsk("DELETE", `/api/v1/atoms/${folderB}`);
+    }
+  }, 60_000);
+
+  test("S2 UX11: Explorer slow Forward after Atoms Loading sign never flashes the previous embedded file between two waiting signs", async () => {
+    const appA = await publishOutsideApp("@cs", "s2-exp-a", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const appB = await publishOutsideApp("@cs", "s2-exp-b", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "S2ExpFlash", type: "atom.folder" } })).body.id as Id;
+    const docA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Alpha.md", type: "atom.file.markdown", text: "# A" } })).body.id as Id;
+    const docB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Beta.md", type: "atom.file.markdown", text: "# B" } })).body.id as Id;
+    for (const [app, doc] of [[appA, docA], [appB, docB]] as const) {
+      const o = await adminAsk("POST", `/api/v1/apps/${app}/open`, { atom: doc, mode: "read", consent: doc, grants: ["atom.get"] });
+      expect(o.status).toBe(200);
+      expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: o.body.frame })).status).toBe(200);
+    }
+
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await adminAsk("PUT", `/api/v1/me/apps/${appA}`, { default_for: ["atom.file.markdown"] });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/atoms/${folder}`);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docA}"]')`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-content iframe.app-frame[data-frame-state="shown"], iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Alpha.md embedded frame drawn");
+
+      // Push a history step for Beta.md in appB, go Back to Explorer on Alpha.md.
+      await p.evaluate(`(() => {
+        history.pushState({ pos: (history.state?.pos ?? 0) + 1, app: ${JSON.stringify(appB)}, chosen: ${JSON.stringify(docB)} }, "", "/atoms/${docB}");
+        history.back();
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${folder}" && history.state?.app === undefined`), Boolean, 3000, "back at Explorer on Alpha.md");
+
+      // Hold GET /atoms/<docB> past 100 ms so Atoms shows Loading (noteSeekingLoading(true)),
+      // and hold GET /apps?for=<docB> so reopen stays waiting; confirm Alpha.md's embedded frame never flashes visible in between.
+      await p.evaluate(`(() => {
+        window.__releaseBetaAtom = null;
+        window.__releaseBetaApps = null;
+        window.__sawLoading = false;
+        window.__oldEmbeddedVisibleAfterLoad = false;
+        window.__watchAlpha = () => setInterval(() => {
+          if (document.querySelector('.main .waiting') && !document.querySelector('.app-view')) window.__sawLoading = true;
+          if (window.__sawLoading && window.__releaseBetaAtom === "done") {
+            const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
+            if (f && f.src.includes(${JSON.stringify(`/api/v1/apps/${appA}/`)}) && getComputedStyle(f).visibility !== "hidden" && !document.querySelector('.waiting')) {
+              window.__oldEmbeddedVisibleAfterLoad = true;
+            }
+          }
+        }, 10);
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (u.endsWith(${JSON.stringify(`/api/v1/atoms/${docB}`)})) {
+            await new Promise(r => { window.__releaseBetaAtom = r; });
+            window.__releaseBetaAtom = "done";
+          }
+          if (u.includes(${JSON.stringify(`/api/v1/apps?for=${encodeURIComponent(docB)}`)})) {
+            await new Promise(r => { window.__releaseBetaApps = r; });
+          }
+          return orig(input, init);
+        };
+      })()`);
+
+      await p.evaluate(`window.__tAlpha = window.__watchAlpha(); history.forward();`);
+      // timer-wait: hold wayTo(docB) past 100 ms so <Atoms /> shows Loading and calls noteSeekingLoading(true)
+      await Bun.sleep(180);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(window.__releaseBetaAtom && window.__releaseBetaAtom !== "done")`), Boolean, 3000, "docB atom fetch held");
+      await p.evaluate(`window.__releaseBetaAtom();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(window.__releaseBetaApps !== null)`), Boolean, 3000, "docB apps lookup held");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.waiting'))`), Boolean, 500, "reopen immediately entered waiting with 0 ms delay");
+      expect(await p.evaluate<boolean>(`window.__oldEmbeddedVisibleAfterLoad`)).toBe(false);
+      await p.evaluate(`clearInterval(window.__tAlpha); window.__releaseBetaApps();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view') && document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src.includes(${JSON.stringify(`/api/v1/apps/${appB}/`)}))`), Boolean, 5000, "Beta.md opened");
+    } finally {
+      await p.close();
+      await adminAsk("PUT", `/api/v1/me/apps/${appA}`, { default_for: [] });
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("S2 UX11: actions waiting sign sits on right half of phone and centres on desktop content pane", async () => {
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const picsDir = join(process.cwd(), "shell-pictures");
+    mkdirSync(picsDir, { recursive: true });
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "S2WaitingPics", type: "atom.folder" } })).body.id as Id;
+    const doc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "VeryLongDocumentTitleToCheckOverlap.md", type: "atom.file.markdown", text: "# Hi" } })).body.id as Id;
+
+    const built = await shellOf();
+    const dec = new TextDecoder();
+    let actionsChunk = "";
+    for (const [name, entry] of built.files.entries()) {
+      if (!name.endsWith(".js")) continue;
+      const body = typeof entry === "string" ? entry : entry instanceof Uint8Array ? dec.decode(entry) : dec.decode((entry as { body: Uint8Array }).body);
+      if (body.includes("bin.not_allowed") && body.includes("Someone renamed this")) {
+        actionsChunk = `/${name}`;
+        break;
+      }
+    }
+    expect(actionsChunk.endsWith(".js")).toBe(true);
+
+    let holdChunk = false;
+    let releaseChunk: (() => void) | null = null;
+    const targetOrigin = origin!;
+    const targetHost = new URL(targetOrigin).host;
+    const proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (holdChunk && u.pathname === actionsChunk) {
+          await new Promise<void>(r => { releaseChunk = r; });
+        }
+        const headers = new Headers(req.headers);
+        headers.set("host", targetHost);
+        if (headers.has("origin")) headers.set("origin", targetOrigin);
+        if (headers.has("referer")) headers.set("referer", headers.get("referer")!.replace(u.origin, targetOrigin));
+        headers.delete("accept-encoding");
+        const upstream = await fetch(`${targetOrigin}${u.pathname}${u.search}`, {
+          method: req.method,
+          headers,
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer(),
+          redirect: "manual",
+        });
+        const outHeaders = new Headers(upstream.headers);
+        outHeaders.delete("content-encoding");
+        outHeaders.delete("content-length");
+        return new Response(upstream.body, { status: upstream.status, headers: outHeaders });
+      },
+    });
+    const proxyOrigin = `http://127.0.0.1:${proxy.port}`;
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Network.enable");
+      await p.send("Network.setCacheDisabled", { cacheDisabled: true });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await p.go(`${proxyOrigin}/`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sign-in"))`), Boolean, 5000, "sign-in screen");
+      await showPasswordSignIn(p);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('input[autocomplete="username"]') && document.querySelector('input[type="password"]'))`), Boolean, 5000, "password fields mounted");
+      await p.evaluate(`(() => {
+        const set = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); };
+        set(document.querySelector('input[autocomplete="username"]'), ${JSON.stringify(ADMIN.name)});
+        set(document.querySelector('input[type="password"]'), ${JSON.stringify(ADMIN.password)});
+        document.querySelector("form").requestSubmit();
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector("h1.home-title"))`), Boolean, 5000, "signed in");
+      holdChunk = true;
+      await p.go(`${proxyOrigin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${doc}"]'))`), Boolean, 5000, "doc listed");
+
+      // Hold actions chunk by triggering Move to Bin via context menu.
+      await p.evaluate(`(() => {
+        const r = document.querySelector('[data-tree-id="${doc}"]');
+        const box = r.getBoundingClientRect();
+        r.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.x + 80, clientY: box.y + 12 }));
+      })()`);
+      expect(await clickWhen(p, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.actions-waiting-overlay'))`), Boolean, 3000, "desktop waiting overlay shown");
+
+      for (const scheme of ["light", "dark"] as const) {
+        await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+        await nextFrames(p, 3);
+        const geo = await p.evaluate<{ overlayLeft: number; overlayRight: number; contentLeft: number; contentRight: number; treeRight: number }>(`(() => {
+          const o = document.querySelector('.actions-waiting-overlay').getBoundingClientRect();
+          const c = document.querySelector('.explorer-content').getBoundingClientRect();
+          const t = document.querySelector('.explorer-tree-pane').getBoundingClientRect();
+          return { overlayLeft: o.left, overlayRight: o.right, contentLeft: c.left, contentRight: c.right, treeRight: t.right };
+        })()`);
+        expect(geo.overlayLeft).toBeGreaterThanOrEqual(geo.treeRight);
+        const overlayCenter = (geo.overlayLeft + geo.overlayRight) / 2;
+        const contentCenter = (geo.contentLeft + geo.contentRight) / 2;
+        expect(Math.abs(overlayCenter - contentCenter)).toBeLessThan(8);
+        const shot = await p.send("Page.captureScreenshot", { format: "png" });
+        writeFileSync(join(picsDir, `s2-waiting-explorer-1280-${scheme}.png`), Buffer.from(shot.data as string, "base64"));
+      }
+
+      // Phone layout (390x844): trailing-aligned on the right half.
+      await resize(p, { width: 390, height: 844, mobile: true }, `Boolean(document.querySelector('.shell.narrow'))`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.actions-waiting-overlay'))`), Boolean, 2000, "phone waiting overlay shown");
+      for (const scheme of ["light", "dark"] as const) {
+        await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+        await nextFrames(p, 3);
+        const geo = await p.evaluate<{ overlayLeft: number; overlayRight: number; viewport: number }>(`(() => {
+          const o = document.querySelector('.actions-waiting-overlay').getBoundingClientRect();
+          return { overlayLeft: o.left, overlayRight: o.right, viewport: innerWidth };
+        })()`);
+        expect(geo.viewport - geo.overlayRight).toBeLessThanOrEqual(24);
+        expect(geo.overlayLeft).toBeGreaterThan(geo.viewport / 2);
+        const shot = await p.send("Page.captureScreenshot", { format: "png" });
+        writeFileSync(join(picsDir, `s2-waiting-phone-390-${scheme}.png`), Buffer.from(shot.data as string, "base64"));
+      }
+    } finally {
+      if (releaseChunk !== null) (releaseChunk as () => void)();
+      await p.close();
+      await proxy.stop();
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("S2 UX5 UX11 UX4: reopen 404 stays calm and steps up, 500/offline offers Try again, and Explorer arrows work after 500-keep refusal", async () => {
+    const appId = await publishOutsideApp("@cs", "s2-err-app", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["atom.file.markdown"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "S2ErrFolder", type: "atom.folder" } })).body.id as Id;
+    const docA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Alpha.md", type: "atom.file.markdown", text: "# A" } })).body.id as Id;
+    const docB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Beta.md", type: "atom.file.markdown", text: "# B" } })).body.id as Id;
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+
+      // Stubbed 500 on GET /apps?for=<docA> during reopen -> failure banner with Try again (NOT "No app opens this type.").
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${docA}"]'))`), Boolean, 5000, "folder listed");
+      await p.evaluate(`(() => {
+        window.__appsMode = "500";
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (u.includes(${JSON.stringify(`/api/v1/apps?for=${encodeURIComponent(docA)}`)})) {
+            if (window.__appsMode === "500") return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+            if (window.__appsMode === "offline") throw new TypeError("Failed to fetch");
+            if (window.__appsMode === "404") return new Response(JSON.stringify({ error: "atom.not_found" }), { status: 404, headers: { "content-type": "application/json" } });
+          }
+          return orig(input, init);
+        };
+        history.pushState({ pos: (history.state?.pos ?? 0) + 1, app: ${JSON.stringify(appId)}, chosen: ${JSON.stringify(docA)} }, "", "/atoms/${docA}");
+        history.back();
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${folder}"`), Boolean, 3000, "at folder");
+      await p.evaluate(`history.forward();`);
+      await waitFor(
+        () => p.evaluate<boolean>(`Boolean(document.querySelector('.banner.failure')) && [...document.querySelectorAll('button')].some(b => b.textContent?.trim() === "Try again")`),
+        Boolean,
+        5000,
+        "500 reopen shows failure banner with Try again",
+      );
+      expect(await p.evaluate<boolean>(`document.body.innerText.includes("No app opens this type.")`)).toBe(false);
+
+      // Offline on GET /apps?for=<docA> -> failure banner with Try again.
+      await p.evaluate(`window.__appsMode = "offline"; history.replaceState({ ...(history.state ?? {}), app: ${JSON.stringify(appId)} }, "", "/atoms/${docA}");`);
+      await p.evaluate(`history.back();`);
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${folder}"`), Boolean, 3000, "back at folder for offline");
+      await p.evaluate(`history.forward();`);
+      await waitFor(
+        () => p.evaluate<boolean>(`Boolean(document.querySelector('.banner.failure')) && [...document.querySelectorAll('button')].some(b => b.textContent?.trim() === "Try again")`),
+        Boolean,
+        5000,
+        "offline reopen shows failure banner with Try again",
+      );
+
+      // Stubbed 404 on GET /apps?for=<docA> -> calm info banner (NO Try again), steps up to folder.
+      await p.evaluate(`window.__appsMode = "404"; history.replaceState({ ...(history.state ?? {}), app: ${JSON.stringify(appId)} }, "", "/atoms/${docA}");`);
+      await p.evaluate(`history.back();`);
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${folder}"`), Boolean, 3000, "back at folder for 404");
+      await p.evaluate(`history.forward();`);
+      await waitFor(
+        () => p.evaluate<boolean>(`Boolean(document.querySelector('.banner.info')) && document.querySelectorAll('.banner.failure').length === 0`),
+        Boolean,
+        5000,
+        "404 reopen shows calm info banner",
+      );
+      expect(await p.evaluate<boolean>(`[...document.querySelectorAll('button')].some(b => b.textContent?.trim() === "Try again")`)).toBe(false);
+      // C4 (E6): 404 steps up to the parent folder address.
+      expect(await p.evaluate<string>(`location.pathname`)).toBe(`/atoms/${folder}`);
+
+      // Restore normal fetch and verify D6: after 500 keep + Don't allow closes drawn frame, Explorer ArrowDown works from chosen row.
+      await p.evaluate(`window.__appsMode = "ok";`);
+      await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appId)}`, { default_for: ["atom.file.markdown"] });
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${docA}"]')) && Boolean(document.querySelector('[data-tree-id="${docB}"]'))`), Boolean, 5000, "Alpha & Beta listed");
+      await p.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (u.endsWith("/api/v1/apps/keep")) return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+          return orig(input, init);
+        };
+      })()`);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docA}"]')`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "consent shown");
+      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame')) && !document.querySelector('dialog[open]')`), Boolean, 5000, "frame drawn");
+      expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-action-btn, .app-view button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "edit consent shown");
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Don’t allow" || b.textContent?.trim() === "Don't allow")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.frame-host iframe.app-frame') && document.activeElement?.getAttribute("data-tree-id") === ${JSON.stringify(docA)}`), Boolean, 5000, "focus returned to Alpha row after Don't allow");
+      await p.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))`);
+      await waitFor(() => p.evaluate<boolean>(`document.activeElement?.getAttribute("data-tree-id") === ${JSON.stringify(docB)}`), Boolean, 3000, "ArrowDown moved from Alpha to Beta");
+
+      // D6 on phone (390x844): 500 keep + Don't allow closes drawn frame and moves focus to the file's title.
+      await resize(p, { width: 390, height: 844, mobile: true }, `Boolean(document.querySelector('.shell.narrow'))`);
+      expect(await clickWhen(p, `document.querySelector('.atoms-phone-list [data-live-id="${docA}"]') || document.querySelector('[data-live-id="${docA}"]')`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "phone unconsented shown");
+      expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "phone read consent shown");
+      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame')) && !document.querySelector('dialog[open]')`), Boolean, 5000, "phone frame drawn");
+      expect(await clickWhen(p, `[...document.querySelectorAll('button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "phone edit consent shown");
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Don’t allow" || b.textContent?.trim() === "Don't allow")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.frame-host iframe.app-frame') && Boolean(document.activeElement?.matches('.phone-read .top-bar-title, .explorer-bar .top-bar-title, h1'))`), Boolean, 5000, "phone focus moved to file title after Don't allow");
+      await resize(p, { width: 1280, height: 800, mobile: false }, `Boolean(document.querySelector('.shell.wide'))`);
+    } finally {
+      await p.close();
+      await adminAsk("DELETE", `/api/v1/apps/${encodeURIComponent(appId)}`);
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("E1, E6 (C7, D7): failed reopen lookup closes other file's app and offers Try again; C7 Back writes folder chosen; D7 Open with shows Loading", async () => {
+    const appX = await publishOutsideApp("@cs", "e1-app-x", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const appY = await publishOutsideApp("@cs", "e1-app-y", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "E1Folder", type: "atom.folder" } })).body.id as Id;
+    const docA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "DocA.md", type: "atom.file.markdown", text: "# A" } })).body.id as Id;
+    const docB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "DocB.md", type: "atom.file.markdown", text: "# B" } })).body.id as Id;
+    for (const [app, doc] of [[appX, docA], [appY, docB]] as const) {
+      const o = await adminAsk("POST", `/api/v1/apps/${app}/open`, { atom: doc, mode: "read", consent: doc, grants: ["atom.get"] });
+      expect(o.status).toBe(200);
+      expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: o.body.frame })).status).toBe(200);
+    }
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+
+      // E1: open app X on docA in standalone AppView via real history popstate, push step app Y on docB, stub 500 on /apps?for=docB, Forward.
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${docA}"]'))`), Boolean, 5000, "E1 folder listed");
+      await p.evaluate(`(() => {
+        const basePos = history.state?.pos ?? 0;
+        history.pushState({ pos: basePos + 1, app: ${JSON.stringify(appX)}, chosen: ${JSON.stringify(docA)}, open: true }, "", "/atoms/${docA}");
+        history.pushState({ pos: basePos + 2, app: ${JSON.stringify(appY)}, chosen: ${JSON.stringify(docB)}, open: true }, "", "/atoms/${docB}");
+        history.back();
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view')) && Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src.includes(${JSON.stringify(`/api/v1/apps/${appX}/`)}))`), Boolean, 5000, "standalone app X drawn on docA");
+      await p.evaluate(`(() => {
+        window.__e1AppsMode = "500";
+        window.__e1ReleaseOpen = null;
+        window.__e1OpenHits = 0;
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (u.includes(${JSON.stringify(`/api/v1/apps?for=${encodeURIComponent(docB)}`)})) {
+            if (window.__e1AppsMode === "500") return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+          }
+          if (window.__e1AppsMode === "slow-open" && u.includes(${JSON.stringify(`/api/v1/apps/${appY}/open`)})) {
+            window.__e1OpenHits++;
+            await new Promise(r => { window.__e1ReleaseOpen = r; });
+          }
+          return orig(input, init);
+        };
+        history.forward();
+      })()`);
+      // Address names docB, app X's frame is CLOSED, failure banner + Try again are visible!
+      await waitFor(
+        () => p.evaluate<boolean>(`location.pathname === "/atoms/${docB}" && !document.querySelector('.frame-host iframe.app-frame') && Boolean(document.querySelector('.banner.failure')) && [...document.querySelectorAll('button')].some(b => b.textContent?.trim() === "Try again")`),
+        Boolean,
+        5000,
+        "E1 closes app X frame and shows failure banner + Try again",
+      );
+      expect(await p.evaluate<boolean>(`document.body.innerText.includes("No app opens this type.")`)).toBe(false);
+      // Clicking Try again with 500 cleared opens app Y on docB.
+      await p.evaluate(`window.__e1AppsMode = "ok";`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('button')].find(b => b.textContent?.trim() === "Try again")`)).toBe(true);
+      await waitFor(
+        () => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view')) && Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src.includes(${JSON.stringify(`/api/v1/apps/${appY}/`)}))`),
+        Boolean,
+        5000,
+        "E1 Try again opens app Y on docB",
+      );
+      // E6 (Design 4): AppView focuses h1.top-bar-title when mounted from Try again with focus on body.
+      expect(await p.evaluate<boolean>(`document.activeElement === document.querySelector('.app-view h1.top-bar-title')`)).toBe(true);
+      // E6 (C7): clicking Back from successful Try again steps back cleanly with history.state.chosen naming the screen shown (not stale docB).
+      expect(await clickWhen(p, `document.querySelector('.app-view button.back')`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${docA}" || location.pathname === "/atoms/${folder}"`), Boolean, 4000, "C7 stepped back");
+      const chosenAfterBack = await p.evaluate<string | null>(`history.state?.chosen ?? null`);
+      expect(chosenAfterBack).not.toBe(docB);
+
+      // F5 (C7 non-stepped branch): when history.state has neither app nor open, closeStep clears chosen without going back.
+      await p.evaluate(`(() => {
+        const basePos = history.state?.pos ?? 0;
+        history.pushState({ pos: basePos + 1, app: ${JSON.stringify(appY)}, chosen: ${JSON.stringify(docB)}, open: true }, "", "/atoms/${docB}");
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view')) && Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "C7 non-stepped app view ready");
+      await p.evaluate(`history.replaceState({ pos: history.state?.pos ?? 0, chosen: ${JSON.stringify(docB)} }, "", "/atoms/${folder}");`);
+      expect(await clickWhen(p, `document.querySelector('.app-view button.back')`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${folder}" && !document.querySelector('.app-view')`), Boolean, 4000, "C7 non-stepped closeStep showed folder");
+      expect(await p.evaluate<string | null>(`history.state?.chosen ?? null`)).toBeNull();
+
+      // F5 (D7): install fetch stub AFTER p.go so /open is really held while wide Explorer Open with shows Loading…
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${docB}"]'))`), Boolean, 5000, "D7 folder listed");
+      await p.evaluate(`(() => {
+        window.__e1AppsMode = "slow-open";
+        window.__e1ReleaseOpen = null;
+        window.__e1OpenHits = 0;
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (window.__e1AppsMode === "slow-open" && u.includes(${JSON.stringify(`/api/v1/apps/${appY}/open`)})) {
+            window.__e1OpenHits++;
+            await new Promise(r => { window.__e1ReleaseOpen = r; });
+          }
+          return orig(input, init);
+        };
+      })()`);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docB}"]')`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-title')?.textContent?.includes("DocB.md"))`), Boolean, 4000, "DocB selected");
+      await p.evaluate(`(() => {
+        const row = document.querySelector('[data-tree-id="${docB}"]');
+        const r = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 20, clientY: r.y + r.height / 2 }));
+      })()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('[data-action="open-with"]')].find(b => /e1 app y/i.test(b.textContent ?? ""))`, { timeoutMs: 4000 })).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`window.__e1OpenHits === 1 && typeof window.__e1ReleaseOpen === "function" && Boolean(document.querySelector('.explorer-content .waiting, .waiting'))`), Boolean, 3000, "D7 Open with holds /open and shows Loading...");
+      await p.evaluate(`window.__e1AppsMode = "ok"; window.__e1ReleaseOpen();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src.includes(${JSON.stringify(`/api/v1/apps/${appY}/`)}))`), Boolean, 5000, "D7 slow app Y opened");
+    } finally {
+      await p.close();
+      await adminAsk("PUT", "/api/v1/registry/@cs/e1-app-x/1.0.0/app", { app: false });
+      await adminAsk("PUT", "/api/v1/registry/@cs/e1-app-y/1.0.0/app", { app: false });
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("F1, F2, F3, F4: failed reopen clears across visits (Back/Forward, Home) and same-row click clears banner; phone focuses title; Edit->Consent->Allow keeps focus", async () => {
+    const appId = await publishOutsideApp("@cs", "f1-f4-app", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["atom.file.markdown"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "F1F4Folder", type: "atom.folder" } })).body.id as Id;
+    const docA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "FAlpha.md", type: "atom.file.markdown", text: "# A" } })).body.id as Id;
+    const docB = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "FBeta.md", type: "atom.file.markdown", text: "# B" } })).body.id as Id;
+    expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appId)}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
+    // Grant read+edit on docB and save a draft so F1(a), F1(b) (Home Carry on), and F4 draw docB immediately.
+    const oB = await adminAsk("POST", `/api/v1/apps/${appId}/open`, { atom: docB, mode: "read", consent: docB, grants: ["atom.get", "atom.edit"] });
+    expect(oB.status).toBe(200);
+    expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: oB.body.frame })).status).toBe(200);
+    const docBInfo = await adminAsk("GET", `/api/v1/atoms/${docB}`);
+    expect(docBInfo.status).toBe(200);
+    expect((await adminAsk("PUT", `/api/v1/atoms/${docB}/draft`, { text: "# B draft", revision: docBInfo.body.revision })).status).toBe(200);
+
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+
+      // Helper to trigger a failed Forward reopen onto docB from folder.
+      const setupFailedForward = async () => {
+        await p.go(`${origin}/atoms/${folder}`);
+        await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${docB}"], [data-live-id="${docB}"]'))`), Boolean, 5000, "F1 folder listed");
+        await p.evaluate(`(() => {
+          window.__f1Fail = true;
+          const orig = window.fetch.bind(window);
+          window.__f1OrigFetch = orig;
+          window.fetch = async (input, init) => {
+            const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (window.__f1Fail && u.includes(${JSON.stringify(`/api/v1/apps?for=${encodeURIComponent(docB)}`)})) {
+              return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+            }
+            return orig(input, init);
+          };
+          history.pushState({ pos: (history.state?.pos ?? 0) + 1, app: ${JSON.stringify(appId)}, chosen: ${JSON.stringify(docB)} }, "", "/atoms/${docB}");
+          history.back();
+        })()`);
+        await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${folder}"`), Boolean, 3000, "back at folder");
+        await p.evaluate(`history.forward();`);
+        await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${docB}" && Boolean(document.querySelector('.banner.failure'))`), Boolean, 5000, "failed Forward banner shown");
+      };
+
+      // F1 (a): failed Forward to B, then Back, clear 500, Forward -> B opens for real (not blank!).
+      await setupFailedForward();
+      await p.evaluate(`window.__f1Fail = false; history.back();`);
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${folder}"`), Boolean, 3000, "F1(a) back at folder");
+      await p.evaluate(`history.forward();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src.includes(${JSON.stringify(`/api/v1/apps/${appId}/`)}))`), Boolean, 5000, "F1(a) Forward opened docB");
+
+      // F1 (b): failed Forward to B, go to Home, press Carry-on B there -> B opens for real (not blank!).
+      await setupFailedForward();
+      await p.evaluate(`window.__f1Fail = false;`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('.side-place')].find(b => b.textContent?.trim() === "Home")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-carry-id="${docB}"]'))`), Boolean, 5000, "F1(b) docB on Home Carry on");
+      expect(await clickWhen(p, `document.querySelector('[data-carry-id="${docB}"]')`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src.includes(${JSON.stringify(`/api/v1/apps/${appId}/`)}))`), Boolean, 5000, "F1(b) Home opened docB");
+
+      // F4 (wide): after failed Forward to B, pressing row B opens B AND clears the red failure banner.
+      await setupFailedForward();
+      await p.evaluate(`window.__f1Fail = false;`);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docB}"]')`)).toBe(true);
+      await waitFor(
+        () => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]')) && document.querySelectorAll('.banner.failure').length === 0`),
+        Boolean,
+        5000,
+        "F4 clicking row B opens B and clears red failure banner",
+      );
+
+      // F4 (phone): after failed Forward on a phone, focus lands on the visible title (not document.body).
+      await resize(p, { width: 390, height: 844, mobile: true }, `Boolean(document.querySelector('.shell.narrow'))`);
+      await setupFailedForward();
+      await waitFor(
+        () => p.evaluate<boolean>(`document.activeElement !== null && document.activeElement !== document.body && document.activeElement.matches('h1, .top-bar-title')`),
+        Boolean,
+        4000,
+        "F4 phone failed Forward focuses title",
+      );
+      await resize(p, { width: 1280, height: 800, mobile: false }, `Boolean(document.querySelector('.shell.wide'))`);
+
+      // Helper to open docA read frame with a 500 keep so clicking Edit asks consent again (exact F2/F3 flow).
+      const openDocAWithUnkeptRead = async (label: string) => {
+        await p.go(`${origin}/atoms/${folder}`);
+        await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${docA}"]'))`), Boolean, 5000, `${label} folder listed`);
+        await p.evaluate(`(() => {
+          window.__failKeepOnce = true;
+          const orig = window.fetch.bind(window);
+          window.__origFetchKeep = orig;
+          window.fetch = async (input, init) => {
+            const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (window.__failKeepOnce && u.endsWith("/api/v1/apps/keep")) {
+              window.__failKeepOnce = false;
+              return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+            }
+            return orig(input, init);
+          };
+        })()`);
+        expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docA}"]')`)).toBe(true);
+        expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
+        await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, `${label} read consent shown`);
+        await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+        expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow")`)).toBe(true);
+        await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame')) && !document.querySelector('dialog[open]')`), Boolean, 5000, `${label} docA read frame drawn`);
+      };
+
+      // F2 (consent refused): Edit on docA opens consent -> Don't allow -> navigate to Settings -> title has focus.
+      await openDocAWithUnkeptRead("F2");
+      expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-action-btn, .app-view button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "F2 edit consent shown");
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Don’t allow" || b.textContent?.trim() === "Don't allow")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`!document.querySelector('dialog[open]')`), Boolean, 4000, "F2 consent closed");
+      expect(await clickWhen(p, `[...document.querySelectorAll('.side-place')].find(b => b.textContent?.trim() === "Settings")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`location.pathname.startsWith("/settings") && document.activeElement?.matches('.main h1.top-bar-title, .main h1')`), Boolean, 4000, "F2 Settings title focused after refused edit consent");
+
+      // F3 (Edit -> Consent -> Allow with keyboard): edit iframe gets focus.
+      await openDocAWithUnkeptRead("F3");
+      expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-action-btn, .app-view button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "F3 edit consent shown");
+      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      await p.evaluate(`(() => { const b = [...document.querySelectorAll('dialog[open] button')].find(x => x.textContent?.trim() === "Allow"); b?.focus(); })()`);
+      await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await waitFor(() => p.evaluate<boolean>(`document.activeElement === document.querySelector('iframe.app-frame[data-frame-state="shown"]')`), Boolean, 5000, "F3 Allow with keyboard focuses edit iframe");
+
+      // F3 (frame never says ready): Edit -> Consent -> Allow with blocked `{ atom: "frame" }` keeps focus on title/frame, never body.
+      await adminAsk("DELETE", `/api/v1/me/apps/${encodeURIComponent(appId)}`);
+      expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appId)}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
+      await openDocAWithUnkeptRead("F3b");
+      expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-action-btn, .app-view button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "F3b edit consent shown");
+      await p.evaluate(`window.addEventListener("message", ev => { if (ev.data && ev.data.atom === "frame") ev.stopImmediatePropagation(); }, true);`);
+      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      await p.evaluate(`(() => { const b = [...document.querySelectorAll('dialog[open] button')].find(x => x.textContent?.trim() === "Allow"); b?.focus(); })()`);
+      await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await waitFor(() => p.evaluate<boolean>(`!document.querySelector('dialog[open]') && Boolean(document.querySelector('.explorer-action-btn, .app-view'))`), Boolean, 5000, "F3b Allow finished");
+      await Bun.sleep(150); // timer-wait: settle focus effects
+      expect(await p.evaluate<boolean>(`document.activeElement !== null && document.activeElement !== document.body && document.activeElement !== document.documentElement`)).toBe(true);
+    } finally {
+      await p.close();
+      await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appId)}`, { default_for: [] });
+      await adminAsk("PUT", "/api/v1/registry/@cs/f1-f4-app/1.0.0/app", { app: false });
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("G1, G2, G4 (C2): failed reopen fallback keeps Try again banner; moved file Edit->Consent->Allow keeps focus in Atoms pane; Allow Open does not re-fetch atom", async () => {
+    const appId = await publishOutsideApp("@cs", "g1-g2-app", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["atom.file.markdown"]);
+    const folder1 = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "G1Folder1", type: "atom.folder" } })).body.id as Id;
+    const folderG1 = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "G1Only", type: "atom.folder" } })).body.id as Id;
+    const folder2 = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "G2Folder2", type: "atom.folder" } })).body.id as Id;
+    const docG1 = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folderG1, doc: { name: "G1Alpha.md", type: "atom.file.markdown", text: "# G1" } })).body.id as Id;
+    const docG2 = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder1, doc: { name: "G2Moved.md", type: "atom.file.markdown", text: "# G2" } })).body.id as Id;
+    // Allow appId in folder1 (so docG2 opens read in folder1 without consent; docG2 is alone in folder1 so moving it out makes Edit ask consent without live-sync opening a neighbour behind the dialog).
+    const oSeed = await adminAsk("POST", `/api/v1/apps/${appId}/open`, { atom: docG2, mode: "read", consent: folder1, grants: ["atom.get", "atom.edit"] });
+    expect(oSeed.status).toBe(200);
+    expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: oSeed.body.frame })).status).toBe(200);
+    // Clear any outside-app markdown default left by earlier tests so G1's fallback opens the built-in editor.
+    for (const a of (await adminAsk("GET", `/api/v1/apps?for=${encodeURIComponent(docG1)}`)).body.apps ?? []) {
+      if (!a.builtin) await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(a.id)}`, { default_for: [] });
+    }
+
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+
+      // G1: Forward to app step on docG1 (not drawn) where /open answers 500 -> fallback built-in opens AND failure banner + Try again stay standing!
+      await p.go(`${origin}/atoms/${folderG1}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${docG1}"]'))`), Boolean, 5000, "G1 folderG1 listed");
+      await p.evaluate(`(() => {
+        window.__g1FailOpen = true;
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (window.__g1FailOpen && u.includes(${JSON.stringify(`/api/v1/apps/${appId}/open`)})) {
+            return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+          }
+          return orig(input, init);
+        };
+        history.pushState({ pos: (history.state?.pos ?? 0) + 1, app: ${JSON.stringify(appId)}, chosen: ${JSON.stringify(docG1)} }, "", "/atoms/${docG1}");
+        history.back();
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${folderG1}"`), Boolean, 3000, "G1 back at folderG1");
+      await p.evaluate(`history.forward();`);
+      await waitFor(
+        () => p.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame[data-frame-state="shown"]'))`),
+        Boolean,
+        5000,
+        "G1 fallback editor opened docG1",
+      );
+      await Bun.sleep(150); // timer-wait: confirm fallback onOpened did not clear the failure banner
+      expect(await p.evaluate<boolean>(`Boolean(document.querySelector('.banner.failure .banner-action'))`)).toBe(true);
+      expect(await p.evaluate<string>(`document.querySelector('.banner.failure .banner-action')?.textContent?.trim() ?? ""`)).toBe("Try again");
+
+      // G2: make appId default, open docG2 in Atoms Explorer (mode: read), move docG2 out of folder1 to folder2,
+      // press Edit in Atoms -> consent closes the read frame (endDrawnFrame + detachBox) -> Allow with keyboard -> edit iframe gets focus!
+      expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appId)}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
+      await p.go(`${origin}/atoms/${folder1}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${docG2}"]'))`), Boolean, 5000, "G2 folder1 listed");
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${docG2}"]')`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src.includes(${JSON.stringify(`/api/v1/apps/${appId}/`)}))`), Boolean, 5000, "G2 read frame drawn before move");
+      expect((await adminAsk("POST", `/api/v1/atoms/${docG2}/move`, { parent_id: folder2 })).status).toBe(200);
+      // Track GET /api/v1/atoms/<docG2> after Allow for G4 (C2): Allow runs openIn -> go(here(), { app }).
+      await p.evaluate(`(() => {
+        window.__c2Hits = 0;
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (u.endsWith(${JSON.stringify(`/api/v1/atoms/${docG2}`)}) && (!init?.method || init.method === "GET")) window.__c2Hits++;
+          return orig(input, init);
+        };
+      })()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-action-btn')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "G2 edit consent shown");
+      // Confirm read frame was truly closed (endDrawnFrame + detachBox ran!).
+      expect(await p.evaluate<boolean>(`!document.querySelector('.frame-host iframe.app-frame')`)).toBe(true);
+      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      await p.evaluate(`window.__c2Hits = 0; const b = [...document.querySelectorAll('dialog[open] button')].find(x => x.textContent?.trim() === "Allow"); b?.focus();`);
+      await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await waitFor(() => p.evaluate<boolean>(`document.activeElement === document.querySelector('iframe.app-frame[data-frame-state="shown"]')`), Boolean, 5000, "G2 Allow with keyboard focuses edit iframe after detachBox");
+      // G4 (C2): Allow navigates via go(here(), { app }) without re-fetching GET /api/v1/atoms/<docG2>.
+      expect(await p.evaluate<number>(`window.__c2Hits`)).toBe(0);
+    } finally {
+      await p.close();
+      await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appId)}`, { default_for: [] });
+      await adminAsk("PUT", "/api/v1/registry/@cs/g1-g2-app/1.0.0/app", { app: false });
+      await adminAsk("DELETE", `/api/v1/atoms/${folder1}`);
+      await adminAsk("DELETE", `/api/v1/atoms/${folderG1}`);
+      await adminAsk("DELETE", `/api/v1/atoms/${folder2}`);
     }
   }, 60_000);
 });

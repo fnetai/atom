@@ -8,6 +8,7 @@ import { AtomError, type ErrorCode } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { LOOPBACK, originOf, ownNames, type StartSettings } from "./settings";
 import { namesOf, nameUnder } from "./gateway/names";
+import { ClientDisconnected } from "./changes";
 import { frontMatches, plainIp } from "./network";
 import { VaultRefusal } from "./vault/refusal";
 
@@ -306,6 +307,7 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
    */
   const logged = new WeakSet<object>();
   const failed = (error: unknown): Response => {
+    if (error instanceof ClientDisconnected) return failure("input.invalid");
     const name = error instanceof AtomError ? error.code : "server.failed";
     if (name === "store.too_new") markTooNew();
     const again = typeof error === "object" && error !== null && logged.has(error);

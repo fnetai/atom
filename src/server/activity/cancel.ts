@@ -5,7 +5,7 @@ import { AtomError, type Atom } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import { within, writingAs } from "../asker";
 import type { AskerOf } from "../atoms";
-import type { Guard } from "../changes";
+import { readBodyStep, type Guard } from "../changes";
 import type { Runs } from "../runs/open";
 import { runOf } from "../runs/places";
 import { docOf, ended, isOver, runIn } from "../runs/said";
@@ -32,14 +32,14 @@ async function readCancelBody(req: Request): Promise<void> {
   if (req.body !== null) {
     const reader = req.body.getReader();
     for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      length += value.byteLength;
+      const step = await readBodyStep(reader);
+      if (step.done) break;
+      length += step.value.byteLength;
       if (length > CANCEL_BODY_LIMIT) {
-        await reader.cancel();
+        await reader.cancel().catch(() => undefined);
         throw new AtomError("request.too_large");
       }
-      chunks.push(value);
+      chunks.push(step.value);
     }
   }
   if (length === 0) return;

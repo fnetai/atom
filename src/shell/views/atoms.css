@@ -468,7 +468,7 @@
 .actions-waiting-overlay {
   position: absolute;
   top: var(--space-3);
-  left: 50%;
+  inset-inline-start: 50%;
   transform: translateX(-50%);
   pointer-events: none;
   padding: var(--space-2) var(--space-4);
@@ -476,6 +476,28 @@
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius-pill);
   box-shadow: var(--shadow);
+}
+/* Phone: keep the waiting sign on the trailing edge. */
+.shell.narrow .actions-waiting-overlay {
+  inset-inline-start: auto;
+  inset-inline-end: var(--space-4);
+  transform: none;
+}
+/* Desktop/Tablet with Explorer bar (even when tree is hidden or file opened from List): below its bar. */
+.shell.wide .main:has(.explorer-bar) .actions-waiting-overlay {
+  top: calc(var(--explorer-bar) + var(--space-3));
+}
+/* Desktop/Tablet Explorer with split tree: centre on the content pane below its bar. */
+.shell.wide .main:has(.atoms-explorer:not(.narrow-split) > .explorer-tree-pane) .actions-waiting-overlay {
+  top: calc(var(--explorer-bar) + var(--space-3));
+  inset-inline-start: calc(50% + var(--tree-width) / 2);
+}
+/* Desktop/Tablet with trailing Info panel open (List, Tiles, Open, Explorer). */
+.shell.wide .main:has(.atoms-info-pane) .actions-waiting-overlay {
+  inset-inline-start: calc(50% - var(--info-width) / 2);
+}
+.shell.wide .main:has(.atoms-explorer:not(.narrow-split) > .explorer-tree-pane):has(.atoms-info-pane) .actions-waiting-overlay {
+  inset-inline-start: calc(50% + (var(--tree-width) - var(--info-width)) / 2);
 }
 .actions-waiting-overlay .waiting {
   min-height: 0;
