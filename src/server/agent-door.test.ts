@@ -337,6 +337,20 @@ describe("Part 2: place-scoped agent doors (#309)", () => {
       expect(dupRes.body.error).toBe("input.invalid");
       expect(dupRes.body.hint).toBe("ambiguous root path; address by id");
 
+      // MCP file tools (tree, grep, file_read, file_write) return the same fixed hint on ambiguous first name.
+      const dupMcp = await env.openMcp(dupTok);
+      for (const [toolName, args] of [
+        ["tree", { path: "/Beta" }],
+        ["grep", { pattern: "needle", path: "/Beta" }],
+        ["file_read", { path: "/Beta/b.md" }],
+        ["file_write", { path: "/Beta/b.md", text: "nope" }],
+      ] as const) {
+        const res = await dupMcp.call(toolName, args);
+        expect(res.isError).toBe(true);
+        expect(res.structuredContent.error).toBe("input.invalid");
+        expect(res.structuredContent.hint).toBe("ambiguous root path; address by id");
+      }
+
       // Reachable atom below no readable place (orphanLeaf granted directly, orphanOuter unreadable)
       const orphanTok = await env.makeScopedToken("orphan-tok", [f.orphanLeaf]);
       const orphanGet = await env.req("GET", `/api/v1/atoms/${f.orphanLeaf}`, { token: orphanTok });
@@ -603,6 +617,11 @@ describe("Part 2: place-scoped agent doors (#309)", () => {
           const apiNode = nodes.find(n => n.id === extra.apiFile);
           expect(apiNode?.path).toBe("Work/Specs/api.txt");
         }
+        if (c.name === "unlimited") {
+          const holeRead = await mcp.call("file_read", { id: extra.holeFile });
+          expect(holeRead.isError).toBeFalsy();
+          expect(holeRead.structuredContent.untrusted_data.path).toBeNull();
+        }
         if (c.name === "hole-and-gamma") {
           const holeRead = await mcp.call("file_read", { id: extra.holeFile });
           expect(holeRead.isError).toBeFalsy();
@@ -805,6 +824,13 @@ describe("Part 2: place-scoped agent doors (#309)", () => {
       expect(banGrep.structuredContent.trusted.skipped_places).not.toContain(setup.signIn);
       expect(banGrep.structuredContent.trusted.skipped_places).not.toContain(setup.system);
 
+      // Direct sign-in ban (without `system` masking it): key naming only [topRoot, signIn].
+      const signInOnlyMcp = await env.openMcp(
+        await env.makeScopedToken("signin-ban-tok", [f.topRoot, setup.signIn], ["atom.get", "atom.list", "system.get", "system.list"]),
+      );
+      expect((await signInOnlyMcp.call("atom_list_roots")).structuredContent.untrusted_data.atoms.map((a: any) => a.id)).toEqual([f.topRoot]);
+      expect((await signInOnlyMcp.rpc("resources/list")).result.resources.map((r: any) => r.uri)).toEqual([`atom://${f.topRoot}`]);
+
       // 5. skipped_places for (a) 1,000-visit scan cap, (b) 500-file cap (GREP_MAX_FILES), and (c) 64 KiB output cap.
       const capIds = await env.atom.kernel.transaction(async tx => {
         const rbac = (await tx.byUrn("rbac"))!;
@@ -867,6 +893,7 @@ describe("Part 2: place-scoped agent doors (#309)", () => {
       const visGrep = await visMcp.call("grep", { pattern: "visit-word", limit: 20 });
       expect(visGrep.structuredContent.trusted.truncated).toBe(true);
       expect(visGrep.structuredContent.untrusted_data.matches).toEqual([]);
+      expect(visGrep.structuredContent.trusted.skipped_places).toContain(capIds.v1);
       expect(visGrep.structuredContent.trusted.skipped_places).toContain(capIds.v2);
 
       const capMcp = await env.openMcp(await env.makeScopedToken("cap-tok", [capIds.c1, capIds.c2]));

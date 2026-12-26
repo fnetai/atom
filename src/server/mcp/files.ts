@@ -122,7 +122,7 @@ export const FILE_TOOLS: readonly McpToolDefinition[] = Object.freeze([
   },
   {
     name: "tree",
-    description: "List a bounded hierarchy of readable non-system atoms under a path, ID, My Atoms, or the caller's places (when limited to places without readable My Atoms).",
+    description: "List a bounded hierarchy of readable non-system atoms under a path, ID, My Atoms, or the caller's places (when limited to places without readable My Atoms). A returned path can be sent back as path; when it is null, use id.",
     inputSchema: {
       type: "object",
       properties: {
@@ -138,7 +138,7 @@ export const FILE_TOOLS: readonly McpToolDefinition[] = Object.freeze([
   },
   {
     name: "grep",
-    description: "Search readable atom.file text under a path, ID, My Atoms, or the caller's places (when limited to places without readable My Atoms) for a fixed literal substring.",
+    description: "Search readable atom.file text under a path, ID, My Atoms, or the caller's places (when limited to places without readable My Atoms) for a fixed literal substring. A returned path can be sent back as path; when it is null, use id.",
     inputSchema: {
       type: "object",
       properties: {
@@ -961,7 +961,9 @@ export async function handleTree(
       maxVisited: TREE_MAX_VISITED,
       excluding: [...bans.subtreeIds],
       allow: place =>
-        scopeAllowsPlace(asker.scope, place, "atom.list") && scopeAllowsPlace(asker.scope, place, "atom.get"),
+        (asker.scope.exact !== true || asker.scope.atoms!.includes(place.id)) &&
+        scopeAllowsPlace(asker.scope, place, "atom.list") &&
+        scopeAllowsPlace(asker.scope, place, "atom.get"),
       probeChildren: true,
     });
 
@@ -1143,7 +1145,9 @@ export async function handleGrep(
         maxVisited: rootIsFile ? GREP_MAX_VISITED - 1 : GREP_MAX_VISITED,
         excluding: [...bans.subtreeIds],
         allow: place =>
-          scopeAllowsPlace(asker.scope, place, "atom.list") && scopeAllowsPlace(asker.scope, place, "atom.get"),
+          (asker.scope.exact !== true || asker.scope.atoms!.includes(place.id)) &&
+          scopeAllowsPlace(asker.scope, place, "atom.list") &&
+          scopeAllowsPlace(asker.scope, place, "atom.get"),
       });
 
       const pathById = new Map<Id, string | null>([[singleRoot.id, rootDisplayPath]]);

@@ -150,7 +150,7 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
   },
   {
     name: "atom_list_roots",
-    description: "List root Atom records visible to this token, paginated. For a token limited to places, answers those places with path [id] and place: true; file tools reach a place by / and its name, or by id when path is null.",
+    description: "List root Atom records visible to this token, paginated. For a token limited to places, answers those places with path [id] and place: true; file tools reach a place by / and its name, or by its id when two places share the name or it holds /.",
     inputSchema: {
       type: "object",
       properties: {
@@ -546,6 +546,9 @@ function mapDomainError(error: unknown): McpToolResult {
   if (error instanceof AtomError && (STATUS[error.code] ?? 500) < 500) {
     if (error.code === "permission.denied" && error.about !== undefined) {
       return toolDomainError("permission.denied", { permission: error.about });
+    }
+    if (error.code === "input.invalid" && error.about === "ambiguous root path; address by id") {
+      return toolDomainError("input.invalid", { hint: "ambiguous root path; address by id" });
     }
     if (STATUS[error.code] === 429) {
       return toolDomainError(error.code, { wait: waitSeconds(error.about) });

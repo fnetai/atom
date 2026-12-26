@@ -1,4 +1,4 @@
 - An AI agent or a program whose key is limited to some folders now finds them by itself: when it asks for the top level, it gets those folders, so you no longer have to give it their IDs. This works over MCP, over the API and with `avioos ls`.
-- Over MCP, `tree` and `grep` without a path now look through all of those folders. If `grep` has to stop early, it names in `skipped_places` the folders it did not finish.
+- Over MCP, `tree` and `grep` without a path now look through all of those folders; if My Atoms is one of them, they look through My Atoms alone, as before. If `grep` has to stop early, it names in `skipped_places` the folders it did not finish.
 - If two of the folders have the same name, use the ID: `avioos get` and `GET /api/v1/roots/:name` then answer "ambiguous root path; address by id".
 - For programs with a limited key: `GET /api/v1/roots` answers `{ id, name, type, path, place: true }` for each folder instead of whole atoms. Each of these folders is a top level for the key: its `parent_id` is `null`, and `path` begins at it.
