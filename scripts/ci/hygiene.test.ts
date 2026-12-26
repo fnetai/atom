@@ -614,7 +614,138 @@ describe("P3 determinism and hygiene guards", () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  test("raw .view-switch-btn click guard catches single-line, optional-chaining, querySelectorAll, and multiline evaluate() calls", () => {
+    const sample = [
+      `// await page.evaluate(\`document.querySelector('.view-switch-btn[data-view="list"]').click()\`);`,
+      `await page.evaluate(\`document.querySelector('.view-switch-btn[data-view="list"]').click()\`);`,
+      `await p.evaluate(\`document.querySelector(".view-switch-btn")?.click()\`);`,
+      `await p.evaluate(\`[...document.querySelectorAll('.view-switch-btn')][0].click()\`);`,
+      `await page.evaluate(`,
+      `  \`document.querySelector('.view-switch-btn[data-view="tiles"]').click()\``,
+      `);`,
+      `expect(await clickWhen(page, \`document.querySelector('.view-switch-btn[data-view="list"]')\`)).toBe(true);`,
+      `await page.evaluate(\`document.querySelector('.view-switch-btn[data-view="tiles"]').focus()\`);`,
+      `const rect = await page.evaluate(\`document.querySelector('.view-switch-btn[data-view="list"]').getBoundingClientRect()\`);`,
+    ].join("\n");
+    expect(findRawViewSwitchClicks("sample.test.ts", sample)).toEqual([
+      `sample.test.ts:2: raw .view-switch-btn click in evaluate() — use clickWhen()`,
+      `sample.test.ts:3: raw .view-switch-btn click in evaluate() — use clickWhen()`,
+      `sample.test.ts:4: raw .view-switch-btn click in evaluate() — use clickWhen()`,
+      `sample.test.ts:5: raw .view-switch-btn click in evaluate() — use clickWhen()`,
+    ]);
+  });
+
+  test("test files never press .view-switch-btn via raw .click() in evaluate()", () => {
+    const testFiles = [
+      ...walkFiles(join(REPO_ROOT, "src"), rel => /\.test\.tsx?$/.test(rel)),
+      ...walkFiles(join(REPO_ROOT, "scripts"), rel => /\.test\.tsx?$/.test(rel) && rel !== "scripts/ci/hygiene.test.ts"),
+    ];
+    const offenders: string[] = [];
+    for (const rel of testFiles) {
+      offenders.push(...findRawViewSwitchClicks(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+    }
+    expect(offenders).toEqual([]);
+  });
 });
+
+function findRawViewSwitchClicks(rel: string, rawText: string): string[] {
+  const clean = stripJsComments(rawText);
+  const out: string[] = [];
+  let i = 0;
+  let line = 1;
+  while (i < clean.length) {
+    const ch = clean[i]!;
+    if (ch === "\n") {
+      line++;
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const q = ch;
+      i++;
+      while (i < clean.length) {
+        if (clean[i] === "\n") line++;
+        if (clean[i] === "\\" && i + 1 < clean.length) {
+          if (clean[i + 1] === "\n") line++;
+          i += 2;
+          continue;
+        }
+        if (clean[i] === q) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (clean.startsWith("evaluate", i) && (i === 0 || !/[A-Za-z0-9_$]/.test(clean[i - 1]!))) {
+      let j = i + "evaluate".length;
+      let jLine = line;
+      while (j < clean.length && /\s/.test(clean[j]!)) {
+        if (clean[j] === "\n") jLine++;
+        j++;
+      }
+      if (clean[j] === "<") {
+        while (j < clean.length && clean[j] !== ">") {
+          if (clean[j] === "\n") jLine++;
+          j++;
+        }
+        if (clean[j] === ">") j++;
+        while (j < clean.length && /\s/.test(clean[j]!)) {
+          if (clean[j] === "\n") jLine++;
+          j++;
+        }
+      }
+      if (clean[j] === "(") {
+        const startLine = line;
+        const open = j;
+        let depth = 0;
+        let k = open;
+        let kLine = jLine;
+        while (k < clean.length) {
+          const c = clean[k]!;
+          if (c === "\n") kLine++;
+          if (c === "'" || c === '"' || c === "`") {
+            const q = c;
+            k++;
+            while (k < clean.length) {
+              if (clean[k] === "\n") kLine++;
+              if (clean[k] === "\\" && k + 1 < clean.length) {
+                if (clean[k + 1] === "\n") kLine++;
+                k += 2;
+                continue;
+              }
+              if (clean[k] === q) {
+                k++;
+                break;
+              }
+              k++;
+            }
+            continue;
+          }
+          if (c === "(") depth++;
+          else if (c === ")") {
+            depth--;
+            if (depth === 0) {
+              const body = clean.slice(open + 1, k);
+              if (body.includes("view-switch-btn") && /(?:\?\.|\.)click\s*\(/.test(body)) {
+                out.push(`${rel}:${startLine}: raw .view-switch-btn click in evaluate() — use clickWhen()`);
+              }
+              i = k + 1;
+              line = kLine;
+              break;
+            }
+          }
+          k++;
+        }
+        if (depth === 0) continue;
+      }
+    }
+    i++;
+  }
+  return out;
+}
 
 function findRawInsertTextCalls(rel: string, rawText: string): string[] {
   const clean = stripJsComments(rawText);

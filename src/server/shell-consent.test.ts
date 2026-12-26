@@ -1846,7 +1846,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-bar button')].find(b => b.textContent?.trim() === "Edit")`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('.explorer-bar button')].some(b => b.textContent?.trim() === "Done")`), Boolean, 5000, "Done button");
       const before = await p.evaluate<number>(`window.__draftCalls`);
-      await p.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]')?.click()`);
+      expect(await clickWhen(p, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
       await waitFor(() => p.evaluate<number>(`window.__draftCalls`), n => n > before, 5000, "drafts refreshed after leaving edit frame");
 
       // 2. Allow -> Back before lazy app-view chunk mounts still sends POST /api/v1/apps/leave for that frame.

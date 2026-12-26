@@ -311,6 +311,8 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await size(1280, 800);
     await page!.go(`${origin}/atoms/${ids.many}`);
     expect(await page!.until(`document.querySelectorAll('${many()} .col-row').length >= 15`)).toBe(true);
+    // Wait for initial place focus (all path columns + levels) to settle before focusing the title.
+    expect(await page!.until(`document.activeElement?.closest('${many()}') !== null`)).toBe(true);
     const at = () => scrollTop(many());
     await page!.evaluate(`document.querySelector('${many()}').scrollTop = 0; document.querySelector(".main .top-bar-title").focus()`);
     await key("PageDown", "PageDown", 34);
@@ -812,6 +814,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     // UX20 preserved: on `Many`, focusing the title OR nothing and pressing ArrowDown still scrolls the main pane.
     await page!.go(`${origin}/atoms/${ids.many}`);
     expect(await page!.until(`document.querySelectorAll('${many()} .col-row').length >= 15`)).toBe(true);
+    expect(await page!.until(`document.activeElement?.closest('${many()}') !== null`)).toBe(true);
     await page!.evaluate(`document.querySelector('${many()}').scrollTop = 0; document.querySelector(".main .top-bar-title").focus()`);
     await key("ArrowDown", "ArrowDown", 40);
     expect(await page!.until(`document.querySelector('${many()}').scrollTop > 0`)).toBe(true);
