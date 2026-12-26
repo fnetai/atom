@@ -9,6 +9,7 @@ import { answer, failure, type Params, type Routes } from "./serve";
 import { type AgentReads } from "./agents/reads";
 import { isActiveAdministrator } from "./activity/access";
 import { type Seen, seenBy } from "./agents/seen";
+import { fromItsPlace, isPlaceScoped, paginatePlaces, placeItemOf, placesOf, placesOnPaths } from "./places";
 
 /** A35, W14: the folders whose content no request about atoms reaches, by their urns. */
 /** G17, G21: and the registry's own record of uploads and archives. */
@@ -34,7 +35,7 @@ export function atomRoutes(kernel: Kernel, askerOf: AskerOf, agentReads?: AgentR
     "/api/v1/atoms/:id": { GET: asked(async (tx, asker, { id }) => await one(tx, asker, await tx.get(id!), agentReads)) },
     // W14: a child of what is out of reach is out of reach itself; the parent needs no look of its own.
     "/api/v1/atoms/:id/child/:name": { GET: asked(async (tx, asker, { id, name }) => await one(tx, asker, await tx.child(id!, name!), agentReads)) },
-    "/api/v1/roots/:name": { GET: asked(async (tx, asker, { name }) => await one(tx, asker, await tx.child(null, name!), agentReads)) },
+    "/api/v1/roots/:name": { GET: asked((tx, asker, { name }) => rootByName(tx, asker, name!, agentReads)) },
     "/api/v1/urn/:urn": { GET: asked(async (tx, asker, { urn }) => await one(tx, asker, await tx.byUrn(urn!), agentReads)) },
     "/api/v1/atoms/:id/children": { GET: asked((tx, asker, { id }, req) => children(tx, asker, id!, req, agentReads)) },
     "/api/v1/roots": { GET: asked((tx, asker, _, req) => roots(tx, asker, req, agentReads)) },
@@ -48,9 +49,27 @@ export function shown(atom: Atom | Seen, status = 200): Response {
   return answer(atom, status, { ETag: `"${atom.revision}"` });
 }
 
+async function resolvePlaceIdsForPaths(
+  kernel: KernelReader,
+  asker: Asker,
+  paths: readonly (readonly Id[])[],
+): Promise<ReadonlySet<Id> | null> {
+  if (!isPlaceScoped(asker)) return null;
+  return await placesOnPaths(kernel, asker, paths);
+}
+
 /** W8, AG12: an atom answered to the one who asks, saying of an agent that wrote it what they may know. */
-export async function shownTo(kernel: KernelReader, asker: Asker, atom: Atom, status = 200): Promise<Response> {
-  return shown(await seenBy(kernel, asker, atom), status);
+export async function shownTo(
+  kernel: KernelReader,
+  asker: Asker,
+  atom: Atom,
+  status = 200,
+  placeIds?: ReadonlySet<Id> | null,
+): Promise<Response> {
+  const seen = await seenBy(kernel, asker, atom);
+  if (!isPlaceScoped(asker)) return shown(seen, status);
+  const ids = placeIds === undefined ? await resolvePlaceIdsForPaths(kernel, asker, [atom.path]) : placeIds;
+  return shown(ids === null ? seen : fromItsPlace(seen, ids, asker.scope?.exact === true), status);
 }
 
 /**
@@ -74,8 +93,24 @@ export async function readable(kernel: KernelReader, asker: Asker, atom: Atom | 
 async function one(kernel: KernelReader, asker: Asker, atom: Atom | null, agentReads?: AgentReads): Promise<Response> {
   const found = await readable(kernel, asker, atom);
   if (found === null) return failure("atom.not_found");
+  const placeIds = await resolvePlaceIdsForPaths(kernel, asker, [found.path]);
   agentReads?.record(asker);
-  return await shownTo(kernel, asker, found);
+  return await shownTo(kernel, asker, found, 200, placeIds);
+}
+
+async function rootByName(kernel: KernelReader, asker: Asker, name: string, agentReads?: AgentReads): Promise<Response> {
+  if (!isPlaceScoped(asker)) {
+    return await one(kernel, asker, await kernel.child(null, name), agentReads);
+  }
+  const places = await placesOf(kernel, asker);
+  const matches = places.filter(p => p.name === name);
+  if (matches.length === 0) return failure("atom.not_found");
+  if (matches.length > 1) return failure("input.invalid", {}, { hint: "ambiguous root path; address by id" });
+  const whole = await kernel.get(matches[0]!.id);
+  if (whole === null) return failure("atom.not_found");
+  const placeIds = new Set(places.map(p => p.id));
+  agentReads?.record(asker);
+  return await shownTo(kernel, asker, whole, 200, placeIds);
 }
 
 /**
@@ -100,6 +135,7 @@ async function listed(page: PageAs, kernel: KernelReader, asker: Asker, top: Id 
   };
   const atoms: unknown[] = [];
   const admin: { known?: boolean } = {};
+  const placeIds = await resolvePlaceIdsForPaths(kernel, asker, page.atoms.map(a => a.path));
   // AG3, MC8: `settings/sign-in` is in no list of an agent's.
   const signIn = asker.agent === undefined ? null : await kernel.placeByUrn("settings/sign-in");
   for (let i = 0; i < page.atoms.length; i++) {
@@ -107,7 +143,12 @@ async function listed(page: PageAs, kernel: KernelReader, asker: Asker, top: Id 
     if ((await hidden.ofLists(atom)) || !(await listable(atom))) continue;
     if (signIn !== null && atom.path.includes(signIn.id)) continue;
     const whole = page.held![i] && (scope === undefined || (await within(kernel, scope, "atom.get", atom, bound)));
-    atoms.push(whole ? await seenBy(kernel, asker, atom, admin) : { id: atom.id, name: atom.name, type: atom.type });
+    if (whole) {
+      const seen = await seenBy(kernel, asker, atom, admin);
+      atoms.push(placeIds === null ? seen : fromItsPlace(seen, placeIds, scope?.exact === true));
+    } else {
+      atoms.push({ id: atom.id, name: atom.name, type: atom.type });
+    }
   }
   agentReads?.record(asker);
   return answer({ atoms, next: page.next });
@@ -196,6 +237,12 @@ async function children(kernel: KernelReader, asker: Asker, id: Id, req: Request
 async function roots(kernel: KernelReader, asker: Asker, req: Request, agentReads?: AgentReads): Promise<Response> {
   const mode = fieldsOf(req);
   if (mode === "invalid") return failure("input.invalid");
+  if (isPlaceScoped(asker)) {
+    const places = await placesOf(kernel, asker);
+    const page = paginatePlaces(places, pageOf(req));
+    agentReads?.record(asker);
+    return answer({ atoms: page.places.map(placeItemOf), next: page.next });
+  }
   if (mode === "light") {
     return await listedLight(await kernel.childrenAsLight(asker.user, "atom.list", null, pageOf(req), "atom.get"), kernel, asker, null, agentReads);
   }

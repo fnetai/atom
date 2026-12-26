@@ -3,9 +3,9 @@
 // sibling LV change-record follower for `atom://<id>` resource subscriptions.
 
 import { shownToAgent } from "../agents/held";
+import { isPlaceScoped, paginatePlaces } from "../places";
 import { readHeldCallForAgent } from "../agents/held-answer";
 import type { AgentReads } from "../agents/reads";
-import { seenBy } from "../agents/seen";
 import type { Server } from "bun";
 import { randomBytes } from "node:crypto";
 import { AtomError, PAGE, type Change, type ErrorCode, type Id } from "../../../contract/model";
@@ -44,7 +44,9 @@ import { McpRate } from "./rate";
 import {
   callTool,
   JsonRpcError,
+  mcpPlacesOf,
   readableForMcp,
+  seenForMcp,
   shapeListedPage,
   SIGN_IN_SETTINGS_URN,
   toolsForScope,
@@ -1077,14 +1079,20 @@ export function openMcp(options: McpOptions): McpHub {
 
     let listed: { atoms: Array<{ id: Id; name: string; type: string }>; next: string | null };
     try {
-      listed = await kernel.reading(async tx =>
-        await shapeListedPage(
-          await tx.childrenAs(session.asker.user, "atom.list", null, { limit: PAGE, ...(cursor !== undefined ? { after: cursor } : {}) }, "atom.get"),
-          tx,
-          session.asker,
-          null,
-        ),
-      );
+      const pageReq = { limit: PAGE, ...(cursor !== undefined ? { after: cursor } : {}) };
+      listed = isPlaceScoped(session.asker)
+        ? await kernel.reading(async tx => {
+            const page = paginatePlaces(await mcpPlacesOf(tx, session.asker), pageReq);
+            return { atoms: page.places, next: page.next };
+          })
+        : await kernel.reading(async tx =>
+            await shapeListedPage(
+              await tx.childrenAs(session.asker.user, "atom.list", null, pageReq, "atom.get"),
+              tx,
+              session.asker,
+              null,
+            ),
+          );
     } catch (error) {
       if (error instanceof AtomError && error.code === "page.invalid") {
         throw new JsonRpcError(-32602, "invalid pagination cursor");
@@ -1125,7 +1133,7 @@ export function openMcp(options: McpOptions): McpHub {
     // AG12: the agent in `*_via`, as the one who asks may know it.
     const atom = await kernel.reading(async tx => {
       const found = await readableForMcp(tx, session.asker, id);
-      return found === null ? null : await seenBy(tx, session.asker, found);
+      return found === null ? null : await seenForMcp(tx, session.asker, found);
     });
     if (atom === null) {
       // MC6, W3: JSON-RPC -32002 alike for missing, secret, hidden, or unreadable atoms.

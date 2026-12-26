@@ -269,8 +269,10 @@ describe("server: tokens for programs", () => {
     expect(children.body.atoms.map((a: { name: string }) => a.name)).toEqual(["page"]);
     const subtree = await ask("GET", `/api/v1/atoms/${ids.project}/subtree`, { token });
     expect(subtree.body.atoms.map((a: { name: string }) => a.name).sort()).toEqual(["by the build", "page", "project"]);
-    // The roots it may list: none lies within the project.
-    expect((await ask("GET", "/api/v1/roots", { token })).body.atoms).toEqual([]);
+    // The roots it may list: its maximal readable place alone, without reading store roots.
+    expect((await ask("GET", "/api/v1/roots", { token })).body.atoms).toEqual([
+      { id: ids.project, name: "project", type: "atom.folder", path: [ids.project], place: true },
+    ]);
     expect((await ask("DELETE", `/api/v1/atoms/${made.body.id}`, { token })).status).toBe(200);
   });
 

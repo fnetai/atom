@@ -327,7 +327,7 @@ The list grows (not permitted, a type that refuses its atom). A name, once given
 
 ## The command line
 
-The `avioos` command (`src/cli/`, DI1) has failures of its own that are not in the `Model`'s `ErrorCode`. On a failure nothing is written to standard output, the failure's name is written to standard error (as `{ "error": <name>, ... }` with `--json`), and the command exits `1` (`2` for `input.invalid`):
+The `avioos` command (`src/cli/`, DI1) has failures of its own that are not in the `Model`'s `ErrorCode`. On a failure nothing is written to standard output, the failure's name is written to standard error (as `{ "error": <name>, ... }` with `--json`), and the command exits `1` (`2` for `input.invalid`, including an ambiguous place name `"ambiguous root path; address by id"` on `avioos get` / `ls`, matching `GET /api/v1/roots/:name` and MCP file tools):
 
 | Name | When | Rule |
 | --- | --- | --- |

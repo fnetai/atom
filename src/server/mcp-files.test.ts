@@ -299,9 +299,27 @@ describe("server: MCP file tools (FL11, FL12, FL18)", () => {
         revision: 1,
       });
 
-      // 2. Outside `Work`: default root (My Atoms), Personal by path/id, diary by path/id — ZERO data, ZERO counts (`atom.not_found` alike).
+      // 2. Default root (`tree {}` and `grep { pattern }`) for a place-scoped agent shows only `Work` — never `My Atoms` or `Personal`.
+      const defaultTree = await env.callTool(agent.token, sid, "tree", {});
+      expect(defaultTree.status).toBe(200);
+      expect(defaultTree.body.result.isError).toBe(false);
+      expect(defaultTree.body.result.structuredContent.trusted.root_id).toBeUndefined();
+      expect(JSON.stringify(defaultTree.body.result.structuredContent)).not.toContain("Personal");
+      expect(JSON.stringify(defaultTree.body.result.structuredContent)).not.toContain("diary");
+      const defaultNodes = defaultTree.body.result.structuredContent.untrusted_data.nodes as Array<{ id: Id; place?: boolean }>;
+      expect(defaultNodes[0]).toMatchObject({ id: work.id, place: true });
+
+      const defaultGrep = await env.callTool(agent.token, sid, "grep", { pattern: "needle" });
+      expect(defaultGrep.status).toBe(200);
+      expect(defaultGrep.body.result.isError).toBe(false);
+      expect(defaultGrep.body.result.structuredContent.untrusted_data.matches).toMatchObject([
+        { path: "/Work/Specs/api.txt" },
+      ]);
+      expect(JSON.stringify(defaultGrep.body.result.structuredContent)).not.toContain("Personal");
+      expect(JSON.stringify(defaultGrep.body.result.structuredContent)).not.toContain("diary");
+
+      // 3. Outside `Work`: My Atoms by id, Personal by path/id, diary by path/id — ZERO data, ZERO counts (`atom.not_found` alike).
       const outsideSpecs: Array<[string, Record<string, unknown>]> = [
-        ["tree", {}],
         ["tree", { id: env.aliceDir }],
         ["tree", { id: personal.id }],
         ["tree", { path: "Personal" }],
@@ -309,7 +327,6 @@ describe("server: MCP file tools (FL11, FL12, FL18)", () => {
         ["file_read", { id: diaryFile.body.id }],
         ["file_read", { path: "Personal/diary.md" }],
         ["file_read", { path: "/Personal/diary.md" }],
-        ["grep", { pattern: "needle" }],
         ["grep", { pattern: "needle", id: personal.id }],
         ["grep", { pattern: "needle", path: "/Personal" }],
         ["file_write", { path: "Personal/pwn.md", text: "nope" }],

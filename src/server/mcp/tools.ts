@@ -48,6 +48,7 @@ import { readHeldCallForAgent } from "../agents/held-answer";
 import { matchesHold } from "../agents/holds";
 import type { AgentReads } from "../agents/reads";
 import { type Seen, seenBy } from "../agents/seen";
+import { fromItsPlace, isPlaceScoped, paginatePlaces, placeItemOf, placesOf, placesOnPaths, type PlaceRecord } from "../places";
 import { assertNoProtectedDescendants, isBlockedTargetOnly, isForbiddenMcpType, isInBlockedSubtree, isSignInSettingsAtom, refuseCreate, refuseMove, refuseRemove, refuseUpdate, SIGN_IN_SETTINGS_URN } from "./bans";
 import { FILE_TOOLS, handleFileRead, handleFileWrite, handleGrep, handleTree } from "./files";
 import {
@@ -149,7 +150,7 @@ export const ALL_TOOLS: readonly McpToolDefinition[] = Object.freeze([
   },
   {
     name: "atom_list_roots",
-    description: "List root Atom records visible to this token, paginated.",
+    description: "List root Atom records visible to this token, paginated. For a token limited to places, answers those places with path [id] and place: true; file tools reach a place by / and its name, or by its id when two places share the name or it holds /.",
     inputSchema: {
       type: "object",
       properties: {
@@ -335,7 +336,7 @@ export function toolsForScope(scope: Scope, isAgent = false): readonly McpToolDe
       case "atom_get":
         return hasGet;
       case "atom_list_roots":
-        return hasList;
+        return hasList || (scope.atoms !== null && hasGet);
       case "atom_list_children":
         return hasGet && hasList;
       case "atom_create":
@@ -423,6 +424,35 @@ export async function readableForMcp(kernel: KernelReader, asker: Asker, id: Id)
   return found;
 }
 
+/** Resolves the readable maximal places for a place-scoped MCP caller, enforcing `settings/sign-in` (MC8). */
+export async function mcpPlacesOf(tx: KernelReader, asker: Asker): Promise<PlaceRecord[]> {
+  const signInId = (await tx.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null;
+  return await placesOf(tx, asker, atom => signInId !== null && (atom.id === signInId || atom.path.includes(signInId)));
+}
+
+/** Resolves only the readable `scope.atoms` entries along `paths` for MCP, enforcing `settings/sign-in` (MC8). */
+export async function mcpPlacesOnPaths(
+  tx: KernelReader,
+  asker: Asker,
+  paths: readonly (readonly Id[])[],
+): Promise<ReadonlySet<Id>> {
+  const signInId = (await tx.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null;
+  return await placesOnPaths(tx, asker, paths, atom => signInId !== null && (atom.id === signInId || atom.path.includes(signInId)));
+}
+
+/** AG12 + place clipping: clips ancestor IDs above the caller's places when `scope.atoms !== null`. */
+export async function seenForMcp(
+  tx: KernelReader,
+  asker: Asker,
+  atom: Atom,
+  placeIds?: ReadonlySet<Id> | null,
+): Promise<Seen> {
+  const seen = await seenBy(tx, asker, atom);
+  if (!isPlaceScoped(asker)) return seen;
+  const ids = placeIds === undefined ? await mcpPlacesOnPaths(tx, asker, [atom.path]) : placeIds;
+  return ids === null ? seen : fromItsPlace(seen, ids, asker.scope?.exact === true);
+}
+
 /**
  * Shared W7 + A33 + W14 + MC8 page shaping for `atom_list_roots`, `atom_list_children`, and `resources/list`.
  * Never leaks secret-folder contents or `settings/sign-in`, and trims `atom.list`-only items to `{ id, name, type }`.
@@ -436,6 +466,7 @@ export async function shapeListedPage(
   const hidden = await out(kernel);
   const admin: { known?: boolean } = {};
   const signInId = (await kernel.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null;
+  const placeIds = isPlaceScoped(asker) ? await mcpPlacesOnPaths(kernel, asker, page.atoms.map(a => a.path)) : null;
   const scope = asker.scope;
   const lists = new Map<Id, boolean>();
   const bound = new Map<Id, boolean>();
@@ -455,7 +486,12 @@ export async function shapeListedPage(
     if (signInId !== null && (atom.id === signInId || atom.path.includes(signInId))) continue;
     const whole = page.held![i] && (scope === undefined || (await within(kernel, scope, "atom.get", atom, bound)));
     // AG12: the agent in `*_via`, as the one who asks may know it.
-    atoms.push(whole ? await seenBy(kernel, asker, atom, admin) : { id: atom.id, name: atom.name, type: atom.type });
+    if (whole) {
+      const seen = await seenBy(kernel, asker, atom, admin);
+      atoms.push(placeIds === null ? seen : fromItsPlace(seen, placeIds, scope?.exact === true));
+    } else {
+      atoms.push({ id: atom.id, name: atom.name, type: atom.type });
+    }
   }
   return { atoms, next: page.next };
 }
@@ -510,6 +546,9 @@ function mapDomainError(error: unknown): McpToolResult {
   if (error instanceof AtomError && (STATUS[error.code] ?? 500) < 500) {
     if (error.code === "permission.denied" && error.about !== undefined) {
       return toolDomainError("permission.denied", { permission: error.about });
+    }
+    if (error.code === "input.invalid" && error.about === "ambiguous root path; address by id") {
+      return toolDomainError("input.invalid", { hint: "ambiguous root path; address by id" });
     }
     if (STATUS[error.code] === 429) {
       return toolDomainError(error.code, { wait: waitSeconds(error.about) });
@@ -754,7 +793,7 @@ export async function callTool(
       // AG12: the agent in `*_via`, as the one who asks may know it.
       const atom = await kernel.reading(async tx => {
         const found = await readableForMcp(tx, asker, args.id as Id);
-        return found === null ? null : await seenBy(tx, asker, found);
+        return found === null ? null : await seenForMcp(tx, asker, found);
       });
       if (atom === null) return toolDomainError("atom.not_found");
       ctx.agentReads?.record(asker);
@@ -768,6 +807,18 @@ export async function callTool(
     if (name === "atom_list_roots") {
       assertOnlyKeys(args, ["limit", "after"]);
       const pageReq = parsePageArgs(args);
+      if (isPlaceScoped(asker)) {
+        const listed = await kernel.reading(async tx => {
+          const places = await mcpPlacesOf(tx, asker);
+          return paginatePlaces(places, pageReq);
+        });
+        ctx.agentReads?.record(asker);
+        const untrusted = frameListPayload(listed.places.map(placeItemOf), { next: listed.next }, LIST_LIMIT_BYTES);
+        return untrustedToolResult(
+          { tool: "atom_list_roots", count: untrusted.atoms.length, has_next: listed.next !== null },
+          untrusted,
+        );
+      }
       const listed = await kernel.reading(async tx =>
         await shapeListedPage(await tx.childrenAs(asker.user, "atom.list", null, pageReq, "atom.get"), tx, asker, null),
       );
@@ -858,7 +909,7 @@ export async function callTool(
         if (parent === null) throw new AtomError("atom.not_found");
         await refuseCreate(tx, parent, doc);
         const created = await createAtom(tx, asker, gateway, body, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits });
-        return isHeldNotice(created) ? created : await seenBy(tx, asker, created);
+        return isHeldNotice(created) ? created : await seenForMcp(tx, asker, created);
       }, askedBy(asker));
 
       if (isHeldNotice(res)) {
@@ -914,7 +965,7 @@ export async function callTool(
         if (target === null) throw new AtomError("atom.not_found");
         await refuseUpdate(tx, target, doc);
         const updated = await updateAtom(tx, asker, gateway, id, body, expecting, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits });
-        return isHeldNotice(updated) ? updated : await seenBy(tx, asker, updated);
+        return isHeldNotice(updated) ? updated : await seenForMcp(tx, asker, updated);
       }, askedBy(asker));
 
       if (isHeldNotice(res)) {
@@ -955,7 +1006,7 @@ export async function callTool(
         // MC8: refuse relocating any folder containing protected descendants.
         await assertNoProtectedDescendants(tx, target);
         const moved = await moveAtom(tx, asker, gateway, id, { parent_id: parentId }, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits });
-        return isHeldNotice(moved) ? moved : await seenBy(tx, asker, moved);
+        return isHeldNotice(moved) ? moved : await seenForMcp(tx, asker, moved);
       }, askedBy(asker));
 
       if (isHeldNotice(res)) {
@@ -1008,7 +1059,7 @@ export async function callTool(
             ...(requestedName !== undefined ? { name: requestedName } : {}),
           };
           const copied = await copyAtom(tx, asker, gateway, id, body, held, { now: held?.now ?? nowFn(), limits: ctx.agentTrailLimits }, { mcp: true });
-          return isHeldNotice(copied) ? copied : await seenBy(tx, asker, copied);
+          return isHeldNotice(copied) ? copied : await seenForMcp(tx, asker, copied);
         }, askedBy(asker)),
       );
 

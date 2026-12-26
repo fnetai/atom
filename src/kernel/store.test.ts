@@ -2358,6 +2358,113 @@ describe("kernel: store", () => {
         const got = await wtx.getMany([aChild.id]);
         expect(got.map(a => a.id)).toEqual([aChild.id]);
       });
+      // Multi-top `scanPlacesAs`: tops emitted first, counted in `limit`, depth below them, overlapping tops never duplicated.
+      expect(await kernel.scanPlacesAs(alice, [], { permission: "atom.get" })).toEqual({
+        places: [],
+        hasChildren: new Set(),
+        visited: 0,
+        truncated: false,
+      });
+      const multiBreadth = await kernel.scanPlacesAs(alice, [alpha.id, gamma.id], {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "breadth",
+        maxDepth: 1,
+        probeChildren: true,
+        excluding: [secret.id, hidden.id, listOnly.id],
+      });
+      expect(multiBreadth.places.map(p => p.id)).toEqual([alpha.id, gamma.id, aChild.id, aDeep.id, gammaVisible.id]);
+      expect(multiBreadth.hasChildren.has(alpha.id)).toBe(true);
+      expect(multiBreadth.hasChildren.has(gamma.id)).toBe(true);
+      expect(multiBreadth.hasChildren.has(aDeep.id)).toBe(true);
+      expect(multiBreadth.truncated).toBe(false);
+
+      const multiBreadthLimited = await kernel.scanPlacesAs(alice, [alpha.id, gamma.id], {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "breadth",
+        maxDepth: 1,
+        limit: 3,
+        excluding: [secret.id, hidden.id, listOnly.id],
+      });
+      expect(multiBreadthLimited.places.map(p => p.id)).toEqual([alpha.id, gamma.id, aChild.id]);
+      expect(multiBreadthLimited.truncated).toBe(true);
+
+      const overlapBreadth = await kernel.scanPlacesAs(alice, [aDeep.id, alpha.id], {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "breadth",
+        maxDepth: 2,
+        excluding: [secret.id, hidden.id, listOnly.id],
+      });
+      expect(new Set(overlapBreadth.places.map(p => p.id)).size).toBe(overlapBreadth.places.length);
+      expect(overlapBreadth.places.map(p => p.id)).toEqual([aDeep.id, alpha.id, aLeaf.id, aChild.id]);
+
+      const multiPath = await kernel.scanPlacesAs(alice, [alpha.id, gamma.id], {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "path",
+        excluding: [secret.id, hidden.id, listOnly.id],
+      });
+      expect(multiPath.places[0]!.id).toBe(alpha.id);
+      expect(new Set(multiPath.places.map(p => p.id)).size).toBe(multiPath.places.length);
+      expect(multiPath.places.map(p => p.id).sort()).toEqual([alpha.id, aChild.id, aDeep.id, aLeaf.id, gamma.id, gammaVisible.id].sort());
+      expect(multiPath.truncated).toBe(false);
+
+      const overlapPath = await kernel.scanPlacesAs(alice, [aDeep.id, alpha.id], {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "path",
+        excluding: [secret.id, hidden.id, listOnly.id],
+      });
+      expect(new Set(overlapPath.places.map(p => p.id)).size).toBe(overlapPath.places.length);
+      expect(overlapPath.places.map(p => p.id).sort()).toEqual([alpha.id, aChild.id, aDeep.id, aLeaf.id].sort());
+
+      const multiPathLimited = await kernel.scanPlacesAs(alice, [alpha.id, gamma.id], {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "path",
+        limit: 5,
+        excluding: [secret.id, hidden.id, listOnly.id],
+      });
+      expect(multiPathLimited.places.length).toBe(5);
+      expect(multiPathLimited.truncated).toBe(true);
+
+      // Path-mode visit-budget boundary (#309): when the last top consumes maxVisited, truncated is true.
+      const exactBudgetScan = await kernel.scanPlacesAs(alice, [alpha.id, gamma.id], {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "path",
+        maxVisited: 5,
+        excluding: [secret.id, hidden.id, listOnly.id],
+      });
+      expect(exactBudgetScan.visited).toBe(5);
+      expect(exactBudgetScan.truncated).toBe(true);
+      const belowBudgetScan = await kernel.scanPlacesAs(alice, [gamma.id], {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "path",
+        maxVisited: 1,
+        excluding: [secret.id, hidden.id, listOnly.id],
+      });
+      expect(belowBudgetScan.truncated).toBe(true);
+
+      // Overlapping tops in breadth order: parent reports hasChildren when its only visible child is also a top.
+      const overlapParentOnly = await kernel.transaction(async tx => {
+        const p = await tx.create({ parent_id: root.id, doc: { name: "only-parent", type: "atom.folder" } });
+        const c = await tx.create({ parent_id: p.id, doc: { name: "only-child", type: "atom.folder" } });
+        return { p, c };
+      });
+      const overlapHasChild = await kernel.scanPlacesAs(alice, [overlapParentOnly.p.id, overlapParentOnly.c.id], {
+        permission: "atom.list",
+        alsoPermission: "atom.get",
+        order: "breadth",
+        maxDepth: 1,
+        probeChildren: true,
+        excluding: [secret.id, hidden.id, listOnly.id],
+      });
+      expect(overlapHasChild.hasChildren.has(overlapParentOnly.p.id)).toBe(true);
+
       const sparse = new Array<string>(2);
       sparse[0] = aChild.id;
       expect(await codeOf(() => kernel.getMany(sparse))).toBe("input.invalid");

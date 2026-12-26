@@ -1715,3 +1715,141 @@ describe("PT12: CLI stop, profile remove, and uninstall crash-leftover recovery"
     }
   }, 25_000);
 });
+
+describe("DI8: CLI walkPath for place-scoped keys (#309)", () => {
+  test("reads all pages when place: true, refuses duplicate names, and stops on first hit for plain roots", async () => {
+    const { home, env } = freshHome("walk-places");
+    const privDir = join(home, "p");
+    mkdirSync(privDir, { mode: 0o700 });
+    chmodSync(privDir, 0o700);
+    const sock = join(privDir, "a.sock");
+    const tokenFile = join(home, "tok");
+    writeFileSync(tokenFile, "atom_walk_test_token_123456789012345678901234567890\n", { mode: 0o600 });
+
+    let mode: "places" | "plain" = "places";
+    let rootsRequests = 0;
+    const srv = Bun.serve({
+      unix: sock,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/api/v1/roots") {
+          rootsRequests++;
+          const after = url.searchParams.get("after");
+          if (mode === "places") {
+            if (after === null) {
+              return Response.json({
+                atoms: [
+                  { id: "p-alpha", name: "Alpha", type: "atom.folder", path: ["p-alpha"], place: true },
+                  { id: "p-beta-1", name: "Beta", type: "atom.folder", path: ["p-beta-1"], place: true },
+                ],
+                next: "page-2",
+              });
+            }
+            return Response.json({
+              atoms: [{ id: "p-beta-2", name: "Beta", type: "atom.folder", path: ["p-beta-2"], place: true }],
+              next: null,
+            });
+          }
+          if (after === null) {
+            return Response.json({
+              atoms: [{ id: "r-alpha", name: "Alpha", type: "atom.folder", parent_id: null, path: ["r-alpha"] }],
+              next: "page-2",
+            });
+          }
+          return Response.json({
+            atoms: [{ id: "r-alpha-2", name: "Alpha", type: "atom.folder", parent_id: null, path: ["r-alpha-2"] }],
+            next: null,
+          });
+        }
+        if (url.pathname === "/api/v1/atoms/p-alpha/children") {
+          return Response.json({
+            atoms: [{ id: "c-note", name: "note.md", type: "atom.file.markdown", parent_id: "p-alpha", path: ["p-alpha", "c-note"] }],
+            next: null,
+          });
+        }
+        if (url.pathname === "/api/v1/atoms/c-note") {
+          return Response.json({
+            id: "c-note",
+            name: "note.md",
+            type: "atom.file.markdown",
+            parent_id: "p-alpha",
+            path: ["p-alpha", "c-note"],
+            doc: { name: "note.md", type: "atom.file.markdown", text: "hi" },
+            config: null,
+            urn: null,
+            revision: 1,
+            system: false,
+            created_at: "2026-01-01T00:00:00.000Z",
+            updated_at: "2026-01-01T00:00:00.000Z",
+            created_by: null,
+            updated_by: null,
+          });
+        }
+        if (url.pathname === "/api/v1/atoms/r-alpha") {
+          return Response.json({
+            id: "r-alpha",
+            name: "Alpha",
+            type: "atom.folder",
+            parent_id: null,
+            path: ["r-alpha"],
+            doc: { name: "Alpha", type: "atom.folder" },
+            config: null,
+            urn: null,
+            revision: 1,
+            system: false,
+            created_at: "2026-01-01T00:00:00.000Z",
+            updated_at: "2026-01-01T00:00:00.000Z",
+            created_by: null,
+            updated_by: null,
+          });
+        }
+        return Response.json({ error: "atom.not_found" }, { status: 404 });
+      },
+    });
+    const ctx: DispatchContext = {
+      env,
+      platform: "darwin",
+      uid: process.getuid?.() ?? 501,
+      execPath: "/Users/example/.local/bin/avioos",
+      version: { version: "1.0.0", channel: "stable", commit: "abcdef1" },
+      runner: mockRunner().runner,
+      isPortFree: async () => true,
+    };
+    try {
+      expect((await dispatch(["profile", "add", "p", `unix:${sock}`, "--token-file", tokenFile, "--json"], ctx)).exitCode).toBe(EXIT_OK);
+
+      // 1. Valid path through place
+      const ok = await dispatch(["--profile", "p", "get", "Alpha/note.md", "--json"], ctx);
+      expect(ok.exitCode).toBe(EXIT_OK);
+      expect(JSON.parse(ok.stdout).id).toBe("c-note");
+
+      // 2. Unknown path through places
+      const missing = await dispatch(["--profile", "p", "get", "Missing/note.md", "--json"], ctx);
+      expect(missing.exitCode).toBe(EXIT_FAIL);
+      expect(JSON.parse(missing.stderr).error).toBe("atom.not_found");
+
+      // 3. Duplicate place name across pages (with child segment)
+      const dupPath = await dispatch(["--profile", "p", "get", "Beta/note.md", "--json"], ctx);
+      expect(dupPath.exitCode).toBe(EXIT_USAGE);
+      const dupBody = JSON.parse(dupPath.stderr);
+      expect(dupBody.error).toBe("input.invalid");
+      expect(dupBody.message).toContain("ambiguous root path; address by id");
+
+      // 4. Single-segment ambiguous place name surfaces input.invalid instead of 404
+      const dupSingle = await dispatch(["--profile", "p", "get", "Beta", "--json"], ctx);
+      expect(dupSingle.exitCode).toBe(EXIT_USAGE);
+      const dupSingleBody = JSON.parse(dupSingle.stderr);
+      expect(dupSingleBody.error).toBe("input.invalid");
+      expect(dupSingleBody.message).toContain("ambiguous root path; address by id");
+
+      // 5. Plain roots (no place: true): stop at first hit without fetching page 2
+      mode = "plain";
+      rootsRequests = 0;
+      const plain = await dispatch(["--profile", "p", "get", "Alpha", "--json"], ctx);
+      expect(plain.exitCode).toBe(EXIT_OK);
+      expect(rootsRequests).toBe(1);
+    } finally {
+      srv.stop(true);
+    }
+  });
+});
