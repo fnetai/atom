@@ -239,7 +239,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
             <div ref={boxRef} class="app-frame-box" />
           )
         ) : state.kind === "waiting" ? (
-          <Waiting />
+          <Waiting immediate />
         ) : state.kind === "unconsented" && state.atom.id === atom.id ? (
           <div class="explorer-unconsented" role="status">
             <p class="explorer-unconsented-text">{`${asWords(state.app.name)} opens “${plainShown(nameOf(state.atom))}”.`}</p>
@@ -258,9 +258,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
           <Pane id={`phone:info:${atom.id}`} label={nameOf(atom)} main print class="atoms-stack">
             <Inspector key={atom.id} atom={atom} path={atomPath} stacked note="No app opens this type." hideOpen />
           </Pane>
-        ) : (
-          <Waiting />
-        )}
+        ) : null}
       </div>
       {!editing ? (
         <nav class="phone-read-bar" aria-label="Adjacent items">

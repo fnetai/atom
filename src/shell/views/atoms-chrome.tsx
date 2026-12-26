@@ -93,7 +93,11 @@ export function AtomsBanners() {
           {notice.value.text}
         </Banner>
       ) : null}
-      {changingActionsWaiting.value ? <Waiting /> : null}
+      {changingActionsWaiting.value && actionDialog.value === null && sheetOpen.value === null ? (
+        <div class="actions-waiting-overlay">
+          <Waiting immediate />
+        </div>
+      ) : null}
       <MovedBanner />
       <LiveBanner />
     </>

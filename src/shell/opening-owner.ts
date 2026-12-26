@@ -110,6 +110,8 @@ export type OpeningEffect =
 
 export const OPENING_REST_MS = 60;
 export const OPENING_WAIT_MS = 100;
+/** Delay before hiding another file's drawn frame and showing the waiting sign (UX11). */
+export const OPENING_SWAP_WAIT_MS = 250;
 
 const IDLE_PANE: OpeningPaneState = { kind: "idle" };
 
@@ -200,7 +202,7 @@ function setTimer(ctx: Context, which: "rest" | "wait", seq: number | null, ms?:
 }
 
 function emitSettled(ctx: Context, active: ActiveOpening, outcome: SettleOutcome, message?: string): void {
-  if (active.kind !== "walk" && active.kind !== "explicit-mode" && active.kind !== "open-in") return;
+  if (active.kind !== "walk" && active.kind !== "explicit-mode" && active.kind !== "open-in" && active.kind !== "reopen") return;
   if (message !== undefined) {
     ctx.effects.push({ type: "settled", kind: active.kind, seq: active.seq, atomId: active.atomId, outcome, message });
   } else {
@@ -230,14 +232,27 @@ function endStaleFrame(ctx: Context, frame: string): void {
   ctx.effects.push({ type: "end-frame", frame, reason: "stale" });
 }
 
-function emitStartOpen(ctx: Context, active: ActiveOpening, appId: string): void {
-  const needsWait =
+function needsWaitTimer(state: OpeningState, active: ActiveOpening): boolean {
+  return (
     (active.kind === "walk" || active.kind === "explicit-mode") &&
-    ctx.state.drawn?.atomId !== active.atomId &&
-    !(active.kind === "walk" && ctx.state.pane.kind === "unconsented" && ctx.state.pane.atomId === active.atomId);
-  if (needsWait) {
-    setTimer(ctx, "wait", active.seq, OPENING_WAIT_MS);
-  }
+    state.drawn?.atomId !== active.atomId &&
+    !(active.kind === "walk" && state.pane.kind === "unconsented" && state.pane.atomId === active.atomId)
+  );
+}
+
+function waitDelayFor(state: OpeningState, active: ActiveOpening): number {
+  return state.drawn !== null && state.drawn.atomId !== active.atomId ? OPENING_SWAP_WAIT_MS : OPENING_WAIT_MS;
+}
+
+function ensureWaitTimer(ctx: Context, active: ActiveOpening): void {
+  if (!needsWaitTimer(ctx.state, active)) return;
+  if (ctx.state.waitTimerSeq === active.seq) return;
+  if (ctx.state.pane.kind === "waiting" && ctx.state.pane.atomId === active.atomId) return;
+  setTimer(ctx, "wait", active.seq, waitDelayFor(ctx.state, active));
+}
+
+function emitStartOpen(ctx: Context, active: ActiveOpening, appId: string): void {
+  ensureWaitTimer(ctx, active);
   ctx.effects.push({
     type: "start-open",
     seq: active.seq,
@@ -264,6 +279,7 @@ function startOpening(
   if (phase === "rest") {
     setTimer(ctx, "rest", seq, OPENING_REST_MS);
   } else if (phase === "apps") {
+    ensureWaitTimer(ctx, active);
     ctx.effects.push({ type: "lookup-apps", seq, atomId });
   } else {
     emitStartOpen(ctx, active, appId!);
@@ -273,7 +289,7 @@ function startOpening(
 function replayHeldWalk(ctx: Context, afterRefuse = false): void {
   const { state } = ctx;
   const held = state.heldWalk;
-  if (held === null) return;
+  if (held === null || state.current !== null) return;
   state.heldWalk = null;
   if (!state.signedIn || !state.showingContent) return;
   if (state.chosenAtomId !== held.atomId) return;
@@ -282,7 +298,6 @@ function replayHeldWalk(ctx: Context, afterRefuse = false): void {
     ? isPaneSettledFor(state.pane, held.atomId) && state.pane.kind !== "unconsented"
     : isPaneSettledFor(state.pane, held.atomId);
   if (blockedByPane) return;
-  if (state.current !== null) return;
   if (state.drawn !== null && state.drawn.embedded && state.drawn.atomId === held.atomId) {
     setPane(ctx, { kind: "app", atomId: held.atomId, appId: state.drawn.appId });
     return;
@@ -389,6 +404,7 @@ function onRequestWalk(ctx: Context, event: Extract<OpeningEvent, { type: "reque
     if (event.immediate && active.phase === "rest") {
       setTimer(ctx, "rest", null);
       active.phase = "apps";
+      ensureWaitTimer(ctx, active);
       ctx.effects.push({ type: "lookup-apps", seq: active.seq, atomId: event.atomId });
     }
     return;
@@ -417,13 +433,17 @@ function onRequestExplicitMode(ctx: Context, event: Extract<OpeningEvent, { type
 function onRequestOpenIn(ctx: Context, event: Extract<OpeningEvent, { type: "request-open-in" }>): void {
   const { state } = ctx;
   if (!state.signedIn) return;
-  state.standingAskAtomId = null;
+  // Keep `standingAskAtomId` when retrying Allow for the same atom so a failed Allow leaves the
+  // question standing and holds automatic walks behind it until Allow succeeds or the question ends.
+  if (state.standingAskAtomId !== event.atomId) {
+    state.standingAskAtomId = null;
+  }
   const active = state.current;
   const replacesChosenView =
     state.showingContent &&
     state.chosenAtomId !== null &&
     active !== null &&
-    (active.kind === "walk" || active.kind === "explicit-mode") &&
+    (active.kind === "walk" || active.kind === "explicit-mode" || (active.kind === "reopen" && state.drawn === null)) &&
     active.atomId === state.chosenAtomId;
   if (replacesChosenView) {
     state.heldWalk = { atomId: state.chosenAtomId!, immediate: true };
@@ -439,10 +459,21 @@ function onRequestReopen(ctx: Context, event: Extract<OpeningEvent, { type: "req
   if (!state.signedIn) return;
   if (state.drawn !== null && !state.drawn.embedded && state.drawn.appId === event.appId && state.drawn.atomId === event.atomId) return;
   state.standingAskAtomId = null;
-  state.heldWalk = null;
+  const active = state.current;
+  const replacesChosenView =
+    state.drawn === null &&
+    state.showingContent &&
+    state.chosenAtomId !== null &&
+    active !== null &&
+    (active.kind === "walk" || active.kind === "explicit-mode") &&
+    active.atomId === state.chosenAtomId;
+  if (replacesChosenView) {
+    state.heldWalk = { atomId: state.chosenAtomId!, immediate: true };
+  } else if (state.heldWalk !== null && state.heldWalk.atomId !== state.chosenAtomId) {
+    state.heldWalk = null;
+  }
   clearCurrent(ctx);
-  closeDrawn(ctx, "closed");
-  clearContentPane(ctx);
+  // UX11: leave the drawn frame and pane in place until the reopen has a frame to draw.
   startOpening(ctx, "reopen", event.atomId, event.appId, "read", false, "apps");
 }
 
@@ -477,6 +508,7 @@ function onRestTimerFired(ctx: Context, event: Extract<OpeningEvent, { type: "re
     return;
   }
   active.phase = "apps";
+  ensureWaitTimer(ctx, active);
   ctx.effects.push({ type: "lookup-apps", seq: event.seq, atomId: active.atomId });
 }
 
@@ -508,6 +540,11 @@ function onAppsAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "apps
     clearCurrent(ctx, false);
     if (active.kind === "reopen") {
       clearWaitingPane(ctx);
+      emitSettled(ctx, active, "no-app");
+      if (state.drawn === null && state.showingContent) {
+        state.chosenAtomId = active.atomId;
+        startOpening(ctx, "walk", active.atomId, null, "read", true, "apps");
+      }
       return;
     }
     if (state.drawn !== null && state.drawn.embedded) {
@@ -592,7 +629,7 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
 
   if (outcome.kind === "stale") {
     emitSettled(ctx, active, "replaced");
-    if (active.kind === "open-in") {
+    if (active.kind === "open-in" || (active.kind === "reopen" && state.drawn === null)) {
       replayHeldWalk(ctx);
     }
     if (state.current === null) {
@@ -618,6 +655,10 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
       return;
     }
     emitSettled(ctx, active, settledOutcome, message);
+    if (state.standingAskAtomId === active.atomId) {
+      // A failed Allow leaves the consent question standing; keep heldWalk waiting for Don't allow.
+      return;
+    }
     const held = state.heldWalk;
     const canReplay =
       held !== null &&
@@ -637,6 +678,20 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
 
   if (active.kind === "reopen") {
     clearWaitingPane(ctx);
+    if (outcome.kind === "unconsented") {
+      state.standingAskAtomId = active.atomId;
+      if (state.drawn === null && state.showingContent) {
+        state.chosenAtomId = active.atomId;
+        state.heldWalk = { atomId: active.atomId, immediate: true };
+      }
+      emitSettled(ctx, active, "asked");
+      return;
+    }
+    emitSettled(ctx, active, "failed", message);
+    if (state.drawn === null && state.showingContent) {
+      state.chosenAtomId = active.atomId;
+      startOpening(ctx, "walk", active.atomId, null, "read", true, "apps");
+    }
     return;
   }
 
@@ -706,15 +761,8 @@ function onDrawnClosed(ctx: Context): void {
     state.heldWalk = { atomId: drawn.atomId, immediate: true };
   }
   const active = state.current;
-  const needsWait =
-    active !== null &&
-    (active.kind === "walk" || active.kind === "explicit-mode") &&
-    active.phase === "open" &&
-    state.waitTimerSeq === null &&
-    state.pane.kind !== "waiting" &&
-    !(active.kind === "walk" && state.pane.kind === "unconsented" && state.pane.atomId === active.atomId);
-  if (needsWait) {
-    setTimer(ctx, "wait", active.seq, OPENING_WAIT_MS);
+  if (active !== null && (active.phase === "apps" || active.phase === "open")) {
+    ensureWaitTimer(ctx, active);
   }
 }
 

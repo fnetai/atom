@@ -9,7 +9,8 @@ import { api } from "./api";
 export { announce, announced, asShown, binToast, movedBanner, plainShown, sheetOpen };
 import { DIRECTORY, SEED_ROOTS, isFolder, readable } from "./kinds";
 import { onLiveNotice } from "./live";
-import { CHUNK_FAILED_MESSAGE, classifyChunkFailure, updateReloadNeeded } from "./stale-build";
+import { classifyChunkFailure, updateReloadNeeded } from "./stale-build";
+const ACTIONS_FAILED_MESSAGE = "Something didn’t load. Try again.";
 import { me, type AtomSeen } from "./state";
 import { said } from "./words";
 
@@ -165,20 +166,27 @@ let actionsLoaded: ChangingActionsModule | null = null;
 let actionsPromise: Promise<ChangingActionsModule> | null = null;
 let prefetchScheduled = false;
 let activeWaiters = 0;
+let signOutGen = 0;
+
+/** Monotonic counter incremented on every sign-out / user switch. */
+export function changingSignOutGen(): number {
+  return signOutGen;
+}
 
 function ensureActionsPromise(loader: () => Promise<ChangingActionsModule> = () => import("./changing-actions")): Promise<ChangingActionsModule> {
   if (actionsLoaded !== null) return Promise.resolve(actionsLoaded);
   if (actionsPromise === null) {
-    actionsPromise = loader().then(
+    const created = loader().then(
       mod => {
         actionsLoaded = mod;
         return mod;
       },
       err => {
-        actionsPromise = null;
+        if (actionsPromise === created) actionsPromise = null;
         throw err;
       },
     );
+    actionsPromise = created;
   }
   return actionsPromise;
 }
@@ -186,10 +194,17 @@ function ensureActionsPromise(loader: () => Promise<ChangingActionsModule> = () 
 /** Loads `changing-actions.ts`, showing the waiting sign after 100 ms for user actions and classifying failures via SH22. */
 export async function loadChangingActions(opts?: {
   silent?: boolean;
+  who?: string | null;
+  signOutGen?: number;
   loader?: () => Promise<ChangingActionsModule>;
   classify?: typeof classifyChunkFailure;
 }): Promise<ChangingActionsLoadResult> {
-  if (actionsLoaded !== null) return actionsLoaded;
+  const pressWho = opts?.who !== undefined ? opts.who : (me.value?.id ?? null);
+  const pressGen = opts?.signOutGen !== undefined ? opts.signOutGen : signOutGen;
+  const stillSame = (): boolean => pressGen === signOutGen && (me.value?.id ?? null) === pressWho;
+  if (actionsLoaded !== null) {
+    return stillSame() ? actionsLoaded : { signedOut: true };
+  }
   const silent = opts?.silent === true;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let counted = false;
@@ -198,24 +213,27 @@ export async function loadChangingActions(opts?: {
     counted = true;
     timer = setTimeout(() => {
       timer = null;
-      if (activeWaiters > 0) changingActionsWaiting.value = true;
+      if (activeWaiters > 0 && pressGen === signOutGen) changingActionsWaiting.value = true;
     }, 100);
   }
   try {
-    return await ensureActionsPromise(opts?.loader);
+    const mod = await ensureActionsPromise(opts?.loader);
+    return stillSame() ? mod : { signedOut: true };
   } catch {
-    if (silent) return { failed: { text: CHUNK_FAILED_MESSAGE, retry: true } };
+    if (!stillSame()) return { signedOut: true };
+    if (silent) return { failed: { text: ACTIONS_FAILED_MESSAGE, retry: true } };
     const kind = await (opts?.classify ?? classifyChunkFailure)();
+    if (!stillSame()) return { signedOut: true };
     if (kind === "updated") {
       updateReloadNeeded.value = true;
       return { updated: true };
     }
     if (kind === "signed_out") return { signedOut: true };
     if (kind === "offline") return { failed: { text: said("network.failed"), retry: true } };
-    return { failed: { text: CHUNK_FAILED_MESSAGE, retry: true } };
+    return { failed: { text: ACTIONS_FAILED_MESSAGE, retry: true } };
   } finally {
     if (timer !== null) clearTimeout(timer);
-    if (counted) {
+    if (counted && pressGen === signOutGen) {
       activeWaiters = Math.max(0, activeWaiters - 1);
       if (activeWaiters === 0) changingActionsWaiting.value = false;
     }
@@ -312,6 +330,8 @@ export const marked = signal<string | null>(null);
 
 /** Forgets all of the changes asked and made for who was signed in: nothing of one user is drawn for the next (SC3). */
 export function forgetChanges(): void {
+  signOutGen++;
+  if (actionsLoaded === null) actionsPromise = null;
   asked.clear();
   knownHeld.clear();
   listedOf.clear();
@@ -327,6 +347,7 @@ export function forgetChanges(): void {
 
 /** Resets cached lazy mutation module state for deterministic unit tests. */
 export function resetChangingActionsForTest(): void {
+  signOutGen++;
   actionsLoaded = null;
   actionsPromise = null;
   prefetchScheduled = false;

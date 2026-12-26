@@ -1296,6 +1296,24 @@ export function handleReadRevisionUpdate(freshAtom: AtomSeen, confirmedSelfChang
 // Wire the single opening owner's pane and draft notifications into `atoms-store.ts`.
 registerOpeningStoreHooks({
   onEditFrameEnded: atomId => notifyLeftEditFrame(atomId),
+  onFallbackOpen: atom => {
+    const curWay = way.value;
+    if (curWay.length > 1 && curWay.at(-1)?.id === atom.id) {
+      way.value = curWay.slice(0, -1);
+    }
+    if (location.search.includes("app=")) {
+      const clean = new URLSearchParams(location.search);
+      clean.delete("app");
+      const qs = clean.toString();
+      history.replaceState(history.state, "", `${location.pathname}${qs ? `?${qs}` : ""}`);
+    }
+    chosenId.value = atom.id;
+    chosenAtom.value = atom;
+    atomsOpen.value = true;
+    chooseOpeningAtom(atom.id);
+    setOpeningView(true);
+    requestWalkOpening(atom, true);
+  },
   onOpened: (atom, mode) => {
     if (mode === "edit") lastOpenedEditAtomId = atom.id;
     if (opened.value?.atom.id === atom.id) {

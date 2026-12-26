@@ -281,7 +281,7 @@ export function AtomsContent({
             <div ref={boxRef} class="app-frame-box" />
           )
         ) : state.kind === "waiting" ? (
-          <Waiting />
+          <Waiting immediate />
         ) : state.kind === "unconsented" && state.atom.id === atom.id ? (
           <div class="explorer-unconsented" role="status">
             <p class="explorer-unconsented-text">{`${asWords(state.app.name)} opens “${plainShown(nameOf(state.atom))}”.`}</p>
@@ -308,9 +308,7 @@ export function AtomsContent({
           <Pane id={`explorer:folder:${atom.id}`} label={nameOf(atom)} main print class="explorer-info-wrap">
             <Inspector key={atom.id} atom={atom} path={atomPath} hideTitle />
           </Pane>
-        ) : (
-          <Waiting />
-        )}
+        ) : null}
       </div>
     </div>
   );

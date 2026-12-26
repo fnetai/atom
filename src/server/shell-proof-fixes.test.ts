@@ -1236,4 +1236,221 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       await page.send("Network.setBlockedURLs", { urls: [] }).catch(() => {});
     }
   }, 45_000);
+
+  test("SC3: a press waiting for changing-actions does not run after the signed-in person changes", async () => {
+    const shell = await shellOf();
+    const readJs = (key: string) => {
+      const f = shell.files.get(key);
+      if (f === undefined) return "";
+      return new TextDecoder().decode(f instanceof Uint8Array ? f : f.body);
+    };
+    const changingChunk = [...shell.files.keys()].find(k => k.endsWith(".js") && readJs(k).includes("bin=required"));
+    expect(changingChunk).toBeDefined();
+
+    // Create a second user ("Bob") directly in the store so this test stays independent of Ada's session.
+    const { hashOf, keepPassword } = await import("./store/passwords");
+    const bobHash = await hashOf(atom.key, "bob-late-password-123");
+    await atom.kernel.transaction(async tx => {
+      const usersRoot = (await tx.byUrn("users"))!;
+      const bob = await tx.create({ parent_id: usersRoot.id, doc: { name: "bob-late", type: "atom.user" } });
+      await keepPassword(tx, bob.id, bobHash);
+      const userdirs = (await tx.byUrn("userdirs"))!;
+      const bobDir = await tx.create({ parent_id: userdirs.id, doc: { name: bob.id, type: "atom.user.directory" } });
+      const rbac = (await tx.byUrn("rbac"))!;
+      const ownerRole = (await tx.byUrn("role/owner"))!;
+      const list = await tx.create({ parent_id: rbac.id, doc: { name: bobDir.id, type: "atom.rbac", system: true } });
+      await tx.create({ parent_id: list.id, doc: { name: bob.id, type: "atom.rbac.user", role_id: ownerRole.id, system: true } });
+    });
+
+    let holdChunk = true;
+    let chunkHit = false;
+    let releaseChunk!: () => void;
+    const chunkGate = new Promise<void>(resolve => {
+      releaseChunk = resolve;
+    });
+    const mutationRequests: string[] = [];
+    const upstreamHost = new URL(origin).host;
+
+    const proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (req.method === "POST" && u.pathname === "/api/v1/atoms") {
+          mutationRequests.push(`${req.method} ${u.pathname}`);
+        }
+        const headers = new Headers(req.headers);
+        headers.set("host", upstreamHost);
+        if (headers.has("origin")) headers.set("origin", origin);
+        if (headers.has("referer")) headers.set("referer", `${origin}${new URL(headers.get("referer")!).pathname}`);
+        const res = await fetch(`${origin}${u.pathname}${u.search}`, {
+          method: req.method,
+          headers,
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : req.body,
+          redirect: "manual",
+        });
+        if (holdChunk && u.pathname === `/${changingChunk}`) {
+          chunkHit = true;
+          const bytes = await res.arrayBuffer();
+          await chunkGate;
+          return new Response(bytes, { status: res.status, headers: res.headers });
+        }
+        const outHeaders = new Headers(res.headers);
+        return new Response(res.body, { status: res.status, headers: outHeaders });
+      },
+    });
+    const proxyOrigin = `http://127.0.0.1:${proxy.port}`;
+    const p2 = await openChrome(chrome!);
+    try {
+      await p2.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await signIn(p2, proxyOrigin);
+      await p2.go(`${proxyOrigin}/atoms/${adaDir}`);
+      expect(await waitUntil(() => p2.evaluate<boolean>(`document.querySelector('.top-bar button[aria-label="New"]') !== null`))).toBe(true);
+
+      // Open New folder and submit while changing-actions chunk is held.
+      await p2.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
+      expect(await p2.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent.trim() === "New folder")`)).toBe(true);
+      await p2.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New folder").click()`);
+      expect(await p2.until(`document.querySelector("dialog[open] input") !== null && document.querySelector("dialog[open] input").value.length > 0`)).toBe(true);
+      await p2.evaluate(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Create").click()`);
+      expect(await waitUntil(async () => chunkHit)).toBe(true);
+
+      // Sign out Ada and sign in Bob inside the same page while the chunk is still held.
+      const g = await p2.evaluate<string>(`fetch("/api/v1/me").then(r => r.json()).then(d => d.guard ?? "")`);
+      expect(await p2.evaluate<number>(`fetch("/api/v1/sign-out", { method: "POST", headers: { "x-atom-guard": ${JSON.stringify(g)} } }).then(r => r.status)`)).toBe(200);
+      await p2.go(`${proxyOrigin}/`);
+      await showPasswordSignIn(p2);
+      await p2.evaluate(`(() => {
+        const set = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); };
+        const [u, pw] = document.querySelectorAll("input");
+        set(u, "bob-late");
+        set(pw, "bob-late-password-123");
+        document.querySelector('button[type="submit"]').click();
+      })()`);
+      expect(await p2.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
+
+      // Now release the real 200 OK chunk response.
+      holdChunk = false;
+      releaseChunk();
+      // timer-wait: give the microtask/promise chain time to run if it wrongly executes
+      await Bun.sleep(200);
+
+      expect(mutationRequests).toEqual([]);
+      expect(await p2.evaluate<boolean>(`document.querySelector("dialog[open]") === null`)).toBe(true);
+      expect(await p2.evaluate<boolean>(`document.querySelector(".banner.failure") === null`)).toBe(true);
+    } finally {
+      releaseChunk();
+      await p2.close();
+      proxy.stop(true);
+    }
+  }, 60_000);
+
+  test("UX11: slow changing-actions overlay floats without shifting rows when no sheet is open", async () => {
+    const shell = await shellOf();
+    const readJs = (key: string) => {
+      const f = shell.files.get(key);
+      if (f === undefined) return "";
+      return new TextDecoder().decode(f instanceof Uint8Array ? f : f.body);
+    };
+    const changingChunk = [...shell.files.keys()].find(k => k.endsWith(".js") && readJs(k).includes("bin=required"));
+    expect(changingChunk).toBeDefined();
+
+    // Create a standalone user ("bob-overlay") so this test stays independent of prior session state.
+    const { hashOf, keepPassword } = await import("./store/passwords");
+    const bobHash = await hashOf(atom.key, "bob-overlay-password-123");
+    await atom.kernel.transaction(async tx => {
+      const usersRoot = (await tx.byUrn("users"))!;
+      const bob = await tx.create({ parent_id: usersRoot.id, doc: { name: "bob-overlay", type: "atom.user" } });
+      await keepPassword(tx, bob.id, bobHash);
+      const userdirs = (await tx.byUrn("userdirs"))!;
+      const bobDir = await tx.create({ parent_id: userdirs.id, doc: { name: bob.id, type: "atom.user.directory" } });
+      const rbac = (await tx.byUrn("rbac"))!;
+      const ownerRole = (await tx.byUrn("role/owner"))!;
+      const list = await tx.create({ parent_id: rbac.id, doc: { name: bobDir.id, type: "atom.rbac", system: true } });
+      await tx.create({ parent_id: list.id, doc: { name: bob.id, type: "atom.rbac.user", role_id: ownerRole.id, system: true } });
+    });
+
+    let holdChunk = true;
+    let chunkHit = false;
+    let releaseChunk!: () => void;
+    const chunkGate = new Promise<void>(resolve => {
+      releaseChunk = resolve;
+    });
+    const upstreamHost = new URL(origin).host;
+
+    const proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        const headers = new Headers(req.headers);
+        headers.set("host", upstreamHost);
+        if (headers.has("origin")) headers.set("origin", origin);
+        if (headers.has("referer")) headers.set("referer", `${origin}${new URL(headers.get("referer")!).pathname}`);
+        const res = await fetch(`${origin}${u.pathname}${u.search}`, {
+          method: req.method,
+          headers,
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : req.body,
+          redirect: "manual",
+        });
+        if (holdChunk && u.pathname === `/${changingChunk}`) {
+          chunkHit = true;
+          const bytes = await res.arrayBuffer();
+          await chunkGate;
+          return new Response(bytes, { status: res.status, headers: res.headers });
+        }
+        return new Response(res.body, { status: res.status, headers: new Headers(res.headers) });
+      },
+    });
+    const proxyOrigin = `http://127.0.0.1:${proxy.port}`;
+    const p3 = await openChrome(chrome!);
+    try {
+      await p3.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await p3.go(`${proxyOrigin}/`);
+      await showPasswordSignIn(p3);
+      await p3.evaluate(`(() => {
+        const set = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); };
+        const [u, pw] = document.querySelectorAll("input");
+        set(u, "bob-overlay");
+        set(pw, "bob-overlay-password-123");
+        document.querySelector('button[type="submit"]').click();
+      })()`);
+      expect(await p3.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
+      const meInfo = await p3.evaluate<{ guard: string; dir: string }>(`fetch("/api/v1/me").then(r => r.json()).then(d => ({ guard: d.guard ?? "", dir: d.directory ?? "" }))`);
+      expect(meInfo.dir.length).toBeGreaterThan(0);
+      const folderId = await p3.evaluate<string>(`fetch("/api/v1/atoms", { method: "POST", headers: { "content-type": "application/json", "x-atom-guard": ${JSON.stringify(meInfo.guard)} }, body: JSON.stringify({ parent_id: ${JSON.stringify(meInfo.dir)}, doc: { name: "Overlay316", type: "atom.folder" } }) }).then(r => r.json()).then(d => d.id ?? "")`);
+      expect(folderId.length).toBeGreaterThan(0);
+      const fileId = await p3.evaluate<string>(`fetch("/api/v1/atoms", { method: "POST", headers: { "content-type": "application/json", "x-atom-guard": ${JSON.stringify(meInfo.guard)} }, body: JSON.stringify({ parent_id: ${JSON.stringify(folderId)}, doc: { name: "Row.md", type: "atom.file.markdown", text: "# Row" } }) }).then(r => r.json()).then(d => d.id ?? "")`);
+      expect(fileId.length).toBeGreaterThan(0);
+      expect(await p3.evaluate<number>(`fetch("/api/v1/me/prefs", { method: "PUT", headers: { "content-type": "application/json", "x-atom-guard": ${JSON.stringify(meInfo.guard)} }, body: JSON.stringify({ atoms_view: "list", atoms_order: { by: "name", dir: "asc" } }) }).then(r => r.status)`)).toBe(200);
+      await p3.go(`${proxyOrigin}/atoms/${folderId}`);
+      expect(await p3.until(`document.querySelector('[data-live-id="${fileId}"]') !== null`)).toBe(true);
+      const topBefore = await p3.evaluate<number>(`document.querySelector('[data-live-id="${fileId}"]').getBoundingClientRect().top`);
+
+      // Trigger sheet-less Duplicate via row context menu while changing-actions chunk is held.
+      await p3.evaluate(`(() => {
+        const row = document.querySelector('[data-live-id="${fileId}"]');
+        const r = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 20, clientY: r.y + r.height / 2 }));
+      })()`);
+      expect(await p3.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent.trim() === "Duplicate")`)).toBe(true);
+      await p3.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "Duplicate").click()`);
+      expect(await waitUntil(async () => chunkHit)).toBe(true);
+
+      // Overlay waiting sign appears after 100 ms with no open dialog and zero layout shift on the row.
+      expect(await waitUntil(() => p3.evaluate<boolean>(`document.querySelector('.actions-waiting-overlay .waiting') !== null && document.querySelector('dialog[open]') === null`), 2000)).toBe(true);
+      const topDuring = await p3.evaluate<number>(`document.querySelector('[data-live-id="${fileId}"]').getBoundingClientRect().top`);
+      expect(topDuring).toBe(topBefore);
+
+      holdChunk = false;
+      releaseChunk();
+      expect(await p3.until(`document.querySelector('.actions-waiting-overlay') === null && document.querySelectorAll('[data-live-id]').length >= 2`)).toBe(true);
+      const topAfter = await p3.evaluate<number>(`document.querySelector('[data-live-id="${fileId}"]').getBoundingClientRect().top`);
+      expect(topAfter).toBe(topBefore);
+    } finally {
+      releaseChunk();
+      await p3.close();
+      proxy.stop(true);
+    }
+  }, 60_000);
 });

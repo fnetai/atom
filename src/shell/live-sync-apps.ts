@@ -67,7 +67,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
         return;
       }
       // SH11, LV7: dispose the standalone frame immediately once atom removal/revocation is confirmed.
-      const prevAncestors = way.value.slice(0, -1);
+      const prevAncestors = way.value.at(-1)?.id === atomId ? way.value.slice(0, -1) : way.value;
       closeShownFrameImmediate();
       opened.value = null;
       notifyDrawnClosedIfLoaded();

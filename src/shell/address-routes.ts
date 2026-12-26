@@ -9,7 +9,7 @@ import { firstLevel, levels, mineOnly } from "./first-level";
 import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
 import { atomsWide } from "./ui/layout";
-import { activity, activityTitle, asking, atomsBin, atomsOpen, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, notifyDrawnClosedIfLoaded, opened, seeking, site, way, type AtomSeen } from "./state";
+import { activity, activityTitle, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenAtom, chosenId, closeShownFrameImmediate, gatewayId, inspecting, looking, me, notice, notifyDrawnClosedIfLoaded, opened, seeking, site, way, type AtomSeen } from "./state";
 import { ASK_LINK_GONE, LINK_GONE, said } from "./words";
 
 /**
@@ -186,6 +186,10 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
     step.about === true &&
     step.inside !== true &&
     step.app === undefined;
+  const desktopFileReopen =
+    !isFolder(target) &&
+    !isProtectedFolder(target, targetParent) &&
+    step.app !== undefined;
   if (directFileLink) {
     // SC1: a direct link to a file opens it for reading with its parent folder as the place, so Back leads to the folder.
     way.value = found.length > 1 ? found.slice(0, -1) : found;
@@ -198,6 +202,13 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
     chosenId.value = target.id;
     chosenAtom.value = target;
     atomsOpen.value = false;
+  } else if (desktopFileReopen) {
+    // UX11: keep the file chosen in its parent folder while reopening its app step so the
+    // drawn frame and pane remain intact until the new frame actually opens.
+    way.value = found.length > 1 ? found.slice(0, -1) : found;
+    chosenId.value = target.id;
+    chosenAtom.value = target;
+    atomsOpen.value = step.open === true;
   } else {
     way.value = found;
     const nextChosen = typeof step.chosen === "string" ? step.chosen : null;
@@ -210,7 +221,7 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
   if (step.app !== undefined) {
     try {
       const m = await import("./opening");
-      if (_nav.isCurrent(now) && me.value?.id === who) await m.reopen(step.app, way.value.at(-1)!, () => _nav.isCurrent(now));
+      if (_nav.isCurrent(now) && me.value?.id === who) await m.reopen(step.app, target, () => _nav.isCurrent(now));
     } catch {
       if (_nav.isCurrent(now) && me.value?.id === who) notice.value = { text: said("network.failed"), tone: "failure" };
     }
@@ -247,7 +258,10 @@ export function stepUpFromGone(target: View, gone: string | readonly string[], m
   opened.value = null;
   notifyDrawnClosedIfLoaded();
   changedWhileReading.value = null;
-  asking.value = null;
+  if (asking.value !== null) {
+    asking.value = null;
+    cancelOpeningsIfLoaded();
+  }
   if (target.place === "sites") {
     site.value = null;
   } else if (target.place === "activity") {

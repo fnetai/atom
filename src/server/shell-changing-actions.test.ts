@@ -10,6 +10,7 @@ import { said } from "../shell/words";
 const CHANGING_MOD = "../shell/changing";
 const CHANGING_ACTIONS_MOD = "../shell/changing-actions";
 const STALE_BUILD_MOD = "../shell/stale-build";
+const STATE_MOD = "../shell/state";
 
 type SignalLike<T> = { value: T };
 type Failure = { text: string; gone?: boolean; retry?: boolean; final?: boolean };
@@ -23,9 +24,12 @@ interface ChangingApi {
   changingActionsWaiting: SignalLike<boolean>;
   loadChangingActions: (opts?: {
     silent?: boolean;
+    who?: string | null;
+    signOutGen?: number;
     loader?: () => Promise<Record<string, unknown>>;
     classify?: () => Promise<"updated" | "signed_out" | "failed" | "offline">;
   }) => Promise<LoadResult>;
+  forgetChanges: () => void;
   resetChangingActionsForTest: () => void;
 }
 
@@ -106,7 +110,7 @@ describe("lazy changing-actions loader (SH4, SH22)", () => {
     expect(changing.changingActionsWaiting.value).toBe(true);
     second.reject(new Error("boom"));
     const failed = await pendingReject;
-    expect("failed" in failed).toBe(true);
+    expect(failed).toEqual({ failed: { text: "Something didn’t load. Try again.", retry: true } });
     expect(changing.changingActionsWaiting.value).toBe(false);
   });
 
@@ -146,6 +150,39 @@ describe("lazy changing-actions loader (SH4, SH22)", () => {
     const [r1, r2] = await Promise.all([p1, p2]);
     expect(r1).toBe(mod);
     expect(r2).toBe(mod);
+    expect(changing.changingActionsWaiting.value).toBe(false);
+  });
+
+  test("loadChangingActions returns signedOut on user switch or re-sign-in and never lowers the new user's waiter count", async () => {
+    const changing = await import(CHANGING_MOD);
+    const state = await import(STATE_MOD);
+    changing.resetChangingActionsForTest();
+    const mod = await import(CHANGING_ACTIONS_MOD);
+
+    // Same user signing out and back in across a held chunk load must still answer { signedOut: true }.
+    const gate1 = deferred<typeof mod>();
+    state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+    const stalePress = changing.loadChangingActions({ loader: () => gate1.promise });
+
+    // Sign out (increments signOutGen and clears activeWaiters), then sign back in as the SAME user.
+    changing.forgetChanges();
+    state.me.value = { id: "user-a", name: "Ada", directory: "dir-a" };
+    const gate2 = deferred<typeof mod>();
+    const freshPress = changing.loadChangingActions({ loader: () => gate2.promise });
+
+    // Resolve the first load: stalePress returns { signedOut: true } and must NOT turn off freshPress's waiter.
+    gate1.resolve(mod);
+    expect(await stalePress).toEqual({ signedOut: true });
+
+    await new Promise(r => setTimeout(r, 120));
+    expect(changing.changingActionsWaiting.value).toBe(true);
+
+    // Even after actionsLoaded is populated, a press started under an older signOutGen returns { signedOut: true }.
+    const oldGenPress = changing.loadChangingActions({ who: "user-a", signOutGen: 0 });
+    expect(await oldGenPress).toEqual({ signedOut: true });
+
+    gate2.resolve(mod);
+    expect(await freshPress).toBe(mod);
     expect(changing.changingActionsWaiting.value).toBe(false);
   });
 });

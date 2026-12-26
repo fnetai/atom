@@ -1952,4 +1952,241 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
     }
   }, 60_000);
+
+  test("UX11: reopen that cannot open leaves what was drawn (app gone, /open 500, revoked + Don't allow), and reload falls back to usual opening", async () => {
+    const appId = await publishOutsideApp("@cs", "reopen-316", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "Reopen316", type: "atom.folder" } })).body.id as Id;
+    const doc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Reopen.md", type: "atom.file.markdown", text: "# Reopen" } })).body.id as Id;
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${doc}"]'))`), Boolean, 5000, "Reopen.md listed");
+      await p.evaluate(`document.querySelector('[data-tree-id="${doc}"]')?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "default frame shown");
+
+      // Open with outside app and Allow -> moves to standalone step with ?app=<appId>.
+      await p.evaluate(`(() => {
+        const row = document.querySelector('[data-tree-id="${doc}"]');
+        const r = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 20, clientY: r.y + r.height / 2 }));
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('[data-action="open-with"]')].some(b => /Reopen 316/i.test(b.textContent ?? ""))`), Boolean, 4000, "Reopen 316 menu item");
+      await p.evaluate(`[...document.querySelectorAll('[data-action="open-with"]')].find(b => /Reopen 316/i.test(b.textContent ?? ""))?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "notice shown");
+      await p.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled))`), Boolean, 4000, "Allow enabled");
+      await p.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.app-view') && document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "standalone Reopen 316 shown");
+      const appUrl = await p.evaluate<string>(`location.href`);
+
+      // Go Back to Explorer (where embedded frame is shown).
+      await p.evaluate(`history.back()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-body') && document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "back to Explorer frame");
+      const explorerSrc = await p.evaluate<string>(`document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src ?? ""`);
+
+      // Install reversible fetch interceptor for ways 1 & 2.
+      await p.evaluate(`(() => {
+        window.__reopenMode = "none";
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (window.__reopenMode === "gone" && u.includes("/api/v1/apps?for=")) {
+            return new Response(JSON.stringify({ apps: [] }), { status: 200, headers: { "content-type": "application/json" } });
+          }
+          if (window.__reopenMode === "fail500" && u.includes(${JSON.stringify(`/api/v1/apps/${appId}/open`)})) {
+            return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+          }
+          return orig(input, init);
+        };
+      })()`);
+
+      // Way 1: Forward when app is not listed any more -> leaves Explorer frame visible (never Loading…).
+      await p.evaluate(`window.__reopenMode = "gone"; history.forward();`);
+      // timer-wait: confirm frame stays visible and not stuck on Loading…
+      await Bun.sleep(250);
+      expect(await p.evaluate<{ frame: boolean; waiting: boolean }>(`({ frame: document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src === ${JSON.stringify(explorerSrc)}, waiting: Boolean(document.querySelector('.explorer-body .waiting')) })`)).toEqual({ frame: true, waiting: false });
+
+      // Way 2: Back, then Forward when /open answers 500 -> leaves Explorer frame AND shows failure notice.
+      await p.evaluate(`window.__reopenMode = "none"; history.back();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-body') && document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "back before 500");
+      await p.evaluate(`window.__reopenMode = "fail500"; history.forward();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.banner.failure'))`), Boolean, 5000, "failure notice on /open 500");
+      expect(await p.evaluate<{ frame: boolean; waiting: boolean }>(`({ frame: document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src === ${JSON.stringify(explorerSrc)}, waiting: Boolean(document.querySelector('.explorer-body .waiting')) })`)).toEqual({ frame: true, waiting: false });
+
+      // Way 3: Back, revoke consent, Forward -> consent sheet stands over what was there; Don't allow leaves it.
+      await p.evaluate(`window.__reopenMode = "none"; history.back();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-body') && document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "back before revoke");
+      expect((await adminAsk("DELETE", `/api/v1/me/apps/${appId}`)).status).toBeLessThan(300);
+      await p.evaluate(`history.forward()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 5000, "consent sheet on revoked Forward");
+      await p.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`document.querySelector('dialog[open]') === null`), Boolean, 4000, "consent sheet closed");
+      expect(await p.evaluate<{ frame: boolean; waiting: boolean }>(`({ frame: document.querySelector('iframe.app-frame[data-frame-state="shown"]')?.src === ${JSON.stringify(explorerSrc)}, waiting: Boolean(document.querySelector('.explorer-body .waiting')) })`)).toEqual({ frame: true, waiting: false });
+
+      // Way 4: Reload at app step (nothing drawn before) with app revoked + Don't allow -> file shown as chosen & default opening starts.
+      await p.go(appUrl);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 5000, "consent sheet on reload");
+      await p.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "default editor opens after reload Don't allow");
+    } finally {
+      await p.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 90_000);
+
+  test("UX11: Forward while Allow /open is unanswered cancels it; failed Allow keeps question standing until Don't allow", async () => {
+    const appId = await publishOutsideApp("@cs", "leave-ask-316", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "LeaveAsk316", type: "atom.folder" } })).body.id as Id;
+    const doc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Doc.md", type: "atom.file.markdown", text: "# Doc" } })).body.id as Id;
+    const other = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Other.md", type: "atom.file.markdown", text: "# Other" } })).body.id as Id;
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${other}"]'))`), Boolean, 5000, "Other.md listed");
+      await p.evaluate(`document.querySelector('[data-tree-id="${other}"]')?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }))`);
+      await waitFor(() => p.evaluate<boolean>(`location.pathname.includes("${other}") || Boolean(document.querySelector('.open-surface'))`), Boolean, 5000, "opened Other");
+      await p.evaluate(`history.back()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${doc}"]'))`), Boolean, 5000, "back to folder with Doc.md");
+
+      await p.evaluate(`(() => {
+        window.__mode316 = "none";
+        window.__releaseOpen = null;
+        window.__keepHits = 0;
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (u.includes("/api/v1/apps/keep")) window.__keepHits++;
+          if (u.includes(${JSON.stringify(`/api/v1/apps/${appId}/open`)})) {
+            if (window.__mode316 === "hold") {
+              const res = await orig(input, init);
+              await new Promise(resolve => { window.__releaseOpen = resolve; });
+              return res;
+            }
+            if (window.__mode316 === "fail") {
+              return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+            }
+          }
+          return orig(input, init);
+        };
+      })()`);
+
+      // Part A (MUST 4): Open with -> Allow (held) -> Forward while unanswered -> sheet gone, frame NOT kept.
+      await p.evaluate(`(() => {
+        const row = document.querySelector('[data-tree-id="${doc}"]');
+        const r = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 20, clientY: r.y + r.height / 2 }));
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('[data-action="open-with"]')].some(b => /Leave ask 316/i.test(b.textContent ?? ""))`), Boolean, 4000, "Leave ask 316 menu item");
+      await p.evaluate(`[...document.querySelectorAll('[data-action="open-with"]')].find(b => /Leave ask 316/i.test(b.textContent ?? ""))?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "notice shown");
+      await p.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled))`), Boolean, 4000, "Allow enabled");
+      await p.evaluate(`window.__mode316 = "hold"; [...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")?.click();`);
+      await waitFor(() => p.evaluate<boolean>(`window.__releaseOpen !== null`), Boolean, 5000, "Allow /open held");
+      await p.evaluate(`history.forward()`);
+      await waitFor(() => p.evaluate<boolean>(`document.querySelector('dialog[open]') === null`), Boolean, 4000, "sheet closed on Forward");
+      await p.evaluate(`window.__releaseOpen(); window.__releaseOpen = null;`);
+      // timer-wait: confirm late /open does not keep consent or open the app view
+      await Bun.sleep(250);
+      expect(await p.evaluate<{ keep: number; appView: boolean }>(`({ keep: window.__keepHits, appView: Boolean(document.querySelector('.app-view')) })`)).toEqual({ keep: 0, appView: false });
+
+      // Part B (SMALL): Return to Explorer, failed Allow keeps question standing; Don't allow after failed Allow shows default opening.
+      await p.evaluate(`history.back();`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${doc}"]'))`), Boolean, 5000, "back to folder for Part B");
+      await p.evaluate(`window.__mode316 = "none";`);
+      await p.evaluate(`(() => {
+        const row = document.querySelector('[data-tree-id="${doc}"]');
+        const r = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 20, clientY: r.y + r.height / 2 }));
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`[...document.querySelectorAll('[data-action="open-with"]')].some(b => /Leave ask 316/i.test(b.textContent ?? ""))`), Boolean, 4000, "Leave ask 316 menu item again");
+      await p.evaluate(`[...document.querySelectorAll('[data-action="open-with"]')].find(b => /Leave ask 316/i.test(b.textContent ?? ""))?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "notice shown again");
+      await p.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled))`), Boolean, 4000, "Allow enabled again");
+      await p.evaluate(`window.__mode316 = "fail"; [...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-feedback'))`), Boolean, 5000, "failure shown inside consent sheet");
+      // timer-wait: confirm held automatic walk did not start behind the standing sheet
+      await Bun.sleep(200);
+      expect(await p.evaluate<{ sheet: boolean; frames: number }>(`({ sheet: Boolean(document.querySelector('dialog[open] .consent-title')), frames: document.querySelectorAll('iframe.app-frame').length })`)).toEqual({ sheet: true, frames: 0 });
+      await p.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Don’t allow")?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "default editor opens after Don't allow following failed Allow");
+    } finally {
+      await p.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 90_000);
+
+  test("UX11: delayed /apps?for= onto an uncached type keeps the drawn frame for 250 ms, then hides it and shows waiting immediately", async () => {
+    const typesRoot = (await atom!.kernel.byUrn("types"))!.id;
+    expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRoot, doc: { name: "cs.slowapps316", type: "atom.type" } })).status).toBe(201);
+    const appId = await publishOutsideApp("@cs", "slow-apps-316", "1.0.0", ["atom.get"], ["atom.get"], ["cs.slowapps316"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "SlowApps316", type: "atom.folder" } })).body.id as Id;
+    const first = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "A.md", type: "atom.file.markdown", text: "# First" } })).body.id as Id;
+    const second = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "B.slow", type: "cs.slowapps316" } })).body.id as Id;
+    // Pre-consent the outside app so releasing /apps?for= opens its frame directly.
+    const opened = await adminAsk("POST", `/api/v1/apps/${appId}/open`, { atom: second, mode: "read", consent: second, grants: ["atom.get"] });
+    expect(opened.status).toBe(200);
+    expect((await adminAsk("POST", "/api/v1/apps/keep", { frame: opened.body.frame })).status).toBe(200);
+
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${first}"]'))`), Boolean, 5000, "A.md listed");
+      await p.evaluate(`document.querySelector('[data-tree-id="${first}"]')?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "A.md frame shown");
+
+      await p.evaluate(`(() => {
+        window.__releaseApps316 = null;
+        window.__appsHitAt316 = 0;
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (u.includes(${JSON.stringify(`/api/v1/apps?for=${encodeURIComponent(second)}`)})) {
+            window.__appsHitAt316 = performance.now();
+            await new Promise(resolve => { window.__releaseApps316 = resolve; });
+          }
+          return orig(input, init);
+        };
+      })()`);
+
+      await p.evaluate(`document.querySelector('[data-tree-id="${second}"]')?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`window.__releaseApps316 !== null`), Boolean, 4000, "/apps?for=cs.slowapps316 intercepted");
+      // timer-wait: check ~100 ms into the 250 ms swap delay — old frame must still be visible with no waiting sign.
+      await Bun.sleep(100);
+      const early = await p.evaluate<{ visible: boolean; waiting: boolean }>(`(() => {
+        const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
+        return {
+          visible: f !== null && getComputedStyle(f).visibility !== "hidden",
+          waiting: document.querySelector('.explorer-body .waiting') !== null,
+        };
+      })()`);
+      expect(early).toEqual({ visible: true, waiting: false });
+
+      // After 250 ms, old frame is hidden and waiting sign is shown immediately (no extra 100 ms delay).
+      await waitFor(() => p.evaluate<boolean>(`(() => {
+        const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
+        const w = document.querySelector('.explorer-body .waiting');
+        return f !== null && getComputedStyle(f).visibility === "hidden" && w !== null && w.textContent.trim().length > 0;
+      })()`), Boolean, 1000, "old frame hidden and waiting shown after 250 ms");
+
+      await p.evaluate(`window.__releaseApps316(); window.__releaseApps316 = null;`);
+      await waitFor(() => p.evaluate<boolean>(`(() => {
+        const f = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
+        return f !== null && f.getAttribute("src")?.includes(${JSON.stringify(`/api/v1/apps/${appId}/`)}) && getComputedStyle(f).visibility !== "hidden" && document.querySelector('.explorer-body .waiting') === null;
+      })()`), Boolean, 5000, "second file frame shown and waiting cleared");
+    } finally {
+      await p.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
 });

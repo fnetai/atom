@@ -12,6 +12,7 @@ import {
   atomMenu,
   can,
   changeable,
+  changingSignOutGen,
   focusRow,
   loadChangingActions,
   tell,
@@ -368,9 +369,10 @@ async function withChangingActions<T>(
   errorPrefix: string,
 ): Promise<T> {
   if (inFlightActions.has(key)) return fallback;
+  const gen = changingSignOutGen();
   inFlightActions.add(key);
   try {
-    const loaded = await loadChangingActions();
+    const loaded = await loadChangingActions({ signOutGen: gen });
     if ("updated" in loaded || "signedOut" in loaded) return fallback;
     if ("failed" in loaded) {
       notice.value = { text: `${errorPrefix}${loaded.failed.text}`, tone: "failure" };
@@ -378,7 +380,7 @@ async function withChangingActions<T>(
     }
     return await run(loaded);
   } finally {
-    inFlightActions.delete(key);
+    if (gen === changingSignOutGen()) inFlightActions.delete(key);
   }
 }
 
@@ -755,6 +757,7 @@ export function shouldIgnoreMenuBackdropClick(): boolean {
 
 // Clear all action/menu/selection state cleanly on sign-out (SC3, DI14).
 onSignOutClean(() => {
+  inFlightActions.clear();
   clearBinToastTimer();
   binToastPaused = false;
   lastContainerFocusAt = 0;

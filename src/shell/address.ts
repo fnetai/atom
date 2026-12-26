@@ -321,7 +321,11 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
   const first = now === 1 || !focus;
   pendingFocus = false;
   seeking.value = false;
-  asking.value = null;
+  if (asking.value !== null) {
+    // UX11: leaving a consent question ends the question and cancels its opening.
+    asking.value = null;
+    cancelOpeningsIfLoaded();
+  }
   finding.value = false;
   notice.value = null;
   if (view?.place !== "settings" || view.entry !== "apps") chosenApp.value = null;
@@ -374,9 +378,8 @@ export async function show(view: View | null, step: Step = {}, focus = true, fro
         changedWhileReading.value = null;
       }
     } else {
-      opened.value = null;
-      notifyDrawnClosedIfLoaded();
-      changedWhileReading.value = null;
+      // UX11: when reopening a history step's app, leave the drawn frame and pane in place until
+      // the new frame actually opens.
     }
   }
   if (view === null) {
