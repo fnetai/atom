@@ -794,14 +794,16 @@ address `quote` goes on answering, now from `1.1.0`. Tried so on 2026-12-13, the
 `src/shell/ui/` and its states (default port `4282`, binding `127.0.0.1` only, with no store,
 no key, no sign-in, and invented English content). Each state has its own hash address
 (`#badge/quiet`, `#action-menu/desktop`, `#key-value/rows-narrow`, `#icons/all`, etc.) so both
-a person and `src/server/shell-parts-page.test.ts` open the exact same state. It lives outside
+a person and `src/server/shell-parts-page.test.ts` open the exact same state; `#badge` shows all
+states of one part. It lives outside
 `src/shell/` (`try/parts.ts` and `try/parts/`) and is never included in the shell's Home bundle,
 lazy chunks, or the compiled `avioos` binary; `bun run typecheck` checks it as a separate
 project (`bun check -p try/parts`).
 
 When you add a new shared part under `src/shell/ui/`, add its states (with the required
 `focus: "yes" | "not yet" | "does not apply"` field; `focus` says whether someone has checked
-that the part shows and gives back the keyboard's focus) to `try/parts/parts.tsx`;
+that the part shows and gives back the keyboard's focus) to `SPECIMENS` in `try/parts/parts.tsx`,
+and its name to one of the `PART_GROUPS` there, or the page does not show it;
 `src/server/shell-parts-page.test.ts` fails if an exported part is not drawn at all (it needs
 Chrome, so a pull request's fast check skips it; the merge queue runs it). It cannot tell a state
 you left out.

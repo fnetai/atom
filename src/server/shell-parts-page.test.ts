@@ -137,6 +137,11 @@ describe("UI parts gallery (try/parts.ts)", () => {
         inpPh.type = "text";
         inpPh.placeholder = "PLANTED_PH";
 
+        const disabledRow = mk("div", "", { backgroundColor: "#ffffff" });
+        disabledRow.setAttribute("aria-disabled", "true");
+        const disabledHint = mk("span", "PLANTED_DIS_HINT", { color: "#aaaaaa", fontSize: "15px" });
+        disabledHint.className = "atom-menu-hint";
+        disabledRow.append(disabledHint);
         host.append(
           mk("span", "PLANTED_44", { color: "#797979", fontSize: "15px" }),
           mk("span", "PLANTED_46", { color: "#757575", fontSize: "15px" }),
@@ -146,6 +151,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
           wobOp,
           inpVal,
           inpPh,
+          disabledRow,
         );
         const imgBox = mk("div", "", { backgroundImage: "linear-gradient(#ffffff, #eeeeee)" });
         imgBox.append(mk("span", "PLANTED_IMG", { color: "#000000", fontSize: "15px" }));
@@ -181,6 +187,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
         expect(byText("PLANTED_IMG")?.bg, dbg).toBe("background-image");
         expect(byText("svg:planted-svg"), dbg).toBeDefined();
         expect(byText("svg:planted-svg")!.min, dbg).toBe(3);
+        expect(byText("PLANTED_DIS_HINT"), dbg).toBeDefined();
       } finally {
         await finePage!.evaluate(`document.getElementById("contrast-proof-host")?.remove();`);
       }
@@ -389,13 +396,14 @@ describe("UI parts gallery (try/parts.ts)", () => {
           ],
         });
         await nextFrames(finePage!, 2);
-        const hints = await finePage!.evaluate<Array<{ action: string | null; text: string; width: number; height: number }>>(
-          `[...document.querySelectorAll('[aria-disabled="true"] .atom-menu-hint')].map(el => { const r = el.getBoundingClientRect(); return { action: el.closest('[data-action]')?.getAttribute('data-action') ?? null, text: (el.textContent || '').trim(), width: Math.round(r.width), height: Math.round(r.height) }; })`,
+        const hints = await finePage!.evaluate<Array<{ action: string | null; text: string; width: number; height: number; opacity: string }>>(
+          `[...document.querySelectorAll('[aria-disabled="true"] .atom-menu-hint')].map(el => { const r = el.getBoundingClientRect(); return { action: el.closest('[data-action]')?.getAttribute('data-action') ?? null, text: (el.textContent || '').trim(), width: Math.round(r.width), height: Math.round(r.height), opacity: getComputedStyle(el).opacity }; })`,
         );
         expect(hints.length, `desktop/${scheme} disabled hints`).toBe(2);
         for (const h of hints) {
           expect(h.width, `desktop/${scheme} ${h.action}`).toBeGreaterThan(0);
           expect(h.height, `desktop/${scheme} ${h.action}`).toBeGreaterThan(0);
+          expect(h.opacity, `desktop/${scheme} ${h.action} opacity`).toBe("1");
         }
         expect(await finePage!.evaluate<ContrastFinding[]>(UX8_CONTRAST_MEASURE), `desktop/${scheme} UX8 contrast`).toEqual([]);
       }
@@ -508,8 +516,8 @@ describe("UI parts gallery (try/parts.ts)", () => {
           ],
         });
         await nextFrames(finePage!, 2);
-        const phoneHints = await finePage!.evaluate<Array<{ action: string | null; text: string; width: number; height: number }>>(
-          `[...document.querySelectorAll('[aria-disabled="true"] .atom-menu-hint')].map(el => { const r = el.getBoundingClientRect(); return { action: el.closest('[data-action]')?.getAttribute('data-action') ?? null, text: (el.textContent || '').trim(), width: Math.round(r.width), height: Math.round(r.height) }; })`,
+        const phoneHints = await finePage!.evaluate<Array<{ action: string | null; text: string; width: number; height: number; opacity: string }>>(
+          `[...document.querySelectorAll('[aria-disabled="true"] .atom-menu-hint')].map(el => { const r = el.getBoundingClientRect(); return { action: el.closest('[data-action]')?.getAttribute('data-action') ?? null, text: (el.textContent || '').trim(), width: Math.round(r.width), height: Math.round(r.height), opacity: getComputedStyle(el).opacity }; })`,
         );
         expect(phoneHints.map(h => ({ action: h.action, text: h.text })), `phone/${scheme} disabled hints`).toEqual([
           { action: "sub-locked", text: "Admin only" },
@@ -518,6 +526,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
         for (const h of phoneHints) {
           expect(h.width, `phone/${scheme} ${h.action}`).toBeGreaterThan(0);
           expect(h.height, `phone/${scheme} ${h.action}`).toBeGreaterThan(0);
+          expect(h.opacity, `phone/${scheme} ${h.action} opacity`).toBe("1");
         }
         expect(await finePage!.evaluate<ContrastFinding[]>(UX8_CONTRAST_MEASURE), `phone/${scheme} UX8 contrast`).toEqual([]);
       }
