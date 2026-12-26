@@ -6,7 +6,8 @@ import { useEffect, useState } from "preact/hooks";
 import { addressOf, go, syncDocumentTitle } from "../address";
 import { stepUpFromGone } from "../address-routes";
 import { api } from "../api";
-import { announce, asShown, focusRow, listedOf, makeFolder, movedBanner, moveInto, nameWrong, newFolderName, remove, rename, sheetOpen, tell, trimmed, useHeld, type Failure } from "../changing";
+import { announce, asShown, focusRow, listedOf, loadChangingActions, movedBanner, sheetOpen, tell, useHeld, type Failure } from "../changing";
+import { nameWrong, newFolderName, trimmed } from "../changing-names";
 import { levels, mineOnly } from "../first-level";
 import { isFolder, readable } from "../kinds";
 import { nameOf } from "../names";
@@ -53,10 +54,22 @@ export function NewFolderSheet({ folder, onClose, done }: { folder: AtomSeen; on
     setTimeout(() => document.querySelector<HTMLInputElement>("dialog[open] input")?.select());
   }, [page]);
   const create = async () => {
+    if (busy) return;
     const problem = nameWrong(name ?? "");
     if (problem !== null) return keepField(setWrong, problem);
     setBusy(true);
-    const made = await makeFolder(folder, name!);
+    const loaded = await loadChangingActions();
+    if ("updated" in loaded || "signedOut" in loaded) {
+      setBusy(false);
+      onClose();
+      return;
+    }
+    if ("failed" in loaded) {
+      setBusy(false);
+      setRetry(loaded.failed.retry === true);
+      return keepField(setWrong, loaded.failed.text);
+    }
+    const made = await loaded.makeFolder(folder, name!);
     setBusy(false);
     setRetry("failed" in made && made.failed.retry === true);
     if ("failed" in made) return keepField(setWrong, made.failed.text);
@@ -85,10 +98,22 @@ export function RenameSheet({ atom, path, onClose }: { atom: AtomSeen; path: rea
   const [busy, setBusy] = useState(false);
   const same = trimmed(name) === trimmed(base.name);
   const send = async () => {
+    if (busy) return;
     const problem = nameWrong(name);
     if (problem !== null) return keepField(setWrong, problem);
     setBusy(true);
-    const renamed = await rename(base, shown, name);
+    const loaded = await loadChangingActions();
+    if ("updated" in loaded || "signedOut" in loaded) {
+      setBusy(false);
+      onClose();
+      return;
+    }
+    if ("failed" in loaded) {
+      setBusy(false);
+      setFailure(loaded.failed);
+      return keepField(setWrong, loaded.failed.text);
+    }
+    const renamed = await loaded.rename(base, shown, name);
     setBusy(false);
     if ("failed" in renamed) {
       if ("atom" in renamed) setBase(renamed.atom);
@@ -132,9 +157,19 @@ export function MoveSheet({ atom, path, onClose }: { atom: AtomSeen; path: reado
   const inside = at !== null && (at.id === atom.id || trail.some(each => each.id === atom.id));
   const why = at === null ? null : here ? "" : inside ? "A folder can't go inside itself." : held["atom.create"] === undefined ? "" : held["atom.create"] === false ? `You can't add to “${asShown(nameOf(at))}”.` : null;
   const moveHere = async () => {
-    if (at === null) return;
+    if (at === null || busy) return;
     setBusy(true);
-    const moved = await moveInto(atom, at);
+    const loaded = await loadChangingActions();
+    if ("updated" in loaded || "signedOut" in loaded) {
+      setBusy(false);
+      onClose();
+      return;
+    }
+    if ("failed" in loaded) {
+      setBusy(false);
+      return setFailure(loaded.failed);
+    }
+    const moved = await loaded.moveInto(atom, at);
     setBusy(false);
     if ("failed" in moved) return setFailure(moved.failed);
     tell({ kind: "moved", atom: moved.atom, from: parent?.id ?? "", to: at.id });
@@ -215,8 +250,19 @@ export function DeleteSheet({ atom, path, reason, onClose }: { atom: AtomSeen; p
   const words = alone ? "It will be deleted for everyone who can see it. You can't undo this." : "Everything in it will be deleted too, for everyone who can see it. You can't undo this.";
   const name = asShown(nameOf(atom));
   const del = async () => {
+    if (busy) return;
     setBusy(true);
-    const done = await remove(atom);
+    const loaded = await loadChangingActions();
+    if ("updated" in loaded || "signedOut" in loaded) {
+      setBusy(false);
+      onClose();
+      return;
+    }
+    if ("failed" in loaded) {
+      setBusy(false);
+      return setFailure(loaded.failed);
+    }
+    const done = await loaded.remove(atom);
     setBusy(false);
     if ("failed" in done) return setFailure(done.failed);
     const parent = path.at(-2) ?? null;

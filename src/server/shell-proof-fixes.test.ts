@@ -19,7 +19,9 @@ import type { Id } from "../../contract/model";
 import { directoryOf } from "./directory";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
+import { shellOf } from "./shell/files";
 import { start, type Started } from "./start";
+import { said } from "../shell/words";
 import { endAllOf } from "./store/users";
 import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
@@ -1138,6 +1140,99 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
         await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: step3ProbeScriptId }).catch(() => {});
       }
       simulatedUpgradeHash = null;
+      await page.send("Network.setBlockedURLs", { urls: [] }).catch(() => {});
+    }
+  }, 45_000);
+
+  test("SH4, SH22: changing-actions chunk stays out of Atoms' static graph and handles offline and stale-build 404", async () => {
+    const shell = await shellOf();
+    const readJs = (key: string) => {
+      const f = shell.files.get(key);
+      if (f === undefined) return "";
+      return new TextDecoder().decode(f instanceof Uint8Array ? f : f.body);
+    };
+    const allJs = [...shell.files.keys()].filter(k => k.endsWith(".js"));
+    const changingChunk = allJs.find(k => readJs(k).includes("bin=required"));
+    expect(changingChunk).toBeDefined();
+    // Verify no other JS chunk statically imports `changing-actions`.
+    for (const k of allJs) {
+      if (k === changingChunk) continue;
+      const code = readJs(k);
+      expect(code).not.toMatch(new RegExp(`(?:import|export)[^"]*from\\s*"/${changingChunk}"|import\\s*"/${changingChunk}"`));
+    }
+
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.send("Network.enable");
+    try {
+      // Sign back in if the previous test ended the session.
+      await page.go(`${origin}/`);
+      const needsSignIn = await page.until(`document.querySelector("h1.home-title") !== null || document.querySelector('input[type="password"]') !== null || [...document.querySelectorAll("button")].some(b => /Sign in/i.test(b.textContent ?? ""))`);
+      expect(needsSignIn).toBe(true);
+      const signedOut = await page.evaluate<boolean>(`document.querySelector("h1.home-title") === null`);
+      if (signedOut) {
+        await showPasswordSignIn(page);
+        await page.evaluate(`(() => {
+          const set = (el, val) => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, val);
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+          };
+          const [u, p] = document.querySelectorAll("input");
+          set(u, ${JSON.stringify(ADA.name)});
+          set(p, ${JSON.stringify(ADA.password)});
+          document.querySelector('button[type="submit"]').click();
+        })()`);
+        expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
+      }
+
+      // Block only the lazy changing-actions chunk so Atoms draws and idle prefetch fails silently.
+      simulatedUpgradeHash = null;
+      await page.send("Network.setBlockedURLs", { urls: [`*${changingChunk}`] });
+      await page.go(`${origin}/atoms/${adaDir}`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelector('.top-bar button[aria-label="New"]') !== null && document.querySelector("[data-update-reload='1']") === null`),
+        ),
+      ).toBe(true);
+
+      // 1. Offline: open New folder, go offline, press Create -> exact offline sentence + Try again.
+      await page.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
+      expect(await page.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent.trim() === "New folder")`)).toBe(true);
+      await page.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New folder").click()`);
+      expect(await page.until(`document.querySelector("dialog[open] input") !== null && document.querySelector("dialog[open] input").value.length > 0`)).toBe(true);
+
+      await page.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+      await page.evaluate(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Create").click()`);
+      const offlineSentence = said("network.failed");
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`(() => {
+            const dlg = document.querySelector("dialog[open]");
+            if (!dlg) return false;
+            return dlg.textContent.includes(${JSON.stringify(offlineSentence)}) && [...dlg.querySelectorAll("button")].some(b => b.textContent.trim() === "Try again");
+          })()`),
+        ),
+      ).toBe(true);
+
+      // Close sheet and restore network before checking stale-build 404.
+      await page.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await page.evaluate(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Cancel")?.click()`);
+      expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
+
+      // 2. Stale build (404 / updated program): changing-actions blocked + upgraded entry page -> SH22 calm info Reload banner.
+      simulatedUpgradeHash = "upg31600";
+      await page.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
+      expect(await page.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent.trim() === "New folder")`)).toBe(true);
+      await page.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New folder").click()`);
+      expect(await page.until(`document.querySelector("dialog[open] input") !== null && document.querySelector("dialog[open] input").value.length > 0`)).toBe(true);
+      await page.evaluate(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Create").click()`);
+      expect(
+        await waitUntil(async () =>
+          page.evaluate<boolean>(`document.querySelectorAll("[data-update-reload='1'] .banner.info").length === 1 && document.body.textContent.includes("avioos was updated. Reload to go on.") && [...document.querySelectorAll("button")].filter(x => x.textContent.trim() === "Reload").length === 1`),
+        ),
+      ).toBe(true);
+    } finally {
+      simulatedUpgradeHash = null;
+      await page.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }).catch(() => {});
       await page.send("Network.setBlockedURLs", { urls: [] }).catch(() => {});
     }
   }, 45_000);

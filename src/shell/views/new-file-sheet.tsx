@@ -4,7 +4,8 @@
 
 import { useLayoutEffect, useState } from "preact/hooks";
 import { inferredFileKindWords } from "../../shared/file-type";
-import { announce, asShown, makeFile, nameWrong, tell } from "../changing";
+import { announce, asShown, loadChangingActions, tell } from "../changing";
+import { nameWrong } from "../changing-names";
 import { nameOf } from "../names";
 import type { AtomSeen } from "../state";
 import { Field } from "../ui/field";
@@ -38,6 +39,7 @@ export function NewFileSheet({
   const kindLabel = inferredFileKindWords(name);
 
   const create = async () => {
+    if (busy) return;
     const problem = nameWrong(name);
     if (problem !== null) {
       setWrong(problem);
@@ -45,7 +47,20 @@ export function NewFileSheet({
       return;
     }
     setBusy(true);
-    const made = await makeFile(folder, name);
+    const loaded = await loadChangingActions();
+    if ("updated" in loaded || "signedOut" in loaded) {
+      setBusy(false);
+      onClose();
+      return;
+    }
+    if ("failed" in loaded) {
+      setBusy(false);
+      setRetry(loaded.failed.retry === true);
+      setWrong(loaded.failed.text);
+      setTimeout(() => document.querySelector<HTMLInputElement>("dialog[open] input")?.focus());
+      return;
+    }
+    const made = await loaded.makeFile(folder, name);
     setBusy(false);
     setRetry("failed" in made && made.failed.retry === true);
     if ("failed" in made) {

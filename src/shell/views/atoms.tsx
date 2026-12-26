@@ -25,8 +25,8 @@ import { Banner, TopBar, Waiting } from "../ui/components";
 import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from "../stale-build";
 import { atomsWide, sideBar } from "../ui/layout";
 import { NETWORK_FAILED } from "../common-words";
-import { actionDialog, atomMenu } from "../atoms-actions";
 import { binToast } from "../announce";
+import { actionDialog, atomMenu, prefetchChangingActions } from "../changing";
 import { go } from "../address";
 
 function lazyPart(load: () => Promise<ComponentType>): ComponentType {
@@ -115,9 +115,10 @@ export function Atoms() {
   const cId = chosenId.value;
   const fVer = foldersVersion.value;
 
-  // Load draft marks once on entering Atoms; clear walk/reload timers on unmount (DI14).
+  // Load draft marks once on entering Atoms; prefetch mutation actions on idle; clear walk/reload timers on unmount (DI14).
   useEffect(() => {
     void ensureDraftMarks();
+    prefetchChangingActions();
     return () => {
       clearWalkTimers();
     };

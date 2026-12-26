@@ -1,18 +1,17 @@
-// MK1 to MK11 (the-shell-changes-atoms.md): what the shell changes, whether it may, how it asks
-// the API, and what it says of what came of it. The sheets that ask are views/changes.tsx; this
-// module holds what they share, and no view.
+// MK1, MK2, MK9 (the-shell-changes-atoms.md): lightweight permission checks, change listeners,
+// and shared list state used during Atoms' first drawing. The mutation requests and failure copy
+// live in `changing-actions.ts`, prefetched on idle after the first drawing (SH4).
 
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
-import { inferFileType } from "../shared/file-type";
 import { announce, announced, asShown, binToast, movedBanner, onSignOutClean, plainShown, sheetOpen } from "./announce";
-import { api, type Answer } from "./api";
+import { api } from "./api";
 export { announce, announced, asShown, binToast, movedBanner, plainShown, sheetOpen };
 import { DIRECTORY, SEED_ROOTS, isFolder, readable } from "./kinds";
 import { onLiveNotice } from "./live";
-import { nameOf } from "./names";
+import { CHUNK_FAILED_MESSAGE, classifyChunkFailure, updateReloadNeeded } from "./stale-build";
 import { me, type AtomSeen } from "./state";
-import { VIEW_GONE, said } from "./words";
+import { said } from "./words";
 
 // MK1: what the shell offers to change.
 
@@ -105,29 +104,7 @@ export const askAgain = (): void => {
   knownHeld.clear();
 };
 
-// MK4: a name asked well.
-
-/** A name as it is sent: white space at its ends taken off. */
-export const trimmed = (name: string): string => name.trim();
-
-/** What is wrong with a name before it is sent, or null. */
-export function nameWrong(name: string): string | null {
-  const said = trimmed(name);
-  if (said === "") return "A name is needed.";
-  if (new TextEncoder().encode(said).length > 255) return "This name is too long.";
-  return null;
-}
-
-/** MK3: "New folder", or the first of "New folder 2", "New folder 3" and on that no name of `taken` is. */
-export function newFolderName(taken: readonly string[]): string {
-  const names = new Set(taken);
-  if (!names.has("New folder")) return "New folder";
-  for (let n = 2; ; n++) if (!names.has(`New folder ${n}`)) return `New folder ${n}`;
-}
-
-// MK13: `plainShown` and `asShown` live in `announce.ts` (re-exported above) so Home's entry chunk does not pull atom mutations.
-
-// MK10: a change that fails, in a person's words.
+// Shared mutation types (implemented in lazy `changing-actions.ts`).
 
 export type Action = "make" | "rename" | "move" | "copy" | "delete";
 
@@ -141,157 +118,122 @@ export interface Failure {
   final?: boolean;
 }
 
-/** The sentence of a failure of `action` on the atom named `name` (in the folder named `folder`, for a make or a move). */
-export function failureOf(action: Action, answer: Answer, name: string, folder?: string): Failure {
-  const error: string | undefined = answer.data?.error;
-  if (answer.status === 0) return { text: said("network.failed"), retry: true };
-  switch (error) {
-    case "atom.name_taken":
-      return { text: `“${asShown(name)}” is already used here. Choose another name.` };
-    case "atom.name_required":
-      return { text: "A name is needed." };
-    case "atom.name_invalid":
-      return { text: "This name can't be used." };
-    case "atom.not_found":
-      // W3: gone or no longer to be seen, said alike; a make's or a move's folder, or the atom itself.
-      if (action === "make") return { text: "That folder is no longer available." };
-      return action === "move" && folder !== undefined ? { text: "That folder is no longer available." } : { text: VIEW_GONE, gone: true };
-    case "atom.parent_not_found":
-      // The folder a make or a move goes into is not there (H1, H10).
-      return { text: "That folder is no longer available." };
-    case "permission.denied": {
-      const permission: string | undefined = answer.data?.permission;
-      if (action === "move" && permission === "atom.share") return { text: "Moving it there would change who can see it, which you may not do." };
-      if (action === "delete" && permission === "atom.delete") return { text: `You can't delete “${asShown(name)}” or something in it. Nothing was deleted.`, final: true };
-      return { text: "You can no longer change this.", final: true };
-    }
-    case "atom.kept":
-      return { text: "avioos keeps this as it is.", final: true };
-    case "type.refused":
-      return { text: action === "rename" ? "Its type doesn't allow this change." : `“${asShown(folder ?? name)}” doesn't take this.` };
-    case "atom.cycle":
-      return { text: "A folder can't go inside itself." };
-    case "atom.too_deep":
-      return { text: "That folder is too deep." };
-    case "atom.too_many":
-      return { text: "This holds too much to delete at once.", final: true };
-    default:
-      return { text: said(error) };
-  }
-}
-
-// The requests (W1): each answers the atom it made or changed, or what failed.
-
 export type Done = { atom: AtomSeen } | { failed: Failure };
-
-/** MK3: a folder named `name` in `parent`. */
-export async function makeFolder(parent: AtomSeen, name: string): Promise<Done> {
-  const answer = await api<AtomSeen>("/api/v1/atoms", { method: "POST", body: { parent_id: parent.id, doc: { name: trimmed(name), type: "atom.folder" } } });
-  return answer.ok && answer.data !== null ? { atom: answer.data } : { failed: failureOf("make", answer, trimmed(name), nameOf(parent)) };
-}
-
-/** MK3, FL12: a file named `name` in `parent`, its type decided by `inferFileType`. */
-export async function makeFile(parent: AtomSeen, name: string): Promise<Done> {
-  const clean = trimmed(name);
-  const type = inferFileType(clean);
-  const answer = await api<AtomSeen>("/api/v1/atoms", {
-    method: "POST",
-    body: { parent_id: parent.id, doc: { name: clean, type, text: "" } },
-  });
-  return answer.ok && answer.data !== null ? { atom: answer.data } : { failed: failureOf("make", answer, clean, nameOf(parent)) };
-}
-
-/** MK11: duplicates `atom` into `parentId` via `POST /api/v1/atoms/:id/copy`. */
-export async function duplicateAtom(atom: AtomSeen, parentId: string): Promise<Done> {
-  const answer = await api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(atom.id)}/copy`, {
-    method: "POST",
-    body: { parent_id: parentId },
-  });
-  return answer.ok && answer.data !== null ? { atom: answer.data } : { failed: failureOf("copy", answer, nameOf(atom)) };
-}
-
-/** The atom as the API has it now, with its revision. */
-async function got(id: string): Promise<Answer<AtomSeen>> {
-  return api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(id)}`);
-}
-
-/**
- * MK5: `atom` renamed `name`: its doc as read, with the new name, saying the revision read. Where
- * it changed since, it is got again: where its name is still `shown`, sent again once with what
- * was got, unseen; else what another named it is said, and `atom` is what was got, for the next press.
- */
-export async function rename(atom: AtomSeen, shown: string, name: string): Promise<Done | { failed: Failure; atom: AtomSeen }> {
-  let read = atom;
-  if (read.doc === undefined || read.revision === undefined) {
-    const now = await got(atom.id);
-    if (!now.ok || now.data === null) return { failed: failureOf("rename", now, shown) };
-    read = now.data;
-  }
-  const send = (doc: Record<string, unknown>, revision: number) => api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(atom.id)}`, { method: "PATCH", body: { doc: { ...doc, name: trimmed(name) } }, expecting: revision });
-  let answer = await send(read.doc!, read.revision!);
-  if (answer.status === 412) {
-    const now = await got(atom.id);
-    if (!now.ok || now.data === null) return { failed: failureOf("rename", now, shown) };
-    if (now.data.doc?.name === shown) answer = await send(now.data.doc!, now.data.revision!);
-    if (answer.status === 412) {
-      const latest = now.data.doc?.name === shown ? await got(atom.id) : now;
-      const theirs = latest.ok && latest.data !== null ? latest.data : now.data;
-      return { failed: { text: `Someone renamed this “${asShown(nameOf(theirs))}” while you were here.` }, atom: theirs };
-    }
-  }
-  return answer.ok && answer.data !== null ? { atom: answer.data } : { failed: failureOf("rename", answer, trimmed(name)) };
-}
-
-/** MK6: `atom` moved into `folder`. */
-export async function moveInto(atom: AtomSeen, folder: AtomSeen): Promise<Done> {
-  const answer = await api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(atom.id)}/move`, { method: "POST", body: { parent_id: folder.id } });
-  if (answer.ok && answer.data !== null) return { atom: answer.data };
-  // W3 says a gone atom and a gone folder alike: which it was is asked of the atom.
-  if ((answer.data as { error?: string } | null)?.error === "atom.not_found" && !(await got(atom.id)).ok) return { failed: failureOf("rename", answer, nameOf(atom)) };
-  return { failed: failureOf("move", answer, nameOf(atom), nameOf(folder)) };
-}
-
-/** MK7: `atom` deleted permanently, with all below it (used when Bin is refused or inside Bin). */
-export async function remove(atom: AtomSeen): Promise<{ removed: true } | { failed: Failure }> {
-  const answer = await api(`/api/v1/atoms/${encodeURIComponent(atom.id)}`, { method: "DELETE" });
-  return answer.ok ? { removed: true } : { failed: failureOf("delete", answer, nameOf(atom)) };
-}
 
 export type MoveToBinResult =
   | { removed: number; bin: string }
   | { fallbackPermanent: true; reason: "bin.not_allowed" | "bin.full" | "bin.too_large"; text: string }
   | { failed: Failure };
 
-/**
- * MK7, MK11: always sends `DELETE /api/v1/atoms/:id?bin=required` first.
- * When refused with `bin.not_allowed`, `bin.full`, or `bin.too_large`, callers fall back to
- * permanent delete confirmation instead of silently deleting for good.
- */
-export async function moveToBin(atom: AtomSeen): Promise<MoveToBinResult> {
-  const answer = await api<{ removed?: number; bin?: string; error?: string }>(
-    `/api/v1/atoms/${encodeURIComponent(atom.id)}?bin=required`,
-    { method: "DELETE" },
-  );
-  if (answer.ok && answer.data !== null && typeof answer.data.bin === "string") {
-    return { removed: answer.data.removed ?? 1, bin: answer.data.bin };
-  }
-  const err = answer.data?.error;
-  if (err === "bin.not_allowed" || err === "bin.full" || err === "bin.too_large") {
-    return { fallbackPermanent: true, reason: err, text: said(err) };
-  }
-  return { failed: failureOf("delete", answer, nameOf(atom)) };
+export type ChangingActionsModule = typeof import("./changing-actions");
+
+export type ChangingActionsLoadResult =
+  | ChangingActionsModule
+  | { failed: Failure }
+  | { updated: true }
+  | { signedOut: true };
+
+/** True while a user-initiated action waits more than 100 ms for `changing-actions.ts` to load. */
+export const changingActionsWaiting = signal(false);
+
+export interface AtomActionTarget {
+  atom: AtomSeen;
+  path: readonly AtomSeen[];
 }
 
-/** MK7, MK11: undoes a recent Move to Bin entry (`POST /api/v1/bin/:id/undo`), preserving shares. */
-export async function undoBin(binId: string): Promise<{ atom: AtomSeen; atoms: number } | { failed: Failure }> {
-  const answer = await api<{ atom?: AtomSeen; atoms?: number; error?: string }>(
-    `/api/v1/bin/${encodeURIComponent(binId)}/undo`,
-    { method: "POST" },
-  );
-  if (answer.ok && answer.data !== null && answer.data.atom !== undefined) {
-    return { atom: answer.data.atom, atoms: answer.data.atoms ?? 1 };
+export interface AtomMenuState {
+  targets: readonly AtomActionTarget[];
+  /** Screen coordinates for pointer right-click/long-press, an anchor element for "…", or "phone" for the bottom sheet. */
+  anchor: { x: number; y: number } | { el: HTMLElement } | "phone";
+  returnFocus?: HTMLElement | null;
+}
+
+export type ActionDialogState =
+  | { kind: "rename"; target: AtomActionTarget }
+  | { kind: "move"; target: AtomActionTarget }
+  | { kind: "batch-move"; targets: readonly AtomActionTarget[] }
+  | { kind: "delete"; target: AtomActionTarget; reason?: string }
+  | { kind: "new-folder"; folder: AtomSeen; parentPath: readonly AtomSeen[] }
+  | { kind: "new-file"; folder: AtomSeen; parentPath: readonly AtomSeen[] };
+
+/** Active floating menu (desktop/tablet) or action sheet (phone). */
+export const atomMenu = signal<AtomMenuState | null>(null);
+/** Active modal sheet triggered by any action door. */
+export const actionDialog = signal<ActionDialogState | null>(null);
+
+let actionsLoaded: ChangingActionsModule | null = null;
+let actionsPromise: Promise<ChangingActionsModule> | null = null;
+let prefetchScheduled = false;
+let activeWaiters = 0;
+
+function ensureActionsPromise(loader: () => Promise<ChangingActionsModule> = () => import("./changing-actions")): Promise<ChangingActionsModule> {
+  if (actionsLoaded !== null) return Promise.resolve(actionsLoaded);
+  if (actionsPromise === null) {
+    actionsPromise = loader().then(
+      mod => {
+        actionsLoaded = mod;
+        return mod;
+      },
+      err => {
+        actionsPromise = null;
+        throw err;
+      },
+    );
   }
-  return { failed: failureOf("delete", answer, "") };
+  return actionsPromise;
+}
+
+/** Loads `changing-actions.ts`, showing the waiting sign after 100 ms for user actions and classifying failures via SH22. */
+export async function loadChangingActions(opts?: {
+  silent?: boolean;
+  loader?: () => Promise<ChangingActionsModule>;
+  classify?: typeof classifyChunkFailure;
+}): Promise<ChangingActionsLoadResult> {
+  if (actionsLoaded !== null) return actionsLoaded;
+  const silent = opts?.silent === true;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let counted = false;
+  if (!silent) {
+    activeWaiters++;
+    counted = true;
+    timer = setTimeout(() => {
+      timer = null;
+      if (activeWaiters > 0) changingActionsWaiting.value = true;
+    }, 100);
+  }
+  try {
+    return await ensureActionsPromise(opts?.loader);
+  } catch {
+    if (silent) return { failed: { text: CHUNK_FAILED_MESSAGE, retry: true } };
+    const kind = await (opts?.classify ?? classifyChunkFailure)();
+    if (kind === "updated") {
+      updateReloadNeeded.value = true;
+      return { updated: true };
+    }
+    if (kind === "signed_out") return { signedOut: true };
+    if (kind === "offline") return { failed: { text: said("network.failed"), retry: true } };
+    return { failed: { text: CHUNK_FAILED_MESSAGE, retry: true } };
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    if (counted) {
+      activeWaiters = Math.max(0, activeWaiters - 1);
+      if (activeWaiters === 0) changingActionsWaiting.value = false;
+    }
+  }
+}
+
+/** Prefetches `changing-actions.ts` when the browser is idle after Atoms draws so the first action is instant. */
+export function prefetchChangingActions(): void {
+  if (actionsLoaded !== null || prefetchScheduled || typeof window === "undefined") return;
+  prefetchScheduled = true;
+  const run = () => {
+    void loadChangingActions({ silent: true });
+  };
+  if ("requestIdleCallback" in window && typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(run, { timeout: 2_000 });
+  } else {
+    setTimeout(run, 150);
+  }
 }
 
 // MK9: a change the shell made, told to its views at once.
@@ -377,6 +319,19 @@ export function forgetChanges(): void {
   announced.value = null;
   sheetOpen.value = null;
   marked.value = null;
+  atomMenu.value = null;
+  actionDialog.value = null;
+  activeWaiters = 0;
+  changingActionsWaiting.value = false;
+}
+
+/** Resets cached lazy mutation module state for deterministic unit tests. */
+export function resetChangingActionsForTest(): void {
+  actionsLoaded = null;
+  actionsPromise = null;
+  prefetchScheduled = false;
+  activeWaiters = 0;
+  changingActionsWaiting.value = false;
 }
 
 onSignOutClean(forgetChanges);
