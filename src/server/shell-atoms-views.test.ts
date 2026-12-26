@@ -10,7 +10,7 @@ import { TOO_MANY_SORT_SENTENCE } from "../shell/words";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 import { installShellGlobals } from "./testing/shell-globals";
 
 const chrome = chromeOf();
@@ -54,11 +54,10 @@ async function setViewport(
       { name: "prefers-reduced-motion", value: "reduce" },
     ],
   });
-  const expectWide = width >= 700 && (height >= 500 || !touch);
   await resize(
     page!,
     { width, height, mobile: touch },
-    `innerHeight === ${height} && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+    shellReady(height),
   );
 }
 

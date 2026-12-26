@@ -405,3 +405,10 @@ export async function untilFrameLaidOut(
   }
   return false;
 }
+
+const SHELL_SIDEBAR_MEDIA = "(min-width: 43.75em) and ((min-height: 31.25em) or ((hover: hover) and (pointer: fine)))";
+
+/** Ready predicate for `resize()` matching `sideBar` in `src/shell/ui/layout.ts`. */
+export function shellReady(height: number): string {
+  return `innerHeight === ${height} && (!document.querySelector(".shell") || !!document.querySelector(matchMedia(${JSON.stringify(SHELL_SIDEBAR_MEDIA)}).matches ? ".shell.wide" : ".shell.narrow"))`;
+}

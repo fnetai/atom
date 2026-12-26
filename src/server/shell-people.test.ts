@@ -18,7 +18,7 @@ import { keepPasskey } from "./store/passkeys";
 import { hashOf, keepPassword } from "./store/passwords";
 import { makeSession } from "./store/sessions";
 import { makeToken } from "./store/tokens";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, resize, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, resize, shellReady, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -254,7 +254,7 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
   for (const size of SIZES) {
     for (const scheme of ["light", "dark"]) {
       test(`UX1 UX2 UX3 UX4 at ${size.width} by ${size.height}, ${scheme}: the views read, touch and tab as people need`, async () => {
-        await resize(page, { width: size.width, height: size.height, mobile: size.mobile }, `innerHeight === ${size.height} && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(size.width >= 700 && (size.height >= 500 || !size.mobile) ? ".shell.wide" : ".shell.narrow")}))`);
+        await resize(page, { width: size.width, height: size.height, mobile: size.mobile }, shellReady(size.height));
         await page.send("Emulation.setTouchEmulationEnabled", size.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
         await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
         const problems: Record<string, unknown> = {};

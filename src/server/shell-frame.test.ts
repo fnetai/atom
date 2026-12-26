@@ -9,7 +9,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX20: CI has no Chrome to check the frame with");
@@ -58,11 +58,10 @@ async function made(parent: Id, doc: Record<string, unknown>): Promise<Id> {
 async function size(width: number, height: number, { touch = false, motion = "reduce" }: { touch?: boolean; motion?: "reduce" | "no-preference" } = {}): Promise<void> {
   await page!.send("Emulation.setTouchEmulationEnabled", { enabled: touch, maxTouchPoints: touch ? 5 : 1 });
   await page!.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }, { name: "prefers-reduced-motion", value: motion }] });
-  const expectWide = width >= 700 && (height >= 500 || !touch);
   await resize(
     page!,
     { width, height, mobile: touch },
-    `innerHeight === ${height} && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+    shellReady(height),
   );
 }
 

@@ -14,7 +14,7 @@ import { archive } from "./registry/files/testing";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, shellReady, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 5b: CI has no Chrome to check Atoms actions & Bin with");
@@ -149,11 +149,10 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         { name: "pointer", value: touch ? "coarse" : "fine" },
       ],
     });
-    const expectWide = width >= 700 && (height >= 500 || !touch);
     await resize(
       page!,
       { width, height, mobile: touch },
-      `innerHeight === ${height} && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
+      shellReady(height),
     );
   }
 

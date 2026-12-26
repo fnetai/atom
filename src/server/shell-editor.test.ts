@@ -13,7 +13,7 @@ import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const ADMIN_PASS = "editor-e2e-admin-2026";
 const silentLog: Log = { info() {}, error() {} };
@@ -491,7 +491,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
       });
       for (const vp of viewports) {
         const vpMobile = vp.isPhone || vp.isTablet;
-        await resize(page, { width: vp.width, height: vp.height, mobile: vpMobile }, `innerHeight === ${vp.height} && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(vp.width >= 700 && (vp.height >= 500 || !vpMobile) ? ".shell.wide" : ".shell.narrow")}))`);
+        await resize(page, { width: vp.width, height: vp.height, mobile: vpMobile }, shellReady(vp.height));
         await page.send("Emulation.setTouchEmulationEnabled", vp.isPhone || vp.isTablet ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
         await openRead(mdId);
         expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector('[data-role="preview-content"] h1')?.textContent === "Welcome"`))).toBe(true);

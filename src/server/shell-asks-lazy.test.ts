@@ -2,49 +2,19 @@
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { said } from "../shell/words";
+import { defaultShellGlobals, installShellGlobals } from "./testing/shell-globals";
 
 // Load shell modules dynamically so root `bun check` never pulls DOM libs into server checking.
-const origWindowDesc = Object.getOwnPropertyDescriptor(globalThis, "window");
-const origDocumentDesc = Object.getOwnPropertyDescriptor(globalThis, "document");
-const origLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-const origGetComputedStyleDesc = Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle");
-if (origWindowDesc === undefined) {
-  (globalThis as { window?: unknown }).window = {
-    matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+const defaults = defaultShellGlobals();
+const restoreGlobals = installShellGlobals({
+  window: {
+    ...(defaults.window as Record<string, unknown>),
     location: { pathname: "/waiting/ask-1", search: "", origin: "http://localhost:4280" },
-  };
-}
-if (origDocumentDesc === undefined) {
-  (globalThis as { document?: unknown }).document = {
-    title: "",
-    activeElement: null,
-    visibilityState: "visible",
-    documentElement: {},
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    querySelector: () => null,
-    querySelectorAll: () => [],
-  };
-}
-if (origGetComputedStyleDesc === undefined) {
-  (globalThis as { getComputedStyle?: unknown }).getComputedStyle = () => ({ getPropertyValue: () => "" });
-}
-if (origLocalStorageDesc === undefined) {
-  (globalThis as { localStorage?: unknown }).localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
-}
+  },
+});
 
 afterAll(() => {
-  const restore = (name: string, desc: PropertyDescriptor | undefined) => {
-    if (desc !== undefined) Object.defineProperty(globalThis, name, desc);
-    else delete (globalThis as Record<string, unknown>)[name];
-  };
-  restore("window", origWindowDesc);
-  restore("document", origDocumentDesc);
-  restore("localStorage", origLocalStorageDesc);
-  restore("getComputedStyle", origGetComputedStyleDesc);
+  restoreGlobals();
 });
 
 const ADDRESS_MOD = "../shell/address";
