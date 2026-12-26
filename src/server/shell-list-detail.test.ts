@@ -103,7 +103,7 @@ render(<Harness />, document.getElementById("root")!);
     });
     origin = `http://127.0.0.1:${server.port}`;
     page = await openChrome(chrome);
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await page?.close();
