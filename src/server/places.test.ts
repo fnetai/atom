@@ -249,3 +249,19 @@ test("#309 H14 parity: placesOf (pl2:), children, and shell comparators agree on
     await atom.stop();
   }
 });
+
+test("#309 security (#932): pl2: cursor refuses > 2200 raw chars, > NAME_LIMIT name, > 12-char id, and stays fast", () => {
+  const places = Array.from({ length: 100 }, (_, i) => ({ name: `item ${i}`, id: `id${String(i).padStart(10, "0")}` }));
+  const makePl2 = (name: string, id: string) => "pl2:" + Buffer.from(JSON.stringify([name, id]), "utf8").toString("base64url");
+
+  // 61 KB hostile combining-mark cursor refused before decoding in < 200 ms.
+  const huge = makePl2("z" + "\u0301\u0316".repeat(15_000), "id0000000001");
+  expect(huge.length).toBeGreaterThan(60_000);
+  const t0 = performance.now();
+  expect(() => paginatePlaces(places, { after: huge })).toThrow(AtomError);
+  expect(performance.now() - t0).toBeLessThan(200);
+
+  // Under 2200 raw chars but name > 255 UTF-8 bytes or id > 12 chars -> page.invalid.
+  expect(() => paginatePlaces(places, { after: makePl2("a".repeat(256), "id0000000001") })).toThrow(AtomError);
+  expect(() => paginatePlaces(places, { after: makePl2("valid", "x".repeat(13)) })).toThrow(AtomError);
+});

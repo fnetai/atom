@@ -2,10 +2,10 @@
 // without those below another readable one), ordered by `(name, id)`, and pure clipping of
 // whole-atom responses so ancestor IDs above a caller's places are never told.
 
-import { AtomError, PAGE_LIMIT, type Atom, type Id, type PageRequest } from "../../contract/model";
+import { AtomError, NAME_LIMIT, PAGE_LIMIT, type Atom, type Id, type PageRequest } from "../../contract/model";
 import type { KernelReader } from "../kernel/kernel";
 import { asked } from "../kernel/rules";
-import { compareNamesWithId } from "../shared/sort-key";
+import { compareCodePoints, compareNamesWithId, sortKey } from "../shared/sort-key";
 import type { Seen } from "./agents/seen";
 import { within, type Asker } from "./asker";
 import { out } from "./atoms";
@@ -33,6 +33,8 @@ export interface PlaceItem {
 }
 
 const PLACE_CURSOR_PREFIX = "pl2:";
+const PLACE_CURSOR_MAX_LENGTH = 2_200;
+const PLACE_ID_MAX_LENGTH = 12;
 
 /** Natural, folded `(sortKey(name), name, id)` code-point order shared by every door and cursor over places. */
 export function comparePlaces(a: Pick<PlaceRecord, "name" | "id">, b: Pick<PlaceRecord, "name" | "id">): number {
@@ -172,7 +174,7 @@ function encodePlaceCursor(place: Pick<PlaceRecord, "name" | "id">): string {
 }
 
 function decodePlaceCursor(raw: string): [string, Id] {
-  if (!raw.startsWith(PLACE_CURSOR_PREFIX)) {
+  if (raw.length > PLACE_CURSOR_MAX_LENGTH || !raw.startsWith(PLACE_CURSOR_PREFIX)) {
     throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
   }
   const encoded = raw.slice(PLACE_CURSOR_PREFIX.length);
@@ -184,7 +186,18 @@ function decodePlaceCursor(raw: string): [string, Id] {
     if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[0] !== "string" || typeof parsed[1] !== "string") {
       throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
     }
-    return [parsed[0], parsed[1]];
+    const [name, id] = parsed as [string, string];
+    if (
+      name.length === 0 ||
+      name.includes("\u0000") ||
+      !name.isWellFormed() ||
+      Buffer.byteLength(name, "utf8") > NAME_LIMIT ||
+      id.length === 0 ||
+      id.length > PLACE_ID_MAX_LENGTH
+    ) {
+      throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
+    }
+    return [name, id];
   } catch (error) {
     if (error instanceof AtomError) throw error;
     throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
@@ -203,8 +216,16 @@ export function paginatePlaces<T extends Pick<PlaceRecord, "name" | "id">>(
   let start = 0;
   if (after !== null) {
     const [cursorName, cursorId] = decodePlaceCursor(after);
-    const marker = { name: cursorName, id: cursorId };
-    while (start < places.length && comparePlaces(places[start]!, marker) <= 0) start++;
+    const cursorKey = sortKey(cursorName);
+    while (start < places.length) {
+      const p = places[start]!;
+      const cmp =
+        compareCodePoints(sortKey(p.name), cursorKey) ||
+        compareCodePoints(p.name, cursorName) ||
+        compareCodePoints(p.id, cursorId);
+      if (cmp > 0) break;
+      start++;
+    }
   }
   const slice = places.slice(start, start + limit);
   const hasMore = start + limit < places.length;

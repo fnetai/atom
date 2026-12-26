@@ -5,7 +5,7 @@
 // the user's choice or scroll (moving choice to its neighbour if the chosen atom disappears).
 
 import { batch, computed, effect, signal } from "@preact/signals";
-import { compareCodePoints, compareNames } from "../shared/sort-key";
+import { compareCodePoints, compareNames, sortKey } from "../shared/sort-key";
 import { addressOf, closeStep, go, here, replacePath, replaceStepState, syncDocumentTitle } from "./address";
 import { asShown, onSignOutClean } from "./announce";
 import { api, isRetryableStatus } from "./api";
@@ -285,40 +285,45 @@ export function compareByCodePoint(a: AtomSeen, b: AtomSeen): number {
   return compareNames(a.name, b.name) || compareCodePoints(a.id, b.id);
 }
 
-/** Sorts light rows in the shell by Name, Changed, or Kind (W7 listed-not-got always last on Changed). */
+/** Sorts light rows in the shell by Name, Changed, or Kind (W7 listed-not-got always last on Changed), computing each sort key once. */
 export function sortAtoms(
   atoms: readonly AtomSeen[],
   order: AtomsOrder,
   tooManyForSort: boolean,
   parent?: AtomSeen,
 ): AtomSeen[] {
+  const keyed = atoms.map(atom => ({ atom, key: sortKey(atom.name), kind: order.by === "kind" ? kindLabelOf(atom, parent) : "" }));
+  const cmpName = (x: (typeof keyed)[number], y: (typeof keyed)[number]) =>
+    compareCodePoints(x.key, y.key) || compareCodePoints(x.atom.name, y.atom.name) || compareCodePoints(x.atom.id, y.atom.id);
   if (tooManyForSort || (order.by === "name" && order.dir === "asc")) {
-    return [...atoms].sort(compareByCodePoint);
+    return keyed.sort(cmpName).map(e => e.atom);
   }
   const sign = order.dir === "desc" ? -1 : 1;
   if (order.by === "name") {
-    return [...atoms].sort((a, b) => sign * compareByCodePoint(a, b));
+    return keyed.sort((x, y) => sign * cmpName(x, y)).map(e => e.atom);
   }
   if (order.by === "changed") {
-    return [...atoms].sort((a, b) => {
-      const aTime = a.updated_at;
-      const bTime = b.updated_at;
-      const aMissing = aTime === undefined;
-      const bMissing = bTime === undefined;
-      // W7: an atom that a person may list and not read has no time and always goes last.
-      if (aMissing && bMissing) return compareByCodePoint(a, b);
-      if (aMissing) return 1;
-      if (bMissing) return -1;
-      if (aTime !== bTime) return aTime < bTime ? -1 * sign : 1 * sign;
-      return compareByCodePoint(a, b);
-    });
+    return keyed
+      .sort((x, y) => {
+        const aTime = x.atom.updated_at;
+        const bTime = y.atom.updated_at;
+        const aMissing = aTime === undefined;
+        const bMissing = bTime === undefined;
+        // W7: an atom that a person may list and not read has no time and always goes last.
+        if (aMissing && bMissing) return cmpName(x, y);
+        if (aMissing) return 1;
+        if (bMissing) return -1;
+        if (aTime !== bTime) return aTime < bTime ? -1 * sign : 1 * sign;
+        return cmpName(x, y);
+      })
+      .map(e => e.atom);
   }
-  return [...atoms].sort((a, b) => {
-    const ka = kindLabelOf(a, parent);
-    const kb = kindLabelOf(b, parent);
-    if (ka !== kb) return (ka < kb ? -1 : 1) * sign;
-    return compareByCodePoint(a, b);
-  });
+  return keyed
+    .sort((x, y) => {
+      if (x.kind !== y.kind) return (x.kind < y.kind ? -1 : 1) * sign;
+      return cmpName(x, y);
+    })
+    .map(e => e.atom);
 }
 
 /** Returns the reactive folder entry for `folderId`, or undefined if never requested. */
