@@ -13,7 +13,7 @@ import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, typeInFrame, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -2007,8 +2007,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       sel.removeAllRanges();
       sel.addRange(range);
     })()`);
-    await p.send("Input.insertText", { text: markerText });
-    await waitFor(() => evalInEditFrame<string>(p, `document.querySelector(".cm-content")?.textContent ?? ""`), t => t.includes(markerText), 5000, "typed text present in editor");
+    await typeInFrame(p, expr => evalInEditFrame(p, expr), markerText);
   }
 
   test("LV7: My Atoms refreshes on return from Home", async () => {

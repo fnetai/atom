@@ -555,7 +555,93 @@ describe("P3 determinism and hygiene guards", () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  test("raw Input.insertText guard catches direct calls and ignores comments", () => {
+    const sample = [
+      `// await page.send("Input.insertText", { text: "ok" });`,
+      `await page.send("Input.insertText", { text: "a" });`,
+      `await p.send('Input.insertText', { text: "b" });`,
+      `await p.send(\`Input.insertText\`, { text: "c" });`,
+      `await typeInFrame(p, evalFrame, "ok");`,
+    ].join("\n");
+    expect(findRawInsertTextCalls("sample.test.ts", sample)).toEqual([
+      `sample.test.ts:2: raw Input.insertText — use typeInFrame()`,
+      `sample.test.ts:3: raw Input.insertText — use typeInFrame()`,
+      `sample.test.ts:4: raw Input.insertText — use typeInFrame()`,
+    ]);
+  });
+
+  test("test files call Input.insertText only through src/server/testing/chrome.ts", () => {
+    const testFiles = [
+      ...walkFiles(join(REPO_ROOT, "src"), rel => /\.test\.tsx?$/.test(rel) && rel !== "src/server/testing/chrome.test.ts"),
+      ...walkFiles(join(REPO_ROOT, "apps"), rel => /\.test\.tsx?$/.test(rel)),
+      ...walkFiles(join(REPO_ROOT, "scripts"), rel => /\.test\.tsx?$/.test(rel) && rel !== "scripts/ci/hygiene.test.ts"),
+    ];
+    const offenders: string[] = [];
+    for (const rel of testFiles) {
+      offenders.push(...findRawInsertTextCalls(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  test("always-true wait guard catches trivial waits without flagging real predicates", () => {
+    const sample = [
+      `// await p.until(\`(() => true)()\`);`,
+      `await p.until(\`(() => true)()\`);`,
+      `await p.until("true");`,
+      `await p.until(\`true\`);`,
+      `await waitUntil(() => true);`,
+      `await waitUntil(async () => true);`,
+      `await waitFor(() => true, Boolean, 5000, "x");`,
+      `await p.until(\`document.querySelector(".ok") !== null\`);`,
+      `await waitUntil(async () => (await check()) === true);`,
+    ].join("\n");
+    expect(findAlwaysTrueWaits("sample.test.ts", sample)).toEqual([
+      `sample.test.ts:2: always-true wait in until() — wait on the real condition`,
+      `sample.test.ts:3: always-true wait in until() — wait on the real condition`,
+      `sample.test.ts:4: always-true wait in until() — wait on the real condition`,
+      `sample.test.ts:5: always-true wait in waitUntil() — wait on the real condition`,
+      `sample.test.ts:6: always-true wait in waitUntil() — wait on the real condition`,
+      `sample.test.ts:7: always-true wait in waitFor() — wait on the real condition`,
+    ]);
+  });
+
+  test("test files have no waits on always-true conditions", () => {
+    const testFiles = walkFiles(join(REPO_ROOT, "src"), rel => /\.test\.tsx?$/.test(rel));
+    const offenders: string[] = [];
+    for (const rel of testFiles) {
+      offenders.push(...findAlwaysTrueWaits(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+    }
+    expect(offenders).toEqual([]);
+  });
 });
+
+function findRawInsertTextCalls(rel: string, rawText: string): string[] {
+  const clean = stripJsComments(rawText);
+  const lines = clean.split("\n");
+  const out: string[] = [];
+  const re = /["'`]Input\.insertText["'`]/;
+  for (let i = 0; i < lines.length; i++) {
+    if (re.test(lines[i]!)) {
+      out.push(`${rel}:${i + 1}: raw Input.insertText — use typeInFrame()`);
+    }
+  }
+  return out;
+}
+
+function findAlwaysTrueWaits(rel: string, rawText: string): string[] {
+  const clean = stripJsComments(rawText);
+  const lines = clean.split("\n");
+  const out: string[] = [];
+  const callRe = /\b(until|waitFor|waitUntil)\s*\(\s*(?:(?:async\s*)?\(\s*\)\s*=>\s*true\s*(?:,|\))|true\s*(?:,|\))|["'`]\s*(?:\(\s*\(\s*\)\s*=>\s*true\s*\)\s*\(\s*\)|true)\s*["'`]\s*(?:,|\)))/;
+  for (let i = 0; i < lines.length; i++) {
+    const m = callRe.exec(lines[i]!);
+    if (m !== null) {
+      out.push(`${rel}:${i + 1}: always-true wait in ${m[1]}() — wait on the real condition`);
+    }
+  }
+  return out;
+}
 
 const SHELL_GLOBAL_KEY_PATTERN = "window|document|localStorage|getComputedStyle";
 

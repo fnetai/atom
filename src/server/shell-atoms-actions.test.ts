@@ -14,7 +14,7 @@ import { archive } from "./registry/files/testing";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, shellReady, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, shellReady, typeInFrame, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 5b: CI has no Chrome to check Atoms actions & Bin with");
@@ -352,16 +352,8 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         await Bun.sleep(50);
       }
       expect(cmReady).toBe(true);
-      await page!.send("Input.insertText", { text: `{"ok":true}` });
-      let typed = "";
-      const typeDeadline = Date.now() + 4000;
-      while (Date.now() < typeDeadline) {
-        typed = await evalInAppFrame<string>(`document.querySelector('.cm-content')?.textContent ?? ""`);
-        if (typed.includes(`"ok":true`)) break;
-        // timer-wait: polling interval waiting for typed text to appear in CodeMirror
-        await Bun.sleep(40);
-      }
-      expect(typed).toContain(`"ok":true`);
+      const typed = await typeInFrame(page!, evalInAppFrame, `{"ok":true}`, { expected: `"ok":true`, timeoutMs: 4000 });
+      expect(typed.text).toContain(`"ok":true`);
 
       const children = await atom!.kernel.children(w.work, { limit: 50 });
       const created = children.atoms.find(a => a.name === "settings.json");

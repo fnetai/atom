@@ -19,7 +19,7 @@ import { directoryOf } from "./directory";
 import type { Log } from "./serve";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, typeInFrame, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 6b: CI has no Chrome to check Home");
@@ -642,12 +642,8 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     })`);
     expect(newNoteState).toEqual({ mode: "edit", focusedInCm: true });
 
-    await p.send("Input.insertText", { text: "Typed right after Create" });
-    expect(
-      await p.until(`(() => true)()`),
-    ).toBe(true);
-    const typedNew = await evalFrame<string>(`document.querySelector(".cm-content")?.textContent ?? ""`);
-    expect(typedNew).toContain("Typed right after Create");
+    const typedNew = await typeInFrame(p, evalFrame, "Typed right after Create");
+    expect(typedNew.text).toContain("Typed right after Create");
 
     // 2) Freshly loaded Home -> Carry on draft -> opens directly in Edit mode with draft content, focus inside `.cm-content`, real typing lands in text.
     const draftNote = (
@@ -685,8 +681,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     expect(draftState.focusedInCm).toBe(true);
     expect(draftState.text).toContain("Draft ready to resume");
 
-    await p.send("Input.insertText", { text: " and kept typing" });
-    const typedDraft = await evalFrame<string>(`document.querySelector(".cm-content")?.textContent ?? ""`);
-    expect(typedDraft).toContain("and kept typing");
+    const typedDraft = await typeInFrame(p, evalFrame, " and kept typing");
+    expect(typedDraft.text).toContain("and kept typing");
   }, 60_000);
 });

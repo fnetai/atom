@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromeOf, clickWhen, isFastTier, openChrome, parseCpuRate, requireChromeInCi, START_PATIENCE, terminateChromeProcess, type Page } from "./chrome";
+import { chromeOf, clickWhen, isFastTier, openChrome, parseCpuRate, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, type Page } from "./chrome";
 
 const SERVER_DIR = resolve(import.meta.dir, "..");
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -220,5 +220,55 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
       } catch {}
       rmSync(profile, { recursive: true, force: true });
     }
+  });
+
+  test("typeInFrame waits for delayed text and reports focus/text diagnostics on timeout", async () => {
+    const sent: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    let frameCalls = 0;
+    const fakePage: Page = {
+      async send(method, params) {
+        sent.push({ method, params });
+        return {};
+      },
+      async evaluate<T>(): Promise<T> {
+        return { active: "IFRAME.app-frame", hasFocus: true } as T;
+      },
+      async go() {},
+      async reload() {},
+      async until() {
+        return true;
+      },
+      async press() {
+        return true;
+      },
+      async close() {},
+    };
+
+    const okFrame = await typeInFrame(
+      fakePage,
+      async <T>(expr: string) => {
+        if (expr.includes("activeElement")) return { active: "DIV.cm-content", hasFocus: false } as T;
+        frameCalls++;
+        return (frameCalls >= 3 ? "Write Typed" : "Write") as T;
+      },
+      "Typed",
+      { timeoutMs: 500 },
+    );
+    expect(okFrame.text).toBe("Write Typed");
+    expect(okFrame.polls).toBe(3);
+    expect(okFrame.elapsedMs).toBeGreaterThanOrEqual(0);
+    expect(sent[0]).toEqual({ method: "Input.insertText", params: { text: "Typed" } });
+
+    await expect(
+      typeInFrame(
+        fakePage,
+        async <T>(expr: string) => {
+          if (expr.includes("activeElement")) return { active: "BODY", hasFocus: false } as T;
+          return "Write Markdown…" as T;
+        },
+        "NeverArrives",
+        { timeoutMs: 60 },
+      ),
+    ).rejects.toThrow(/shellActive.*IFRAME\.app-frame.*shellHasFocus.*true.*frameActive.*BODY.*frameHasFocus.*false.*Write Markdown…/);
   });
 });
