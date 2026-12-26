@@ -709,22 +709,157 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       expect(await page!.until(`document.querySelectorAll('.columns > .column').length === 2`)).toBe(true);
       expect(await page!.evaluate<number>(`document.querySelectorAll('.columns > .split-handle[tabindex="0"]').length`)).toBe(1);
 
-      // Narrow column (11rem) overlays "…" with --row-ground fade; 14rem keeps flex layout unchanged.
+      // Narrow column (11rem) overlays "…" inset by --space-2 with --row-ground fade; 14rem keeps flex layout unchanged.
       await page!.evaluate(`localStorage.setItem("atom.panes", JSON.stringify({ "column-1": 11 }))`);
       await page!.go(`${origin}/atoms/${folderA}`);
       expect(await page!.until(`document.querySelector('#atoms-col-1 .col-row-wrap .row-dots-btn') !== null`)).toBe(true);
-      const narrowDots = await page!.evaluate<{ pos: string; bgImg: string }>(`(() => {
+      const narrowDots = await page!.evaluate<{ pos: string; bgImg: string; endInset: string }>(`(() => {
         const btn = document.querySelector('#atoms-col-1 .col-row-wrap .row-dots-btn');
-        return { pos: getComputedStyle(btn).position, bgImg: getComputedStyle(btn, "::before").backgroundImage };
+        const cs = getComputedStyle(btn);
+        return { pos: cs.position, bgImg: getComputedStyle(btn, "::before").backgroundImage, endInset: cs.insetInlineEnd };
       })()`);
       expect(narrowDots.pos).toBe("absolute");
       expect(narrowDots.bgImg).toContain("linear-gradient");
+      expect(narrowDots.endInset).toBe("8px");
 
       await page!.evaluate(`localStorage.removeItem("atom.panes")`);
       await page!.go(`${origin}/atoms/${folderA}`);
       expect(await page!.until(`document.querySelector('#atoms-col-1 .col-row-wrap .row-dots-btn') !== null`)).toBe(true);
       const normalDotsPos = await page!.evaluate<string>(`getComputedStyle(document.querySelector('#atoms-col-1 .col-row-wrap .row-dots-btn')).position`);
       expect(normalDotsPos).toBe("static");
+
+      // Releasing a narrowed last column at the strip's end (motion allowed) never jumps backward or pushes divider under About.
+      for (const scenario of [
+        { vp: 1000, aboutOpen: true },
+        { vp: 1280, aboutOpen: true },
+        { vp: 1280, aboutOpen: false },
+        { vp: 1000, aboutOpen: false },
+      ] as const) {
+        await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+        await setDesktop(page!, scenario.vp, 800, "no-preference");
+        await page!.go(`${origin}/atoms/${deepest}`);
+        expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
+        if (!scenario.aboutOpen) {
+          await page!.evaluate(`if (document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="About"]').click()`);
+          expect(await page!.until(`document.querySelector('#atoms-columns-inspector') === null`)).toBe(true);
+        } else {
+          await page!.evaluate(`if (!document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="About"]').click()`);
+          expect(await page!.until(`document.querySelector('#atoms-columns-inspector') !== null`)).toBe(true);
+        }
+        await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; })()`);
+        await nextFrames(page!, 2);
+        const hp = await handlePoint(page!, '.split-handle.last');
+        await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hp.x, y: hp.y, button: "left", buttons: 1, clickCount: 1 });
+        await nextFrames(page!, 2);
+        await mouseMoveSteps(page!, hp.x, hp.x - 40, hp.y, 5);
+        await nextFrames(page!, 2);
+        const beforeRelease = await page!.evaluate<{ scrollL: number; stripW: number }>(`(() => {
+          const c = document.querySelector('.columns');
+          return { scrollL: c.scrollLeft, stripW: c.getBoundingClientRect().width };
+        })()`);
+        await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hp.x - 40, y: hp.y, button: "left", buttons: 0, clickCount: 1 });
+        const frames = await page!.evaluate<Array<{ hRight: number; stripRight: number; scrollL: number; stripW: number }>>(`new Promise(resolve => {
+          const out = [];
+          let n = 0;
+          const step = () => {
+            const c = document.querySelector('.columns');
+            const h = document.querySelector('.split-handle.last').getBoundingClientRect();
+            const s = c.getBoundingClientRect();
+            out.push({ hRight: h.right, stripRight: s.right, scrollL: c.scrollLeft, stripW: s.width });
+            if (++n >= 16) return resolve(out);
+            requestAnimationFrame(step);
+          };
+          requestAnimationFrame(step);
+        })`);
+        const tag = `vp=${scenario.vp} about=${scenario.aboutOpen}`;
+        for (const f of frames) {
+          expect(f.hRight, `${tag} divider past strip edge`).toBeLessThanOrEqual(f.stripRight + 2);
+          const edgeDelta = Math.abs(f.stripW - beforeRelease.stripW);
+          const scrollBack = Math.max(0, beforeRelease.scrollL - f.scrollL);
+          expect(scrollBack, `${tag} scroll jumped back ${scrollBack} > edge delta ${edgeDelta}`).toBeLessThanOrEqual(edgeDelta + 2);
+        }
+        expect(await page!.until(`!document.querySelector('.columns').classList.contains("settling")`), tag).toBe(true);
+      }
+
+      // All eight persisted column keys (column-0..column-7) survive reload with matching widths and initial aria-valuenow.
+      const savedEight: Record<string, number> = {
+        "column-0": 12,
+        "column-1": 13,
+        "column-2": 15,
+        "column-3": 12.5,
+        "column-4": 14.5,
+        "column-5": 11.5,
+        "column-6": 16,
+        "column-7": 13.5,
+      };
+      await setDesktop(page!, 1280, 800, "reduce");
+      await page!.evaluate(`localStorage.setItem("atom.panes", ${JSON.stringify(JSON.stringify(savedEight))})`);
+      await page!.go(`${origin}/atoms/${deepest}`);
+      expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 8`)).toBe(true);
+      await page!.reload();
+      expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 8`)).toBe(true);
+      await nextFrames(page!, 2);
+      const eightCheck = await page!.evaluate<Array<{ key: string; w: number; exp: number; now: number }>>(`(() => {
+        const saved = ${JSON.stringify(savedEight)};
+        return Object.entries(saved).map(([key, rem]) => {
+          const h = document.querySelector('.split-handle[data-split-name="' + key + '"]');
+          const col = h?.previousElementSibling;
+          return {
+            key,
+            w: Math.round(col?.getBoundingClientRect().width ?? 0),
+            exp: Math.round(rem * 16),
+            now: Number(h?.getAttribute("aria-valuenow") ?? -1),
+          };
+        });
+      })()`);
+      for (const row of eightCheck) {
+        expect(Math.abs(row.w - row.exp), `${row.key} width`).toBeLessThanOrEqual(2);
+        expect(Math.abs(row.now - row.w), `${row.key} aria-valuenow`).toBeLessThanOrEqual(1);
+      }
+
+      // Narrow column (11rem) Draft dot and double-click fit -> reset round-trip (without and with a draft row).
+      await page!.evaluate(`localStorage.setItem("atom.panes", JSON.stringify({ "column-2": 11 }))`);
+      await page!.go(`${origin}/atoms/${folderB}`);
+      expect(await page!.until(`document.querySelector('.column.last .col-row-name') !== null && Math.abs(Math.round(document.querySelector('.column.last').getBoundingClientRect().width) - 176) <= 2`)).toBe(true);
+      const hpFit1 = await handlePoint(page!, '.split-handle.last');
+      await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hpFit1.x, y: hpFit1.y, button: "left", clickCount: 2 });
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hpFit1.x, y: hpFit1.y, button: "left", clickCount: 2 });
+      expect(await page!.until(`Math.round(document.querySelector('.column.last').getBoundingClientRect().width) > 300`)).toBe(true);
+      const fittedNoDraft = await page!.evaluate<number>(`Math.round(document.querySelector('.column.last').getBoundingClientRect().width)`);
+      const hpFit2 = await handlePoint(page!, '.split-handle.last');
+      await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hpFit2.x, y: hpFit2.y, button: "left", clickCount: 2 });
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hpFit2.x, y: hpFit2.y, button: "left", clickCount: 2 });
+      expect(await page!.until(`Math.abs(Math.round(document.querySelector('.column.last').getBoundingClientRect().width) - 224) <= 2`), `expected narrow reset to 224 after fitting to ${fittedNoDraft}`).toBe(true);
+
+      // Now mark longNote as a draft and repeat from 11rem: Draft renders as a dot with solid background behind "...", and double-click fits then resets to 224 px.
+      expect((await adminAsk("PUT", `/api/v1/atoms/${longNote}/draft`, { text: "Draft text", revision: 1, base: null })).status).toBe(200);
+      try {
+        // Flush the previous double-click reset's pending debounced clear before seeding a fresh narrow width.
+        await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.setItem("atom.panes", JSON.stringify({ "column-2": 11 }));`);
+        await page!.go(`${origin}/atoms/${folderB}`);
+        expect(await page!.until(`document.querySelector('.column.last .tree-draft') !== null && Math.abs(Math.round(document.querySelector('.column.last').getBoundingClientRect().width) - 176) <= 2`)).toBe(true);
+        const draftDot = await page!.evaluate<{ w: number; h: number; bgImg: string }>(`(() => {
+          const d = document.querySelector('.column.last .tree-draft');
+          const r = d.getBoundingClientRect();
+          const btn = d.closest('.col-row-wrap').querySelector('.row-dots-btn');
+          return { w: Math.round(r.width), h: Math.round(r.height), bgImg: getComputedStyle(btn, "::before").backgroundImage };
+        })()`);
+        expect(draftDot.w).toBeLessThanOrEqual(10);
+        expect(draftDot.h).toBeLessThanOrEqual(10);
+        expect(draftDot.bgImg).toBe("none");
+
+        const hpD1 = await handlePoint(page!, '.split-handle.last');
+        await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hpD1.x, y: hpD1.y, button: "left", clickCount: 2 });
+        await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hpD1.x, y: hpD1.y, button: "left", clickCount: 2 });
+        expect(await page!.until(`Math.round(document.querySelector('.column.last').getBoundingClientRect().width) > 300`)).toBe(true);
+        const fittedWithDraft = await page!.evaluate<number>(`Math.round(document.querySelector('.column.last').getBoundingClientRect().width)`);
+        const hpD2 = await handlePoint(page!, '.split-handle.last');
+        await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hpD2.x, y: hpD2.y, button: "left", clickCount: 2 });
+        await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hpD2.x, y: hpD2.y, button: "left", clickCount: 2 });
+        expect(await page!.until(`Math.abs(Math.round(document.querySelector('.column.last').getBoundingClientRect().width) - 224) <= 2`), `expected narrow draft reset to 224 after fitting to ${fittedWithDraft}`).toBe(true);
+      } finally {
+        await adminAsk("DELETE", `/api/v1/atoms/${longNote}/draft`).catch(() => {});
+      }
     } finally {
       await k.remove(vegFolder).catch(() => {});
       for (const id of chain.reverse()) {

@@ -710,12 +710,18 @@ function FolderColumn({
           containerRef={containerRef}
           measureSelector=".col-row-wrap"
           nameSelector=".col-row-name"
-          measureExtra={(row, rootPx) => {
+          measureExtra={(row, rootPx, measureText) => {
             const over = row.querySelector<HTMLElement>(".row-dots-btn");
-            if (over !== null && getComputedStyle(over).position === "absolute") {
-              return over.offsetWidth;
-            }
-            return rootPx * 0.5;
+            if (over === null || getComputedStyle(over).position !== "absolute") return rootPx * 0.5;
+            const draft = row.querySelector<HTMLElement>(".tree-draft");
+            if (draft === null) return over.offsetWidth + rootPx * 0.5;
+            const cs = getComputedStyle(draft);
+            const startMargin = parseFloat(cs.marginInlineStart || cs.marginLeft) || 0;
+            const endMargin = parseFloat(cs.marginInlineEnd || cs.marginRight) || 0;
+            const narrowDraftSpan = draft.getBoundingClientRect().width + startMargin + endMargin;
+            const wideDraftSpan = measureText(draft) + rootPx * 0.5;
+            const draftDelta = Math.max(0, wideDraftSpan - narrowDraftSpan);
+            return over.offsetWidth + draftDelta + rootPx * 0.5;
           }}
           class={isLastCol ? "last" : undefined}
           tabIndex={dividerTabIndex}
@@ -898,11 +904,12 @@ export function AtomsColumns() {
       return;
     }
     const beforeW = strip.getBoundingClientRect().width;
+    const at = strip.scrollLeft;
     strip.classList.remove("held");
     const afterW = strip.getBoundingClientRect().width;
     if (Math.abs(afterW - beforeW) > 0.5) {
       strip.classList.add("held");
-      void strip.offsetWidth;
+      strip.scrollLeft = at;
       strip.classList.add("settling");
       strip.classList.remove("held");
       const finish = (ev: TransitionEvent) => {
