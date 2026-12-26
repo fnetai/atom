@@ -12,7 +12,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { askerOf } from "./signin/who";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 import { SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -275,8 +275,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
     // A user with no directory does not see `My Atoms` in Places.
     await as("homeless");
     await page!.go(origin);
-    expect(await page!.until(`document.querySelector(".side-search")`)).toBe(true);
-    await page!.evaluate(`document.querySelector(".side-search").click()`);
+    expect(await clickWhen(page!, `document.querySelector(".side-search")`)).toBe(true);
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
     const homelessPlaces = await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="option"] .row-title')].map(e => e.textContent.trim())`);
     expect(homelessPlaces).not.toContain("My Atoms");
@@ -639,8 +638,7 @@ describe.skipIf(chrome === null)("⌘K search box (SC6, SC7)", () => {
   test("SR9 marks matched ranges on name, passage under way (MK13 RTL override as sign with marks on right chars, never markup), and near; reads reason aloud; no extra headings; contrast in light and dark; nothing kept", async () => {
     await as("root");
     await page!.go(origin);
-    expect(await page!.until(`document.querySelector(".side-search")`)).toBe(true);
-    await page!.evaluate(`document.querySelector(".side-search").click()`);
+    expect(await clickWhen(page!, `document.querySelector(".side-search")`)).toBe(true);
     expect(await page!.until(`document.querySelector(".find-box")`)).toBe(true);
 
     // 1. Name match: mark on matched piece, `<bdi dir="auto">`, screen-reader "in the name"

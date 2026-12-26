@@ -23,7 +23,7 @@ import { shellOf } from "./shell/files";
 import { start, type Started } from "./start";
 import { said } from "../shell/words";
 import { endAllOf } from "./store/users";
-import { chromeOf, openChrome, requireChromeInCi, resize, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "#297 proof-run fixes: CI has no Chrome");
@@ -320,8 +320,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       ),
     ).toBe(true);
     expect(await page.press("Done")).toBe(true);
-    expect(await page.until(`[...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Home")`)).toBe(true);
-    await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Home").click()`);
+    expect(await clickWhen(page, `[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Home")`)).toBe(true);
     expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
 
     // SH22: Journal.md appears in Carry on as "Opened ..." WITHOUT any manual recordOpened call.
@@ -340,10 +339,8 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
 
   test("UX12 & UX4: Home Carry-on draft opens with caret at end scrolled into view and no focus ring until Tab; Edit from reading starts at top", async () => {
     await page.go(`${origin}/`);
-    expect(await page.until(`document.querySelector('[data-carry-id="${longDraftId}"]') !== null`)).toBe(true);
-
     // Click LongDraft.md draft row from Home Carry on.
-    await page.evaluate(`document.querySelector('[data-carry-id="${longDraftId}"]').click()`);
+    expect(await clickWhen(page, `document.querySelector('[data-carry-id="${longDraftId}"]')`)).toBe(true);
     expect(
       await waitUntil(async () => {
         const shown = await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`);
@@ -581,8 +578,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     // UX12: Atoms + New -> New file still opens "New file" sheet (not "New note").
     expect(await page.until(`document.querySelector('button[aria-label="New"]:not([disabled])') !== null`)).toBe(true);
     await page.evaluate(`document.querySelector('button[aria-label="New"]').click()`);
-    expect(await page.until(`[...document.querySelectorAll("[role='menuitem'], dialog[open] button")].some(b => b.textContent.includes("New file"))`)).toBe(true);
-    await page.evaluate(`[...document.querySelectorAll("[role='menuitem'], dialog[open] button")].find(b => b.textContent.includes("New file")).click()`);
+    expect(await clickWhen(page, `[...document.querySelectorAll("[role='menuitem'], dialog[open] button")].find(b => b.textContent.includes("New file"))`)).toBe(true);
     expect(await page.until(`document.querySelector("dialog[open] .sheet-title") !== null`)).toBe(true);
     const atomsSheetTitle = await page.evaluate<string>(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() ?? ""`);
     expect(atomsSheetTitle).toBe("New file");
@@ -590,8 +586,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
     // MK7 & UX10: open … options sheet on desktop -> separate Bin group + "Order by Last changed" + uniform row style & height across all groups.
-    expect(await page.until(`document.querySelector('button[aria-label="More"]') !== null`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
+    expect(await clickWhen(page, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
     expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
     let desktopRowStyles = { colors: [] as string[], heights: [] as number[], hasActionClass: false, count: 0 };
     expect(
@@ -681,8 +676,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     ).toBe(true);
 
     // UX14: open Info panel (ⓘ) -> verify "Info" heading text, .field-row dt, "More" text, and action row text share ONE exact left edge.
-    expect(await page.until(`document.querySelector('button[aria-label="About"]') !== null`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
+    expect(await clickWhen(page, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
     expect(await page.until(`document.querySelector(".inspector .field-row dt") !== null`)).toBe(true);
     await untilLaidOut(page, ".inspector");
     let edges = { infoLeft: -1, fieldLeft: -1, moreLeft: -1, actionLeft: -1 };
@@ -716,8 +710,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     if (edges.actionLeft > 0) expect(Math.abs(edges.fieldLeft - edges.actionLeft)).toBeLessThanOrEqual(1);
 
     // SC7: open ⌘K and search "Tasks.md" -> shows "Markdown" (not "Document").
-    expect(await page.until(`document.querySelector('.side-search, button[aria-label^="Search"]') !== null`)).toBe(true);
-    await page.evaluate(`document.querySelector('.side-search, button[aria-label^="Search"]').click()`);
+    expect(await clickWhen(page, `document.querySelector('.side-search, button[aria-label^="Search"]')`)).toBe(true);
     expect(await page.until(`document.querySelector('input[role="combobox"]') !== null`)).toBe(true);
     await page.evaluate(`(() => {
       const input = document.querySelector('input[role="combobox"]');
@@ -735,8 +728,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(await page.until(`document.querySelector('input[role="combobox"]') === null`)).toBe(true);
 
     // SH22 read verification: go Home and see Tasks.md in Carry on!
-    expect(await page.until(`[...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Home")`)).toBe(true);
-    await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Home").click()`);
+    expect(await clickWhen(page, `[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Home")`)).toBe(true);
     expect(await page.until(`document.querySelector("h1.home-title") !== null`)).toBe(true);
     expect(
       await waitUntil(async () =>
@@ -746,8 +738,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
 
     // MK11: in List view, clicking QuickBin.md directly with pointerdown + immediate ⌘⌫ / Delete moves it to Bin WITHOUT waiting 500 ms!
     await page.go(`${origin}/atoms/${adaDir}`);
-    expect(await page.until(`document.querySelector('button[aria-label="List"]') !== null`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="List"]').click()`);
+    expect(await clickWhen(page, `document.querySelector('button[aria-label="List"]')`)).toBe(true);
     expect(
       await waitUntil(async () =>
         page.evaluate<boolean>(`(() => {
@@ -790,16 +781,14 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     // while subfolder Notes does NOT show inline Bin (so … sheet includes Bin).
     await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await page.go(`${origin}/atoms/${adaDir}`);
-    expect(await page.until(`document.querySelector(".atoms-phone-list") !== null && document.querySelector('button[aria-label="More"]') !== null`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
+    expect(await clickWhen(page, `document.querySelector(".atoms-phone-list") !== null ? document.querySelector('button[aria-label="More"]') : null`)).toBe(true);
     expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
     expect(await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`)).toBe(false);
     await page.evaluate(`document.querySelector('dialog[open] button[aria-label="Close"], dialog[open] .sheet-close')?.click() || document.querySelector("dialog[open]")?.close()`);
     expect(await page.until(`document.querySelector("dialog[open]") === null`)).toBe(true);
 
     await page.go(`${origin}/atoms/${subFolderId}`);
-    expect(await page.until(`document.body.textContent.includes("Inside.md") && document.querySelector('button[aria-label="More"]') !== null`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
+    expect(await clickWhen(page, `document.body.textContent.includes("Inside.md") ? document.querySelector('button[aria-label="More"]') : null`)).toBe(true);
     expect(await page.until(`document.querySelector("dialog[open]") !== null`)).toBe(true);
     expect(await page.evaluate<boolean>(`document.querySelector('dialog[open] ul[aria-label="Bin"]') !== null`)).toBe(true);
     // Phone options sheet: Select, About, and Show system atoms all share one uniform row style and height.
@@ -909,8 +898,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       ).toBe(true);
       simulatedUpgradeHash = "upg22222";
       await page.send("Network.setBlockedURLs", { urls: ["*.js"] });
-      expect(await page.until(`document.querySelector('.side-search, button[aria-label^="Search"]') !== null`)).toBe(true);
-      await page.evaluate(`document.querySelector('.side-search, button[aria-label^="Search"]').click()`);
+      expect(await clickWhen(page, `document.querySelector('.side-search, button[aria-label^="Search"]')`)).toBe(true);
       expect(
         await waitUntil(async () =>
           page.evaluate<boolean>(`document.querySelector("[data-update-reload='1'] .banner.info") !== null && document.body.textContent.includes("avioos was updated. Reload to go on.")`),
@@ -1095,8 +1083,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
         set(p, ${JSON.stringify(ADA.password)});
         document.querySelector('button[type="submit"]').click();
       })()`);
-      expect(await page.until(`document.querySelector("h1.home-title") !== null && [...document.querySelectorAll(".side-place")].some(b => b.textContent.trim() === "Atoms")`)).toBe(true);
-      await page.evaluate(`[...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Atoms").click()`);
+      expect(await clickWhen(page, `document.querySelector("h1.home-title") !== null ? [...document.querySelectorAll(".side-place")].find(b => b.textContent.trim() === "Atoms") : null`)).toBe(true);
       expect(
         await waitUntil(async () =>
           page.evaluate<boolean>(`document.querySelector("[data-update-reload='1'] .banner.info") !== null && document.body.textContent.includes("avioos was updated. Reload to go on.")`),

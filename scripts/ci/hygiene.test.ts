@@ -473,6 +473,36 @@ describe("P3 determinism and hygiene guards", () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  test("wait-then-click guard detects same-selector until/waitFor -> evaluate(.click()) pairs without false alarms", () => {
+    const sample = [
+      `expect(await page.until(\`document.querySelector(".a")\`)).toBe(true);`,
+      `await page.evaluate(\`document.querySelector(".a").click()\`);`,
+      `await waitFor(() => p.evaluate<boolean>(\`Boolean([...document.querySelectorAll(".b")].find(x => x.textContent === "Go"))\`), Boolean, 5000, "Go");`,
+      `await p.evaluate(\`[...document.querySelectorAll(".b")].find(x => x.textContent === "Go").click()\`);`,
+      `expect(await page.until(\`!document.querySelector(".c")\`)).toBe(true);`,
+      `await page.evaluate(\`document.querySelector(".c").click()\`);`,
+      `expect(await page.until(\`document.querySelector(".d")\`)).toBe(true);`,
+      `await page.evaluate(\`document.querySelector(".e").click()\`);`,
+      `expect(await clickWhen(page, \`document.querySelector(".f")\`)).toBe(true);`,
+    ].join("\n");
+    const found = findWaitThenClickPairs("sample.test.ts", sample);
+    expect(found).toEqual([
+      `sample.test.ts:1: wait-then-click on .a — use clickWhen()`,
+      `sample.test.ts:3: wait-then-click on .b — use clickWhen()`,
+    ]);
+  });
+
+  test("Chrome shell tests have no same-selector wait-then-click pairs", () => {
+    const shellTests = walkFiles(join(REPO_ROOT, "src/server"), rel => /^src\/server\/shell-.*\.test\.ts$/.test(rel));
+    expect(shellTests.length).toBeGreaterThan(0);
+
+    const offenders: string[] = [];
+    for (const rel of shellTests) {
+      offenders.push(...findWaitThenClickPairs(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+    }
+    expect(offenders).toEqual([]);
+  });
 });
 
 const SHELL_GLOBAL_KEY_PATTERN = "window|document|localStorage|getComputedStyle";
@@ -510,4 +540,46 @@ function findDirectGlobalDomWrites(rel: string, source: string): string[] {
     }
   }
   return offenders;
+}
+
+function findWaitThenClickPairs(rel: string, rawText: string): string[] {
+  const lines = rawText.split(/\r?\n/);
+  const selRe = /querySelector(?:All)?\((["'`])((?:\\.|(?!\1).)+)\1\)/g;
+  const negatedRe = /!\s*document\.querySelector|===\s*null|===\s*false|!==\s*true|\.length\s*===\s*0/;
+  const out: string[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!;
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("//")) continue;
+    if (!/\.(?:until)\s*\(|\bwaitFor\s*\(/.test(raw)) continue;
+
+    let end = i;
+    if (!raw.trimEnd().endsWith(";")) {
+      while (end < Math.min(lines.length - 1, i + 7) && !lines[end]!.trimEnd().endsWith(";")) {
+        end++;
+      }
+    }
+    const waitStmt = lines
+      .slice(i, end + 1)
+      .filter(l => !l.trim().startsWith("//"))
+      .join(" ");
+    if (negatedRe.test(waitStmt)) continue;
+
+    const waitSels = new Set([...waitStmt.matchAll(selRe)].map(m => m[2]!));
+    if (waitSels.size === 0) continue;
+
+    let j = end + 1;
+    while (j < lines.length && (lines[j]!.trim() === "" || lines[j]!.trim().startsWith("//"))) j++;
+    if (j >= lines.length) continue;
+
+    const nextLine = lines[j]!;
+    if (!nextLine.includes(".evaluate(") || !nextLine.includes(".click()")) continue;
+    const clickSels = [...nextLine.matchAll(selRe)].map(m => m[2]!);
+    const hit = clickSels.find(s => waitSels.has(s));
+    if (hit !== undefined) {
+      out.push(`${rel}:${i + 1}: wait-then-click on ${hit} — use clickWhen()`);
+    }
+  }
+  return out;
 }

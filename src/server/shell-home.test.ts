@@ -19,7 +19,7 @@ import { directoryOf } from "./directory";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 6b: CI has no Chrome to check Home");
@@ -363,16 +363,13 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
 
     // Phone Home -> "All activity" -> Activity has top-left back button labeled "Home" returning to "/".
     await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "All activity").click()`);
-    expect(await p.until(`location.pathname.startsWith("/activity") && document.querySelector(".top-bar .back")?.textContent?.includes("Home")`)).toBe(true);
-    await p.evaluate(`document.querySelector(".top-bar .back").click()`);
+    expect(await clickWhen(p, `location.pathname.startsWith("/activity") && document.querySelector(".top-bar .back")?.textContent?.includes("Home") ? document.querySelector(".top-bar .back") : null`)).toBe(true);
     expect(await p.until(`location.pathname === "/" && document.querySelector(".home-title") !== null`)).toBe(true);
 
     // Phone You -> Activity row -> Activity has top-left back button labeled "You" returning to "/you".
     await p.evaluate(`[...document.querySelectorAll(".tab")].find(b => b.textContent.includes("You")).click()`);
-    expect(await p.until(`document.querySelector('[data-you-activity="1"]') !== null`)).toBe(true);
-    await p.evaluate(`document.querySelector('[data-you-activity="1"]').click()`);
-    expect(await p.until(`location.pathname.startsWith("/activity") && document.querySelector(".top-bar .back")?.textContent?.includes("You")`)).toBe(true);
-    await p.evaluate(`document.querySelector(".top-bar .back").click()`);
+    expect(await clickWhen(p, `document.querySelector('[data-you-activity="1"]')`)).toBe(true);
+    expect(await clickWhen(p, `location.pathname.startsWith("/activity") && document.querySelector(".top-bar .back")?.textContent?.includes("You") ? document.querySelector(".top-bar .back") : null`)).toBe(true);
     expect(await p.until(`location.pathname === "/you"`)).toBe(true);
     // Direct URL visit to /activity on phone also shows "You" as its top-left back button.
     await p.go(`${origin}/activity`);
@@ -381,8 +378,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     // 4) Settings › Storage -> Unsaved drafts "Carry on" links back to Home, and clicking the draft opens Edit mode!
     await resize(p, 1280, 860, false, "light");
     await p.go(`${origin}/settings/storage`);
-    expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Carry on")`)).toBe(true);
-    await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Carry on").click()`);
+    expect(await clickWhen(p, `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Carry on")`)).toBe(true);
     expect(await p.until(`location.pathname === "/" && document.querySelector('[data-carry-id="${notes[0]}"]') !== null`)).toBe(true);
 
     // 5) AG14 & UX4: contextual button labels, proof-required delete opens /waiting/<delHc>, real mouse double-clicks

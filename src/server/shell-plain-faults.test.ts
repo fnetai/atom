@@ -15,7 +15,7 @@ import { directoryOf } from "./directory";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { archive } from "./registry/files/testing";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "shell plain faults: CI has no Chrome");
@@ -303,8 +303,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
     let id = await installStatusMock(`/api/v1/atoms/${liveFolderId}/children`, 500, "server.failed");
     try {
       await page.go(`${origin}/atoms/${liveFolderId}`);
-      expect(await page.until(`document.querySelector('button[aria-label="List"]') !== null`)).toBe(true);
-      await page.evaluate(`document.querySelector('button[aria-label="List"]').click()`);
+      expect(await clickWhen(page, `document.querySelector('button[aria-label="List"]')`)).toBe(true);
       expect(
         await waitUntil(async () =>
           page.evaluate<boolean>(`document.querySelector('.atoms-list-pane .banner.failure[role="alert"] button')?.textContent?.trim() === "Try again"`),
@@ -317,8 +316,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
     id = await installStatusMock(`/api/v1/atoms/${liveFolderId}/children`, 403, "permission.denied");
     try {
       await page.go(`${origin}/atoms/${liveFolderId}`);
-      expect(await page.until(`document.querySelector('button[aria-label="List"]') !== null`)).toBe(true);
-      await page.evaluate(`document.querySelector('button[aria-label="List"]').click()`);
+      expect(await clickWhen(page, `document.querySelector('button[aria-label="List"]')`)).toBe(true);
       expect(
         await waitUntil(async () =>
           page.evaluate<boolean>(`document.querySelector('.atoms-list-pane .empty') !== null && document.querySelector('.atoms-list-pane .banner.failure') === null`),
@@ -405,8 +403,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
 
   test("Tiles Draft mark sits top-left clear of the dots button", async () => {
     await page.go(`${origin}/atoms/${adaDir}`);
-    expect(await page.until(`document.querySelector('button[aria-label="Tiles"]') !== null`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="Tiles"]').click()`);
+    expect(await clickWhen(page, `document.querySelector('button[aria-label="Tiles"]')`)).toBe(true);
     expect(await page.until(`document.querySelector(".tile-draft") !== null && document.querySelector(".tile-dots-btn") !== null`)).toBe(true);
     const rects = await page.evaluate<{ draftLeft: number; draftRight: number; dotsLeft: number; wellLeft: number; wellRight: number }>(`(() => {
       const tile = [...document.querySelectorAll(".atom-tile")].find(t => t.querySelector(".tile-draft") !== null);
@@ -421,8 +418,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
 
   test("List row dots button is aria-hidden", async () => {
     await page.go(`${origin}/atoms/${adaDir}`);
-    expect(await page.until(`document.querySelector('button[aria-label="List"]') !== null`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="List"]').click()`);
+    expect(await clickWhen(page, `document.querySelector('button[aria-label="List"]')`)).toBe(true);
     expect(await page.until(`document.querySelector(".atoms-list-row .row-dots-btn") !== null`)).toBe(true);
     const listDotsHidden = await page.evaluate<boolean>(`[...document.querySelectorAll(".atoms-list-row .row-dots-btn")].every(b => b.getAttribute("aria-hidden") === "true")`);
     expect(listDotsHidden).toBe(true);
@@ -430,8 +426,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
 
   test("VersionRuns vault error uses role=alert", async () => {
     await page.go(`${origin}/atoms/${regVerId}`);
-    expect(await page.until(`document.querySelector('button[aria-label="About"]') !== null`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
+    expect(await clickWhen(page, `document.querySelector('button[aria-label="About"]')`)).toBe(true);
     expect(await waitUntil(async () => page.evaluate<boolean>(`[...document.querySelectorAll(".inspector button")].some(b => /Let run|Edit runs/i.test(b.textContent ?? ""))`))).toBe(true);
     await page.evaluate(`(() => {
       window.__origFetch = window.fetch.bind(window);
@@ -501,8 +496,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
 
     try {
       await page.go(`${origin}/sites`);
-      expect(await page.until(`[...document.querySelectorAll(".sites-more button")].some(b => b.textContent.trim() === "Load more")`)).toBe(true);
-      await page.evaluate(`document.querySelector(".sites-more button").click()`);
+      expect(await clickWhen(page, `[...document.querySelectorAll(".sites-more button")].find(b => b.textContent.trim() === "Load more")`)).toBe(true);
       expect(await waitUntil(async () => page.evaluate<boolean>(`window.__sitesGate !== null`))).toBe(true);
       const loadMoreState = await page.evaluate<{ text: string; busy: string | null }>(`(() => {
         const b = document.querySelector(".sites-more button");
@@ -517,8 +511,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
 
   test("Explorer tree inline loading honors 100 ms delay before showing Loading…", async () => {
     await page.go(`${origin}/atoms/${adaDir}`);
-    expect(await page.until(`document.querySelector('button[aria-label="Explorer"]') !== null`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+    expect(await clickWhen(page, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
     expect(await page.until(`document.querySelector(".explorer-tree") !== null`)).toBe(true);
     await page.evaluate(`(() => {
       window.__origFetch = window.fetch.bind(window);
@@ -641,8 +634,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
     const fail403Id = ((await req("POST", "/api/v1/atoms", { parent_id: adaDir, doc: { name: "ErrFour", type: "atom.folder" } })).data!.id) as Id;
 
     await page.go(`${origin}/atoms/${adaDir}`);
-    expect(await page.until(`document.querySelector('button[aria-label="Explorer"]') !== null`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+    expect(await clickWhen(page, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
     expect(await page.until(`document.querySelector(".explorer-tree") !== null`)).toBe(true);
 
     await page.evaluate(`(() => {
@@ -751,8 +743,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
     await req("POST", "/api/v1/atoms", { parent_id: keptFolderId, doc: { name: "KeptChild.md", type: "atom.file.markdown", text: "kept\n" } });
 
     await page.go(`${origin}/atoms/${adaDir}`);
-    expect(await page.until(`document.querySelector('button[aria-label="Explorer"]') !== null`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+    expect(await clickWhen(page, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
     expect(await page.until(`document.querySelector(".explorer-tree") !== null`)).toBe(true);
 
     // First load of KeptSortFolder returns KeptChild.md with next="page-2" (so sortLoaded is false).
@@ -789,8 +780,7 @@ describe.skipIf(chrome === null)("shell plain faults in Chrome (#309)", () => {
 
     // Switch to List -> click Changed header -> switch back to Explorer (triggers needsSortAll fetch keeping KeptChild.md).
     await page.evaluate(`document.querySelector('button[aria-label="List"]').click()`);
-    expect(await page.until(`[...document.querySelectorAll(".list-col-btn")].some(b => b.textContent?.startsWith("Changed"))`)).toBe(true);
-    await page.evaluate(`[...document.querySelectorAll(".list-col-btn")].find(b => b.textContent?.startsWith("Changed")).click()`);
+    expect(await clickWhen(page, `[...document.querySelectorAll(".list-col-btn")].find(b => b.textContent?.startsWith("Changed"))`)).toBe(true);
     await page.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
     expect(
       await waitUntil(async () =>

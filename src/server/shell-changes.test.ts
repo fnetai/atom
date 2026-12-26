@@ -8,7 +8,7 @@ import type { Asker } from "./asker";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, untilLaidOut, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -210,10 +210,8 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(t => t.textContent === "Report")`)).toBe(true);
       const at = await page!.evaluate<string>("location.pathname");
       // Phone top bar has New (+) button opening New file / New folder sheet, and More options sheet with About.
-      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
-      await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
-      expect(await page!.until(`[...document.querySelectorAll("dialog.atom-phone-sheet[open] button")].some(b => b.textContent?.trim() === "New folder")`)).toBe(true);
-      await page!.evaluate(`[...document.querySelectorAll("dialog.atom-phone-sheet[open] button")].find(b => b.textContent?.trim() === "New folder").click()`);
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll("dialog.atom-phone-sheet[open] button")].find(b => b.textContent?.trim() === "New folder")`)).toBe(true);
       // A modal form, saying where, its field the first free name, selected and focused.
       expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "New folder 2"`)).toBe(true);
       expect(await page!.evaluate<boolean>(`document.querySelector("dialog[open]").matches(":modal") && document.activeElement === document.querySelector("dialog[open] input")`)).toBe(true);
@@ -254,10 +252,8 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       // Columns: made from the top bar (+ New -> New folder), and chosen as a press chooses it.
       await wide();
       await page!.go(`${origin}/atoms/${ids.photos}`);
-      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
-      await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
-      expect(await page!.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent?.trim() === "New folder")`)).toBe(true);
-      await page!.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent?.trim() === "New folder").click()`);
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent?.trim() === "New folder")`)).toBe(true);
       expect(await page!.until(`document.querySelector("dialog[open] input")?.value === "New folder"`)).toBe(true);
       expect(isolates((await sheet())!.under!)).toBe("In “Photos”");
       await enter();
@@ -347,8 +343,7 @@ describe.skipIf(chrome === null)("the shell changes atoms (MK1 to MK13)", () => 
       expect(await page!.until(`location.pathname === "/atoms/${ids.notes}"`)).toBe(true);
       // Under itself: not pressable, said why.
       await page!.go(`${origin}/atoms/${ids.photos}`);
-      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="More"]') !== null`)).toBe(true);
-      await page!.evaluate(`document.querySelector('.top-bar button[aria-label="More"]').click()`);
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
       expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
       expect(await pressIn("About")).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll(".inspector .row.action")].some(r => r.textContent === "Move to…")`)).toBe(true);

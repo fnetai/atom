@@ -8,7 +8,7 @@ import type { Id } from "../../contract/model";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "LV6: CI has no Chrome to check VirtualList scroll anchoring with");
@@ -135,8 +135,7 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       await resize(p, 1280, 800, false);
       await browserSignIn(p, ADMIN);
       await goLive(p, `${origin}/atoms/${folderId}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="List"]'))`), Boolean, 5000, "List button");
-      await p.evaluate(`document.querySelector('button[aria-label="List"]').click()`);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="List"]')`)).toBe(true);
       await waitFor(
         () => p.evaluate<boolean>(`Boolean(document.querySelector('.atoms-list-grid [data-live-id="${fileIds.get("F01.md")}"]'))`),
         Boolean,
@@ -152,8 +151,7 @@ describe("VirtualList scroll anchoring (LV6)", () => {
         scroller.scrollTop = 360;
         scroller.dispatchEvent(new Event("scroll"));
       })()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${targetId}"]'))`), Boolean, 5000, "F15 mounted");
-      await p.evaluate(`document.querySelector('[data-live-id="${targetId}"]').click()`);
+      expect(await clickWhen(p, `document.querySelector('[data-live-id="${targetId}"]')`)).toBe(true);
       await nextFrames(p, 3);
       const beforeInsertTop = await rowTop(p, targetId);
       expect(beforeInsertTop).not.toBeNull();
@@ -329,8 +327,7 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       await resize(p, 1280, 800, false);
       await browserSignIn(p, ADMIN);
       await goLive(p, `${origin}/atoms/${topId}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
-      await p.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${folderB}"]'))`), Boolean, 5000, "FolderB visible");
 
       // Expand A, B, C.
@@ -420,8 +417,7 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       await resize(p, 1280, 800, false);
       await browserSignIn(p, ADMIN);
       await goLive(p, `${origin}/atoms/${folderId}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="List"]'))`), Boolean, 5000, "List toggle");
-      await p.evaluate(`document.querySelector('button[aria-label="List"]').click()`);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="List"]')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.atoms-list-grid [data-live-id="${files[0]!.id}"]'))`), Boolean, 5000, "List rendered");
 
       // Switch to Changed order (newest first).
@@ -485,8 +481,7 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       await p.evaluate(`(() => {
         document.querySelector('button[aria-label="More"]').click();
       })()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Last changed")))`), Boolean, 5000, "Phone More order row");
-      await p.evaluate(`[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Last changed")).click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Last changed"))`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`!document.querySelector('.sheet')`), Boolean, 5000, "Phone order sheet closed");
       await nextFrames(p, 2);
       await p.evaluate(`window.scrollTo({ top: 900, behavior: "instant" }); window.dispatchEvent(new Event("scroll"));`);
@@ -520,8 +515,7 @@ describe("VirtualList scroll anchoring (LV6)", () => {
 
       // Phone changing order resets window scroll to 0.
       await p.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Order by Name")))`), Boolean, 5000, "Phone Order by Name");
-      await p.evaluate(`[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Order by Name")).click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Order by Name"))`)).toBe(true);
       await waitFor(() => p.evaluate<number>(`window.scrollY`), y => y === 0, 5000, "Phone order change reset window scroll to 0");
       expect(await p.evaluate<number>(`window.scrollY`)).toBe(0);
     } finally {
@@ -551,8 +545,7 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       await resize(p, 1280, 800, false);
       await browserSignIn(p, ADMIN);
       await goLive(p, `${origin}/atoms/${childId}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Columns"]'))`), Boolean, 5000, "Columns toggle");
-      await p.evaluate(`document.querySelector('button[aria-label="Columns"]').click()`);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="Columns"]')`)).toBe(true);
       await waitFor(
         () => p.evaluate<boolean>(`document.querySelectorAll('.columns .column').length >= 3`),
         Boolean,
@@ -579,8 +572,7 @@ describe("VirtualList scroll anchoring (LV6)", () => {
 
       // Change order via More menu -> last column resets to 0, parent column keeps its scroll position.
       await p.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet button, .sheet .row')].find(r => r.textContent?.includes("Last changed")))`), Boolean, 5000, "Columns Last changed option");
-      await p.evaluate(`[...document.querySelectorAll('.sheet button, .sheet .row')].find(r => r.textContent?.includes("Last changed")).click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('.sheet button, .sheet .row')].find(r => r.textContent?.includes("Last changed"))`)).toBe(true);
       await waitFor(
         () => p.evaluate<boolean>(`(() => {
           const cols = document.querySelectorAll('.columns .column');
@@ -622,8 +614,7 @@ describe("VirtualList scroll anchoring (LV6)", () => {
       await nextFrames(p, 2);
       expect(await p.evaluate<number>(`document.querySelector('.atoms-tiles-pane').scrollTop`)).toBeGreaterThan(200);
       await p.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.sheet button, .sheet .row')].find(r => r.textContent?.includes("Order by Name")))`), Boolean, 5000, "Tiles Order by Name option");
-      await p.evaluate(`[...document.querySelectorAll('.sheet button, .sheet .row')].find(r => r.textContent?.includes("Order by Name")).click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('.sheet button, .sheet .row')].find(r => r.textContent?.includes("Order by Name"))`)).toBe(true);
       await waitFor(() => p.evaluate<number>(`document.querySelector('.atoms-tiles-pane')?.scrollTop ?? -1`), t => t === 0, 5000, "Tiles reset to 0 on order change");
       expect(await p.evaluate<number>(`document.querySelector('.atoms-tiles-pane').scrollTop`)).toBe(0);
     } finally {

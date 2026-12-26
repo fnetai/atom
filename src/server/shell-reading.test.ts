@@ -15,7 +15,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, untilLaidOut, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -576,8 +576,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
         { agent: "agent-demo-id", for: ids.ada! },
       );
       await visit("ada", `/atoms`);
-      expect(await page!.until(`[...document.querySelectorAll(".col-row-name")].some(t => t.textContent === "agent-draft")`)).toBe(true);
-      await page!.evaluate(`[...document.querySelectorAll(".col-row")].find(r => r.querySelector(".col-row-name").textContent === "agent-draft").click()`);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".col-row")].find(r => r.querySelector(".col-row-name")?.textContent === "agent-draft")`)).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "agent-draft" && document.querySelector(".inspector").innerText.includes("Permissions")`)).toBe(true);
       await page!.evaluate(`document.querySelector(".inspector .inspector-more-part button").click()`);
       expect(await page!.until(`[...document.querySelectorAll(".inspector .fields.info-more dt")].some(dt => dt.textContent === "Created by")`)).toBe(true);

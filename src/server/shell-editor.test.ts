@@ -13,7 +13,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const ADMIN_PASS = "editor-e2e-admin-2026";
 const silentLog: Log = { info() {}, error() {} };
@@ -652,13 +652,10 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     await page.go(`${atom.origin}/atoms/${textId}`);
     expect(await page.until(`!!document.querySelector('button[aria-label="About"]')`)).toBe(true);
     await page.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim().includes("Open with"))`)).toBe(true);
-    await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim().includes("Open with")).click()`);
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.includes("@ext"))`)).toBe(true);
-    await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.includes("@ext")).click()`);
+    expect(await clickWhen(page, `[...document.querySelectorAll("button")].find(b => b.textContent.trim().includes("Open with"))`)).toBe(true);
+    expect(await clickWhen(page, `[...document.querySelectorAll("button")].find(b => b.textContent.includes("@ext"))`)).toBe(true);
     // Consent sheet appears for outside app -> wait for the 500 ms Allow guard, then Allow!
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Allow" && !b.disabled)`)).toBe(true);
-    await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Allow").click()`);
+    expect(await clickWhen(page, `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Allow" && !b.disabled)`)).toBe(true);
 
     expect(await page.until(`document.querySelector(".band-note")?.textContent?.includes("avioos never asks you to sign in inside an app") === true`)).toBe(true);
     const band = await page.evaluate<{ title: string; note: string }>(`({
@@ -703,8 +700,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
         await page.go(`${atom.origin}/`);
         expect(await page.until(`!!document.querySelector(".home-title")`)).toBe(true);
         await page.go(`${atom.origin}/atoms/${longFolderId}`);
-        expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.includes("Quarterly budget and open questions.yaml"))`)).toBe(true);
-        await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.includes("Quarterly budget and open questions.yaml")).click()`);
+        expect(await clickWhen(page, `[...document.querySelectorAll("button")].find(b => b.textContent.includes("Quarterly budget and open questions.yaml"))`)).toBe(true);
         expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
         expect(await waitUntil(() => evalInAppFrame<boolean>(`(document.querySelector('[data-role="pane-tree"]')?.textContent ?? "").includes("cabinets")`))).toBe(true);
         expect(await page.evaluate<string>(`document.querySelector(".top-bar .back")?.getAttribute("aria-label") ?? ""`)).toBe(

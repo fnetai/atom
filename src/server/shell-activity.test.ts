@@ -24,7 +24,7 @@ import { docOf as runDocOf } from "./runs/said";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 import { firingsOf, triggersOf } from "./triggers/places";
 
 const chrome = chromeOf();
@@ -599,12 +599,10 @@ describe("Activity in the shell (AC8 to AC12)", () => {
 
     // Back to Triggers -> open waitingTrigger -> Open run -> back button reads "‹ Approval watcher"!
     await page.evaluate(`document.querySelector(".top-bar .back").click()`);
-    expect(await page.until(`location.pathname === "/activity/triggers" && document.querySelector('[data-live-id="${waitingTriggerId}"]')`)).toBe(true);
-    await page.evaluate(`document.querySelector('[data-live-id="${waitingTriggerId}"]').click()`);
+    expect(await clickWhen(page, `location.pathname === "/activity/triggers" ? document.querySelector('[data-live-id="${waitingTriggerId}"]') : null`)).toBe(true);
     expect(await page.until(`location.pathname === "/activity/triggers/${waitingTriggerId}" && !!document.querySelector(".activity-detail")?.textContent?.includes("Open run")`)).toBe(true);
     expect(await page.press("Open run")).toBe(true);
-    expect(await page.until(`location.pathname.startsWith("/activity/runs/") && document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to Approval watcher"`)).toBe(true);
-    await page.evaluate(`document.querySelector(".top-bar .back").click()`);
+    expect(await clickWhen(page, `location.pathname.startsWith("/activity/runs/") && document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to Approval watcher" ? document.querySelector(".top-bar .back") : null`)).toBe(true);
     expect(await page.until(`location.pathname === "/activity/triggers/${waitingTriggerId}"`)).toBe(true);
 
     // Processes on desktop (1280x800): single readable pane, Section "On this avioos", non-interactive static <li> items (0 buttons inside list).

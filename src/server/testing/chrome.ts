@@ -288,6 +288,28 @@ export async function resize(
 }
 
 /**
+ * Polls `findExpression` inside `page` and clicks the returned element in the same evaluation step
+ * so a re-render between waiting and clicking cannot detach the node.
+ */
+export async function clickWhen(
+  page: Page,
+  findExpression: string,
+  opts: { timeoutMs?: number; focus?: boolean } = {},
+): Promise<boolean> {
+  const timeoutMs = opts.timeoutMs ?? 5_000;
+  const focus = opts.focus === true ? "el.focus(); " : "";
+  const expr = `(() => { const el = (${findExpression}); if (!el) return false; ${focus}el.click(); return true; })()`;
+  for (const end = Date.now() + timeoutMs; Date.now() < end; await Bun.sleep(25)) {
+    try {
+      if (await page.evaluate<boolean>(expr)) return true;
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("Execution context was destroyed")) throw error;
+    }
+  }
+  return false;
+}
+
+/**
  * Waits until `selector` exists in `page` and has non-zero laid-out dimensions (plus an optional
  * animation-frame flush), preventing "exists in DOM, measured before layout" flakes under CI load.
  */

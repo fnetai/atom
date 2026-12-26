@@ -14,7 +14,7 @@ import { archive } from "./registry/files/testing";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, openChrome, requireChromeInCi, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 5b: CI has no Chrome to check Atoms actions & Bin with");
@@ -280,17 +280,15 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       await signInAs(rootToken);
       expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
       await page!.go(`${origin}/atoms/${w.work}`);
-      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
-
       // Open + New popover, click outside with a real mouse click, and verify focus returns to the "+ New" button (desktop/tablet).
-      await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
       expect(await page!.until(`(() => { const m = document.querySelector('[role="menu"]'); return m !== null && getComputedStyle(m).visibility === "visible"; })()`)).toBe(true);
       await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 20, y: 200, button: "left", clickCount: 1 });
       await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 20, y: 200, button: "left", clickCount: 1 });
       expect(await page!.until(`document.querySelector('[role="menu"]') === null && document.activeElement?.getAttribute("aria-label") === "New"`)).toBe(true);
 
       // Open + New popover and pick New file.
-      await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="New"]')`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll('[role="menuitem"]')].map(b => b.textContent.trim()).join(",") === "New file,New folder"`)).toBe(true);
       // #309: live change in the folder while + New is open keeps focus on the chosen item ("New folder").
       expect(await page!.until(`(() => { const m = document.querySelector('[role="menu"]'); return m !== null && getComputedStyle(m).visibility === "visible"; })()`)).toBe(true);
@@ -301,7 +299,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect((await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "from-other.md", type: "atom.file.markdown", text: "hi" } })).status).toBe(201);
       expect(await page!.until(`document.body.textContent?.includes("from-other.md") === true`)).toBe(true);
       expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New folder");
-      await page!.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New file").click()`);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New file")`)).toBe(true);
       expect(await page!.until(`document.querySelector('dialog[open] input')?.value === "Untitled.md"`)).toBe(true);
 
       // Part before dot ("Untitled") is selected, and live kind sentence reads "Markdown file".
@@ -398,8 +396,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       })()`);
       try {
         await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
-        expect(await page!.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent.trim() === "New file")`)).toBe(true);
-        await page!.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New file").click()`);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New file")`)).toBe(true);
         expect(await page!.until(`document.querySelector('dialog[open] input')?.value === "Untitled.md"`)).toBe(true);
         await page!.evaluate(`(() => {
           const i = document.querySelector('dialog[open] input');
@@ -588,8 +585,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         const rc = row.getBoundingClientRect();
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
       })()`);
-      expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
-      await page!.evaluate(`document.querySelector('[role="menu"] [data-action="bin"]').click()`);
+      expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
       expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
       expect(await page!.evaluate<string[]>(`window.__deleteUrls`)).toEqual([`/api/v1/atoms/${w.shopping}?bin=required`]);
       expect(await atom!.kernel.get(w.shopping)).toBeNull();
@@ -626,8 +622,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         const rc = row.getBoundingClientRect();
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
       })()`);
-      expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
-      await page!.evaluate(`document.querySelector('[role="menu"] [data-action="bin"]').click()`);
+      expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
       expect(await page!.until(`document.querySelector('dialog[open]') !== null && (document.querySelector('dialog[open]')?.textContent ?? "").includes("Delete")`)).toBe(true);
       await page!.evaluate(`document.querySelector('dialog[open] .sheet-cancel').click(); window.__restoreFetch();`);
       expect(await page!.until(`document.querySelector('dialog[open]') === null`)).toBe(true);
@@ -708,8 +703,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         const row = [...document.querySelectorAll('.atoms-bin-row')].find(r => r.textContent?.includes("Throwaway1.txt"));
         row.querySelector('.atoms-bin-dots').click();
       })()`);
-      expect(await page!.until(`document.querySelector('[role="menu"] [data-action="delete-permanent"]') !== null`)).toBe(true);
-      await page!.evaluate(`document.querySelector('[role="menu"] [data-action="delete-permanent"]').click()`);
+      expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="delete-permanent"]')`)).toBe(true);
       expect(await page!.until(`document.querySelector('dialog[open]') !== null`)).toBe(true);
       await page!.evaluate(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === "Delete for good").click()`);
       expect(await page!.until(`!document.querySelector('dialog[open]') && ![...document.querySelectorAll('.atoms-bin-row')].some(r => r.textContent?.includes("Throwaway1.txt"))`)).toBe(true);
@@ -720,11 +714,11 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         [...row.querySelectorAll('button')].find(b => b.textContent.trim() === "Restore").click();
       })()`);
       expect(
-        await page!.until(
-          `(document.querySelector('.banner.info')?.textContent ?? "").includes("Bob") && (document.querySelector('.banner.info')?.textContent ?? "").includes("shares were not restored") && document.querySelector('.banner.info .banner-action')?.textContent?.trim() === "Show"`,
+        await clickWhen(
+          page!,
+          `(document.querySelector('.banner.info')?.textContent ?? "").includes("Bob") && (document.querySelector('.banner.info')?.textContent ?? "").includes("shares were not restored") && document.querySelector('.banner.info .banner-action')?.textContent?.trim() === "Show" ? document.querySelector('.banner.info .banner-action') : null`,
         ),
       ).toBe(true);
-      await page!.evaluate(`document.querySelector('.banner.info .banner-action').click()`);
       expect(await page!.until(`location.pathname === "/atoms/${w.sharedFolder!}"`)).toBe(true);
 
       // Return to /atoms/bin and Empty Bin -> shows updated empty sentence.
@@ -856,12 +850,9 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
 
       // Batch move both to Archive.
       await page!.evaluate(`[...document.querySelectorAll('.atoms-selection-bar button')].find(b => b.textContent.trim() === "Move to…").click()`);
-      expect(await page!.until(`document.querySelector('dialog[open] .move-up') !== null`)).toBe(true);
-      await page!.evaluate(`document.querySelector('dialog[open] .move-up').click()`);
-      expect(await page!.until(`[...document.querySelectorAll('dialog[open] .row')].some(r => r.textContent?.includes("Archive"))`)).toBe(true);
-      await page!.evaluate(`[...document.querySelectorAll('dialog[open] .row')].find(r => r.textContent?.includes("Archive")).click()`);
-      expect(await page!.until(`[...document.querySelectorAll('dialog[open] button')].some(b => b.textContent.trim() === "Move here" && !b.disabled)`)).toBe(true);
-      await page!.evaluate(`[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === "Move here").click()`);
+      expect(await clickWhen(page!, `document.querySelector('dialog[open] .move-up')`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('dialog[open] .row')].find(r => r.textContent?.includes("Archive"))`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === "Move here" && !b.disabled)`)).toBe(true);
       expect(await page!.until(`document.querySelector('dialog[open]') === null && document.querySelector('.atoms-selection-bar') === null`)).toBe(true);
       expect((await atom!.kernel.get(m1))?.parent_id).toBe(w.dest);
       expect((await atom!.kernel.get(m2))?.parent_id).toBe(w.dest);
@@ -990,8 +981,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(w => w.textContent?.includes("Plan.md"));
         wrap.querySelector('.phone-row-dots').click();
       })()`);
-      expect(await page!.until(`[...document.querySelectorAll('dialog.atom-phone-sheet[open] button')].some(b => b.textContent?.trim() === "Open with")`)).toBe(true);
-      await page!.evaluate(`[...document.querySelectorAll('dialog.atom-phone-sheet[open] button')].find(b => b.textContent?.trim() === "Open with").click()`);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('dialog.atom-phone-sheet[open] button')].find(b => b.textContent?.trim() === "Open with")`)).toBe(true);
       expect(await page!.until(`document.querySelectorAll('dialog.atom-phone-sheet[open] [data-action="open-with"]').length === 2`)).toBe(true);
       await page!.evaluate(`document.querySelector('dialog.atom-phone-sheet[open] .atom-phone-sheet-close').click()`);
     });
@@ -1076,8 +1066,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         const rc = row.getBoundingClientRect();
         row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
       })()`);
-      expect(await page!.until(`document.querySelector('[role="menu"] [data-action="bin"]') !== null`)).toBe(true);
-      await page!.evaluate(`document.querySelector('[role="menu"] [data-action="bin"]').click()`);
+      expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
       expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
       await page!.evaluate(`(() => {
         const r1 = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));

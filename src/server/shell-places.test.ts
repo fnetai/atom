@@ -8,7 +8,7 @@ import type { Asker } from "./asker";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -340,8 +340,7 @@ describe.skipIf(chrome === null)("the person's own atoms (UX9 to UX11)", () => {
       await page!.go(`${origin}/atoms/${ids.empty}`);
       expect(await page!.until(`document.querySelector(".atoms-phone-list .empty-view .empty-title")?.textContent === "This folder is empty" && !document.querySelector(".atoms-phone-list .empty-view .empty-sentence")`)).toBe(true);
       // MK3: a folder's About is in its More options sheet (UX11).
-      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
-      await page!.evaluate(`document.querySelector('.top-bar button[aria-label="More"]').click()`);
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "About")`)).toBe(true);
       expect(await page!.press("About")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "empty"`)).toBe(true);

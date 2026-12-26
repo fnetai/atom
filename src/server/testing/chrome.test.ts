@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromeOf, isFastTier, openChrome, parseCpuRate, requireChromeInCi, START_PATIENCE } from "./chrome";
+import { chromeOf, clickWhen, isFastTier, openChrome, parseCpuRate, requireChromeInCi, START_PATIENCE, type Page } from "./chrome";
 
 const SERVER_DIR = resolve(import.meta.dir, "..");
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -161,5 +161,37 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
     for (const bad of ["0", "-1", "21", "100", "abc", "NaN", "Infinity", "-Infinity"]) {
       expect(() => parseCpuRate(bad)).toThrow(/ATOM_CPU_RATE/);
     }
+  });
+
+  test("clickWhen retries until found, handles context reset, focuses when asked, and returns false on timeout", async () => {
+    const seen: string[] = [];
+    let calls = 0;
+    const makePage = (impl: (expr: string) => Promise<boolean>): Page => ({
+      send: async () => ({}),
+      evaluate: (async (expr: string) => {
+        seen.push(expr);
+        return impl(expr);
+      }) as Page["evaluate"],
+      go: async () => {},
+      reload: async () => {},
+      until: async () => false,
+      press: async () => false,
+      close: async () => {},
+    });
+
+    // Succeeds on third attempt after transient Execution context was destroyed.
+    const retrying = makePage(async () => {
+      calls++;
+      if (calls === 1) return false;
+      if (calls === 2) throw new Error("Execution context was destroyed.");
+      return true;
+    });
+    expect(await clickWhen(retrying, `document.querySelector(".go")`, { timeoutMs: 500, focus: true })).toBe(true);
+    expect(calls).toBe(3);
+    expect(seen[0]).toContain("el.focus(); el.click();");
+
+    // Returns false cleanly when never found before timeoutMs.
+    const missing = makePage(async () => false);
+    expect(await clickWhen(missing, `document.querySelector(".never")`, { timeoutMs: 80 })).toBe(false);
   });
 });
