@@ -1,11 +1,10 @@
 // SC2, LV7, SH4: non-Home route loaders (Waiting detail, Sites, Atoms) and live step-up helpers,
 // loaded lazily on demand so Home's entry chunk stays well under SH4's 150 KiB budget.
 
-import { addressOf, syncDocumentTitle, _nav, type Step, type View } from "./address";
+import { addressOf, loadChunk, syncDocumentTitle, _nav, type Step, type View } from "./address";
 import { api } from "./api";
 import { activeAsk, activeAskGone, asksList, loadAsks } from "./asks";
 import { firstLevel, levels, mineOnly } from "./first-level";
-import { chunkFailureMessage, classifyChunkFailure } from "./stale-build";
 import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
 import { atomsWide } from "./ui/layout";
@@ -54,28 +53,20 @@ export async function showWaitingDetail(
   finish: (skipFocus: boolean) => void,
   opts?: {
     loader?: () => Promise<typeof import("./asks-more")>;
-    classify?: typeof classifyChunkFailure;
+    classify?: typeof import("./stale-build").classifyChunkFailure;
   },
 ): Promise<void> {
   activeAsk.value = null;
   activeAskGone.value = false;
-  seeking.value = true;
-  let asksMore: typeof import("./asks-more");
-  try {
-    asksMore = await (opts?.loader ? opts.loader() : import("./asks-more"));
-  } catch {
-    if (!_nav.isCurrent(now) || me.value === null || me.value.id !== who) return;
-    _nav.clearPendingFocus();
-    seeking.value = false;
-    const kind = await (opts?.classify ? opts.classify() : classifyChunkFailure());
-    if (!_nav.isCurrent(now) || me.value === null || me.value.id !== who) return;
-    if (kind !== "signed_out") {
-      notice.value = { text: kind === "updated" ? chunkFailureMessage(kind) : said("network.failed"), tone: "failure" };
-    }
-    finish(first);
-    return;
-  }
-  if (!_nav.isCurrent(now) || me.value === null || me.value.id !== who) return;
+  const asksMore = await loadChunk(
+    opts?.loader ?? (() => import("./asks-more")),
+    now,
+    who,
+    first,
+    finish,
+    { onFail: () => _nav.clearPendingFocus(), classify: opts?.classify },
+  );
+  if (asksMore === null) return;
   const found = await asksMore.fetchAskById(id);
   if (!_nav.isCurrent(now) || me.value === null || me.value.id !== who) return;
   _nav.clearPendingFocus();

@@ -1380,7 +1380,7 @@ describe("opening-owner exhaustive order check", () => {
       expect(sim.state.current?.atomId).toBe(A);
     }
 
-    // Must 2: explicit-mode started while not showing content / chosenAtomId === null
+    // Explicit-mode started while not showing content / chosenAtomId === null
     // is stopped by isEmbeddedStale in both onWaitTimerFired and onAppsAnswered (never asks consent over Home).
     {
       const sim = makeSim([{ type: "sign-in" }, { type: "set-view", showingContent: false }, { type: "choose-atom", atomId: null }]);

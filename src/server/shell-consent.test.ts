@@ -1,6 +1,6 @@
 // SH13, SH14, SH15, LV7, MK11 (#309): pending consent + POST /api/v1/apps/keep, paired
 // (consent, grants) validation, always-open refusal, 500 ms Allow guard, in-place live updates,
-// Sheet Close-Watcher guard while busy, and wide-screen stationary consent buttons.
+// Sheet Close-Watcher guard while busy, and phone stationary consent buttons.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Id } from "../../contract/model";
@@ -1078,7 +1078,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       const t0 = Date.now();
       await waitFor(() => pHung.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 13000, "Edit asked once after 10 s keep abort");
       expect(Date.now() - t0).toBeGreaterThanOrEqual(9000);
-      // Must 4: track leave calls when refusing after a 10 s aborted keep.
+      // Track leave calls when refusing after a 10 s aborted keep.
       await pHung.evaluate(`(() => {
         window.__leavesAfterAbort = [];
         const f = window.fetch.bind(window);
@@ -2698,7 +2698,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     }
   }, 60_000);
 
-  test("Must 2: Create file held while navigating to Home never shows a consent sheet over Home", async () => {
+  test("Create file held while navigating to Home never shows a consent sheet over Home", async () => {
     const appId = await publishOutsideApp("@cs", "home-stale-316", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["atom.file.markdown"]);
     expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appId)}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
     const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "HomeStale316", type: "atom.folder" } })).body.id as Id;
@@ -2781,9 +2781,10 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow")`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame')) && !document.querySelector('dialog[open]')`), Boolean, 5000, "DocA frame drawn");
 
-      // Click Edit -> consent sheet appears again -> Don't allow -> drawn frame closes at once and calm notice with button appears.
+      // Click Edit -> consent sheet appears again -> simulate step holding app (D4) -> Don't allow.
       expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-action-btn, .app-view button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "edit consent shown");
+      await p.evaluate(`history.replaceState({ ...(history.state ?? {}), app: ${JSON.stringify(appId)} }, "")`);
       expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Don’t allow" || b.textContent?.trim() === "Don't allow")`)).toBe(true);
       await waitFor(
         () => p.evaluate<boolean>(`!document.querySelector('.frame-host iframe.app-frame') && Boolean(document.querySelector('.explorer-unconsented button')) && window.__leaveCalls >= 1`),
@@ -2792,9 +2793,170 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
         "drawn frame closed immediately with calm notice and leave sent",
       );
       expect(await p.evaluate<number>(`window.__leaveCalls`)).toBe(1);
+      // D4: history.state.app is cleared so reloading does not re-open the refused consent sheet.
+      expect(await p.evaluate<string | null>(`history.state?.app ?? null`)).toBeNull();
+      await p.go(await p.evaluate<string>(`location.href`));
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "reloaded without reopening consent");
+      expect(await p.evaluate<boolean>(`!document.querySelector('.consent-title')`)).toBe(true);
     } finally {
       await p.close();
       await adminAsk("DELETE", `/api/v1/apps/${encodeURIComponent(appId)}`);
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("SH13: refusing after a drawn edit frame's keep answered 504 sends leave at once while draft save still works", async () => {
+    const appId = await publishOutsideApp("@cs", "edit-keep504-309", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["atom.file.markdown"]);
+    expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appId)}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "EditKeep504", type: "atom.folder" } })).body.id as Id;
+    const fileA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "DocA.md", type: "atom.file.markdown", text: "# A" } })).body.id as Id;
+    const docARev = (await adminAsk("GET", `/api/v1/atoms/${fileA}`)).body.revision as number;
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${fileA}"]'))`), Boolean, 5000, "DocA listed");
+      await p.evaluate(`(() => {
+        window.__editOpens = [];
+        window.__leaves = [];
+        window.__refusedAt = 0;
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.endsWith("/api/v1/apps/keep")) {
+            return new Response(JSON.stringify({ error: "server.failed" }), { status: 504, headers: { "content-type": "application/json" } });
+          }
+          if (url.endsWith("/api/v1/apps/leave")) {
+            const body = init?.body ? JSON.parse(String(init.body)) : {};
+            window.__leaves.push({ frame: body.frame ?? null, dt: window.__refusedAt ? performance.now() - window.__refusedAt : -1 });
+          }
+          const res = await orig(input, init);
+          if (url.includes("/open") && res.ok) {
+            const body = init?.body ? JSON.parse(String(init.body)) : {};
+            if (body.mode === "edit") {
+              const data = await res.clone().json();
+              window.__editOpens.push({ frame: data.frame, token: data.token });
+            }
+          }
+          return res;
+        };
+      })()`);
+      // Select DocA -> notice -> Open -> Allow (read) -> Edit -> Allow (edit, keep answers 504).
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${fileA}"]')`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "read consent shown");
+      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame')) && !document.querySelector('dialog[open]')`), Boolean, 5000, "read frame drawn");
+      expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-action-btn, .app-view button')].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "edit consent shown");
+      await Bun.sleep(600); // timer-wait: past 500 ms Allow guard
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Allow")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`window.__editOpens.length >= 1 && !document.querySelector('dialog[open]')`), Boolean, 5000, "edit frame drawn with 504 keep");
+
+      // Click Done while the edit frame is drawn -> consent sheet appears again -> click Don't allow.
+      expect(await clickWhen(p, `[...document.querySelectorAll('.explorer-action-btn, .app-view button')].find(b => b.textContent?.trim() === "Done")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 4000, "read-after-edit consent shown");
+      const editFrame = await p.evaluate<{ frame: string; token: string }>(`window.__editOpens[window.__editOpens.length - 1]`);
+      expect(await clickWhen(p, `(() => {
+        const btn = [...document.querySelectorAll('dialog[open] button')].find(b => b.textContent?.trim() === "Don’t allow" || b.textContent?.trim() === "Don't allow");
+        if (btn) window.__refusedAt = performance.now();
+        return btn;
+      })()`)).toBe(true);
+
+      // Leave for the drawn edit frame must go out IMMEDIATELY (well before the 1 s retiring timer).
+      await waitFor(
+        () => p.evaluate<boolean>(`window.__leaves.some(l => l.frame === ${JSON.stringify(editFrame.frame)})`),
+        Boolean,
+        450,
+        "leave sent immediately for drawn edit frame on refusal",
+      );
+      const hit = await p.evaluate<{ frame: string | null; dt: number } | undefined>(
+        `window.__leaves.find(l => l.frame === ${JSON.stringify(editFrame.frame)})`,
+      );
+      expect(hit?.dt).toBeGreaterThanOrEqual(0);
+      expect(hit?.dt).toBeLessThan(800);
+
+      // Token still lives for the 10 s grace window so a pending draft save still succeeds.
+      const draftRes = await fetch(`${origin}/api/v1/atoms/${fileA}/draft`, {
+        method: "PUT",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${editFrame.token}`,
+          origin: "null",
+        },
+        body: JSON.stringify({ text: "# Draft saved after immediate leave", revision: docARev }),
+      });
+      expect(draftRes.status).toBe(200);
+    } finally {
+      await p.close();
+      await adminAsk("DELETE", `/api/v1/apps/${encodeURIComponent(appId)}`);
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("D2 & D3: phone clears stale failure banner when fallback app opens; 500 open shows one failure banner with Try again on both phone and desktop", async () => {
+    const appA = await publishOutsideApp("@cs", "gone-phone-a", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["atom.file.markdown"]);
+    expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appA)}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "D2D3Folder", type: "atom.folder" } })).body.id as Id;
+    const fileA = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Note.md", type: "atom.file.markdown", text: "# Hello" } })).body.id as Id;
+
+    // D2 on phone: notice shows appA -> revoke appA -> click button -> fallback app opens cleanly with NO red banner left.
+    const pPhone = await openChrome(chrome!);
+    try {
+      await pPhone.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+      await browserSignIn(pPhone, ADMIN);
+      await pPhone.go(`${origin}/atoms/${fileA}`);
+      await waitFor(() => pPhone.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "phone notice shown for appA");
+      expect((await adminAsk("PUT", `/api/v1/registry/@cs/gone-phone-a/1.0.0/app`, { app: false })).status).toBe(200);
+      expect(await clickWhen(pPhone, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
+      await waitFor(() => pPhone.evaluate<boolean>(`Boolean(document.querySelector('.frame-host iframe.app-frame'))`), Boolean, 5000, "fallback app opened on phone");
+      expect(await pPhone.evaluate<number>(`document.querySelectorAll('.banner.failure').length`)).toBe(0);
+    } finally {
+      await pPhone.close();
+    }
+
+    // Re-publish fresh app for D3 (500 on /open -> exactly ONE .banner.failure and one "Try again" on both desktop and phone).
+    const appB = await publishOutsideApp("@cs", "err-500-b", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["atom.file.markdown"]);
+    expect((await adminAsk("PUT", `/api/v1/me/apps/${encodeURIComponent(appB)}`, { default_for: ["atom.file.markdown"] })).status).toBe(200);
+    const pD3 = await openChrome(chrome!);
+    try {
+      await pD3.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(pD3, ADMIN);
+      for (const vp of [
+        { width: 1280, height: 800, mobile: false },
+        { width: 390, height: 844, mobile: true },
+      ]) {
+        if (vp.width === 390) {
+          await resize(pD3, vp, `document.body !== null`);
+        }
+        await pD3.go(`${origin}/atoms/${fileA}`);
+        await waitFor(() => pD3.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, `notice shown at ${vp.width}`);
+        await pD3.evaluate(`(() => {
+          const orig = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.includes("/open") && init?.method === "POST") {
+              return new Response(JSON.stringify({ error: "server.failed" }), { status: 500, headers: { "content-type": "application/json" } });
+            }
+            return orig(input, init);
+          };
+        })()`);
+        expect(await clickWhen(pD3, `document.querySelector('.explorer-unconsented button')`)).toBe(true);
+        await waitFor(
+          () => pD3.evaluate<boolean>(`[...document.querySelectorAll('button')].some(b => b.textContent?.trim() === "Try again")`),
+          Boolean,
+          5000,
+          `Try again shown at ${vp.width}`,
+        );
+        expect(await pD3.evaluate<number>(`document.querySelectorAll('.banner.failure').length`)).toBe(1);
+        expect(await pD3.evaluate<number>(`[...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === "Try again").length`)).toBe(1);
+      }
+    } finally {
+      await pD3.close();
+      await adminAsk("DELETE", `/api/v1/apps/${encodeURIComponent(appB)}`);
       await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
     }
   }, 60_000);

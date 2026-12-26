@@ -1,6 +1,7 @@
 // P3 determinism & platform hygiene guards: prevents reintroducing flaky sleeps,
 // locale-dependent test assertions, uncached Swift helper builds, hard-coded file counts,
-// or Docker anonymous volume leaks across macOS and Linux runs.
+// Docker anonymous volume leaks, same-selector wait-then-click pairs, or post-load raw
+// Emulation.setDeviceMetricsOverride calls across macOS and Linux runs.
 
 import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";

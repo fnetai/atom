@@ -2,6 +2,7 @@
 // `atoms_view`), plus PhoneRead with Previous / Edit / Next at the bottom and About via ⓘ.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { appGone, VIEW_GONE } from "../words";
 import { again, closeStep, go, up } from "../address";
 import {
   TOO_MANY_SORT_SENTENCE,
@@ -88,6 +89,11 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     scheduleExplorerContent(atom, true);
   }, [atom.id]);
 
+  useEffect(() => {
+    setFailure("");
+    setBusy(false);
+  }, [open?.frame]);
+
   useLayoutEffect(() => {
     if (open === null || left || boxRef.current === null) {
       if (mountedBoxRef.current !== null) {
@@ -157,7 +163,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     const res = await openIn(state.app, state.atom, undefined, "read");
     setBusy(false);
     if (res.kind === "failed") {
-      setFailure(res.message);
+      setFailure(res.message === VIEW_GONE ? appGone(asWords(state.app.name)) : res.message);
       clearAppsTypeCache();
       scheduleExplorerContent(state.atom, true);
     }
@@ -229,7 +235,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
       {deletedWhileEditing.value === atom.id ? (
         <Banner tone="failure">This file was deleted. Copy your text before leaving.</Banner>
       ) : null}
-      {failure ? <Banner tone="failure">{failure}</Banner> : null}
+      {failure && state.kind !== "failed" ? <Banner tone="failure">{failure}</Banner> : null}
       <div class="phone-read-body">
         {state.kind === "waiting" ? <Waiting immediate /> : null}
         {open !== null ? (

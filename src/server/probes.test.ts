@@ -83,7 +83,7 @@ describe("CL14 & CL16: graceful drain, AVIOOS_FRONT CIDRs, direct-peer loopback,
     await stopPromise;
   });
 
-  test("CL14: hung in-flight request is bounded by AVIOOS_SHUTDOWN_SECONDS and logs method+path on timeout", async () => {
+  test("CL14: hung in-flight request is bounded by AVIOOS_SHUTDOWN_SECONDS and logs method and matched route pattern on timeout", async () => {
     let enteredHung!: () => void;
     const hungEntered = new Promise<void>(r => (enteredHung = r));
     const errors: string[] = [];

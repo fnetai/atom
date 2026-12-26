@@ -272,6 +272,7 @@ For flow authors and the Flownet CLI (`receive: { ask }`):
 
 All fourteen rules (`AS1` to `AS14`) are built and tested across `src/server/asks.test.ts`
 (`AS1` to `AS10`), `src/server/shell-asks.test.ts` (`AS11` to `AS14` in headless Chrome),
+`src/server/shell-asks-lazy.test.ts` (lazy `asks-more.ts` chunk loading),
 `src/server/shell-when.test.ts` (`saidUntil`, `saidUntilFully` of `when-fully.ts`, dotted `asWords`),
 `src/server/shell-design.test.ts` (`--control-off` contrast pairs, UX7 token discipline),
 `src/server/shell.test.ts` (SH4 ≤ 150 KiB Home bundle), and `src/server/shell-find.test.ts`

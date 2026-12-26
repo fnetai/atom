@@ -4,6 +4,7 @@
 // Edit/Done), and renders the Information panel for folders or types with no app.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { appGone, VIEW_GONE } from "../words";
 import {
   changedWhileReading,
   contentState,
@@ -151,7 +152,7 @@ export function AtomsContent({
     const res = await openIn(state.app, state.atom, undefined, "read");
     setBusy(false);
     if (res.kind === "failed") {
-      setFailure(res.message);
+      setFailure(res.message === VIEW_GONE ? appGone(asWords(state.app.name)) : res.message);
       clearAppsTypeCache();
       scheduleExplorerContent(state.atom, true);
     }
@@ -271,7 +272,7 @@ export function AtomsContent({
       {deletedWhileEditing.value === atom.id ? (
         <Banner tone="failure">This file was deleted. Copy your text before leaving.</Banner>
       ) : null}
-      {failure ? <Banner tone="failure">{failure}</Banner> : null}
+      {failure && state.kind !== "failed" ? <Banner tone="failure">{failure}</Banner> : null}
       <div class="explorer-body">
         {state.kind === "waiting" ? <Waiting immediate /> : null}
         {open !== null ? (

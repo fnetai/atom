@@ -443,10 +443,12 @@ export const refuseOpening = (appId?: string) => {
   reopenAskedStill = undefined;
   const frames = appId !== undefined ? abortedKeepFrames.get(appId) : undefined;
   if (appId !== undefined && frames !== undefined) abortedKeepFrames.delete(appId);
-  const drawnFrame = ownerState.drawn?.frame;
+  const drawn = ownerState.drawn;
+  const drawnFrame = drawn?.frame;
   const abandonDrawn = drawnFrame !== undefined && frames?.has(drawnFrame) === true;
-  if (abandonDrawn && frames !== undefined) frames.delete(drawnFrame);
+  if (abandonDrawn && frames !== undefined && drawn?.mode !== "edit") frames.delete(drawnFrame);
   dispatch({ type: "refuse", ...(abandonDrawn ? { abandonDrawn: true } : {}) });
+  if (abandonDrawn) runHook(h => h.onClearStepApp());
   if (frames !== undefined) {
     for (const frame of frames) leaveFrame(frame);
   }

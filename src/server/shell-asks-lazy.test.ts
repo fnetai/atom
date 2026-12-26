@@ -1,13 +1,14 @@
 // SH4, AS14, LV6: unit tests for lazy loading `asks-more.ts` from `address-routes.ts` and `live-sync.ts`.
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { said } from "../shell/words";
 
 // Load shell modules dynamically so root `bun check` never pulls DOM libs into server checking.
-const origWindow = (globalThis as { window?: unknown }).window;
-const origDocument = (globalThis as { document?: unknown }).document;
-const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
-if (origWindow === undefined) {
+const origWindowDesc = Object.getOwnPropertyDescriptor(globalThis, "window");
+const origDocumentDesc = Object.getOwnPropertyDescriptor(globalThis, "document");
+const origLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+const origGetComputedStyleDesc = Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle");
+if (origWindowDesc === undefined) {
   (globalThis as { window?: unknown }).window = {
     matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
     addEventListener: () => {},
@@ -16,7 +17,7 @@ if (origWindow === undefined) {
     location: { pathname: "/waiting/ask-1", search: "", origin: "http://localhost:4280" },
   };
 }
-if (origDocument === undefined) {
+if (origDocumentDesc === undefined) {
   (globalThis as { document?: unknown }).document = {
     title: "",
     activeElement: null,
@@ -28,12 +29,23 @@ if (origDocument === undefined) {
     querySelectorAll: () => [],
   };
 }
-if ((globalThis as { getComputedStyle?: unknown }).getComputedStyle === undefined) {
+if (origGetComputedStyleDesc === undefined) {
   (globalThis as { getComputedStyle?: unknown }).getComputedStyle = () => ({ getPropertyValue: () => "" });
 }
-if (origLocalStorage === undefined) {
+if (origLocalStorageDesc === undefined) {
   (globalThis as { localStorage?: unknown }).localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 }
+
+afterAll(() => {
+  const restore = (name: string, desc: PropertyDescriptor | undefined) => {
+    if (desc !== undefined) Object.defineProperty(globalThis, name, desc);
+    else delete (globalThis as Record<string, unknown>)[name];
+  };
+  restore("window", origWindowDesc);
+  restore("document", origDocumentDesc);
+  restore("localStorage", origLocalStorageDesc);
+  restore("getComputedStyle", origGetComputedStyleDesc);
+});
 
 const ADDRESS_MOD = "../shell/address";
 const ROUTES_MOD = "../shell/address-routes";
@@ -102,7 +114,7 @@ describe("SH4 lazy asks-more loading (address-routes & live-sync)", () => {
     staleBuild.clearStaleBuild();
   });
 
-  test("showWaitingDetail treats offline/failed chunk load as unreachable and stale chunk load with UPDATED_MESSAGE", async () => {
+  test("showWaitingDetail treats offline/failed chunk load with chunkFailureMessage and leaves updated to SH22 Reload banner", async () => {
     const readNotice = () => state.notice.value;
     try {
       let finished = 0;
@@ -112,16 +124,25 @@ describe("SH4 lazy asks-more loading (address-routes & live-sync)", () => {
       });
       expect(finished).toBe(1);
       expect(state.seeking.value).toBe(false);
-      expect(readNotice()).toEqual({ text: said("network.failed"), tone: "failure" });
+      expect(readNotice()).toEqual({ text: staleBuild.chunkFailureMessage("offline"), tone: "failure" });
 
       state.notice.value = null;
       await routes.showWaitingDetail("ask-1", 2, "user-a", false, () => { finished++; }, {
-        loader: async () => { throw new Error("chunk missing"); },
-        classify: async () => "updated",
+        loader: async () => { throw new Error("chunk server error"); },
+        classify: async () => "failed",
       });
       expect(finished).toBe(2);
       expect(state.seeking.value).toBe(false);
-      expect(readNotice()).toEqual({ text: staleBuild.chunkFailureMessage("updated"), tone: "failure" });
+      expect(readNotice()).toEqual({ text: staleBuild.chunkFailureMessage("failed"), tone: "failure" });
+
+      state.notice.value = null;
+      await routes.showWaitingDetail("ask-1", 3, "user-a", false, () => { finished++; }, {
+        loader: async () => { throw new Error("chunk missing"); },
+        classify: async () => "updated",
+      });
+      expect(finished).toBe(3);
+      expect(state.seeking.value).toBe(false);
+      expect(readNotice()).toBeNull();
     } finally {
       address._nav.isCurrent = origIsCurrent;
       address._nav.clearPendingFocus = origClearPendingFocus;
