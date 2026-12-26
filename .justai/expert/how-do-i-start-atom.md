@@ -19,7 +19,8 @@ summary: |
   a passkey, or with an OpenID provider an administrator adds.
   GET /health says whether it is up. `bun try/local.ts <folder>` starts an Atom to try things
   against, with an administrator and a token kept in files of that folder; with a token, a
-  version is published into the registry by one PUT.
+  version is published into the registry by one PUT. `bun try/parts.ts` shows every part of the
+  shell in its states, without an Atom.
   The server's code is in src/server: signin/, yours/ and store/ for signing in, each request
   a function of its own and each folder's routes.ts saying which path it answers.
 
@@ -46,6 +47,9 @@ queries:
   - "see all UI parts"
   - "component gallery"
   - "bun try/parts.ts"
+  - "How do I see the shell's parts without starting Atom?"
+  - "try/parts/parts.tsx"
+  - "port 4282"
   - "add a new shared part"
   - "How do I try an app in Atom?"
   - "How do I try a flow on my machine?"
@@ -796,9 +800,11 @@ lazy chunks, or the compiled `avioos` binary; `bun run typecheck` checks it as a
 project (`bun check -p try/parts`).
 
 When you add a new shared part under `src/shell/ui/`, add its states (with the required
-`focus: "yes" | "not yet" | "does not apply"` field) to `try/parts/parts.tsx`;
-`src/server/shell-parts-page.test.ts` fails if any exported visual component is missing from
-the drawn page.
+`focus: "yes" | "not yet" | "does not apply"` field; `focus` says whether someone has checked
+that the part shows and gives back the keyboard's focus) to `try/parts/parts.tsx`;
+`src/server/shell-parts-page.test.ts` fails if an exported part is not drawn at all (it needs
+Chrome, so a pull request's fast check skips it; the merge queue runs it). It cannot tell a state
+you left out.
 
 ## Trying the shell
 
@@ -937,6 +943,7 @@ up and its store does not answer.
 | `src/server/types/` | what a type makes its atoms keep, asked of the requests about atoms (`contract/the-types.md`): `read.ts` (a type and its chain: T1, T2, T10), `fields.ts` (T3 to T5), `place.ts` (T6, T7), `written.ts` (a type as it is written, and Atom's own: T10, T11), `refusal.ts` (T13), and `check.ts`, which `changes.ts` calls for each request (T8, T12); `changes.ts` asks T11 itself, among what Atom keeps |
 | `src/server/registry/` | the registry (`contract/the-registry.md`), one module for each thing: `names.ts` (G1), `versions.ts` (G3) and `ranges.ts` (G14), which read and judge text and know nothing of the store; `places.ts` (where a scope, an entry, a version and the marks beside it lie, what a kind is: G2, G5, G15), `shown.ts` (G12), `scope.ts` (G8, G9), `publish.ts` (G4 to G7), `can.ts` (G11), `read.ts` (G13, G14), `taken.ts` (G15), `upload.ts` (G16, G17, G19) and `download.ts` (G20), `kept.ts` (what `changes.ts` keeps for it: G9, G22, and that a version has no grant list of its own), what they share (`asked.ts`: who asks, what a path names, and where a publish makes its first atom, G7), and `routes.ts`, which says which function answers which path; and under `files/` what an archive is and where it lies: `paths.ts` and `tar.ts` (G18, which read and write nothing), `folder.ts` (the folder beside the store, or memory: G21), `waiting.ts` (what the store keeps of uploads and archives: G17, G21), `testing.ts` (a tar written by hand, for the tests); and `runs.ts`, the mark that says a version may run (F2) |
 | `try/local.ts` | an Atom to try things against on this machine, with an administrator and three tokens in files (above) |
+| `try/parts.ts`, `try/parts/` | the page of the shell's parts, for those who build the shell (above) |
 | `src/server/steps.ts` | the second step: codes of an authenticator app, and recovery codes (A21, A22) |
 | `src/server/passkeys.ts`, `src/server/cbor.ts` | what a passkey's device answers, checked as WebAuthn says (A18 to A20) |
 | `src/server/oidc.ts` | OpenID Connect as Atom speaks it to a provider: its discovery and keys, the code with PKCE, and its ID token, checked (A23, A26) |

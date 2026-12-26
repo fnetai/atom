@@ -245,7 +245,7 @@ describe("the shell (SH1, SH3, SH4)", () => {
         }
       }
       expect(sent).toBeLessThanOrEqual(150 * 1024);
-      // B2 point 7: `try/parts/` must never be bundled into the compiled release program.
+      // UX7: `try/parts/` must never be bundled into the compiled release program.
       for (const [outPath, info] of Object.entries(outputs)) {
         expect(outPath).not.toContain("try/parts");
         for (const inputPath of Object.keys(info.inputs)) {

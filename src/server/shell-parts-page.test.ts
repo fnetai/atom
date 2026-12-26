@@ -1,4 +1,4 @@
-// B2 point 7, UX4, UX7, UX8: guards for the standalone UI parts gallery (`try/parts.ts`), verifying:
+// UX4, UX7, UX8: guards for the standalone UI parts gallery (`try/parts.ts`), verifying:
 // 1. `try/parts/` is never reachable from `src/shell/index.html` (`metafile` check).
 // 2. Every visual `export function` and `export const` component in `src/shell/ui/*.tsx` (and every
 //    icon by name) is rendered on the live page in Chrome, with `Focus:` metadata.
@@ -124,6 +124,11 @@ describe("UI parts gallery (try/parts.ts)", () => {
         opaqueChild.append(mk("span", "PLANTED_GROUP_OP", { color: "#000000", fontSize: "15px" }));
         groupOp.append(opaqueChild);
 
+        const wobOp = mk("div", "", { opacity: "0.5" });
+        const blackChild = mk("div", "", { backgroundColor: "#000000" });
+        blackChild.append(mk("span", "PLANTED_WOB_OP", { color: "#ffffff", fontSize: "15px" }));
+        wobOp.append(blackChild);
+
         const inpVal = mk("input", "", { color: "#aaaaaa", backgroundColor: "#ffffff", fontSize: "15px" });
         inpVal.type = "text";
         inpVal.value = "PLANTED_VAL";
@@ -138,6 +143,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
           mk("span", "PLANTED_MIX", { color: "color-mix(in srgb, #000000 35%, #ffffff)", fontSize: "15px" }),
           mk("span", "PLANTED_OP", { color: "#000000", opacity: "0.3", fontSize: "15px" }),
           groupOp,
+          wobOp,
           inpVal,
           inpPh,
         );
@@ -168,6 +174,8 @@ describe("UI parts gallery (try/parts.ts)", () => {
         expect(byText("PLANTED_MIX")!.ratio, dbg).toBeGreaterThan(1);
         expect(byText("PLANTED_OP"), dbg).toBeDefined();
         expect(byText("PLANTED_GROUP_OP"), dbg).toBeDefined();
+        expect(byText("PLANTED_WOB_OP"), dbg).toBeDefined();
+        expect(byText("PLANTED_WOB_OP")!.ratio, dbg).toBeLessThan(4.5);
         expect(byText("value:PLANTED_VAL"), dbg).toBeDefined();
         expect(byText("placeholder:PLANTED_PH"), dbg).toBeDefined();
         expect(byText("PLANTED_IMG")?.bg, dbg).toBe("background-image");
@@ -228,6 +236,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
         subLabel: string | null;
         subWrapRole: string | null;
         subWrapChecked: string | null;
+        subWrapSvg: boolean;
         subLockedDis: string | null;
         hiddenRole: string | null;
         hiddenChecked: string | null;
@@ -248,6 +257,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
           subLabel: sub?.textContent?.trim() ?? null,
           subWrapRole: subWrap?.getAttribute('role') ?? null,
           subWrapChecked: subWrap?.getAttribute('aria-checked') ?? null,
+          subWrapSvg: Boolean(subWrap?.querySelector('svg')),
           subLockedDis: subLocked?.getAttribute('aria-disabled') ?? null,
           hiddenRole: hidden?.getAttribute('role') ?? null,
           hiddenChecked: hidden?.getAttribute('aria-checked') ?? null,
@@ -261,6 +271,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(state.subLabel).toBe("Markdown editor");
       expect(state.subWrapRole).toBe("menuitemcheckbox");
       expect(state.subWrapChecked).toBe("true");
+      expect(state.subWrapSvg).toBe(true);
       expect(state.subLockedDis).toBe("true");
       expect(state.hiddenRole).toBe("menuitemcheckbox");
       expect(state.hiddenChecked).toBe("true");
@@ -336,6 +347,12 @@ describe("UI parts gallery (try/parts.ts)", () => {
         publishDis: "true",
         badMenuItemRoles: 0,
       });
+      await finePage!.evaluate(`document.querySelector('.atom-phone-sheet [data-action="publish"]').focus();`);
+      await realEnter(finePage!);
+      await nextFrames(finePage!, 2);
+      expect(await finePage!.evaluate<boolean>(`document.querySelector('.atom-phone-sheet') !== null`)).toBe(true);
+      expect(await finePage!.evaluate<string>(`document.querySelector('[data-menu-count]').getAttribute('data-menu-count')`)).toBe("0");
+
       await finePage!.evaluate(`document.querySelector('.atom-phone-sheet [data-action="publish"]').click();`);
       expect(await finePage!.evaluate<boolean>(`document.querySelector('.atom-phone-sheet') !== null`)).toBe(true);
       expect(await finePage!.evaluate<string>(`document.querySelector('[data-menu-count]').getAttribute('data-menu-count')`)).toBe("0");
@@ -344,18 +361,26 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(await finePage!.until(`document.querySelector('.atom-phone-sheet [data-action="sub-md"]') !== null`)).toBe(true);
       await finePage!.evaluate(`[...document.querySelectorAll('.atom-phone-sheet-row')].find(b => b.textContent?.includes('More options')).click();`);
       expect(await finePage!.until(`document.querySelector('.atom-phone-sheet [data-action="sub-wrap"]') !== null && document.querySelector('.atom-phone-sheet [data-action="sub-locked"]') !== null`)).toBe(true);
-      const phoneSubRoles = await finePage!.evaluate<{ wrapRole: string | null; wrapChecked: string | null; lockedDis: string | null; badMenuItemRoles: number }>(`(() => ({
+      const phoneSubRoles = await finePage!.evaluate<{ wrapRole: string | null; wrapChecked: string | null; wrapSvg: boolean; lockedDis: string | null; badMenuItemRoles: number }>(`(() => ({
         wrapRole: document.querySelector('.atom-phone-sheet [data-action="sub-wrap"]')?.getAttribute('role') ?? null,
         wrapChecked: document.querySelector('.atom-phone-sheet [data-action="sub-wrap"]')?.getAttribute('aria-checked') ?? null,
+        wrapSvg: Boolean(document.querySelector('.atom-phone-sheet [data-action="sub-wrap"] svg')),
         lockedDis: document.querySelector('.atom-phone-sheet [data-action="sub-locked"]')?.getAttribute('aria-disabled') ?? null,
         badMenuItemRoles: document.querySelectorAll('.atom-phone-sheet [role="menuitemcheckbox"], .atom-phone-sheet [role="menuitem"]').length,
       }))()`);
       expect(phoneSubRoles).toEqual({
         wrapRole: "checkbox",
         wrapChecked: "true",
+        wrapSvg: true,
         lockedDis: "true",
         badMenuItemRoles: 0,
       });
+      await finePage!.evaluate(`document.querySelector('.atom-phone-sheet [data-action="sub-locked"]').focus();`);
+      await realEnter(finePage!);
+      await nextFrames(finePage!, 2);
+      expect(await finePage!.evaluate<boolean>(`document.querySelector('.atom-phone-sheet') !== null`)).toBe(true);
+      expect(await finePage!.evaluate<string>(`document.querySelector('[data-menu-count]').getAttribute('data-menu-count')`)).toBe("0");
+
       await finePage!.evaluate(`document.querySelector('.atom-phone-sheet [data-action="sub-locked"]').click();`);
       expect(await finePage!.evaluate<boolean>(`document.querySelector('.atom-phone-sheet') !== null`)).toBe(true);
       expect(await finePage!.evaluate<string>(`document.querySelector('[data-menu-count]').getAttribute('data-menu-count')`)).toBe("0");
@@ -445,8 +470,9 @@ describe("UI parts gallery (try/parts.ts)", () => {
               const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden], [inert]"); };
               const name = el => (el.getAttribute("aria-label") || el.labels?.[0]?.textContent || el.textContent || el.getAttribute("title") || "").trim();
               const controls = [...document.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")].filter(shown);
+              const touchables = [...controls, ...[...document.querySelectorAll('[role="option"]')].filter(shown)];
               const out = [];
-              for (const el of controls) {
+              for (const el of touchables) {
                 const r = el.getBoundingClientRect();
                 let minDim = 43.5;
                 if (el.matches(".atom-menu-item, .row-dots-btn")) minDim = 29.5;

@@ -118,7 +118,7 @@ export const UX8_CONTRAST_MEASURE = `(() => {
   };
   const blend = (top, bot) => {
     const a = top[3] + bot[3] * (1 - top[3]);
-    if (a === 0) return [255, 255, 255, 1];
+    if (a <= 0) return [0, 0, 0, 0];
     return [
       (top[0] * top[3] + bot[0] * bot[3] * (1 - top[3])) / a,
       (top[1] * top[3] + bot[1] * bot[3] * (1 - top[3])) / a,
@@ -126,29 +126,36 @@ export const UX8_CONTRAST_MEASURE = `(() => {
       a,
     ];
   };
-  const inspectBg = el => {
-    const layers = [];
+  const pageBg = matchMedia("(prefers-color-scheme: dark)").matches ? [0, 0, 0, 1] : [255, 255, 255, 1];
+  const composite = (el, fgRaw, extraOp = 1) => {
+    let subFg = [fgRaw[0], fgRaw[1], fgRaw[2], fgRaw[3] * extraOp];
+    let subBg = [0, 0, 0, 0];
     let hasImage = false;
-    let effOpacity = 1;
+    let effOpacity = extraOp;
     let badColor = null;
-    let bgDone = false;
     for (let cur = el; cur; cur = cur.parentElement) {
       const cs = getComputedStyle(cur);
-      const op = parseFloat(cs.opacity);
-      if (Number.isFinite(op)) effOpacity *= op;
-      if (bgDone) continue;
-      if (cs.backgroundImage && cs.backgroundImage !== "none") hasImage = true;
-      const c = parseColor(cs.backgroundColor);
-      if (c === null) {
-        badColor = cs.backgroundColor;
-      } else if (c[3] > 0) {
-        layers.push([c[0], c[1], c[2], c[3] * (Number.isFinite(op) ? op : 1)]);
-        if (c[3] >= 0.999 && (!Number.isFinite(op) || op >= 0.999) && !hasImage) bgDone = true;
+      const opRaw = parseFloat(cs.opacity);
+      const op = Number.isFinite(opRaw) ? opRaw : 1;
+      effOpacity *= op;
+      if (subBg[3] < 0.999) {
+        if (cs.backgroundImage && cs.backgroundImage !== "none") hasImage = true;
+        const c = parseColor(cs.backgroundColor);
+        if (c === null) {
+          badColor = cs.backgroundColor;
+        } else if (c[3] > 0) {
+          subFg = blend(subFg, c);
+          subBg = blend(subBg, c);
+        }
+      }
+      if (op < 0.999) {
+        subFg = [subFg[0], subFg[1], subFg[2], subFg[3] * op];
+        subBg = [subBg[0], subBg[1], subBg[2], subBg[3] * op];
       }
     }
-    let out = matchMedia("(prefers-color-scheme: dark)").matches ? [0, 0, 0, 1] : [255, 255, 255, 1];
-    for (let i = layers.length - 1; i >= 0; i--) out = blend(layers[i], out);
-    return { bg: out, hasImage, effOpacity, badColor };
+    const fg = blend(subFg, pageBg);
+    const bg = blend(subBg, pageBg);
+    return { fg, bg, hasImage, effOpacity, badColor };
   };
   const lum = c => {
     const ch = v => { const n = v / 255; return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4; };
@@ -161,8 +168,13 @@ export const UX8_CONTRAST_MEASURE = `(() => {
   const fmt = c => "rgb(" + Math.round(c[0]) + "," + Math.round(c[1]) + "," + Math.round(c[2]) + ")";
   const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden], [inert]"); };
   const bad = [];
-  const checkItem = (label, el, rawColor, min) => {
-    const info = inspectBg(el);
+  const checkItem = (label, el, rawColor, min, extraOp = 1) => {
+    const fgRaw = parseColor(rawColor);
+    if (fgRaw === null) {
+      bad.push({ text: label, fg: "unparsed:" + rawColor, bg: "unknown", ratio: 0, min });
+      return;
+    }
+    const info = composite(el, fgRaw, extraOp);
     if (info.effOpacity <= 0.001) return;
     if (info.badColor !== null) {
       bad.push({ text: label, fg: rawColor, bg: "unparsed:" + info.badColor, ratio: 0, min });
@@ -172,15 +184,8 @@ export const UX8_CONTRAST_MEASURE = `(() => {
       bad.push({ text: label, fg: rawColor, bg: "background-image", ratio: 0, min });
       return;
     }
-    const fgRaw = parseColor(rawColor);
-    if (fgRaw === null) {
-      bad.push({ text: label, fg: "unparsed:" + rawColor, bg: fmt(info.bg), ratio: 0, min });
-      return;
-    }
-    const fgWithOpacity = [fgRaw[0], fgRaw[1], fgRaw[2], fgRaw[3] * info.effOpacity];
-    const fg = fgWithOpacity[3] < 1 ? blend(fgWithOpacity, info.bg) : fgWithOpacity;
-    const r = ratio(fg, info.bg);
-    if (r + 0.01 < min) bad.push({ text: label, fg: fmt(fg), bg: fmt(info.bg), ratio: Number(r.toFixed(2)), min });
+    const r = ratio(info.fg, info.bg);
+    if (r + 0.01 < min) bad.push({ text: label, fg: fmt(info.fg), bg: fmt(info.bg), ratio: Number(r.toFixed(2)), min });
   };
 
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -208,7 +213,8 @@ export const UX8_CONTRAST_MEASURE = `(() => {
       checkItem("value:" + field.value.trim().slice(0, 24), field, cs.color, min);
     } else if (field.placeholder && field.placeholder.trim() !== "") {
       const ps = getComputedStyle(field, "::placeholder");
-      checkItem("placeholder:" + field.placeholder.trim().slice(0, 24), field, ps.color, min);
+      const pOp = parseFloat(ps.opacity);
+      checkItem("placeholder:" + field.placeholder.trim().slice(0, 24), field, ps.color, min, Number.isFinite(pOp) ? pOp : 1);
     }
   }
 
