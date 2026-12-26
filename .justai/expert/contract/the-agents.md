@@ -343,7 +343,7 @@ through "As built (Part 4b)" below.
 ## What people see
 
 What the design director set down for the build, so that people decide in two seconds and
-words stay a person's (UX1 to UX22):
+words stay a person's (UX1 to UX23):
 
 | Where | What |
 | --- | --- |

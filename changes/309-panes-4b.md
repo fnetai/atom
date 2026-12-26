@@ -1,7 +1,4 @@
-- On desktop and fine-pointer screens, Explorer's docked folder tree and the trailing About panel (in Explorer, Open, List, and Tiles) can now be resized by dragging the divider between panes, using Arrow keys, Home/End, or double-clicking / pressing Enter to fit the longest visible row name (or reset to default).
-- Where tree, file, and About do not all fit side by side, both side panes stand at their least width and the file takes the rest. Pane widths stay within minimum readable limits as the window narrows without forgetting your chosen width, are remembered per browser in local storage as plain numbers (`atom.panes`), and are never sent to the server. Clicking a divider without moving it, or dragging where the width cannot change, leaves saved widths unchanged.
-- Pressing Escape or leaving the window while dragging a divider cancels the drag and restores the previous width — even when typing inside an open file — and returns focus back where it was (or clears focus when nothing had focus beforehand). Open files stay aligned with their pane as side panes move.
-- Opening or closing About, hiding or showing the tree, or resizing across narrow and wide layouts keeps the open editor, draft text, list scroll position, and focused row intact.
-- Narrow detail panels stack each label above its value so short words never wrap mid-word.
-- In Explorer's tree, the row "…" button lies cleanly over the end of the row on hover, focus, or selection with a subtle fade matching the row background so long names stay readable, and on narrow trees the Draft badge becomes a dot while keeping its full label for screen readers.
-- Touch screens keep panes at their automatic layout with no drag dividers.
+- You can now resize Explorer's folder tree and the About panel by dragging the divider between them, using the arrow keys, or double-clicking the divider (or pressing Enter) to fit the longest name.
+- Chosen panel widths are remembered in your browser and shrink gracefully on narrower windows without losing the size you picked.
+- Opening or closing About, hiding the folder tree, or resizing the window keeps an open editor, unsaved draft, and list scroll position in place.
+- Narrow About panels now stack each field name above its value so words stay readable, and narrow folder trees shorten the Draft label to a dot while keeping room for file names.

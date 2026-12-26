@@ -249,6 +249,6 @@ Part 2 (`AC8` to `AC12`, built):
 - `the-processes.md`: process trees (`PT1`–`PT3`, `PT12`–`PT16`) and Processes, Part 3 (`PT7` server/End & enriched `AC5` built; `PT6` output and `PT7` shell UI next, #293)
 - `the-asks.md`: personal approvals and forms in Waiting (`AS1` to `AS14`)
 - `the-live-updates.md`: `GET /api/v1/watch`, cursors, budgets, and passive refreshes (`LV1` to `LV10`)
-- `the-shell-for-people.md` and `the-shell-screens.md`: shell layout, design system, wide-screen frame, addresses, Sites, and ⌘K (`UX1` to `UX22` built; `SC1` to `SC13`)
+- `the-shell-for-people.md` and `the-shell-screens.md`: shell layout, design system, wide-screen frame, addresses, Sites, and ⌘K (`UX1` to `UX23` built; `SC1` to `SC13`)
 - `the-shell-changes-atoms.md`: confirmation sheets, `MK2`, `MK7`–`MK13`
 - `the-api.md` and `who-is-asking.md`: HTTP boundary, `W3`, `W11`, `W13`, `W14`, `W22`, `A33`, `A34`, `A43`

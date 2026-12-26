@@ -204,7 +204,7 @@ All three routes carry `Cache-Control: no-store` and `X-Content-Type-Options: no
 
 ## Activity › Processes page states (phone & desktop, `PT7`, designed — not built yet)
 
-Built on the shell's existing design system and Apple HIG patterns (`the-shell-for-people.md` `UX1`–`UX22`, `the-activity.md` `AC8`–`AC12`, `the-shell-changes-atoms.md` `MK2`, `MK7`–`MK13`, `the-vault.md` `VT17`), with **zero new color tokens**, **zero ticking timers** (`UX10`/`DI14`), and **plain English throughout** (never `"PID"`, `"RSS"`, `"SIGTERM"`, `"STDOUT"`, `"STDERR"`, `"ring buffer"`, `"runner"`, `"replica"`, `"in flight"`, or raw failure codes):
+Built on the shell's existing design system and Apple HIG patterns (`the-shell-for-people.md` `UX1`–`UX23`, `the-activity.md` `AC8`–`AC12`, `the-shell-changes-atoms.md` `MK2`, `MK7`–`MK13`, `the-vault.md` `VT17`), with **zero new color tokens**, **zero ticking timers** (`UX10`/`DI14`), and **plain English throughout** (never `"PID"`, `"RSS"`, `"SIGTERM"`, `"STDOUT"`, `"STDERR"`, `"ring buffer"`, `"runner"`, `"replica"`, `"in flight"`, or raw failure codes):
 
 | State | Phone & narrow pane (`< 62.5 rem`, stack) | Desktop & wide pane (`>= 62.5 rem`, master-detail split) |
 | --- | --- | --- |
