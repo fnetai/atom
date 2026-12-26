@@ -230,7 +230,8 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean }
           waiting.set(n, { resolve, reject });
           open.send(JSON.stringify(sessionId === undefined ? { id: n, method, params } : { id: n, sessionId, method, params }));
         }),
-        method,
+        // A call that hangs is named with what it asked, so the log alone says where a test stood.
+        typeof params.expression === "string" ? `${method} (${params.expression.replace(/\s+/g, " ").slice(0, 160)})` : method,
       );
     await send("Page.enable");
     await send("Runtime.enable");
