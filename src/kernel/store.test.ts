@@ -623,10 +623,18 @@ describe("kernel: store", () => {
   });
 
   test("ST5 several Atoms that open an older store at the same moment upgrade it once", async () => {
-    for (let round = 0; round < 3; round++) {
+    let metRounds = 0;
+    for (let attempt = 0; attempt < 5 && metRounds < 3; attempt++) {
       const { file, id } = await storeWithAnAtom();
       type Opened = Timed & { opened: boolean; copy: string | null };
-      const opened = await together<Opened[]>(file, ["upgrade"], ["upgrade"], ["upgrade"], ["upgrade"]);
+      const met = mkdtempSync(join(tmpdir(), "atom-met-"));
+      let opened: Opened[];
+      try {
+        const env = { ATOM_CONTEND_MET: met, ATOM_CONTEND_OF: "4" };
+        opened = await Promise.all([0, 1, 2, 3].map(() => started<Opened>(file, ["upgrade"], env)));
+      } finally {
+        rmSync(met, { recursive: true, force: true });
+      }
       expect(opened.every(one => one.opened)).toBe(true);
       // one of them upgraded, and it is the one that says where the copy is
       expect(opened.filter(one => one.copy !== null)).toHaveLength(1);
@@ -638,7 +646,12 @@ describe("kernel: store", () => {
       expect(revision).toBe(101);
       expect(formatOf(file)).toBe(PLAN.format + 1);
       expect(formatOf(`${file}.format-${PLAN.format}.copy`)).toBe(PLAN.format);
+
+      if (Math.min(...opened.map(one => one.ended)) > Math.max(...opened.map(one => one.began))) {
+        metRounds++;
+      }
     }
+    expect(metRounds).toBeGreaterThan(0);
   }, 30_000);
 
   test("ST5 a newer Atom upgrades a store that an older one is writing to, one operation after the other", async () => {

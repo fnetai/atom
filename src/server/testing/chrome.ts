@@ -186,6 +186,7 @@ export async function openChrome(chrome: string): Promise<Page> {
       );
     await send("Page.enable");
     await send("Runtime.enable");
+    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
     const evaluate = async <T>(expression: string): Promise<T> => {
       const answer = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
       if (answer.exceptionDetails) throw new Error(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text);

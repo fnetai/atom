@@ -127,14 +127,27 @@ function later(): boolean {
 }
 
 async function atom(): Promise<void> {
+  const met = Bun.env.ATOM_CONTEND_MET;
+  const of = Number(Bun.env.ATOM_CONTEND_OF ?? 0);
   /** Waits for the moment the test named, and says when this began. */
   const begin = (): number => {
     const at = Number(Bun.env.ATOM_CONTEND_AT ?? 0);
     while (Date.now() < at) Bun.sleepSync(1);
     return Date.now();
   };
+  /** For `open` and `upgrade`, meet by files instead of the clock so every opener starts together. */
+  const meetAtFile = (): number => {
+    if (met && of > 0) {
+      writeFileSync(join(met, String(process.pid)), "ready");
+      for (const end = Date.now() + PATIENCE; readdirSync(met).length < of; Bun.sleepSync(1)) {
+        if (Date.now() > end) throw new Error(`contend: waited in vain for ${of} openers in ${met}`);
+      }
+      return Date.now();
+    }
+    return begin();
+  };
   // For the two that only open the store, opening is what happens at the same moment.
-  const opening = mode === "open" || mode === "upgrade" ? begin() : 0;
+  const opening = mode === "open" || mode === "upgrade" ? meetAtFile() : 0;
   const kernel = await Kernel.open(file!, { durability: "normal", plan: mode === "upgrade" ? AHEAD : undefined });
   const until = (ms: string) => Date.now() + Number(ms);
   // A machine that stalls one of these for the whole of its time (a busy runner, a slow disk at
@@ -143,8 +156,6 @@ async function atom(): Promise<void> {
   // have, for at most ten seconds more: the turns of one are had while the others still have
   // theirs, and a test fails for what happened, not for a pause.
   const turns = Number(Bun.env.ATOM_CONTEND_TURNS ?? 0);
-  const met = Bun.env.ATOM_CONTEND_MET;
-  const of = Number(Bun.env.ATOM_CONTEND_OF ?? 0);
   let turned: number | null = null;
   let timed = false;
   const going = (end: number, done: number): boolean => {
