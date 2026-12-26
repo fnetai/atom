@@ -487,7 +487,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     await page.go(`${atom.origin}/atoms/${atomId}`);
     // #297 Part 5a (SH10, FL14): direct file links open straight into the reading surface with no consent sheet.
     expect(await page.until(`!!document.querySelector("iframe.app-frame")`)).toBe(true);
-    expect(await page.evaluate<boolean>(`!document.querySelector(".consent-actions")`)).toBe(true);
+    expect(await page.evaluate<boolean>(`!document.querySelector(".consent-title")`)).toBe(true);
     if (enterEdit) {
       const readSrc = await page.evaluate<string>(`document.querySelector("iframe.app-frame").src`);
       expect(await page.until(`[...document.querySelectorAll(".explorer-bar button, .phone-read-bar button, .top-bar button")].some(b => b.textContent.trim() === "Edit")`)).toBe(true);

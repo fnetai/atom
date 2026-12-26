@@ -272,7 +272,7 @@ describe("FL15, FL18 (Threat 10): Drafts HTTP API, strict app token isolation, /
     // 2. Built-in editor legacy omitted-mode token -> refused on /draft!
     const legacyOpen = await req(atom, "POST", `/api/v1/apps/${editorAppId}/open`, {
       session: admin,
-      body: { atom: child, consent: child },
+      body: { atom: child, consent: child, grants: ["atom.get", "atom.edit"] },
     });
     expect(legacyOpen.status).toBe(200);
     expect((await req(atom, "GET", `/api/v1/atoms/${child}/draft`, { bearer: legacyOpen.body.token, headers: { origin: "null" } })).status).toBe(403);
@@ -298,7 +298,7 @@ describe("FL15, FL18 (Threat 10): Drafts HTTP API, strict app token isolation, /
     //    - `/atoms/:folder/draft` succeeds and is isolated under `@ext/folder-editor` (cannot see `@avioos/editor`'s draft).
     const extOpen = await req(atom, "POST", `/api/v1/apps/${outsideAppId}/open`, {
       session: admin,
-      body: { atom: folder, mode: "edit", consent: folder },
+      body: { atom: folder, mode: "edit", consent: folder, grants: ["atom.get", "atom.list", "atom.edit"] },
     });
     expect(extOpen.status).toBe(200);
     expect((await req(atom, "GET", `/api/v1/atoms/${child}`, { bearer: extOpen.body.token, headers: { origin: "null" } })).status).toBe(200);
@@ -342,7 +342,7 @@ describe("FL15, FL18 (Threat 10): Drafts HTTP API, strict app token isolation, /
     });
     const extOpen = await req(atom, "POST", `/api/v1/apps/${outsideAppId}/open`, {
       session: admin,
-      body: { atom: fileId, mode: "edit", consent: fileId },
+      body: { atom: fileId, mode: "edit", consent: fileId, grants: ["atom.get", "atom.list", "atom.edit"] },
     });
     expect(edOpen.status).toBe(200);
     expect(extOpen.status).toBe(200);

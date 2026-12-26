@@ -1,6 +1,7 @@
 // SH10, SH13, FL14, #297: opening an atom in an app (`POST /api/v1/apps/<id>/open`), minting a
-// spare built-in frame (`POST /api/v1/apps/<id>/spare`), and ending a left frame's token 10 s
-// later (`POST /api/v1/apps/leave`, zero idle timers — DI14).
+// spare built-in frame (`POST /api/v1/apps/<id>/spare`), keeping a pending consent once seen
+// (`POST /api/v1/apps/keep`), and ending a left frame's token 10 s later (`POST /api/v1/apps/leave`,
+// zero idle timers — DI14).
 
 import { AtomError, type Atom, type JsonObject } from "../../../contract/model";
 import type { Kernel, KernelReader } from "../../kernel/kernel";
@@ -8,12 +9,13 @@ import { may, within, writingAs, type Asker, type Scope } from "../asker";
 import { readable, type AskerOf } from "../atoms";
 import { bodyOf, type Guard, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
-import { consent, consented, needsConsent } from "./consent";
+import { consented, needsConsent } from "./consent";
 import { manifestFor, type BuiltinAppSpec } from "./builtin";
 import { appById, isShippedBuiltin, type App } from "./marks";
 import { appsFor } from "./list";
 import type { OpenedTracker } from "./opened";
-import { leaveFrame, openFor, parseFrameUrl, spareFor } from "./tokens";
+import { ASKS } from "./said";
+import { keepFrameConsent, leaveFrame, openFor, parseFrameUrl, spareFor, type PendingConsent } from "./tokens";
 
 const READING = ["atom.get", "atom.list"];
 
@@ -27,22 +29,38 @@ export interface Opening {
 
 type OpenMode = "read" | "edit";
 
-/** The body: an atom's id, optional mode (`"read" | "edit"`), optional consent place, and optional spare frame address. */
-function saidBy(body: JsonObject): { atom: string; mode: OpenMode | undefined; consent: string | null; spare: string | null } {
+/** The body: an atom's id, optional mode (`"read" | "edit"`), optional paired `(consent, grants)`, and optional spare frame address. */
+function saidBy(body: JsonObject): { atom: string; mode: OpenMode | undefined; consent: string | null; grants: string[] | null; spare: string | null } {
   const keys = Object.keys(body);
   if (
-    !keys.every(key => key === "atom" || key === "mode" || key === "consent" || key === "spare") ||
+    !keys.every(key => key === "atom" || key === "mode" || key === "consent" || key === "grants" || key === "spare") ||
     typeof body.atom !== "string" ||
     (body.mode !== undefined && body.mode !== "read" && body.mode !== "edit") ||
     (body.consent !== undefined && typeof body.consent !== "string") ||
     (body.spare !== undefined && typeof body.spare !== "string")
   ) {
-    throw new AtomError("input.invalid", "{ atom, mode?, consent?, spare? }");
+    throw new AtomError("input.invalid", "{ atom, mode?, consent?, grants?, spare? }");
+  }
+  if ((body.consent === undefined) !== (body.grants === undefined)) {
+    throw new AtomError("input.invalid", "consent and grants must be sent together");
+  }
+  let grants: string[] | null = null;
+  if (body.grants !== undefined) {
+    if (
+      !Array.isArray(body.grants) ||
+      body.grants.length > ASKS.length ||
+      !body.grants.every(g => typeof g === "string" && (ASKS as readonly string[]).includes(g)) ||
+      new Set(body.grants).size !== body.grants.length
+    ) {
+      throw new AtomError("input.invalid", "grants must be unique known app permissions");
+    }
+    grants = body.grants as string[];
   }
   return {
     atom: body.atom,
     mode: body.mode as OpenMode | undefined,
     consent: (body.consent as string | undefined) ?? null,
+    grants,
     spare: (body.spare as string | undefined) ?? null,
   };
 }
@@ -112,6 +130,10 @@ export function openApp(at: Opening): Handler {
       const canEdit = await canTokenEdit(tx, asker, app, atom, exact, builtin);
 
       let permissions: string[];
+      let pendingConsent: PendingConsent | undefined;
+      if (said.consent !== null && !app.let.grants.every(g => said.grants!.includes(g))) {
+        throw new AtomError("app.unconsented");
+      }
       if (said.mode === undefined) {
         // SH10, SH13: omitted `mode` preserves legacy opening rules (consent included, for built-in apps too).
         permissions = app.let.grants.filter(grant => READING.includes(grant));
@@ -120,7 +142,7 @@ export function openApp(at: Opening): Handler {
             const place = said.consent;
             const mayPlace = place !== null && (place === atom.id || place === atom.parent_id) && (await readable(tx, asker, await tx.get(place))) !== null;
             if (!mayPlace) throw new AtomError("app.unconsented");
-            await consent(tx, asker.user, app, place);
+            pendingConsent = { place, grants: [...app.let.grants] };
           }
           permissions = [...app.let.grants];
         }
@@ -141,7 +163,7 @@ export function openApp(at: Opening): Handler {
           const place = said.consent;
           const mayPlace = place !== null && (place === atom.id || place === atom.parent_id) && (await readable(tx, asker, await tx.get(place))) !== null;
           if (!mayPlace) throw new AtomError("app.unconsented");
-          await consent(tx, asker.user, app, place);
+          pendingConsent = { place, grants: [...app.let.grants] };
         }
         if (said.mode === "read") {
           permissions = app.let.grants.filter(grant => READING.includes(grant));
@@ -160,6 +182,7 @@ export function openApp(at: Opening): Handler {
         exact,
         mode: said.mode,
         spareKey,
+        pendingConsent,
       });
       const existingDraft = await tx.getDraft(asker.user, atom.id, `${app.scope.name}/${app.entry.name}`);
       return {
@@ -204,6 +227,30 @@ export function spareApp(at: Opening): Handler {
       return { ...spare, app: app.mark.id };
     });
     return answer({ frame: `/api/v1/apps/${made.app}/frames/${made.key}/`, ends: new Date(made.ends).toISOString() });
+  };
+}
+
+/** SH13: `POST /api/v1/apps/keep` — commits a frame token's pending consent atomically once the person sees the app. */
+export function keepApp(at: Opening): Handler {
+  const { kernel } = at;
+  const clock = at.now ?? (() => Date.now());
+  return async req => {
+    const asker = await at.askerOf(req);
+    if (asker.how !== "session" || asker.session === undefined) throw new AtomError("session.unknown");
+    at.guard(req, asker);
+    const body = await bodyOf(req, OTHER_BODY_LIMIT, "request.too_large");
+    const keys = Object.keys(body);
+    if (keys.length !== 1 || keys[0] !== "frame" || typeof body.frame !== "string") {
+      throw new AtomError("input.invalid", "{ frame }");
+    }
+    const parsed = parseFrameUrl(body.frame);
+    if (parsed === null) throw new AtomError("input.invalid", "{ frame }");
+    const manifest = manifestFor(kernel);
+    const now = clock();
+    await writingAs(kernel, asker, async tx => {
+      await keepFrameConsent(tx, asker, asker.session!, parsed.appId, parsed.key, now, manifest);
+    });
+    return answer({ ok: true });
   };
 }
 

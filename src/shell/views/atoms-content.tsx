@@ -148,9 +148,9 @@ export function AtomsContent({
     setBusy(true);
     setFailure("");
     // Delegate to `openIn` which opens the standard Consent sheet; once accepted, reload embedded.
-    const err = await openIn(state.app, state.atom, undefined, "read");
+    const res = await openIn(state.app, state.atom, undefined, "read");
     setBusy(false);
-    if (err) setFailure(err);
+    if (res.kind === "failed") setFailure(res.message);
   };
 
   if (atom === null) {

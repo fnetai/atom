@@ -364,9 +364,10 @@ describe.skipIf(chrome === null)("#297 Part 3: real-Chrome frame host, spare ado
     ] as const) {
       const c = await req(atom, "POST", `/api/v1/apps/${appId}/open`, {
         session: admin,
-        body: { atom: docId, mode: "read", consent: adminDirId },
+        body: { atom: docId, mode: "read", consent: adminDirId, grants: ["atom.get", "atom.list", "atom.edit"] },
       });
       expect(c.status).toBe(200);
+      expect((await req(atom, "POST", "/api/v1/apps/keep", { session: admin, body: { frame: c.body.frame } })).status).toBe(200);
     }
 
     page = await openChrome(chrome!);

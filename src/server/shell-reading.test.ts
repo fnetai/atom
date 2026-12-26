@@ -10,9 +10,11 @@ import { join } from "node:path";
 import type { Id } from "../../contract/model";
 import type { Asker } from "./asker";
 import { archive } from "./registry/files/testing";
+import { digestOf } from "./secrets";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
+import { makeSession } from "./store/sessions";
 import { chromeOf, nextFrames, openChrome, requireChromeInCi, untilLaidOut, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
@@ -28,12 +30,21 @@ let origin: string;
 let rootId: Id;
 const ids: Record<string, Id> = {};
 
-const tested = (req: Request): Asker => {
+const sessions = new Map<string, string>();
+const sessionFor = async (userId: Id): Promise<string> => {
+  const hit = sessions.get(userId);
+  if (hit !== undefined) return hit;
+  const digest = digestOf((await atom!.kernel.transaction(tx => makeSession(tx, userId, "password"))).token);
+  sessions.set(userId, digest);
+  return digest;
+};
+
+const tested = async (req: Request): Promise<Asker> => {
   const as = req.headers.get("x-test-as");
   if (as !== null) return { user: as, how: "token" };
   const who = /(?:^|; )as=([a-z]+)/.exec(req.headers.get("cookie") ?? "")?.[1];
-  if (who !== undefined && ids[who] !== undefined) return { user: ids[who]!, how: "session", session: `${who}-session` };
-  return { user: rootId, how: "session", session: "a-session" };
+  if (who !== undefined && ids[who] !== undefined) return { user: ids[who]!, how: "session", session: await sessionFor(ids[who]!) };
+  return { user: rootId, how: "session", session: await sessionFor(rootId) };
 };
 
 async function ask(method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
@@ -318,9 +329,14 @@ const WATCH_MOVES = `(() => {
 })()`;
 
 const consented = async () => {
-  await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-actions")`);
-  if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-actions")`)) expect(await page!.press("Allow")).toBe(true);
+  await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-title")`);
+  if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-title")`)) {
+    await page!.until(`(() => { const b = [...document.querySelectorAll("dialog[open] .sheet-actions button")].find(x => x.textContent?.trim() === "Allow"); return b && !b.disabled; })()`);
+    expect(await page!.press("Allow")).toBe(true);
+  }
   expect(await page!.until(`document.querySelector(".app-view")`)).toBe(true);
+  expect(await page!.until(`window.__keptOk === true || (!window.__keptPending && (window.__keptPending = true, fetch("/api/v1/me/apps").then(r => r.json()).then(d => { window.__keptOk = d.consents.length > 0; window.__keptPending = false; }), false))`)).toBe(true);
+  await page!.evaluate(`delete window.__keptOk; delete window.__keptPending`);
 };
 const language = async (accept: string) => page!.send("Emulation.setUserAgentOverride", { userAgent: await page!.evaluate<string>("navigator.userAgent"), acceptLanguage: accept });
 const rows = (where: string) => page!.evaluate<string[]>(`[...document.querySelectorAll("${where} .row-title")].map(t => t.textContent)`);

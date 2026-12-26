@@ -187,6 +187,25 @@ export async function appsOfEntry(
   return apps;
 }
 
+/** SH15: every `app:*` mark atom under a registry entry, including marks that do not stand right now. */
+export async function entryAppMarks(
+  kernel: KernelReader,
+  entryId: Id,
+): Promise<{ entry: Atom; scope: Atom; marks: Atom[] } | null> {
+  const entry = await kernel.get(entryId);
+  if (entry === null || entry.parent_id === null) return null;
+  const scope = await kernel.get(entry.parent_id);
+  const registry = await registryOf(kernel);
+  if (scope === null || scope.parent_id !== registry.id) return null;
+  const marks: Atom[] = [];
+  for await (const name of namesUnder(kernel, entry.id, "app:")) {
+    if (!name.startsWith("app:")) break;
+    const mark = await kernel.child(entry.id, name);
+    if (mark !== null) marks.push(mark);
+  }
+  return { entry, scope, marks };
+}
+
 /** #297 (SH15): resolves either an active app mark ID or a registry entry ID to its active app (newest version if by entry ID). */
 export async function appByMarkOrEntry(
   kernel: KernelReader,

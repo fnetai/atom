@@ -358,6 +358,7 @@
   margin: 0;
   color: var(--soft);
   font-size: var(--text-body);
+  overflow-wrap: anywhere;
 }
 
 /* ---- Columns view ---- */

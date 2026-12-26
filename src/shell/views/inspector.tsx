@@ -262,7 +262,10 @@ export function Inspector({
     watching.observe(all);
     return () => watching.disconnect();
   });
-  const open = async (app: App) => setFailure((await openIn(app, shown)) ?? "");
+  const open = async (app: App) => {
+    const res = await openIn(app, shown);
+    setFailure(res.kind === "failed" ? res.message : "");
+  };
   const [first, ...others] = apps;
   // LV6: recover focus if a focused Inspector control (Inside, Open in, Open with) disappears live.
   const controlIds = [

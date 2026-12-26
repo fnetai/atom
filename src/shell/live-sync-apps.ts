@@ -9,7 +9,7 @@ import { firstLevel, levels, mineOnly } from "./first-level";
 import { sameAtom, scheduleRefresh } from "./live";
 import { mergeWay, nearestSurviving, refreshWay } from "./live-sync";
 import { nameOf } from "./names";
-import { asking, atomsStoreHooks, changedWhileReading, closeShownFrameImmediate, deletedWhileEditing, me, notice, opened, place, way, type App, type AtomSeen } from "./state";
+import { asking, atomsStoreHooks, changedWhileReading, closeShownFrameImmediate, deletedWhileEditing, me, nextAskingRev, notice, opened, place, way, type App, type AtomSeen } from "./state";
 import { asWords } from "./wording";
 import { appGone, VIEW_GONE } from "./common-words";
 
@@ -188,11 +188,6 @@ export function refreshConsent(who: string): void {
       notice.value = { text: appGone(asWords(still.app.name)), tone: "info" };
       return;
     }
-    // LV7: if the app's grants expanded, close the sheet so the user reviews the new permissions.
-    if (match.grants.some(g => !still.app.grants.includes(g))) {
-      asking.value = null;
-      return;
-    }
     const freshAtom = atomRes.data;
     let freshParent = still.parent;
     // UX9: never show a parent above My Atoms (user.directories is never offered as a consent parent).
@@ -209,8 +204,32 @@ export function refreshConsent(who: string): void {
       if (pRes.ok && pRes.data !== null) freshParent = pRes.data;
       else if (pRes.status === 404 || pRes.status === 403) freshParent = undefined;
     }
+    const addedGrants = match.grants.filter(g => !still.app.grants.includes(g));
+    const grantsGrew = addedGrants.length > 0;
+    const parentChanged = freshParent?.id !== still.parent?.id;
+    const atomRenamed = freshAtom.name !== still.atom.name;
+    const parentRenamed = freshParent?.name !== still.parent?.name;
+    const grantsChanged =
+      grantsGrew ||
+      match.grants.length !== still.app.grants.length ||
+      match.grants.some((g, i) => g !== still.app.grants[i]);
     if (!sameAtom(still.atom, freshAtom) || !sameAtom(still.app, match) || !sameAtom(still.parent, freshParent)) {
-      asking.value = { app: match, atom: freshAtom, parent: freshParent, mode: still.mode };
+      const nextAddedGrants = grantsGrew
+        ? [...(still.addedGrants ?? []), ...addedGrants].filter((g, i, arr) => match.grants.includes(g) && arr.indexOf(g) === i)
+        : grantsChanged
+          ? undefined
+          : still.addedGrants;
+      const nextMoved = parentChanged ? true : still.moved;
+      const bumpRev = grantsChanged || parentChanged || atomRenamed || parentRenamed;
+      asking.value = {
+        app: match,
+        atom: freshAtom,
+        parent: freshParent,
+        mode: still.mode,
+        ...(nextAddedGrants !== undefined && nextAddedGrants.length > 0 ? { addedGrants: nextAddedGrants } : {}),
+        ...(nextMoved ? { moved: true } : {}),
+        rev: bumpRev ? nextAskingRev() : still.rev,
+      };
     }
   });
 }

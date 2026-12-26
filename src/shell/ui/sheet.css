@@ -55,6 +55,9 @@
 .sheet-body > * {
   flex: none;
 }
+.sheet-body > .banner {
+  margin: 0;
+}
 /* MK12: where one is (under the title) and the line about the action (above the actions) stay while the body scrolls */
 .sheet-head:empty,
 .sheet-note:empty {
@@ -125,6 +128,13 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+}
+.sheet-actions .button-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 @media (min-width: 43.75em) {
   .sheet-actions {

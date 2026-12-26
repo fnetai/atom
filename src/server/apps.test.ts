@@ -216,10 +216,13 @@ describe("apps: opening an atom in an app (SH8 to SH11, SH13, SH14)", () => {
     expect((await open(editor, { atom: order }, session)).body).toEqual({ error: "app.unconsented" });
     expect((await open(reader, { atom: shop }, session)).body).toEqual({ error: "app.unconsented" });
     // Consent for a place that is neither the atom nor its parent.
-    expect((await open(editor, { atom: order, consent: await directory() }, session)).body).toEqual({ error: "app.unconsented" });
-    // For the parent: it covers the order, and every order below it after.
-    const given = await open(editor, { atom: order, consent: shop }, session);
+    expect((await open(editor, { atom: order, consent: await directory(), grants: ["atom.get", "atom.list", "atom.edit"] }, session)).body).toEqual({ error: "app.unconsented" });
+    // Consent without grants is 400 input.invalid.
+    expect((await open(editor, { atom: order, consent: shop }, session)).status).toBe(400);
+    // For the parent: pending until POST /api/v1/apps/keep, then covers the order and every order below it after.
+    const given = await open(editor, { atom: order, consent: shop, grants: ["atom.get", "atom.list", "atom.edit"] }, session);
     expect(given.status).toBe(200);
+    expect((await ask("POST", "/api/v1/apps/keep", { as: root, session, body: { frame: given.body.frame } })).status).toBe(200);
     const other = await made(shop, "o-2", "order");
     expect((await open(editor, { atom: other }, session)).status).toBe(200);
     // The edit the token names, on that atom.
@@ -300,7 +303,9 @@ describe("apps: opening an atom in an app (SH8 to SH11, SH13, SH14)", () => {
     const id = await app("@sh16/app", ["atom.get", "atom.edit"]);
     const session = await sessionFor(root);
     const order = await made(await directory(), "o-16", "order");
-    const first = (await open(id, { atom: order, consent: order }, session)).body;
+    const firstRes = await open(id, { atom: order, consent: order, grants: ["atom.get", "atom.edit"] }, session);
+    expect((await ask("POST", "/api/v1/apps/keep", { as: root, session, body: { frame: firstRes.body.frame } })).status).toBe(200);
+    const first = firstRes.body;
     const second = (await open(id, { atom: order }, session)).body;
     const bearer = (token: string) => ({ headers: { authorization: `Bearer ${token}` } });
     expect((await ask("GET", `${A}/${order}`, bearer(first.token))).status).toBe(401);
@@ -356,12 +361,16 @@ describe("apps: what bounds an opening, and what ends it (SH10, SH13, SH15, SH16
     const id = (await ask("GET", "/api/v1/apps", { as: root })).body.apps.find((one: any) => one.scope === "@sh13b").id;
     const session = await sessionFor(root);
     const order = await leaf(await directory(), "o-13b");
-    expect((await open(id, { atom: order, consent: order }, session)).status).toBe(200);
+    const open13 = await open(id, { atom: order, consent: order, grants: ["atom.get", "atom.edit"] }, session);
+    expect(open13.status).toBe(200);
+    expect((await ask("POST", "/api/v1/apps/keep", { as: root, session, body: { frame: open13.body.frame } })).status).toBe(200);
     expect((await open(id, { atom: order }, session)).status).toBe(200);
     // The same mark said again with more: the consent does not cover it.
     expect((await letOpen("@sh13b/app", "1.0.0", { app: true, opens: ["order"], grants: ["atom.get", "atom.edit", "atom.delete"] })).status).toBe(200);
     expect((await open(id, { atom: order }, session)).body).toEqual({ error: "app.unconsented" });
-    expect((await open(id, { atom: order, consent: order }, session)).status).toBe(200);
+    const open13b = await open(id, { atom: order, consent: order, grants: ["atom.get", "atom.edit", "atom.delete"] }, session);
+    expect(open13b.status).toBe(200);
+    expect((await ask("POST", "/api/v1/apps/keep", { as: root, session, body: { frame: open13b.body.frame } })).status).toBe(200);
   });
 
   test("SH15 SH16 the user takes back an app's choices and consents; a consent whose place is gone covers nothing; a version taken back forgets them all", async () => {
@@ -369,7 +378,9 @@ describe("apps: what bounds an opening, and what ends it (SH10, SH13, SH15, SH16
     const session = await sessionFor(root);
     const place = (await kernel.create({ parent_id: await directory(), doc: { name: "p-15", type: "atom.folder" } })).id;
     const order = await leaf(place, "o-15");
-    expect((await open(id, { atom: order, consent: place }, session)).status).toBe(200);
+    const open15a = await open(id, { atom: order, consent: place, grants: ["atom.get", "atom.edit"] }, session);
+    expect(open15a.status).toBe(200);
+    expect((await ask("POST", "/api/v1/apps/keep", { as: root, session, body: { frame: open15a.body.frame } })).status).toBe(200);
     expect((await ask("PUT", `/api/v1/me/apps/${id}`, { as: root, session, body: { default_for: ["order"] } })).status).toBe(200);
     expect((await ask("PUT", `/api/v1/me/apps/${(await kernel.byUrn("registry"))!.id}`, { as: root, session, body: { default_for: ["order"] } })).status).toBe(404);
     // Taken back by the user, while the app is one.
@@ -377,13 +388,17 @@ describe("apps: what bounds an opening, and what ends it (SH10, SH13, SH15, SH16
     let mine = (await ask("GET", "/api/v1/me/apps", { as: root, session })).body;
     expect([mine.chosen.filter((one: any) => one.app === id), mine.consents.filter((one: any) => one.app === id)]).toEqual([[], []]);
     // A consent whose place is gone is listed with no place.
-    expect((await open(id, { atom: order, consent: place }, session)).status).toBe(200);
+    const open15b = await open(id, { atom: order, consent: place, grants: ["atom.get", "atom.edit"] }, session);
+    expect(open15b.status).toBe(200);
+    expect((await ask("POST", "/api/v1/apps/keep", { as: root, session, body: { frame: open15b.body.frame } })).status).toBe(200);
     await kernel.remove(place);
     mine = (await ask("GET", "/api/v1/me/apps", { as: root, session })).body;
     expect(mine.consents.filter((one: any) => one.app === id)).toEqual([expect.objectContaining({ place: null })]);
     // A version taken back: every choice of it and consent to it goes.
     const again = await leaf(await directory(), "o-15b");
-    expect((await open(id, { atom: again, consent: again }, session)).status).toBe(200);
+    const open15c = await open(id, { atom: again, consent: again, grants: ["atom.get", "atom.edit"] }, session);
+    expect(open15c.status).toBe(200);
+    expect((await ask("POST", "/api/v1/apps/keep", { as: root, session, body: { frame: open15c.body.frame } })).status).toBe(200);
     expect((await ask("PUT", `${R}/@sh15b/app/1.0.0/yanked`, { as: root, body: { yanked: true } })).status).toBeLessThan(300);
     mine = (await ask("GET", "/api/v1/me/apps", { as: root, session })).body;
     expect(mine.consents.filter((one: any) => one.app === id)).toEqual([]);

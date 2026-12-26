@@ -154,9 +154,9 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     if (state.kind !== "unconsented") return;
     setBusy(true);
     setFailure("");
-    const err = await openIn(state.app, state.atom, undefined, "read");
+    const res = await openIn(state.app, state.atom, undefined, "read");
     setBusy(false);
-    if (err) setFailure(err);
+    if (res.kind === "failed") setFailure(res.message);
   };
 
   const stepTo = (target: AtomSeen | null) => {

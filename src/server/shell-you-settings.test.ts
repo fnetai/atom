@@ -264,12 +264,18 @@ beforeAll(async () => {
   const appsList = (await apiReq("GET", "/api/v1/apps", { cookie: adaCookie })).data.apps as Array<{ id: Id; entry: Id; name: string }>;
   const readerApp = appsList.find(a => a.name === "reader")!;
   outsideAppEntryId = readerApp.entry;
+  const openedReader = await apiReq("POST", `/api/v1/apps/${readerApp.id}/open`, {
+    cookie: adaCookie,
+    guard: adaGuard,
+    body: { atom: sharedNoteId, consent: sharedNoteId, grants: ["atom.get", "atom.edit"] },
+  });
+  expect(openedReader.status).toBe(200);
   expect(
     (
-      await apiReq("POST", `/api/v1/apps/${readerApp.id}/open`, {
+      await apiReq("POST", "/api/v1/apps/keep", {
         cookie: adaCookie,
         guard: adaGuard,
-        body: { atom: sharedNoteId, consent: sharedNoteId },
+        body: { frame: openedReader.data.frame },
       })
     ).status,
   ).toBe(200);

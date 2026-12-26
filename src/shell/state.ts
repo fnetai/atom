@@ -156,7 +156,21 @@ export const hasSpare = signal(false);
 /** SH8, SH11: frame URL of the active opening when a second load tore it down. */
 export const frameLeft = signal<string | null>(null);
 /** A consent the shell asks for, in a sheet (SH13). */
-export const asking = signal<{ app: App; atom: AtomSeen; parent: AtomSeen | undefined; mode?: OpenMode } | null>(null);
+export const asking = signal<{
+  app: App;
+  atom: AtomSeen;
+  parent: AtomSeen | undefined;
+  mode?: OpenMode;
+  addedGrants?: string[];
+  moved?: boolean;
+  rev: number;
+} | null>(null);
+let askingRevSeq = 0;
+
+/** Monotonic question revision shared across `opening.ts` and `live-sync-apps.ts` (SH13). */
+export function nextAskingRev(): number {
+  return ++askingRevSeq;
+}
 /** The apps available to who signed in (SH7, SC7): shared by Home and ⌘K. */
 export const apps = signal<App[] | null>(null);
 /** Whether the ⌘K search box is open (SC6). */
@@ -227,6 +241,9 @@ export interface AtomsStoreHooks {
   onReadRevision?: (atom: AtomSeen) => void;
   onEmbeddedGone?: (atom: AtomSeen) => void;
   onEmbeddedAppRevoked?: (atom: AtomSeen, message: string) => void;
+  cancelScheduledWalk?: () => void;
+  clearDeferredWalk?: () => void;
+  onOpenInSettled?: (atomId: string, opened: boolean) => void;
 }
 export const atomsStoreHooks: AtomsStoreHooks = {};
 

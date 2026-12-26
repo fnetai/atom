@@ -656,8 +656,8 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim().includes("Open with")).click()`);
     expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.includes("@ext"))`)).toBe(true);
     await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.includes("@ext")).click()`);
-    // Consent sheet appears for outside app -> Allow!
-    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Allow")`)).toBe(true);
+    // Consent sheet appears for outside app -> wait for the 500 ms Allow guard, then Allow!
+    expect(await page.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Allow" && !b.disabled)`)).toBe(true);
     await page.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Allow").click()`);
 
     expect(await page.until(`document.querySelector(".band-note")?.textContent?.includes("avioos never asks you to sign in inside an app") === true`)).toBe(true);

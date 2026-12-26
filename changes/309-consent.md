@@ -1,0 +1,5 @@
+- An app you allow is remembered once it has opened. If you refuse, nothing is remembered.
+- Allowing an app grants only the permissions shown in the sheet; if what it asks changes while the sheet is open, the sheet updates in place and pauses Allow briefly so you can review the change.
+- Consent for a folder offers My Atoms by name and clearly states that it covers everything in that folder, now and later.
+- When you stop allowing an app in Settings, its access to your atoms ends at once, also where it is already open.
+- Error banners inside sheets align cleanly with the sheet text, and consent buttons stay in place when loading or showing a failure.

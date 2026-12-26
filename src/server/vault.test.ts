@@ -696,7 +696,7 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       const appFolder = (await env.kernel.create({ parent_id: rootDir, doc: { name: "app-doc", type: "atom.folder" } })).id;
       const openApp = await env.ask("POST", `/api/v1/apps/${appId}/open`, {
         session: env.admin,
-        body: { atom: appFolder, consent: appFolder },
+        body: { atom: appFolder, consent: appFolder, grants: ["atom.get", "atom.list", "atom.edit"] },
       });
       expect(openApp.status).toBe(200);
       const appTok = openApp.body.token as string;

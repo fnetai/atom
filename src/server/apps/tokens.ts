@@ -11,7 +11,10 @@ import { everyOne, folderOf, iso, SESSION, TOKEN } from "../store/folders";
 import { endedAt, sessionNumbers } from "../store/sessions";
 import { tokenEndedAt, tokenOf } from "../store/tokens";
 import { chance } from "../runs/places";
+import type { Asker } from "../asker";
+import { readable } from "../atoms";
 import { BUILTIN_APPS, manifestFor, type BuiltinAppSpec } from "./builtin";
+import { consent } from "./consent";
 import { appById } from "./marks";
 
 /** SH9, SH10: an opening lasts twelve hours at most. */
@@ -41,6 +44,11 @@ export interface SpareFrame {
   ends: number;
 }
 
+export interface PendingConsent {
+  place: Id;
+  grants: string[];
+}
+
 export interface OpenTokenOptions {
   /** #297: when true, token reaches this exact atom alone (not descendants) and does not evict same-(app, atom) tokens. */
   exact?: boolean;
@@ -48,6 +56,8 @@ export interface OpenTokenOptions {
   mode?: "read" | "edit";
   /** #297: optional spare frame key to bind to the new token in the same transaction. */
   spareKey?: string | null;
+  /** SH13: consent shown to the user, kept pending on this token atom until `POST /api/v1/apps/keep`. */
+  pendingConsent?: PendingConsent;
 }
 
 /** Parses `/api/v1/apps/<appId>/frames/<key>/` into `{ appId, key }`, or `null` if malformed. */
@@ -223,6 +233,7 @@ export async function openFor(
       atoms: [atom],
       ...(opts.exact === true ? { exact: true } : {}),
       ...(opts.mode !== undefined ? { mode: opts.mode } : {}),
+      ...(opts.pendingConsent !== undefined ? { pending_consent: { place: opts.pendingConsent.place, grants: [...opts.pendingConsent.grants] } } : {}),
       made: iso(now),
       used: null,
       ends: iso(ends),
@@ -342,13 +353,80 @@ export async function leaveFrame(
   const token = await kernel.get(frame.doc.token);
   if (token === null || token.type !== TOKEN || token.parent_id !== folder.id || token.doc.session !== session) return false;
 
+  const hasPending = token.doc.pending_consent !== undefined;
   const curEnds = typeof token.doc.ends === "string" ? Date.parse(token.doc.ends) : now;
   const nextEnds = Math.min(Number.isFinite(curEnds) ? curEnds : now, now + LEAVE_MS);
-  if (!Number.isFinite(curEnds) || nextEnds < curEnds) {
+  const shortenEnds = !Number.isFinite(curEnds) || nextEnds < curEnds;
+  if (shortenEnds || hasPending) {
+    const { pending_consent: _drop, ...rest } = token.doc;
     const endsIso = iso(nextEnds);
-    await kernel.update(token.id, { doc: { ...token.doc, ends: endsIso } });
-    await kernel.update(frame.id, { doc: { ...frame.doc, ends: endsIso } });
+    await kernel.update(token.id, { doc: shortenEnds ? { ...rest, ends: endsIso } : rest });
+    if (shortenEnds) {
+      await kernel.update(frame.id, { doc: { ...frame.doc, ends: endsIso } });
+    }
   }
+  return true;
+}
+
+/**
+ * SH13: commits a token's pending consent atomically when the user sees the app (`POST /api/v1/apps/keep`).
+ * Always clears `pending_consent` when the frame belongs to this session and user; writes `app.consent`
+ * only when the token stands, the app is still allowed and holds nothing beyond the pending grants,
+ * and the consented place can still be read. Idempotent when repeated or with nothing pending.
+ */
+export async function keepFrameConsent(
+  kernel: KernelWriter,
+  asker: Asker,
+  session: string,
+  expectedAppId: Id,
+  frameKey: string,
+  now = Date.now(),
+  manifest: readonly BuiltinAppSpec[] = BUILTIN_APPS,
+): Promise<boolean> {
+  if (!FRAME_KEY_RE.test(frameKey)) return false;
+  const folder = await folderOf(kernel, "tokens", asker.user, false);
+  if (folder === null) return false;
+  const frame = await kernel.byUrn(`frame/${digestOf(frameKey)}`);
+  if (frame === null || frame.type !== FRAME || frame.parent_id !== folder.id || frame.doc.app !== expectedAppId) return false;
+  if (typeof frame.doc.token !== "string") return false;
+  const token = await kernel.get(frame.doc.token);
+  if (
+    token === null ||
+    token.type !== TOKEN ||
+    token.parent_id !== folder.id ||
+    token.doc.session !== session ||
+    token.doc.app !== expectedAppId ||
+    tokenEndedAt(token, now) !== null
+  ) {
+    return false;
+  }
+
+  const rawPending = token.doc.pending_consent;
+  if (rawPending === undefined) return true;
+
+  const { pending_consent: _drop, ...rest } = token.doc;
+  await kernel.update(token.id, { doc: rest });
+
+  if (
+    typeof rawPending !== "object" ||
+    rawPending === null ||
+    Array.isArray(rawPending) ||
+    typeof (rawPending as { place?: unknown }).place !== "string" ||
+    !Array.isArray((rawPending as { grants?: unknown }).grants) ||
+    !(rawPending as { grants: unknown[] }).grants.every(g => typeof g === "string")
+  ) {
+    return true;
+  }
+  const pendingPlace = (rawPending as { place: Id }).place;
+  const pendingGrants = (rawPending as { grants: string[] }).grants;
+
+  if (!(await appTokenStands(kernel, token, manifest, now))) return true;
+  const app = await appById(kernel, expectedAppId, manifest);
+  if (app === null) return true;
+  if (!app.let.grants.every(g => pendingGrants.includes(g))) return true;
+  if ((await readable(kernel, asker, await kernel.get(pendingPlace))) === null) return true;
+
+  await consent(kernel, asker.user, app, pendingPlace);
   return true;
 }
 
@@ -356,6 +434,29 @@ export async function leaveFrame(
 export async function forget(kernel: KernelWriter, user: Id, token: Atom): Promise<void> {
   for (const frame of await everyOne(kernel, "tokens", user, FRAME)) if (frame.doc.token === token.id) await kernel.remove(frame.id);
   await kernel.remove(token.id);
+}
+
+/** SH15: ends every opening (token and frame, exact or not) of `markIds` belonging to `user` across all sessions. */
+export async function forgetUserAppTokens(kernel: KernelWriter, user: Id, markIds: readonly Id[]): Promise<void> {
+  if (markIds.length === 0) return;
+  const markSet = new Set<string>(markIds);
+  for (const token of await everyOne(kernel, "tokens", user, TOKEN)) {
+    if (typeof token.doc.app === "string" && markSet.has(token.doc.app)) {
+      await forget(kernel, user, token);
+    }
+  }
+}
+
+/** SH15: clears `pending_consent` on tokens of `markIds` belonging to `user` without ending them (for built-in apps). */
+export async function clearUserAppPendingConsents(kernel: KernelWriter, user: Id, markIds: readonly Id[]): Promise<void> {
+  if (markIds.length === 0) return;
+  const markSet = new Set<string>(markIds);
+  for (const token of await everyOne(kernel, "tokens", user, TOKEN)) {
+    if (typeof token.doc.app === "string" && markSet.has(token.doc.app) && token.doc.pending_consent !== undefined) {
+      const { pending_consent: _drop, ...rest } = token.doc;
+      await kernel.update(token.id, { doc: rest });
+    }
+  }
 }
 
 /** SH9, #297: the frame a key names, where it stands (bound to a live token, or an active unused spare): its session on, its app an app. */

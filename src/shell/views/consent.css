@@ -1,15 +1,24 @@
 .consent-title {
+  margin: 0;
   font-size: var(--text-title);
   font-weight: 700;
+  overflow-wrap: anywhere;
 }
-.consent-actions {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+.consent-copy {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
-@media (min-width: 43.75em) {
-  .consent-actions {
-    flex-direction: row-reverse;
-    flex-wrap: wrap;
-  }
+.consent-folder-note {
+  color: var(--ink);
+  font-size: var(--text-body);
+}
+.consent-status > .banner,
+.consent-feedback > .banner {
+  margin: 0;
+}
+.consent-status:empty {
+  margin-block-end: calc(-1 * var(--space-4));
+}
+.consent-feedback:empty {
+  display: none;
 }

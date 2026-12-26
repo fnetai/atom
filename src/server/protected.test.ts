@@ -299,7 +299,7 @@ describe("FL3, FL18: GET /api/v1/protected/:id/children", () => {
     const apps = await raw("GET", `/api/v1/apps?for=${folder.body.id}`, { session: admin });
     expect(apps.status).toBe(200);
     const appId = apps.body.apps[0].id as Id;
-    const opened = await raw("POST", `/api/v1/apps/${appId}/open`, { session: admin, body: { atom: folder.body.id, consent: "yes" } });
+    const opened = await raw("POST", `/api/v1/apps/${appId}/open`, { session: admin, body: { atom: folder.body.id, consent: folder.body.id, grants: ["atom.get"] } });
     expect(opened.status).toBe(200);
     const appToken = opened.body.token as string;
     ids.appToken = appToken as Id;
