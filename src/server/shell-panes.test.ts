@@ -956,8 +956,16 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       await signInPage(touchPage, origin);
       await resize(touchPage, { width: 820, height: 1180, mobile: true }, shellReady(1180));
       await openExplorerOnNote(touchPage, origin);
+      // Expand the root folder row if collapsed so at least two rows with "…" render in the tree.
+      expect(await touchPage.until(`document.querySelector('.tree-row .row-dots-btn') !== null`)).toBe(true);
+      await touchPage.evaluate(`(() => {
+        const first = document.querySelector('.tree-row[aria-expanded="false"]');
+        if (first) first.click();
+      })()`);
       expect(await touchPage.until(`document.querySelectorAll('.tree-row .row-dots-btn').length >= 2`)).toBe(true);
-      await touchPage.evaluate(`document.querySelector('.tree-row .row-dots-btn').closest('.tree-row').click()`);
+      if (!(await touchPage.evaluate<boolean>(`document.querySelector('.tree-row.selected .row-dots-btn') !== null`))) {
+        expect(await clickWhen(touchPage, `document.querySelector('.tree-row .row-dots-btn')?.closest('.tree-row')`)).toBe(true);
+      }
       expect(await touchPage.until(`document.querySelector('.tree-row.selected .row-dots-btn') !== null && document.querySelector('.tree-row:not(.selected) .row-dots-btn') !== null`)).toBe(true);
       const touchState = await touchPage.evaluate<{ handleDisplay: string; selOpacity: string; selPe: string; otherOpacity: string; otherPe: string }>(`(() => {
         const h = document.querySelector('.split-handle[data-split-name="tree"]');
