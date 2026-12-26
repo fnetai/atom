@@ -338,66 +338,145 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
 
   test("UX12 & UX4: Home Carry-on draft opens with caret at end scrolled into view and no focus ring until Tab; Edit from reading starts at top", async () => {
     await page.go(`${origin}/`);
-    // Click LongDraft.md draft row from Home Carry on.
-    expect(await clickWhen(page, `document.querySelector('[data-carry-id="${longDraftId}"]')`)).toBe(true);
-    expect(
-      await waitUntil(async () => {
-        const shown = await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`);
-        if (!shown) return false;
-        return await evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") !== null`);
-      }),
-    ).toBe(true);
-
-    // UX12: wait for CodeMirror's initial measure/scroll frame to settle so the caret is at the very end
-    // of the draft AND the active line is inside the visible scroller viewport (never relying on a single frame-0 read).
-    type CaretViewState = { atEnd: boolean; activeLineInView: boolean; scrollTop: number; kbFocus: string | null };
-    let endState: CaretViewState = { atEnd: false, activeLineInView: false, scrollTop: 0, kbFocus: null };
-    const settledAtEnd = await waitUntil(async () => {
-      endState = await evalInAppFrame<CaretViewState>(
-        page,
-        `(() => {
-          const cm = document.querySelector(".cm-editor");
-          const scroller = document.querySelector(".cm-scroller");
-          const sel = document.getSelection();
-          const anchorNode = sel?.anchorNode ?? null;
-          const anchorText = anchorNode?.textContent ?? "";
-          const anchorAtEnd = anchorText.includes("Draft ending line here") && (sel?.anchorOffset ?? 0) === anchorText.length;
-          const anchorEl = anchorNode?.nodeType === 1 ? anchorNode : anchorNode?.parentElement ?? null;
-          const activeLine = anchorEl?.closest?.(".cm-line") ?? document.querySelector(".cm-activeLine");
-          let activeLineInView = false;
-          if (scroller && activeLine) {
-            const sr = scroller.getBoundingClientRect();
-            const lr = activeLine.getBoundingClientRect();
-            activeLineInView = lr.height > 0 && sr.height > 0 && lr.top >= sr.top - 1 && lr.bottom <= sr.bottom + 1;
-          }
-          return {
-            atEnd: anchorAtEnd,
-            activeLineInView,
-            scrollTop: scroller?.scrollTop ?? 0,
-            kbFocus: cm?.getAttribute("data-kb-focus") ?? null,
-          };
-        })()`,
-      );
-      return endState.atEnd && endState.activeLineInView && endState.scrollTop > 0;
-    });
-    expect(settledAtEnd).toBe(true);
-    expect(endState.atEnd).toBe(true);
-    expect(endState.activeLineInView).toBe(true);
-    expect(endState.scrollTop).toBeGreaterThan(0);
-
-    // UX4: initial open (programmatic focus) must NOT show keyboard focus ring (`data-kb-focus` absent).
-    expect(endState.kbFocus).toBeNull();
-
-    // UX4: real keyboard Tab into the editor sets `data-kb-focus="true"`; pointerdown clears it.
-    const frameRect = await page.evaluate<{ x: number; y: number; w: number; h: number }>(`(() => {
-      const r = document.querySelector('iframe[data-frame-state="shown"]').getBoundingClientRect();
-      return { x: r.left, y: r.top, w: r.width, h: r.height };
+    // Guard shell focus from before opening the draft so any focus steal after the frame first gains focus fails visibly outside waitUntil.
+    await page.evaluate(`(() => {
+      window.__stolenFromFrame = null;
+      window.__frameWasFocused = false;
+      window.__onFrameFocusCheck = (ev) => {
+        const iframe = document.querySelector('iframe[data-frame-state="shown"]');
+        const t = ev.target;
+        if (t && t === iframe) {
+          window.__frameWasFocused = true;
+          return;
+        }
+        if (window.__frameWasFocused && t && t !== iframe && window.__stolenFromFrame === null) {
+          window.__stolenFromFrame =
+            t.tagName +
+            (t.className ? "." + String(t.className).trim().replace(/\\s+/g, ".").slice(0, 60) : "") +
+            (t.textContent ? " (" + t.textContent.trim().slice(0, 30) + ")" : "");
+        }
+      };
+      document.addEventListener("focusin", window.__onFrameFocusCheck, true);
     })()`);
-    // Focus the Markdown view switcher button ("Write" / "Split") inside the editor iframe without focusing .cm-content,
-    // then press real Tab via CDP until .cm-editor becomes .cm-focused.
-    let btnPos = { x: 0, y: 0, text: "" };
-    expect(
-      await waitUntil(async () => {
+    let frameRect = { x: 0, y: 0, w: 0, h: 0 };
+    try {
+      // Open LongDraft.md draft row from Home Carry on with a real mouse click, waiting for Home to navigate
+      // away before retrying so a slow /open never receives a duplicate click while mounting.
+      expect(
+        await waitUntil(async () => {
+          if (await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`)) return true;
+          if (await page.evaluate<boolean>(`location.pathname !== "/"`)) return false;
+          const rowPos = await page.evaluate<{ x: number; y: number }>(`(() => {
+            const el = document.querySelector('[data-carry-id="${longDraftId}"]');
+            if (!el) return { x: 0, y: 0 };
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : { x: 0, y: 0 };
+          })()`);
+          if (rowPos.x <= 0 || rowPos.y <= 0) return false;
+          await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: rowPos.x, y: rowPos.y, button: "left", clickCount: 1 });
+          await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: rowPos.x, y: rowPos.y, button: "left", clickCount: 1 });
+          // timer-wait: polling interval waiting for Home to unmount or iframe to appear after clicking Carry-on
+          for (const end = Date.now() + 500; Date.now() < end; await Bun.sleep(25)) {
+            if (await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`)) return true;
+            if (await page.evaluate<boolean>(`location.pathname !== "/"`)) return false;
+          }
+          return false;
+        }),
+      ).toBe(true);
+      expect(
+        await waitUntil(async () => {
+          const shown = await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`);
+          if (!shown) return false;
+          return await evalInAppFrame<boolean>(page, `document.querySelector(".cm-content") !== null`);
+        }),
+      ).toBe(true);
+
+      // UX12: wait for CodeMirror's initial measure/scroll frame to settle so the last line is scrolled
+      // into view (the caret before the first key is held by the change that hands the focus over once).
+      type CaretViewState = { activeLineInView: boolean; scrollTop: number; kbFocus: string | null };
+      let endState: CaretViewState = { activeLineInView: false, scrollTop: 0, kbFocus: null };
+      const settledScrolled = await waitUntil(async () => {
+        endState = await evalInAppFrame<CaretViewState>(
+          page,
+          `(() => {
+            const cm = document.querySelector(".cm-editor");
+            const scroller = document.querySelector(".cm-scroller");
+            const lines = document.querySelectorAll(".cm-line");
+            const lastLine = lines.length > 0 ? lines[lines.length - 1] : null;
+            let activeLineInView = false;
+            if (scroller && lastLine) {
+              const sr = scroller.getBoundingClientRect();
+              const lr = lastLine.getBoundingClientRect();
+              activeLineInView = lr.height > 0 && sr.height > 0 && lr.top >= sr.top - 1 && lr.bottom <= sr.bottom + 1;
+            }
+            return {
+              activeLineInView,
+              scrollTop: scroller?.scrollTop ?? 0,
+              kbFocus: cm?.getAttribute("data-kb-focus") ?? null,
+            };
+          })()`,
+        );
+        return endState.activeLineInView && endState.scrollTop > 0;
+      });
+      if (!settledScrolled) {
+        console.error(`UX12 draft open did not scroll to end: ${JSON.stringify(endState)}`);
+      }
+      expect(settledScrolled).toBe(true);
+      expect(endState.activeLineInView).toBe(true);
+      expect(endState.scrollTop).toBeGreaterThan(0);
+
+      // UX4: initial open (programmatic focus) must NOT show keyboard focus ring (`data-kb-focus` absent).
+      expect(endState.kbFocus).toBeNull();
+
+      // UX12: real typing arrives at the end of the draft with no extra click into the frame.
+      // The caret before the first key is held by the change that hands the focus over once.
+      await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Z", code: "KeyZ", text: "Z", windowsVirtualKeyCode: 90 });
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Z", code: "KeyZ", windowsVirtualKeyCode: 90 });
+      type TypedState = { arrived: boolean; atEnd: boolean; cmActive: boolean };
+      let typedState: TypedState = { arrived: false, atEnd: false, cmActive: false };
+      const typedOk = await waitUntil(async () => {
+        typedState = await evalInAppFrame<TypedState>(
+          page,
+          `(() => {
+            const content = document.querySelector(".cm-content");
+            const sel = document.getSelection();
+            const anchorNode = sel?.anchorNode ?? null;
+            const anchorText = anchorNode?.textContent ?? "";
+            const arrived = (content?.textContent ?? "").includes("Draft ending line hereZ");
+            const atEnd = anchorText.includes("Draft ending line hereZ") && (sel?.anchorOffset ?? 0) === anchorText.length;
+            const cmActive = content !== null && (document.activeElement === content || content.contains(document.activeElement));
+            return { arrived, atEnd, cmActive };
+          })()`,
+        );
+        return typedState.arrived && typedState.atEnd && typedState.cmActive;
+      });
+      if (!typedOk) {
+        console.error(`UX12 typing check failed: ${JSON.stringify(typedState)}`);
+      }
+      expect(typedOk).toBe(true);
+      expect(typedState).toEqual({ arrived: true, atEnd: true, cmActive: true });
+      await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+      expect(
+        await waitUntil(async () =>
+          evalInAppFrame<boolean>(page, `!(document.querySelector(".cm-content")?.textContent ?? "").includes("Draft ending line hereZ")`),
+        ),
+      ).toBe(true);
+
+      // Check shell focus was never stolen from the open edit frame before clicking the toolbar button.
+      const stolenBeforeBtn = await page.evaluate<string | null>(`window.__stolenFromFrame`);
+      expect(stolenBeforeBtn).toBeNull();
+
+      // UX4: real keyboard Tab into the editor sets `data-kb-focus="true"`; pointerdown clears it.
+      // Click the Markdown view switcher button ("Write" / "Split" / "Preview") inside the iframe via a real click,
+      // re-reading both iframe rect and button rect on each round (never calling `b.focus()` to mask a missed hit).
+      let btnPos = { x: 0, y: 0, text: "" };
+      const focusedBtn = await waitUntil(async () => {
+        frameRect = await page.evaluate<{ x: number; y: number; w: number; h: number }>(`(() => {
+          const r = document.querySelector('iframe[data-frame-state="shown"]')?.getBoundingClientRect();
+          return r ? { x: r.left, y: r.top, w: r.width, h: r.height } : { x: 0, y: 0, w: 0, h: 0 };
+        })()`);
+        if (frameRect.w <= 0 || frameRect.h <= 0) return false;
         btnPos = await evalInAppFrame<{ x: number; y: number; text: string }>(
           page,
           `(() => {
@@ -413,24 +492,25 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
             return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: b.textContent.trim() };
           })()`,
         );
-        return btnPos.text.length > 0 && btnPos.x > 0 && btnPos.y > 0;
-      }),
-    ).toBe(true);
-    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: frameRect.x + btnPos.x, y: frameRect.y + btnPos.y, button: "left", clickCount: 1 });
-    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: frameRect.x + btnPos.x, y: frameRect.y + btnPos.y, button: "left", clickCount: 1 });
-    // Ensure focus is on the toolbar button (not .cm-content) before pressing Tab.
-    expect(
-      await waitUntil(async () =>
-        evalInAppFrame<boolean>(
+        if (btnPos.text.length === 0 || btnPos.x <= 0 || btnPos.y <= 0) return false;
+        await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: frameRect.x + btnPos.x, y: frameRect.y + btnPos.y, button: "left", clickCount: 1 });
+        await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: frameRect.x + btnPos.x, y: frameRect.y + btnPos.y, button: "left", clickCount: 1 });
+        const st = await evalInAppFrame<{ hasFocus: boolean; onBtn: boolean; cmFocused: boolean }>(
           page,
           `(() => {
             const b = [...document.querySelectorAll("button")].find(x => x.textContent.trim() === ${JSON.stringify(btnPos.text)});
-            b?.focus();
-            return document.querySelector(".cm-editor")?.classList.contains("cm-focused") === false;
+            const cmFocused = document.querySelector(".cm-editor")?.classList.contains("cm-focused") === true;
+            return { hasFocus: document.hasFocus(), onBtn: !!b && document.activeElement === b, cmFocused };
           })()`,
-        ),
-      ),
-    ).toBe(true);
+        );
+        return st.hasFocus && st.onBtn && !st.cmFocused;
+      });
+      const stolenAfterBtn = await page.evaluate<string | null>(`window.__stolenFromFrame`);
+      expect(stolenAfterBtn).toBeNull();
+      expect(focusedBtn).toBe(true);
+    } finally {
+      await page.evaluate(`document.removeEventListener("focusin", window.__onFrameFocusCheck, true)`).catch(() => {});
+    }
     await evalInAppFrame<void>(
       page,
       `(() => {
