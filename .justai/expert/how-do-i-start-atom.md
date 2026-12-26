@@ -800,10 +800,11 @@ states of one part. It lives outside
 lazy chunks, or the compiled `avioos` binary; `bun run typecheck` checks it as a separate
 project (`bun check -p try/parts`).
 
-When you add a new shared part under `src/shell/ui/`, add its states (with the required
-`focus: "yes" | "not yet" | "does not apply"` field; `focus` says whether someone has checked
-that the part shows and gives back the keyboard's focus) to `SPECIMENS` in `try/parts/parts.tsx`,
-and its name to one of the `PART_GROUPS` there, or the page does not show it;
+When you add a new shared part under `src/shell/ui/`, add its states to `SPECIMENS` in
+`try/parts/parts.tsx`, add its name to one of the `PART_GROUPS` there, and give it an entry in
+`SUPPORTS_FOCUS` (required by the type: `"yes" | "not yet" | "does not apply"`; `supportsFocus`
+answers whether the part behaves as it should in Focus, the calm mode that shows one folder alone.
+It has nothing to do with the keyboard's focus), or the page does not show it;
 `src/server/shell-parts-page.test.ts` fails if an exported part is not drawn at all (it needs
 Chrome, so a pull request's fast check skips it; the merge queue runs it). It cannot tell a state
 you left out.

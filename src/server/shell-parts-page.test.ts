@@ -1,7 +1,7 @@
 // UX4, UX7, UX8: guards for the standalone UI parts gallery (`try/parts.ts`), verifying:
 // 1. `try/parts/` is never reachable from `src/shell/index.html` (`metafile` check).
 // 2. Every visual `export function` and `export const` component in `src/shell/ui/*.tsx` (and every
-//    icon by name) is rendered on the live page in Chrome, with `Focus:` metadata.
+//    icon by name) is rendered on the live page in Chrome, with `Supports Focus:` metadata.
 // 3. `ActionMenu` supports `checked` (`menuitemcheckbox` desktop, `checkbox` phone, shared check
 //    column across desktop items when any item is checkable), `disabled` (`aria-disabled="true"`,
 //    reachable by arrow keys, real `Enter` with `text: "\r"` and click no-op on desktop and phone),
@@ -212,12 +212,16 @@ describe("UI parts gallery (try/parts.ts)", () => {
       }>(`(() => {
         const out = new Set();
         const badFocus = [];
+        for (const card of document.querySelectorAll('.parts-card[data-part-card]')) {
+          const sf = card.getAttribute('data-supports-focus');
+          if (sf !== 'yes' && sf !== 'not yet' && sf !== 'does not apply') badFocus.push('card:' + card.getAttribute('data-part-card') + ':' + sf);
+        }
         const emptyBlocks = [];
         for (const el of document.querySelectorAll('.parts-block[data-part]')) {
           const r = el.getBoundingClientRect();
           if (r.width > 0 && r.height > 0) out.add(el.getAttribute('data-part'));
-          const f = el.getAttribute('data-focus');
-          if (f !== 'yes' && f !== 'not yet' && f !== 'does not apply') badFocus.push(el.id + ':' + f);
+          const sf = el.getAttribute('data-supports-focus');
+          if (sf !== 'yes' && sf !== 'not yet' && sf !== 'does not apply') badFocus.push(el.id + ':' + sf);
           const content = [...el.children].filter(ch => !ch.classList.contains('parts-block-head'));
           const hasVisible = content.some(ch => {
             const cr = ch.getBoundingClientRect();
@@ -236,7 +240,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
           cardCount: document.querySelectorAll('.parts-card').length,
           stateLinkCount: document.querySelectorAll('[data-state-link]').length,
           emptyBlocks,
-          focusSummary: document.querySelector('[data-focus-summary]')?.textContent?.trim() ?? null,
+          focusSummary: document.querySelector('[data-supports-focus-summary]')?.textContent?.trim() ?? null,
           activeIsDoor: document.activeElement?.classList?.contains('door-title') ?? false,
           errors: window.__partsErrors ?? [],
         };
@@ -253,7 +257,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(info.navCount).toBe(info.cardCount);
       expect(info.navCount).toBeGreaterThanOrEqual(35);
       expect(info.stateLinkCount).toBeGreaterThan(info.navCount);
-      expect(info.focusSummary).toMatch(/^Focus: \d+ yes · \d+ not yet$/);
+      expect(info.focusSummary).toMatch(/^Supports Focus: \d+ yes · \d+ not yet$/);
       // Door never steals focus or changes the document title on the overview page.
       expect(info.activeIsDoor).toBe(false);
       expect(await finePage!.evaluate<string>(`document.title`)).not.toBe("Sign in – avioos");
