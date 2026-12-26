@@ -1,7 +1,7 @@
 // MK3, MK7, MK8, MK11: unified Atoms action menu (desktop/tablet floating popover & phone bottom sheet),
 // + New menu (New file / New folder), NewFileSheet, and BatchMoveSheet.
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { NewFileSheet as BaseNewFileSheet } from "./new-file-sheet";
 import {
   actionDialog,
@@ -345,11 +345,15 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
   const [groups, setGroups] = useState<ResolvedActionGroup[] | null>(null);
 
   const menuKey = menu === null ? "" : menu.targets.map(t => t.atom.id).join(",");
+  const seenInListRef = useRef<Set<string>>(new Set());
+  const seenMenuKeyRef = useRef<string>("");
   const fv = foldersVersion.value;
   const lv = levels.value;
   useEffect(() => {
     if (menu === null) {
       setGroups(null);
+      seenInListRef.current = new Set();
+      seenMenuKeyRef.current = "";
       return;
     }
     let gone = false;
@@ -364,32 +368,36 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
     };
   }, [menuKey, menu !== null, showShortcuts]);
 
-  // Close point-anchored context menus and phone sheets when a target leaves its loaded list.
+  // Close point-anchored context menus and phone sheets only after a target was seen in its loaded list and is now gone.
   useEffect(() => {
     if (menu === null) return;
+    if (seenMenuKeyRef.current !== menuKey) {
+      seenMenuKeyRef.current = menuKey;
+      seenInListRef.current = new Set();
+    }
+    const seen = seenInListRef.current;
     for (const target of menu.targets) {
       const parentId = target.path.at(-2)?.id ?? null;
       if (parentId !== null) {
         const entry = getFolderEntry(parentId);
-        if (
-          entry !== undefined &&
-          !entry.loading &&
-          !entry.loadingSort &&
-          entry.failed === null &&
-          !entry.atoms.some(a => a.id === target.atom.id)
-        ) {
+        if (entry === undefined || entry.loading || entry.loadingSort || entry.failed !== null) continue;
+        if (entry.atoms.some(a => a.id === target.atom.id)) {
+          seen.add(target.atom.id);
+        } else if (seen.has(target.atom.id)) {
           closeAtomMenu(false, true);
           return;
         }
       } else if (lv !== null) {
         const roots = [lv.mine, ...lv.others, ...lv.system].filter((a): a is AtomSeen => a !== null);
-        if (!roots.some(a => a.id === target.atom.id)) {
+        if (roots.some(a => a.id === target.atom.id)) {
+          seen.add(target.atom.id);
+        } else if (seen.has(target.atom.id)) {
           closeAtomMenu(false, true);
           return;
         }
       }
     }
-  }, [menu, fv, lv]);
+  }, [menu, menuKey, fv, lv]);
 
   const closeOwn = closeOwnActionDialog;
 

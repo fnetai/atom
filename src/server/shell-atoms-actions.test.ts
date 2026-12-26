@@ -1755,4 +1755,41 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       }
     });
   }, 60_000);
+
+  test("MK8: opening the menu for a page-2 atom reached by direct address keeps the menu open", async () => {
+    const user = await makeLiveUser("page2-menu");
+    await withWorkFolder({ owner: user }, async w => {
+      let page2Id!: Id;
+      await atom!.kernel.transaction(async tx => {
+        for (let i = 0; i < 120; i++) {
+          const made = await tx.create({
+            parent_id: w.work,
+            doc: { name: `P${String(i).padStart(3, "0")}.txt`, type: "atom.file.text", text: `item ${i}` },
+          }, user.id);
+          if (i === 115) page2Id = made.id;
+        }
+      });
+      await signInAs(user.token);
+      await setEnv(1280, 800, false);
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+
+      // Direct address to a file on page 2 (not in page 1's loaded 100 children), then switch to Explorer.
+      await page!.go(`${origin}/atoms/${page2Id}`);
+      expect(await page!.until(`document.querySelector('.explorer-title')?.textContent?.includes("P115.txt") === true`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.explorer-tree') !== null && document.querySelectorAll('.tree-row').length >= 10`)).toBe(true);
+
+      // Scroll tree to load page 2 so P115.txt renders, then open its "…" menu and confirm it stays open.
+      await page!.evaluate(`(() => { const t = document.querySelector('.explorer-tree'); t.scrollTop = t.scrollHeight; })()`);
+      expect(await page!.until(`document.querySelector('[data-tree-id="${page2Id}"]') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = document.querySelector('[data-tree-id="${page2Id}"]');
+        row.querySelector('.row-dots-btn').click();
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
+      // timer-wait: confirm menu stays open after settle frames without falsely closing
+      await Bun.sleep(150);
+      expect(await page!.evaluate<boolean>(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
+    });
+  }, 45_000);
 });

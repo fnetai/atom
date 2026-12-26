@@ -1,10 +1,11 @@
 // Keeps `--foot-height` clearance growing immediately while deferring shrinks until no pane
-// (or the phone page) is scrolled into that room, or until the visit changes.
+// (or the phone page) that stood in that room stays scrolled into it, or until the visit changes.
 
 import { onVisitChange } from "../state";
 
 let appliedPx = 0;
 let targetPx = 0;
+let heldElements: Element[] = [];
 let unsubScroll: (() => void) | null = null;
 let unsubVisit: (() => void) | null = null;
 
@@ -17,6 +18,7 @@ function applyRoom(px: number): void {
 }
 
 function detachListeners(): void {
+  heldElements = [];
   if (unsubScroll !== null) {
     unsubScroll();
     unsubScroll = null;
@@ -28,22 +30,25 @@ function detachListeners(): void {
 }
 
 function elementScrolledIntoRoom(el: Element | null, delta: number): boolean {
-  if (el === null || delta <= 0) return false;
+  if (el === null || !el.isConnected || delta <= 0) return false;
   const html = el as HTMLElement;
   if (html.scrollTop <= 0 || html.scrollHeight <= html.clientHeight) return false;
   return html.scrollHeight - (html.scrollTop + html.clientHeight) < delta;
 }
 
-function isScrolledIntoDelta(delta: number): boolean {
-  if (elementScrolledIntoRoom(document.scrollingElement, delta)) return true;
+function collectScrolledIntoDelta(delta: number): Element[] {
+  const out: Element[] = [];
+  const docEl = document.scrollingElement;
+  if (docEl !== null && elementScrolledIntoRoom(docEl, delta)) out.push(docEl);
   const main = document.querySelector(".main");
-  if (main === null) return false;
-  const nodes = main.querySelectorAll("*");
-  for (let i = 0; i < nodes.length; i++) {
-    const el = nodes[i]!;
-    if (el.scrollTop > 0 && elementScrolledIntoRoom(el, delta)) return true;
+  if (main !== null) {
+    const nodes = main.querySelectorAll("*");
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i]!;
+      if (elementScrolledIntoRoom(el, delta)) out.push(el);
+    }
   }
-  return false;
+  return out;
 }
 
 /** Updates reserved bottom foot clearance in pixels without shifting rows under a scrolled view. */
@@ -55,14 +60,19 @@ export function setFootRoom(nextPx: number): void {
     applyRoom(clamped);
     return;
   }
-  if (!isScrolledIntoDelta(appliedPx - clamped)) {
+  const delta = appliedPx - clamped;
+  const found = collectScrolledIntoDelta(delta);
+  if (found.length === 0) {
     detachListeners();
     applyRoom(clamped);
     return;
   }
+  heldElements = found;
   if (unsubScroll === null) {
     const onScroll = () => {
-      if (!isScrolledIntoDelta(appliedPx - targetPx)) {
+      const remaining = appliedPx - targetPx;
+      heldElements = heldElements.filter(el => elementScrolledIntoRoom(el, remaining));
+      if (heldElements.length === 0) {
         detachListeners();
         applyRoom(targetPx);
       }
