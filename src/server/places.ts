@@ -37,19 +37,16 @@ export function isPlaceScoped(asker: Asker): boolean {
   return asker.scope !== undefined && asker.scope.atoms !== null;
 }
 
-/**
- * Resolves the maximal readable places of a caller with `scope.atoms !== null` using batched
- * `getMany` + `canMany` reads (never one by one). Always enforces W14 secret-folder bans and
- * MC8 `settings/sign-in` for agents, plus optional door-specific `bans`.
- * For `exact: true` tokens (app windows), each readable atom in `scope.atoms` stays its own
- * place because it opens nothing below it.
- * Callers with `scope.atoms === null` receive `[]` (callers should guard with `isPlaceScoped`).
- */
-export async function placesOf(tx: KernelReader, asker: Asker, bans?: PlaceBans): Promise<Atom[]> {
+async function readableAmong(
+  tx: KernelReader,
+  asker: Asker,
+  candidateIds: readonly Id[],
+  bans?: PlaceBans,
+): Promise<Atom[]> {
   const scope = asker.scope;
-  if (scope === undefined || scope.atoms === null || scope.atoms.length === 0) return [];
+  if (scope === undefined || candidateIds.length === 0) return [];
 
-  const uniqueIds = [...new Set(scope.atoms)];
+  const uniqueIds = [...new Set(candidateIds)];
   const fetched: Atom[] = [];
   for (let i = 0; i < uniqueIds.length; i += PAGE_LIMIT) {
     const chunk = uniqueIds.slice(i, i + PAGE_LIMIT);
@@ -72,7 +69,22 @@ export async function placesOf(tx: KernelReader, asker: Asker, bans?: PlaceBans)
     if (!(await within(tx, scope, "atom.get", atom, bound))) continue;
     readable.push(atom);
   }
+  return readable;
+}
 
+/**
+ * Resolves the maximal readable places of a caller with `scope.atoms !== null` using batched
+ * `getMany` + `canMany` reads (never one by one). Always enforces W14 secret-folder bans and
+ * MC8 `settings/sign-in` for agents, plus optional door-specific `bans`.
+ * For `exact: true` tokens (app windows), each readable atom in `scope.atoms` stays its own
+ * place because it opens nothing below it.
+ * Callers with `scope.atoms === null` receive `[]` (callers should guard with `isPlaceScoped`).
+ */
+export async function placesOf(tx: KernelReader, asker: Asker, bans?: PlaceBans): Promise<Atom[]> {
+  const scope = asker.scope;
+  if (scope === undefined || scope.atoms === null || scope.atoms.length === 0) return [];
+
+  const readable = await readableAmong(tx, asker, scope.atoms, bans);
   const maximal =
     scope.exact === true
       ? readable
@@ -86,14 +98,45 @@ export async function placesOf(tx: KernelReader, asker: Asker, bans?: PlaceBans)
 }
 
 /**
+ * Resolves only the readable `scope.atoms` entries that appear along `paths`, avoiding a full
+ * scan of `scope.atoms` on single-atom GETs and pages. Returns an empty set for `exact: true`
+ * tokens because `fromItsPlace` always clips exact tokens to `[atom.id]`.
+ */
+export async function placesOnPaths(
+  tx: KernelReader,
+  asker: Asker,
+  paths: readonly (readonly Id[])[],
+  bans?: PlaceBans,
+): Promise<ReadonlySet<Id>> {
+  const scope = asker.scope;
+  if (scope === undefined || scope.atoms === null || scope.atoms.length === 0 || scope.exact === true) {
+    return new Set<Id>();
+  }
+  const scopeSet = new Set(scope.atoms);
+  const candidates = new Set<Id>();
+  for (const path of paths) {
+    for (const id of path) {
+      if (scopeSet.has(id)) candidates.add(id);
+    }
+  }
+  if (candidates.size === 0) return new Set<Id>();
+  const readable = await readableAmong(tx, asker, [...candidates], bans);
+  return new Set(readable.map(a => a.id));
+}
+
+/**
  * Clips a whole-atom response to begin at the highest readable place in `placeIds`.
- * - For a place itself, or a reachable atom that lies below no readable place:
- *   `parent_id: null` and `path: [atom.id]` (null: nothing above it that the asker is told of).
+ * - For `exact: true` tokens, a place itself, or a reachable atom that lies below no readable
+ *   place: `parent_id: null` and `path: [atom.id]` (null: nothing above it that the asker is told of).
  * - For a descendant below a place: `path` begins at that place; `parent_id` stays because
  *   the parent is that place or below it.
  * Pure helper; never called for `scope.atoms === null` callers.
  */
-export function fromItsPlace<T extends Atom | Seen>(atom: T, placeIds: ReadonlySet<Id>): T {
+export function fromItsPlace<T extends Atom | Seen>(atom: T, placeIds: ReadonlySet<Id>, exact = false): T {
+  if (exact) {
+    if (atom.parent_id === null && atom.path.length === 1 && atom.path[0] === atom.id) return atom;
+    return { ...atom, parent_id: null, path: [atom.id] };
+  }
   const first = atom.path.findIndex(id => placeIds.has(id));
   if (first === -1 || first === atom.path.length - 1) {
     if (atom.parent_id === null && atom.path.length === 1 && atom.path[0] === atom.id) return atom;

@@ -330,11 +330,12 @@ describe("Part 2: place-scoped agent doors (#309)", () => {
       expect(framedFallback.atom.parent_id).toBeNull();
       expect(framedFallback.atom.path).toEqual([f.nestedPlace]);
 
-      // Duplicate name on GET /api/v1/roots/:name -> 400 input.invalid
+      // Duplicate name on GET /api/v1/roots/:name -> 400 input.invalid with hint
       const dupTok = await env.makeScopedToken("dup-tok", [f.nestedPlace, f.dupBeta]);
       const dupRes = await env.req("GET", "/api/v1/roots/Beta", { token: dupTok });
       expect(dupRes.status).toBe(400);
       expect(dupRes.body.error).toBe("input.invalid");
+      expect(dupRes.body.hint).toBe("ambiguous root path; address by id");
 
       // Reachable atom below no readable place (orphanLeaf granted directly, orphanOuter unreadable)
       const orphanTok = await env.makeScopedToken("orphan-tok", [f.orphanLeaf]);
@@ -408,6 +409,63 @@ describe("Part 2: place-scoped agent doors (#309)", () => {
       expect(exactKids.body.atoms).toEqual([]);
       const exactChildGet = await env.req("GET", `/api/v1/atoms/${f.nestedChild}`, { token: exactTok });
       expect(exactChildGet.status).toBe(404);
+
+      // exact: true with nested atoms [A, C] where A/B/C never names A or ungranted intermediate B.
+      const exactNestedTok = await env.makeScopedToken("exact-nested-tok", [f.nestedPlace, f.deepFile], ["atom.get", "atom.list"], { exact: true });
+      const exactLeafGet = await env.req("GET", `/api/v1/atoms/${f.deepFile}`, { token: exactNestedTok });
+      expect(exactLeafGet.status).toBe(200);
+      expect(exactLeafGet.body.parent_id).toBeNull();
+      expect(exactLeafGet.body.path).toEqual([f.deepFile]);
+      expect(exactLeafGet.text).not.toContain(f.nestedPlace);
+      expect(exactLeafGet.text).not.toContain(f.nestedGrandChild);
+      const exactNestedMcp = await env.openMcp(exactNestedTok);
+      const exactMcpLeaf = await exactNestedMcp.call("atom_get", { id: f.deepFile });
+      expect(exactMcpLeaf.isError).toBeFalsy();
+      expect(exactMcpLeaf.structuredContent.untrusted_data.atom.parent_id).toBeNull();
+      expect(exactMcpLeaf.structuredContent.untrusted_data.atom.path).toEqual([f.deepFile]);
+      expect(JSON.stringify(exactMcpLeaf.structuredContent)).not.toContain(f.nestedPlace);
+      expect(JSON.stringify(exactMcpLeaf.structuredContent)).not.toContain(f.nestedGrandChild);
+
+      // Duplicate place names + '/' in name: add descendants inside slashPlace and dupBeta, then prove
+      // every path printed by tree resolves back to the exact same atom (and file_write matches).
+      const extraFiles = await env.atom.kernel.transaction(async tx => {
+        const sf = await tx.create({ parent_id: f.slashPlace, doc: { name: "q1.md", type: "atom.file.markdown", text: "slash body" } });
+        const df = await tx.create({ parent_id: f.dupBeta, doc: { name: "d.md", type: "atom.file.markdown", text: "dup body" } });
+        return { slashFile: sf.id, dupBetaFile: df.id };
+      });
+      const dupRoundTripTok = await env.makeScopedToken("dup-rt-tok", [f.topRoot, f.nestedPlace, f.dupBeta, f.slashPlace]);
+      const dupRoundTripMcp = await env.openMcp(dupRoundTripTok);
+      const rtTree = await dupRoundTripMcp.call("tree", { depth: 3 });
+      expect(rtTree.isError).toBeFalsy();
+      const rtNodes = rtTree.structuredContent.untrusted_data.nodes as Array<{ id: string; name: string; type: string; path: string; place?: true }>;
+      // Confirm descendants under both duplicate "Beta" places and the '/' place are present and use IDs (never "/Beta").
+      for (const expectedId of [f.nestedPlace, f.dupBeta, f.slashPlace, f.nestedChild, f.deepFile, extraFiles.slashFile, extraFiles.dupBetaFile]) {
+        const node = rtNodes.find(n => n.id === expectedId);
+        expect(node).toBeDefined();
+        expect(node!.path).toBe(expectedId);
+      }
+      for (const n of rtNodes) {
+        expect(n.path).not.toBe("/Beta");
+        expect(n.path).not.toContain("/Beta/");
+      }
+      // Every printed path must be accepted back by file_read (for files) or tree (for folders) and return the exact same id.
+      for (const n of rtNodes) {
+        const arg = n.path.startsWith("/") ? { path: n.path } : { id: n.path };
+        if (n.type.startsWith("atom.file")) {
+          const readRes = await dupRoundTripMcp.call("file_read", arg);
+          expect(readRes.isError).toBeFalsy();
+          expect(readRes.structuredContent.trusted.id).toBe(n.id);
+          expect(readRes.structuredContent.untrusted_data.path).toBe(n.path);
+        } else {
+          const subTree = await dupRoundTripMcp.call("tree", { ...arg, depth: 1 });
+          expect(subTree.isError).toBeFalsy();
+          expect(subTree.structuredContent.trusted.root_id).toBe(n.id);
+        }
+      }
+      // file_write on a descendant below a duplicate-named place also prints its ID (never "/Beta/b.md").
+      const writeRes = await dupRoundTripMcp.call("file_write", { id: f.nestedChild, text: "needle two updated" });
+      expect(writeRes.isError).toBeFalsy();
+      expect(writeRes.structuredContent.untrusted_data.path).toBe(f.nestedChild);
     } finally {
       await env.atom.stop();
     }

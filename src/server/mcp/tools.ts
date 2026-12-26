@@ -48,7 +48,7 @@ import { readHeldCallForAgent } from "../agents/held-answer";
 import { matchesHold } from "../agents/holds";
 import type { AgentReads } from "../agents/reads";
 import { type Seen, seenBy } from "../agents/seen";
-import { fromItsPlace, isPlaceScoped, paginatePlaces, placeItemOf, placesOf } from "../places";
+import { fromItsPlace, isPlaceScoped, paginatePlaces, placeItemOf, placesOf, placesOnPaths } from "../places";
 import { assertNoProtectedDescendants, isBlockedTargetOnly, isForbiddenMcpType, isInBlockedSubtree, isSignInSettingsAtom, refuseCreate, refuseMove, refuseRemove, refuseUpdate, SIGN_IN_SETTINGS_URN } from "./bans";
 import { FILE_TOOLS, handleFileRead, handleFileWrite, handleGrep, handleTree } from "./files";
 import {
@@ -430,6 +430,16 @@ export async function mcpPlacesOf(tx: KernelReader, asker: Asker): Promise<Atom[
   return await placesOf(tx, asker, atom => signInId !== null && (atom.id === signInId || atom.path.includes(signInId)));
 }
 
+/** Resolves only the readable `scope.atoms` entries along `paths` for MCP, enforcing `settings/sign-in` (MC8). */
+export async function mcpPlacesOnPaths(
+  tx: KernelReader,
+  asker: Asker,
+  paths: readonly (readonly Id[])[],
+): Promise<ReadonlySet<Id>> {
+  const signInId = (await tx.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null;
+  return await placesOnPaths(tx, asker, paths, atom => signInId !== null && (atom.id === signInId || atom.path.includes(signInId)));
+}
+
 /** AG12 + place clipping: clips ancestor IDs above the caller's places when `scope.atoms !== null`. */
 export async function seenForMcp(
   tx: KernelReader,
@@ -439,8 +449,8 @@ export async function seenForMcp(
 ): Promise<Seen> {
   const seen = await seenBy(tx, asker, atom);
   if (!isPlaceScoped(asker)) return seen;
-  const ids = placeIds === undefined ? new Set((await mcpPlacesOf(tx, asker)).map(p => p.id)) : placeIds;
-  return ids === null ? seen : fromItsPlace(seen, ids);
+  const ids = placeIds === undefined ? await mcpPlacesOnPaths(tx, asker, [atom.path]) : placeIds;
+  return ids === null ? seen : fromItsPlace(seen, ids, asker.scope?.exact === true);
 }
 
 /**
@@ -456,7 +466,7 @@ export async function shapeListedPage(
   const hidden = await out(kernel);
   const admin: { known?: boolean } = {};
   const signInId = (await kernel.placeByUrn(SIGN_IN_SETTINGS_URN))?.id ?? null;
-  const placeIds = isPlaceScoped(asker) ? new Set((await mcpPlacesOf(kernel, asker)).map(p => p.id)) : null;
+  const placeIds = isPlaceScoped(asker) ? await mcpPlacesOnPaths(kernel, asker, page.atoms.map(a => a.path)) : null;
   const scope = asker.scope;
   const lists = new Map<Id, boolean>();
   const bound = new Map<Id, boolean>();
@@ -478,7 +488,7 @@ export async function shapeListedPage(
     // AG12: the agent in `*_via`, as the one who asks may know it.
     if (whole) {
       const seen = await seenBy(kernel, asker, atom, admin);
-      atoms.push(placeIds === null ? seen : fromItsPlace(seen, placeIds));
+      atoms.push(placeIds === null ? seen : fromItsPlace(seen, placeIds, scope?.exact === true));
     } else {
       atoms.push({ id: atom.id, name: atom.name, type: atom.type });
     }

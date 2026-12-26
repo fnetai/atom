@@ -9,7 +9,7 @@ import { answer, failure, type Params, type Routes } from "./serve";
 import { type AgentReads } from "./agents/reads";
 import { isActiveAdministrator } from "./activity/access";
 import { type Seen, seenBy } from "./agents/seen";
-import { fromItsPlace, isPlaceScoped, paginatePlaces, placeItemOf, placesOf } from "./places";
+import { fromItsPlace, isPlaceScoped, paginatePlaces, placeItemOf, placesOf, placesOnPaths } from "./places";
 
 /** A35, W14: the folders whose content no request about atoms reaches, by their urns. */
 /** G17, G21: and the registry's own record of uploads and archives. */
@@ -49,9 +49,13 @@ export function shown(atom: Atom | Seen, status = 200): Response {
   return answer(atom, status, { ETag: `"${atom.revision}"` });
 }
 
-async function resolvePlaceIds(kernel: KernelReader, asker: Asker): Promise<ReadonlySet<Id> | null> {
+async function resolvePlaceIdsForPaths(
+  kernel: KernelReader,
+  asker: Asker,
+  paths: readonly (readonly Id[])[],
+): Promise<ReadonlySet<Id> | null> {
   if (!isPlaceScoped(asker)) return null;
-  return new Set((await placesOf(kernel, asker)).map(p => p.id));
+  return await placesOnPaths(kernel, asker, paths);
 }
 
 /** W8, AG12: an atom answered to the one who asks, saying of an agent that wrote it what they may know. */
@@ -64,8 +68,8 @@ export async function shownTo(
 ): Promise<Response> {
   const seen = await seenBy(kernel, asker, atom);
   if (!isPlaceScoped(asker)) return shown(seen, status);
-  const ids = placeIds === undefined ? await resolvePlaceIds(kernel, asker) : placeIds;
-  return shown(ids === null ? seen : fromItsPlace(seen, ids), status);
+  const ids = placeIds === undefined ? await resolvePlaceIdsForPaths(kernel, asker, [atom.path]) : placeIds;
+  return shown(ids === null ? seen : fromItsPlace(seen, ids, asker.scope?.exact === true), status);
 }
 
 /**
@@ -89,7 +93,7 @@ export async function readable(kernel: KernelReader, asker: Asker, atom: Atom | 
 async function one(kernel: KernelReader, asker: Asker, atom: Atom | null, agentReads?: AgentReads): Promise<Response> {
   const found = await readable(kernel, asker, atom);
   if (found === null) return failure("atom.not_found");
-  const placeIds = await resolvePlaceIds(kernel, asker);
+  const placeIds = await resolvePlaceIdsForPaths(kernel, asker, [found.path]);
   agentReads?.record(asker);
   return await shownTo(kernel, asker, found, 200, placeIds);
 }
@@ -101,7 +105,7 @@ async function rootByName(kernel: KernelReader, asker: Asker, name: string, agen
   const places = await placesOf(kernel, asker);
   const matches = places.filter(p => p.name === name);
   if (matches.length === 0) return failure("atom.not_found");
-  if (matches.length > 1) return failure("input.invalid");
+  if (matches.length > 1) return failure("input.invalid", {}, { hint: "ambiguous root path; address by id" });
   const placeIds = new Set(places.map(p => p.id));
   agentReads?.record(asker);
   return await shownTo(kernel, asker, matches[0]!, 200, placeIds);
@@ -129,7 +133,7 @@ async function listed(page: PageAs, kernel: KernelReader, asker: Asker, top: Id 
   };
   const atoms: unknown[] = [];
   const admin: { known?: boolean } = {};
-  const placeIds = await resolvePlaceIds(kernel, asker);
+  const placeIds = await resolvePlaceIdsForPaths(kernel, asker, page.atoms.map(a => a.path));
   // AG3, MC8: `settings/sign-in` is in no list of an agent's.
   const signIn = asker.agent === undefined ? null : await kernel.placeByUrn("settings/sign-in");
   for (let i = 0; i < page.atoms.length; i++) {
@@ -139,7 +143,7 @@ async function listed(page: PageAs, kernel: KernelReader, asker: Asker, top: Id 
     const whole = page.held![i] && (scope === undefined || (await within(kernel, scope, "atom.get", atom, bound)));
     if (whole) {
       const seen = await seenBy(kernel, asker, atom, admin);
-      atoms.push(placeIds === null ? seen : fromItsPlace(seen, placeIds));
+      atoms.push(placeIds === null ? seen : fromItsPlace(seen, placeIds, scope?.exact === true));
     } else {
       atoms.push({ id: atom.id, name: atom.name, type: atom.type });
     }

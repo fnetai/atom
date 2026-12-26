@@ -262,9 +262,22 @@ function isPathSegmentUsable(name: string): boolean {
   return true;
 }
 
-/** Returns `/<name>` when the place is reachable by that path, else its atom ID. */
-function placeDisplayPath(place: Pick<Place, "id" | "name">): string {
-  return isPathSegmentUsable(place.name) ? `/${place.name}` : place.id;
+/** Returns place names shared by two or more of the caller's readable places. */
+function duplicatePlaceNames(places: readonly Pick<Place, "name">[]): Set<string> {
+  const counts = new Map<string, number>();
+  for (const place of places) {
+    counts.set(place.name, (counts.get(place.name) ?? 0) + 1);
+  }
+  const dups = new Set<string>();
+  for (const [name, count] of counts) {
+    if (count > 1) dups.add(name);
+  }
+  return dups;
+}
+
+/** Returns `/<name>` when the place is uniquely and cleanly reachable by that path, else its atom ID. */
+function placeDisplayPath(place: Pick<Place, "id" | "name">, dupNames?: ReadonlySet<string>): string {
+  return isPathSegmentUsable(place.name) && !dupNames?.has(place.name) ? `/${place.name}` : place.id;
 }
 
 /** Joins a child name onto a parent display path; falls back to the child ID when the path cannot be parsed back. */
@@ -333,23 +346,37 @@ async function displayPathOf(
   if (!isPathSegmentUsable(atom.name)) {
     return atom.id;
   }
+  const formatAbsolute = async (joined: string): Promise<string> => {
+    if (!isPlaceScoped(asker)) return joined;
+    const places = await placesOf(tx, asker, a => isBannedAtom(bans, a));
+    const dupNames = duplicatePlaceNames(places);
+    if (asker.scope.exact === true) {
+      return dupNames.has(atom.name) ? atom.id : `/${atom.name}`;
+    }
+    const placeById = new Map(places.map(p => [p.id, p]));
+    const topPlace = atom.path.map(id => placeById.get(id)).find(p => p !== undefined);
+    if (topPlace === undefined || !isPathSegmentUsable(topPlace.name) || dupNames.has(topPlace.name)) {
+      return atom.id;
+    }
+    return joined;
+  };
   const names: string[] = [atom.name];
   for (let i = atom.path.length - 2; i >= 0; i--) {
     const ancId = atom.path[i]!;
     if (ownDir !== null && ancId === ownDir.id) {
       if (ownReadable) return names.join("/");
-      return `/${names.join("/")}`;
+      return await formatAbsolute(`/${names.join("/")}`);
     }
     const anc = await readableForFileMcp(tx, asker, ancId, bans);
     if (anc === null) {
-      return `/${names.join("/")}`;
+      return await formatAbsolute(`/${names.join("/")}`);
     }
     if (!isPathSegmentUsable(anc.name)) {
       return atom.id;
     }
     names.unshift(anc.name);
   }
-  return `/${names.join("/")}`;
+  return await formatAbsolute(`/${names.join("/")}`);
 }
 
 function assertOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): void {
@@ -855,6 +882,7 @@ export async function handleTree(
           return { error: "permission.denied" as const, permission: "atom.list" };
         }
         const places = await placesOf(tx, asker, atom => isBannedAtom(bans, atom));
+        const dupNames = duplicatePlaceNames(places);
         const topIds = new Set(places.map(p => p.id));
         const scan = await tx.scanPlacesAs(
           asker.user,
@@ -877,7 +905,7 @@ export async function handleTree(
         for (const place of scan.places) {
           const isTop = topIds.has(place.id);
           const nodePath = isTop
-            ? placeDisplayPath(place)
+            ? placeDisplayPath(place, dupNames)
             : childDisplayPath(pathById.get(place.parent_id!) ?? "", place);
           pathById.set(place.id, nodePath);
           nodes.push({
@@ -1046,6 +1074,7 @@ export async function handleGrep(
     const placeIdByAtom = new Map<Id, Id>();
 
     if (multiPlaces !== null) {
+      const dupNames = duplicatePlaceNames(multiPlaces);
       const topIds = new Set(multiPlaces.map(p => p.id));
       const scan = await tx.scanPlacesAs(
         asker.user,
@@ -1069,7 +1098,7 @@ export async function handleGrep(
         if (isTop) scannedTopIds.add(place.id);
         placeIdByAtom.set(place.id, ownerPlaceId);
         const nodePath = isTop
-          ? placeDisplayPath(place)
+          ? placeDisplayPath(place, dupNames)
           : childDisplayPath(pathById.get(place.parent_id!) ?? "", place);
         pathById.set(place.id, nodePath);
         if (await isFileType(place.type)) {

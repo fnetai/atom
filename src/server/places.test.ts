@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { AtomError, type Id } from "../../contract/model";
 import { recordAsker, type Asker } from "./asker";
 import { tryMoveAtomToBin } from "./bin";
-import { fromItsPlace, paginatePlaces, placeItemOf, placesOf } from "./places";
+import { fromItsPlace, paginatePlaces, placeItemOf, placesOf, placesOnPaths } from "./places";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 
@@ -167,6 +167,16 @@ test("placesOf handles single, two, nested, deleted, bin, unreadable, banned, du
       expect(fromItsPlace(dup2Atom, placeSet)).toMatchObject({ id: ids.dup2, parent_id: ids.childInB, path: [ids.topB, ids.childInB, ids.dup2] });
       // Reachable atom below no readable place: parent_id null, path [self]
       expect(fromItsPlace(dup1Atom, placeSet)).toMatchObject({ id: ids.dup1, parent_id: null, path: [ids.dup1] });
+
+      // exact: true always clips to parent_id null and path [self], even when an ancestor is also granted
+      const exactSet = new Set([ids.topB, ids.dup2]);
+      expect(fromItsPlace(dup2Atom, exactSet, true)).toMatchObject({ id: ids.dup2, parent_id: null, path: [ids.dup2] });
+
+      // placesOnPaths inspects only the scope.atoms entries along the supplied paths (and returns empty for exact: true)
+      const onPath = await placesOnPaths(tx, makeAsker(ids.alice, [ids.topA, ids.topB, ids.dup1]), [dup2Atom.path]);
+      expect([...onPath]).toEqual([ids.topB]);
+      const onExact = await placesOnPaths(tx, makeAsker(ids.alice, [ids.topB, ids.dup2], { exact: true }), [dup2Atom.path]);
+      expect([...onExact]).toEqual([]);
 
       // paginatePlaces over duplicate names and invalid cursor
       const p1 = paginatePlaces(dups, { limit: 1 });
