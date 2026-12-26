@@ -1198,6 +1198,7 @@ describe("opening-owner exhaustive order check", () => {
     const walks = 2_000;
     const stepsPerWalk = 25;
     let totalSteps = 0;
+    let cancelWhileHidden = 0;
 
     for (let w = 0; w < walks; w++) {
       const sim = makeSim([
@@ -1208,8 +1209,28 @@ describe("opening-owner exhaustive order check", () => {
         const evs = candidateEvents(sim);
         if (sim.state.signedIn) {
           evs.push({ type: "request-reopen", atomId: B, appId: APP2 });
+          // Bias the walk toward drawing frames, entering `reopen` wait, and cancelling mid-wait
+          // so `cancel` while a drawn frame is hidden runs frequently.
+          if (sim.state.drawn === null && sim.state.current === null && sim.state.showingContent && sim.state.chosenAtomId !== null) {
+            for (let k = 0; k < 4; k++) evs.push({ type: "request-walk", atomId: sim.state.chosenAtomId, immediate: true });
+          }
+          if (sim.state.drawn !== null && sim.state.current === null) {
+            for (let k = 0; k < 6; k++) {
+              evs.push({ type: "request-reopen", atomId: sim.state.drawn.atomId, appId: APP2 });
+              evs.push({ type: "request-reopen", atomId: B, appId: APP2 });
+            }
+          }
+          if (sim.state.waitTimerSeq !== null) {
+            for (let k = 0; k < 8; k++) evs.push({ type: "wait-timer-fired", seq: sim.state.waitTimerSeq });
+          }
+          if (sim.state.drawn !== null && sim.frameHidden) {
+            for (let k = 0; k < 10; k++) evs.push({ type: "cancel" });
+          }
         }
         const ev = evs[Math.floor(nextRand() * evs.length)]!;
+        if (ev.type === "cancel" && sim.state.drawn !== null && sim.frameHidden) {
+          cancelWhileHidden++;
+        }
         // For random-walk visibility checking we run `reduceOpening` directly with our mirrored
         // `frameHidden` state so cross-atom `reopen(B)` orders do not trip the single-file BFS tracker.
         const { state, effects } = reduceOpening(sim.state, ev);
@@ -1269,6 +1290,7 @@ describe("opening-owner exhaustive order check", () => {
       }
     }
 
+    expect(cancelWhileHidden).toBeGreaterThanOrEqual(50);
     expect(totalSteps).toBe(walks * stepsPerWalk);
   });
 });

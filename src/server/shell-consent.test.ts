@@ -2527,4 +2527,115 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
     }
   }, 60_000);
+
+  test("UX11: queued reopen hooks from a left step never run on Back after a 503 atoms-store load", async () => {
+    const appId = await publishOutsideApp("@cs", "stale-queue-316", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "StaleQueue316", type: "atom.folder" } })).body.id as Id;
+    const note = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "note.md", type: "atom.file.markdown", text: "# NOTE" } })).body.id as Id;
+    const uDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "u-doc.md", type: "atom.file.markdown", text: "# UDOC" } })).body.id as Id;
+
+    const built = await shellOf();
+    const dec = new TextDecoder();
+    let storeChunk = "";
+    for (const [name, entry] of built.files.entries()) {
+      if (!name.endsWith(".js")) continue;
+      const body = typeof entry === "string" ? entry : entry instanceof Uint8Array ? dec.decode(entry) : dec.decode((entry as { body: Uint8Array }).body);
+      if (body.includes("onClearStepApp") && !body.includes("That app is no longer available")) {
+        storeChunk = `/${name}`;
+        break;
+      }
+    }
+    expect(storeChunk.endsWith(".js")).toBe(true);
+
+    let failStore = false;
+    let storeFailed = false;
+    let appsAnsweredGone = false;
+    const targetOrigin = origin!;
+    const targetHost = new URL(targetOrigin).host;
+    const proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (failStore && u.pathname === storeChunk) {
+          storeFailed = true;
+          return new Response("unavailable", { status: 503, headers: { "content-type": "text/plain" } });
+        }
+        const headers = new Headers(req.headers);
+        headers.set("host", targetHost);
+        if (headers.has("origin")) headers.set("origin", targetOrigin);
+        if (headers.has("referer")) headers.set("referer", headers.get("referer")!.replace(u.origin, targetOrigin));
+        headers.delete("accept-encoding");
+        const upstream = await fetch(`${targetOrigin}${u.pathname}${u.search}`, {
+          method: req.method,
+          headers,
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer(),
+          redirect: "manual",
+        });
+        const resHeaders = new Headers(upstream.headers);
+        resHeaders.delete("content-encoding");
+        resHeaders.delete("content-length");
+        if (failStore && u.pathname === "/api/v1/apps" && u.searchParams.get("for") === uDoc) {
+          const data = (await upstream.json()) as { apps: Array<{ id: string }> };
+          appsAnsweredGone = true;
+          return new Response(JSON.stringify({ ...data, apps: data.apps.filter(a => a.id !== appId) }), { status: upstream.status, headers: resHeaders });
+        }
+        return new Response(upstream.body, { status: upstream.status, headers: resHeaders });
+      },
+    });
+    const proxyOrigin = `http://127.0.0.1:${proxy.port}`;
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Network.enable");
+      await p.send("Network.setCacheDisabled", { cacheDisabled: true });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await p.go(proxyOrigin);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sign-in"))`), Boolean, 5000, "sign-in screen on proxy");
+      await showPasswordSignIn(p);
+      await p.evaluate(`(() => {
+        const set = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); };
+        set(document.querySelector('input[autocomplete="username"]'), ${JSON.stringify(ADMIN.name)});
+        set(document.querySelector('input[type="password"]'), ${JSON.stringify(ADMIN.password)});
+        document.querySelector("form").requestSubmit();
+      })()`);
+      await waitFor(() => p.evaluate<boolean>(`!document.querySelector(".sign-in") && Boolean(document.querySelector(".shell"))`), Boolean, 5000, "signed in on proxy");
+
+      // History: /atoms/<folder> { chosen: note.md, open: true }, then app step for u-doc.md (app gone).
+      await p.go(`${proxyOrigin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".explorer-title"))`), Boolean, 5000, "folder opened");
+      await p.evaluate(`(() => {
+        history.replaceState({ pos: 1, chosen: ${JSON.stringify(note)}, open: true }, "", "/atoms/${folder}");
+        history.pushState({ pos: 2, app: ${JSON.stringify(appId)}, chosen: ${JSON.stringify(uDoc)} }, "", "/atoms/${uDoc}");
+      })()`);
+      expect(await p.evaluate<string>(`history.state?.app ?? ""`)).toBe(appId);
+
+      // Reload u-doc's app step while atoms-store returns 503; /apps?for=u-doc answers gone and queues hooks.
+      failStore = true;
+      await p.reload();
+      await waitFor(() => Promise.resolve(storeFailed && appsAnsweredGone), Boolean, 6000, "503 store chunk and gone /apps?for=u-doc");
+      await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Try again"))`), Boolean, 5000, "Try again shown");
+
+      // Go Back to note.md's step, allow atoms-store to load, then press Try again.
+      await p.evaluate(`history.back()`);
+      await waitFor(() => p.evaluate<boolean>(`history.state?.chosen === ${JSON.stringify(note)}`), Boolean, 4000, "Back landed on note.md step");
+      failStore = false;
+      await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Try again")?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 6000, "note.md frame opened after Try again");
+
+      const res = await p.evaluate<{ chosen: unknown; banner: string | null; text: string }>(`({
+        chosen: history.state?.chosen ?? null,
+        banner: document.querySelector(".banner.info")?.textContent ?? null,
+        text: document.body.innerText,
+      })`);
+      expect(res.chosen).toBe(note);
+      expect(res.banner).toBeNull();
+      expect(res.text).toContain("note.md");
+      expect(res.text).not.toContain("u-doc.md");
+    } finally {
+      await p.close();
+      proxy.stop(true);
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
 });

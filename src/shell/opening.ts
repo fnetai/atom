@@ -77,7 +77,7 @@ let ownerState = initialOpeningState();
 let restTimer: ReturnType<typeof setTimeout> | null = null;
 let waitTimer: ReturnType<typeof setTimeout> | null = null;
 let storeHooks: OpeningStoreHooks | null = null;
-let queuedHookCalls: Array<(hooks: OpeningStoreHooks) => void> = [];
+let queuedHookCalls: Array<{ call: (hooks: OpeningStoreHooks) => void; still?: () => boolean }> = [];
 const seqMeta = new Map<number, SeqMeta>();
 const atomById = new Map<string, AtomSeen>();
 const appById = new Map<string, App>();
@@ -85,20 +85,26 @@ const pendingKeeps = new Map<string, Set<PendingKeep>>();
 const appsByType = new Map<string, App[]>();
 const appsByTypeInFlight = new Map<string, Promise<App[]>>();
 
-function runHook(call: (hooks: OpeningStoreHooks) => void): void {
-  if (storeHooks !== null) call(storeHooks);
-  else queuedHookCalls.push(call);
+function runHook(call: (hooks: OpeningStoreHooks) => void, still?: () => boolean): void {
+  if (storeHooks !== null) {
+    if (still === undefined || still()) call(storeHooks);
+  } else {
+    queuedHookCalls.push({ call, still });
+  }
 }
 
 export function registerOpeningStoreHooks(hooks: OpeningStoreHooks): void {
   storeHooks = hooks;
   const queued = queuedHookCalls;
   queuedHookCalls = [];
-  for (const call of queued) call(hooks);
+  for (const entry of queued) {
+    if (entry.still === undefined || entry.still()) entry.call(hooks);
+  }
 }
 /** UX11: the atom currently showing a waiting sign over a drawn standalone frame. */
 export const openingWaitingAtom = signal<AtomSeen | null>(null);
 export let reopenAskedAtom: AtomSeen | null = null;
+let reopenAskedStill: (() => boolean) | undefined;
 
 function clearAppsTypeCache(): void { appsByType.clear(); appsByTypeInFlight.clear(); }
 
@@ -308,6 +314,7 @@ function executeEffect(eff: OpeningEffect): void {
       changedWhileReading.value = null;
       openingWaitingAtom.value = null;
       reopenAskedAtom = null;
+      reopenAskedStill = undefined;
       markFrameInteracted(false);
       opened.value = {
         app, atom, back: meta.back ?? backLabelFor(atom, app, false), frame: eff.frame, token: meta.reply.token,
@@ -343,21 +350,23 @@ function executeEffect(eff: OpeningEffect): void {
         const notDrawn = ownerState.drawn === null || ownerState.drawn.atomId !== meta.atom.id;
         if (eff.outcome === "failed" && eff.message !== undefined) {
           const message = eff.message;
-          runHook(h => h.onReopenFailed(message));
+          runHook(h => h.onReopenFailed(message), meta.still);
         }
         if (eff.outcome === "asked") {
           reopenAskedAtom = meta.atom;
+          reopenAskedStill = meta.still;
         } else if (eff.outcome === "no-app" || eff.outcome === "failed") {
           reopenAskedAtom = null;
-          runHook(h => h.onClearStepApp());
+          reopenAskedStill = undefined;
+          runHook(h => h.onClearStepApp(), meta.still);
           if (eff.outcome === "no-app") {
             const name = appById.get(meta.app?.id ?? "")?.name ?? meta.app?.name;
             const text = name ? appGone(asWords(name)) : "That app is no longer available.";
-            runHook(h => h.onReopenNotice(text));
+            runHook(h => h.onReopenNotice(text), meta.still);
           }
           if (notDrawn) {
             const atom = meta.atom;
-            runHook(h => h.onFallbackOpen(atom));
+            runHook(h => h.onFallbackOpen(atom), meta.still);
           }
         }
         return;
@@ -369,6 +378,7 @@ function executeEffect(eff: OpeningEffect): void {
           // Clear `asking` before navigating so address.ts knows Allow succeeded rather than the user leaving.
           asking.value = null;
           reopenAskedAtom = null;
+          reopenAskedStill = undefined;
           if (meta.app && opened.value?.app.id === meta.app.id && opened.value.atom.id === meta.atom.id) {
             way.value = wayTo(meta.atom);
             go(here(), { app: meta.app.id }, true, null, meta.scroll);
@@ -419,18 +429,21 @@ export const chooseOpeningAtom = (atomId: string | null) => dispatch({ type: "ch
 export const notifyOpeningFrameInteracted = () => dispatch({ type: "frame-interacted" });
 export const refuseOpening = () => {
   const asked = reopenAskedAtom;
+  const askedStill = reopenAskedStill;
   reopenAskedAtom = null;
+  reopenAskedStill = undefined;
   dispatch({ type: "refuse" });
   if (asked !== null) {
-    runHook(h => h.onClearStepApp());
+    runHook(h => h.onClearStepApp(), askedStill);
     const notDrawn = ownerState.drawn === null || ownerState.drawn.atomId !== asked.id;
     if (notDrawn && ownerState.current === null) {
-      runHook(h => h.onFallbackOpen(asked));
+      runHook(h => h.onFallbackOpen(asked), askedStill);
     }
   }
 };
 export const cancelOpenings = () => {
   reopenAskedAtom = null;
+  reopenAskedStill = undefined;
   queuedHookCalls = [];
   dispatch({ type: "cancel" });
 };
@@ -521,6 +534,7 @@ registerFrameHooks({ cancelOpenings, notifyDrawnClosed: () => dispatch({ type: "
 if (typeof window !== "undefined") window.addEventListener("pagehide", cancelOpenings);
 onSignOutClean(() => {
   reopenAskedAtom = null;
+  reopenAskedStill = undefined;
   openingWaitingAtom.value = null;
   queuedHookCalls = [];
   dispatch({ type: "sign-out" });
