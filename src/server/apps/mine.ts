@@ -5,6 +5,8 @@ import { AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { Kernel } from "../../kernel/kernel";
 import type { Asker } from "../asker";
 import type { AskerOf } from "../atoms";
+import { readable } from "../atoms";
+import { everyOne, TOKEN } from "../store/folders";
 import { bodyOf, changing, type Guard, OTHER_BODY_LIMIT } from "../changes";
 import { answer, type Handler } from "../serve";
 import { CHOICE, CONSENT, choose, records, takeBack } from "./consent";
@@ -93,12 +95,26 @@ export function forgetMine(at: Mine): Handler {
       }
       const found = await entryAppMarks(tx, params.id!);
       if (found === null || found.marks.length === 0) throw new AtomError("atom.not_found");
+      const allMarkIds = found.marks.map(m => m.id);
+      const canReadEntry = (await readable(tx, asker, found.entry)) !== null;
+      if (!canReadEntry) {
+        const choiceIds = new Set<Id>([found.entry.id, ...allMarkIds]);
+        const markSet = new Set<Id>(allMarkIds);
+        const hasRecord = (await records(tx, asker.user)).some(
+          atom =>
+            typeof atom.doc.app === "string" &&
+            (atom.type === CHOICE ? choiceIds.has(atom.doc.app) : atom.type === CONSENT && markSet.has(atom.doc.app)),
+        );
+        const hasToken =
+          hasRecord ||
+          (await everyOne(tx, "tokens", asker.user, TOKEN)).some(tok => typeof tok.doc.app === "string" && markSet.has(tok.doc.app));
+        if (!hasRecord && !hasToken) throw new AtomError("atom.not_found");
+      }
       const active = await appsOfEntry(tx, found.entry.id, manifest);
       const builtinIds = new Set<Id>();
       for (const app of active) {
         if (await isShippedBuiltin(tx, app, manifest)) builtinIds.add(app.mark.id);
       }
-      const allMarkIds = found.marks.map(m => m.id);
       await takeBack(tx, asker.user, found.entry.id, allMarkIds);
       const outsideMarkIds = allMarkIds.filter(id => !builtinIds.has(id));
       const builtinMarkIds = allMarkIds.filter(id => builtinIds.has(id));

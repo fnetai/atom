@@ -7,6 +7,7 @@ import type { Id } from "../../contract/model";
 import { appGone, VIEW_GONE } from "../shell/words";
 import { writingAs } from "./asker";
 import { archive } from "./registry/files/testing";
+import { choose } from "./apps/consent";
 import { keepFrameConsent, OPEN_MS, parseFrameUrl } from "./apps/tokens";
 import { digestOf } from "./secrets";
 import type { Log } from "./serve";
@@ -350,6 +351,25 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     expect((await apiReq("GET", `/api/v1/atoms/${doc}`, { bearer: o2.body.token })).status).toBe(401);
     expect((await apiReq("GET", `/api/v1/atoms/${doc}`, { bearer: o2.body.token, origin: "null" })).status).toBe(403);
     expect((await apiReq("GET", o2.body.frame, { cookie: adminCookie })).status).toBe(404);
+
+    // 12c. DELETE /api/v1/me/apps/<entryId> returns 404 when caller cannot read the entry and has no choice, consent, or token of it.
+    const sentPriv = archive([{ path: `package/${ENTRY}`, content: MODULE }]);
+    expect((await adminAsk("PUT", `/api/v1/registry/@cs/priv-entry/files/${sentPriv.digest}`, undefined, sentPriv.bytes)).status).toBeLessThan(202);
+    expect((await adminAsk("PUT", "/api/v1/registry/@cs/priv-entry/1.0.0", { kind: "fnet.flow", doc: { app: { entry: ENTRY, opens: ["atom"], asks: ["atom.get"] } }, files: { build: sentPriv.digest } })).status).toBe(201);
+    expect((await adminAsk("PUT", "/api/v1/registry/@cs/priv-entry/1.0.0/app", { app: true, opens: ["atom"], grants: ["atom.get"], current: ADMIN.password })).status).toBe(200);
+    const privApp = ((await adminAsk("GET", "/api/v1/apps")).body.apps as Array<{ id: Id; entry: Id; scope: string; name: string }>).find(a => a.scope === "@cs" && a.name === "priv-entry")!;
+    const bobUser = { name: "bob-404@atom.test", password: "bob's own 404 test password" };
+    const bobId = (await adminAsk("POST", "/api/v1/atoms", { parent_id: usersRoot, doc: { name: bobUser.name, type: "atom.user" } })).body.id as Id;
+    expect((await adminAsk("PUT", `/api/v1/users/${bobId}/password`, { password: bobUser.password, current: ADMIN.password })).status).toBe(200);
+    const bobSess = await signInSession(bobUser);
+    const bobAsk = (method: string, path: string, body?: unknown) =>
+      apiReq(method, path, { cookie: bobSess.cookie, guard: method === "GET" ? undefined : bobSess.guard, body });
+    expect((await bobAsk("GET", `/api/v1/atoms/${privApp.entry}`)).status).toBe(404);
+    expect((await bobAsk("DELETE", `/api/v1/me/apps/${privApp.entry}`)).status).toBe(404);
+    await writingAs(atom!.kernel, { how: "session", user: bobId, kind: "person" } as any, tx => choose(tx, bobId, privApp.entry, ["atom"]));
+    // Even without read permission on the entry, Bob can still take back his own choice (200), and then gets 404 once nothing remains.
+    expect((await bobAsk("DELETE", `/api/v1/me/apps/${privApp.entry}`)).status).toBe(200);
+    expect((await bobAsk("DELETE", `/api/v1/me/apps/${privApp.entry}`)).status).toBe(404);
 
     // 13. (C) keepFrameConsent refuses an expired token (tokenEndedAt check) and writes NO consent.
     const expApp = await publishOutsideApp("@cs", "exp-keep", "1.0.0", ["atom.get"]);
