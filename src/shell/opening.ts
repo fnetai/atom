@@ -17,6 +17,13 @@ import { asWords } from "./wording";
 import { appGone, said, VIEW_GONE } from "./words";
 
 let openSeq = 0;
+let activeOpenInAtomId: string | null = null;
+let activeOpenInSeq = 0;
+
+/** True while an explicit `openIn` request is currently in flight for `atomId`. */
+export function isOpenInActive(atomId: string): boolean {
+  return activeOpenInAtomId === atomId;
+}
 const KEEP_WAIT_MS = 3_000;
 interface PendingKeep {
   frame: string;
@@ -103,6 +110,9 @@ export async function resolveAppsForAtom(atom: AtomSeen): Promise<App[]> {
 
 /** Invalidates any in-flight `/open` requests (sign-out, leaving the place, Close, or a newer open). */
 export function cancelOpenings(): void {
+  activeOpenInAtomId = null;
+  activeOpenInSeq = 0;
+  atomsStoreHooks.clearDeferredWalk?.();
   openSeq++;
 }
 
@@ -146,8 +156,13 @@ export async function openIn(app: App, atom: AtomSeen, consent?: string, mode: O
   const who = me.value?.id ?? null;
   if (who === null) return { kind: "replaced" };
   // UX11: cancel any pending Explorer walk debounce so it cannot bump openSeq and swallow this explicit opening.
+  if (activeOpenInAtomId !== null && activeOpenInAtomId !== atom.id) {
+    atomsStoreHooks.clearDeferredWalk?.();
+  }
   atomsStoreHooks.cancelScheduledWalk?.();
   const seq = ++openSeq;
+  activeOpenInAtomId = atom.id;
+  activeOpenInSeq = seq;
   // Where the list it was pressed in was scrolled, before the app is drawn over it (UX5).
   const scroll = scrolled();
   const list = way.value.at(-1);
@@ -159,11 +174,29 @@ export async function openIn(app: App, atom: AtomSeen, consent?: string, mode: O
         : app.builtin === true
           ? "Info"
           : nameOf(atom);
-  const res = await openCore(app, atom, back, seq, consent, mode, false);
-  if (seq !== openSeq || me.value?.id !== who) return { kind: "replaced" };
-  if ("error" in res) return { kind: "failed", message: res.error };
-  if ("unconsented" in res) return { kind: "asked" };
-  if ("stale" in res) return { kind: "replaced" };
+  let res: Awaited<ReturnType<typeof openCore>>;
+  try {
+    res = await openCore(app, atom, back, seq, consent, mode, false);
+  } finally {
+    if (activeOpenInSeq === seq) activeOpenInAtomId = null;
+  }
+  if (seq !== openSeq || me.value?.id !== who) {
+    if (me.value?.id === who && activeOpenInAtomId === null) atomsStoreHooks.onOpenInSettled?.(atom.id, false);
+    return { kind: "replaced" };
+  }
+  if ("error" in res) {
+    atomsStoreHooks.onOpenInSettled?.(atom.id, false);
+    return { kind: "failed", message: res.error };
+  }
+  if ("unconsented" in res) {
+    atomsStoreHooks.onOpenInSettled?.(atom.id, false);
+    return { kind: "asked" };
+  }
+  if ("stale" in res) {
+    atomsStoreHooks.onOpenInSettled?.(atom.id, false);
+    return { kind: "replaced" };
+  }
+  atomsStoreHooks.onOpenInSettled?.(atom.id, true);
   if (opened.value !== null && opened.value.app.id === app.id && opened.value.atom.id === atom.id) {
     way.value = wayTo(atom);
     go(here(), { app: app.id }, true, null, scroll);

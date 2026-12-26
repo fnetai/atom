@@ -1366,4 +1366,72 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
     }
   }, 60_000);
+
+  test("Chrome: UX11 phone tap on unconsented button at first draw and desktop same-row click 100 ms after Open both open Consent", async () => {
+    const typesRoot = (await atom!.kernel.byUrn("types"))!.id;
+    expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRoot, doc: { name: "cs.phonefast", type: "atom.type" } })).status).toBe(201);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "PhoneFast", type: "atom.folder" } })).body.id as Id;
+    const unconsented = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "phone-fast-doc", type: "cs.phonefast" } })).body.id as Id;
+    const appId = await publishOutsideApp("@cs", "phone-fast-app", "1.0.0", ["atom.get"], ["atom.get"], ["cs.phonefast"]);
+    const p5 = await openChrome(chrome!);
+    try {
+      // 1. Phone (390x844): press .explorer-unconsented button in the exact MutationObserver turn it renders.
+      await p5.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+      await browserSignIn(p5, ADMIN);
+      await p5.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${unconsented}"]'))`), Boolean, 5000, "phone-fast-doc listed on phone");
+      await p5.evaluate(`document.querySelector('[data-live-id="${unconsented}"]')?.click()`);
+      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "initial unconsented notice on phone");
+      await p5.evaluate(`history.back()`);
+      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${unconsented}"]'))`), Boolean, 5000, "returned to folder list on phone");
+
+      // Observe PhoneRead rendering and click the unconsented button synchronously inside MutationObserver.
+      await p5.evaluate(`(() => {
+        window.__obsDone = false;
+        const obs = new MutationObserver(() => {
+          const btn = document.querySelector('.explorer-unconsented button');
+          if (!window.__obsDone && btn) {
+            window.__obsDone = true;
+            obs.disconnect();
+            btn.click();
+          }
+        });
+        obs.observe(document.body, { childList: true, subtree: true });
+        document.querySelector('[data-live-id="${unconsented}"]')?.click();
+      })()`);
+      await waitFor(() => p5.evaluate<boolean>(`window.__obsDone === true && Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 5000, "consent sheet opened after instant phone tap");
+      expect(await p5.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`)).toBe(true);
+      await p5.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow")?.click()`);
+      await waitFor(() => p5.evaluate<boolean>(`!document.querySelector('dialog[open] .consent-title')`), Boolean, 4000, "consent sheet closed on phone");
+
+      // 2. Desktop (1280x800): delay POST /open 250 ms, press Open, click the same tree row 100 ms later -> Consent still opens!
+      await p5.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await p5.go(`${origin}/`);
+      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('.home-title'))`), Boolean, 5000, "home loaded before desktop Explorer check");
+      await p5.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${unconsented}"]'))`), Boolean, 5000, "phone-fast-doc in desktop tree");
+      await p5.evaluate(`document.querySelector('[data-tree-id="${unconsented}"]')?.click()`);
+      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "desktop unconsented notice visible");
+      await p5.evaluate(`(() => {
+        window.__origFastFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (init?.method === "POST" && url.includes("/api/v1/apps/${appId}/open")) {
+            await new Promise(resolve => setTimeout(resolve, 250));
+          }
+          return window.__origFastFetch(input, init);
+        };
+      })()`);
+      await p5.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
+      // timer-wait: click the same row 100 ms later while openIn's /open (250 ms) is still in flight
+      await Bun.sleep(100);
+      await p5.evaluate(`document.querySelector('[data-tree-id="${unconsented}"]')?.click()`);
+      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 5000, "consent sheet opened despite same-row click");
+      expect(await p5.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`)).toBe(true);
+    } finally {
+      await p5.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
 });

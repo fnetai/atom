@@ -15,7 +15,7 @@ import { isFolder, isProtectedFolder, kindLabelOf, readable } from "./kinds";
 import { computeWatch, focusViewTitle, onLiveNotice, scheduleRefresh, sentWatchedAtoms } from "./live";
 import { refreshWay } from "./live-sync";
 import { nameOf } from "./names";
-import { closeOpened, openEmbedded, resolveAppsForAtom } from "./opening";
+import { closeOpened, isOpenInActive, openEmbedded, resolveAppsForAtom } from "./opening";
 import { scrolled } from "./panes";
 import { atomsOrder, atomsView, setAtomsOrder, setAtomsView, showSystemAtoms, type AtomsOrder, type AtomsViewMode } from "./prefs";
 import {
@@ -162,6 +162,7 @@ let pendingReadReloadAtom: AtomSeen | null = null;
 let lastReadSwap: { atomId: string; at: number } | null = null;
 let walkSeq = 0;
 let walkTarget: { id: string; mode: OpenMode; explicit: boolean } | null = null;
+let deferredWalkAtom: { atom: AtomSeen; immediate: boolean } | null = null;
 let lastOpenedEditAtomId: string | null = null;
 
 function bumpFolders(): void {
@@ -240,6 +241,7 @@ export function resetAtomsStore(): void {
   storeGen++;
   walkSeq++;
   walkTarget = null;
+  deferredWalkAtom = null;
   clearWalkTimers();
   lastReadSwap = null;
   if (draftsTimer !== null) {
@@ -1147,12 +1149,7 @@ export async function openContentMode(atom: AtomSeen, mode: OpenMode, explicitAp
     }
     walkWaitTimer = setTimeout(() => {
       walkWaitTimer = null;
-      if (
-        walkSeq === myWalk &&
-        storeGen === myStoreGen &&
-        opened.value?.atom.id !== atom.id &&
-        !(contentState.value.kind === "unconsented" && contentState.value.atom.id === atom.id)
-      ) {
+      if (walkSeq === myWalk && storeGen === myStoreGen && opened.value?.atom.id !== atom.id) {
         contentState.value = { kind: "waiting", atomId: atom.id };
       }
     }, 100);
@@ -1198,6 +1195,7 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
   wireFrameInteractionListener();
 
   if (isFolder(atom) || isProtectedFolder(atom, way.value.at(-1))) {
+    deferredWalkAtom = null;
     clearWalkTimers();
     walkSeq++;
     walkTarget = null;
@@ -1207,6 +1205,7 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
     return;
   }
   if (!readable(atom)) {
+    deferredWalkAtom = null;
     clearWalkTimers();
     walkSeq++;
     walkTarget = null;
@@ -1217,9 +1216,19 @@ export function scheduleExplorerContent(atom: AtomSeen, immediate: boolean): voi
   }
   const pending = pendingOpenMode.value;
   if (pending !== null && pending.id === atom.id) {
+    deferredWalkAtom = null;
     pendingOpenMode.value = null;
     if (pending.mode === "edit") requestFocusEditFrame(atom.id);
     void openContentMode(atom, pending.mode, undefined, undefined, pending.caret);
+    return;
+  }
+  if (deferredWalkAtom !== null && deferredWalkAtom.atom.id !== atom.id) {
+    deferredWalkAtom = null;
+  }
+  if (isOpenInActive(atom.id)) {
+    if (deferredWalkAtom === null || deferredWalkAtom.atom.id !== atom.id || immediate) {
+      deferredWalkAtom = { atom, immediate };
+    }
     return;
   }
   // Never let an automatic mount/effect or debounced read-open clobber an explicit in-flight
@@ -1410,6 +1419,24 @@ export function handleReadRevisionUpdate(freshAtom: AtomSeen, confirmedSelfChang
 // Wire lazy hooks from `live-sync-apps.ts` into `atoms-store.ts` without eager imports in Home (SH4).
 atomsStoreHooks.onReadRevision = freshAtom => handleReadRevisionUpdate(freshAtom, true);
 atomsStoreHooks.cancelScheduledWalk = cancelScheduledExplorerContent;
+atomsStoreHooks.clearDeferredWalk = () => {
+  deferredWalkAtom = null;
+};
+atomsStoreHooks.onOpenInSettled = (atomId, didOpen) => {
+  const held = deferredWalkAtom;
+  if (held === null || held.atom.id !== atomId) return;
+  deferredWalkAtom = null;
+  if (didOpen || chosenId.value !== atomId) return;
+  const cur = contentState.value;
+  const showingAtom =
+    (cur.kind === "app" && cur.atomId === atomId) ||
+    (cur.kind === "unconsented" && cur.atom.id === atomId) ||
+    (cur.kind === "failed" && cur.atom.id === atomId) ||
+    (cur.kind === "no-app" && cur.atom.id === atomId);
+  if (!showingAtom) {
+    scheduleExplorerContent(held.atom, held.immediate);
+  }
+};
 atomsStoreHooks.onEmbeddedGone = atom => {
   clearReadReloadTimer();
   const parentId = atom.parent_id ?? way.value.at(-1)?.id ?? null;
