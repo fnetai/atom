@@ -185,11 +185,11 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     expect(await page!.until(`document.querySelector(".address-tree") && !document.querySelector(".waiting")`)).toBe(true);
     expect(await page!.evaluate<string>("document.title")).toBe("alpha.localhost – avioos");
 
-    // Tree order: root `/`, then direct children sorted by name (`api`, `broken`, `withdrawn`, `zebra`, `ışık`), with `v1` nested under `api`.
+    // Tree order: root `/`, then direct children in H14 order (`api`, `broken`, `ışık`, `withdrawn`, `zebra`), with `v1` nested under `api`.
     const directChildren = await page!.evaluate<string[]>(
       `[...document.querySelectorAll(".address-tree > .address-item > .address-children > .address-item > .address-row .address-name")].map(el => el.textContent.trim())`,
     );
-    expect(directChildren).toEqual(["api", "broken", "withdrawn", "zebra", "ışık"]);
+    expect(directChildren).toEqual(["api", "broken", "ışık", "withdrawn", "zebra"]);
     const nestedUnderApi = await page!.evaluate<string[]>(
       `[...document.querySelectorAll(".address-tree > .address-item > .address-children > .address-item:first-child > .address-children > .address-item > .address-row .address-name")].map(el => el.textContent.trim())`,
     );

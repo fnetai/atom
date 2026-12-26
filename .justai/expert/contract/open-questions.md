@@ -9,14 +9,12 @@ summary: |
   What is not decided about Atom yet: the shape of an id, who made the
   seed atoms, a history of an atom, what happens to what names a removed atom, what the time of
   an answer tells, making another's folder hard to remove, who may change a role, being shut
-  out by another, a flood of passkey challenges, the order names are listed in, and later parts of search (search by
+  out by another, a flood of passkey challenges, names in the order of a person's language, and later parts of search (search by
   name is built in `the-shell-screens.md`, content search over `search: true` paths is built in `the-search.md`, and seed upgrades and changed seed atoms are built in
   `the-seed-upgrades.md`). What Atom asks of a flow it runs
   is built (`the-flows-atom-runs.md`); what is still open of it is said there.
 
 queries:
-  - "In what order does Atom list names?"
-  - "alphabetical order"
   - "collation"
   # Questions
   - "Can a flood of passkey challenges lock people out?"
@@ -58,7 +56,7 @@ Not decided. Each is settled in this folder, as rules, before code is written fo
 | Who may change a role? | A grant gives no more than its maker holds on the atom of its list (W16), when it is made. A role is an atom too: whoever may edit a role (which only an administrator can hand out, roles being in `system`) can add a permission to it after it was granted, and every grant of that role then gives it. Whether a role should be changed only by the administrators, or a change of a role asked of every list that names it, is not decided. |
 | Shut out by another | A44 keeps a user from removing its own last way to sign in alone, and an administrator from changing the settings or removing a provider so that it keeps none. Another administrator can still do it to them: remove their last passkey or link, or the provider of it, while that is the only way on. Answered in `the-owner.md` (OW9): `avioos recover` from the machine gives an administrator a new way, turns that way on if `settings/sign-in` had it off, shows every other way that still signs in with 60-second removals, and writes an `atom.recovery` mark every administrator sees (with "This wasn't me" revoking the recovery-made way from any pre-existing way). A55's `AVIOOS_RECOVER` stays for stores outside a profile. |
 | Can a flood of challenges hold out passkeys? | A challenge to sign in is kept until it is answered or five minutes pass; at most ten of one address and ten thousand in all wait (A18). Many addresses asking at once push out the challenges of others, and passwords still sign in. A challenge that Atom keeps nothing of until it is answered (signed with the key, its single use kept only for what is answered) would end that; it is not decided. |
-| In what order are names listed? | By the name as it is written, by its code points (`Zebra` before `apple`, `İş` after `Tarifler`). A person expects the order of their language; sorting a page in the browser breaks paging by name (W7). Collation in the kernel, per language or by Unicode's default order, is open (`the-shell-for-people.md`, What it is not). |
+| Are names listed in the order of a person's language? | Not yet: H14 (`the-hierarchy.md`) is one order for everybody. |
 | Search | By name: built in `the-shell-screens.md` (SC8 to SC13). Over what atoms hold (fields a type marks `search: true`): built in `the-search.md` (SR1 to SR12). Still open: relevance ranking over what the asker may see alone, embeddings/search by meaning, CJK/Thai word segmentation, and searching in another person's Atom. |
 | Should a user be able to make `system: true` atoms in their own directory? | The seed's `role/owner` holds `system.create`, so a user may make `system: true` atoms in their own directory; whether it should is open (found reading `the-shell-changes-atoms.md`). Two questions found with it are answered in A49 (`who-is-asking.md`): a user's own grant in their directory is the administrators' alone to change, and a directory is named for a user only where its grant list holds that user's own grant as owner (asked when it is named; the administrators keep A51's reach). |
 | Who is the creator of the seed atoms? | The old tool sets `created_by` to root after loading. |

@@ -266,7 +266,7 @@ export function openFires(at: FiringAt): Fires {
         // TR13: a store without them fires nothing, and nothing is said of it.
         if (root === null || firings === null) return null;
         const next = new Map<Id, Pick<ByTime, "every" | "at">>();
-        // TR11: the first 1,000 in the order of their names, each read by its name: a page of atoms ends where it is long (H19), and a trigger's params may be.
+        // TR11: the first 1,000 by the bytes of their names, each read by its name: a page of atoms ends where it is long (H19), and a trigger's params may be.
         for (const name of await tx.namesOfChildren(root.id, TRIGGERS_AT_MOST)) {
           const atom = await tx.child(root.id, name);
           const says = atom !== null && (await isTrigger(tx, atom.type)) ? saidOf(atom.doc) : null;

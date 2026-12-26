@@ -43,7 +43,7 @@ export function firing(kernel: Kernel, askerOf: AskerOf, now: () => number, long
       const trigger = await readable(tx, asker, await tx.get(params.id!));
       if (root === null || trigger === null || trigger.parent_id !== root.id || !(await isTrigger(tx, trigger.type))) throw new AtomError("atom.not_found");
       const says = saidOf(trigger.doc);
-      // TR11: past the first 1,000 in the order of their names, a trigger fires nothing.
+      // TR11: past the first 1,000 by the bytes of their names, a trigger fires nothing.
       const first = await tx.namesOfChildren(root.id, TRIGGERS_AT_MOST);
       const read = first.length < TRIGGERS_AT_MOST || first.includes(trigger.name);
       // TR23: a trigger by a change has no time.

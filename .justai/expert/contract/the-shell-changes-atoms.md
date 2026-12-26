@@ -156,7 +156,7 @@ a phone, a folder                    a row / inspector menu            a sheet
 | Editing fields | The inspector shows fields (UX17); editing them is a part of its own, with the types (`the-types.md`). |
 | Changing System | No request changes the seed's folders (W17); an administrator changes what may be changed below them over the API (MK1). |
 | Sharing | Who may see and change an atom (`Share…`, `"Shared with"`, grant lists, W16) is a part of its own and intentionally omitted from menus. |
-| A person's order of names | Rows come in the API's order, by bytes (H14): `New folder 10` before `New folder 2`, `Work` before `apple notes`. An order by a person's language, numbers as numbers, is a question for the kernel role (`open-questions.md`). |
+| A language-specific order of names | Rows come in H14's natural, case- and accent-folded order (`drafts` before `Work`, `New folder 2` before `New folder 10`). Per-language collation remains open (`open-questions.md`). |
 | One request for several permissions | Resolving an atom's actions asks `can` up to four times (`atom.edit`, `atom.delete`, `atom.share`, and `atom.create` on its parent for `Duplicate`); one request for several permissions, or P19's second permission on a list, is a question for the API. |
 
 ## What other rules say

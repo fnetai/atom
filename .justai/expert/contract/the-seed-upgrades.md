@@ -131,6 +131,6 @@ answers it.
 - `the-snapshot.md`: the seed and its loading (S1 to S5)
 - `who-is-asking.md`: A44 (ways of signing in), A45 (the fingerprint), A49 (a directory put away), A52 (the seed at start)
 - `permissions.md`: P12, P17, P18; `the-api.md`: W14, W17, W18; `the-types.md`: T11 (what a request cannot remove)
-- `the-store-and-its-upgrades.md`: the store's own upgrades (ST1 to ST18; ST4, ST5, ST11)
+- `the-store-and-its-upgrades.md`: the store's own upgrades (ST1 to ST19; ST4, ST5, ST11)
 - `the-files.md`: FL10 (`user.prefs` built at revision 15; `atom.file*` built at revision 16 / format 12; `registry/avioos` built at revision 17 / format 13, `SU3`/`SU4`/`SU8`)
 - `open-questions.md`: what this answers

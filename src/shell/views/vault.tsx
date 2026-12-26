@@ -6,6 +6,7 @@
 
 import type { RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { compareNames } from "../../shared/sort-key";
 import { again, canGoBackTo, go, replacePath, syncDocumentTitle, up } from "../address";
 import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
@@ -64,8 +65,8 @@ type VaultSheet =
   | { kind: "deleteVersion"; secret: VaultSecret; version: number; only: boolean }
   | { kind: "reveal"; secret: VaultSecret; version: number; mode: "show" | "copy" };
 
-/** Code-point order matching the store's own ordering of names. */
-const byName = (a: VaultSecret, b: VaultSecret): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+/** Natural, case- and accent-folded name order matching the store (H14). */
+const byName = (a: VaultSecret, b: VaultSecret): number => compareNames(a.name, b.name);
 
 /** MK4: focuses the first invalid field inside the open dialog. */
 function focusField(id: string): void {

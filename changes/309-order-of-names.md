@@ -1,0 +1,2 @@
+- Folders and lists of names are now in the order you expect: `drafts` comes before `Work`, `file 2` before `file 10`, and letters with accents beside the same letters without. Agents see the same order in folders and in `tree`.
+- The first start after this update brings your store to a new format, and keeps a copy of it beside the store first. An older avioos cannot open the store after that.

@@ -266,6 +266,19 @@ describe("Part 6a: server doors (sessions, /me admin, /me/shares, /me/agents pla
       shares: Array<{ id: Id; name: string; with: Array<{ kind: string; name: string | null; role: string }> }>;
     };
     expect(bobShares.shares.length).toBe(1);
+
+    // H14: GET /api/v1/me/shares orders shared atoms naturally after the user's directory.
+    const mixedNames = ["Work", "drafts", "file 10", "file 2", "élan", "alpha"];
+    for (const name of mixedNames) {
+      const f = (await (await postJson("/api/v1/atoms", { parent_id: bobDir, doc: { name, type: "atom.folder" } }, bobCookie, bobGuard)).json()) as { id: Id };
+      const fl2 = (await (await postJson("/api/v1/atoms", { parent_id: rbac.id, doc: { name: f.id, type: "atom.rbac" } }, bobCookie, bobGuard)).json()) as { id: Id };
+      expect((await postJson("/api/v1/atoms", { parent_id: fl2.id, doc: { name: bobId, type: "atom.rbac.user", role_id: ownerRole.id } }, adaCookie, adaGuard)).status).toBe(201);
+      expect((await postJson("/api/v1/atoms", { parent_id: fl2.id, doc: { name: adaId, type: "atom.rbac.user", role_id: viewer.id } }, bobCookie, bobGuard)).status).toBe(201);
+    }
+    const mixedShares = (await (await fetch(`${atom.origin}/api/v1/me/shares`, { headers: { cookie: bobCookie } })).json()) as {
+      shares: Array<{ name: string }>;
+    };
+    expect(mixedShares.shares.map(s => s.name)).toEqual(["alpha", "BobShare", "drafts", "élan", "file 2", "file 10", "Work"]);
     expect(bobShares.shares[0]!.name).toBe("BobShare");
     expect(bobShares.shares[0]!.with).toEqual([{ kind: "user", name: null, role: "viewer" }]);
   });

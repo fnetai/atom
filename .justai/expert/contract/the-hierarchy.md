@@ -21,6 +21,12 @@ queries:
   - "Can two atoms have the same name?"
   - "Can an atom be moved under itself?"
   - "In what order are the children of an atom listed?"
+  - "Why does file 10 come after file 2?"
+  - "natural order of names"
+  - "Are names sorted without regard to case and accents?"
+  - "sort_key"
+  - "In what order does Atom list names?"
+  - "alphabetical order"
   - "How do I read a long list of atoms?"
   - "How many atoms does a list return?"
   - "How deep can atoms be nested?"
@@ -84,13 +90,13 @@ structure. Any atom can hold others: a folder is only one type among the rest.
 | H11 | An atom cannot be moved under itself or under anything below it. | new |
 | H12 | Removing an atom removes everything below it. | old |
 | H13 | Two roots cannot have the same name either. | new |
-| H14 | Children come in the order of their names, a page at a time, and a page says where the next begins. | new |
+| H14 | Children come in natural, case- and accent-folded name order (`file 2` before `file 10`, `drafts` before `Work`, `café` beside `cafe`), breaking ties by raw name in UTF-8 byte order, a page at a time, and a page says where the next begins. | new |
 | H15 | No list comes whole: a page has 100 atoms unless a size is asked for, and never more than 1,000; a size that is not a whole number from 1 to 1,000 is refused with `page.invalid`. | new |
 | H16 | A subtree comes with each atom after the one it is in, a page at a time. | new |
 | H17 | An atom is at most 64 levels deep; a create or a move that would go deeper is refused. | new |
 | H18 | A mark is good for the list it was given for and for no other. | new |
 | H19 | A page holds at most eight mebibytes of docs and configs: a page of large atoms is shorter, and says where the next begins. | new |
-| H20 | The names of the children of an atom, or of the roots, are read alone: in their order, those after a name when one is given, as many as are asked while there are so many, and never more than 1,000; how many that is not a whole number from 1 to 1,000, or a name to go on after that no name could be, is refused with `input.invalid`. | new |
+| H20 | The names of the children of an atom, or of the roots, are read alone: by the bytes of their names (not H14's order), those after a name when one is given, as many as are asked while there are so many, and never more than 1,000; how many that is not a whole number from 1 to 1,000, or a name to go on after that no name could be, is refused with `input.invalid`. | new |
 
 ## Lists come in pages
 
@@ -103,12 +109,12 @@ asked for, and its `next` says where to go on. One atom is never too much for a 
 holds two mebibytes at most. This is so for every list, listing as a user included (its
 test is with P10).
 
-The order of names is by the bytes of the name in UTF-8. It is the one order every store
-can give, so a folder lists the same way wherever it is kept. It is not the order of a
-dictionary: `Zulu` comes before `alpha`, and `10` before `9`.
+The order of children (`H14`) is natural, case- and accent-folded (`drafts` before `Work`, `file 2` before `file 10`, `café` beside `cafe`), breaking ties by raw name in UTF-8 byte order. The kernel computes `sort_key` for every atom and orders `(sort_key, name)` using `COLLATE "C"` / SQLite `BINARY`, so every store lists the same way regardless of database locale.
+
+What is not listed for a person keeps a plain order: `namesOfChildren` (H20), which triggers are the first 1,000 (TR11) and the grants of a list go by the bytes of the name; a subtree, and `grep`, by path (H16).
 
 The names of the children of an atom, or of the roots, can be read without the atoms (H20):
-`namesOfChildren` gives as many as are asked, up to a thousand, in that order, from the
+`namesOfChildren` gives as many as are asked, up to a thousand, by the bytes of their names (not H14's order), from the
 index of names alone, so a folder of large atoms costs what its names cost. It is no page:
 it has no size of its own, no mark and no bound in bytes (a thousand names are a quarter of
 a mebibyte at most), and what it refuses it refuses with `input.invalid`. The last name it
@@ -121,7 +127,7 @@ children (T14) are read the same way.
 
 A mark is made by Atom and means something to Atom only. It is good for the list it was
 given for (the children of that parent, as that user, with that permission; the subtree of
-that atom where it lay, with the atoms it closes, P23) and is refused for any other with `page.invalid`. When a subtree
+that atom where it lay, with the atoms it closes, P23) and is refused for any other with `page.invalid`. A mark for the children of an atom, or for the roots, given before format 16 begins the list again (`the-store-and-its-upgrades.md`). When a subtree
 is moved, the marks of its pages are good for nothing: the list is begun again. So is a
 mark of an atom that has been removed, and anything longer than a mark can be. Do not keep
 marks for long: they are for going on, not for coming back.

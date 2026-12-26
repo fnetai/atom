@@ -4,6 +4,7 @@
 
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
+import { compareCodePoints, sortKey } from "../shared/sort-key";
 import { announce, announced, asShown, binToast, movedBanner, onSignOutClean, plainShown, sheetOpen } from "./announce";
 import { api } from "./api";
 export { announce, announced, asShown, binToast, movedBanner, plainShown, sheetOpen };
@@ -278,7 +279,7 @@ export function tell(change: Change): void {
   for (const listener of [...told]) listener(change);
 }
 
-/** The atoms of a list with a change of the shell's made in them, in the API's order (H14: by the name's code points). */
+/** The atoms of a list with a change of the shell's made in them, in the API's order (H14: natural, case- and accent-folded). */
 export function changedList(parent: string, atoms: readonly AtomSeen[], change: Change): AtomSeen[] | null {
   const without = (id: string) => atoms.filter(each => each.id !== id);
   switch (change.kind) {
@@ -294,14 +295,12 @@ export function changedList(parent: string, atoms: readonly AtomSeen[], change: 
   }
 }
 
-/** By the name's code points, as the store orders names (H14): `New folder 10` before `New folder 2`. */
+/** By natural, case- and accent-folded name order with UTF-8 byte tie-breaker (H14), computing each key once. */
 function inOrder(atoms: AtomSeen[]): AtomSeen[] {
-  const points = (text: string) => [...text].map(char => char.codePointAt(0)!);
-  return atoms.sort((a, b) => {
-    const [x, y] = [points(a.name), points(b.name)];
-    for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i]! - y[i]!;
-    return x.length - y.length;
-  });
+  return atoms
+    .map(atom => ({ atom, key: sortKey(atom.name) }))
+    .sort((x, y) => compareCodePoints(x.key, y.key) || compareCodePoints(x.atom.name, y.atom.name))
+    .map(e => e.atom);
 }
 
 // MK9: what is said to a reader of the screen, and where the focus goes.
