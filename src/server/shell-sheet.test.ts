@@ -3,6 +3,7 @@
 // and never runs its action on form submit (Enter), while non-danger sheets continue to submit on Enter.
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { installShellGlobals } from "./testing/shell-globals";
 
 // Load `preact` and `ui/sheet.tsx` dynamically so root `bun check` (which intentionally excludes
 // `src/shell` and `lib.dom.d.ts`) stays isolated from DOM lib types, while `bun check -p src/shell`
@@ -221,7 +222,7 @@ class FakeDocument {
   }
 }
 
-const savedGlobals: Record<string, unknown> = {};
+let restoreGlobals: (() => void) | null = null;
 function installDom(): { doc: FakeDocument; root: FakeNode; trigger: FakeNode } {
   const doc = new FakeDocument();
   const trigger = doc.createElement("button");
@@ -229,25 +230,20 @@ function installDom(): { doc: FakeDocument; root: FakeNode; trigger: FakeNode } 
   trigger.focus();
   const root = doc.createElement("div");
   doc.body.appendChild(root);
-  savedGlobals.document = (globalThis as Record<string, unknown>).document;
-  savedGlobals.window = (globalThis as Record<string, unknown>).window;
-  (globalThis as Record<string, unknown>).document = doc;
-  (globalThis as Record<string, unknown>).window = {
-    innerHeight: 800,
-    visualViewport: null,
-  };
+  restoreGlobals?.();
+  restoreGlobals = installShellGlobals({
+    document: doc,
+    window: {
+      innerHeight: 800,
+      visualViewport: null,
+    },
+  });
   return { doc, root, trigger };
 }
 
 afterEach(() => {
-  if ("document" in savedGlobals) {
-    (globalThis as Record<string, unknown>).document = savedGlobals.document;
-    delete savedGlobals.document;
-  }
-  if ("window" in savedGlobals) {
-    (globalThis as Record<string, unknown>).window = savedGlobals.window;
-    delete savedGlobals.window;
-  }
+  restoreGlobals?.();
+  restoreGlobals = null;
 });
 
 describe("ui/sheet.tsx (#160: danger primary safety)", () => {

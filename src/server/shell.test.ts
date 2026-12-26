@@ -8,6 +8,7 @@ import { join } from "node:path";
 import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { SHELL_BUILD, SHELL_POLICY, shellOf } from "./shell/files";
+import { installShellGlobals } from "./testing/shell-globals";
 import { ensureCss } from "../shell/ui/css";
 import { start, type Started } from "./start";
 
@@ -265,22 +266,22 @@ describe("the shell (SH1, SH3, SH4)", () => {
       return link;
     };
 
-    const holder = globalThis as unknown as { document?: unknown };
-    const prevDocument = holder.document;
-    holder.document = {
-      head: {
-        querySelectorAll: () => links.filter(l => l.rel === "stylesheet"),
-        appendChild: (node: FakeLink) => {
-          links.push(node);
-          if (syncErrorNext) {
-            syncErrorNext = false;
-            node.emit("error");
-          }
-          return node;
+    const restore = installShellGlobals({
+      document: {
+        head: {
+          querySelectorAll: () => links.filter(l => l.rel === "stylesheet"),
+          appendChild: (node: FakeLink) => {
+            links.push(node);
+            if (syncErrorNext) {
+              syncErrorNext = false;
+              node.emit("error");
+            }
+            return node;
+          },
         },
+        createElement: () => makeLink(),
       },
-      createElement: () => makeLink(),
-    };
+    });
     try {
       // Unsafe paths never touch document.head.
       await expect(ensureCss("https://evil.test/a-11111111.css")).rejects.toThrow(/Refused unsafe stylesheet path/);
@@ -330,8 +331,7 @@ describe("the shell (SH1, SH3, SH4)", () => {
       links.find(l => l.href === "/syncerr-44444444.css")!.emit("load");
       await expect(syncRetry).resolves.toBeUndefined();
     } finally {
-      if (prevDocument === undefined) delete holder.document;
-      else holder.document = prevDocument;
+      restore();
     }
   });
 });

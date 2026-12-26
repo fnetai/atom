@@ -11,6 +11,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { installShellGlobals } from "./testing/shell-globals";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 5a: CI has no Chrome to check the Atoms views with");
@@ -1093,44 +1094,8 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
 });
 
 test("UX10: sortAtoms keeps name ascending on equal updated_at in both asc and desc directions", async () => {
-  const saved = {
-    window: Object.getOwnPropertyDescriptor(globalThis, "window"),
-    document: Object.getOwnPropertyDescriptor(globalThis, "document"),
-    localStorage: Object.getOwnPropertyDescriptor(globalThis, "localStorage"),
-    getComputedStyle: Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle"),
-  };
-  const restore = (name: string, desc: PropertyDescriptor | undefined) => {
-    if (desc !== undefined) Object.defineProperty(globalThis, name, desc);
-    else delete (globalThis as Record<string, unknown>)[name];
-  };
+  const restore = installShellGlobals();
   try {
-    if (!saved.window) {
-      (globalThis as { window?: unknown }).window = {
-        matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-        location: { pathname: "/atoms", search: "", origin: "http://localhost:4280" },
-      };
-    }
-    if (!saved.document) {
-      (globalThis as { document?: unknown }).document = {
-        title: "",
-        activeElement: null,
-        visibilityState: "visible",
-        documentElement: {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        querySelector: () => null,
-        querySelectorAll: () => [],
-      };
-    }
-    if (!saved.getComputedStyle) {
-      (globalThis as { getComputedStyle?: unknown }).getComputedStyle = () => ({ getPropertyValue: () => "" });
-    }
-    if (!saved.localStorage) {
-      (globalThis as { localStorage?: unknown }).localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
-    }
     const MOD = "../shell/atoms-store";
     const { sortAtoms } = (await import(MOD)) as {
       sortAtoms: (
@@ -1149,9 +1114,6 @@ test("UX10: sortAtoms keeps name ascending on equal updated_at in both asc and d
     expect(sortAtoms(items, { by: "changed", dir: "asc" }, false).map(a => a.name)).toEqual(["drafts", "file 2", "file 10", "Work"]);
     expect(sortAtoms(items, { by: "changed", dir: "desc" }, false).map(a => a.name)).toEqual(["drafts", "file 2", "file 10", "Work"]);
   } finally {
-    restore("window", saved.window);
-    restore("document", saved.document);
-    restore("localStorage", saved.localStorage);
-    restore("getComputedStyle", saved.getComputedStyle);
+    restore();
   }
 });

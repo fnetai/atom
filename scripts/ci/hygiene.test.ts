@@ -442,4 +442,72 @@ describe("P3 determinism and hygiene guards", () => {
     ].join("\n");
     expect(checkLaunchServices({ keepApp: "/Users/alice/Applications/avioos.app", dumpText: cleanOnlyDump }).stale).toEqual([]);
   });
+
+  test("direct globalThis DOM writes guard catches assignments, casts, bracket writes, aliases, and defineProperty", () => {
+    const sample = [
+      `// globalThis.window = {};`,
+      `globalThis.window = {};`,
+      `(globalThis as { document?: unknown }).document = {};`,
+      `globalThis["localStorage"] = {};`,
+      `Object.defineProperty(globalThis, "getComputedStyle", { value: () => ({}) });`,
+      `const holder = globalThis as unknown as { document?: unknown };`,
+      `holder.document = {};`,
+      `const restore = installShellGlobals({ window: {} });`,
+      `await page.evaluate(\`globalThis.window = {}\`);`,
+      `const rx = /globalThis\\.window\\s*=/;`,
+    ].join("\n");
+    const found = findDirectGlobalDomWrites("sample.test.ts", sample);
+    expect(found.length).toBe(5);
+    expect(found.every(line => line.includes("installShellGlobals"))).toBe(true);
+  });
+
+  test("test files never write window, document, localStorage, or getComputedStyle directly on globalThis", () => {
+    const testFiles = [
+      ...walkFiles(join(REPO_ROOT, "src"), rel => /\.test\.tsx?$/.test(rel)),
+      ...walkFiles(join(REPO_ROOT, "apps"), rel => /\.test\.tsx?$/.test(rel)),
+      ...walkFiles(join(REPO_ROOT, "scripts"), rel => /\.test\.tsx?$/.test(rel) && rel !== "scripts/ci/hygiene.test.ts"),
+    ];
+    const offenders: string[] = [];
+    for (const rel of testFiles) {
+      offenders.push(...findDirectGlobalDomWrites(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+    }
+    expect(offenders).toEqual([]);
+  });
 });
+
+const SHELL_GLOBAL_KEY_PATTERN = "window|document|localStorage|getComputedStyle";
+
+/**
+ * Finds direct writes to browser globals (`window`, `document`, `localStorage`, `getComputedStyle`)
+ * on `globalThis` (or simple aliases of `globalThis`) inside a test file. Assigning `undefined`
+ * during cleanup leaves `"window" in globalThis === true`, breaking later test files in the same
+ * single-process CI run; callers must use `installShellGlobals` from `src/server/testing/shell-globals.ts`.
+ */
+function findDirectGlobalDomWrites(rel: string, source: string): string[] {
+  const clean = stripJsComments(source);
+  const aliases = new Set<string>(["globalThis"]);
+  const aliasRe = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:\(\s*)?globalThis\b/g;
+  let am: RegExpExecArray | null;
+  while ((am = aliasRe.exec(clean)) !== null) {
+    aliases.add(am[1]!);
+  }
+  const targetExpr = `(?:${[...aliases].join("|")})`;
+  const castTarget = `(?:\\(\\s*${targetExpr}(?:\\s+as\\s+[^)]+)?\\s*\\)|${targetExpr})`;
+  const dotAssignRe = new RegExp(`${castTarget}\\s*\\.\\s*(${SHELL_GLOBAL_KEY_PATTERN})\\s*=(?!=)`);
+  const bracketAssignRe = new RegExp(`${castTarget}\\s*\\[\\s*["'\`](${SHELL_GLOBAL_KEY_PATTERN})["'\`]\\s*\\]\\s*=(?!=)`);
+  const definePropRe = new RegExp(`Object\\s*\\.\\s*defineProperty\\s*\\(\\s*${castTarget}\\s*,\\s*["'\`](${SHELL_GLOBAL_KEY_PATTERN})["'\`]`);
+
+  const offenders: string[] = [];
+  const lines = clean.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (/\bevaluate\s*(?:<[^>]*>)?\s*\(/.test(line)) continue;
+    const hit = dotAssignRe.exec(line) ?? bracketAssignRe.exec(line) ?? definePropRe.exec(line);
+    if (hit !== null) {
+      offenders.push(
+        `${rel}:${i + 1}: direct globalThis.${hit[1]} write — use installShellGlobals() from src/server/testing/shell-globals.ts (assigning undefined leaves "${hit[1]}" in globalThis and breaks later test files in the same process)`,
+      );
+    }
+  }
+  return offenders;
+}
