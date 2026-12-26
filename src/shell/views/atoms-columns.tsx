@@ -30,8 +30,8 @@ import { putBackPane } from "../panes-back";
 import { atomsOrder, showSystemAtoms } from "../prefs";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel, useProtectedChildren } from "../protected";
 import { atomsOpen, chosenAtom, chosenId, me, notice, way, type AtomSeen } from "../state";
-import { Banner, Button, Chevron, Empty, InfoIcon, Pane, Section, Waiting } from "../ui/components";
-import { EmptyView } from "../ui/empty-view";
+import { Banner, Button, Chevron, InfoIcon, Pane, Section, Waiting } from "../ui/components";
+import { Empty, EmptyView } from "../ui/empty-view";
 import {
   clearSelection,
   consumeLongPress,
@@ -50,7 +50,8 @@ import {
   targetsForAction,
   toggleMultiSelect,
 } from "../atoms-actions";
-import { AtomKindIcon, BinIcon, DotsIcon } from "../ui/icons";
+import { MoreButton } from "../ui/action-menu";
+import { AtomKindIcon, BinIcon } from "../ui/icons";
 import { finePointer } from "../ui/layout";
 import { VirtualList } from "../ui/virtual-list";
 import { UpdateSheet, useSystemUpdate } from "../update-data";
@@ -576,19 +577,15 @@ function FolderColumn({
                   {isDraft ? <span class="tree-draft">Draft</span> : null}
                   {dir ? <Chevron /> : null}
                 </button>
-                <button
-                  type="button"
-                  class="row-dots-btn"
-                  aria-label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
-                  aria-hidden="true"
-                  tabIndex={-1}
+                <MoreButton
+                  variant="row"
+                  label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
+                  hiddenFromTree
                   onClick={ev => {
                     ev.stopPropagation();
                     openRowMenu({ el: ev.currentTarget as HTMLElement }, ev.currentTarget as HTMLElement);
                   }}
-                >
-                  <DotsIcon />
-                </button>
+                />
               </div>
             );
           }}

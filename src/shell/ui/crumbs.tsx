@@ -1,6 +1,6 @@
 // UX22: the way along, a component of the design system for the views in panes side by side
 // (Atoms' columns, Sites with a host open); apart from components.tsx so that Home, which has no
-// way along, does not load it (SH4). Its look is in components.css, with the top bar's.
+// way along, does not load it (SH4). Its look is in crumbs.css.
 
 import type { ComponentChildren } from "preact";
 import { Fragment } from "preact";

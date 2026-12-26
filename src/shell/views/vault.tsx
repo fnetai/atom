@@ -14,9 +14,10 @@ import { focusViewTitle, useListFocus } from "../live";
 import { putBack } from "../panes-back";
 import { remoteSignOut } from "../session";
 import { finding, openFind, scrollTo, tries, vaultSecret } from "../state";
-import { AlertIcon, Banner, Button, Empty, List, LiveBanner, Pane, Row, Section, TopBar, Waiting } from "../ui/components";
+import { Badge } from "../ui/badge";
+import { AlertIcon, Banner, Button, List, LiveBanner, Pane, Row, Section, TopBar, Waiting } from "../ui/components";
 import { Crumbs, type Crumb } from "../ui/crumbs";
-import { EmptyView } from "../ui/empty-view";
+import { Empty, EmptyView } from "../ui/empty-view";
 import { Field } from "../ui/field";
 import { PickerField } from "../ui/form-controls";
 import { VaultIcon } from "../ui/icons";
@@ -1792,7 +1793,7 @@ function SecretInspector({
                     <div class="vault-ver-info">
                       <div class="vault-ver-head">
                         <span class="vault-mono">v{v.version}</span>
-                        {secret.current === v.version ? <span class="vault-badge current">Current</span> : null}
+                        {secret.current === v.version ? <Badge tone="strong" mono>Current</Badge> : null}
                       </div>
                       <span class="vault-sub">{saidWhenFully(v.created_at)}</span>
                       {v.revealed_at !== null ? (
@@ -1854,9 +1855,9 @@ function SecretInspector({
                         <strong>
                           <bdi dir="auto">{plainShown(b.entry)}</bdi>
                         </strong>
-                        <span class="vault-badge">
+                        <Badge mono>
                           <bdi dir="auto">{plainShown(b.version)}</bdi>
-                        </span>
+                        </Badge>
                         <span class="vault-mono">
                           <bdi dir="auto">{plainShown(b.name)}</bdi>
                         </span>

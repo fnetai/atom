@@ -27,7 +27,8 @@ import { nameOf, rowByOf } from "../names";
 import { atomsOrder } from "../prefs";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel, useProtectedChildren } from "../protected";
 import { chosenId, notice, way, type AtomSeen } from "../state";
-import { Banner, Button, Empty, Waiting } from "../ui/components";
+import { Banner, Button, Waiting } from "../ui/components";
+import { Empty } from "../ui/empty-view";
 import {
   clearSelection,
   consumeLongPress,
@@ -45,7 +46,8 @@ import {
   targetsForAction,
   toggleMultiSelect,
 } from "../atoms-actions";
-import { AtomKindIcon, DotsIcon } from "../ui/icons";
+import { MoreButton } from "../ui/action-menu";
+import { AtomKindIcon } from "../ui/icons";
 import { finePointer } from "../ui/layout";
 import { VirtualList } from "../ui/virtual-list";
 import { saidWhenFully } from "../when-fully";
@@ -384,19 +386,15 @@ export function AtomsList() {
                     </span>
                     <span class="list-cell col-kind list-cell-kind-actions" role="gridcell">
                       <span>{kind}</span>
-                      <button
-                        type="button"
-                        class="row-dots-btn"
-                        aria-label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
-                        aria-hidden="true"
-                        tabIndex={-1}
+                      <MoreButton
+                        variant="row"
+                        label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
+                        hiddenFromTree
                         onClick={ev => {
                           ev.stopPropagation();
                           openRowMenu({ el: ev.currentTarget as HTMLElement }, ev.currentTarget as HTMLElement);
                         }}
-                      >
-                        <DotsIcon />
-                      </button>
+                      />
                     </span>
                   </div>
                 );

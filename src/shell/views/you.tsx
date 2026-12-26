@@ -24,7 +24,9 @@ import { onLiveNotice, onLiveReconnect, scheduleRefresh } from "../live";
 import { MY_ATOMS } from "../names";
 import { signOut } from "../session";
 import { me, notice, stopAllOpen, updateDot, youAgent, youEntry, type YouEntryId } from "../state";
-import { ActivityIcon, AgentIcon, Avatar, Banner, Button, Chevron, Empty, Pane, SettingsIcon, Waiting } from "../ui/components";
+import { Badge } from "../ui/badge";
+import { ActivityIcon, AgentIcon, Avatar, Banner, Button, Chevron, Pane, SettingsIcon, Waiting } from "../ui/components";
+import { Empty } from "../ui/empty-view";
 import { Field } from "../ui/field";
 import { AtomKindIcon, PersonIcon, SessionsIcon, ShareIcon } from "../ui/icons";
 import { sideBar } from "../ui/layout";
@@ -777,7 +779,7 @@ function YouPlaces() {
                     <div class="ld-card-text">
                       <span class="ld-card-title">
                         <bdi dir="auto">{plainShown(s.label || "A browser")}</bdi>
-                        {s.this ? <span class="ld-tag">This browser</span> : null}
+                        {s.this ? <Badge tone="notice-accent">This browser</Badge> : null}
                       </span>
                       <span class="ld-card-detail">{`${howWords(s.how)} · Last used ${saidWhen(s.used)}`}</span>
                     </div>

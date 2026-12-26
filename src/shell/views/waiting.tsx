@@ -38,7 +38,6 @@ import {
   AgentIcon,
   Banner,
   Button,
-  Empty,
   List,
   LiveBanner,
   Pane,
@@ -47,10 +46,11 @@ import {
   TopBar,
   Waiting as Spinner,
 } from "../ui/components";
-import { EmptyView } from "../ui/empty-view";
+import { Empty, EmptyView } from "../ui/empty-view";
 import { Field } from "../ui/field";
 import { PickerField, RadioGroup, Toggle, type ChoiceOption } from "../ui/form-controls";
 import { columns, sideBar } from "../ui/layout";
+import { DetailPane } from "../ui/detail-pane";
 import { WAITING_WORDS } from "../waiting-words";
 import { saidUntilFully, saidWhenFully } from "../when-fully";
 import { asWords } from "../wording";
@@ -591,17 +591,6 @@ function AskDetail({ ask, split, listRef }: { ask: FlowAskItem; split: boolean; 
         </div>
       </DetailPane>
     </>
-  );
-}
-
-/** UX20: an ask shown alone (a stack) is its own pane under its top bar; beside the list it is in the list's detail pane. */
-function DetailPane({ split, id, label, children }: { split: boolean; id: string; label: string; children: ComponentChildren }) {
-  return split ? (
-    <>{children}</>
-  ) : (
-    <Pane key={id} id={id} label={label} main print>
-      {children}
-    </Pane>
   );
 }
 

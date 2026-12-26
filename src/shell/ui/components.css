@@ -156,45 +156,6 @@
   max-width: 100%;
   text-align: start;
 }
-/* UX22: the way along, each step a way to its place; a long way keeps its end and cuts its beginning */
-.crumbs {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  overflow: hidden;
-  white-space: nowrap;
-  width: max-content;
-  max-width: 100%;
-}
-.crumb {
-  flex: none;
-  min-height: var(--touch);
-  min-width: var(--touch);
-  padding: 0 var(--space-1);
-  border: 0;
-  background: none;
-  font: inherit;
-  font-weight: 500;
-  color: var(--soft);
-  cursor: pointer;
-}
-.crumb.here {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: default;
-}
-.crumb[aria-current="location"] {
-  color: var(--ink);
-}
-/* A way cut at its start fades there, so the cut reads as more before. */
-.crumbs.cut {
-  mask-image: linear-gradient(to right, transparent, black 3rem);
-}
-.crumb-gap {
-  flex: none;
-  color: var(--soft);
-}
 
 .back {
   min-height: var(--touch);
@@ -707,84 +668,6 @@
 .row.focus .kind {
   color: var(--on-accent);
 }
-/* SR9: matched piece of text inside a search result */
-.mark {
-  background: var(--mark);
-  color: var(--on-mark);
-  font-weight: 600;
-  border-radius: var(--space-1);
-  padding: 0 var(--hairline);
-}
-.row.focus .mark {
-  background: var(--mark-focus);
-  color: var(--on-mark-focus);
-}
-@media (forced-colors: active) {
-  .mark,
-  .row.focus .mark {
-    background: Mark;
-    color: MarkText;
-  }
-}
-
-/* Fields */
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  border: 0;
-  margin: 0;
-  padding: 0;
-}
-.field-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-.field-label {
-  font-size: var(--text-small);
-  font-weight: 500;
-  color: var(--soft);
-  padding: 0;
-}
-.field-optional {
-  font-size: var(--text-caption);
-  color: var(--soft);
-  flex: none;
-}
-.field-desc,
-.field-hint {
-  margin: 0;
-  font-size: var(--text-caption);
-  color: var(--soft);
-  line-height: var(--line-height);
-}
-.field-input {
-  min-height: var(--touch);
-  padding: 0 var(--space-3);
-  border: var(--hairline) solid var(--line);
-  border-radius: var(--radius-small);
-  background: var(--pane);
-  color: var(--ink);
-}
-.field-input[aria-invalid="true"] {
-  border-color: var(--danger);
-}
-/* MK4, AS13: what is wrong with a field, under it */
-.field-error {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-1);
-  font-size: var(--text-small);
-  color: var(--danger);
-}
-.field-error:empty {
-  display: none;
-}
-.field-error .icon {
-  margin-top: 0.125rem;
-}
 
 .check-icon {
   color: var(--accent-ink);
@@ -828,10 +711,6 @@
   .button.busy-shown .button-label {
     opacity: var(--disabled);
   }
-}
-.empty {
-  padding: var(--space-5) var(--space-4);
-  color: var(--soft);
 }
 .banner {
   display: flex;
@@ -956,41 +835,4 @@
   color: var(--soft);
   letter-spacing: normal;
   text-transform: none;
-}
-
-/* UX15: a whole view with nothing in it */
-.empty-view {
-  flex: 1;
-  min-height: 50vh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-2);
-  padding: var(--space-6) var(--space-4);
-  text-align: center;
-}
-.empty-sign .icon {
-  width: var(--icon-large);
-  height: var(--icon-large);
-  color: var(--soft);
-}
-.empty-title {
-  margin: 0;
-  font-size: var(--text-title);
-  font-weight: 600;
-}
-.empty-sentence {
-  margin: 0;
-  max-width: var(--readable);
-  color: var(--soft);
-}
-.empty-said {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-2);
-}
-.empty-view > .button {
-  margin-top: var(--space-3);
 }

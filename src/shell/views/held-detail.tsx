@@ -19,7 +19,9 @@ import { remoteSignOut } from "../session";
 import { me, openFind } from "../state";
 import { AgentIcon, Banner, Button, DocumentIcon, FolderIcon, LiveBanner, Pane, TopBar } from "../ui/components";
 import { Field } from "../ui/field";
+import { KeyValue } from "../ui/key-value";
 import { sideBar } from "../ui/layout";
+import { DetailPane } from "../ui/detail-pane";
 import { Sheet } from "../ui/sheet";
 import { listMyWays } from "../vault-data";
 import { heldCallPrimaryLabel, heldDeleteConsequence, WAITING_WORDS } from "../waiting-words";
@@ -43,16 +45,6 @@ function capReason(text: string): string {
     i += step;
   }
   return text;
-}
-
-function DetailPane({ split, id, label, children }: { split: boolean; id: string; label: string; children: ComponentChildren }) {
-  return split ? (
-    <>{children}</>
-  ) : (
-    <Pane key={id} id={id} label={label} main print>
-      {children}
-    </Pane>
-  );
 }
 
 function AtomPill({ atom, fallback }: { atom?: { id: string; name: string; type: string }; fallback: string }) {
@@ -93,18 +85,14 @@ function PairsBlock({ label, pairs, more }: { label: string; pairs: HeldTouchPai
   return (
     <div class="held-subblock">
       <p class="held-label">{label}</p>
-      <dl class="held-kv">
-        {pairs.map(p => (
-          <div class="held-kv-row" key={p.key}>
-            <dt>
-              <bdi dir="auto">{plainShown(asWords(p.key))}</bdi>
-            </dt>
-            <dd>
-              <bdi dir="auto">{plainShown(p.value)}</bdi>
-            </dd>
-          </div>
-        ))}
-      </dl>
+      <KeyValue
+        look="compact"
+        entries={pairs.map(p => ({
+          key: p.key,
+          labelContent: <bdi dir="auto">{plainShown(asWords(p.key))}</bdi>,
+          value: <bdi dir="auto">{plainShown(p.value)}</bdi>,
+        }))}
+      />
       {more ? <p class="held-muted">{WAITING_WORDS.andMoreFields}</p> : null}
     </div>
   );
@@ -151,20 +139,21 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
         <div class="held-touch-head">
           <AtomPill atom={t.atom} fallback={WAITING_WORDS.unreadableAtom} />
         </div>
-        <dl class="held-kv">
-          <div class="held-kv-row">
-            <dt>{WAITING_WORDS.fromPlace}</dt>
-            <dd>
-              <AtomPill atom={t.from} fallback={WAITING_WORDS.unreadablePlace} />
-            </dd>
-          </div>
-          <div class="held-kv-row">
-            <dt>{WAITING_WORDS.toPlace}</dt>
-            <dd>
-              <AtomPill atom={t.to} fallback={WAITING_WORDS.unreadablePlace} />
-            </dd>
-          </div>
-        </dl>
+        <KeyValue
+          look="compact"
+          entries={[
+            {
+              key: "from",
+              label: WAITING_WORDS.fromPlace,
+              value: <AtomPill atom={t.from} fallback={WAITING_WORDS.unreadablePlace} />,
+            },
+            {
+              key: "to",
+              label: WAITING_WORDS.toPlace,
+              value: <AtomPill atom={t.to} fallback={WAITING_WORDS.unreadablePlace} />,
+            },
+          ]}
+        />
       </div>
     );
   }
@@ -173,22 +162,23 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
     const pairs = (t.fields ?? []) as HeldTouchPair[];
     return (
       <div class="held-touch">
-        <dl class="held-kv">
-          <div class="held-kv-row">
-            <dt>{WAITING_WORDS.placeLabel}</dt>
-            <dd>
-              <AtomPill atom={t.parent} fallback={WAITING_WORDS.unreadablePlace} />
-            </dd>
-          </div>
-          {t.type ? (
-            <div class="held-kv-row">
-              <dt>{WAITING_WORDS.typeLabel}</dt>
-              <dd>
-                <bdi dir="auto">{plainShown(kindLabelOf(t.type))}</bdi>
-              </dd>
-            </div>
-          ) : null}
-        </dl>
+        <KeyValue
+          look="compact"
+          entries={[
+            {
+              key: "place",
+              label: WAITING_WORDS.placeLabel,
+              value: <AtomPill atom={t.parent} fallback={WAITING_WORDS.unreadablePlace} />,
+            },
+            t.type
+              ? {
+                  key: "type",
+                  label: WAITING_WORDS.typeLabel,
+                  value: <bdi dir="auto">{plainShown(kindLabelOf(t.type))}</bdi>,
+                }
+              : null,
+          ]}
+        />
         <PairsBlock label={WAITING_WORDS.paramsLabel} pairs={pairs} more={t.fields_more} />
       </div>
     );
@@ -204,13 +194,14 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
         {diffs.length > 0 ? (
           <div class="held-subblock">
             <p class="held-label">{WAITING_WORDS.changesLabel}</p>
-            <dl class="held-kv">
-              {diffs.map(d => (
-                <div class="held-kv-row" key={d.key}>
-                  <dt>
-                    <bdi dir="auto">{plainShown(asWords(d.key))}</bdi>
-                  </dt>
-                  <dd class="held-diff">
+            <KeyValue
+              look="compact"
+              entries={diffs.map(d => ({
+                key: d.key,
+                labelContent: <bdi dir="auto">{plainShown(asWords(d.key))}</bdi>,
+                valueClass: "held-diff",
+                value: (
+                  <>
                     {d.before !== undefined ? (
                       <span class="held-diff-before">
                         <bdi dir="auto">{plainShown(d.before)}</bdi>
@@ -222,10 +213,10 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
                         <bdi dir="auto">{plainShown(d.after)}</bdi>
                       </span>
                     ) : null}
-                  </dd>
-                </div>
-              ))}
-            </dl>
+                  </>
+                ),
+              }))}
+            />
             {t.fields_more ? <p class="held-muted">{WAITING_WORDS.andMoreFields}</p> : null}
           </div>
         ) : null}
@@ -237,32 +228,14 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
     const params = t.params ?? [];
     return (
       <div class="held-touch">
-        <dl class="held-kv">
-          {t.flow ? (
-            <div class="held-kv-row">
-              <dt>{WAITING_WORDS.flowLabel}</dt>
-              <dd>
-                <bdi dir="auto">{plainShown(t.flow)}</bdi>
-              </dd>
-            </div>
-          ) : null}
-          {t.entry ? (
-            <div class="held-kv-row">
-              <dt>{WAITING_WORDS.packageLabel}</dt>
-              <dd>
-                <bdi dir="auto">{plainShown(t.entry)}</bdi>
-              </dd>
-            </div>
-          ) : null}
-          {t.version ? (
-            <div class="held-kv-row">
-              <dt>{WAITING_WORDS.versionLabel}</dt>
-              <dd>
-                <bdi dir="auto">{plainShown(t.version)}</bdi>
-              </dd>
-            </div>
-          ) : null}
-        </dl>
+        <KeyValue
+          look="compact"
+          entries={[
+            t.flow ? { key: "flow", label: WAITING_WORDS.flowLabel, value: <bdi dir="auto">{plainShown(t.flow)}</bdi> } : null,
+            t.entry ? { key: "entry", label: WAITING_WORDS.packageLabel, value: <bdi dir="auto">{plainShown(t.entry)}</bdi> } : null,
+            t.version ? { key: "version", label: WAITING_WORDS.versionLabel, value: <bdi dir="auto">{plainShown(t.version)}</bdi> } : null,
+          ]}
+        />
         <PairsBlock label={WAITING_WORDS.paramsLabel} pairs={params} more={t.params_more} />
       </div>
     );
@@ -272,32 +245,14 @@ function TouchSummary({ item }: { item: HeldCallItem }) {
   const dataPairs = t.data ?? [];
   return (
     <div class="held-touch">
-      <dl class="held-kv">
-        {t.flow ? (
-          <div class="held-kv-row">
-            <dt>{WAITING_WORDS.flowLabel}</dt>
-            <dd>
-              <bdi dir="auto">{plainShown(t.flow)}</bdi>
-            </dd>
-          </div>
-        ) : null}
-        {t.name ? (
-          <div class="held-kv-row">
-            <dt>{WAITING_WORDS.messageLabel}</dt>
-            <dd>
-              <bdi dir="auto">{plainShown(t.name)}</bdi>
-            </dd>
-          </div>
-        ) : null}
-        {t.entry ? (
-          <div class="held-kv-row">
-            <dt>{WAITING_WORDS.packageLabel}</dt>
-            <dd>
-              <bdi dir="auto">{plainShown(t.entry)}</bdi>
-            </dd>
-          </div>
-        ) : null}
-      </dl>
+      <KeyValue
+        look="compact"
+        entries={[
+          t.flow ? { key: "flow", label: WAITING_WORDS.flowLabel, value: <bdi dir="auto">{plainShown(t.flow)}</bdi> } : null,
+          t.name ? { key: "name", label: WAITING_WORDS.messageLabel, value: <bdi dir="auto">{plainShown(t.name)}</bdi> } : null,
+          t.entry ? { key: "entry", label: WAITING_WORDS.packageLabel, value: <bdi dir="auto">{plainShown(t.entry)}</bdi> } : null,
+        ]}
+      />
       {dataPairs.length > 0 ? (
         <PairsBlock label={WAITING_WORDS.paramsLabel} pairs={dataPairs} more={t.data_more} />
       ) : t.data_text ? (

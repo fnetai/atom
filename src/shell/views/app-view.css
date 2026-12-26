@@ -36,51 +36,6 @@
   color: var(--soft);
   font-size: var(--text-caption);
 }
-.draft-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  width: 100%;
-  min-height: var(--toolbar-control);
-  padding: var(--space-1) var(--space-4);
-  border-bottom: var(--hairline) solid var(--line);
-  background: var(--notice);
-  color: var(--ink);
-  font-size: var(--text-control);
-}
-.draft-bar-text {
-  min-width: 0;
-}
-.draft-bar-action {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: var(--toolbar-control);
-  padding: 0 var(--space-3);
-  border: var(--hairline) solid var(--line);
-  border-radius: var(--radius-small);
-  background: var(--pane);
-  color: var(--accent-ink);
-  font: inherit;
-  font-size: var(--text-control);
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.draft-bar-action:hover:not(:disabled) {
-  background: var(--selected);
-}
-.draft-bar-action:focus-visible {
-  outline: var(--focus-ring) solid var(--focus);
-  outline-offset: calc(-1 * var(--focus-ring));
-}
-.draft-bar-action:disabled {
-  opacity: var(--disabled);
-  cursor: default;
-}
 .app-frame-box {
   flex: 1;
   width: 100%;

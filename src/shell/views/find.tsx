@@ -14,7 +14,8 @@ import { DIRECTORY, isFolder, kindLabelOf } from "../kinds";
 import { focusViewTitle } from "../live";
 import { MY_ATOMS, nameOf, userDirectoriesId } from "../names";
 import { apps, chosenApp, closeFind, focusApp, me, stopAllOpen, takeBeforeFind, type App } from "../state";
-import { ActivityIcon, AgentIcon, AtomsIcon, Banner, Button, Empty, FolderIcon, HomeIcon, IconButton, Mark, Row, SearchIcon, Section, SettingsIcon, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
+import { ActivityIcon, AgentIcon, AtomsIcon, Banner, Button, FolderIcon, HomeIcon, IconButton, Row, SearchIcon, Section, SettingsIcon, SitesIcon, Waiting, WaitingIcon } from "../ui/components";
+import { Empty } from "../ui/empty-view";
 import { AppIcon, BinIcon, CloseIcon, VaultIcon } from "../ui/icons";
 import { said } from "../words";
 import { asWords } from "../wording";
@@ -46,6 +47,11 @@ const FOUND_WORDS: Record<SearchAtom["found"], string> = {
   text: "in the text",
   near: "near",
 };
+
+/** SR9: marks a matched piece of text in search results using its own contrast-checked tokens (UX4). */
+function Mark({ children }: { children: ComponentChildren }) {
+  return <mark class="mark">{children}</mark>;
+}
 
 /**
  * SR9: cuts untrusted text at the server's UTF-16 ranges first, then applies MK13 control/BiDi

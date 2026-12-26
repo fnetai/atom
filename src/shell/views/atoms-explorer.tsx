@@ -31,7 +31,8 @@ import { nameOf } from "../names";
 import { atomsOrder, showSystemAtoms } from "../prefs";
 import { canOpenProtectedApp, openProtectedApp, protectedOpenLabel } from "../protected";
 import { chosenAtom, chosenId, embeddedExplorerActive, notice, way, type AtomSeen } from "../state";
-import { Banner, Button, Empty, Waiting } from "../ui/components";
+import { Banner, Button, Waiting } from "../ui/components";
+import { Empty } from "../ui/empty-view";
 import {
   clearSelection,
   consumeLongPress,
@@ -50,7 +51,8 @@ import {
   targetsForAction,
   toggleMultiSelect,
 } from "../atoms-actions";
-import { AtomKindIcon, BinIcon, DotsIcon } from "../ui/icons";
+import { MoreButton } from "../ui/action-menu";
+import { AtomKindIcon, BinIcon } from "../ui/icons";
 import { explorerCanSplit, finePointer } from "../ui/layout";
 import { VirtualList } from "../ui/virtual-list";
 import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
@@ -807,19 +809,15 @@ export function AtomsExplorer() {
                         <bdi dir="auto">{plainShown(nameOf(node.atom, underUserDirs))}</bdi>
                       </span>
                       {node.isDraft ? <span class="tree-draft">Draft</span> : null}
-                      <button
-                        type="button"
-                        class="row-dots-btn"
-                        aria-label={`More actions for ${plainShown(nameOf(node.atom, underUserDirs))}`}
-                        aria-hidden="true"
-                        tabIndex={-1}
+                      <MoreButton
+                        variant="row"
+                        label={`More actions for ${plainShown(nameOf(node.atom, underUserDirs))}`}
+                        hiddenFromTree
                         onClick={ev => {
                           ev.stopPropagation();
                           openRowMenu({ el: ev.currentTarget as HTMLElement }, ev.currentTarget as HTMLElement);
                         }}
-                      >
-                        <DotsIcon />
-                      </button>
+                      />
                     </div>
                   );
                 }}

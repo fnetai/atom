@@ -221,7 +221,14 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
     const viewsDir = join(SHELL, "views");
     const requiredCss: Array<[string, string]> = [
       [join(SHELL, "ui", "sheet.tsx"), "sheetCss"],
+      [join(SHELL, "ui", "badge.tsx"), "badgeCss"],
+      [join(SHELL, "ui", "crumbs.tsx"), "crumbsCss"],
+      [join(SHELL, "ui", "field.tsx"), "fieldCss"],
+      [join(SHELL, "ui", "draft-bar.tsx"), "draftBarCss"],
+      [join(SHELL, "ui", "key-value.tsx"), "keyValueCss"],
+      [join(SHELL, "ui", "empty-view.tsx"), "emptyViewCss"],
       [join(SHELL, "ui", "form-controls.tsx"), "formControlsCss"],
+      [join(SHELL, "ui", "form-controls.tsx"), "fieldCss"],
       [join(SHELL, "ui", "action-menu.tsx"), "actionMenuCss"],
       [join(SHELL, "ui", "selection-bar.tsx"), "selectionBarCss"],
       [join(SHELL, "ui", "undo-toast.tsx"), "undoToastCss"],
@@ -309,5 +316,52 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       }
     }
     expect(violations).toEqual([]);
+  });
+
+  test("UX7 raw <button> count in src/shell/views/ may only go down", () => {
+    const viewsDir = join(SHELL, "views");
+    const allowlist: Record<string, { count: number; reason: string }> = {
+      "activity-agents.tsx": { count: 1, reason: "rows, 7b" },
+      "activity.tsx": { count: 2, reason: "inside-row link and filter reset, 7a" },
+      "ask-row.tsx": { count: 1, reason: "rows, 7b" },
+      "atoms-bin.tsx": { count: 2, reason: "bin actions bar, 7a" },
+      "atoms-chrome.tsx": { count: 5, reason: "bars and view switcher, 7a" },
+      "atoms-columns.tsx": { count: 4, reason: "rows, 7b" },
+      "atoms-content.tsx": { count: 6, reason: "bars, 7a" },
+      "atoms-explorer.tsx": { count: 1, reason: "rows, 7b" },
+      "atoms-list.tsx": { count: 3, reason: "sortable column headers, 7a" },
+      "atoms-menu.tsx": { count: 1, reason: "Move sheet Back trigger, 7a" },
+      "atoms-phone.tsx": { count: 8, reason: "rows and phone edit pill/bars, 7b" },
+      "changes.tsx": { count: 1, reason: "move-sheet back trigger, 7a" },
+      "home-away.tsx": { count: 1, reason: "rows, 7b" },
+      "home-waiting.tsx": { count: 1, reason: "rows, 7b" },
+      "home.tsx": { count: 1, reason: "rows, 7b" },
+      "inspector.tsx": { count: 1, reason: "inside-row link, 6/7" },
+      "vault.tsx": { count: 1, reason: "Show/Hide of a field, 7a" },
+      "waiting.tsx": { count: 1, reason: "group toggle row, 7b" },
+      "you.tsx": { count: 4, reason: "rows and disclosure buttons, 7b" },
+    };
+    const errors: string[] = [];
+    const seen = new Set<string>();
+    for (const name of readdirSync(viewsDir).filter(f => f.endsWith(".tsx")).sort()) {
+      const text = readFileSync(join(viewsDir, name), "utf8");
+      const actual = (text.match(/<button\b/g) ?? []).length;
+      if (actual === 0) continue;
+      seen.add(name);
+      const entry = allowlist[name];
+      if (!entry) {
+        errors.push(`${name}: ${actual} raw <button> (expected 0) — use Button, IconButton, Row or a part of ui/`);
+      } else if (actual > entry.count) {
+        errors.push(`${name}: ${actual} raw <button> (limit ${entry.count}) — use Button, IconButton, Row or a part of ui/`);
+      } else if (actual < entry.count) {
+        errors.push(`${name}: ${actual} raw <button> (limit ${entry.count}) — lower the number in the list`);
+      }
+    }
+    for (const [name, entry] of Object.entries(allowlist)) {
+      if (!seen.has(name)) {
+        errors.push(`${name}: 0 raw <button> (limit ${entry.count}) — lower the number in the list`);
+      }
+    }
+    expect(errors).toEqual([]);
   });
 });

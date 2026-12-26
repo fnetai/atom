@@ -3,17 +3,18 @@
 // "From shared places" (`GET /api/v1/bin`). Supports Restore (naming former_shares),
 // Delete for good, and per-section Empty Bin with confirmation.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { go, up } from "../address";
 import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
 import { iconKindOf } from "../kinds";
 import { nameOf } from "../names";
 import { me, openFind, type AtomSeen } from "../state";
+import { ActionMenu, MoreButton } from "../ui/action-menu";
 import { Banner, Button, Pane, TopBar, Waiting } from "../ui/components";
 import { Crumbs } from "../ui/crumbs";
 import { EmptyView } from "../ui/empty-view";
-import { AtomKindIcon, CloseIcon, DotsIcon } from "../ui/icons";
+import { AtomKindIcon } from "../ui/icons";
 import { atomsWide, sideBar } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
 import { saidWhen } from "../when";
@@ -109,130 +110,6 @@ function daysLeftText(expiresAt: string): string {
   const diffMs = Date.parse(expiresAt) - Date.now();
   const days = Math.max(1, Math.ceil(diffMs / 86_400_000));
   return days === 1 ? "1 day left" : `${days} days left`;
-}
-
-function BinRowMenu({
-  entry,
-  anchorEl,
-  onDelete,
-  onClose,
-}: {
-  entry: BinEntrySeen;
-  anchorEl: HTMLElement | null;
-  onDelete: () => void;
-  onClose: (restoreFocus: boolean) => void;
-}) {
-  const wide = atomsWide.value;
-  const menuRef = useRef<HTMLDivElement>(null);
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
-
-  useLayoutEffect(() => {
-    if (!wide) {
-      const dlg = dialogRef.current;
-      if (dlg !== null && !dlg.open) dlg.showModal();
-      return;
-    }
-    const menu = menuRef.current;
-    if (menu === null || anchorEl === null) return;
-    const rect = anchorEl.getBoundingClientRect();
-    const mw = menu.offsetWidth || 200;
-    const mh = menu.offsetHeight || 52;
-    const left = Math.max(12, Math.min(rect.right - mw, window.innerWidth - mw - 12));
-    const top = Math.max(12, Math.min(rect.bottom + 4, window.innerHeight - mh - 12));
-    setPos({ left, top });
-    menu.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
-  }, [wide, anchorEl]);
-
-  useEffect(() => {
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        onClose(true);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
-  const title = plainShown(entry.name);
-
-  if (!wide) {
-    return (
-      <dialog
-        ref={dialogRef}
-        class="atom-phone-sheet"
-        aria-label={title}
-        onCancel={ev => {
-          ev.preventDefault();
-          onClose(true);
-        }}
-        onClick={ev => {
-          if (ev.target === dialogRef.current) onClose(true);
-        }}
-      >
-        <div class="atom-phone-sheet-head">
-          <div class="atom-phone-sheet-meta">
-            <h2 class="atom-phone-sheet-title">
-              <bdi dir="auto">{title}</bdi>
-            </h2>
-          </div>
-          <button type="button" class="atom-phone-sheet-close" aria-label="Close" onClick={() => onClose(true)}>
-            <CloseIcon />
-          </button>
-        </div>
-        <div class="atom-phone-sheet-group">
-          <button
-            type="button"
-            class="atom-phone-sheet-row danger"
-            data-action="delete-permanent"
-            onClick={() => {
-              onClose(false);
-              onDelete();
-            }}
-          >
-            Delete for good
-          </button>
-        </div>
-      </dialog>
-    );
-  }
-
-  return (
-    <>
-      <div
-        class="atom-menu-backdrop"
-        onClick={() => onClose(true)}
-        onContextMenu={ev => {
-          ev.preventDefault();
-          onClose(true);
-        }}
-      />
-      <div
-        ref={menuRef}
-        class="atom-menu"
-        role="menu"
-        aria-label={`More actions for ${title}`}
-        style={pos !== null ? { left: `${pos.left}px`, top: `${pos.top}px` } : { visibility: "hidden" }}
-        onKeyDown={ev => {
-          if (ev.key === "Tab") onClose(true);
-        }}
-      >
-        <button
-          type="button"
-          role="menuitem"
-          class="atom-menu-item danger"
-          data-action="delete-permanent"
-          onClick={() => {
-            onClose(false);
-            onDelete();
-          }}
-        >
-          <span class="atom-menu-label">Delete for good</span>
-        </button>
-      </div>
-    </>
-  );
 }
 
 export function AtomsBin() {
@@ -507,17 +384,14 @@ export function AtomsBin() {
                       >
                         Restore
                       </button>
-                      <button
-                        type="button"
-                        class="atoms-bin-dots"
+                      <MoreButton
+                        variant="bin"
+                        popup={wide ? "menu" : "dialog"}
                         disabled={busyId === entry.id}
-                        aria-label={`More actions for ${plainShown(entry.name)}`}
-                        aria-haspopup="menu"
-                        aria-expanded={isMenuOpen ? "true" : "false"}
+                        label={`More actions for ${plainShown(entry.name)}`}
+                        expanded={isMenuOpen}
                         onClick={ev => setRowMenu({ scope, entry, anchorEl: ev.currentTarget as HTMLElement })}
-                      >
-                        <DotsIcon />
-                      </button>
+                      />
                     </div>
                   </div>
                 );
@@ -575,11 +449,28 @@ export function AtomsBin() {
           {renderSection("admin", "From shared places", shared)}
         </div>
       </Pane>
-      {rowMenu !== null ? (
-        <BinRowMenu
-          entry={rowMenu.entry}
-          anchorEl={rowMenu.anchorEl}
-          onDelete={() => setConfirm({ kind: "delete", scope: rowMenu.scope, entry: rowMenu.entry })}
+      {rowMenu !== null && (!wide || rowMenu.anchorEl !== null) ? (
+        <ActionMenu
+          label={wide ? `More actions for ${plainShown(rowMenu.entry.name)}` : plainShown(rowMenu.entry.name)}
+          anchor={wide ? { el: rowMenu.anchorEl! } : "phone"}
+          phoneHeader={{ title: plainShown(rowMenu.entry.name) }}
+          groups={[
+            {
+              id: "bin",
+              items: [
+                {
+                  id: "delete-permanent",
+                  label: "Delete for good",
+                  danger: true,
+                  dataAction: "delete-permanent",
+                  onSelect: () => {
+                    const target = rowMenu;
+                    setConfirm({ kind: "delete", scope: target.scope, entry: target.entry });
+                  },
+                },
+              ],
+            },
+          ]}
           onClose={closeRowMenu}
         />
       ) : null}

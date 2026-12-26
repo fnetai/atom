@@ -1,0 +1,29 @@
+/* UX7: shared short status pill (`quiet`, `strong`, `notice`, `notice-accent`, `mono`, `padded`). */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--selected);
+  color: var(--ink);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+.badge-padded {
+  padding: var(--space-1) var(--space-2);
+}
+.badge-strong {
+  background: var(--tile);
+  color: var(--on-tile);
+}
+.badge-notice {
+  background: var(--notice);
+  color: var(--ink);
+}
+.badge-notice-accent {
+  background: var(--notice);
+  color: var(--accent-ink);
+}
+.badge-mono {
+  font-family: var(--mono);
+}

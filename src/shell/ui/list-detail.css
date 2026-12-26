@@ -228,17 +228,6 @@
   overflow-wrap: anywhere;
 }
 
-.ld-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-pill);
-  background: var(--notice);
-  color: var(--accent-ink);
-  font-size: var(--text-caption);
-  font-weight: 600;
-}
-
 .ld-link-row {
   width: 100%;
   min-height: var(--row);

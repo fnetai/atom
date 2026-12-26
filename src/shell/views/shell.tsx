@@ -22,8 +22,14 @@ import { Home } from "./home";
 import "./shell.css";
 import askRowCss from "./ask-row.css" with { type: "file" };
 import actionMenuCss from "../ui/action-menu.css" with { type: "file" };
+import badgeCss from "../ui/badge.css" with { type: "file" };
+import crumbsCss from "../ui/crumbs.css" with { type: "file" };
 import doorCss from "../ui/door.css" with { type: "file" };
+import draftBarCss from "../ui/draft-bar.css" with { type: "file" };
+import emptyViewCss from "../ui/empty-view.css" with { type: "file" };
+import fieldCss from "../ui/field.css" with { type: "file" };
 import formControlsCss from "../ui/form-controls.css" with { type: "file" };
+import keyValueCss from "../ui/key-value.css" with { type: "file" };
 import listDetailCss from "../ui/list-detail.css" with { type: "file" };
 import partsCss from "../ui/parts.css" with { type: "file" };
 import selectionBarCss from "../ui/selection-bar.css" with { type: "file" };
@@ -131,18 +137,18 @@ function lazyView<P extends object = Record<string, never>>(
   };
 }
 
-const SignIn = lazyView<ComponentProps<typeof import("./sign-in").SignIn>>(() => import("./sign-in").then(m => m.SignIn), [doorCss], "unreached");
-const Welcome = lazyView<ComponentProps<typeof import("./welcome").Welcome>>(() => import("./welcome").then(m => m.Welcome), [doorCss], "unreached");
-const Approve = lazyView(() => import("./approve").then(m => m.Approve), [doorCss, proofFieldsCss], "unreached");
-const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [sheetCss, formControlsCss, waitingCss, askRowCss]);
-const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [sheetCss, formControlsCss, partsCss, actionMenuCss, selectionBarCss, undoToastCss, atomsCss, atomsViewsCss, atomsMenuCss, newFileSheetCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss]);
-const Sites = lazyView(() => import("./sites").then(m => m.Sites), [sitesCss]);
-const ActivityView = lazyView(() => import("./activity").then(m => m.default), [sheetCss, formControlsCss, partsCss, activityCss, inspectorCss, agentsCss]);
-const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [sheetCss, formControlsCss, vaultCss, proofFieldsCss]);
-const You = lazyView(() => import("./you").then(m => m.You), [sheetCss, formControlsCss, listDetailCss, youCss, proofFieldsCss, agentsCss]);
-const SettingsView = lazyView(() => import("./settings").then(m => m.Settings), [sheetCss, formControlsCss, listDetailCss, settingsCss, proofFieldsCss]);
-const AppView = lazyView(() => import("./app-view").then(m => m.AppView), [appViewCss]);
-const Find = lazyView(() => import("./find").then(m => m.Find), [partsCss, findCss], "quiet");
+const SignIn = lazyView<ComponentProps<typeof import("./sign-in").SignIn>>(() => import("./sign-in").then(m => m.SignIn), [doorCss, fieldCss], "unreached");
+const Welcome = lazyView<ComponentProps<typeof import("./welcome").Welcome>>(() => import("./welcome").then(m => m.Welcome), [doorCss, fieldCss], "unreached");
+const Approve = lazyView(() => import("./approve").then(m => m.Approve), [doorCss, fieldCss, proofFieldsCss], "unreached");
+const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [sheetCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, waitingCss, askRowCss]);
+const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [sheetCss, crumbsCss, fieldCss, draftBarCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, actionMenuCss, selectionBarCss, undoToastCss, atomsCss, atomsViewsCss, atomsMenuCss, newFileSheetCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss]);
+const Sites = lazyView(() => import("./sites").then(m => m.Sites), [crumbsCss, emptyViewCss, sitesCss]);
+const ActivityView = lazyView(() => import("./activity").then(m => m.default), [sheetCss, badgeCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, activityCss, inspectorCss, agentsCss]);
+const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [sheetCss, badgeCss, crumbsCss, fieldCss, emptyViewCss, formControlsCss, vaultCss, proofFieldsCss]);
+const You = lazyView(() => import("./you").then(m => m.You), [sheetCss, badgeCss, fieldCss, emptyViewCss, formControlsCss, listDetailCss, youCss, proofFieldsCss, agentsCss]);
+const SettingsView = lazyView(() => import("./settings").then(m => m.Settings), [sheetCss, fieldCss, emptyViewCss, formControlsCss, listDetailCss, settingsCss, proofFieldsCss]);
+const AppView = lazyView(() => import("./app-view").then(m => m.AppView), [draftBarCss, appViewCss]);
+const Find = lazyView(() => import("./find").then(m => m.Find), [emptyViewCss, partsCss, findCss], "quiet");
 /** SH13: the sheet that asks consent, only when an app asks it. */
 const Consent = lazyView<ComponentProps<typeof import("./consent").Consent>>(() => import("./consent").then(m => m.Consent), [sheetCss, consentCss]);
 /** AG11: global Stop all agents confirmation sheet, loaded only when opened. */
