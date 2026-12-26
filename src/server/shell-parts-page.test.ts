@@ -80,6 +80,65 @@ describe("UI parts gallery (try/parts.ts)", () => {
   });
 
   if (chrome !== null) {
+    test("UX8 contrast measure catches 4.4, passes 4.6, decodes color-mix(), respects opacity, lists background-image, and checks standalone SVG signs", async () => {
+      await finePage!.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "prefers-color-scheme", value: "light" },
+          { name: "prefers-reduced-motion", value: "reduce" },
+        ],
+      });
+      await goHash(finePage!, "#badge/quiet");
+      await resize(finePage!, { width: 1280, height: 800, mobile: false }, "document.querySelector('.parts-root') !== null");
+      await finePage!.evaluate(`(() => {
+        const host = document.createElement("div");
+        host.id = "contrast-proof-host";
+        host.style.backgroundColor = "#ffffff";
+        const mk = (tag, text, styles) => {
+          const el = document.createElement(tag);
+          if (text) el.textContent = text;
+          Object.assign(el.style, styles);
+          return el;
+        };
+        host.append(
+          mk("span", "PLANTED_44", { color: "#797979", fontSize: "15px" }),
+          mk("span", "PLANTED_46", { color: "#757575", fontSize: "15px" }),
+          mk("span", "PLANTED_MIX", { color: "color-mix(in srgb, #000000 35%, #ffffff)", fontSize: "15px" }),
+          mk("span", "PLANTED_OP", { color: "#000000", opacity: "0.3", fontSize: "15px" }),
+        );
+        const imgBox = mk("div", "", { backgroundImage: "linear-gradient(#ffffff, #eeeeee)" });
+        imgBox.append(mk("span", "PLANTED_IMG", { color: "#000000", fontSize: "15px" }));
+        host.append(imgBox);
+        const btn = mk("button", "", { backgroundColor: "#ffffff", border: "0" });
+        btn.type = "button";
+        btn.setAttribute("aria-label", "planted-svg");
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("width", "16");
+        svg.setAttribute("height", "16");
+        svg.style.color = "#b0b0b0";
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", "M0 0h16v16H0z");
+        svg.append(path);
+        btn.append(svg);
+        host.append(btn);
+        document.body.append(host);
+      })()`);
+      try {
+        const found = await finePage!.evaluate<ContrastFinding[]>(UX8_CONTRAST_MEASURE);
+        const byText = (s: string) => found.find(f => f.text === s);
+        const dbg = JSON.stringify(found);
+        expect(byText("PLANTED_44"), dbg).toBeDefined();
+        expect(byText("PLANTED_46"), dbg).toBeUndefined();
+        expect(byText("PLANTED_MIX"), dbg).toBeDefined();
+        expect(byText("PLANTED_MIX")!.ratio, dbg).toBeGreaterThan(1);
+        expect(byText("PLANTED_OP"), dbg).toBeDefined();
+        expect(byText("PLANTED_IMG")?.bg, dbg).toBe("background-image");
+        expect(byText("svg:planted-svg"), dbg).toBeDefined();
+        expect(byText("svg:planted-svg")!.min, dbg).toBe(3);
+      } finally {
+        await finePage!.evaluate(`document.getElementById("contrast-proof-host")?.remove()`);
+      }
+    }, 30_000);
+
     test("draws every exported visual part from src/shell/ui/*.tsx with Focus status on the live page", async () => {
       await finePage!.go(`${origin}/`);
       await resize(finePage!, { width: 1280, height: 800, mobile: false }, "document.querySelector('[data-part]') !== null");

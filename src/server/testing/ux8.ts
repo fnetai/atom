@@ -3,6 +3,7 @@
 
 import type { Page } from "./chrome";
 
+/** What the page holds that UX2, UX3 and UX4 ask of it, measured as the browser drew it. */
 export interface Measured {
   small: string[];
   bodySmall: string[];
@@ -87,14 +88,31 @@ export const UX8_MEASURE = (phone: boolean, touch: boolean) => `(() => {
 })()`;
 
 /**
- * Checks computed contrast of visible text nodes against their real composited ancestor background
- * (4.5:1 normal text, 3:1 large text >= 24 px or bold >= 18.66 px; skips disabled controls).
+ * Checks computed contrast of visible text nodes (4.5:1 normal, 3:1 large text >= 24 px or bold
+ * >= 18.66 px) and standalone SVG signs inside icon buttons/links (3:1) against their real
+ * composited ancestor background using a 1x1 canvas so any CSS color syntax (`rgb`, `color(srgb)`,
+ * `oklch`, `color-mix`, etc.) is decoded cleanly. Unparseable colors and text over
+ * `background-image` / gradients are reported as findings rather than silently skipped.
  */
 export const UX8_CONTRAST_MEASURE = `(() => {
-  const parseRgba = s => {
-    const m = s.match(/rgba?\\((\\d+(?:\\.\\d+)?),\\s*(\\d+(?:\\.\\d+)?),\\s*(\\d+(?:\\.\\d+)?)(?:,\\s*(\\d+(?:\\.\\d+)?))?\\)/);
-    if (!m) return null;
-    return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+  const canvas = document.createElement("canvas");
+  canvas.width = 1;
+  canvas.height = 1;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  const parseColor = raw => {
+    if (!ctx || typeof raw !== "string" || !raw.trim()) return null;
+    if (typeof CSS !== "undefined" && typeof CSS.supports === "function" && !CSS.supports("color", raw)) return null;
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = "rgb(1, 2, 3)";
+    ctx.fillStyle = raw;
+    const first = ctx.fillStyle;
+    ctx.fillStyle = "rgb(4, 5, 6)";
+    ctx.fillStyle = raw;
+    if (ctx.fillStyle !== first) return null;
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillRect(0, 0, 1, 1);
+    const d = ctx.getImageData(0, 0, 1, 1).data;
+    return [d[0], d[1], d[2], d[3] / 255];
   };
   const blend = (top, bot) => {
     const a = top[3] + bot[3] * (1 - top[3]);
@@ -106,19 +124,27 @@ export const UX8_CONTRAST_MEASURE = `(() => {
       a,
     ];
   };
-  const realBg = el => {
+  const inspectBg = el => {
     const layers = [];
+    let hasImage = false;
+    let effOpacity = 1;
+    let badColor = null;
     for (let cur = el; cur; cur = cur.parentElement) {
-      const c = parseRgba(getComputedStyle(cur).backgroundColor);
-      if (c && c[3] > 0) {
-        layers.push(c);
-        if (c[3] >= 0.999) break;
+      const cs = getComputedStyle(cur);
+      const op = parseFloat(cs.opacity);
+      if (Number.isFinite(op)) effOpacity *= op;
+      if (cs.backgroundImage && cs.backgroundImage !== "none") hasImage = true;
+      const c = parseColor(cs.backgroundColor);
+      if (c === null) {
+        badColor = cs.backgroundColor;
+      } else if (c[3] > 0) {
+        layers.push([c[0], c[1], c[2], c[3] * (Number.isFinite(op) ? op : 1)]);
+        if (c[3] >= 0.999 && (!Number.isFinite(op) || op >= 0.999) && !hasImage) break;
       }
     }
-    let out = [255, 255, 255, 1];
-    if (matchMedia("(prefers-color-scheme: dark)").matches) out = [0, 0, 0, 1];
+    let out = matchMedia("(prefers-color-scheme: dark)").matches ? [0, 0, 0, 1] : [255, 255, 255, 1];
     for (let i = layers.length - 1; i >= 0; i--) out = blend(layers[i], out);
-    return out;
+    return { bg: out, hasImage, effOpacity, badColor };
   };
   const lum = c => {
     const ch = v => { const n = v / 255; return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4; };
@@ -131,22 +157,48 @@ export const UX8_CONTRAST_MEASURE = `(() => {
   const fmt = c => "rgb(" + Math.round(c[0]) + "," + Math.round(c[1]) + "," + Math.round(c[2]) + ")";
   const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden], [inert]"); };
   const bad = [];
+  const checkItem = (label, el, rawColor, min) => {
+    const info = inspectBg(el);
+    if (info.effOpacity <= 0.001) return;
+    if (info.badColor !== null) {
+      bad.push({ text: label, fg: rawColor, bg: "unparsed:" + info.badColor, ratio: 0, min });
+      return;
+    }
+    if (info.hasImage) {
+      bad.push({ text: label, fg: rawColor, bg: "background-image", ratio: 0, min });
+      return;
+    }
+    const fgRaw = parseColor(rawColor);
+    if (fgRaw === null) {
+      bad.push({ text: label, fg: "unparsed:" + rawColor, bg: fmt(info.bg), ratio: 0, min });
+      return;
+    }
+    const fgWithOpacity = [fgRaw[0], fgRaw[1], fgRaw[2], fgRaw[3] * info.effOpacity];
+    const fg = fgWithOpacity[3] < 1 ? blend(fgWithOpacity, info.bg) : fgWithOpacity;
+    const r = ratio(fg, info.bg);
+    if (r + 0.01 < min) bad.push({ text: label, fg: fmt(fg), bg: fmt(info.bg), ratio: Number(r.toFixed(2)), min });
+  };
+
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let node; (node = walker.nextNode()); ) {
     const text = node.textContent.trim();
     const el = node.parentElement;
     if (!text || !el || !shown(el) || el.closest(".visually-hidden, [disabled], [aria-disabled='true'], .disabled")) continue;
     const cs = getComputedStyle(el);
-    const fgRaw = parseRgba(cs.color);
-    if (!fgRaw) continue;
-    const bg = realBg(el);
-    const fg = fgRaw[3] < 1 ? blend(fgRaw, bg) : fgRaw;
     const size = parseFloat(cs.fontSize);
     const weight = Number(cs.fontWeight) || 400;
     const large = size >= 24 || (size >= 18.66 && weight >= 700);
-    const min = large ? 3 : 4.5;
-    const r = ratio(fg, bg);
-    if (r + 0.01 < min) bad.push({ text: text.slice(0, 30), fg: fmt(fg), bg: fmt(bg), ratio: Number(r.toFixed(2)), min });
+    checkItem(text.slice(0, 30), el, cs.color, large ? 3 : 4.5);
+  }
+
+  for (const btn of document.querySelectorAll("button, a[href]")) {
+    if (!shown(btn) || btn.matches("[disabled], [aria-disabled='true'], .disabled") || btn.closest("[disabled], [aria-disabled='true'], .disabled")) continue;
+    if ((btn.textContent ?? "").trim() !== "") continue;
+    const svg = btn.querySelector("svg");
+    if (!svg || !shown(svg)) continue;
+    const cs = getComputedStyle(svg);
+    const lbl = (btn.getAttribute("aria-label") || btn.getAttribute("title") || "icon").trim().slice(0, 24);
+    checkItem("svg:" + lbl, svg, cs.color, 3);
   }
   return bad;
 })()`;
@@ -157,6 +209,9 @@ export const UX8_CONTRAST_MEASURE = `(() => {
  * (a pane reached is not counted: it is no control), and whether each showed its focus.
  */
 export async function tabbingOnPage(page: Page, count: number): Promise<{ reached: number; missed: string[]; unshown: string[] }> {
+  // Tab starts from where the focus last was, not from a blur (the sequential focus navigation
+  // starting point): put it at the start of the page, so the first Tab reaches the first control
+  // and none is skipped at the turn back to the browser (a queue miss of #249 missed "Hide side bar").
   await page.evaluate(`(() => {
     document.activeElement?.blur();
     window.scrollTo(0, 0);
@@ -189,6 +244,7 @@ export async function tabbingOnPage(page: Page, count: number): Promise<{ reache
       return { key: String(idx) + ":" + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 20), outline: getComputedStyle(el).outlineStyle };
     })()`);
     if (focused === null) continue;
+    // A pane that takes the focus itself (UX20) is no control to count, but its focus is to be seen (UX4).
     if (!focused.key.startsWith("-1:")) seen.add(focused.key);
     if (focused.outline === "none" && !unshown.includes(focused.key)) unshown.push(focused.key);
   }
