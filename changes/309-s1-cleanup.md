@@ -1,0 +1,5 @@
+- When closing the page during a view or sort-order change, pending preference updates are combined and sent immediately so the newest choice is kept.
+- Live updates that arrive while a folder is still loading or while moving between folders are kept and applied once the folder is shown.
+- On a refused permission prompt after a timed-out consent request, the shell releases the timed-out frame so a late server response cannot leave an unwanted consent behind.
+- Opening a file with another app from the row menu now shows the waiting indicator while the app loads, and a failed open refreshes the available apps so a second press uses fresh state.
+- When shutdown times out on an active request, the server logs only the HTTP method and route pattern (or a fixed category word), capped at 20 entries.

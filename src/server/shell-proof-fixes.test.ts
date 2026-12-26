@@ -278,8 +278,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       set.call(input, "Journal.md");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     })()`);
-    expect(await page.until(`document.querySelector("dialog[open] input")?.value === "Journal.md"`)).toBe(true);
-    await page.evaluate(`document.querySelector('dialog[open] button[type="submit"]').click()`);
+    expect(await clickWhen(page, `document.querySelector("dialog[open] input")?.value === "Journal.md" ? document.querySelector('dialog[open] button[type="submit"]') : null`)).toBe(true);
 
     expect(
       await waitUntil(async () => {
@@ -576,8 +575,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(explorerInit.hasFrame).toBe(false);
 
     // UX12: Atoms + New -> New file still opens "New file" sheet (not "New note").
-    expect(await page.until(`document.querySelector('button[aria-label="New"]:not([disabled])') !== null`)).toBe(true);
-    await page.evaluate(`document.querySelector('button[aria-label="New"]').click()`);
+    expect(await clickWhen(page, `document.querySelector('button[aria-label="New"]:not([disabled])')`)).toBe(true);
     expect(await clickWhen(page, `[...document.querySelectorAll("[role='menuitem'], dialog[open] button")].find(b => b.textContent.includes("New file"))`)).toBe(true);
     expect(await page.until(`document.querySelector("dialog[open] .sheet-title") !== null`)).toBe(true);
     const atomsSheetTitle = await page.evaluate<string>(`document.querySelector("dialog[open] .sheet-title")?.textContent?.trim() ?? ""`);
@@ -1208,8 +1206,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       simulatedUpgradeHash = "upg31600";
       await page.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
       expect(await clickWhen(page, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New folder")`)).toBe(true);
-      expect(await page.until(`document.querySelector("dialog[open] input") !== null && document.querySelector("dialog[open] input").value.length > 0`)).toBe(true);
-      await page.evaluate(`[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Create").click()`);
+      expect(await clickWhen(page, `document.querySelector("dialog[open] input")?.value.length > 0 ? [...document.querySelectorAll("dialog[open] button")].find(b => b.textContent.trim() === "Create") : null`)).toBe(true);
       expect(
         await waitUntil(async () =>
           page.evaluate<boolean>(`document.querySelectorAll("[data-update-reload='1'] .banner.info").length === 1 && document.body.textContent.includes("avioos was updated. Reload to go on.") && [...document.querySelectorAll("button")].filter(x => x.textContent.trim() === "Reload").length === 1`),

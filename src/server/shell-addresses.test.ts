@@ -357,8 +357,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list button")].some(b => b.textContent.trim().startsWith("notes"))`)).toBe(true);
       // ⓘ / More -> About: the inspector, a step at the same address; back shows what is below it again.
       // MK3: a folder's About is in its More options sheet (UX11).
-      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
-      expect(await page!.evaluate<boolean>(`(() => { const b = document.querySelector('.top-bar button[aria-label="More"]'); if (!b) return false; b.click(); return true; })()`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "About")`)).toBe(true);
       expect(await page!.press("About")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "2026"`)).toBe(true);
@@ -382,9 +381,10 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       // UX13: a document an app opens, pressed in Phone list, opens in PhoneRead (or asks consent once for an outside app): a step at the atom's address; back closes it, to the list.
       expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list button")].some(b => b.textContent.trim().startsWith("memo"))`)).toBe(true);
       expect(await page!.press("memo")).toBe(true);
-      await page!.until(`(document.querySelector(".phone-read") && document.querySelector("iframe.app-frame")) || document.querySelector(".explorer-unconsented button") || document.querySelector(".app-view")`);
-      if (await page!.evaluate<boolean>(`!!document.querySelector(".explorer-unconsented button")`)) {
-        await page!.evaluate(`document.querySelector(".explorer-unconsented button").click()`);
+      await page!.until(`Boolean(document.querySelector(".phone-read iframe.app-frame") || document.querySelector(".explorer-unconsented button") || document.querySelector(".app-view"))`);
+      const hasUnconsented = await page!.evaluate<boolean>(`Boolean(document.querySelector(".explorer-unconsented button"))`);
+      if (hasUnconsented) {
+        expect(await clickWhen(page!, `document.querySelector(".explorer-unconsented button")`)).toBe(true);
         await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-title")`);
         if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-title")`)) {
           await page!.until(`(() => { const b = [...document.querySelectorAll("dialog[open] .sheet-actions button")].find(x => x.textContent?.trim() === "Allow"); return b && !b.disabled; })()`);
@@ -442,8 +442,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       await page!.evaluate("history.back()");
       expect(await page!.until(`Math.abs(window.scrollY - 700) < 2 && document.querySelector(".atoms-phone-list .phone-atom-row")`)).toBe(true);
       // And back from the inspector asked over it (More -> About).
-      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
-      expect(await page!.evaluate<boolean>(`(() => { const b = document.querySelector('.top-bar button[aria-label="More"]'); if (!b) return false; b.click(); return true; })()`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "About")`)).toBe(true);
       expect(await page!.press("About")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "many"`)).toBe(true);

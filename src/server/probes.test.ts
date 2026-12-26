@@ -6,9 +6,10 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AtomError } from "../../contract/model";
+import { Kernel } from "../kernel/kernel";
 import { findKey } from "./key";
 import { frontMatches, isLoopbackIp, parseFrontCidr, plainIp } from "./network";
-import { addressFrom, addressOf, answer, peerAddressOf, type Log } from "./serve";
+import { addressFrom, addressOf, answer, peerAddressOf, serve, type Log } from "./serve";
 import { readSettings } from "./settings";
 import { requireLoopbackHost } from "./signin/welcome";
 import { start } from "./start";
@@ -420,5 +421,68 @@ describe("CL14 & CL16: graceful drain, AVIOOS_FRONT CIDRs, direct-peer loopback,
     expect(readSettings({ AVIOOS_STORE: ":memory:" }).shutdownSeconds).toBe(25);
     expect(refused(() => readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_SHUTDOWN_SECONDS: "0" })).code).toBe("settings.invalid");
     expect(refused(() => readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_SHUTDOWN_SECONDS: "301" })).code).toBe("settings.invalid");
+  });
+
+  test("CL14: stop timeout log emits route patterns or fixed words (never raw paths or frame keys) and caps at 20", async () => {
+    const errors: string[] = [];
+    const capLog = { info: () => {}, error: (line: string) => { errors.push(line); } };
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const secretKey = "frame-secret-key-xyz987";
+    const kernel = await Kernel.open(":memory:");
+    const serving = serve(
+      kernel,
+      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_SHUTDOWN_SECONDS: "1" }),
+      capLog,
+      {
+        routes: {
+          "/api/v1/test-slow/:id": {
+            GET: async () => {
+              await gate;
+              return Response.json({ ok: true });
+            },
+          },
+        },
+        frames: async (_req, p) => {
+          if (p.includes("/frames/")) {
+            await gate;
+            return new Response("frame");
+          }
+          return null;
+        },
+      },
+    );
+    try {
+      const reqs: Promise<unknown>[] = [];
+      reqs.push(
+        fetch(`http://127.0.0.1:${serving.port}/api/v1/apps/my-app/frames/${secretKey}/index.html`, {
+          headers: { host: `localhost:${serving.port}` },
+        }).catch(() => null),
+      );
+      for (let i = 0; i < 21; i++) {
+        reqs.push(
+          fetch(`http://127.0.0.1:${serving.port}/api/v1/test-slow/item-secret-${i}`, {
+            headers: { host: `localhost:${serving.port}` },
+          }).catch(() => null),
+        );
+      }
+      await new Promise(r => setTimeout(r, 80));
+      await serving.stop(1_000);
+      release();
+      await Promise.allSettled(reqs);
+    } finally {
+      await kernel.close();
+    }
+
+    const stopLine = errors.find(l => l.startsWith("stop gave up with "));
+    expect(stopLine).toBeDefined();
+    expect(stopLine).toContain("stop gave up with 22 request(s) in flight:");
+    expect(stopLine).toContain("GET /api/v1/apps/:id/frames/:key");
+    expect(stopLine).toContain("GET /api/v1/test-slow/:id");
+    expect(stopLine).toContain(", and 2 more");
+    expect(stopLine).not.toContain(secretKey);
+    expect(stopLine).not.toContain("item-secret-");
+    const listPart = stopLine!.slice(stopLine!.indexOf(": ") + 2).replace(/, and \d+ more$/, "");
+    expect(listPart.split(", ")).toHaveLength(20);
   });
 });

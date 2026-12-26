@@ -968,6 +968,12 @@ function flushStaleFolders(): void {
     }
   }
 
+  for (const id of [...pendingLiveRefresh]) {
+    if (!folderLoadPromises.has(id) && !folderMorePromises.has(id)) {
+      drainPendingLiveRefresh(id, storeGen);
+    }
+  }
+
   prevWatchedAtoms = new Set(watched);
   prevShownFolders = shownSet;
   prevInAtoms = inAtoms;
@@ -1395,6 +1401,7 @@ function isFolderShown(folderId: string): boolean {
 function drainPendingLiveRefresh(folderId: string, expectedStoreGen: number): void {
   if (!pendingLiveRefresh.has(folderId)) return;
   if (folderLoadPromises.has(folderId) || folderMorePromises.has(folderId)) return;
+  if (seeking.value) return;
   pendingLiveRefresh.delete(folderId);
   if (storeGen !== expectedStoreGen || me.value === null || !isFolderShown(folderId)) return;
   const entry = folderMap.get(folderId);

@@ -1078,6 +1078,23 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       const t0 = Date.now();
       await waitFor(() => pHung.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 13000, "Edit asked once after 10 s keep abort");
       expect(Date.now() - t0).toBeGreaterThanOrEqual(9000);
+      // Must 4: track leave calls when refusing after a 10 s aborted keep.
+      await pHung.evaluate(`(() => {
+        window.__leavesAfterAbort = [];
+        const f = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (init?.method === "POST" && url.includes("/api/v1/apps/leave")) {
+            window.__leavesAfterAbort.push(init.body ? JSON.parse(String(init.body)).frame : null);
+          }
+          return f(input, init);
+        };
+      })()`);
+      expect(await clickWhen(pHung, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow" || x.textContent === "Don't allow")`, { timeoutMs: 4000 })).toBe(true);
+      await waitFor(() => pHung.evaluate<boolean>(`window.__leavesAfterAbort.length >= 1`), Boolean, 4000, "leave sent for aborted keep frame on refusal");
+      expect((await consentsOf(adminCookie, appHung)).length).toBe(0);
+      // Re-open Edit, Allow cleanly, verify 1 consent recorded and next Edit opens without re-asking.
+      expect(await clickWhen(pHung, `[...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")`, { timeoutMs: 5000 })).toBe(true);
       expect(await clickWhen(pHung, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow" && !x.disabled)`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => consentsOf(adminCookie, appHung).then(cs => cs.length === 1), Boolean, 6000, "second keep recorded 1 consent after abort");
       expect(await clickWhen(pHung, `[...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Done")`, { timeoutMs: 5000 })).toBe(true);
@@ -1322,7 +1339,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => p3.evaluate<boolean>(`window.__newFileAppsStarted === true && Boolean(document.querySelector('.open-surface')) && Boolean(document.querySelector('.view-switch-btn[data-view="explorer"]'))`), Boolean, 5000, "slow GET /apps?for= started and Open surface mounted");
 
       // Return to Explorer via view switcher so contentState remains on z-unconsented, then ArrowDown from Untitled.md onto z-unconsented.
-      expect(await p3.evaluate<boolean>(`(() => { const b = document.querySelector('.view-switch-btn[data-view="explorer"]'); b?.click(); return Boolean(b); })()`)).toBe(true);
+      expect(await clickWhen(p3, `document.querySelector('.view-switch-btn[data-view="explorer"]')`)).toBe(true);
       await waitFor(() => p3.evaluate<boolean>(`[...document.querySelectorAll('[role="treeitem"]')].some(e => e.textContent?.includes("Untitled"))`), Boolean, 4000, "Untitled.md row in Explorer");
       await nextFrames(p3);
       await waitFor(() => p3.evaluate<boolean>(`(() => { const el = [...document.querySelectorAll('[role="treeitem"]')].find(e => e.textContent?.includes("Untitled")); el?.focus(); return document.activeElement === el; })()`), Boolean, 4000, "Untitled.md focused in Explorer");
@@ -1839,14 +1856,9 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       })()`);
       await p.evaluate(`document.querySelector('[data-tree-id="${doc}"]')?.click()`);
       expect(await clickWhen(p, `document.querySelector('.explorer-unconsented button')`, { timeoutMs: 5000 })).toBe(true);
-      await waitFor(
-        () => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled))`),
-        Boolean,
-        4000,
-        "Allow enabled",
-      );
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 4000, "consent sheet mounted before blocking scripts");
       await p.send("Fetch.enable", { patterns: [{ urlPattern: "*", resourceType: "Script" }] });
-      await p.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")?.click()`);
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled)`, { timeoutMs: 4000 })).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`window.__openedFrames.length >= 1 && Boolean(history.state?.app)`), Boolean, 5000, "opened frame before app-view chunk");
       await p.evaluate(`history.back()`);
       await p.send("Fetch.disable").catch(() => {});
@@ -2257,7 +2269,7 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       { name: "desktop", width: 1280, height: 800, mobile: false, selector: ".explorer-body .waiting, .app-view .waiting" },
       { name: "phone", width: 390, height: 844, mobile: true, selector: ".phone-read-body .waiting, .app-view .waiting" },
     ]) {
-      const p = await openChrome(chrome!);
+      const p = await openFreshPage();
       try {
         await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
         await p.send("Emulation.setDeviceMetricsOverride", { width: cfg.width, height: cfg.height, deviceScaleFactor: 1, mobile: cfg.mobile });
@@ -2677,14 +2689,62 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       // 2. Take back ow-first 1.0.0; pressing the drawn button fails (404) and refreshes the pane to Ow second.
       await p6.go(`${origin}/atoms/${folder}`);
       expect(await clickWhen(p6, `document.querySelector('[data-tree-id="${doc}"]')`)).toBe(true);
-      await waitFor(() => p6.evaluate<boolean>(`document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow first") === true`), Boolean, 5000, "Ow first 1.0.0 notice visible");
       expect((await adminAsk("PUT", "/api/v1/registry/@cs/ow-first/1.0.0/app", { app: false })).status).toBe(200);
       // Wait for stale button press to return 404 and re-ask for the file, updating to Ow second.
-      await p6.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
+      expect(await clickWhen(p6, `document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow first") ? document.querySelector('.explorer-unconsented button') : null`, { timeoutMs: 5000 })).toBe(true);
       await waitFor(() => p6.evaluate<boolean>(`document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow second") === true`), Boolean, 5000, "pane refreshed to Ow second after failed stale button press");
     } finally {
       await p6.close();
       await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("Must 2 (#926): Create file held while navigating to Home never shows a consent sheet over Home", async () => {
+    const appId = await publishOutsideApp("@cs", "home-stale-316", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["atom.file.markdown"]);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "HomeStale316", type: "atom.folder" } })).body.id as Id;
+    const seed = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Seed.md", type: "atom.file.markdown", text: "# Seed" } })).body.id as Id;
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${seed}"]'))`), Boolean, 5000, "seed listed");
+      await p.evaluate(`(() => {
+        window.__releaseCreateAtom = null;
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (init?.method === "POST" && url.endsWith("/api/v1/atoms")) {
+            const res = await orig(input, init);
+            await new Promise(resolve => { window.__releaseCreateAtom = resolve; });
+            return res;
+          }
+          return orig(input, init);
+        };
+      })()`);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="New"]')`)).toBe(true);
+      expect(await clickWhen(p, `[...document.querySelectorAll('[role="menuitem"], dialog[open] button')].find(b => b.textContent?.includes("New file"))`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] input[type="text"], dialog[open] input:not([type])'))`), Boolean, 4000, "New file input mounted");
+      await p.evaluate(`(() => {
+        const input = document.querySelector('dialog[open] input[type="text"], dialog[open] input:not([type])');
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        set.call(input, "Late.md");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      expect(await clickWhen(p, `document.querySelector('dialog[open] input')?.value === "Late.md" ? document.querySelector('dialog[open] button[type="submit"]') : null`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`window.__releaseCreateAtom !== null`), Boolean, 5000, "create held");
+      // Navigate to Home while Create is in flight, then release Create.
+      expect(await clickWhen(p, `[...document.querySelectorAll(".side-place, a[href='/']")].find(b => b.textContent?.trim() === "Home")`)).toBe(true);
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === "/"`), Boolean, 4000, "at Home");
+      await p.evaluate(`window.__releaseCreateAtom(); window.__releaseCreateAtom = null;`);
+      // timer-wait: confirm no stale consent sheet pops over Home after create resolves
+      await Bun.sleep(400);
+      expect(await p.evaluate<boolean>(`location.pathname === "/" && !document.querySelector('.consent-title') && !document.querySelector('dialog[open]')`)).toBe(true);
+    } finally {
+      await p.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+      void appId;
     }
   }, 60_000);
 });

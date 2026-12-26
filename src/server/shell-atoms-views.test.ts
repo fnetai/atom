@@ -1069,6 +1069,59 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
   }, 60_000);
 
+  test("FL2: pagehide aborts an in-flight prefs PUT and merges it with queued changes (one choice & two choices)", async () => {
+    const prefsUrl = "/api/v1/me/prefs";
+    // One choice: in-flight PUT delayed, reload immediately -> keepalive PUT persists it.
+    await setViewport(1280, 800);
+    expect((await adminAsk("PUT", prefsUrl, { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector('.view-switch-btn[data-view="list"]') !== null`)).toBe(true);
+    await page!.evaluate(`(() => {
+      window.__origPrefsFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (init?.method === "PUT" && url.includes("/api/v1/me/prefs") && !init.keepalive) {
+          await new Promise((_, reject) => {
+            init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+          });
+        }
+        return window.__origPrefsFetch(input, init);
+      };
+    })()`);
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]').click()`);
+    // timer-wait: ensure first PUT is in flight before triggering pagehide
+    await Bun.sleep(60);
+    await page!.reload();
+    expect(await page!.until(`document.querySelector(".atoms-list-grid") !== null`)).toBe(true);
+    expect((await adminAsk("GET", prefsUrl)).body.atoms_view).toBe("list");
+
+    // Two choices: first PUT held (`tiles`), second queued (`columns`) -> merged keepalive persists `columns`.
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector('.view-switch-btn[data-view="tiles"]') !== null`)).toBe(true);
+    await page!.evaluate(`(() => {
+      window.__origPrefsFetch2 = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (init?.method === "PUT" && url.includes("/api/v1/me/prefs") && !init.keepalive) {
+          await new Promise((_, reject) => {
+            init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+          });
+        }
+        return window.__origPrefsFetch2(input, init);
+      };
+    })()`);
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="tiles"]').click()`);
+    // timer-wait: keep tiles PUT in flight while queuing columns PUT
+    await Bun.sleep(60);
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="columns"]').click()`);
+    // timer-wait: let columns queue before pagehide aborts & merges
+    await Bun.sleep(40);
+    await page!.reload();
+    expect(await page!.until(`document.querySelector(".atoms-columns-pane, .column") !== null`)).toBe(true);
+    expect((await adminAsk("GET", prefsUrl)).body.atoms_view).toBe("columns");
+    expect((await adminAsk("PUT", prefsUrl, { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+  }, 60_000);
+
   test("#309 H14: shell keeps natural order on initial load, create, rename, reload, and Name descending", async () => {
     if (chrome === null || page === undefined) return;
     await setViewport(1280, 800, { touch: false });

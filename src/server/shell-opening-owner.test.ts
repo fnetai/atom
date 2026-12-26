@@ -1379,5 +1379,18 @@ describe("opening-owner exhaustive order check", () => {
       expect(sim.state.current?.kind).toBe("walk");
       expect(sim.state.current?.atomId).toBe(A);
     }
+
+    // Must 2 (#926): explicit-mode started while not showing content / chosenAtomId === null
+    // is stopped by isEmbeddedStale in both onWaitTimerFired and onAppsAnswered (never asks consent over Home).
+    {
+      const sim = makeSim([{ type: "sign-in" }, { type: "set-view", showingContent: false }, { type: "choose-atom", atomId: null }]);
+      step(sim, { type: "request-explicit-mode", atomId: A, appId: null, mode: "edit" });
+      const seq = sim.state.current!.seq;
+      const afterWait = reduceOpening(sim.state, { type: "wait-timer-fired", seq });
+      expect(afterWait.state.pane.kind).toBe("idle");
+      const afterApps = reduceOpening(afterWait.state, { type: "apps-answered", seq, appId: APP1 });
+      expect(afterApps.state.current).toBe(null);
+      expect(afterApps.effects.some(e => e.type === "start-open")).toBe(false);
+    }
   });
 });

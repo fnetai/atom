@@ -262,7 +262,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector('[data-role="read-text"]')?.textContent === "Plain text content.\\n"`))).toBe(true);
 
     // Pressing Continue opens Edit mode directly with the draft intact!
-    await page.evaluate(`document.querySelector("button.draft-bar-action").click()`);
+    expect(await clickWhen(page, `document.querySelector("button.draft-bar-action")`)).toBe(true);
     expect(await page.until(`[...document.querySelectorAll(".explorer-bar button, .top-bar button")].some(b => b.textContent.trim() === "Done")`)).toBe(true);
     expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector(".cm-content")?.textContent?.includes("Unsaved draft line.") === true`))).toBe(true);
     await evalInAppFrame(`document.querySelector("[data-role='discard']").click()`);

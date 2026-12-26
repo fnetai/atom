@@ -397,8 +397,9 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       // A document an outside app opens (`memo`): opens in PhoneRead, prompts for consent, then opens Viewer.
       expect(await page!.press("memo")).toBe(true);
       await page!.until(`document.querySelector(".explorer-unconsented button") || document.querySelector("iframe.app-frame") || document.querySelector(".app-view")`);
-      if (await page!.evaluate<boolean>(`!!document.querySelector(".explorer-unconsented button")`)) {
-        await page!.evaluate(`document.querySelector(".explorer-unconsented button").click()`);
+      const unconsentedBtn = await page!.evaluate<boolean>(`Boolean(document.querySelector(".explorer-unconsented button"))`);
+      if (unconsentedBtn) {
+        expect(await clickWhen(page!, `document.querySelector(".explorer-unconsented button")`)).toBe(true);
         await consented();
         const first = await page!.evaluate<{ scope: string; version: string }>(`fetch("/api/v1/apps?for=${ids.memo}").then(r => r.json()).then(d => d.apps[0])`);
         expect(await page!.evaluate<string>(`document.querySelector(".app-view .band-note").textContent`)).toStartWith(`${first.scope} ${first.version} `);
@@ -453,8 +454,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
       // Left-aligned values in the 120px grid layout on desktop Inspector.
       await size(1280, 800, false);
       await visit("root", `/atoms/${ids.place}`);
-      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "fields")`)).toBe(true);
-      await page!.evaluate(`[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name").textContent === "fields").click()`);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name")?.textContent === "fields")`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll(".inspector dt")].some(t => t.textContent === "Summary")`)).toBe(true);
       const placed = await page!.evaluate<Record<string, { align: string }>>(`Object.fromEntries([...document.querySelectorAll(".inspector .field-row")].map(f => { const name = f.querySelector("dt"), value = f.querySelector("dd"); return [name.textContent, { align: getComputedStyle(value).textAlign }]; }))`);
       expect(placed.Summary).toEqual({ align: "start" });
@@ -476,8 +476,7 @@ describe.skipIf(chrome === null)("the shell's second reading, part B (UX13, UX14
     try {
       await language("en-GB");
       await visit("root", `/atoms/${ids.place}`);
-      expect(await page!.until(`[...document.querySelectorAll(".column:last-child .col-row-name")].some(t => t.textContent === "fields")`)).toBe(true);
-      await page!.evaluate(`[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name").textContent === "fields").click()`);
+      expect(await clickWhen(page!, `[...document.querySelectorAll(".column:last-child .col-row")].find(r => r.querySelector(".col-row-name")?.textContent === "fields")`)).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "fields" && document.querySelector(".inspector .source-part .button") !== null`)).toBe(true);
       expect(await page!.evaluate<boolean>(`!document.querySelector(".inspector .segment, .inspector [role=tablist], .inspector select")`)).toBe(true);
       const toggle = `(() => { const b = document.querySelector(".inspector .source-part .button"); return b && [b.textContent, b.getAttribute("aria-expanded"), !!document.querySelector(".inspector pre.source")]; })()`;

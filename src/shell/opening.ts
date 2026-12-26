@@ -83,13 +83,16 @@ const seqMeta = new Map<number, SeqMeta>();
 const atomById = new Map<string, AtomSeen>();
 const appById = new Map<string, App>();
 const pendingKeeps = new Map<string, Set<PendingKeep>>();
-const keepWaitCancels = new Set<() => void>();
+const abortedKeepFrames = new Map<string, Set<string>>();
 const appsByType = new Map<string, App[]>();
 const appsByTypeInFlight = new Map<string, Promise<App[]>>();
 
-function cancelKeepWaiters(): void {
-  for (const resolve of keepWaitCancels) resolve();
-  keepWaitCancels.clear();
+/** SH13: on refusal, sends `leave` only for frames of `appId` whose `keep` ended by the 10 s abort. */
+export function abandonAbortedKeeps(appId: string): void {
+  const frames = abortedKeepFrames.get(appId);
+  if (frames === undefined) return;
+  abortedKeepFrames.delete(appId);
+  for (const frame of frames) leaveFrame(frame);
 }
 
 function runHook(call: (hooks: OpeningStoreHooks) => void, still?: () => boolean): void {
@@ -118,7 +121,11 @@ export function clearAppsTypeCache(): void { appsByType.clear(); appsByTypeInFli
 function keepConsent(appId: string, frame: string): Promise<void> {
   // SH13: each frame's keep runs immediately and owns a 10 s abort so a hung keep never stalls follow-up opens forever.
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), KEEP_ABORT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, KEEP_ABORT_MS);
   const entry: PendingKeep = { frame, controller, promise: Promise.resolve() };
   let set = pendingKeeps.get(appId);
   if (set === undefined) pendingKeeps.set(appId, (set = new Set()));
@@ -127,6 +134,11 @@ function keepConsent(appId: string, frame: string): Promise<void> {
     .then(() => undefined, () => undefined)
     .finally(() => {
       clearTimeout(timer);
+      if (timedOut && me.value !== null) {
+        let aborted = abortedKeepFrames.get(appId);
+        if (aborted === undefined) abortedKeepFrames.set(appId, (aborted = new Set()));
+        aborted.add(frame);
+      }
       const cur = pendingKeeps.get(appId);
       if (cur !== undefined) {
         cur.delete(entry);
@@ -223,22 +235,12 @@ async function runOpenRequest(eff: Extract<OpeningEffect, { type: "start-open" }
   if (!atom || !app || !who) return stale();
 
   const consent = meta?.consent;
-  // SH13: wait until all in-flight `keep` calls for this app settle (each owns a 10 s abort); Back/navigation cancels immediately.
+  // SH13: wait until all in-flight `keep` calls for this app settle (each owns a 10 s abort); Back/navigation cancels immediately via owner.
   if (consent === undefined) {
     while (true) {
       const keeping = pendingKeeps.get(app.id);
       if (!keeping || keeping.size === 0) break;
-      let cancelWait: (() => void) | undefined;
-      const cancelled = new Promise<void>(r => {
-        cancelWait = r;
-        keepWaitCancels.add(r);
-      });
-      await Promise.race([
-        Promise.all([...keeping].map(e => e.promise)),
-        cancelled,
-      ]).finally(() => {
-        if (cancelWait !== undefined) keepWaitCancels.delete(cancelWait);
-      });
+      await Promise.all([...keeping].map(e => e.promise));
       if (!isCurrent()) return stale();
     }
   }
@@ -453,13 +455,9 @@ export const cancelOpenings = () => {
   reopenAskedAtom = null;
   reopenAskedStill = undefined;
   queuedHookCalls = [];
-  cancelKeepWaiters();
   dispatch({ type: "cancel" });
 };
-export const closeOpened = () => {
-  cancelKeepWaiters();
-  dispatch({ type: "close-opened" });
-};
+export const closeOpened = () => dispatch({ type: "close-opened" });
 
 export function showNonFileOpening(atom: AtomSeen, paneKind: "folder" | "no-app"): void {
   syncSignedIn();
@@ -551,11 +549,11 @@ onSignOutClean(() => {
   queuedHookCalls = [];
   dispatch({ type: "sign-out" });
   clearAppsTypeCache();
-  cancelKeepWaiters();
   for (const set of pendingKeeps.values()) {
     for (const entry of set) entry.controller.abort();
   }
   pendingKeeps.clear();
+  abortedKeepFrames.clear();
   atomById.clear();
   appById.clear();
   seqMeta.clear();

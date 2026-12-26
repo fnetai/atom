@@ -546,6 +546,7 @@ function onWaitTimerFired(ctx: Context, event: Extract<OpeningEvent, { type: "wa
   if (active.kind !== "walk" && active.kind !== "explicit-mode" && active.kind !== "reopen") return;
   if (active.kind !== "reopen" && drawnIsAtom(state, active.atomId)) return;
   if (active.kind === "walk" && state.pane.kind === "unconsented" && state.pane.atomId === active.atomId) return;
+  if (isEmbeddedStale(state, active)) return;
   setPane(ctx, { kind: "waiting", atomId: active.atomId });
 }
 
@@ -553,6 +554,11 @@ function onAppsAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "apps
   const { state } = ctx;
   const active = state.current;
   if (!state.signedIn || active === null || active.seq !== event.seq || active.phase !== "apps") return;
+  if (isEmbeddedStale(state, active)) {
+    clearCurrent(ctx);
+    if (state.pane.kind === "waiting") restoreDrawnPane(ctx);
+    return;
+  }
   const appId = event.appId;
   if (appId === null || (active.kind === "reopen" && active.appId !== null && appId !== active.appId)) {
     clearCurrent(ctx, false);

@@ -956,28 +956,20 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       4000,
       "re-open frame, consent, or Open with",
     );
-    await p.evaluate(`(() => {
-      if (!document.querySelector('iframe.app-frame') && !document.querySelector('.consent-title')) {
-        ([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Sheet app")))?.click();
-      }
-    })()`);
+    const needSheet = await p.evaluate<boolean>(`!document.querySelector('iframe.app-frame') && !document.querySelector('.consent-title')`);
+    if (needSheet) {
+      expect(await clickWhen(p, `[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Sheet app"))`)).toBe(true);
+    }
     await waitFor(
       () => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame') || document.querySelector('.consent-title'))`),
       Boolean,
       4000,
       "re-open frame or consent sheet",
     );
-    await waitFor(
-      () => p.evaluate<boolean>(`Boolean(([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")) && !([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")).disabled)`),
-      Boolean,
-      3000,
-      "re-open Allow button enabled",
-    );
-    await p.evaluate(`(() => {
-      if (document.querySelector('.consent-title')) {
-        ([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow"))?.click();
-      }
-    })()`);
+    const needConsent = await p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`);
+    if (needConsent) {
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled)`, { timeoutMs: 3000 })).toBe(true);
+    }
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 5000, "app frame reopened");
 
     expect((await adminAsk("DELETE", `/api/v1/atoms/${doc}`)).status).toBe(200);
@@ -2961,11 +2953,12 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
       await p.go(`${origin}/atoms/${folder}`);
       await waitFor(() => p.evaluate<boolean>(`window.__releaseFirst !== null`), Boolean, 5000, "first load held");
+      // Should 6: notice lands AFTER the first load's response has already been fetched (while the promise is still held open).
       await adminAsk("POST", "/api/v1/atoms", {
         parent_id: folder,
         doc: { name: "000-during-first.md", type: "atom.file.markdown", text: "new\n" },
       });
-      await Bun.sleep(250); // timer-wait: allow live notice to arrive while first load is held
+      await Bun.sleep(300); // timer-wait: allow live notice to arrive after response landed while load promise stays registered
       await p.evaluate(`window.__releaseFirst(); window.__releaseFirst = null;`);
       await waitFor(
         () => p.evaluate<boolean>(`document.body.textContent.includes("000-during-first.md")`),
@@ -2980,7 +2973,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
         parent_id: folder,
         doc: { name: "000-during-more.md", type: "atom.file.markdown", text: "more\n" },
       });
-      await Bun.sleep(250); // timer-wait: allow live notice to arrive while next page is held
+      await Bun.sleep(300); // timer-wait: allow live notice to arrive while next page promise stays registered
       await p.evaluate(`window.__releaseMore(); window.__releaseMore = null;`);
       await waitFor(
         () => p.evaluate<boolean>(`document.body.textContent.includes("000-during-more.md")`),
@@ -2990,6 +2983,69 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       );
     } finally {
       await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+      await p.close();
+    }
+  }, 60_000);
+
+  test("LV7: notice kept across seeking pause drains when navigation finishes", async () => {
+    const user = await makeTestUser("live-seeking-drain");
+    const folderX = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "SeekX", type: "atom.folder" } })).body.id as Id;
+    const folderY = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "SeekY", type: "atom.folder" } })).body.id as Id;
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: folderY, doc: { name: "y-initial.md", type: "atom.file.markdown", text: "y\n" } });
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: folderX, doc: { name: "x-initial.md", type: "atom.file.markdown", text: "x\n" } });
+    const p = await openChrome(chrome!);
+    try {
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, user.creds);
+      await p.evaluate(`(async () => {
+        const me = await (await fetch("/api/v1/me")).json();
+        await fetch("/api/v1/me/prefs", { method: "PUT", headers: { "content-type": "application/json", "x-atom-guard": me.guard }, body: JSON.stringify({ atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }) });
+      })()`);
+      await p.go(`${origin}/atoms/${user.dir}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${folderY}"]'))`), Boolean, 5000, "SeekY visible in tree");
+
+      await p.evaluate(`(() => {
+        window.__releaseY = null;
+        window.__releaseX = null;
+        window.__yHits = 0;
+        window.__xHits = 0;
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes(${JSON.stringify(`/api/v1/atoms/${folderY}/children`)}) && ++window.__yHits === 1) {
+            const res = await orig(input, init);
+            await new Promise(resolve => { window.__releaseY = resolve; });
+            return res;
+          }
+          if (url.includes(${JSON.stringify(`/api/v1/atoms/${folderX}`)})) {
+            if (!url.includes("/children") && ++window.__xHits === 1) {
+              const res = await orig(input, init);
+              await new Promise(resolve => { window.__releaseX = resolve; });
+              return res;
+            }
+          }
+          return orig(input, init);
+        };
+      })()`);
+
+      // Expand Y (first load held), create a file inside Y while held.
+      await clickWhen(p, `document.querySelector('[data-tree-id="${folderY}"] .tree-toggle, [data-tree-id="${folderY}"]')`);
+      await waitFor(() => p.evaluate<boolean>(`window.__releaseY !== null`), Boolean, 5000, "Y load held");
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: folderY, doc: { name: "y-during-seek.md", type: "atom.file.markdown", text: "new\n" } });
+      await Bun.sleep(250); // timer-wait: allow live notice for Y to arrive while Y load is held
+
+      // Navigate to X (slow read keeps seeking true), release Y while seeking, then release X.
+      await clickWhen(p, `document.querySelector('[data-tree-id="${folderX}"]')`);
+      await waitFor(() => p.evaluate<boolean>(`window.__releaseX !== null`), Boolean, 5000, "X read held (seeking)");
+      await p.evaluate(`window.__releaseY(); window.__releaseY = null;`);
+      await Bun.sleep(100); // timer-wait: let Y settle while seeking is still true
+      await p.evaluate(`window.__releaseX(); window.__releaseX = null;`);
+
+      // Y stays expanded in Explorer's tree and drains its kept notice once seeking ends (no extra click).
+      await waitFor(() => p.evaluate<boolean>(`document.body.textContent.includes("y-during-seek.md")`), Boolean, 6000, "y-during-seek.md shown after seeking drain");
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${folderX}`);
+      await adminAsk("DELETE", `/api/v1/atoms/${folderY}`);
       await p.close();
     }
   }, 60_000);

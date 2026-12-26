@@ -480,6 +480,9 @@ describe("P3 determinism and hygiene guards", () => {
       `await page.evaluate(\`document.querySelector(".a").click()\`);`,
       `await waitFor(() => p.evaluate<boolean>(\`Boolean([...document.querySelectorAll(".b")].find(x => x.textContent === "Go"))\`), Boolean, 5000, "Go");`,
       `await p.evaluate(\`[...document.querySelectorAll(".b")].find(x => x.textContent === "Go").click()\`);`,
+      `expect(await page.until(\`document.querySelector(".g")\`)).toBe(true);`,
+      `const unrelated = 1;`,
+      `await page.evaluate<boolean>(\n  \`Boolean(document.querySelector(".g")?.click())\`\n);`,
       `expect(await page.until(\`!document.querySelector(".c")\`)).toBe(true);`,
       `await page.evaluate(\`document.querySelector(".c").click()\`);`,
       `expect(await page.until(\`document.querySelector(".d")\`)).toBe(true);`,
@@ -490,6 +493,7 @@ describe("P3 determinism and hygiene guards", () => {
     expect(found).toEqual([
       `sample.test.ts:1: wait-then-click on .a — use clickWhen()`,
       `sample.test.ts:3: wait-then-click on .b — use clickWhen()`,
+      `sample.test.ts:5: wait-then-click on .g — use clickWhen()`,
     ]);
   });
 
@@ -527,11 +531,18 @@ describe("P3 determinism and hygiene guards", () => {
       `  await p3.go(origin);`,
       `  await p3.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });`,
       `});`,
+      `test("multiline send post-load caught", async () => {`,
+      `  await page!.send(`,
+      `    "Emulation.setDeviceMetricsOverride",`,
+      `    { width: 390, height: 844, deviceScaleFactor: 1, mobile: true },`,
+      `  );`,
+      `});`,
     ].join("\n");
     expect(findPostLoadSetDeviceMetricsOverride("sample.test.ts", sample)).toEqual([
       `sample.test.ts:7: raw Emulation.setDeviceMetricsOverride inside helper — use resize(page, viewport, ready)`,
       `sample.test.ts:10: raw Emulation.setDeviceMetricsOverride after load on page — use resize(page, viewport, ready)`,
       `sample.test.ts:20: raw Emulation.setDeviceMetricsOverride after load on p3 — use resize(page, viewport, ready)`,
+      `sample.test.ts:23: raw Emulation.setDeviceMetricsOverride after load on page — use resize(page, viewport, ready)`,
     ]);
   });
 
@@ -582,12 +593,15 @@ function findDirectGlobalDomWrites(rel: string, source: string): string[] {
   return offenders;
 }
 
+// Static guard for raw post-load/helper `Emulation.setDeviceMetricsOverride`.
+// Known holes not detected: dynamic method names passed in variables, aliases of `page.send`,
+// or calls spread across more than two lines / helper indirection without `openChrome`.
 function findPostLoadSetDeviceMetricsOverride(rel: string, rawText: string): string[] {
   const lines = rawText.split(/\r?\n/);
   const out: string[] = [];
   const loadedInBeforeAll = new Set<string>();
   const goRe = /\b(\w+)!?\.(?:go|reload)\s*\(/g;
-  const openRe = /(?:const|let)\s+(\w+)\s*=\s*await\s+openChrome\b|\b(\w+)\s*=\s*await\s+openChrome\b/;
+  const openRe = /(?:const|let)\s+(\w+)\s*=\s*await\s+(?:openChrome|openFreshPage)\b|\b(\w+)\s*=\s*await\s+(?:openChrome|openFreshPage)\b/;
   const setRe = /\b(\w+)!?\.\s*send\(\s*["']Emulation\.setDeviceMetricsOverride["']/;
 
   let depth = 0;
@@ -631,7 +645,8 @@ function findPostLoadSetDeviceMetricsOverride(rel: string, rawText: string): str
       loadedLocal.delete(name);
     }
 
-    const setMatch = setRe.exec(raw);
+    const sendJoined = /\.\s*send\s*\(\s*$/.test(raw) && i + 1 < lines.length ? `${raw} ${lines[i + 1]!.trim()}` : raw;
+    const setMatch = setRe.exec(sendJoined);
     if (setMatch) {
       const name = setMatch[1]!;
       if (blockKind === "helper" && !freshLocal.has(name)) {
@@ -657,10 +672,14 @@ function findPostLoadSetDeviceMetricsOverride(rel: string, rawText: string): str
   return out;
 }
 
+// Static guard for same-selector wait-then-click pairs (`until`/`waitFor` followed by `.evaluate(.click())`).
+// Known holes not detected: selectors stored in variables, clicks inside helper functions,
+// two different selectors targeting the same element, or more than one intervening statement.
 function findWaitThenClickPairs(rel: string, rawText: string): string[] {
   const lines = rawText.split(/\r?\n/);
   const selRe = /querySelector(?:All)?\((["'`])((?:\\.|(?!\1).)+)\1\)/g;
   const negatedRe = /!\s*document\.querySelector|===\s*null|===\s*false|!==\s*true|\.length\s*===\s*0/;
+  const evalRe = /\.evaluate(?:<[^>]+>)?\s*\(/;
   const out: string[] = [];
 
   for (let i = 0; i < lines.length; i++) {
@@ -684,13 +703,34 @@ function findWaitThenClickPairs(rel: string, rawText: string): string[] {
     const waitSels = new Set([...waitStmt.matchAll(selRe)].map(m => m[2]!));
     if (waitSels.size === 0) continue;
 
+    // Allow up to 1 intervening non-empty statement line before the click statement.
     let j = end + 1;
-    while (j < lines.length && (lines[j]!.trim() === "" || lines[j]!.trim().startsWith("//"))) j++;
-    if (j >= lines.length) continue;
-
-    const nextLine = lines[j]!;
-    if (!nextLine.includes(".evaluate(") || !nextLine.includes(".click()")) continue;
-    const clickSels = [...nextLine.matchAll(selRe)].map(m => m[2]!);
+    let skipped = 0;
+    let matchedLine = "";
+    while (j < lines.length && skipped <= 1) {
+      const t = lines[j]!.trim();
+      if (t === "" || t.startsWith("//")) {
+        j++;
+        continue;
+      }
+      if (evalRe.test(lines[j]!)) {
+        let clickEnd = j;
+        if (!lines[j]!.trimEnd().endsWith(";")) {
+          while (clickEnd < Math.min(lines.length - 1, j + 7) && !lines[clickEnd]!.trimEnd().endsWith(";")) {
+            clickEnd++;
+          }
+        }
+        matchedLine = lines
+          .slice(j, clickEnd + 1)
+          .filter(l => !l.trim().startsWith("//"))
+          .join(" ");
+        break;
+      }
+      skipped++;
+      j++;
+    }
+    if (matchedLine === "" || !matchedLine.includes(".click()")) continue;
+    const clickSels = [...matchedLine.matchAll(selRe)].map(m => m[2]!);
     const hit = clickSels.find(s => waitSels.has(s));
     if (hit !== undefined) {
       out.push(`${rel}:${i + 1}: wait-then-click on ${hit} — use clickWhen()`);
