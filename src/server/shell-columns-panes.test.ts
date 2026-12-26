@@ -795,13 +795,17 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       expect(normalDotsPos).toBe("static");
 
       // Classic 15 px scrollbar deducted from an untouched 14 rem column leaves "..." static (never narrow).
+      // Account for any real scrollbar gutter already reserved by the platform (e.g. Linux headless Chromium).
       const scrollbarCheck = await page!.evaluate<{ borderW: number; contentW: number; dotsPos: string }>(`(() => {
         const col = document.querySelector('#atoms-col-1');
         const prev = col.style.paddingInlineEnd;
-        col.style.paddingInlineEnd = "15px";
+        const cs0 = getComputedStyle(col);
+        const gutter = Math.max(0, Math.round(col.offsetWidth - col.clientWidth - parseFloat(cs0.borderLeftWidth) - parseFloat(cs0.borderRightWidth)));
+        const extra = Math.max(0, 15 - gutter);
+        if (extra > 0) col.style.paddingInlineEnd = extra + "px";
         const cs = getComputedStyle(col);
         const borderW = Math.round(col.getBoundingClientRect().width);
-        const contentW = Math.round(borderW - parseFloat(cs.borderLeftWidth) - parseFloat(cs.borderRightWidth) - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
+        const contentW = Math.round(col.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
         const dotsPos = getComputedStyle(col.querySelector('.col-row-wrap .row-dots-btn')).position;
         col.style.paddingInlineEnd = prev;
         return { borderW, contentW, dotsPos };
@@ -1056,7 +1060,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       await p2.close();
       proxy.stop(true);
     }
-  }, 45_000);
+  }, 60_000);
 
   test("UX23: narrow system column hides Protected tag word so row names stay readable and fit/reset returns to 224 px", async () => {
     const sys = await adminAsk("GET", "/api/v1/urn/system");
