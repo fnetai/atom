@@ -2,7 +2,8 @@
 - Opening a desktop action menu or the New menu now moves keyboard focus to its first item once the menu is positioned and visible, so arrow keys move inside the menu rather than the list behind it.
 - An open desktop action menu now stays inside the window when the window is resized (keeping keyboard focus where it is), and closes cleanly if its button disappears.
 - On a phone at large text sizes (such as 200%), the Undo bar and the multi-select bar now stack cleanly in one foot without overlapping, so buttons like Duplicate stay reachable.
-- The last row in Atoms views (List, Columns, Tiles, Explorer tree, Bin, and protected lists) now stays reachable above the floating foot when scrolled to the end.
-- Long Undo toast messages now wrap cleanly to at most two lines, stay outlined in forced-colors mode, and are hidden when printing.
+- The last row in Atoms views (List, Columns, Tiles, Explorer tree, Bin, and protected lists) and in the details inspector now stays reachable above the floating foot when scrolled to the end; when a toast expires while scrolled to the end, the bottom room holds still so rows do not jump until you scroll away or leave the view.
+- Long Undo toast messages wrap cleanly to at most three lines, shorten very long atom names in the middle so the ending and "moved to the Bin." stay visible, stay outlined in forced-colors mode, and are hidden when printing.
+- Right-click context menus and phone action sheets now close cleanly when the item is deleted remotely.
 - When scroll keys have already scrolled the main pane during a visit (with focus on the title or on nothing), a late-arriving folder response no longer moves keyboard focus away from the title or page.
 - In phone Select mode, tapping a row now selects only that row instead of also including the file you previously read.

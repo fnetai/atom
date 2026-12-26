@@ -113,6 +113,8 @@
   border-left: var(--hairline) solid var(--line);
   background: var(--pane);
   overflow-y: auto;
+  padding-bottom: var(--foot-height, 0rem);
+  scroll-padding-bottom: var(--foot-height, 0rem);
 }
 
 /* ---- Explorer & Open surface ---- */
@@ -457,6 +459,8 @@
   border-left: var(--hairline) solid var(--line);
   background: var(--pane);
   overflow-y: auto;
+  padding-bottom: var(--foot-height, 0rem);
+  scroll-padding-bottom: var(--foot-height, 0rem);
 }
 .actions-waiting-holder {
   position: sticky;

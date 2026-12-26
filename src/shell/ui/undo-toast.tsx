@@ -2,6 +2,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
+import { setFootRoom } from "./foot-room";
 
 /** Single fixed foot container that stacks UndoToast and SelectionBar without overlap at any text size. */
 export function Foot({
@@ -20,7 +21,7 @@ export function Foot({
     const update = () => {
       const rect = el.getBoundingClientRect();
       const covered = rect.height > 0 ? Math.max(0, Math.ceil(window.innerHeight - rect.top)) : 0;
-      document.documentElement.style.setProperty("--foot-height", `${covered}px`);
+      setFootRoom(covered);
     };
     update();
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
@@ -29,7 +30,7 @@ export function Foot({
     return () => {
       ro?.disconnect();
       window.removeEventListener("resize", update);
-      document.documentElement.style.removeProperty("--foot-height");
+      setFootRoom(0);
     };
   }, []);
   const cls = `shell-foot${phone ? " phone" : ""}${hasBar ? " has-bar" : ""}`;

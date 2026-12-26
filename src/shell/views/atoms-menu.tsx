@@ -16,7 +16,7 @@ import {
   type AtomActionTarget,
   type ResolvedActionGroup,
 } from "../atoms-actions";
-import { openContentMode, selectAtom } from "../atoms-store";
+import { foldersVersion, getFolderEntry, openContentMode, selectAtom } from "../atoms-store";
 import { announce, asShown, captureActionPress, focusRow, marked, plainShown, useHeld, type ActionDialogState } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { requestFocusEditFrame } from "../frame-host";
@@ -345,6 +345,8 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
   const [groups, setGroups] = useState<ResolvedActionGroup[] | null>(null);
 
   const menuKey = menu === null ? "" : menu.targets.map(t => t.atom.id).join(",");
+  const fv = foldersVersion.value;
+  const lv = levels.value;
   useEffect(() => {
     if (menu === null) {
       setGroups(null);
@@ -361,6 +363,33 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
       gone = true;
     };
   }, [menuKey, menu !== null, showShortcuts]);
+
+  // Close point-anchored context menus and phone sheets when a target leaves its loaded list.
+  useEffect(() => {
+    if (menu === null) return;
+    for (const target of menu.targets) {
+      const parentId = target.path.at(-2)?.id ?? null;
+      if (parentId !== null) {
+        const entry = getFolderEntry(parentId);
+        if (
+          entry !== undefined &&
+          !entry.loading &&
+          !entry.loadingSort &&
+          entry.failed === null &&
+          !entry.atoms.some(a => a.id === target.atom.id)
+        ) {
+          closeAtomMenu(false, true);
+          return;
+        }
+      } else if (lv !== null) {
+        const roots = [lv.mine, ...lv.others, ...lv.system].filter((a): a is AtomSeen => a !== null);
+        if (!roots.some(a => a.id === target.atom.id)) {
+          closeAtomMenu(false, true);
+          return;
+        }
+      }
+    }
+  }, [menu, fv, lv]);
 
   const closeOwn = closeOwnActionDialog;
 

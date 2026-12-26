@@ -133,9 +133,6 @@ html:has(.shell.wide) {
 /* UX20: printed, the frame lets go, and a view prints what is open in it whole (a pane marked
    `data-print`, and Atoms' last column): the panes beside it are left out. */
 @media print {
-  .shell-foot {
-    display: none;
-  }
   .shell.wide {
     display: block;
     height: auto;

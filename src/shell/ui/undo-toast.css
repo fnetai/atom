@@ -74,7 +74,7 @@
   min-width: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   overflow: hidden;
   overflow-wrap: anywhere;
 }
@@ -103,4 +103,11 @@
 .bin-toast-undo:focus-visible {
   outline: var(--focus-ring) solid var(--focus);
   outline-offset: var(--space-1);
+}
+
+@media print {
+  .shell-foot,
+  .bin-toast {
+    display: none;
+  }
 }

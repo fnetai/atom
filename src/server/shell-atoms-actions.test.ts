@@ -1584,4 +1584,175 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       }
     });
   }, 45_000);
+
+  test("MK7, MK8: foot room holds still when toast expires while scrolled to end, shrinks on scroll up without moving rows, and hides on print", async () => {
+    const user = await makeLiveUser("foot-hold-print");
+    await withWorkFolder({ owner: user }, async w => {
+      await atom!.kernel.transaction(async tx => {
+        for (let i = 0; i < 35; i++) {
+          await tx.create({
+            parent_id: w.work,
+            doc: { name: `Row ${String(i).padStart(2, "0")}.txt`, type: "atom.file.text", text: "x" },
+          }, user.id);
+        }
+      });
+      await signInAs(user.token);
+      await setEnv(1280, 800, false);
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelectorAll('.atoms-list-row').length >= 15`)).toBe(true);
+
+      // Bin Row 00.txt so Undo toast appears (keeping long filename test separate below).
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Row 00.txt"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 60, clientY: rc.top + 12 }));
+      })()`);
+      expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.bin-toast') !== null`)).toBe(true);
+
+      // Emulate print media while toast is up: both .shell-foot and .bin-toast must compute display: none.
+      await page!.send("Emulation.setEmulatedMedia", { media: "print" });
+      try {
+        const printDisplay = await page!.evaluate<{ foot: string; toast: string }>(`({
+          foot: getComputedStyle(document.querySelector('.shell-foot')).display,
+          toast: getComputedStyle(document.querySelector('.bin-toast')).display,
+        })`);
+        expect(printDisplay).toEqual({ foot: "none", toast: "none" });
+      } finally {
+        await page!.send("Emulation.setEmulatedMedia", { media: "screen" });
+      }
+      expect(await page!.until(`parseInt(document.documentElement.style.getPropertyValue("--foot-height"), 10) > 0`)).toBe(true);
+
+      // Scroll to bottom and record last row position.
+      await page!.evaluate(`(() => { const g = document.querySelector('.atoms-list-grid'); g.scrollTop = g.scrollHeight; })()`);
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Shopping.txt"))`)).toBe(true);
+      await page!.evaluate(`(() => { const g = document.querySelector('.atoms-list-grid'); g.scrollTop = g.scrollHeight; })()`);
+      const beforeExpire = await page!.evaluate<{ top: number; footH: string }>(`(() => {
+        const last = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Shopping.txt"));
+        return { top: Math.round(last.getBoundingClientRect().top), footH: document.documentElement.style.getPropertyValue("--foot-height") };
+      })()`);
+      expect(parseInt(beforeExpire.footH, 10)).toBeGreaterThan(0);
+
+      // Wait for real 10 s toast expiry -> room stays held so last row does not jump down.
+      const expireDeadline = Date.now() + 13_000;
+      let toastGone = false;
+      while (Date.now() < expireDeadline) {
+        if (await page!.evaluate<boolean>(`document.querySelector('.bin-toast') === null`)) {
+          toastGone = true;
+          break;
+        }
+        // timer-wait: wait for real 10 s Undo toast timer to expire
+        await Bun.sleep(100);
+      }
+      expect(toastGone).toBe(true);
+      const afterExpire = await page!.evaluate<{ top: number; footH: string }>(`(() => {
+        const last = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Shopping.txt"));
+        return { top: Math.round(last.getBoundingClientRect().top), footH: document.documentElement.style.getPropertyValue("--foot-height") };
+      })()`);
+      expect(Math.abs(afterExpire.top - beforeExpire.top)).toBeLessThanOrEqual(1);
+      expect(afterExpire.footH).toBe(beforeExpire.footH);
+
+      // Scroll up clear of the held room -> room releases and visible anchor row moves by exactly the scroll delta (0 px jump).
+      const beforeScroll = await page!.evaluate<{ prevScrollTop: number; expectedScrollTop: number; anchorId: string; rowBeforeTop: number }>(`(() => {
+        const g = document.querySelector('.atoms-list-grid');
+        const gr = g.getBoundingClientRect();
+        const anchor = [...document.querySelectorAll('.atoms-list-row')].find(r => {
+          const rr = r.getBoundingClientRect();
+          return rr.top >= gr.top && rr.bottom <= gr.bottom;
+        });
+        const prevScrollTop = g.scrollTop;
+        const expectedScrollTop = Math.max(0, prevScrollTop - 300);
+        const info = {
+          prevScrollTop,
+          expectedScrollTop,
+          anchorId: anchor.getAttribute("data-list-id") ?? "",
+          rowBeforeTop: anchor.getBoundingClientRect().top,
+        };
+        g.scrollTop = expectedScrollTop;
+        return info;
+      })()`);
+      expect(await page!.until(`document.documentElement.style.getPropertyValue("--foot-height") === ""`)).toBe(true);
+      const afterScroll = await page!.evaluate<{ scrollTop: number; rowAfterTop: number | null }>(`(() => {
+        const g = document.querySelector('.atoms-list-grid');
+        const anchor = document.querySelector('.atoms-list-row[data-list-id=${JSON.stringify(beforeScroll.anchorId)}]');
+        return {
+          scrollTop: g.scrollTop,
+          rowAfterTop: anchor ? anchor.getBoundingClientRect().top : null,
+        };
+      })()`);
+      expect(Math.abs(afterScroll.scrollTop - beforeScroll.expectedScrollTop)).toBeLessThanOrEqual(1);
+      expect(afterScroll.rowAfterTop).not.toBeNull();
+      expect(Math.abs(afterScroll.rowAfterTop! - (beforeScroll.rowBeforeTop + (beforeScroll.prevScrollTop - beforeScroll.expectedScrollTop)))).toBeLessThanOrEqual(1);
+    });
+  }, 45_000);
+
+  test("MK7, MK8: long toast names shorten in the middle keeping the ending, Columns inspector clears foot, and point/phone menus close on remote delete", async () => {
+    const user = await makeLiveUser("toast-menu-inspector");
+    await withWorkFolder({ owner: user }, async w => {
+      const longName = "VeryLongQuarterlyPlanningDocumentForTheEntireOrganization2026.md";
+      await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: longName, type: "atom.file.markdown", text: "# Plan" } });
+      await signInAs(user.token);
+      await setEnv(1280, 800, false);
+
+      // 1. Long filename toast shortens the name in the middle and keeps the ending + "moved to the Bin."
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("VeryLongQuarterly"))`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("VeryLongQuarterly"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 60, clientY: rc.top + 12 }));
+      })()`);
+      expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.bin-toast-text') !== null`)).toBe(true);
+      const toastInfo = await page!.evaluate<{ text: string; lineClamp: string }>(`({
+        text: document.querySelector('.bin-toast-text').textContent ?? "",
+        lineClamp: getComputedStyle(document.querySelector('.bin-toast-text')).webkitLineClamp,
+      })`);
+      expect(toastInfo.text).toContain("…");
+      expect(toastInfo.text).toContain("2026.md\u2069 moved to the Bin.");
+      expect(toastInfo.lineClamp).toBe("3");
+
+      // 2. Columns inspector clears the floating foot (switch view in place so Undo toast stays open).
+      expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.inspector-pane') !== null && document.querySelector('.shell-foot') !== null`)).toBe(true);
+      const inspPad = await page!.evaluate<{ pad: number; footH: number }>(`({
+        pad: parseFloat(getComputedStyle(document.querySelector('.inspector-pane')).paddingBottom) || 0,
+        footH: parseFloat(document.documentElement.style.getPropertyValue("--foot-height")) || 0,
+      })`);
+      expect(inspPad.footH).toBeGreaterThan(0);
+      expect(inspPad.pad).toBeGreaterThanOrEqual(inspPad.footH - 1);
+
+      // 3. Point-anchored desktop right-click menu closes and recovers focus on remote delete.
+      const rcFile = (await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "RightClickGone.txt", type: "atom.file.text", text: "x" } })).body!.id as Id;
+      expect(await page!.until(`[...document.querySelectorAll('.col-row')].some(r => r.textContent?.includes("RightClickGone.txt"))`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.col-row')].find(r => r.textContent?.includes("RightClickGone.txt"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 40, clientY: rc.top + 12 }));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
+      expect((await apiAs(user.token, "DELETE", `/api/v1/atoms/${rcFile}?bin=required`)).status).toBe(200);
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.activeElement?.tagName ?? ""`)).not.toBe("BODY");
+
+      // 4. Phone bottom action sheet closes on remote delete.
+      const phFile = (await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "PhoneSheetGone.txt", type: "atom.file.text", text: "x" } })).body!.id as Id;
+      await setEnv(390, 844, true);
+      try {
+        await page!.go(`${origin}/atoms/${w.work}`);
+        expect(await page!.until(`[...document.querySelectorAll('.phone-row-wrap')].some(r => r.textContent?.includes("PhoneSheetGone.txt"))`)).toBe(true);
+        await page!.evaluate(`(() => {
+          const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(r => r.textContent?.includes("PhoneSheetGone.txt"));
+          wrap.querySelector('.phone-row-dots').click();
+        })()`);
+        expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open]') !== null`)).toBe(true);
+        expect((await apiAs(user.token, "DELETE", `/api/v1/atoms/${phFile}?bin=required`)).status).toBe(200);
+        expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open]') === null`)).toBe(true);
+      } finally {
+        await setEnv(1280, 800, false);
+      }
+    });
+  }, 60_000);
 });

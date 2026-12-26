@@ -223,11 +223,17 @@ export function dismissBinToast(): void {
   binToast.value = null;
 }
 
+function shortenToastName(name: string, max = 32): string {
+  const chars = [...name];
+  if (chars.length <= max) return name;
+  return `${chars.slice(0, max - 13).join("")}…${chars.slice(-12).join("")}`;
+}
+
 function showBinToast(entries: ReadonlyArray<{ binId: string; name: string; parentId: string | null }>): void {
   if (entries.length === 0) return;
   const text =
     entries.length === 1
-      ? `${asShown(entries[0]!.name)} moved to the Bin.`
+      ? `${asShown(shortenToastName(entries[0]!.name))} moved to the Bin.`
       : `${entries.length} items moved to the Bin.`;
   binToast.value = { text, entries, seq: ++binToastSeq };
   announce(text);
