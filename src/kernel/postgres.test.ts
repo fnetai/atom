@@ -15,7 +15,11 @@ import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { exportStore, importStore } from "../cli/export";
 import type { ProfileEnv } from "../cli/profiles";
 import { asModel, Kernel, SqliteKernel } from "./kernel";
+import { SORTING } from "./fold";
+import { Marks } from "./mark";
+import { compareCodePoints, compareNames, sortKey } from "../shared/sort-key";
 import { parsePostgresUrl } from "./pg-url";
+import { backfillSortKeysPg } from "./postgres";
 import { FORMAT } from "./store";
 
 const seedFile = Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url));
@@ -126,13 +130,13 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
         expect(await catchCode(() => k.create({ parent_id: null, doc: { name: "ok", type: "bad\u0000type" } }))).toBe("atom.type_invalid");
         expect(await catchCode(() => k.create({ parent_id: null, doc: { name: "ok2", type: "atom.folder" }, urn: "bad\u0000urn" }))).toBe("atom.urn_invalid");
 
-        // COLLATE "C" byte order: uppercase ASCII < lowercase ASCII < UTF-8 multibyte.
+        // H14 natural, case- and accent-folded order: Alpha < alpha < beta < élan < Zeta.
         const parent = await k.create({ parent_id: null, doc: { name: "order-root", type: "atom.folder" } });
         for (const n of ["élan", "alpha", "Alpha", "beta", "Zeta"]) {
           await k.create({ parent_id: parent.id, doc: { name: n, type: "atom.folder" } });
         }
         const kids = await k.children(parent.id, { limit: 100 });
-        expect(kids.atoms.map(x => x.name)).toEqual(["Alpha", "Zeta", "alpha", "beta", "élan"]);
+        expect(kids.atoms.map(x => x.name)).toEqual(["Alpha", "alpha", "beta", "élan", "Zeta"]);
       } finally {
         await k.close();
       }
@@ -310,9 +314,11 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
+        await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
         await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
-        await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via");
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via, DROP COLUMN sort_key");
         await raw.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
+        await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
         await raw.close();
       }
@@ -376,9 +382,11 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       const stray = new SQL(parsePostgresUrl(url));
       try {
         await stray`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
+        await stray.unsafe("DROP INDEX IF EXISTS atom_ix_order");
         await stray.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
-        await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via");
+        await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via, DROP COLUMN sort_key");
         await stray.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
+        await stray.unsafe("DELETE FROM store WHERE name = 'sorting'");
         expect(await catchCode(() => Kernel.open(url, { upgradeCopy: oldFormat }))).toBe("store.failed");
         const [left] = await stray<{ value: string }[]>`SELECT value FROM store WHERE name = 'format'`;
         expect(left!.value).toBe(String(oldFormat));
@@ -399,7 +407,10 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`UPDATE store SET value = '10' WHERE name = 'format'`;
+        await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
         await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key");
+        await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
         await raw.close();
       }
@@ -1356,7 +1367,10 @@ try {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`UPDATE store SET value = '13' WHERE name = 'format'`;
+        await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
         await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin");
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key");
+        await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
         await raw.close();
       }
@@ -1609,6 +1623,9 @@ try {
 
       const raw = new SQL(parsePostgresUrl(url));
       try {
+        await raw`DROP INDEX IF EXISTS atom_ix_order`;
+        await raw`ALTER TABLE atom DROP COLUMN sort_key`;
+        await raw`DELETE FROM store WHERE name = 'sorting'`;
         await raw`ALTER TABLE draft DROP COLUMN base`;
         await raw`UPDATE store SET value = '14' WHERE name = 'format'`;
         await raw`
@@ -1630,6 +1647,483 @@ try {
         expect((await upgraded.getDraft(rootUser.id, note.id))?.base).toBe(sha);
       } finally {
         await upgraded.close();
+      }
+    });
+  });
+
+  test("#309 Format 15 -> 16 PG upgrade: sort_key NOT NULL, atom_ix_order SQL, batchSize 50, write paths, and two-kernel stale SORTING", async () => {
+    await withFreshDb(async url => {
+      const initK = await Kernel.open(url);
+      await loadSnapshot(asModel(initK), await readSnapshot(seedFile));
+      const rootUser = (await initK.byUrn("user/root"))!;
+      const rootDir = (await initK.byUrn("userdir/root"))!;
+      const f2 = await initK.create({ parent_id: rootDir.id, doc: { name: "file 2", type: "atom" } }, rootUser.id);
+      const f10 = await initK.create({ parent_id: rootDir.id, doc: { name: "file 10", type: "atom" } }, rootUser.id);
+      await initK.close();
+
+      const raw = new SQL(parsePostgresUrl(url));
+      try {
+        await raw`DROP INDEX IF EXISTS atom_ix_order`;
+        await raw`ALTER TABLE atom DROP COLUMN sort_key`;
+        await raw`DELETE FROM store WHERE name = 'sorting'`;
+        await raw`UPDATE store SET value = '15' WHERE name = 'format'`;
+      } finally {
+        await raw.close();
+      }
+
+      expect(await catchCode(() => Kernel.open(url))).toBe("store.failed");
+      const upgraded = await Kernel.open(url, { upgradeCopy: 15 });
+      const checkAll = async (label: string) => {
+        const db = new SQL(parsePostgresUrl(url));
+        try {
+          const rows = await db<{ id: string; name: string; sort_key: string }[]>`SELECT id, name, sort_key FROM atom`;
+          expect(rows.length, label).toBeGreaterThan(50);
+          for (const r of rows) expect(r.sort_key, `${label}: ${r.name}`).toBe(sortKey(r.name));
+        } finally {
+          await db.close();
+        }
+      };
+
+      try {
+        expect("sort_key" in (await upgraded.get(f2.id))!).toBe(false);
+        expect("sort_key" in (await upgraded.get(f10.id))!).toBe(false);
+        // Exercise create, rename (update), move, and bulk insert, checking whole table after each.
+        const dest = await upgraded.create({ parent_id: rootDir.id, doc: { name: "dest 1", type: "atom.folder" } }, rootUser.id);
+        await checkAll("after create");
+        await upgraded.update(f2.id, { doc: { name: "file 30b", type: "atom" } }, rootUser.id);
+        await checkAll("after rename");
+        await upgraded.move(f10.id, dest.id, rootUser.id);
+        await checkAll("after move");
+        const bulkId = "bulk-309-pg-0001";
+        await upgraded.transaction(tx =>
+          tx.insertBulkSubtree({
+            rootId: bulkId,
+            atoms: [
+              {
+                id: bulkId,
+                parent_id: dest.id,
+                path: `${dest.path}${bulkId}/`,
+                name: "Bulk 2",
+                type: "atom",
+                system: false,
+                doc: { name: "Bulk 2", type: "atom" },
+                docText: JSON.stringify({ name: "Bulk 2", type: "atom" }),
+                config: null,
+                configText: null,
+                urn: null,
+                revision: 1,
+                created_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+                created_by: rootUser.id,
+                updated_by: rootUser.id,
+                created_via: null,
+                updated_via: null,
+              },
+            ],
+            grants: [],
+            by: rootUser.id,
+          }),
+        );
+        await checkAll("after bulk insert");
+      } finally {
+        await upgraded.close();
+      }
+
+      const check = new SQL(parsePostgresUrl(url));
+      try {
+        const [sortingRow] = await check<{ value: string }[]>`SELECT value FROM store WHERE name = 'sorting'`;
+        expect(sortingRow?.value).toBe(SORTING);
+        const [ix] = await check<{ indexdef: string }[]>`
+          SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'atom' AND indexname = 'atom_ix_order'
+        `;
+        expect(ix?.indexdef).toMatch(
+          /^CREATE INDEX atom_ix_order ON \w+\.atom USING btree \(COALESCE\(parent_id, ''::text\), sort_key, name\)$/,
+        );
+
+        // Multi-batch backfill (batchSize = 50) + unchanged-row skip (IS DISTINCT FROM).
+        await check`UPDATE store SET value = 'wrong-sorting-00' WHERE name = 'sorting'`;
+        await check`UPDATE atom SET sort_key = 'BROKEN'`;
+        await check.begin(async pgTx => {
+          await backfillSortKeysPg(pgTx, 50);
+        });
+        const fixedRows = await check<{ id: string; name: string; sort_key: string; xmin: string }[]>`
+          SELECT id, name, sort_key, xmin::text AS xmin FROM atom ORDER BY id
+        `;
+        expect(fixedRows.length).toBeGreaterThan(50);
+        for (const r of fixedRows) expect(r.sort_key).toBe(sortKey(r.name));
+        await check.begin(async pgTx => {
+          await backfillSortKeysPg(pgTx, 50);
+        });
+        const afterNoop = await check<{ id: string; xmin: string }[]>`SELECT id, xmin::text AS xmin FROM atom ORDER BY id`;
+        expect(afterNoop.map(r => r.xmin)).toEqual(fixedRows.map(r => r.xmin));
+
+        // Corrupt SORTING + keys and verify reopen repairs both.
+        await check`UPDATE store SET value = 'wrong-sorting-00' WHERE name = 'sorting'`;
+        await check`UPDATE atom SET sort_key = 'BROKEN'`;
+      } finally {
+        await check.close();
+      }
+
+      const rebuilt = await Kernel.open(url);
+      await rebuilt.close();
+      await checkAll("after reopen rebuild");
+
+      // Two-kernel stale SORTING write clears mark without refusing (create, nested rollback restore, rename, bulk insert).
+      const kA = await Kernel.open(url);
+      const kB = await Kernel.open(url);
+      try {
+        const setStaleMark = async () => {
+          const r = new SQL(parsePostgresUrl(url));
+          try {
+            await r`UPDATE store SET value = 'other-sorting-00' WHERE name = 'sorting'`;
+            await r`UPDATE atom SET sort_key = 'OTHER_KEY'`;
+          } finally {
+            await r.close();
+          }
+        };
+        const readMark = async () => {
+          const r = new SQL(parsePostgresUrl(url));
+          try {
+            const [mark] = await r<{ value: string }[]>`SELECT value FROM store WHERE name = 'sorting'`;
+            return mark?.value ?? null;
+          } finally {
+            await r.close();
+          }
+        };
+
+        // create
+        await setStaleMark();
+        const added = await kA.create({ parent_id: rootDir.id, doc: { name: "stale write 2", type: "atom" } }, rootUser.id);
+        const mid = new SQL(parsePostgresUrl(url));
+        try {
+          const [mark] = await mid<{ value: string }[]>`SELECT value FROM store WHERE name = 'sorting'`;
+          expect(mark).toBeUndefined();
+          const [addedRow] = await mid<{ name: string; sort_key: string }[]>`SELECT name, sort_key FROM atom WHERE id = ${added.id}`;
+          expect(addedRow!.sort_key).toBe(sortKey(addedRow!.name));
+          const [oldRow] = await mid<{ sort_key: string }[]>`SELECT sort_key FROM atom WHERE id = ${f2.id}`;
+          expect(oldRow!.sort_key).toBe("OTHER_KEY");
+        } finally {
+          await mid.close();
+        }
+
+        // nested rollback restores sortingChecked so outer create still clears the foreign mark
+        await setStaleMark();
+        await kA.transaction(async tx => {
+          try {
+            await tx.transaction(async inner => {
+              await inner.create({ parent_id: rootDir.id, doc: { name: "rolled-back-309", type: "atom" } }, rootUser.id);
+              throw new Error("force rollback");
+            });
+          } catch {
+            // expected rollback
+          }
+          await tx.create({ parent_id: rootDir.id, doc: { name: "outer-after-rb", type: "atom" } }, rootUser.id);
+        });
+        expect(await readMark()).toBeNull();
+
+        // rename (update)
+        await setStaleMark();
+        await kA.update(added.id, { doc: { name: "stale renamed 9", type: "atom" } }, rootUser.id);
+        expect(await readMark()).toBeNull();
+
+        // bulk insert
+        await setStaleMark();
+        const bulkStaleId = "bulk-309-stale-1";
+        await kA.transaction(tx =>
+          tx.insertBulkSubtree({
+            rootId: bulkStaleId,
+            atoms: [
+              {
+                id: bulkStaleId,
+                parent_id: rootDir.id,
+                path: `${rootDir.path}${bulkStaleId}/`,
+                name: "Bulk Stale 3",
+                type: "atom",
+                system: false,
+                doc: { name: "Bulk Stale 3", type: "atom" },
+                docText: JSON.stringify({ name: "Bulk Stale 3", type: "atom" }),
+                config: null,
+                configText: null,
+                urn: null,
+                revision: 1,
+                created_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+                created_by: rootUser.id,
+                updated_by: rootUser.id,
+                created_via: null,
+                updated_via: null,
+              },
+            ],
+            grants: [],
+            by: rootUser.id,
+          }),
+        );
+        expect(await readMark()).toBeNull();
+      } finally {
+        await kB.close();
+        await kA.close();
+      }
+      const kC = await Kernel.open(url);
+      await kC.close();
+      await checkAll("after two-kernel reopen");
+    });
+  });
+
+  test("#309 H14 Commit 2 (PG): ordering, empty-key chars, 63x U+1D160 mark, v1 marks -> page 1, stale row, deleted/renamed cursor, and EXPLAIN", async () => {
+    await withFreshDb(async url => {
+      const k = await Kernel.open(url);
+      await loadSnapshot(asModel(k), await readSnapshot(seedFile));
+      const rootUser = (await k.byUrn("user/root"))!.id;
+      const folder = await k.create({ parent_id: (await k.byUrn("userdir/root"))!.id, doc: { name: "PgOrderBox", type: "atom.folder" } }, rootUser);
+
+      const emptyChars: string[] = [];
+      for (let cp = 0x20; cp <= 0xffff; cp++) {
+        if (cp >= 0xd800 && cp <= 0xdfff) continue;
+        const c = String.fromCodePoint(cp);
+        if (sortKey(c) === "") emptyChars.push(c);
+      }
+      const tricky = [
+        "Work",
+        "drafts",
+        "file 10",
+        "file 2",
+        "file 02",
+        "café",
+        "cafe",
+        "I",
+        "İ",
+        "i",
+        "ı",
+        "\uffff",
+        "\u{10000}",
+        "\u{1D160}".repeat(63),
+        ...emptyChars,
+      ];
+      for (const name of tricky) {
+        await k.create({ parent_id: folder.id, doc: { name, type: "atom" } }, rootUser);
+      }
+      const expected = tricky.toSorted(compareNames);
+
+      const walk = async (
+        fn: (page: { limit: number; after?: string }) => Promise<{ atoms: { name: string }[]; next: string | null }>,
+        limit: number,
+      ): Promise<string[]> => {
+        const out: string[] = [];
+        let after: string | undefined;
+        for (let i = 0; i < tricky.length + 10; i++) {
+          const p = await fn(after === undefined ? { limit } : { limit, after });
+          out.push(...p.atoms.map(a => a.name));
+          if (p.next === null) return out;
+          after = p.next;
+        }
+        throw new Error("pagination did not terminate");
+      };
+
+      expect(await walk(p => k.children(folder.id, p), 1)).toEqual(expected);
+      expect(await walk(p => k.childrenAs(rootUser, "atom.list", folder.id, p), 1)).toEqual(expected);
+      expect(await walk(p => k.childrenAsLight(rootUser, "atom.list", folder.id, p), 1)).toEqual(expected);
+
+      // Legacy v1 marks -> page 1; wrong parent/user/permission -> page.invalid.
+      const raw = new SQL(parsePostgresUrl(url));
+      try {
+        const [keyRow] = await raw<{ value: string }[]>`SELECT value FROM store WHERE name = 'mark_key'`;
+        const marks = new Marks(keyRow!.value);
+        const midName = expected[Math.floor(expected.length / 2)]!;
+        const v1Children = marks.seal(JSON.stringify(["children", folder.id]), midName);
+        const v1As = marks.seal(JSON.stringify(["childrenAs", folder.id, rootUser, "atom.list"]), midName);
+        const v1Light = marks.seal(JSON.stringify(["childrenAsLight", folder.id, rootUser, "atom.list"]), midName);
+        expect((await k.children(folder.id, { limit: 2, after: v1Children })).atoms.map(a => a.name)).toEqual(expected.slice(0, 2));
+        expect((await k.childrenAs(rootUser, "atom.list", folder.id, { limit: 2, after: v1As })).atoms.map(a => a.name)).toEqual(expected.slice(0, 2));
+        expect((await k.childrenAsLight(rootUser, "atom.list", folder.id, { limit: 2, after: v1Light })).atoms.map(a => a.name)).toEqual(expected.slice(0, 2));
+        const v1Wrong = marks.seal(JSON.stringify(["children", "wrong-parent"]), midName);
+        expect(await catchCode(() => k.children(folder.id, { limit: 2, after: v1Wrong }))).toBe("page.invalid");
+
+        // EXPLAIN checks: atom_ix_order used with no Sort node for start and after queries.
+        await raw.begin(async tx => {
+          await tx`SET LOCAL enable_seqscan = off`;
+          const planStart = (
+            await tx<{ "QUERY PLAN": string }[]>`
+              EXPLAIN (FORMAT TEXT)
+              SELECT * FROM atom
+              WHERE (coalesce(parent_id, '') COLLATE "C") = ${folder.id}
+                AND (sort_key COLLATE "C", name COLLATE "C") > (''::text COLLATE "C", ''::text COLLATE "C")
+              ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+              LIMIT 10
+            `
+          ).map(r => r["QUERY PLAN"]).join("\n");
+          expect(planStart).toContain("atom_ix_order");
+          expect(planStart).not.toContain("Sort  (");
+
+          const planAfter = (
+            await tx<{ "QUERY PLAN": string }[]>`
+              EXPLAIN (FORMAT TEXT)
+              SELECT * FROM atom
+              WHERE (coalesce(parent_id, '') COLLATE "C") = ${folder.id}
+                AND (sort_key COLLATE "C", name COLLATE "C") > (
+                  coalesce(
+                    (SELECT sort_key FROM atom WHERE (coalesce(parent_id, '') COLLATE "C") = ${folder.id} AND (name COLLATE "C") = 'drafts'),
+                    ${sortKey("drafts")}
+                  ) COLLATE "C",
+                  'drafts'::text COLLATE "C"
+                )
+              ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+              LIMIT 10
+            `
+          ).map(r => r["QUERY PLAN"]).join("\n");
+          expect(planAfter).toContain("atom_ix_order");
+          expect(planAfter).not.toContain("Sort  (");
+        });
+
+        // Stale sort_key row at boundary: every row once and terminates.
+        const sFolder = await k.create({ parent_id: (await k.byUrn("userdir/root"))!.id, doc: { name: "PgStale", type: "atom.folder" } }, rootUser);
+        const sNames = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
+        for (const n of sNames) await k.create({ parent_id: sFolder.id, doc: { name: n, type: "atom" } }, rootUser);
+        await raw`UPDATE atom SET sort_key = 'delta_stale' WHERE coalesce(parent_id, '') = ${sFolder.id} AND name = 'beta'`;
+        for (const limit of [1, 2]) {
+          const seenC = await walk(p => k.children(sFolder.id, p), limit);
+          const seenA = await walk(p => k.childrenAs(rootUser, "atom.list", sFolder.id, p), limit);
+          const seenL = await walk(p => k.childrenAsLight(rootUser, "atom.list", sFolder.id, p), limit);
+          expect(seenC).toHaveLength(sNames.length);
+          expect(new Set(seenC)).toEqual(new Set(sNames));
+          expect(seenA).toEqual(seenC);
+          expect(seenL).toEqual(seenC);
+        }
+
+        // Deleted/renamed cursor row continues via computed fallback.
+        const cFolder = await k.create({ parent_id: (await k.byUrn("userdir/root"))!.id, doc: { name: "PgMut", type: "atom.folder" } }, rootUser);
+        const cAtoms: Record<string, string> = {};
+        for (const n of ["file 1", "file 2", "file 3", "file 10", "file 20"]) {
+          cAtoms[n] = (await k.create({ parent_id: cFolder.id, doc: { name: n, type: "atom" } }, rootUser)).id;
+        }
+        const p1Del = await k.children(cFolder.id, { limit: 2 });
+        await k.remove(cAtoms["file 2"]!, rootUser);
+        const p2Del = await k.children(cFolder.id, { limit: 10, after: p1Del.next! });
+        expect(p2Del.atoms.map(a => a.name)).toEqual(["file 3", "file 10", "file 20"]);
+
+        const p1Ren = await k.children(cFolder.id, { limit: 2 });
+        await k.update(cAtoms["file 3"]!, { doc: { name: "file 30", type: "atom" } }, rootUser);
+        const p2Ren = await k.children(cFolder.id, { limit: 10, after: p1Ren.next! });
+        expect(p2Ren.atoms.map(a => a.name)).toEqual(["file 10", "file 20", "file 30"]);
+
+        // H14, FL12: `tree` (scanPlacesAs breadth) matches H14 order, truncates as a prefix, works across multiple places, and uses atom_ix_order.
+        const tHome = (await k.byUrn("userdir/root"))!.id;
+        const tMixed = ["Work", "drafts", "file 10", "file 2", "file 02", "café", "cafe", "Bravo", "alpha", "I", "ı", "Zulu"];
+        const tBox = await k.create({ parent_id: tHome, doc: { name: "PgTreeBox", type: "atom.folder" } }, rootUser);
+        const tA = await k.create({ parent_id: tHome, doc: { name: "PgPlaceA", type: "atom.folder" } }, rootUser);
+        const tB = await k.create({ parent_id: tHome, doc: { name: "PgPlaceB", type: "atom.folder" } }, rootUser);
+        for (const name of tMixed) {
+          await k.create({ parent_id: tBox.id, doc: { name, type: "atom" } }, rootUser);
+          await k.create({ parent_id: tA.id, doc: { name, type: "atom" } }, rootUser);
+          await k.create({ parent_id: tB.id, doc: { name, type: "atom" } }, rootUser);
+        }
+        const tExpected = (await k.children(tBox.id, { limit: 100 })).atoms.map(a => a.name);
+        expect(tExpected).toEqual(tMixed.toSorted(compareNames));
+
+        // placesOfChildren with `{ order: "sort" }` pages in H14 order (limit 1 and limit 2, including "file 2" / "file 02" tie); default order is UTF-8 byte order.
+        for (const pLimit of [1, 2]) {
+          const sortedPlaces: string[] = [];
+          let pAfter: string | undefined;
+          for (let i = 0; i < 20; i++) {
+            const page = await k.placesOfChildren(tBox.id, pLimit, pAfter, { order: "sort" });
+            sortedPlaces.push(...page.map(p => p.name));
+            if (page.length < pLimit) break;
+            pAfter = page.at(-1)!.name;
+          }
+          expect(sortedPlaces).toEqual(tExpected);
+        }
+        const defaultPlaces = await k.placesOfChildren(tBox.id, 100);
+        expect(defaultPlaces.map(p => p.name)).toEqual(tMixed.toSorted(compareCodePoints));
+        // Missing continuation name uses computed sortKey(after) fallback rather than raw name.
+        expect((await k.placesOfChildren(tBox.id, 10, "file 3", { order: "sort" })).map(p => p.name)).toEqual(
+          tExpected.filter(n => compareNames(n, "file 3") > 0),
+        );
+
+        const tAll = await k.scanPlacesAs(rootUser, tBox.id, { permission: "atom.list", order: "breadth" });
+        expect(tAll.truncated).toBe(false);
+        expect(tAll.places.map(p => p.name)).toEqual(tExpected);
+        for (const p of tAll.places) expect("sort_key" in (p as unknown as Record<string, unknown>)).toBe(false);
+
+        const tCut = await k.scanPlacesAs(rootUser, tBox.id, { permission: "atom.list", order: "breadth", limit: 5 });
+        expect(tCut.truncated).toBe(true);
+        expect(tCut.places.map(p => p.name)).toEqual(tExpected.slice(0, 5));
+
+        const tMulti = await k.scanPlacesAs(rootUser, [tA.id, tB.id], { permission: "atom.list", order: "breadth" });
+        expect(tMulti.truncated).toBe(false);
+        expect(tMulti.places.map(p => p.name)).toEqual(["PgPlaceA", "PgPlaceB", ...tExpected, ...tExpected]);
+
+        const tMultiCut = await k.scanPlacesAs(rootUser, [tA.id, tB.id], { permission: "atom.list", order: "breadth", limit: 5 });
+        expect(tMultiCut.truncated).toBe(true);
+        expect(tMultiCut.places.map(p => p.name)).toEqual(["PgPlaceA", "PgPlaceB", ...tExpected.slice(0, 3)]);
+
+        // Breadth LATERAL inner order cut with small maxVisited (6 over 4 places) is an exact prefix of full H14 traversal.
+        const p4Names = ["Work", "drafts", "file 10", "file 2"];
+        const p4Ids: Id[] = [];
+        for (const pName of p4Names) {
+          const p = await k.create({ parent_id: tHome, doc: { name: pName, type: "atom.folder" } }, rootUser);
+          p4Ids.push(p.id);
+          for (const cName of ["Zebra", "alpha", "item 10", "item 2"]) {
+            await k.create({ parent_id: p.id, doc: { name: cName, type: "atom" } }, rootUser);
+          }
+        }
+        const p4Full = await k.scanPlacesAs(rootUser, p4Ids, { permission: "atom.list", order: "breadth" });
+        const p4Cut = await k.scanPlacesAs(rootUser, p4Ids, { permission: "atom.list", order: "breadth", maxVisited: 6 });
+        expect(p4Cut.truncated).toBe(true);
+        expect(p4Cut.places.map(p => p.id)).toEqual(p4Full.places.slice(0, p4Cut.places.length).map(p => p.id));
+
+        // Stale sort_key across >100 mostly hidden children preserves in-page cursorKey (both childrenAs and childrenAsLight).
+        const limUser = await k.create({ parent_id: (await k.byUrn("users"))!.id, doc: { name: "pg-limited", type: "atom.user" } }, rootUser);
+        const pgPerms = (await k.byUrn("permissions"))!;
+        const pgPList = (await k.child(pgPerms.id, "atom.list")) ?? (await k.create({ parent_id: pgPerms.id, doc: { name: "atom.list", type: "atom.permission", system: true } }, rootUser));
+        const pgRoles = (await k.byUrn("roles"))!;
+        const pgListRole = await k.create({ parent_id: pgRoles.id, doc: { name: "pg-stale-cursor-lister", type: "atom.role", system: true } }, rootUser);
+        await k.create({ parent_id: pgListRole.id, doc: { name: pgPList.id, type: "atom.role.permission", system: true } }, rootUser);
+        const rbac = (await k.byUrn("rbac"))!;
+        const spBox = await k.create({ parent_id: tHome, doc: { name: "PgStalePageBox", type: "atom.folder" } }, rootUser);
+        let boundaryId = "";
+        for (let i = 0; i < 120; i++) {
+          const name = i === 0 ? "a-000" : i === 99 ? "z-boundary" : i === 115 ? "a-115" : `a-${String(i).padStart(3, "0")}`;
+          const made = await k.create({ parent_id: spBox.id, doc: { name, type: "atom" } }, rootUser);
+          if (i === 99) boundaryId = made.id;
+          if (i === 0 || i === 115) {
+            const list = await k.create({ parent_id: rbac.id, doc: { name: made.id, type: "atom.rbac" } }, rootUser);
+            await k.create({ parent_id: list.id, doc: { name: limUser.id, type: "atom.rbac.user", role_id: pgListRole.id } }, rootUser);
+          }
+        }
+        await raw`UPDATE atom SET sort_key = ${`${sortKey("a-098")}_stale`} WHERE id = ${boundaryId}`;
+        const pgAs = await k.childrenAs(limUser.id, "atom.list", spBox.id, { limit: 10 });
+        const pgLight = await k.childrenAsLight(limUser.id, "atom.list", spBox.id, { limit: 10 });
+        expect(pgAs.atoms.map(a => a.name)).toEqual(["a-000", "a-115"]);
+        expect(pgLight.atoms.map(a => a.name)).toEqual(["a-000", "a-115"]);
+
+        await raw.begin(async tx => {
+          await tx`SET LOCAL enable_seqscan = off`;
+          const planBreadth = (
+            await tx<{ "QUERY PLAN": string }[]>`
+              EXPLAIN (FORMAT TEXT)
+              SELECT c.id, c.parent_id, c.path, c.name, c.type, c.system
+              FROM (
+                SELECT pid COLLATE "C" AS pid, ord
+                FROM unnest(${tx.array([tA.id, tB.id], "TEXT")}::text[]) WITH ORDINALITY AS u(pid, ord)
+                ORDER BY ord ASC
+                OFFSET 0
+              ) p
+              JOIN LATERAL (
+                SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system, a.sort_key
+                FROM atom a
+                WHERE (coalesce(a.parent_id, '') COLLATE "C") = p.pid
+                  AND (a.sort_key COLLATE "C", a.name COLLATE "C") > (''::text COLLATE "C", ''::text COLLATE "C")
+                ORDER BY a.sort_key COLLATE "C" ASC, a.name COLLATE "C" ASC
+                LIMIT 20
+              ) c ON true
+              ORDER BY p.ord ASC, c.sort_key COLLATE "C" ASC, c.name COLLATE "C" ASC
+              LIMIT 20
+            `
+          ).map(r => r["QUERY PLAN"]).join("\n");
+          expect(planBreadth).toContain("atom_ix_order");
+        });
+      } finally {
+        await raw.close();
+        await k.close();
       }
     });
   });

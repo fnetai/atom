@@ -187,7 +187,7 @@ Each says it in its own text now.
 | TR7 | `place` among the reasons nothing ran |
 | TR8 | what `context.trigger` holds of a firing by a time (`due`) and by a change (TR22); that "the next is the next time that is due" is of a trigger by a time |
 | TR9, TR10 | what the trigger's record and `last` say of a firing by a change (TR23); `next: null` for one |
-| TR11 | that a trigger in the store that says both `on` and `every`, or an `on` that TR15 does not take, is one Atom cannot read, and fires nothing until it is written again, which Atom says in its log once for each: also one written before this was built, which fired by its time (above). And that a trigger which comes to be among the first 1,000 takes what the record of changes still keeps since its own last change, as any does (TR18) |
+| TR11 | that a trigger in the store that says both `on` and `every`, or an `on` that TR15 does not take, is one Atom cannot read, and fires nothing until it is written again, which Atom says in its log once for each: also one written before this was built, which fired by its time (above). And that a trigger which comes to be among the first 1,000 by the bytes of their names (not H14's order) takes what the record of changes still keeps since its own last change, as any does (TR18) |
 | TR12 | that "at most once a minute" is of a trigger by a time; TR24 for one by a change |
 | TR13 | that a failure of following the record of changes is logged once for as long as it lasts, as one of reading the triggers is |
 | "The failures it adds", `failures.md` | the fields `on`, `on.under`, `on.kinds`, `on.types` of `trigger.refused` |

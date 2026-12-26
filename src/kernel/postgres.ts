@@ -39,10 +39,12 @@ import {
   ID_NAMED_TYPES,
   NEAR_QUERY_MAX,
   NEAR_QUERY_MIN,
+  SORTING,
   strip,
   WORD_BREAKS,
   wordsOf,
 } from "./fold";
+import { sortKey } from "../shared/sort-key";
 import type {
   AgentReadBatch,
   AgentReadDay,
@@ -176,6 +178,7 @@ const PG_CORE_DDL: readonly string[] = [
     parent_id   text COLLATE "C",
     path        text COLLATE "C" NOT NULL,
     name        text COLLATE "C" NOT NULL,
+    sort_key    text COLLATE "C" NOT NULL,
     type        text COLLATE "C" NOT NULL,
     system      smallint NOT NULL,
     doc         text NOT NULL,
@@ -439,6 +442,9 @@ const PG_STEPS: Record<number, readonly string[]> = {
   15: [
     `ALTER TABLE draft ADD COLUMN base text COLLATE "C"`,
   ],
+  16: [
+    `ALTER TABLE atom ADD COLUMN sort_key text COLLATE "C"`,
+  ],
 };
 
 const PG_OPERATIONAL_DDL: readonly string[] = [
@@ -475,6 +481,7 @@ const PG_OPERATIONAL_DDL: readonly string[] = [
 
 const PG_INDEX_DDL: readonly string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS atom_ix_sibling ON atom ((coalesce(parent_id, '') COLLATE "C"), name COLLATE "C")`,
+  `CREATE INDEX IF NOT EXISTS atom_ix_order ON atom ((coalesce(parent_id, '') COLLATE "C"), sort_key COLLATE "C", name COLLATE "C")`,
   `CREATE UNIQUE INDEX IF NOT EXISTS atom_ix_path ON atom (path COLLATE "C")`,
   `CREATE UNIQUE INDEX IF NOT EXISTS atom_ix_urn_one ON atom (urn COLLATE "C") WHERE urn IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS atom_ix_kind ON atom ((coalesce(parent_id, '') COLLATE "C"), type COLLATE "C", name COLLATE "C")`,
@@ -518,6 +525,8 @@ interface Row {
   /** AG12: the agent beside its owner, where an agent wrote. */
   created_via?: string | null;
   updated_via?: string | null;
+  /** H14 (#309): stored sort key; never exposed by `toAtom()`. */
+  sort_key?: string;
 }
 
 interface NameIndex {
@@ -539,6 +548,8 @@ interface PgWriteState {
   listedFolders: readonly string[] | null;
   /** Freshly created atoms in this tx (avoids re-SELECTing atom + deleting non-existent `atom_text`). */
   freshCreated: Map<Id, { type: string; doc: string; indexed: boolean }>;
+  /** ST19: whether this write tx has already checked `store['sorting']` against `SORTING`. */
+  sortingChecked: boolean;
 }
 
 interface PgTxContext {
@@ -703,6 +714,35 @@ function normalizePlace(row: Place): Place {
     ...row,
     system: Number(row.system),
   };
+}
+
+/**
+ * ST5, ST19 (#309): recomputes `atom.sort_key` for every row in bounded `id` batches without
+ * holding all names in memory, then stamps `store['sorting'] = SORTING`. Runs inside the caller's
+ * write transaction under `STORE_WRITE_LOCK`.
+ */
+export async function backfillSortKeysPg(pg: TransactionSQL, batchSize = 2_000): Promise<void> {
+  let lastId = "";
+  for (;;) {
+    const batch = await pg<{ id: string; name: string }[]>`
+      SELECT id, name FROM atom WHERE id > ${lastId} ORDER BY id ASC LIMIT ${batchSize}
+    `;
+    if (batch.length === 0) break;
+    const ids = batch.map(r => r.id);
+    const keys = batch.map(r => sortKey(r.name));
+    await pg`
+      UPDATE atom AS a
+      SET sort_key = v.sort_key
+      FROM UNNEST(${pg.array(ids, "TEXT")}::text[], ${pg.array(keys, "TEXT")}::text[]) AS v(id, sort_key)
+      WHERE a.id = v.id AND a.sort_key IS DISTINCT FROM v.sort_key
+    `;
+    lastId = batch[batch.length - 1]!.id;
+    if (batch.length < batchSize) break;
+  }
+  await pg`
+    INSERT INTO store (name, value) VALUES ('sorting', ${SORTING})
+    ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+  `;
 }
 
 function waitOfPg(wait: number | undefined): number {
@@ -926,6 +966,10 @@ export class PostgresKernel implements Kernel {
               // loudly if a stray table already exists, then indexed idempotently.
               for (let step = currentFormat + 1; step <= targetFormat; step++) {
                 for (const stmt of PG_STEPS[step] ?? []) await pgTx.unsafe(stmt);
+                if (step === 16) {
+                  await backfillSortKeysPg(pgTx);
+                  await pgTx.unsafe(`ALTER TABLE atom ALTER COLUMN sort_key SET NOT NULL`);
+                }
               }
               if (options.plan?.steps) {
                 for (let step = currentFormat + 1; step <= targetFormat; step++) {
@@ -957,6 +1001,12 @@ export class PostgresKernel implements Kernel {
                 INSERT INTO store (name, value) VALUES ('text_seq', '0')
                 ON CONFLICT (name) DO NOTHING
               `;
+              if (isBrandNew) {
+                await pgTx`
+                  INSERT INTO store (name, value) VALUES ('sorting', ${SORTING})
+                  ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+                `;
+              }
             }
 
             // Ensure mark_key exists (`ST3`).
@@ -974,6 +1024,7 @@ export class PostgresKernel implements Kernel {
 
         const marks = new Marks(resolvedMarkKey);
         const kernel = new PostgresKernel(sql, targetFormat, durability, waitMs, kept, marks, [], upgradeSeconds);
+        await kernel.#settleSortingPg();
         await kernel.#settleNames(options.unindexed);
         return kernel;
       });
@@ -1214,8 +1265,8 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#childPlacePg(pg, parent_id, name));
   }
 
-  placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]> {
-    return this.#readOp(undefined, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after));
+  placesOfChildren(parent_id: Id | null, limit: number, after?: string, options?: { order?: "name" | "sort" }): Promise<Place[]> {
+    return this.#readOp(undefined, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after, options));
   }
 
   scanPlacesAs(user_id: Id, root_id: Id | readonly Id[], options: ScanPlacesOptions): Promise<ScanPlacesResult> {
@@ -1766,29 +1817,7 @@ export class PostgresKernel implements Kernel {
         if (batch.length === 0) return;
         const rows = batch.splice(0, batch.length);
         try {
-          await pg`
-            INSERT INTO atom (
-              id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via
-            )
-            SELECT * FROM UNNEST(
-              ${pg.array(rows.map(r => r.id), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.parent_id), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.path), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.name), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.type), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.system), "INT2")}::smallint[],
-              ${pg.array(rows.map(r => r.doc), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.config), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.urn), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.revision), "INT4")}::integer[],
-              ${pg.array(rows.map(r => r.created_at), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.updated_at), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.created_by), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.updated_by), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.created_via ?? null), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.updated_via ?? null), "TEXT")}::text[]
-            )
-          `;
+          await this.#writeAtomPg(pg, ctx.writeState!, { kind: "insertMany", rows });
         } catch (error) {
           throw nameOf(error);
         }
@@ -1966,6 +1995,7 @@ export class PostgresKernel implements Kernel {
     const savedTextSeqDirty = ws.textSeqDirty;
     const savedListedFolders = ws.listedFolders;
     const savedFreshCreated = new Map(ws.freshCreated);
+    const savedSortingChecked = ws.sortingChecked;
     try {
       return await pg.savepoint(async sp => {
         try {
@@ -1985,6 +2015,7 @@ export class PostgresKernel implements Kernel {
       ws.textSeqDirty = savedTextSeqDirty;
       ws.listedFolders = savedListedFolders;
       ws.freshCreated = savedFreshCreated;
+      ws.sortingChecked = savedSortingChecked;
       throw nameOf(error);
     }
   }
@@ -2121,6 +2152,7 @@ export class PostgresKernel implements Kernel {
       let savedTextSeqDirty = false;
       let savedListedFolders: readonly string[] | null = null;
       let savedFreshCreated: Map<Id, { type: string; doc: string; indexed: boolean }> | null = null;
+      let savedSortingChecked = false;
       try {
         if (this.#closed) throw new AtomError("store.closed");
         if (!this.#isCtxActive(outer)) throw new AtomError("input.invalid", "transaction has ended");
@@ -2135,6 +2167,7 @@ export class PostgresKernel implements Kernel {
         savedTextSeqDirty = ws.textSeqDirty;
         savedListedFolders = ws.listedFolders;
         savedFreshCreated = new Map(ws.freshCreated);
+        savedSortingChecked = ws.sortingChecked;
         savedCaptured = true;
 
         let caught: unknown;
@@ -2180,6 +2213,7 @@ export class PostgresKernel implements Kernel {
             ws.textSeqDirty = savedTextSeqDirty;
             ws.listedFolders = savedListedFolders;
             if (savedFreshCreated !== null) ws.freshCreated = savedFreshCreated;
+            ws.sortingChecked = savedSortingChecked;
           }
           if (hasCaught) throw caught;
           throw nameOf(error);
@@ -2205,6 +2239,7 @@ export class PostgresKernel implements Kernel {
       textSeqDirty: false,
       listedFolders: null,
       freshCreated: new Map(),
+      sortingChecked: false,
     };
     let committed = false;
     try {
@@ -2369,7 +2404,7 @@ export class PostgresKernel implements Kernel {
       places: ids => this.#readOp(ctx, pg => this.#placesPg(pg, ids)),
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, pg => this.#childPlacePg(pg, parent_id, name)),
-      placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after)),
+      placesOfChildren: (parent_id, limit, after, options) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after, options)),
       scanPlacesAs: (user_id, root_id, options) => this.#readOp(ctx, pg => this.#scanPlacesAsPg(pg, user_id, root_id, options)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, pg => this.#subtreeSummaryPg(pg, id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, pg => this.#agentTrailUsagePg(pg, ownerId, nowMs, limits)),
@@ -2433,7 +2468,7 @@ export class PostgresKernel implements Kernel {
       places: ids => this.#readOp(ctx, pg => this.#placesPg(pg, ids)),
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, pg => this.#childPlacePg(pg, parent_id, name)),
-      placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after)),
+      placesOfChildren: (parent_id, limit, after, options) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after, options)),
       scanPlacesAs: (user_id, root_id, options) => this.#readOp(ctx, pg => this.#scanPlacesAsPg(pg, user_id, root_id, options)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, pg => this.#subtreeSummaryPg(pg, id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, pg => this.#agentTrailUsagePg(pg, ownerId, nowMs, limits)),
@@ -2630,65 +2665,24 @@ export class PostgresKernel implements Kernel {
       const kWords = keys.map(x => x[0]);
       const kKeys = keys.map(x => x[1]);
       // Single-RTT atomic writable CTE: atom + name_key + name_del + name_text + change.
-      await pg`
-        WITH
-          ins_atom AS (
-            INSERT INTO atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
-            VALUES (
-              ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.system},
-              ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
-              ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}
-            )
-          ),
-          ins_key AS (
-            INSERT INTO name_key (word, key, id)
-            SELECT w, k, ${row.id}
-            FROM UNNEST(${pg.array(kWords, "INT2")}::smallint[], ${pg.array(kKeys, "TEXT")}::text[]) AS t(w, k)
-            ON CONFLICT DO NOTHING
-          ),
-          ins_del AS (
-            INSERT INTO name_del (del, id)
-            SELECT d, ${row.id}
-            FROM UNNEST(${pg.array(dels, "TEXT")}::text[]) AS t(d)
-            ON CONFLICT DO NOTHING
-          ),
-          ins_ntext AS (
-            INSERT INTO name_text (id, name, plain, name_trgm, plain_trgm)
-            VALUES (${row.id}, ${folded}, ${plain}, ${pg.array(nameTrgm, "TEXT")}, ${pg.array(plainTrgm, "TEXT")})
-            ON CONFLICT (id) DO UPDATE SET
-              name = EXCLUDED.name,
-              plain = EXCLUDED.plain,
-              name_trgm = EXCLUDED.name_trgm,
-              plain_trgm = EXCLUDED.plain_trgm
-          )
-        INSERT INTO change (
-          number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms, for_user, allowed_by
-        ) VALUES (
-          ${changeNum}, 'created', ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.revision},
-          ${row.updated_at}, ${maker?.by ?? null}, ${null}, ${null}, ${null}, ${null}, ${null}, ${maker?.for ?? null}, ${maker?.allowed_by ?? null}
-        )
-      `;
+      await this.#writeAtomPg(pg, ws, {
+        kind: "insertWithChange",
+        row,
+        changeNum,
+        maker,
+        indexData: { kWords, kKeys, dels, folded, plain, nameTrgm, plainTrgm },
+      });
       if (!typeDefBuiltIn) {
         ws.freshCreated.set(id, { type: row.type, doc: row.doc, indexed: true });
         if (typeDefFound) ws.bodyOps.push(id);
       }
     } else {
-      await pg`
-        WITH ins_atom AS (
-          INSERT INTO atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
-          VALUES (
-            ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.system},
-            ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
-            ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}
-          )
-        )
-        INSERT INTO change (
-          number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms, for_user, allowed_by
-        ) VALUES (
-          ${changeNum}, 'created', ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.revision},
-          ${row.updated_at}, ${maker?.by ?? null}, ${null}, ${null}, ${null}, ${null}, ${null}, ${maker?.for ?? null}, ${maker?.allowed_by ?? null}
-        )
-      `;
+      await this.#writeAtomPg(pg, ws, {
+        kind: "insertWithChange",
+        row,
+        changeNum,
+        maker,
+      });
     }
     if (await this.#touchesTypesPg(pg, parent_id, row.type, urn)) ws.typesTouched = true;
     return toAtom(row);
@@ -2723,17 +2717,52 @@ export class PostgresKernel implements Kernel {
     return row ? toAtom(row) : null;
   }
 
+  /** Opens a `:2` H14 page mark; a valid legacy v1 mark restarts at page 1 (`null`). */
+  #openOrderedMark(newList: string, oldList: string, after: string | null): string | null {
+    if (after === null) return null;
+    try {
+      return this.#marks.open(newList, after);
+    } catch (error) {
+      if (error instanceof AtomError && error.code === "page.invalid") {
+        try {
+          this.#marks.open(oldList, after);
+          return null;
+        } catch {
+          throw error;
+        }
+      }
+      throw error;
+    }
+  }
+
   async #childrenPg(pg: TransactionSQL, parent_id: Id | null, page?: PageRequest): Promise<Page> {
     const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
-    const list = listOf("children", parent);
+    const list = listOf("children:2", parent);
+    const oldList = listOf("children", parent);
     const { after, limit } = asked(page);
-    const from = after === null ? ROOTS : this.#marks.open(list, after);
-    const rows = await pg<Row[]>`
-      SELECT * FROM atom
-      WHERE coalesce(parent_id, '') = ${parent} AND name > ${from}
-      ORDER BY name ASC
-      LIMIT ${limit + 1}
-    `;
+    const from = this.#openOrderedMark(list, oldList, after);
+    const rows =
+      from === null
+        ? await pg<Row[]>`
+            SELECT * FROM atom
+            WHERE (coalesce(parent_id, '') COLLATE "C") = ${parent}
+              AND (sort_key COLLATE "C", name COLLATE "C") > (''::text COLLATE "C", ''::text COLLATE "C")
+            ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+            LIMIT ${limit + 1}
+          `
+        : await pg<Row[]>`
+            SELECT * FROM atom
+            WHERE (coalesce(parent_id, '') COLLATE "C") = ${parent}
+              AND (sort_key COLLATE "C", name COLLATE "C") > (
+                coalesce(
+                  (SELECT sort_key FROM atom WHERE (coalesce(parent_id, '') COLLATE "C") = ${parent} AND (name COLLATE "C") = ${from}),
+                  ${sortKey(from)}
+                ) COLLATE "C",
+                ${from}::text COLLATE "C"
+              )
+            ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+            LIMIT ${limit + 1}
+          `;
     return this.#page(rows.map(normalizeRow), limit, row => this.#marks.seal(list, row.name));
   }
 
@@ -2815,13 +2844,7 @@ export class PostgresKernel implements Kernel {
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       await this.#unindexBelowPg(pg, ws, row.path, under, over);
-      await pg`
-        UPDATE atom
-        SET name = ${updated.name}, type = ${updated.type}, system = ${updated.system},
-            doc = ${updated.doc}, config = ${config}, urn = ${urn},
-            revision = ${updated.revision}, updated_at = ${updated.updated_at}, updated_by = ${updated.updated_by}, updated_via = ${updated.updated_via ?? null}
-        WHERE id = ${id}
-      `;
+      await this.#writeAtomPg(pg, ws, { kind: "update", row: updated });
       const subRows = await pg<{ id: string; path: string; name: string; urn: string | null }[]>`
         SELECT id, path, name, urn FROM atom WHERE path = ${row.path} OR (path > ${under} AND path < ${over})
       `;
@@ -2829,13 +2852,7 @@ export class PostgresKernel implements Kernel {
         if (await this.#indexedPg(pg, atom.path, atom.urn)) await this.#indexPg(pg, ws, atom.id, atom.name);
       }
     } else {
-      await pg`
-        UPDATE atom
-        SET name = ${updated.name}, type = ${updated.type}, system = ${updated.system},
-            doc = ${updated.doc}, config = ${config}, urn = ${urn},
-            revision = ${updated.revision}, updated_at = ${updated.updated_at}, updated_by = ${updated.updated_by}, updated_via = ${updated.updated_via ?? null}
-        WHERE id = ${id}
-      `;
+      await this.#writeAtomPg(pg, ws, { kind: "update", row: updated });
       const isIndexed = await this.#indexedPg(pg, row.path, urn, ws);
       if (wasIndexed && (!isIndexed || renamed)) await this.#unindexNamePg(pg, ws, id, row.name);
       if (isIndexed && (!wasIndexed || renamed)) await this.#indexNamePg(pg, ws, id, updated.name);
@@ -3440,15 +3457,52 @@ export class PostgresKernel implements Kernel {
     return await this.#childPlaceRowPg(pg, textOrNull(parent_id, "parent_id") ?? ROOTS, text(name, "name"));
   }
 
-  async #placesOfChildrenPg(pg: TransactionSQL, parent_id: Id | null, limit: number, after?: string): Promise<Place[]> {
+  async #placesOfChildrenPg(
+    pg: TransactionSQL,
+    parent_id: Id | null,
+    limit: number,
+    after?: string,
+    options?: { order?: "name" | "sort" },
+  ): Promise<Place[]> {
     const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+    const step = counted(limit);
+    if (options?.order === "sort") {
+      const rows =
+        after === undefined
+          ? await pg<Place[]>`
+              SELECT id, parent_id, path, name, type, system
+              FROM atom
+              WHERE coalesce(parent_id, '') COLLATE "C" = ${parent}
+                AND (sort_key COLLATE "C", name COLLATE "C") > (''::text COLLATE "C", ''::text COLLATE "C")
+              ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+              LIMIT ${step}
+            `
+          : await (() => {
+              const from = text(after, "after");
+              return pg<Place[]>`
+                SELECT id, parent_id, path, name, type, system
+                FROM atom
+                WHERE coalesce(parent_id, '') COLLATE "C" = ${parent}
+                  AND (sort_key COLLATE "C", name COLLATE "C") > (
+                    coalesce(
+                      (SELECT sort_key FROM atom WHERE coalesce(parent_id, '') COLLATE "C" = ${parent} AND name COLLATE "C" = ${from}),
+                      ${sortKey(from)}
+                    )::text COLLATE "C",
+                    ${from}::text COLLATE "C"
+                  )
+                ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+                LIMIT ${step}
+              `;
+            })();
+      return rows.map(normalizePlace);
+    }
     const from = after === undefined ? "" : text(after, "after");
     const rows = await pg<Place[]>`
       SELECT id, parent_id, path, name, type, system
       FROM atom
       WHERE coalesce(parent_id, '') = ${parent} AND name > ${from}
       ORDER BY name ASC
-      LIMIT ${counted(limit)}
+      LIMIT ${step}
     `;
     return rows.map(normalizePlace);
   }
@@ -4182,30 +4236,7 @@ export class PostgresKernel implements Kernel {
     const ATOM_BATCH = 250;
     for (let i = 0; i < rowsToInsert.length; i += ATOM_BATCH) {
       const slice = rowsToInsert.slice(i, i + ATOM_BATCH);
-      await pg`
-        INSERT INTO atom (
-          id, parent_id, path, name, type, system, doc, config, urn, revision,
-          created_at, updated_at, created_by, updated_by, created_via, updated_via
-        )
-        SELECT * FROM UNNEST(
-          ${pg.array(slice.map(r => r.id), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.parent_id), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.path), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.name), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.type), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.system), "INT2")}::smallint[],
-          ${pg.array(slice.map(r => r.doc), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.config), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.urn), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.revision), "INT4")}::integer[],
-          ${pg.array(slice.map(r => r.created_at), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.updated_at), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.created_by), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.updated_by), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.created_via ?? null), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.updated_via ?? null), "TEXT")}::text[]
-        )
-      `;
+      await this.#writeAtomPg(pg, ws, { kind: "insertMany", rows: slice });
     }
 
     // Batch-index every indexed row into `name_key`, `name_del`, and queue `name_text` + `atom_text` flush.
@@ -4694,10 +4725,14 @@ export class PostgresKernel implements Kernel {
   ): Promise<PageAs> {
     const user = text(user_id, "user_id");
     const parent = textOrNull(parent_id, "parent_id");
+    const parentKey = parent ?? ROOTS;
     const asking = await this.#askingAsPg(pg, user, permission, also);
-    const list = listOf("childrenAs", parent ?? ROOTS, user, ...asking.names);
+    const list = listOf("childrenAs:2", parentKey, user, ...asking.names);
+    const oldList = listOf("childrenAs", parentKey, user, ...asking.names);
     const { after, limit } = asked(page);
-    let cursor = after === null ? ROOTS : this.#marks.open(list, after);
+    const from = this.#openOrderedMark(list, oldList, after);
+    let cursorName = from ?? "";
+    let cursorKey: string | null = from === null ? "" : null;
 
     const who = await this.#whoPg(pg);
     if (!who) return asking.empty();
@@ -4713,29 +4748,48 @@ export class PostgresKernel implements Kernel {
     let left = LOOK_AT_MOST;
     for (;;) {
       const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
-      const lookedRaw = await pg<Place[]>`
-        SELECT id, parent_id, path, name, type, system
-        FROM atom
-        WHERE coalesce(parent_id, '') = ${parent ?? ROOTS} AND name > ${cursor}
-        ORDER BY name ASC
-        LIMIT ${step}
-      `;
-      const looked = lookedRaw.map(normalizePlace);
-      left -= looked.length;
+      const lookedRaw =
+        cursorKey === null
+          ? await pg<(Place & { sort_key: string })[]>`
+              SELECT id, parent_id, path, name, type, system, sort_key
+              FROM atom
+              WHERE (coalesce(parent_id, '') COLLATE "C") = ${parentKey}
+                AND (sort_key COLLATE "C", name COLLATE "C") > (
+                  coalesce(
+                    (SELECT sort_key FROM atom WHERE (coalesce(parent_id, '') COLLATE "C") = ${parentKey} AND (name COLLATE "C") = ${cursorName}),
+                    ${sortKey(cursorName)}
+                  ) COLLATE "C",
+                  ${cursorName}::text COLLATE "C"
+                )
+              ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+              LIMIT ${step}
+            `
+          : await pg<(Place & { sort_key: string })[]>`
+              SELECT id, parent_id, path, name, type, system, sort_key
+              FROM atom
+              WHERE (coalesce(parent_id, '') COLLATE "C") = ${parentKey}
+                AND (sort_key COLLATE "C", name COLLATE "C") > (${cursorKey}::text COLLATE "C", ${cursorName}::text COLLATE "C")
+              ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+              LIMIT ${step}
+            `;
+      left -= lookedRaw.length;
 
-      const own = await this.#listsForMapPg(pg, who.lists, looked.map(p => p.id));
-      for (const place of looked) {
+      const own = await this.#listsForMapPg(pg, who.lists, lookedRaw.map(p => p.id));
+      for (const rawPlace of lookedRaw) {
+        const { sort_key: rowKey, ...rest } = rawPlace;
+        const place = normalizePlace(rest);
         const verdict = await asking.verdict(who, own.get(place.id) ?? inherited, place);
-        if (verdict === null) return await this.#shownPg(pg, seen, list, cursor, asking.also);
+        if (verdict === null) return await this.#shownPg(pg, seen, list, cursorName, asking.also);
         if (verdict.holds) {
           if (seen.length === limit) return await this.#shownPg(pg, seen, list, seen[limit - 1]!.place.name, asking.also);
           seen.push({ place, held: verdict.held, mark: place.name });
         }
-        cursor = place.name;
+        cursorName = place.name;
+        cursorKey = rowKey;
       }
 
-      if (looked.length < step) return await this.#shownPg(pg, seen, list, null, asking.also);
-      if (left <= 0) return await this.#shownPg(pg, seen, list, cursor, asking.also);
+      if (lookedRaw.length < step) return await this.#shownPg(pg, seen, list, null, asking.also);
+      if (left <= 0) return await this.#shownPg(pg, seen, list, cursorName, asking.also);
     }
   }
 
@@ -4749,10 +4803,14 @@ export class PostgresKernel implements Kernel {
   ): Promise<LightPageAs> {
     const user = text(user_id, "user_id");
     const parent = textOrNull(parent_id, "parent_id");
+    const parentKey = parent ?? ROOTS;
     const asking = await this.#askingAsPg(pg, user, permission, also);
-    const list = listOf("childrenAsLight", parent ?? ROOTS, user, ...asking.names);
+    const list = listOf("childrenAsLight:2", parentKey, user, ...asking.names);
+    const oldList = listOf("childrenAsLight", parentKey, user, ...asking.names);
     const { after, limit } = asked(page);
-    let cursor = after === null ? ROOTS : this.#marks.open(list, after);
+    const from = this.#openOrderedMark(list, oldList, after);
+    let cursorName = from ?? "";
+    let cursorKey: string | null = from === null ? "" : null;
 
     const who = await this.#whoPg(pg);
     if (!who) return asking.also ? { atoms: [], next: null, held: [] } : { atoms: [], next: null };
@@ -4768,29 +4826,48 @@ export class PostgresKernel implements Kernel {
     let left = LOOK_AT_MOST;
     for (;;) {
       const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
-      const lookedRaw = await pg<Place[]>`
-        SELECT id, parent_id, path, name, type, system
-        FROM atom
-        WHERE coalesce(parent_id, '') = ${parent ?? ROOTS} AND name > ${cursor}
-        ORDER BY name ASC
-        LIMIT ${step}
-      `;
-      const looked = lookedRaw.map(normalizePlace);
-      left -= looked.length;
+      const lookedRaw =
+        cursorKey === null
+          ? await pg<(Place & { sort_key: string })[]>`
+              SELECT id, parent_id, path, name, type, system, sort_key
+              FROM atom
+              WHERE (coalesce(parent_id, '') COLLATE "C") = ${parentKey}
+                AND (sort_key COLLATE "C", name COLLATE "C") > (
+                  coalesce(
+                    (SELECT sort_key FROM atom WHERE (coalesce(parent_id, '') COLLATE "C") = ${parentKey} AND (name COLLATE "C") = ${cursorName}),
+                    ${sortKey(cursorName)}
+                  ) COLLATE "C",
+                  ${cursorName}::text COLLATE "C"
+                )
+              ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+              LIMIT ${step}
+            `
+          : await pg<(Place & { sort_key: string })[]>`
+              SELECT id, parent_id, path, name, type, system, sort_key
+              FROM atom
+              WHERE (coalesce(parent_id, '') COLLATE "C") = ${parentKey}
+                AND (sort_key COLLATE "C", name COLLATE "C") > (${cursorKey}::text COLLATE "C", ${cursorName}::text COLLATE "C")
+              ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+              LIMIT ${step}
+            `;
+      left -= lookedRaw.length;
 
-      const own = await this.#listsForMapPg(pg, who.lists, looked.map(p => p.id));
-      for (const place of looked) {
+      const own = await this.#listsForMapPg(pg, who.lists, lookedRaw.map(p => p.id));
+      for (const rawPlace of lookedRaw) {
+        const { sort_key: rowKey, ...rest } = rawPlace;
+        const place = normalizePlace(rest);
         const verdict = await asking.verdict(who, own.get(place.id) ?? inherited, place);
-        if (verdict === null) return await this.#shownLightPg(pg, seen, list, cursor, asking.also);
+        if (verdict === null) return await this.#shownLightPg(pg, seen, list, cursorName, asking.also);
         if (verdict.holds) {
           if (seen.length === limit) return await this.#shownLightPg(pg, seen, list, seen[limit - 1]!.place.name, asking.also);
           seen.push({ place, held: verdict.held, mark: place.name });
         }
-        cursor = place.name;
+        cursorName = place.name;
+        cursorKey = rowKey;
       }
 
-      if (looked.length < step) return await this.#shownLightPg(pg, seen, list, null, asking.also);
-      if (left <= 0) return await this.#shownLightPg(pg, seen, list, cursor, asking.also);
+      if (lookedRaw.length < step) return await this.#shownLightPg(pg, seen, list, null, asking.also);
+      if (left <= 0) return await this.#shownLightPg(pg, seen, list, cursorName, asking.also);
     }
   }
 
@@ -5037,13 +5114,14 @@ export class PostgresKernel implements Kernel {
             OFFSET 0
           ) p
           JOIN LATERAL (
-            SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system
+            SELECT a.id, a.parent_id, a.path, a.name, a.type, a.system, a.sort_key
             FROM atom a
-            WHERE coalesce(a.parent_id, '') = p.pid
-            ORDER BY a.name ASC
+            WHERE (coalesce(a.parent_id, '') COLLATE "C") = p.pid
+              AND (a.sort_key COLLATE "C", a.name COLLATE "C") > (''::text COLLATE "C", ''::text COLLATE "C")
+            ORDER BY a.sort_key COLLATE "C" ASC, a.name COLLATE "C" ASC
             LIMIT ${remaining + 1}
           ) c ON true
-          ORDER BY p.ord ASC, c.name ASC
+          ORDER BY p.ord ASC, c.sort_key COLLATE "C" ASC, c.name COLLATE "C" ASC
           LIMIT ${remaining + 1}
         `;
         const fetched = fetchedRaw.map(normalizePlace);
@@ -5903,6 +5981,175 @@ export class PostgresKernel implements Kernel {
       if (fp !== keptFp) pending.push({ type: name, paths, fingerprint: fp });
     }
     return pending;
+  }
+
+  /**
+   * ST19, H14 (#309): single writer for `atom.name` and `atom.sort_key` across create, update,
+   * Bin restore/undo, copy, snapshot import, and seed loading on PostgreSQL. Checks
+   * `store['sorting']` once per write transaction and deletes it in the same transaction when
+   * written by a different `SORTING`.
+   */
+  async #writeAtomPg(
+    pg: TransactionSQL,
+    ws: PgWriteState,
+    op:
+      | { kind: "insertMany"; rows: readonly (Row | ExportRow)[] }
+      | {
+          kind: "insertWithChange";
+          row: Row;
+          changeNum: number;
+          maker: Maker | null;
+          indexData?: {
+            kWords: number[];
+            kKeys: string[];
+            dels: string[];
+            folded: string;
+            plain: string;
+            nameTrgm: string[];
+            plainTrgm: string[];
+          };
+        }
+      | { kind: "update"; row: Row },
+  ): Promise<void> {
+    if (op.kind === "insertMany") {
+      if (!ws.sortingChecked) {
+        await pg`DELETE FROM store WHERE name = 'sorting' AND value <> ${SORTING}`;
+      }
+      const rows = op.rows;
+      await pg`
+        INSERT INTO atom (
+          id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision,
+          created_at, updated_at, created_by, updated_by, created_via, updated_via
+        )
+        SELECT * FROM UNNEST(
+          ${pg.array(rows.map(r => r.id), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.parent_id), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.path), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.name), "TEXT")}::text[],
+          ${pg.array(rows.map(r => sortKey(r.name)), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.type), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.system), "INT2")}::smallint[],
+          ${pg.array(rows.map(r => r.doc), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.config), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.urn), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.revision), "INT4")}::integer[],
+          ${pg.array(rows.map(r => r.created_at), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.updated_at), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.created_by), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.updated_by), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.created_via ?? null), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.updated_via ?? null), "TEXT")}::text[]
+        )
+      `;
+      ws.sortingChecked = true;
+      return;
+    }
+    if (op.kind === "update") {
+      if (!ws.sortingChecked) {
+        await pg`DELETE FROM store WHERE name = 'sorting' AND value <> ${SORTING}`;
+      }
+      const r = op.row;
+      await pg`
+        UPDATE atom
+        SET name = ${r.name}, sort_key = ${sortKey(r.name)}, type = ${r.type}, system = ${r.system},
+            doc = ${r.doc}, config = ${r.config}, urn = ${r.urn},
+            revision = ${r.revision}, updated_at = ${r.updated_at}, updated_by = ${r.updated_by}, updated_via = ${r.updated_via ?? null}
+        WHERE id = ${r.id}
+      `;
+      ws.sortingChecked = true;
+      return;
+    }
+    const { row, changeNum, maker, indexData } = op;
+    const key = sortKey(row.name);
+    const checkSorting = !ws.sortingChecked;
+    if (indexData !== undefined) {
+      await pg`
+        WITH
+          del_sorting AS (
+            DELETE FROM store WHERE name = 'sorting' AND value <> ${SORTING} AND ${checkSorting}
+          ),
+          ins_atom AS (
+            INSERT INTO atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
+            VALUES (
+              ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${key}, ${row.type}, ${row.system},
+              ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
+              ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}
+            )
+          ),
+          ins_key AS (
+            INSERT INTO name_key (word, key, id)
+            SELECT w, k, ${row.id}
+            FROM UNNEST(${pg.array(indexData.kWords, "INT2")}::smallint[], ${pg.array(indexData.kKeys, "TEXT")}::text[]) AS t(w, k)
+            ON CONFLICT DO NOTHING
+          ),
+          ins_del AS (
+            INSERT INTO name_del (del, id)
+            SELECT d, ${row.id}
+            FROM UNNEST(${pg.array(indexData.dels, "TEXT")}::text[]) AS t(d)
+            ON CONFLICT DO NOTHING
+          ),
+          ins_ntext AS (
+            INSERT INTO name_text (id, name, plain, name_trgm, plain_trgm)
+            VALUES (${row.id}, ${indexData.folded}, ${indexData.plain}, ${pg.array(indexData.nameTrgm, "TEXT")}, ${pg.array(indexData.plainTrgm, "TEXT")})
+            ON CONFLICT (id) DO UPDATE SET
+              name = EXCLUDED.name,
+              plain = EXCLUDED.plain,
+              name_trgm = EXCLUDED.name_trgm,
+              plain_trgm = EXCLUDED.plain_trgm
+          )
+        INSERT INTO change (
+          number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms, for_user, allowed_by
+        ) VALUES (
+          ${changeNum}, 'created', ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.revision},
+          ${row.updated_at}, ${maker?.by ?? null}, ${null}, ${null}, ${null}, ${null}, ${null}, ${maker?.for ?? null}, ${maker?.allowed_by ?? null}
+        )
+      `;
+    } else {
+      await pg`
+        WITH
+          del_sorting AS (
+            DELETE FROM store WHERE name = 'sorting' AND value <> ${SORTING} AND ${checkSorting}
+          ),
+          ins_atom AS (
+            INSERT INTO atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
+            VALUES (
+              ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${key}, ${row.type}, ${row.system},
+              ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
+              ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}
+            )
+          )
+        INSERT INTO change (
+          number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms, for_user, allowed_by
+        ) VALUES (
+          ${changeNum}, 'created', ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.revision},
+          ${row.updated_at}, ${maker?.by ?? null}, ${null}, ${null}, ${null}, ${null}, ${null}, ${maker?.for ?? null}, ${maker?.allowed_by ?? null}
+        )
+      `;
+    }
+    ws.sortingChecked = true;
+  }
+
+  /**
+   * ST19 (#309): ensures every `atom.sort_key` matches the current Bun/Unicode `SORTING`
+   * fingerprint before anything is answered, serialized under `UPGRADE_LOCK_KEY` -> `STORE_WRITE_LOCK`.
+   */
+  async #settleSortingPg(): Promise<void> {
+    const readMark = async (conn: SQL | TransactionSQL): Promise<string | null> => {
+      const [row] = await conn<{ value: string }[]>`SELECT value FROM store WHERE name = 'sorting'`;
+      return row?.value ?? null;
+    };
+    let before: string | null;
+    try {
+      before = await readMark(this.#sql);
+    } catch (error) {
+      throw nameOf(error, "postgres");
+    }
+    if (before === SORTING) return;
+    await this.transaction(async () => {
+      const ctx = this.#als.getStore()!;
+      if ((await readMark(ctx.pg)) === SORTING) return;
+      await backfillSortKeysPg(ctx.pg);
+    });
   }
 
   async #settleNames(said: readonly string[] | undefined): Promise<void> {

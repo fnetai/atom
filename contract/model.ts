@@ -174,7 +174,7 @@ export interface Model {
   get(id: Id): Promise<Atom | null>;
   /** The child of `parent_id` with this name. */
   child(parent_id: Id | null, name: string): Promise<Atom | null>;
-  /** The children of `parent_id`, in the order of their names: by the bytes of the name in UTF-8. */
+  /** The children of `parent_id`, in natural, case- and accent-folded name order (H14), breaking ties by raw name in UTF-8 byte order. */
   children(parent_id: Id | null, page?: PageRequest): Promise<Page>;
   /** The atom and everything below it, each atom after the one it is in. */
   subtree(id: Id, page?: PageRequest): Promise<Page>;
@@ -204,14 +204,14 @@ export interface Model {
   /** T14: the types of the parent's children (null: the roots), each once, in the order of the bytes of their text, at most `limit` (1 to 1,000). */
   typesOfChildren(parent_id: Id | null, limit: number): Promise<string[]>;
   /**
-   * H20: the names of the parent's children (null: the roots) alone, in the order of their
-   * names, those after `after` when it is given (text a name could be; it need not be a
+   * H20: the names of the parent's children (null: the roots) alone, in UTF-8 byte order (not
+   * H14's order), those after `after` when it is given (text a name could be; it need not be a
    * child's), as many as `limit` (1 to 1,000) while there are so many. Fewer, or none, is the end.
    */
   namesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<string[]>;
   /**
-   * The children of `parent_id` on which the user holds the permission, in the order of their
-   * names; with `also`, whether the user holds that permission too, on each of them.
+   * The children of `parent_id` on which the user holds the permission, in H14's order; with
+   * `also`, whether the user holds that permission too, on each of them.
    */
   childrenAs(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): Promise<PageAs>;
   /**

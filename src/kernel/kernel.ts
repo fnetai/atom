@@ -55,10 +55,12 @@ import {
   NEAR_QUERY_MIN,
   NEAR_WORD_MAX,
   NEAR_WORD_MIN,
+  SORTING,
   strip,
   WORD_BREAKS,
   wordsOf,
 } from "./fold";
+import { sortKey } from "../shared/sort-key";
 import {
   BIN_MAX_ATOMS,
   BIN_OWNER_MAX_BYTES,
@@ -110,7 +112,7 @@ import {
   text,
   textOrNull,
 } from "./rules";
-import { openStore, tooNew, type StoreOptions } from "./store";
+import { backfillSortKeysSqlite, openStore, tooNew, type StoreOptions } from "./store";
 import {
   extractText,
   fingerprintOfPaths,
@@ -144,6 +146,8 @@ type Row = {
   /** AG12: the agent that made it and that changed it last, beside the user they wrote for. */
   created_via: string | null;
   updated_via: string | null;
+  /** H14 (#309): stored sort key; never exposed by `toAtom()`. */
+  sort_key?: string;
 };
 
 /** What is read of an atom when its doc is not needed. */
@@ -155,6 +159,8 @@ export interface Place {
   type: string;
   system: number;
 }
+
+type OrderedPlace = Place & { sort_key: string };
 
 /** CL6: header metadata of a store snapshot for `ST8` streaming export. */
 export interface ExportMeta {
@@ -190,7 +196,7 @@ export interface ScanPlacesOptions {
   alsoPermission?: string;
   /**
    * Traversal order:
-   * - `"breadth"`: level-by-level BFS, siblings in ascending `name` order (for `tree`).
+   * - `"breadth"`: level-by-level BFS, siblings in H14 order (for `tree`).
    * - `"path"`: depth-first in ascending `path` order (for `grep`).
    */
   order?: "breadth" | "path";
@@ -348,7 +354,7 @@ export interface KernelReader {
   places(ids: readonly Id[]): Promise<Map<Id, Place>>;
   placeByUrn(urn: string): Promise<Place | null>;
   childPlace(parent_id: Id | null, name: string): Promise<Place | null>;
-  placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]>;
+  placesOfChildren(parent_id: Id | null, limit: number, after?: string, options?: { order?: "name" | "sort" }): Promise<Place[]>;
   /**
    * FL12, ST9: bounded batched index-only permission-checked subtree scan (`tree`, `grep`) without N+1 RTTs.
    * When `root_id` is a list of multiple tops, `maxDepth` is measured below each top and `"path"` order
@@ -514,6 +520,8 @@ interface WriteState {
   textOps: Id[];
   /** SR5, SR7: append-only log of atom ids whose `atom_text` row needs syncing in last-written order (O(1) savepoint rollback). */
   bodyOps: Id[];
+  /** ST19: whether this write tx has already checked `store['sorting']` against `SORTING`. */
+  sortingChecked: boolean;
 }
 
 /** Transaction/reading handle context carried through `AsyncLocalStorage` (CL1, ST18, C7). */
@@ -600,10 +608,18 @@ export const STATEMENTS = {
   get: "select * from atom where id = ?",
   place: "select id, parent_id, path, name, type, system from atom where id = ?",
   child: "select * from atom where coalesce(parent_id, '') = ? and name = ?",
-  // H14: the children of ?1 whose names come after ?2, in the order of their names.
-  children: "select * from atom where coalesce(parent_id, '') = ?1 and name > ?2 order by name limit ?3",
-  // The same, without their docs: for looking at children that may not be shown. P11.
+  // H14: the children of ?1 whose `(sort_key, name)` come after (?2, ?3), in order.
+  children: "select * from atom where coalesce(parent_id, '') = ?1 and (sort_key, name) > (?2, ?3) order by sort_key, name limit ?4",
+  // H14: same, resuming from the stored `sort_key` of ?2 (falling back to computed ?3 if deleted/renamed).
+  childrenFrom:
+    "select * from atom where coalesce(parent_id, '') = ?1 and (sort_key, name) > (coalesce((select sort_key from atom where coalesce(parent_id, '') = ?1 and name = ?2), ?3), ?2) order by sort_key, name limit ?4",
+  // Plain name order, without docs: kept for `placesOfChildren` and `scanPlacesAs` `hasChildren` probing.
   look: "select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 and name > ?2 order by name limit ?3",
+  // H14, P11: ordered without docs (selecting `sort_key` internally only for in-call continuation).
+  lookByOrder:
+    "select id, parent_id, path, name, type, system, sort_key from atom where coalesce(parent_id, '') = ?1 and (sort_key, name) > (?2, ?3) order by sort_key, name limit ?4",
+  lookByOrderFrom:
+    "select id, parent_id, path, name, type, system, sort_key from atom where coalesce(parent_id, '') = ?1 and (sort_key, name) > (coalesce((select sort_key from atom where coalesce(parent_id, '') = ?1 and name = ?2), ?3), ?2) order by sort_key, name limit ?4",
   // The same for a subtree: the paths after ?1 and before ?2, without their docs. P20.
   lookBelow: "select id, parent_id, path, name, type, system from atom where path > ?1 and path < ?2 order by path limit ?3",
   // FL12, ST9: inclusive-lower subtree place scan on atom_ix_path after skipping hidden/excluded ranges.
@@ -617,9 +633,9 @@ export const STATEMENTS = {
   byUrn: "select * from atom where urn = ?",
   placeByUrn: "select id, parent_id, path, name, type, system from atom where urn = ?",
   childPlace: "select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 and name = ?2",
-  insert: `insert into atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
-           values ($id, $parent_id, $path, $name, $type, $system, $doc, $config, $urn, $revision, $created_at, $updated_at, $created_by, $updated_by, $created_via, $updated_via)`,
-  write: "update atom set name = ?, type = ?, system = ?, doc = ?, config = ?, urn = ?, revision = ?, updated_at = ?, updated_by = ?, updated_via = ? where id = ?",
+  insert: `insert into atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
+           values ($id, $parent_id, $path, $name, $sort_key, $type, $system, $doc, $config, $urn, $revision, $created_at, $updated_at, $created_by, $updated_by, $created_via, $updated_via)`,
+  write: "update atom set name = ?, sort_key = ?, type = ?, system = ?, doc = ?, config = ?, urn = ?, revision = ?, updated_at = ?, updated_by = ?, updated_via = ? where id = ?",
   reparent: "update atom set parent_id = ?, revision = ?, updated_at = ?, updated_by = ?, updated_via = ? where id = ?",
   // H7: the new path of the moved atom, then what followed the old one.
   repath: `update atom set path = ?1 || substr(path, ?2) where ${inSubtree(3)}`,
@@ -651,6 +667,7 @@ export const STATEMENTS = {
   kid: "select id, type from atom where coalesce(parent_id, '') = ? and name = ?",
   has: "select 1 as yes from atom where coalesce(parent_id, '') = ? and name = ? and type = ?",
   setting: "select value from store where name = ?",
+  clearStaleSorting: "delete from store where name = 'sorting' and value <> ?",
   // ST2: the fingerprint of the key of the installation, which a server keeps here (A45).
   fingerprint: "select value from store where name = 'key_fingerprint'",
   setFingerprint: "insert into store (name, value) values ('key_fingerprint', ?1) on conflict (name) do update set value = excluded.value",
@@ -819,8 +836,11 @@ export class SqliteKernel implements Kernel {
   readonly #get: Statement<Row, [string]>;
   readonly #place: Statement<Place, [string]>;
   readonly #child: Statement<Row, [string, string]>;
-  readonly #children: Statement<Row, [string, string, number]>;
+  readonly #children: Statement<Row, [string, string, string, number]>;
+  readonly #childrenFrom: Statement<Row, [string, string, string, number]>;
   readonly #look: Statement<Place, [string, string, number]>;
+  readonly #lookByOrder: Statement<OrderedPlace, [string, string, string, number]>;
+  readonly #lookByOrderFrom: Statement<OrderedPlace, [string, string, string, number]>;
   readonly #lookBelow: Statement<Place, [string, string, number]>;
   readonly #lookBelowFrom: Statement<Place, [string, string, number]>;
   readonly #range: Statement<Row, [string, string, number]>;
@@ -843,8 +863,8 @@ export class SqliteKernel implements Kernel {
   readonly #byUrn: Statement<Row, [string]>;
   readonly #placeByUrn: Statement<Place, [string]>;
   readonly #childPlace: Statement<Place, [string, string]>;
-  readonly #insert: Statement<unknown, [Row]>;
-  readonly #write: Statement<unknown, [string, string, number, string, string | null, string | null, number, string, string | null, string | null, string]>;
+  readonly #insert: Statement<unknown, [Row & { sort_key: string }]>;
+  readonly #write: Statement<unknown, [string, string, string, number, string, string | null, string | null, number, string, string | null, string | null, string]>;
   readonly #reparent: Statement<unknown, [string | null, number, string, string | null, string | null, string]>;
   readonly #repath: Statement<unknown, [string, number, string, string, string]>;
   readonly #count: Statement<{ n: number }, [string, string, string]>;
@@ -853,6 +873,7 @@ export class SqliteKernel implements Kernel {
   readonly #listsOf: Statement<{ path: string }, [string, string, string, string]>;
   readonly #listedBelow: Statement<{ name: string }, [string, string, string, string, number]>;
   readonly #fingerprint: Statement<{ value: string }, []>;
+  readonly #clearStaleSorting: Statement<unknown, [string]>;
   readonly #setFingerprint: Statement<unknown, [string]>;
   readonly #seedRevision: Statement<{ value: string }, []>;
   readonly #setSeedRevision: Statement<unknown, [string]>;
@@ -945,7 +966,10 @@ export class SqliteKernel implements Kernel {
     this.#place = db.prepare(STATEMENTS.place);
     this.#child = db.prepare(STATEMENTS.child);
     this.#children = db.prepare(STATEMENTS.children);
+    this.#childrenFrom = db.prepare(STATEMENTS.childrenFrom);
     this.#look = db.prepare(STATEMENTS.look);
+    this.#lookByOrder = db.prepare(STATEMENTS.lookByOrder);
+    this.#lookByOrderFrom = db.prepare(STATEMENTS.lookByOrderFrom);
     this.#lookBelow = db.prepare(STATEMENTS.lookBelow);
     this.#lookBelowFrom = db.prepare(STATEMENTS.lookBelowFrom);
     this.#range = db.prepare(STATEMENTS.range);
@@ -964,6 +988,7 @@ export class SqliteKernel implements Kernel {
     this.#listsOf = db.prepare(STATEMENTS.listsOf);
     this.#listedBelow = db.prepare(STATEMENTS.listedBelow);
     this.#fingerprint = db.prepare(STATEMENTS.fingerprint);
+    this.#clearStaleSorting = db.prepare(STATEMENTS.clearStaleSorting);
     this.#setFingerprint = db.prepare(STATEMENTS.setFingerprint);
     this.#seedRevision = db.prepare(STATEMENTS.seedRevision);
     this.#setSeedRevision = db.prepare(STATEMENTS.setSeedRevision);
@@ -1022,6 +1047,7 @@ export class SqliteKernel implements Kernel {
     const key = db.prepare<{ value: string }, [string]>(STATEMENTS.setting).get("mark_key");
     if (!key) throw new AtomError("store.failed", "the store has no key for its marks");
     this.#marks = new Marks(key.value);
+    this.#settleSorting();
     this.#settleNames(unindexed);
     this.#fileWriteLock = retainFileWriteLock(this.#fileKey);
   }
@@ -1099,7 +1125,7 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#childSync(parent_id, name));
   }
 
-  /** H14, H15. A page of the children of `parent_id`, in the order of their names. */
+  /** H14, H15. A page of the children of `parent_id`, in H14's order. */
   children(parent_id: Id | null, page?: PageRequest): Promise<Page> {
     return this.#readOp(undefined, () => this.#childrenSync(parent_id, page));
   }
@@ -1165,9 +1191,9 @@ export class SqliteKernel implements Kernel {
   }
 
   /**
-   * H20: the names of the parent's children (null: the roots) alone, in the order of their
-   * names, those after `after`, at most `limit`: read from the index of names, whatever the
-   * children hold.
+   * H20: the names of the parent's children (null: the roots) alone, by the bytes of their
+   * names (not H14's order), those after `after`, at most `limit`: read from the index of names,
+   * whatever the children hold.
    */
   namesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<string[]> {
     return this.#readOp(undefined, () => this.#namesOfChildrenSync(parent_id, limit, after));
@@ -1236,9 +1262,9 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#childPlaceSync(parent_id, name));
   }
 
-  /** AC4: the metadata of a parent's children (without docs), in name order after `after`, at most `limit`. */
-  placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]> {
-    return this.#readOp(undefined, () => this.#placesOfChildrenSync(parent_id, limit, after));
+  /** AC4: the metadata of a parent's children (without docs), in byte (`"name"`, default) or H14 (`"sort"`) order after `after`, at most `limit`. */
+  placesOfChildren(parent_id: Id | null, limit: number, after?: string, options?: { order?: "name" | "sort" }): Promise<Place[]> {
+    return this.#readOp(undefined, () => this.#placesOfChildrenSync(parent_id, limit, after, options));
   }
 
   scanPlacesAs(user_id: Id, root_id: Id | readonly Id[], options: ScanPlacesOptions): Promise<ScanPlacesResult> {
@@ -1678,7 +1704,7 @@ export class SqliteKernel implements Kernel {
       const bulkInsert = (row: ExportRow): void => {
         if (!insertActive) throw new AtomError("input.invalid", "transaction has ended");
         try {
-          this.#insert.run({ ...row, created_via: row.created_via ?? null, updated_via: row.updated_via ?? null });
+          this.#writeAtomRow(this.#als.getStore()!.writeState!, { kind: "insert", row: { ...row, created_via: row.created_via ?? null, updated_via: row.updated_via ?? null } });
         } catch (error) {
           throw nameOf(error);
         }
@@ -1754,7 +1780,7 @@ export class SqliteKernel implements Kernel {
       created_via: maker?.via ?? null,
       updated_via: maker?.via ?? null,
     };
-    this.#insert.run(row);
+    this.#writeAtomRow(ws, { kind: "insert", row });
     if (this.#indexed(row.path, urn)) this.#index(ws, id, row.name);
     if (this.#touchesTypes(parent_id, row.type, urn)) ws.typesTouched = true;
     this.#changed(ws, "created", row, maker);
@@ -1789,12 +1815,35 @@ export class SqliteKernel implements Kernel {
     return row ? toAtom(row) : null;
   }
 
+  /** Opens a `:2` H14 page mark; a valid legacy v1 mark restarts at page 1 (`null`). */
+  #openOrderedMark(newList: string, oldList: string, after: string | null): string | null {
+    if (after === null) return null;
+    try {
+      return this.#marks.open(newList, after);
+    } catch (error) {
+      if (error instanceof AtomError && error.code === "page.invalid") {
+        try {
+          this.#marks.open(oldList, after);
+          return null;
+        } catch {
+          throw error;
+        }
+      }
+      throw error;
+    }
+  }
+
   #childrenSync(parent_id: Id | null, page?: PageRequest): Page {
     const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
-    const list = listOf("children", parent);
+    const list = listOf("children:2", parent);
+    const oldList = listOf("children", parent);
     const { after, limit } = asked(page);
-    const from = after === null ? ROOTS : this.#marks.open(list, after);
-    return this.#page(this.#children.iterate(parent, from, limit + 1), limit, row => this.#marks.seal(list, row.name));
+    const from = this.#openOrderedMark(list, oldList, after);
+    const rows =
+      from === null
+        ? this.#children.iterate(parent, "", "", limit + 1)
+        : this.#childrenFrom.iterate(parent, from, sortKey(from), limit + 1);
+    return this.#page(rows, limit, row => this.#marks.seal(list, row.name));
   }
 
   #subtreeSync(id: Id, page?: PageRequest): Page {
@@ -1876,10 +1925,10 @@ export class SqliteKernel implements Kernel {
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       this.#unindexBelow(ws, row.path, under, over);
-      this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, updated.updated_via, id);
+      this.#writeAtomRow(ws, { kind: "update", row: updated });
       for (const atom of this.#subtreeNames.iterate(row.path, under, over)) if (this.#indexed(atom.path, atom.urn)) this.#index(ws, atom.id, atom.name);
     } else {
-      this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, updated.updated_via, id);
+      this.#writeAtomRow(ws, { kind: "update", row: updated });
       const isIndexed = this.#indexed(row.path, urn);
       if (wasIndexed && (!isIndexed || renamed)) this.#unindexName(ws, id, row.name);
       if (isIndexed && (!wasIndexed || renamed)) this.#indexName(ws, id, updated.name);
@@ -2160,10 +2209,21 @@ export class SqliteKernel implements Kernel {
     return this.#childPlace.get(textOrNull(parent_id, "parent_id") ?? ROOTS, text(name, "name")) ?? null;
   }
 
-  #placesOfChildrenSync(parent_id: Id | null, limit: number, after?: string): Place[] {
+  #placesOfChildrenSync(parent_id: Id | null, limit: number, after?: string, options?: { order?: "name" | "sort" }): Place[] {
     const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+    const step = counted(limit);
+    if (options?.order === "sort") {
+      const rows =
+        after === undefined
+          ? this.#lookByOrder.all(parent, "", "", step)
+          : (() => {
+              const from = text(after, "after");
+              return this.#lookByOrderFrom.all(parent, from, sortKey(from), step);
+            })();
+      return rows.map(({ sort_key: _sortKey, ...place }) => place);
+    }
     const from = after === undefined ? "" : text(after, "after");
-    return this.#look.all(parent, from, counted(limit));
+    return this.#look.all(parent, from, step);
   }
 
   #subtreeSummarySync(id: Id, limit = 10_000): SubtreeSummary | null {
@@ -2871,7 +2931,7 @@ export class SqliteKernel implements Kernel {
         created_via: a.created_via,
         updated_via: a.updated_via,
       };
-      this.#insert.run(row);
+      this.#writeAtomRow(ws, { kind: "insert", row });
       if (this.#indexed(row.path, row.urn)) this.#index(ws, row.id, row.name);
       if (this.#touchesTypes(row.parent_id, row.type, row.urn)) ws.typesTouched = true;
       if (a.id === input.rootId) rootRow = row;
@@ -2905,7 +2965,7 @@ export class SqliteKernel implements Kernel {
           created_via: maker?.via ?? null,
           updated_via: maker?.via ?? null,
         };
-        this.#insert.run(listRow);
+        this.#writeAtomRow(ws, { kind: "insert", row: listRow });
         if (this.#indexed(listRow.path, null)) this.#index(ws, listRow.id, listRow.name);
         for (const g of gl.grants) {
           const gType = g.kind === "user" ? "atom.rbac.user" : "atom.rbac.group";
@@ -2930,7 +2990,7 @@ export class SqliteKernel implements Kernel {
             created_via: maker?.via ?? null,
             updated_via: maker?.via ?? null,
           };
-          this.#insert.run(gRow);
+          this.#writeAtomRow(ws, { kind: "insert", row: gRow });
           if (this.#indexed(gRow.path, null)) this.#index(ws, gRow.id, gRow.name);
         }
       }
@@ -3321,9 +3381,12 @@ export class SqliteKernel implements Kernel {
     const user = text(user_id, "user_id");
     const parent = textOrNull(parent_id, "parent_id");
     const asking = this.#askingAs(user, permission, also);
-    const list = listOf("childrenAs", parent ?? ROOTS, user, ...asking.names);
+    const list = listOf("childrenAs:2", parent ?? ROOTS, user, ...asking.names);
+    const oldList = listOf("childrenAs", parent ?? ROOTS, user, ...asking.names);
     const { after, limit } = asked(page);
-    let cursor = after === null ? ROOTS : this.#marks.open(list, after);
+    const from = this.#openOrderedMark(list, oldList, after);
+    let cursorName = from ?? "";
+    let cursorKey: string | null = from === null ? "" : null;
 
     const who = this.#who();
     if (!who) return asking.empty();
@@ -3340,27 +3403,32 @@ export class SqliteKernel implements Kernel {
     let left = LOOK_AT_MOST;
     for (;;) {
       const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
-      const looked = this.#look.all(parent ?? ROOTS, cursor, step);
+      const looked =
+        cursorKey === null
+          ? this.#lookByOrderFrom.all(parent ?? ROOTS, cursorName, sortKey(cursorName), step)
+          : this.#lookByOrder.all(parent ?? ROOTS, cursorKey, cursorName, step);
       left -= looked.length;
 
       const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(place => place.id))).map(found => [found.name, found.id]));
-      for (const place of looked) {
+      for (const rawPlace of looked) {
+        const { sort_key: rowKey, ...place } = rawPlace;
         const verdict = asking.verdict(who, own.get(place.id) ?? inherited, place);
         // P14: enough asked for one answer. This child is for the next one: the list
         // goes on after the child before it.
-        if (verdict === null) return this.#shown(seen, list, cursor, asking.also);
+        if (verdict === null) return this.#shown(seen, list, cursorName, asking.also);
         if (verdict.holds) {
           // One more than the page holds: the list goes on after the last atom of the page.
           if (seen.length === limit) return this.#shown(seen, list, seen[limit - 1]!.place.name, asking.also);
           seen.push({ place, held: verdict.held, mark: place.name });
         }
-        cursor = place.name;
+        cursorName = place.name;
+        cursorKey = rowKey;
       }
 
       if (looked.length < step) return this.#shown(seen, list, null, asking.also);
       // Enough looked at for one answer. The place to go on from may be a child the user
       // may not see; the mark is sealed, and says only that the list goes on.
-      if (left <= 0) return this.#shown(seen, list, cursor, asking.also);
+      if (left <= 0) return this.#shown(seen, list, cursorName, asking.also);
     }
   }
 
@@ -3368,9 +3436,12 @@ export class SqliteKernel implements Kernel {
     const user = text(user_id, "user_id");
     const parent = textOrNull(parent_id, "parent_id");
     const asking = this.#askingAs(user, permission, also);
-    const list = listOf("childrenAsLight", parent ?? ROOTS, user, ...asking.names);
+    const list = listOf("childrenAsLight:2", parent ?? ROOTS, user, ...asking.names);
+    const oldList = listOf("childrenAsLight", parent ?? ROOTS, user, ...asking.names);
     const { after, limit } = asked(page);
-    let cursor = after === null ? ROOTS : this.#marks.open(list, after);
+    const from = this.#openOrderedMark(list, oldList, after);
+    let cursorName = from ?? "";
+    let cursorKey: string | null = from === null ? "" : null;
 
     const who = this.#who();
     if (!who) return asking.also ? { atoms: [], next: null, held: [] } : { atoms: [], next: null };
@@ -3386,22 +3457,27 @@ export class SqliteKernel implements Kernel {
     let left = LOOK_AT_MOST;
     for (;;) {
       const step = Math.min(Math.max(limit + 1, PAGE), PAGE_LIMIT, left);
-      const looked = this.#look.all(parent ?? ROOTS, cursor, step);
+      const looked =
+        cursorKey === null
+          ? this.#lookByOrderFrom.all(parent ?? ROOTS, cursorName, sortKey(cursorName), step)
+          : this.#lookByOrder.all(parent ?? ROOTS, cursorKey, cursorName, step);
       left -= looked.length;
 
       const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(place => place.id))).map(found => [found.name, found.id]));
-      for (const place of looked) {
+      for (const rawPlace of looked) {
+        const { sort_key: rowKey, ...place } = rawPlace;
         const verdict = asking.verdict(who, own.get(place.id) ?? inherited, place);
-        if (verdict === null) return this.#shownLight(seen, list, cursor, asking.also);
+        if (verdict === null) return this.#shownLight(seen, list, cursorName, asking.also);
         if (verdict.holds) {
           if (seen.length === limit) return this.#shownLight(seen, list, seen[limit - 1]!.place.name, asking.also);
           seen.push({ place, held: verdict.held, mark: place.name });
         }
-        cursor = place.name;
+        cursorName = place.name;
+        cursorKey = rowKey;
       }
 
       if (looked.length < step) return this.#shownLight(seen, list, null, asking.also);
-      if (left <= 0) return this.#shownLight(seen, list, cursor, asking.also);
+      if (left <= 0) return this.#shownLight(seen, list, cursorName, asking.also);
     }
   }
 
@@ -3601,7 +3677,8 @@ export class SqliteKernel implements Kernel {
         for (const parent of frontier) {
           const need = target - fetched.length;
           if (need <= 0) break;
-          for (const child of this.#look.iterate(parent.id, "", need)) {
+          for (const rawChild of this.#lookByOrder.iterate(parent.id, "", "", need)) {
+            const { sort_key: _, ...child } = rawChild;
             fetched.push(child);
             if (fetched.length >= target) break;
           }
@@ -4168,6 +4245,7 @@ export class SqliteKernel implements Kernel {
     const savedTypesTouched = ws.typesTouched;
     const savedTextLen = ws.textOps.length;
     const savedBodyLen = ws.bodyOps.length;
+    const savedSortingChecked = ws.sortingChecked;
     let saved = false;
     try {
       this.#opSavepoint.run();
@@ -4180,6 +4258,7 @@ export class SqliteKernel implements Kernel {
       ws.typesTouched = savedTypesTouched;
       ws.textOps.length = savedTextLen;
       ws.bodyOps.length = savedBodyLen;
+      ws.sortingChecked = savedSortingChecked;
       if (saved && this.#db.inTransaction) {
         try {
           this.#opRollback.run();
@@ -4196,7 +4275,7 @@ export class SqliteKernel implements Kernel {
     if (this.#fileWriteLock !== null) this.#fileWriteLock.locked = true;
     this.#locked = true;
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [] };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -4236,7 +4315,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [] };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -4401,6 +4480,7 @@ export class SqliteKernel implements Kernel {
       let savedTypesTouched = false;
       let savedTextLen = 0;
       let savedBodyLen = 0;
+      let savedSortingChecked = false;
       let sp = "";
       let saved = false;
       const child: TxContext = {
@@ -4423,6 +4503,7 @@ export class SqliteKernel implements Kernel {
         savedTypesTouched = ws.typesTouched;
         savedTextLen = ws.textOps.length;
         savedBodyLen = ws.bodyOps.length;
+        savedSortingChecked = ws.sortingChecked;
         sp = `sp_${++this.#spSeq}`;
         try {
           this.#db.run(`SAVEPOINT ${sp}`);
@@ -4449,6 +4530,7 @@ export class SqliteKernel implements Kernel {
           ws.typesTouched = savedTypesTouched;
           ws.textOps.length = savedTextLen;
           ws.bodyOps.length = savedBodyLen;
+          ws.sortingChecked = savedSortingChecked;
           if (saved && this.#db.inTransaction) {
             try {
               this.#db.run(`ROLLBACK TO SAVEPOINT ${sp}`);
@@ -4483,7 +4565,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [] };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
     const ctx: TxContext = {
       owner: this,
       parent: null,
@@ -4603,7 +4685,7 @@ export class SqliteKernel implements Kernel {
       places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
-      placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
+      placesOfChildren: (parent_id, limit, after, options) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after, options)),
       scanPlacesAs: (user_id, root_id, options) => this.#readOp(ctx, () => this.#scanPlacesAsSync(user_id, root_id, options)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, () => this.#subtreeSummarySync(id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, () => this.#agentTrailUsageSync(ownerId, nowMs, limits)),
@@ -4667,7 +4749,7 @@ export class SqliteKernel implements Kernel {
       places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
-      placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
+      placesOfChildren: (parent_id, limit, after, options) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after, options)),
       scanPlacesAs: (user_id, root_id, options) => this.#readOp(ctx, () => this.#scanPlacesAsSync(user_id, root_id, options)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, () => this.#subtreeSummarySync(id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, () => this.#agentTrailUsageSync(ownerId, nowMs, limits)),
@@ -5103,6 +5185,41 @@ export class SqliteKernel implements Kernel {
   }
 
   /**
+   * ST19, H14 (#309): single writer for `atom.name` and `atom.sort_key` across create, update,
+   * Bin restore/undo, copy, snapshot import, and seed loading. Checks `store['sorting']` once per
+   * write transaction and deletes it in the same transaction when written by a different `SORTING`.
+   */
+  #writeAtomRow(ws: WriteState, op: { kind: "insert"; row: Row } | { kind: "update"; row: Row }): void {
+    if (!ws.sortingChecked) {
+      this.#clearStaleSorting.run(SORTING);
+      ws.sortingChecked = true;
+    }
+    const key = sortKey(op.row.name);
+    if (op.kind === "insert") {
+      this.#insert.run({ ...op.row, sort_key: key });
+    } else {
+      const r = op.row;
+      this.#write.run(r.name, key, r.type, r.system, r.doc, r.config, r.urn, r.revision, r.updated_at, r.updated_by, r.updated_via, r.id);
+    }
+  }
+
+  /**
+   * ST19, H14 (#309): ensures every `atom.sort_key` matches the current Bun/Unicode `SORTING`
+   * fingerprint before anything is answered, rebuilding in batches inside one transaction when not.
+   */
+  #settleSorting(): void {
+    const current = () =>
+      this.#db.prepare<{ value: string }, [string]>(STATEMENTS.setting).get("sorting")?.value ?? null;
+    if (current() === SORTING) return;
+    this.#db
+      .transaction(() => {
+        if (current() === SORTING) return;
+        backfillSortKeysSqlite(this.#db);
+      })
+      .immediate();
+  }
+
+  /**
    * SC12, SC13, SR10. The indexes of names and text as the store keeps them, for the folders kept
    * out and the current folding/accent-stripping fingerprint: built anew, holding the store, where
    * never built (an upgraded store) or built for other folders or another folding.
@@ -5150,7 +5267,7 @@ export class SqliteKernel implements Kernel {
       if (fp !== "") this.#typeSearchPut.run(typeName, fp);
     }
 
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [] };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
     // SR5: build the word table in oldest-first order so the last written stays the last changed.
     for (const row of this.#db
       .query<{ id: string; path: string; name: string; type: string; doc: string; urn: string | null }, []>(

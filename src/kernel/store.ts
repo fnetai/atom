@@ -6,11 +6,13 @@ import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, read
 import { basename, dirname, join } from "node:path";
 import { AtomError, DEPTH_LIMIT, DOC_LIMIT, GRANT_LIMIT, GROUP_GRANTS_LIMIT, NAME_LIMIT } from "../../contract/model";
 import { unopened } from "./failures";
+import { SORTING } from "./fold";
 import { newKey } from "./mark";
 import { readConfig, readDoc } from "./rules";
+import { sortKey } from "../shared/sort-key";
 
 /** The format of the store this Atom writes. ST4. */
-export const FORMAT = 15;
+export const FORMAT = 16;
 
 /**
  * ST5, ST7. The steps from one format to the next, by the format they lead to. A step is
@@ -284,6 +286,12 @@ export const STEPS: Record<number, string[]> = {
     // does not know `draft.base`; ST12 stops it from opening a format-15 store.
     `alter table draft add column base text`,
   ],
+  16: [
+    // #309 (H14, ST19): natural, case- and accent-folded sort key kept beside `name` and indexed
+    // by `(coalesce(parent_id, ''), sort_key, name)`. Backfilled in batches inside the upgrade
+    // transaction via `PLAN.after[16]` (`backfillSortKeysSqlite`).
+    `alter table atom add column sort_key text not null default ''`,
+  ],
 };
 
 /**
@@ -293,8 +301,10 @@ export const STEPS: Record<number, string[]> = {
  */
 const DERIVED: Record<string, string> = {
   // H2, H13: one name among the children of one parent; the roots count as children of ''.
-  // Also what lists the children of a parent in the order of their names. H14.
+  // Also gives their names alone in UTF-8 byte order without reading a doc (H20).
   atom_ix_sibling: `create unique index atom_ix_sibling on atom (coalesce(parent_id, ''), name)`,
+  // H14 (#309): natural, case- and accent-folded order of children under one parent (format 16+).
+  atom_ix_order: `create index atom_ix_order on atom (coalesce(parent_id, ''), sort_key, name)`,
   // H6, H7, H12, H16: an atom and everything below it is a range of paths.
   atom_ix_path: `create unique index atom_ix_path on atom (path)`,
   // R8, R11: a urn names one atom.
@@ -390,11 +400,39 @@ function unfit(db: Database): { id: string; what: string } | null {
 export interface Plan {
   format: number;
   steps: Record<number, string[]>;
+  /** ST5, ST19: per-format JS backfill hooks run inside the same upgrade transaction right after `steps[format]`. */
+  after?: Record<number, (db: Database) => void>;
   /** C6: how many changes the record keeps. For the tests alone: every Atom on a store keeps as many. */
   kept?: number;
 }
 
-export const PLAN: Plan = { format: FORMAT, steps: STEPS };
+/**
+ * ST5, ST19 (#309): recomputes `atom.sort_key` for every row in bounded `rowid` batches without
+ * holding all names in memory, then stamps `store['sorting'] = SORTING`. Runs inside the caller's
+ * immediate write transaction.
+ */
+export function backfillSortKeysSqlite(db: Database, batchSize = 2_000): void {
+  const read = db.prepare<{ rowid: number; name: string; sort_key: string | null }, [number, number]>(
+    "select rowid, name, sort_key from atom where rowid > ?1 order by rowid limit ?2",
+  );
+  const write = db.prepare<unknown, [string, number]>(
+    "update atom set sort_key = ?1 where rowid = ?2 and sort_key is not ?1",
+  );
+  let lastRowid = 0;
+  for (;;) {
+    const batch = read.all(lastRowid, batchSize);
+    if (batch.length === 0) break;
+    for (const row of batch) {
+      const key = sortKey(row.name);
+      if (key !== row.sort_key) write.run(key, row.rowid);
+      lastRowid = row.rowid;
+    }
+    if (batch.length < batchSize) break;
+  }
+  db.prepare("insert into store (name, value) values ('sorting', ?1) on conflict (name) do update set value = excluded.value").run(SORTING);
+}
+
+export const PLAN: Plan = { format: FORMAT, steps: STEPS, after: { 16: backfillSortKeysSqlite } };
 
 export interface StoreOptions {
   plan?: Plan;
@@ -617,6 +655,7 @@ function upgrade(db: Database, file: string, plan: Plan, wait: number, inMemory:
       const copy = format > 0 && !inMemory ? copyOf(file, format, wait, full) : null;
       for (let next = format + 1; next <= plan.format; next++) {
         for (const step of plan.steps[next] ?? []) db.run(step);
+        plan.after?.[next]?.(db);
       }
       db.run(`PRAGMA user_version = ${plan.format}`);
       return copy;
@@ -707,25 +746,31 @@ function withoutKey(copy: string): void {
  * looked at again: another Atom may have made it in between.
  */
 function settle(db: Database): void {
+  const hasSortKey = db.query("select 1 from pragma_table_info('atom') where name = 'sort_key'").get() !== null;
   const missing = () => {
     const present = (db.query("select name from sqlite_master where type = 'index' and name like 'atom_ix_%'").all() as { name: string }[]).map(
       row => row.name,
     );
     return {
-      make: Object.keys(DERIVED).filter(name => !present.includes(name)),
+      make: Object.keys(DERIVED).filter(name => !present.includes(name) && (name !== "atom_ix_order" || hasSortKey)),
       drop: RETIRED.filter(name => present.includes(name)),
       key: db.query("select 1 from store where name = 'mark_key'").get() === null,
+      sorting: hasSortKey && db.query("select 1 from store where name = 'sorting'").get() === null,
     };
   };
 
   const looked = missing();
-  if (looked.make.length === 0 && looked.drop.length === 0 && !looked.key) return;
+  if (looked.make.length === 0 && looked.drop.length === 0 && !looked.key && !looked.sorting) return;
   db.transaction(() => {
     const now = missing();
     for (const name of now.drop) db.run(`drop index ${name}`);
     for (const name of now.make) db.run(DERIVED[name]!);
     // P11: the key the marks of pages are sealed with. Every Atom on this store reads the same marks.
     if (now.key) db.run("insert into store (name, value) values ('mark_key', ?)", [newKey()]);
+    // ST19: brand-new empty stores get `sorting` stamped right away (existing rows are settled in Kernel.open).
+    if (now.sorting && db.query("select 1 from atom limit 1").get() === null) {
+      db.run("insert into store (name, value) values ('sorting', ?)", [SORTING]);
+    }
   }).immediate();
 }
 

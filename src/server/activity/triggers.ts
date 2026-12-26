@@ -288,7 +288,7 @@ export function listActivityTriggers(at: TriggersActivityDeps): Handler {
       let nextName: string | null = null;
 
       outer: for (;;) {
-        const batch = await tx.placesOfChildren(root.id, SCAN_BATCH, cursor);
+        const batch = await tx.placesOfChildren(root.id, SCAN_BATCH, cursor, { order: "sort" });
         if (batch.length === 0) break;
         for (const place of batch) {
           if (scanned >= SCAN_AT_MOST) {

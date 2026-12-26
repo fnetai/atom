@@ -5,6 +5,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { compareNames } from "../../shared/sort-key";
 import { addressOf, again, go, syncDocumentTitle, up } from "../address";
 import { stepUpFromGone } from "../address-routes";
 import { plainShown } from "../announce";
@@ -66,8 +67,8 @@ type TreeState =
   | { status: "ready"; root: AddressNode; served: Map<string, ServedState>; next: string | null; loadingMore: boolean; moreError: string | null; offline: boolean }
   | { status: "failed"; message: string; offline: boolean; retryable: boolean };
 
-/** Code-point order, matching the store's own ordering of names. */
-const byName = (a: { name: string }, b: { name: string }): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+/** Natural, case- and accent-folded name order matching the store (H14). */
+const byName = (a: { name: string }, b: { name: string }): number => compareNames(a.name, b.name);
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 

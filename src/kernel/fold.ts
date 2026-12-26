@@ -6,25 +6,20 @@
 // one; then each character is folded to one character, as SQLite's full-text index folds it
 // (Unicode's simple case folding, as that index knows it), and Turkish's I, ı, İ and i are one
 // letter, i, as a person who types either expects. `toLowerCase` of one character folds as SQLite
-// does for all but the characters of UNLIKE, which `bun src/kernel/fold-classes.ts` writes from
-// SQLite itself, and `fold.test.ts` holds this folding to SQLite's over the Basic Multilingual
-// Plane. A change of this folding or of SR1's accent stripping changes `FOLDING` and rebuilds the
-// name index and word table anew (SC12, SR10).
+// does for all but the characters whose table now lives in `src/shared/fold.ts` (packed by hand as
+// `SAME` and `MAP`). `bun src/kernel/fold-classes.ts` still prints the unpacked pairs from SQLite
+// itself, and `fold.test.ts` holds this folding to SQLite's over the Basic Multilingual Plane. A
+// change of this folding or of SR1's accent stripping changes `FOLDING` and rebuilds the name index
+// and word table anew (SC12, SR10).
 
+import { release } from "node:os";
 import type { MatchRange } from "../../contract/model";
+import { fold, foldChar, strip, stripFolded } from "../shared/fold";
+import { sortKey } from "../shared/sort-key";
 
-/** Where the folding is not `toLowerCase` of the character: its code point, and the one it folds to. */
-const UNLIKE: [number, number][] = [[0xb5,0x3bc],[0x17f,0x73],[0x345,0x3b9],[0x37f,0x37f],[0x3c2,0x3c3],[0x3d0,0x3b2],[0x3d1,0x3b8],[0x3d5,0x3c6],[0x3d6,0x3c0],[0x3f0,0x3ba],[0x3f1,0x3c1],[0x3f5,0x3b5],[0x528,0x528],[0x52a,0x52a],[0x52c,0x52c],[0x52e,0x52e],[0x13a0,0x13a0],[0x13a1,0x13a1],[0x13a2,0x13a2],[0x13a3,0x13a3],[0x13a4,0x13a4],[0x13a5,0x13a5],[0x13a6,0x13a6],[0x13a7,0x13a7],[0x13a8,0x13a8],[0x13a9,0x13a9],[0x13aa,0x13aa],[0x13ab,0x13ab],[0x13ac,0x13ac],[0x13ad,0x13ad],[0x13ae,0x13ae],[0x13af,0x13af],[0x13b0,0x13b0],[0x13b1,0x13b1],[0x13b2,0x13b2],[0x13b3,0x13b3],[0x13b4,0x13b4],[0x13b5,0x13b5],[0x13b6,0x13b6],[0x13b7,0x13b7],[0x13b8,0x13b8],[0x13b9,0x13b9],[0x13ba,0x13ba],[0x13bb,0x13bb],[0x13bc,0x13bc],[0x13bd,0x13bd],[0x13be,0x13be],[0x13bf,0x13bf],[0x13c0,0x13c0],[0x13c1,0x13c1],[0x13c2,0x13c2],[0x13c3,0x13c3],[0x13c4,0x13c4],[0x13c5,0x13c5],[0x13c6,0x13c6],[0x13c7,0x13c7],[0x13c8,0x13c8],[0x13c9,0x13c9],[0x13ca,0x13ca],[0x13cb,0x13cb],[0x13cc,0x13cc],[0x13cd,0x13cd],[0x13ce,0x13ce],[0x13cf,0x13cf],[0x13d0,0x13d0],[0x13d1,0x13d1],[0x13d2,0x13d2],[0x13d3,0x13d3],[0x13d4,0x13d4],[0x13d5,0x13d5],[0x13d6,0x13d6],[0x13d7,0x13d7],[0x13d8,0x13d8],[0x13d9,0x13d9],[0x13da,0x13da],[0x13db,0x13db],[0x13dc,0x13dc],[0x13dd,0x13dd],[0x13de,0x13de],[0x13df,0x13df],[0x13e0,0x13e0],[0x13e1,0x13e1],[0x13e2,0x13e2],[0x13e3,0x13e3],[0x13e4,0x13e4],[0x13e5,0x13e5],[0x13e6,0x13e6],[0x13e7,0x13e7],[0x13e8,0x13e8],[0x13e9,0x13e9],[0x13ea,0x13ea],[0x13eb,0x13eb],[0x13ec,0x13ec],[0x13ed,0x13ed],[0x13ee,0x13ee],[0x13ef,0x13ef],[0x13f0,0x13f0],[0x13f1,0x13f1],[0x13f2,0x13f2],[0x13f3,0x13f3],[0x13f4,0x13f4],[0x13f5,0x13f5],[0x1c89,0x1c89],[0x1c90,0x1c90],[0x1c91,0x1c91],[0x1c92,0x1c92],[0x1c93,0x1c93],[0x1c94,0x1c94],[0x1c95,0x1c95],[0x1c96,0x1c96],[0x1c97,0x1c97],[0x1c98,0x1c98],[0x1c99,0x1c99],[0x1c9a,0x1c9a],[0x1c9b,0x1c9b],[0x1c9c,0x1c9c],[0x1c9d,0x1c9d],[0x1c9e,0x1c9e],[0x1c9f,0x1c9f],[0x1ca0,0x1ca0],[0x1ca1,0x1ca1],[0x1ca2,0x1ca2],[0x1ca3,0x1ca3],[0x1ca4,0x1ca4],[0x1ca5,0x1ca5],[0x1ca6,0x1ca6],[0x1ca7,0x1ca7],[0x1ca8,0x1ca8],[0x1ca9,0x1ca9],[0x1caa,0x1caa],[0x1cab,0x1cab],[0x1cac,0x1cac],[0x1cad,0x1cad],[0x1cae,0x1cae],[0x1caf,0x1caf],[0x1cb0,0x1cb0],[0x1cb1,0x1cb1],[0x1cb2,0x1cb2],[0x1cb3,0x1cb3],[0x1cb4,0x1cb4],[0x1cb5,0x1cb5],[0x1cb6,0x1cb6],[0x1cb7,0x1cb7],[0x1cb8,0x1cb8],[0x1cb9,0x1cb9],[0x1cba,0x1cba],[0x1cbd,0x1cbd],[0x1cbe,0x1cbe],[0x1cbf,0x1cbf],[0x1e9b,0x1e61],[0x1fbe,0x3b9],[0x2c2f,0x2c2f],[0xa698,0xa698],[0xa69a,0xa69a],[0xa796,0xa796],[0xa798,0xa798],[0xa79a,0xa79a],[0xa79c,0xa79c],[0xa79e,0xa79e],[0xa7ab,0xa7ab],[0xa7ac,0xa7ac],[0xa7ad,0xa7ad],[0xa7ae,0xa7ae],[0xa7b0,0xa7b0],[0xa7b1,0xa7b1],[0xa7b2,0xa7b2],[0xa7b3,0xa7b3],[0xa7b4,0xa7b4],[0xa7b6,0xa7b6],[0xa7b8,0xa7b8],[0xa7ba,0xa7ba],[0xa7bc,0xa7bc],[0xa7be,0xa7be],[0xa7c0,0xa7c0],[0xa7c2,0xa7c2],[0xa7c4,0xa7c4],[0xa7c5,0xa7c5],[0xa7c6,0xa7c6],[0xa7c7,0xa7c7],[0xa7c9,0xa7c9],[0xa7cb,0xa7cb],[0xa7cc,0xa7cc],[0xa7ce,0xa7ce],[0xa7d0,0xa7d0],[0xa7d2,0xa7d2],[0xa7d4,0xa7d4],[0xa7d6,0xa7d6],[0xa7d8,0xa7d8],[0xa7da,0xa7da],[0xa7dc,0xa7dc],[0xa7dd,0xa7dd],[0xa7e2,0xa7e2],[0xa7f5,0xa7f5],[0xab6c,0xab6c],[0xab6d,0xab6d],[0xfffe,0xfffd],[0xffff,0xfffd]];
+export { fold, foldChar, strip, stripFolded };
 
-/** Turkish: the dotless ı and the dotted İ are i, as I is. */
-const TURKISH: [number, number][] = [
-  [0x131, 0x69],
-  [0x130, 0x69],
-];
-
-const TABLE = new Map<number, string>([...UNLIKE, ...TURKISH].map(([from, to]) => [from, String.fromCodePoint(to)]));
-
-/** SR1: scripts whose accents (combining Mn marks) are stripped when accents are not typed. */
+/** SR1: scripts whose accents (combining Mn marks) are stripped when accents are not typed (used by `mapText`). */
 const STRIP_SCRIPT = /\p{Script=Latin}|\p{Script=Greek}|\p{Script=Cyrillic}/u;
 const IS_LETTER = /\p{General_Category=L}/u;
 const IS_MN = /\p{General_Category=Mn}/u;
@@ -56,50 +51,6 @@ export const ID_NAMED_TYPES: ReadonlySet<string> = new Set([
   "atom.group.member",
   "atom.user.directory",
 ]);
-
-/** One character folded: what the table says, else its lowercase where that is one character, else itself. */
-export function foldChar(c: string): string {
-  const kept = TABLE.get(c.codePointAt(0)!);
-  if (kept !== undefined) return kept;
-  const l = c.toLowerCase();
-  return l.length === c.length ? l : c;
-}
-
-/** A text folded: composed (NFC), then character by character. */
-export function fold(text: string): string {
-  let out = "";
-  for (const c of text.normalize("NFC")) out += foldChar(c);
-  return out;
-}
-
-/**
- * SR1: removes accents from an already SC9-folded text. Only characters of Unicode scripts
- * Latin, Greek or Cyrillic are decomposed (NFD) with their `Mn` combining marks removed, plus any
- * `Mn` combining mark immediately following such a letter, then recomposed (NFC). Characters of
- * other scripts (Thai, Hebrew, Devanagari, etc.) and letters without a combining-mark
- * decomposition (`ß`, `æ`, `ø`) stay unchanged.
- */
-export function stripFolded(folded: string): string {
-  let out = "";
-  let after = false;
-  for (const ch of folded) {
-    if (STRIP_SCRIPT.test(ch)) {
-      out += ch.normalize("NFD").replace(ALL_MN, "");
-      if (!IS_MN.test(ch)) after = IS_LETTER.test(ch);
-    } else if (after && IS_MN.test(ch)) {
-      // Combining mark following a Latin/Greek/Cyrillic letter: stripped too.
-    } else {
-      out += ch;
-      after = false;
-    }
-  }
-  return out.normalize("NFC");
-}
-
-/** SR1: SC9 folding followed by Latin/Greek/Cyrillic accent stripping. */
-export function strip(text: string): string {
-  return stripFolded(fold(text));
-}
 
 /** SR1: whether the whole query holds an accented letter (one that accent stripping would change). */
 export function hasAccents(text: string): boolean {
@@ -322,3 +273,40 @@ export const FOLDING: string = (() => {
   }
   return new Bun.CryptoHasher("sha256").update(all).digest("hex").slice(0, 16);
 })();
+
+/**
+ * ST19, H14 (#309): a fingerprint of `sortKey` derived from `FOLDING` (covering NFC, folding, and
+ * accent stripping over the Basic Multilingual Plane without re-walking it), a short rule version,
+ * the runtime Unicode/ICU versions (plus macOS `os.release()`, since Bun uses system ICU on darwin),
+ * and digit/astral samples. The store keeps it under `store['sorting']`: an Atom whose `SORTING`
+ * differs rebuilds every `atom.sort_key` in batches inside one transaction before answering anything.
+ */
+const SORTING_VERSION = "v1";
+
+/** Inputs hashed into `SORTING`; exposed so tests can verify every input affects the fingerprint. */
+export interface SortingInputs {
+  version?: string;
+  folding?: string;
+  unicode?: string;
+  icu?: string;
+  darwinRelease?: string;
+}
+
+/** Computes the ST19/H14 sort-key fingerprint for the given runtime/rule inputs. */
+export function computeSorting(inputs: SortingInputs = {}): string {
+  const version = inputs.version ?? SORTING_VERSION;
+  const folding = inputs.folding ?? FOLDING;
+  const unicode = inputs.unicode ?? (process.versions.unicode ?? "");
+  const icu = inputs.icu ?? (process.versions.icu ?? "");
+  const darwinRelease = inputs.darwinRelease ?? (process.platform === "darwin" ? release() : undefined);
+  const h = new Bun.CryptoHasher("sha256");
+  h.update(version + "\0" + folding + "\0");
+  h.update(unicode + "\0" + icu + "\0");
+  if (darwinRelease !== undefined) h.update(darwinRelease + "\0");
+  for (const sample of ["0", "00", "2", "02", "10", "a2", "a10", "9".repeat(200), "٢", "２", "\uffff", "\u{10000}"]) {
+    h.update(sortKey(sample) + "\0");
+  }
+  return h.digest("hex").slice(0, 16);
+}
+
+export const SORTING: string = computeSorting();

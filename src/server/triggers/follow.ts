@@ -156,7 +156,7 @@ export function openFollows(at: Following): Follows {
     one.inStep = one.pending.length < TAKEN_AT_MOST && one.through >= (position ?? started);
   }
 
-  /** TR11, TR19: the triggers by a change, as the store has them in this reading: the first 1,000 by their names, those that are on. One that is written as it was is kept as it is known. */
+  /** TR11, TR19: the triggers by a change, as the store has them in this reading: the first 1,000 by the bytes of their names, those that are on. One that is written as it was is kept as it is known. */
   async function readTriggers(tx: KernelReader, root: Atom, firings: Atom): Promise<void> {
     const next = new Map<Id, Known>();
     for (const name of await tx.namesOfChildren(root.id, TRIGGERS_AT_MOST)) {

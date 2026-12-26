@@ -65,7 +65,10 @@ queries:
   - "kernel.transaction(work, by)"
   - "key_fingerprint keyFingerprint setKeyFingerprint"
   - "governing listedBelow"
-  - "atom_ix_sibling atom_ix_path atom_ix_urn_one atom_ix_kind atom_ix_type"
+  - "atom_ix_sibling atom_ix_path atom_ix_urn_one atom_ix_kind atom_ix_type atom_ix_order"
+  - "How do I change the order names are listed in?"
+  - "sortKey sort_key SORTING SORTING_VERSION"
+  - "src/shared/sort-key.ts"
   - "src/kernel/testing/contend.ts"
   - "bench/targets.ts"
   - "bench/creates.ts"
@@ -169,12 +172,13 @@ the caller's: it undoes the transaction and leaves as it came, whatever it is.
 | `created_via`, `updated_via` | the agent that made it and changed it last, where one did (format 10, AG12); empty otherwise |
 | `path` | the ids from the root to the atom, joined by `/` |
 | `name`, `type`, `system` | what the doc says, repeated so that it can be found and ordered without reading the doc; the kernel writes them with every doc |
+| `sort_key` | the name as it is ordered (H14, format 16), computed from it by `sortKey`; never answered |
 
 `store` holds the little the store has to know about itself: the key the marks of pages
 are sealed with (`mark_key`), the fingerprint of the key of the installation once a server
-has given it one (`key_fingerprint`, A45; `keyFingerprint` and `setKeyFingerprint`), and the
+has given it one (`key_fingerprint`, A45; `keyFingerprint` and `setKeyFingerprint`), the
 revision of the seed the store has (`seed_revision`, SU2 in `contract/the-seed-upgrades.md`;
-`seedRevision` and `setSeedRevision`).
+`seedRevision` and `setSeedRevision`), and the fingerprint of the rules the sort keys were made with (`sorting`, ST19).
 An upgrade copy keeps the fingerprint and `seed_revision`, and not the mark key (ST15), so
 that a store put back from a copy still knows which key and seed revision are its own.
 
@@ -221,10 +225,10 @@ store has them then (SQLite's full-text tables write what they hold at every sav
 each operation is). The folders whose atoms are kept out are the server's secret folders,
 by their urns, read from `store` (`name_index`) at each write; `name_index` also keeps a fingerprint of the folding the keys were made with (`FOLDING`), and an Atom whose folding is another builds the indexes anew. A move writes nothing to the name indexes.
 
-Eight indexes, all derived (ST3): one name among the children of one parent
-(`atom_ix_sibling`, which also lists children in the order of their names, and gives
-their names alone without reading a doc, H20, where the SQLite reads an index on an expression
-whole, as 3.54 does; older 3.43 reads each row it finds), the path
+Nine indexes, all derived (ST3): one name among the children of one parent
+(`atom_ix_sibling`, which also gives their names alone in UTF-8 byte order without reading a doc, H20, where the SQLite reads an index on an expression
+whole, as 3.54 does; older 3.43 reads each row it finds), natural name order under one parent
+(`atom_ix_order` on `(coalesce(parent_id, ''), sort_key, name)`, H14), the path
 (`atom_ix_path`), one atom to a urn (`atom_ix_urn_one`), the children of one parent that
 are of one type (`atom_ix_kind`, for the grants to groups of a grant list, and the types of
 a parent's children, T14), the atoms of one type over the whole store (`atom_ix_type`,
@@ -313,15 +317,13 @@ copy gets its name.
 
 `src/kernel/store.ts` has all of it: `FORMAT` (the number this Atom writes), `STEPS` (the
 statements from each format to the next), `DERIVED` (the indexes), `RETIRED` (the names of
-indexes of earlier Atoms, to drop), `PLAN` (format and steps together, and for the tests alone how many changes the record keeps, `kept`, a whole number of 1 or more; a test
-replaces with one that is a format ahead).
+indexes of earlier Atoms, to drop), `PLAN` (format, steps, and `after`, steps in code such as `after: { 16: backfillSortKeysSqlite }` in `src/kernel/store.ts`; on PostgreSQL that step runs in the opening loop at `if (step === 16)` in `src/kernel/postgres.ts`; and for the tests alone how many changes the record keeps, `kept`, a whole number of 1 or more; a test replaces with one that is a format ahead).
 
-To change what is stored: add an entry to `STEPS` and raise `FORMAT`. (A format that
-changes what a mark holds also gives the store a new `mark_key` in its steps.) Never edit a step
+To change what is stored: add an entry to `STEPS` and raise `FORMAT`. (A format that changes the order of a list gives the list a new name in its marks, such as `children:2`; one that changes what a mark holds also gives the store a new `mark_key` in its steps.) Never edit a step
 that is on `main`; a test keeps the fingerprint of each. Then write a store with the Atom
 of the format before, put it in `src/kernel/fixtures/`, and add the format to the lists in
 `store.test.ts` and `kernel.test.ts`. The formats so far: 1 the table of atoms; 2 the count
-of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names; 6 the folding that composes first and knows Turkish's i (a change of the folding is a format); 7 `vault` excluded from the name index (VT13 in `contract/the-vault.md`, fixture `format-6.sqlite`); 8 accent-stripped name keys and trigrams, deletion keys (`name_del`), the word index of atoms' text (`atom_text`, `atom_text_row`), and per-type search-path fingerprints (`type_search`) (SR1 to SR12 in `contract/the-search.md`, fixture `format-7.sqlite`, derived indexes `atom_ix_text_row` and `atom_ix_type_at`); 9 `system/recoveries` kept seed folder for `atom.recovery` marks (OW9 in `contract/the-owner.md`, `W17`, `SU8`, empty SQL step, fixture `format-8.sqlite`); 10 who an agent wrote for (AG12 in `contract/the-agents.md`): `atom.created_via`, `atom.updated_via`, `change.for_user` and `change.allowed_by`, columns only (fixture `format-9.sqlite`); 11 operational `agent_trail` and `agent_reads` tables with their four indexes for 30-day per-agent write history, put-back snapshots, and approximate daily read counts (AG13 in `contract/the-agents.md`, fixture `format-10.sqlite`); 12 the closed 5-URN `type/atom.file*` allowlist for `atom_text` search indexing so Format-11 Atoms refuse Format-12 stores (FL9 in `contract/the-files.md`, empty SQL step, fixture `format-11.sqlite`); 13 `registry/avioos` kept in `W17` `KEPT` so Format-12 Atoms refuse Format-13 stores (FL10/FL14 in `contract/the-files.md`, empty SQL step, fixture `format-12.sqlite`). On PostgreSQL formats 10 and 11 are `PG_STEPS[10]` (plain `ALTER TABLE … ADD COLUMN`, so that a store with a stray column fails at the upgrade) and `PG_STEPS[11]` (`CREATE TABLE agent_trail` / `agent_reads`, followed by `PG_INDEX_DDL`), and formats 12 and 13 are empty `PG_STEPS[12]` / `PG_STEPS[13]`, run on the upgrade `AVIOOS_UPGRADE_COPY` lets; it waits for the readings of other replicas no longer than `AVIOOS_UPGRADE_SECONDS` (`lock_timeout`), past which the upgrade fails `store.busy` and leaves the store at its format for the next start, and a new store has the columns and tables in `PG_CORE_DDL`; both kernels read who asked with `makerOf` (`src/kernel/rules.ts`). To change an index: put it in `DERIVED` under a new
+of an atom's changes, one atom to a urn, and the table `store`; 3 the table `change`; 4 the index of names (`name_key`, `name_text`, `name_row`, and `name_index` in `store`); 5 the full-text table without a copy of the names; 6 the folding that composes first and knows Turkish's i (a change of the folding is a format); 7 `vault` excluded from the name index (VT13 in `contract/the-vault.md`, fixture `format-6.sqlite`); 8 accent-stripped name keys and trigrams, deletion keys (`name_del`), the word index of atoms' text (`atom_text`, `atom_text_row`), and per-type search-path fingerprints (`type_search`) (SR1 to SR12 in `contract/the-search.md`, fixture `format-7.sqlite`, derived indexes `atom_ix_text_row` and `atom_ix_type_at`); 9 `system/recoveries` kept seed folder for `atom.recovery` marks (OW9 in `contract/the-owner.md`, `W17`, `SU8`, empty SQL step, fixture `format-8.sqlite`); 10 who an agent wrote for (AG12 in `contract/the-agents.md`): `atom.created_via`, `atom.updated_via`, `change.for_user` and `change.allowed_by`, columns only (fixture `format-9.sqlite`); 11 operational `agent_trail` and `agent_reads` tables with their four indexes for 30-day per-agent write history, put-back snapshots, and approximate daily read counts (AG13 in `contract/the-agents.md`, fixture `format-10.sqlite`); 12 the closed 5-URN `type/atom.file*` allowlist for `atom_text` search indexing so Format-11 Atoms refuse Format-12 stores (FL9 in `contract/the-files.md`, empty SQL step, fixture `format-11.sqlite`); 13 `registry/avioos` kept in `W17` `KEPT` so Format-12 Atoms refuse Format-13 stores (FL10/FL14 in `contract/the-files.md`, empty SQL step, fixture `format-12.sqlite`); 14 operational tables `draft`, `opened`, `bin`, `bin_atom`, and `bin_grant` (non-atoms, excluded from `ST8` exports); 15 nullable `draft.base` column (`doc.sha256` of the file text the draft began on, FL15); 16 `atom.sort_key` (H14, ST19), `atom_ix_order`, `store['sorting']`, and fixture `format-15.sqlite` (`PLAN.after[16]` runs `backfillSortKeysSqlite`). On PostgreSQL formats 10 and 11 are `PG_STEPS[10]` (plain `ALTER TABLE … ADD COLUMN`, so that a store with a stray column fails at the upgrade) and `PG_STEPS[11]` (`CREATE TABLE agent_trail` / `agent_reads`, followed by `PG_INDEX_DDL`), formats 12 and 13 are empty `PG_STEPS[12]` / `PG_STEPS[13]`, formats 14 and 15 add the operational tables and `draft.base`, and format 16 adds `atom.sort_key` with `if (step === 16)` in `src/kernel/postgres.ts` backfilling keys in the opening loop, run on the upgrade `AVIOOS_UPGRADE_COPY` lets; it waits for the readings of other replicas no longer than `AVIOOS_UPGRADE_SECONDS` (`lock_timeout`), past which the upgrade fails `store.busy` and leaves the store at its format for the next start, and a new store has the columns and tables in `PG_CORE_DDL`; both kernels read who asked with `makerOf` (`src/kernel/rules.ts`). To change an index: put it in `DERIVED` under a new
 name and its old name in `RETIRED`; that is not a format.
 
 Opening a store goes in this order:
@@ -344,7 +346,9 @@ Opening a store goes in this order:
    of the copy, gives it the mode of the store and then its name, and runs the steps.
    Several Atoms that open an older store at the same moment wait for the first, and find
    nothing left to do.
-5. What is derived and missing is made (ST3).
+5. What is derived and missing is made (ST3), and when `store['sorting']` differs, sort keys are made anew (`#settleSorting`), before the index of names.
+
+**The order of names, and how it changes.** `sortKey` in `src/shared/sort-key.ts` makes the key, for the kernel, the server and the shell alike: the name folded and without accents (`src/shared/fold.ts`), each run of the digits 0 to 9 ordered as a number, zeros in front ignored. To change its rules: change `sortKey` and raise `SORTING_VERSION` in `src/kernel/fold.ts`. That is not a format: each Atom makes the keys anew when it next opens the store (ST19). A change of the folding changes `FOLDING`, and so the keys and the index of names. Never write `sort_key` elsewhere than in `#writeAtomRow` and `#writeAtomPg`.
 
 ## Two things at once
 
@@ -464,6 +468,8 @@ An earlier measurement of format 10 with an index on `change (by, number desc)` 
 index to cost about 5 to 6% of a write; it was taken out of the format, and AG13 instead
 uses the dedicated `agent_trail` table added in format 11 (keeping `change` unindexed and
 zero-overhead for non-agent writes).
+
+With format 16 (`atom.sort_key` and `atom_ix_order`, H14, ST19), measured on 2026-12-26 with probes outside the repository (Bun 1.5.0, the same machine), against format 15 at `7c3bdeb`: upgrading a SQLite store of 1,000,207 atoms took 5.7 s, and the store grew from 644 to 775 MB (20 %). The upgrade keeps a copy of the store beside it and writes through the log, so about twice the size of the store must be free while it runs. Upgrading PostgreSQL 17 (a container on the same machine) with 200,000 atoms took 3.1 s; what another replica reads waits that long. A create was 4 to 6 % slower, a rename 3 to 4 %, and a move of one atom about 308 µs, before about 250. `bun bench/targets.ts 10 normal` still meets its targets: moving about 11,000 atoms took 65.7 ms, before 54.0 (target 100).
 
 What the registry asks of the kernel is not in that command. It was measured once each, when
 it was made (2026-12-12, the same machine): the names of ten thousand children whose docs

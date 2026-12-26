@@ -98,7 +98,7 @@ beforeAll(async () => {
   ids.admin = setup.body.user.id;
   const admin = await signIn("admin@atom.test", ADMIN_PASSWORD);
   const people = (await kernel.byUrn("users"))!.id;
-  for (const name of ["owner@atom.test", "other@atom.test", "many@atom.test", "off@atom.test", "gone@atom.test"]) {
+  for (const name of ["owner@atom.test", "other@atom.test", "many@atom.test", "off@atom.test", "gone@atom.test", "order-agents@atom.test"]) {
     const user = await ask("POST", "/api/v1/atoms", { session: admin, body: { parent_id: people, doc: { name, type: "atom.user" } } });
     ids[name] = user.body.id;
     expect((await ask("PUT", `/api/v1/users/${user.body.id}/password`, { session: admin, body: { password: PASSWORD, current: ADMIN_PASSWORD } })).status).toBe(200);
@@ -228,6 +228,16 @@ describe("server: agents (AG1 to AG5, AG11, AG12, Part 1a)", () => {
       expect([path, await ask(method, path, { token: token.body.token, body: method === "POST" ? { ...body, current: PASSWORD } : undefined })]).toMatchObject([path, { status: 401, body: { error: "session.unknown" } }]);
     }
     expect(JSON.stringify((await ask("GET", "/api/v1/me/agents", { session: owner })).body)).not.toContain("without proof");
+  });
+
+  test("H14: GET /api/v1/me/agents orders agents by label naturally", async () => {
+    const owner = await signIn("order-agents@atom.test");
+    for (const name of ["Work", "drafts", "file 10", "file 2", "élan", "alpha"]) {
+      await agentOf(owner, { name, permissions: ["atom.get"] });
+    }
+    const list = await ask("GET", "/api/v1/me/agents", { session: owner });
+    expect(list.status).toBe(200);
+    expect((list.body.agents as Array<{ name: string }>).map(a => a.name)).toEqual(["alpha", "drafts", "élan", "file 2", "file 10", "Work"]);
   });
 
   test("AG2 an agent names only permissions about atoms and opening addresses, and atoms its owner may read and holds them on", async () => {

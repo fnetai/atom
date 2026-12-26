@@ -1,0 +1,81 @@
+// SC9, SR1: browser-safe compact folding and accent stripping shared by kernel, server, and shell.
+//
+// `SAME` packs the 182 identity entries of SQLite FTS5 trigram's `UNLIKE` table into 40
+// `[start, count]` runs; `MAP` holds the 15 remapped `UNLIKE` entries plus Turkish `ı` and `İ`
+// mapping to `i` (0x69). A change of this folding or of SR1's accent stripping changes `FOLDING`
+// and `SORTING` in `src/kernel/fold.ts`.
+
+const SAME: readonly (readonly [number, number])[] = [
+  [895, 1], [1320, 1], [1322, 1], [1324, 1], [1326, 1], [5024, 86], [7305, 1], [7312, 43],
+  [7357, 3], [11311, 1], [42648, 1], [42650, 1], [42902, 1], [42904, 1], [42906, 1], [42908, 1],
+  [42910, 1], [42923, 4], [42928, 5], [42934, 1], [42936, 1], [42938, 1], [42940, 1], [42942, 1],
+  [42944, 1], [42946, 1], [42948, 4], [42953, 1], [42955, 2], [42958, 1], [42960, 1], [42962, 1],
+  [42964, 1], [42966, 1], [42968, 1], [42970, 1], [42972, 2], [42978, 1], [42997, 1], [43884, 2],
+];
+
+const MAP: readonly (readonly [number, number])[] = [
+  [181, 956], [383, 115], [837, 953], [962, 963], [976, 946], [977, 952], [981, 966], [982, 960],
+  [1008, 954], [1009, 961], [1013, 949], [7835, 7777], [8126, 953], [65534, 65533], [65535, 65533],
+  // Turkish: dotless ı and dotted İ fold to i, as I does.
+  [0x131, 0x69], [0x130, 0x69],
+];
+
+const TABLE = new Map<number, string>();
+for (const [start, count] of SAME) {
+  for (let i = 0; i < count; i++) TABLE.set(start + i, String.fromCodePoint(start + i));
+}
+for (const [from, to] of MAP) {
+  TABLE.set(from, String.fromCodePoint(to));
+}
+
+/** Read-only view of the expanded folding override table (197 `UNLIKE` + 2 Turkish entries). */
+export const FOLD_TABLE: ReadonlyMap<number, string> = TABLE;
+
+const STRIP_SCRIPT = /\p{Script=Latin}|\p{Script=Greek}|\p{Script=Cyrillic}/u;
+const IS_LETTER = /\p{General_Category=L}/u;
+const IS_MN = /\p{General_Category=Mn}/u;
+const ALL_MN = /\p{General_Category=Mn}/gu;
+
+/** One character folded: what the table says, else its lowercase where that is one character, else itself. */
+export function foldChar(c: string): string {
+  const kept = TABLE.get(c.codePointAt(0)!);
+  if (kept !== undefined) return kept;
+  const l = c.toLowerCase();
+  return l.length === c.length ? l : c;
+}
+
+/** A text folded: composed (NFC), then character by character. */
+export function fold(text: string): string {
+  let out = "";
+  for (const c of text.normalize("NFC")) out += foldChar(c);
+  return out;
+}
+
+/**
+ * SR1: removes accents from an already SC9-folded text. Only characters of Unicode scripts
+ * Latin, Greek or Cyrillic are decomposed (NFD) with their `Mn` combining marks removed, plus any
+ * `Mn` combining mark immediately following such a letter, then recomposed (NFC). Characters of
+ * other scripts (Thai, Hebrew, Devanagari, etc.) and letters without a combining-mark
+ * decomposition (`ß`, `æ`, `ø`) stay unchanged.
+ */
+export function stripFolded(folded: string): string {
+  let out = "";
+  let after = false;
+  for (const ch of folded) {
+    if (STRIP_SCRIPT.test(ch)) {
+      out += ch.normalize("NFD").replace(ALL_MN, "");
+      if (!IS_MN.test(ch)) after = IS_LETTER.test(ch);
+    } else if (after && IS_MN.test(ch)) {
+      // Combining mark following a Latin/Greek/Cyrillic letter: stripped too.
+    } else {
+      out += ch;
+      after = false;
+    }
+  }
+  return out.normalize("NFC");
+}
+
+/** SR1: SC9 folding followed by Latin/Greek/Cyrillic accent stripping. */
+export function strip(text: string): string {
+  return stripFolded(fold(text));
+}

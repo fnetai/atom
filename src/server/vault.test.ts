@@ -159,8 +159,8 @@ interface Env {
   advance(ms: number): void;
   setNow(ms: number): void;
   ask(method: string, path: string, opts?: { session?: Session; token?: string; host?: string; body?: unknown; headers?: Record<string, string>; rawBody?: string | Uint8Array; skipGuard?: boolean }): Promise<Answer>;
-  publish(version: string, declaredSecrets?: string[], secretsSaid?: Record<string, string>): Promise<{ entryId: Id; versionId: Id; digest: string }>;
-  letRun(version: string, opts?: { secrets?: Record<string, unknown>; roles?: Record<string, string[]>; runs?: boolean; token?: string; session?: Session; skipProof?: boolean }): Promise<Answer>;
+  publish(version: string, declaredSecrets?: string[], secretsSaid?: Record<string, string>, pkg?: string): Promise<{ entryId: Id; versionId: Id; digest: string }>;
+  letRun(version: string, opts?: { secrets?: Record<string, unknown>; roles?: Record<string, string[]>; runs?: boolean; token?: string; session?: Session; skipProof?: boolean; pkg?: string }): Promise<Answer>;
   makeToken(session: Session, permissions: string[], atoms?: Id[] | null, name?: string): Promise<string>;
 }
 
@@ -268,14 +268,15 @@ async function createEnv(opts: { storeFile?: string; keyFile?: string; filesDir?
     version: string,
     declaredSecrets: string[] = ["api_key", "second_key", "constructor"],
     secretsSaid?: Record<string, string>,
+    pkg: string = PKG,
   ): Promise<{ entryId: Id; versionId: Id; digest: string }> {
-    const up = await ask("PUT", `/api/v1/registry/${PKG}/files/${digest}`, {
+    const up = await ask("PUT", `/api/v1/registry/${pkg}/files/${digest}`, {
       session: admin,
       rawBody: tar,
       headers: { "content-type": "application/gzip" },
     });
     expect([200, 201]).toContain(up.status);
-    const pub = await ask("PUT", `/api/v1/registry/${PKG}/${version}`, {
+    const pub = await ask("PUT", `/api/v1/registry/${pkg}/${version}`, {
       session: admin,
       body: {
         kind: "fnet.flow",
@@ -289,7 +290,7 @@ async function createEnv(opts: { storeFile?: string; keyFile?: string; filesDir?
 
   async function letRun(
     version: string,
-    more: { secrets?: Record<string, unknown>; roles?: Record<string, string[]>; runs?: boolean; token?: string; session?: Session; skipProof?: boolean } = {},
+    more: { secrets?: Record<string, unknown>; roles?: Record<string, string[]>; runs?: boolean; token?: string; session?: Session; skipProof?: boolean; pkg?: string } = {},
   ): Promise<Answer> {
     const session = more.token === undefined ? (more.session ?? admin) : undefined;
     const runs = more.runs ?? true;
@@ -303,7 +304,7 @@ async function createEnv(opts: { storeFile?: string; keyFile?: string; filesDir?
           ...(session !== undefined && !more.skipProof ? { current: session === admin ? PASSWORD : OTHER_PASS } : {}),
         }
       : { runs: false };
-    return ask("PUT", `/api/v1/registry/${PKG}/${version}/runs`, { session, token: more.token, body });
+    return ask("PUT", `/api/v1/registry/${more.pkg ?? PKG}/${version}/runs`, { session, token: more.token, body });
   }
 
   async function makeToken(session: Session, permissions: string[], atoms: Id[] | null = null, name = "test-tok"): Promise<string> {
@@ -2200,6 +2201,28 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(clearRoles.body.version.runs.roles).toBeUndefined();
       expect(clearRoles.body.version.runs.direct).toBeUndefined();
       expect(clearRoles.body.version.runs.secrets).toEqual({ api_key: "pay_key" });
+
+      // VT11: GET /api/v1/vault/targets preserves newest-version-first (`heldBy`) order within each entry (10.0.0 > 2.0.0 > 2.0.0-rc.1 > 1.0.0).
+      for (const ver of ["2.0.0", "10.0.0", "2.0.0-rc.1"]) {
+        await env.publish(ver, ["api_key"]);
+        expect((await env.letRun(ver)).status).toBe(200);
+      }
+      const orderedTargets = await env.ask("GET", "/api/v1/vault/targets", { session: env.admin });
+      expect(orderedTargets.status).toBe(200);
+      expect(orderedTargets.body.targets.map((t: any) => t.version)).toEqual(["10.0.0", "2.0.0", "2.0.0-rc.1", "1.0.0"]);
+
+      // Two scopes with interleaved entry names: scope must remain primary over entry_name.
+      for (const pkg of ["@alpha/zeta", "@alpha/item", "@beta/alpha"]) {
+        await env.publish("1.0.0", ["api_key"], undefined, pkg);
+        expect((await env.letRun("1.0.0", { pkg })).status).toBe(200);
+      }
+      const multiScope = await env.ask("GET", "/api/v1/vault/targets", { session: env.admin });
+      expect(multiScope.status).toBe(200);
+      expect(
+        multiScope.body.targets
+          .filter((t: any) => t.scope === "@alpha" || t.scope === "@beta")
+          .map((t: any) => `${t.scope}/${t.entry_name}`),
+      ).toEqual(["@alpha/item", "@alpha/zeta", "@beta/alpha"]);
     } finally {
       await env.atom.stop();
     }
