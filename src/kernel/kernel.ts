@@ -350,7 +350,7 @@ export interface KernelReader {
   childPlace(parent_id: Id | null, name: string): Promise<Place | null>;
   placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]>;
   /** FL12, ST9: bounded batched index-only permission-checked subtree scan (`tree`, `grep`) without N+1 RTTs. */
-  scanPlacesAs(user_id: Id, root_id: Id, options: ScanPlacesOptions): Promise<ScanPlacesResult>;
+  scanPlacesAs(user_id: Id, root_id: Id | readonly Id[], options: ScanPlacesOptions): Promise<ScanPlacesResult>;
   /** AG9, AG10: bounded subtree atom count (default cap 10,000) and newest change number touching it; null if not found. */
   subtreeSummary(id: Id, limit?: number): Promise<SubtreeSummary | null>;
   /** AG13: per-owner 30-day `agent_trail` usage (count and bytes) against limits. */
@@ -1237,7 +1237,7 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#placesOfChildrenSync(parent_id, limit, after));
   }
 
-  scanPlacesAs(user_id: Id, root_id: Id, options: ScanPlacesOptions): Promise<ScanPlacesResult> {
+  scanPlacesAs(user_id: Id, root_id: Id | readonly Id[], options: ScanPlacesOptions): Promise<ScanPlacesResult> {
     return this.#readOp(undefined, () => this.#scanPlacesAsSync(user_id, root_id, options));
   }
 
@@ -3477,12 +3477,25 @@ export class SqliteKernel implements Kernel {
   }
 
   /** FL12, ST9: bounded batched index-only permission-checked subtree scan (`tree`, `grep`). */
-  #scanPlacesAsSync(user_id: Id, root_id: Id, options: ScanPlacesOptions): ScanPlacesResult {
+  #scanPlacesAsSync(user_id: Id, root_id: Id | readonly Id[], options: ScanPlacesOptions): ScanPlacesResult {
     if (typeof options !== "object" || options === null || Array.isArray(options)) {
       throw new AtomError("input.invalid", "options: an object");
     }
     const user = text(user_id, "user_id");
-    const rootId = text(root_id, "root_id");
+    const isMulti = Array.isArray(root_id);
+    const rootIds: Id[] = [];
+    if (isMulti) {
+      const seenReq = new Set<Id>();
+      for (const rawId of root_id) {
+        const clean = text(rawId, "root_id");
+        if (!seenReq.has(clean)) {
+          seenReq.add(clean);
+          rootIds.push(clean);
+        }
+      }
+    } else {
+      rootIds.push(text(root_id, "root_id"));
+    }
     const order = options.order ?? "path";
     if (order !== "breadth" && order !== "path") throw new AtomError("input.invalid", "order: breadth or path");
     const maxDepth =
@@ -3500,9 +3513,17 @@ export class SqliteKernel implements Kernel {
     const asking = this.#askingAs(user, options.permission, options.alsoPermission);
     const requireBoth = options.alsoPermission !== undefined;
 
-    const top = this.#place.get(rootId);
     const who = this.#who();
-    if (!top || !who || top.path.split(SEPARATOR).some(seg => excluded.has(seg))) {
+    if (!who || rootIds.length === 0) {
+      return { places: [], hasChildren: new Set(), visited: 0, truncated: false };
+    }
+
+    const tops: Place[] = [];
+    for (const id of rootIds) {
+      const row = this.#place.get(id);
+      if (row && !row.path.split(SEPARATOR).some(seg => excluded.has(seg))) tops.push(row);
+    }
+    if (tops.length === 0) {
       return { places: [], hasChildren: new Set(), visited: 0, truncated: false };
     }
 
@@ -3513,8 +3534,11 @@ export class SqliteKernel implements Kernel {
       return allow === undefined ? true : allow(place);
     };
 
+    const singleTopId = isMulti ? null : tops[0]!.id;
+    const seenIds = new Set<Id>();
+
     if (order === "breadth") {
-      const governs = new Map<Id, Id | null>([[top.id, this.#governing(who, top.path)]]);
+      const governs = new Map<Id, Id | null>();
       const places: Place[] = [];
       const hasChildren = new Set<Id>();
       const fullyExpanded = new Set<Id>();
@@ -3522,9 +3546,44 @@ export class SqliteKernel implements Kernel {
       let truncated = false;
       let stopped = false;
       let budgetHit = false;
-      let frontier: Place[] = [top];
+      let frontier: Place[] = [];
 
-      for (let depth = 1; frontier.length > 0 && (maxDepth === undefined || depth <= maxDepth); depth++) {
+      if (isMulti) {
+        for (const top of tops) {
+          if (visited >= maxVisited) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          if (seenIds.has(top.id)) continue;
+          seenIds.add(top.id);
+          visited++;
+          const grants = this.#governing(who, top.path);
+          const ok = passes(grants, top);
+          if (ok === null) {
+            truncated = true;
+            stopped = true;
+            budgetHit = true;
+            break;
+          }
+          if (!ok) continue;
+          if (places.length >= limit) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          places.push(top);
+          governs.set(top.id, grants);
+          frontier.push(top);
+        }
+      } else {
+        const top = tops[0]!;
+        governs.set(top.id, this.#governing(who, top.path));
+        seenIds.add(top.id);
+        frontier = [top];
+      }
+
+      for (let depth = 1; !stopped && frontier.length > 0 && (maxDepth === undefined || depth <= maxDepth); depth++) {
         const remaining = maxVisited - visited;
         if (remaining <= 0) {
           truncated = true;
@@ -3551,7 +3610,8 @@ export class SqliteKernel implements Kernel {
         const nextFrontier: Place[] = [];
         for (const place of fetched) {
           visited++;
-          if (excluded.has(place.id)) continue;
+          if (excluded.has(place.id) || (isMulti && seenIds.has(place.id))) continue;
+          if (isMulti) seenIds.add(place.id);
           const grants = own.get(place.id) ?? governs.get(place.parent_id!) ?? null;
           const ok = passes(grants, place);
           if (ok === null) {
@@ -3561,7 +3621,7 @@ export class SqliteKernel implements Kernel {
             break;
           }
           if (!ok) continue;
-          if (probeChildren && place.parent_id !== top.id) hasChildren.add(place.parent_id!);
+          if (probeChildren && (isMulti || place.parent_id !== singleTopId)) hasChildren.add(place.parent_id!);
           if (places.length >= limit) {
             truncated = true;
             stopped = true;
@@ -3677,113 +3737,154 @@ export class SqliteKernel implements Kernel {
     }
 
     // "path" mode (used by `grep`): bounded index-only subtree scan on `atom_ix_path`, skipping excluded/unpermitted subtrees.
-    const rootLevel = levelOf(top.path);
-    const { lower, upper } = below(top.path);
-    const shut = [...excluded]
-      .map(exId => this.#place.get(exId)?.path)
-      .filter((p): p is string => p !== undefined && p >= lower && p < upper)
-      .sort();
-    const governs = new Map<string, Id | null>([[top.path, this.#governing(who, top.path)]]);
     const places: Place[] = [];
     const hasChildren = new Set<Id>();
+    const excludedPaths = [...excluded]
+      .map(exId => this.#place.get(exId)?.path)
+      .filter((p): p is string => p !== undefined);
+    const scannedTopPaths: string[] = [];
     let visited = 0;
     let truncated = false;
-    let from = lower;
-    let fromInclusive = true;
-    let hidden: string | null = null;
 
-    const skipShut = (): void => {
-      for (const s of shut) {
-        const sUpper = below(s).upper;
-        if (from >= s && from < sUpper) {
-          from = sUpper;
-          fromInclusive = true;
-        }
-      }
-    };
-
-    while (visited < maxVisited) {
-      skipShut();
-      if (from >= upper) break;
-      const nextShut = shut.find(s => s > from);
-      const until = nextShut ?? upper;
-      const remaining = maxVisited - visited;
-      const step = Math.min(200, remaining);
-      const fetchLimit = step === remaining ? remaining + 1 : step;
-      const looked = fromInclusive
-        ? this.#lookBelowFrom.all(from, until, fetchLimit)
-        : this.#lookBelow.all(from, until, fetchLimit);
-      const hitRowCap = looked.length > remaining;
-      if (hitRowCap) looked.length = remaining;
-
-      if (looked.length === 0) {
-        if (nextShut !== undefined) {
-          from = below(nextShut).upper;
-          fromInclusive = true;
-          continue;
-        }
-        break;
-      }
-
-      const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(p => p.id))).map(f => [f.name, f.id]));
-      let stopped = false;
-      for (const place of looked) {
-        visited++;
-        if (hidden !== null && place.path.startsWith(hidden)) continue;
-        hidden = null;
-        if (excluded.has(place.id) || (maxDepth !== undefined && levelOf(place.path) > rootLevel + maxDepth)) {
-          hidden = place.path + SEPARATOR;
-          from = below(place.path).upper;
-          fromInclusive = true;
-          continue;
-        }
-        const parentPath = place.path.slice(0, place.path.lastIndexOf(SEPARATOR));
-        const grants = own.get(place.id) ?? governs.get(parentPath) ?? null;
-        const ok = passes(grants, place);
-        if (ok === null) {
+    for (const top of tops) {
+      if (isMulti) {
+        if (visited >= maxVisited) {
           truncated = true;
-          stopped = true;
           break;
         }
-        if (!ok) {
-          hidden = place.path + SEPARATOR;
-          from = below(place.path).upper;
-          fromInclusive = true;
+        if (seenIds.has(top.id)) continue;
+        seenIds.add(top.id);
+        visited++;
+        const topGrants = this.#governing(who, top.path);
+        const topOk = passes(topGrants, top);
+        if (topOk === null) {
+          truncated = true;
+          break;
+        }
+        if (!topOk) {
+          scannedTopPaths.push(top.path);
           continue;
         }
         if (places.length >= limit) {
           truncated = true;
-          stopped = true;
           break;
         }
-        places.push(place);
-        governs.set(place.path, grants);
-        from = place.path;
-        fromInclusive = false;
+        places.push(top);
+        scannedTopPaths.push(top.path);
       }
 
-      if (stopped) break;
-      if (hitRowCap) {
-        truncated = true;
-        break;
-      }
-      if (looked.length < fetchLimit) {
-        if (nextShut !== undefined) {
-          const nextUpper = below(nextShut).upper;
-          if (from < nextUpper) {
-            from = nextUpper;
+      const rootLevel = levelOf(top.path);
+      const { lower, upper } = below(top.path);
+      const shut = [...excludedPaths, ...(isMulti ? scannedTopPaths : [])]
+        .filter(p => p >= lower && p < upper)
+        .sort();
+      const governs = new Map<string, Id | null>([[top.path, this.#governing(who, top.path)]]);
+      let from = lower;
+      let fromInclusive = true;
+      let hidden: string | null = null;
+
+      const skipShut = (): void => {
+        for (const s of shut) {
+          const sUpper = below(s).upper;
+          if (from >= s && from < sUpper) {
+            from = sUpper;
             fromInclusive = true;
           }
-          skipShut();
-          if (from >= upper) break;
-          if (visited >= maxVisited) {
+        }
+      };
+
+      while (visited < maxVisited) {
+        skipShut();
+        if (from >= upper) break;
+        const nextShut = shut.find(s => s > from);
+        const until = nextShut ?? upper;
+        const remaining = maxVisited - visited;
+        const step = Math.min(200, remaining);
+        const fetchLimit = step === remaining ? remaining + 1 : step;
+        const looked = fromInclusive
+          ? this.#lookBelowFrom.all(from, until, fetchLimit)
+          : this.#lookBelow.all(from, until, fetchLimit);
+        const hitRowCap = looked.length > remaining;
+        if (hitRowCap) looked.length = remaining;
+
+        if (looked.length === 0) {
+          if (nextShut !== undefined) {
+            from = below(nextShut).upper;
+            fromInclusive = true;
+            continue;
+          }
+          break;
+        }
+
+        const own = new Map(this.#listsFor.all(who.lists, JSON.stringify(looked.map(p => p.id))).map(f => [f.name, f.id]));
+        let stopped = false;
+        for (const place of looked) {
+          visited++;
+          if (hidden !== null && place.path.startsWith(hidden)) continue;
+          hidden = null;
+          if (excluded.has(place.id) || (maxDepth !== undefined && levelOf(place.path) > rootLevel + maxDepth)) {
+            hidden = place.path + SEPARATOR;
+            from = below(place.path).upper;
+            fromInclusive = true;
+            continue;
+          }
+          if (isMulti && seenIds.has(place.id)) {
+            hidden = place.path + SEPARATOR;
+            from = below(place.path).upper;
+            fromInclusive = true;
+            continue;
+          }
+          if (isMulti) seenIds.add(place.id);
+          const parentPath = place.path.slice(0, place.path.lastIndexOf(SEPARATOR));
+          const grants = own.get(place.id) ?? governs.get(parentPath) ?? null;
+          const ok = passes(grants, place);
+          if (ok === null) {
             truncated = true;
+            stopped = true;
             break;
           }
-          continue;
+          if (!ok) {
+            hidden = place.path + SEPARATOR;
+            from = below(place.path).upper;
+            fromInclusive = true;
+            continue;
+          }
+          if (places.length >= limit) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          places.push(place);
+          governs.set(place.path, grants);
+          from = place.path;
+          fromInclusive = false;
         }
-        break;
+
+        if (stopped) break;
+        if (hitRowCap) {
+          truncated = true;
+          break;
+        }
+        if (looked.length < fetchLimit) {
+          if (nextShut !== undefined) {
+            const nextUpper = below(nextShut).upper;
+            if (from < nextUpper) {
+              from = nextUpper;
+              fromInclusive = true;
+            }
+            skipShut();
+            if (from >= upper) break;
+            if (visited >= maxVisited) {
+              truncated = true;
+              break;
+            }
+            continue;
+          }
+          break;
+        }
       }
+
+      if (truncated) break;
     }
 
     return { places, hasChildren, visited, truncated };

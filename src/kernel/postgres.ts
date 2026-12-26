@@ -1218,7 +1218,7 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after));
   }
 
-  scanPlacesAs(user_id: Id, root_id: Id, options: ScanPlacesOptions): Promise<ScanPlacesResult> {
+  scanPlacesAs(user_id: Id, root_id: Id | readonly Id[], options: ScanPlacesOptions): Promise<ScanPlacesResult> {
     return this.#readOp(undefined, pg => this.#scanPlacesAsPg(pg, user_id, root_id, options));
   }
 
@@ -4886,14 +4886,27 @@ export class PostgresKernel implements Kernel {
   async #scanPlacesAsPg(
     pg: TransactionSQL,
     user_id: Id,
-    root_id: Id,
+    root_id: Id | readonly Id[],
     options: ScanPlacesOptions,
   ): Promise<ScanPlacesResult> {
     if (typeof options !== "object" || options === null || Array.isArray(options)) {
       throw new AtomError("input.invalid", "options: an object");
     }
     const user = text(user_id, "user_id");
-    const rootId = text(root_id, "root_id");
+    const isMulti = Array.isArray(root_id);
+    const rootIds: Id[] = [];
+    if (isMulti) {
+      const seenReq = new Set<Id>();
+      for (const rawId of root_id) {
+        const clean = text(rawId, "root_id");
+        if (!seenReq.has(clean)) {
+          seenReq.add(clean);
+          rootIds.push(clean);
+        }
+      }
+    } else {
+      rootIds.push(text(root_id, "root_id"));
+    }
     const order = options.order ?? "path";
     if (order !== "breadth" && order !== "path") throw new AtomError("input.invalid", "order: breadth or path");
     const maxDepth =
@@ -4911,9 +4924,31 @@ export class PostgresKernel implements Kernel {
     const asking = await this.#askingAsPg(pg, user, options.permission, options.alsoPermission);
     const requireBoth = options.alsoPermission !== undefined;
 
-    const top = await this.#placeRowPg(pg, rootId);
     const who = await this.#whoPg(pg);
-    if (!top || !who || top.path.split(SEPARATOR).some(seg => excluded.has(seg))) {
+    if (!who || rootIds.length === 0) {
+      return { places: [], hasChildren: new Set(), visited: 0, truncated: false };
+    }
+
+    const tops: Place[] = [];
+    if (isMulti) {
+      const topRows = await pg<Place[]>`
+        SELECT id, parent_id, path, name, type, system
+        FROM atom
+        WHERE id = ANY(${pg.array(rootIds, "TEXT")})
+      `;
+      const byId = new Map(topRows.map(r => {
+        const p = normalizePlace(r);
+        return [p.id, p];
+      }));
+      for (const id of rootIds) {
+        const row = byId.get(id);
+        if (row && !row.path.split(SEPARATOR).some(seg => excluded.has(seg))) tops.push(row);
+      }
+    } else {
+      const row = await this.#placeRowPg(pg, rootIds[0]!);
+      if (row && !row.path.split(SEPARATOR).some(seg => excluded.has(seg))) tops.push(row);
+    }
+    if (tops.length === 0) {
       return { places: [], hasChildren: new Set(), visited: 0, truncated: false };
     }
 
@@ -4924,8 +4959,11 @@ export class PostgresKernel implements Kernel {
       return allow === undefined ? true : allow(place);
     };
 
+    const singleTopId = isMulti ? null : tops[0]!.id;
+    const seenIds = new Set<Id>();
+
     if (order === "breadth") {
-      const governs = new Map<Id, Id | null>([[top.id, await this.#governingPg(pg, who, top.path)]]);
+      const governs = new Map<Id, Id | null>();
       const places: Place[] = [];
       const hasChildren = new Set<Id>();
       const fullyExpanded = new Set<Id>();
@@ -4933,9 +4971,44 @@ export class PostgresKernel implements Kernel {
       let truncated = false;
       let stopped = false;
       let budgetHit = false;
-      let frontier: Place[] = [top];
+      let frontier: Place[] = [];
 
-      for (let depth = 1; frontier.length > 0 && (maxDepth === undefined || depth <= maxDepth); depth++) {
+      if (isMulti) {
+        for (const top of tops) {
+          if (visited >= maxVisited) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          if (seenIds.has(top.id)) continue;
+          seenIds.add(top.id);
+          visited++;
+          const grants = await this.#governingPg(pg, who, top.path);
+          const ok = await passes(grants, top);
+          if (ok === null) {
+            truncated = true;
+            stopped = true;
+            budgetHit = true;
+            break;
+          }
+          if (!ok) continue;
+          if (places.length >= limit) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          places.push(top);
+          governs.set(top.id, grants);
+          frontier.push(top);
+        }
+      } else {
+        const top = tops[0]!;
+        governs.set(top.id, await this.#governingPg(pg, who, top.path));
+        seenIds.add(top.id);
+        frontier = [top];
+      }
+
+      for (let depth = 1; !stopped && frontier.length > 0 && (maxDepth === undefined || depth <= maxDepth); depth++) {
         const remaining = maxVisited - visited;
         if (remaining <= 0) {
           truncated = true;
@@ -4969,7 +5042,8 @@ export class PostgresKernel implements Kernel {
         const nextFrontier: Place[] = [];
         for (const place of fetched) {
           visited++;
-          if (excluded.has(place.id)) continue;
+          if (excluded.has(place.id) || (isMulti && seenIds.has(place.id))) continue;
+          if (isMulti) seenIds.add(place.id);
           const grants = own.get(place.id) ?? governs.get(place.parent_id!) ?? null;
           const ok = await passes(grants, place);
           if (ok === null) {
@@ -4979,7 +5053,7 @@ export class PostgresKernel implements Kernel {
             break;
           }
           if (!ok) continue;
-          if (probeChildren && place.parent_id !== top.id) hasChildren.add(place.parent_id!);
+          if (probeChildren && (isMulti || place.parent_id !== singleTopId)) hasChildren.add(place.parent_id!);
           if (places.length >= limit) {
             truncated = true;
             stopped = true;
@@ -5109,132 +5183,171 @@ export class PostgresKernel implements Kernel {
     }
 
     // "path" mode (used by `grep`): bounded index-only subtree scan on `atom_ix_path`, skipping excluded/unpermitted subtrees.
-    const rootLevel = levelOf(top.path);
-    const { lower, upper } = below(top.path);
-    const shut: string[] = [];
+    const places: Place[] = [];
+    const hasChildren = new Set<Id>();
+    const excludedPaths: string[] = [];
     if (excluded.size > 0) {
       const exRows = await pg<{ path: string }[]>`
         SELECT path FROM atom WHERE id = ANY(${pg.array([...excluded], "TEXT")})
       `;
-      for (const r of exRows) {
-        if (r.path >= lower && r.path < upper) shut.push(r.path);
-      }
-      shut.sort();
+      for (const r of exRows) excludedPaths.push(r.path);
     }
-    const governs = new Map<string, Id | null>([[top.path, await this.#governingPg(pg, who, top.path)]]);
-    const places: Place[] = [];
-    const hasChildren = new Set<Id>();
+    const scannedTopPaths: string[] = [];
     let visited = 0;
     let truncated = false;
-    let from = lower;
-    let fromInclusive = true;
-    let hidden: string | null = null;
 
-    const skipShut = (): void => {
-      for (const s of shut) {
-        const sUpper = below(s).upper;
-        if (from >= s && from < sUpper) {
-          from = sUpper;
-          fromInclusive = true;
-        }
-      }
-    };
-
-    while (visited < maxVisited) {
-      skipShut();
-      if (from >= upper) break;
-      const nextShut = shut.find(s => s > from);
-      const until = nextShut ?? upper;
-      const remaining = maxVisited - visited;
-      const step = Math.min(200, remaining);
-      const fetchLimit = step === remaining ? remaining + 1 : step;
-      const lookedRaw = fromInclusive
-        ? await pg<Place[]>`
-            SELECT id, parent_id, path, name, type, system
-            FROM atom
-            WHERE path >= ${from} AND path < ${until}
-            ORDER BY path ASC
-            LIMIT ${fetchLimit}
-          `
-        : await pg<Place[]>`
-            SELECT id, parent_id, path, name, type, system
-            FROM atom
-            WHERE path > ${from} AND path < ${until}
-            ORDER BY path ASC
-            LIMIT ${fetchLimit}
-          `;
-      const looked = lookedRaw.map(normalizePlace);
-      const hitRowCap = looked.length > remaining;
-      if (hitRowCap) looked.length = remaining;
-
-      if (looked.length === 0) {
-        if (nextShut !== undefined) {
-          from = below(nextShut).upper;
-          fromInclusive = true;
-          continue;
-        }
-        break;
-      }
-
-      const own = await this.#listsForMapPg(pg, who.lists, looked.map(p => p.id));
-      let stopped = false;
-      for (const place of looked) {
-        visited++;
-        if (hidden !== null && place.path.startsWith(hidden)) continue;
-        hidden = null;
-        if (excluded.has(place.id) || (maxDepth !== undefined && levelOf(place.path) > rootLevel + maxDepth)) {
-          hidden = place.path + SEPARATOR;
-          from = below(place.path).upper;
-          fromInclusive = true;
-          continue;
-        }
-        const parentPath = place.path.slice(0, place.path.lastIndexOf(SEPARATOR));
-        const grants = own.get(place.id) ?? governs.get(parentPath) ?? null;
-        const ok = await passes(grants, place);
-        if (ok === null) {
+    for (const top of tops) {
+      if (isMulti) {
+        if (visited >= maxVisited) {
           truncated = true;
-          stopped = true;
           break;
         }
-        if (!ok) {
-          hidden = place.path + SEPARATOR;
-          from = below(place.path).upper;
-          fromInclusive = true;
+        if (seenIds.has(top.id)) continue;
+        seenIds.add(top.id);
+        visited++;
+        const topGrants = await this.#governingPg(pg, who, top.path);
+        const topOk = await passes(topGrants, top);
+        if (topOk === null) {
+          truncated = true;
+          break;
+        }
+        if (!topOk) {
+          scannedTopPaths.push(top.path);
           continue;
         }
         if (places.length >= limit) {
           truncated = true;
-          stopped = true;
           break;
         }
-        places.push(place);
-        governs.set(place.path, grants);
-        from = place.path;
-        fromInclusive = false;
+        places.push(top);
+        scannedTopPaths.push(top.path);
       }
 
-      if (stopped) break;
-      if (hitRowCap) {
-        truncated = true;
-        break;
-      }
-      if (looked.length < fetchLimit) {
-        if (nextShut !== undefined) {
-          const nextUpper = below(nextShut).upper;
-          if (from < nextUpper) {
-            from = nextUpper;
+      const rootLevel = levelOf(top.path);
+      const { lower, upper } = below(top.path);
+      const shut = [...excludedPaths, ...(isMulti ? scannedTopPaths : [])]
+        .filter(p => p >= lower && p < upper)
+        .sort();
+      const governs = new Map<string, Id | null>([[top.path, await this.#governingPg(pg, who, top.path)]]);
+      let from = lower;
+      let fromInclusive = true;
+      let hidden: string | null = null;
+
+      const skipShut = (): void => {
+        for (const s of shut) {
+          const sUpper = below(s).upper;
+          if (from >= s && from < sUpper) {
+            from = sUpper;
             fromInclusive = true;
           }
-          skipShut();
-          if (from >= upper) break;
-          if (visited >= maxVisited) {
+        }
+      };
+
+      while (visited < maxVisited) {
+        skipShut();
+        if (from >= upper) break;
+        const nextShut = shut.find(s => s > from);
+        const until = nextShut ?? upper;
+        const remaining = maxVisited - visited;
+        const step = Math.min(200, remaining);
+        const fetchLimit = step === remaining ? remaining + 1 : step;
+        const lookedRaw = fromInclusive
+          ? await pg<Place[]>`
+              SELECT id, parent_id, path, name, type, system
+              FROM atom
+              WHERE path >= ${from} AND path < ${until}
+              ORDER BY path ASC
+              LIMIT ${fetchLimit}
+            `
+          : await pg<Place[]>`
+              SELECT id, parent_id, path, name, type, system
+              FROM atom
+              WHERE path > ${from} AND path < ${until}
+              ORDER BY path ASC
+              LIMIT ${fetchLimit}
+            `;
+        const looked = lookedRaw.map(normalizePlace);
+        const hitRowCap = looked.length > remaining;
+        if (hitRowCap) looked.length = remaining;
+
+        if (looked.length === 0) {
+          if (nextShut !== undefined) {
+            from = below(nextShut).upper;
+            fromInclusive = true;
+            continue;
+          }
+          break;
+        }
+
+        const own = await this.#listsForMapPg(pg, who.lists, looked.map(p => p.id));
+        let stopped = false;
+        for (const place of looked) {
+          visited++;
+          if (hidden !== null && place.path.startsWith(hidden)) continue;
+          hidden = null;
+          if (excluded.has(place.id) || (maxDepth !== undefined && levelOf(place.path) > rootLevel + maxDepth)) {
+            hidden = place.path + SEPARATOR;
+            from = below(place.path).upper;
+            fromInclusive = true;
+            continue;
+          }
+          if (isMulti && seenIds.has(place.id)) {
+            hidden = place.path + SEPARATOR;
+            from = below(place.path).upper;
+            fromInclusive = true;
+            continue;
+          }
+          if (isMulti) seenIds.add(place.id);
+          const parentPath = place.path.slice(0, place.path.lastIndexOf(SEPARATOR));
+          const grants = own.get(place.id) ?? governs.get(parentPath) ?? null;
+          const ok = await passes(grants, place);
+          if (ok === null) {
             truncated = true;
+            stopped = true;
             break;
           }
-          continue;
+          if (!ok) {
+            hidden = place.path + SEPARATOR;
+            from = below(place.path).upper;
+            fromInclusive = true;
+            continue;
+          }
+          if (places.length >= limit) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          places.push(place);
+          governs.set(place.path, grants);
+          from = place.path;
+          fromInclusive = false;
         }
-        break;
+
+        if (stopped) break;
+        if (hitRowCap) {
+          truncated = true;
+          break;
+        }
+        if (looked.length < fetchLimit) {
+          if (nextShut !== undefined) {
+            const nextUpper = below(nextShut).upper;
+            if (from < nextUpper) {
+              from = nextUpper;
+              fromInclusive = true;
+            }
+            skipShut();
+            if (from >= upper) break;
+            if (visited >= maxVisited) {
+              truncated = true;
+              break;
+            }
+            continue;
+          }
+          break;
+        }
       }
+
+      if (truncated) break;
     }
 
     return { places, hasChildren, visited, truncated };

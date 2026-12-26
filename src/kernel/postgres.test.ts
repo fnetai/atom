@@ -1141,6 +1141,78 @@ try {
         expect(exactShutBoundary.visited).toBe(beforeCount);
         expect(exactShutBoundary.truncated).toBe(true);
 
+        // Multi-top `scanPlacesAs`: parity with SQLite (tops first, limit, depth below tops, overlapping tops deduplicated).
+        expect(await k.scanPlacesAs(alice, [], { permission: "atom.get" })).toEqual({
+          places: [],
+          hasChildren: new Set(),
+          visited: 0,
+          truncated: false,
+        });
+        const multiBreadth = await k.scanPlacesAs(alice, [alpha.id, gamma.id], {
+          permission: "atom.list",
+          alsoPermission: "atom.get",
+          order: "breadth",
+          maxDepth: 1,
+          probeChildren: true,
+          excluding: [secret.id, hidden.id],
+        });
+        expect(multiBreadth.places.map(p => p.id)).toEqual([alpha.id, gamma.id, aChild.id, aSub.id, gammaVisible.id]);
+        expect(multiBreadth.hasChildren.has(alpha.id)).toBe(true);
+        expect(multiBreadth.hasChildren.has(gamma.id)).toBe(true);
+        expect(multiBreadth.hasChildren.has(aSub.id)).toBe(true);
+        expect(multiBreadth.truncated).toBe(false);
+
+        const multiBreadthLimited = await k.scanPlacesAs(alice, [alpha.id, gamma.id], {
+          permission: "atom.list",
+          alsoPermission: "atom.get",
+          order: "breadth",
+          maxDepth: 1,
+          limit: 3,
+          excluding: [secret.id, hidden.id],
+        });
+        expect(multiBreadthLimited.places.map(p => p.id)).toEqual([alpha.id, gamma.id, aChild.id]);
+        expect(multiBreadthLimited.truncated).toBe(true);
+
+        const overlapBreadth = await k.scanPlacesAs(alice, [aSub.id, alpha.id], {
+          permission: "atom.list",
+          alsoPermission: "atom.get",
+          order: "breadth",
+          maxDepth: 2,
+          excluding: [secret.id, hidden.id],
+        });
+        expect(new Set(overlapBreadth.places.map(p => p.id)).size).toBe(overlapBreadth.places.length);
+        expect(overlapBreadth.places.map(p => p.id)).toEqual([aSub.id, alpha.id, aDeep.id, aChild.id]);
+
+        const multiPath = await k.scanPlacesAs(alice, [alpha.id, gamma.id], {
+          permission: "atom.list",
+          alsoPermission: "atom.get",
+          order: "path",
+          excluding: [secret.id, hidden.id],
+        });
+        expect(multiPath.places[0]!.id).toBe(alpha.id);
+        expect(new Set(multiPath.places.map(p => p.id)).size).toBe(multiPath.places.length);
+        expect(multiPath.places.map(p => p.id).sort()).toEqual([alpha.id, aChild.id, aSub.id, aDeep.id, gamma.id, gammaVisible.id].sort());
+        expect(multiPath.truncated).toBe(false);
+
+        const overlapPath = await k.scanPlacesAs(alice, [aSub.id, alpha.id], {
+          permission: "atom.list",
+          alsoPermission: "atom.get",
+          order: "path",
+          excluding: [secret.id, hidden.id],
+        });
+        expect(new Set(overlapPath.places.map(p => p.id)).size).toBe(overlapPath.places.length);
+        expect(overlapPath.places.map(p => p.id).sort()).toEqual([alpha.id, aChild.id, aSub.id, aDeep.id].sort());
+
+        const multiPathLimited = await k.scanPlacesAs(alice, [alpha.id, gamma.id], {
+          permission: "atom.list",
+          alsoPermission: "atom.get",
+          order: "path",
+          limit: 5,
+          excluding: [secret.id, hidden.id],
+        });
+        expect(multiPathLimited.places.length).toBe(5);
+        expect(multiPathLimited.truncated).toBe(true);
+
         // Batched getMany preserves requested order, keeps duplicates, omits missing IDs.
         const many = await k.getMany([aDeep.id, "missing-pg", aChild.id, aDeep.id]);
         expect(many.map(a => a.id)).toEqual([aDeep.id, aChild.id, aDeep.id]);
