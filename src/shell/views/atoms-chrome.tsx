@@ -116,7 +116,7 @@ export function AtomsBanners() {
 function canMovePlaceFocus(container: HTMLElement | null): boolean {
   if (finding.value || asking.value !== null || sheetOpen.value !== null) return false;
   const active = document.activeElement as HTMLElement | null;
-  if (active === null || active === document.body || active === document.documentElement) return true;
+  if (active === null || active === document.body || active === document.documentElement) return !keyScrolledThisVisit();
   if (container !== null && active === container) return true;
   if (active.classList.contains("view-switch-btn")) return true;
   if (active.classList.contains("explorer-back")) return true;

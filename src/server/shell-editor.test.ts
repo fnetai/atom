@@ -1178,7 +1178,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     }
   }, 30_000);
 
-  test("editor text size follows pointer type across frame widths above and below 700 px", async () => {
+  test("UX2, FL15: editor text size follows pointer type across frame widths above and below 700 px", async () => {
     const readFrameMetrics = async () =>
       evalInAppFrame<{
         fine: boolean;

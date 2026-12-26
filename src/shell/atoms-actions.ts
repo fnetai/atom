@@ -151,7 +151,9 @@ export function isMultiSelected(id: string): boolean {
 // ---- Menu lifecycle ----
 
 export function openAtomMenu(state: AtomMenuState): void {
-  atomMenu.value = state;
+  const anchorEl = typeof state.anchor === "object" && "el" in state.anchor ? state.anchor.el : null;
+  const columnEl = state.columnEl ?? state.returnFocus?.closest?.<HTMLElement>(".column") ?? anchorEl?.closest?.<HTMLElement>(".column") ?? null;
+  atomMenu.value = { ...state, columnEl };
 }
 
 export function closeAtomMenu(restoreFocus = false, recoverFocus = false): void {
@@ -162,10 +164,21 @@ export function closeAtomMenu(restoreFocus = false, recoverFocus = false): void 
     return;
   }
   if (recoverFocus) {
-    const activeRow = document.querySelector<HTMLElement>(
-      '.atoms-list-row[tabindex="0"], .tree-row[tabindex="0"], .col-row[tabindex="0"], .atom-tile[tabindex="0"]',
-    );
-    if (activeRow !== null) activeRow.focus({ preventScroll: true });
+    let target: HTMLElement | null = null;
+    if (prev?.columnEl && prev.columnEl.isConnected) {
+      target = prev.columnEl.querySelector<HTMLElement>('.col-row[tabindex="0"], .col-row');
+    }
+    if (target === null && document.querySelector(".atoms-columns") !== null) {
+      const cols = [...document.querySelectorAll<HTMLElement>(".atoms-columns .column")];
+      for (let i = cols.length - 1; i >= 0; i--) {
+        target = cols[i]!.querySelector<HTMLElement>('.col-row[tabindex="0"], .col-row');
+        if (target !== null) break;
+      }
+    }
+    if (target === null) {
+      target = document.querySelector<HTMLElement>('.atoms-list-row[tabindex="0"], .tree-row[tabindex="0"], .atom-tile[tabindex="0"]');
+    }
+    if (target !== null) target.focus({ preventScroll: true });
     else focusRow(null);
   }
 }

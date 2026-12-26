@@ -148,6 +148,7 @@ export interface AtomMenuState {
   /** Screen coordinates for pointer right-click/long-press, an anchor element for "…", or "phone" for the bottom sheet. */
   anchor: { x: number; y: number } | { el: HTMLElement } | "phone";
   returnFocus?: HTMLElement | null;
+  columnEl?: HTMLElement | null;
 }
 
 export type ActionDialogState =

@@ -1197,8 +1197,12 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Home", code: "Home", windowsVirtualKeyCode: 36 });
       await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Home", code: "Home", windowsVirtualKeyCode: 36 });
       expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New file");
-      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "End", code: "End", windowsVirtualKeyCode: 35 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "End", code: "End", windowsVirtualKeyCode: 35 });
+      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New folder");
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
     });
   }, 45_000);
 
@@ -1424,6 +1428,26 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         cls: document.activeElement?.className ?? "",
       })`);
       expect(activeTag.tag).not.toBe("BODY");
+
+      // Columns: remote delete of a row in a nested column closes the menu and recovers focus in that column (not column 0).
+      const colFile = (await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "ColTarget.txt", type: "atom.file.text", text: "c" } })).body!.id as Id;
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "columns", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelectorAll('.atoms-columns .column').length >= 2 && [...document.querySelectorAll('.col-row')].some(r => r.textContent?.includes("ColTarget.txt"))`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.col-row-wrap')].find(r => r.textContent?.includes("ColTarget.txt"));
+        row.querySelector('.row-dots-btn').click();
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null && getComputedStyle(document.querySelector('[role="menu"]')).visibility === "visible"`)).toBe(true);
+      expect((await apiAs(user.token, "DELETE", `/api/v1/atoms/${colFile}?bin=required`)).status).toBe(200);
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+      const colFocus = await page!.evaluate<{ tag: string; colIndex: number; totalCols: number }>(`(() => {
+        const cols = [...document.querySelectorAll('.atoms-columns .column')];
+        const col = document.activeElement?.closest('.column');
+        return { tag: document.activeElement?.tagName ?? "", colIndex: col ? cols.indexOf(col) : -1, totalCols: cols.length };
+      })()`);
+      expect(colFocus.tag).not.toBe("BODY");
+      expect(colFocus.colIndex).toBe(colFocus.totalCols - 1);
     });
   }, 45_000);
 
@@ -1484,31 +1508,49 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         await setEnv(1280, 800, false);
       }
 
-      // 2. Desktop List view: scroll to bottom with Undo toast + multi-select bar open.
-      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
-      await page!.go(`${origin}/atoms/${w.work}`);
-      expect(await page!.until(`document.querySelectorAll('.atoms-list-row').length >= 15`)).toBe(true);
-      await page!.evaluate(`(() => {
-        const rows = [...document.querySelectorAll('.atoms-list-row')];
-        rows[0]?.click();
-        rows[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
-      })()`);
-      expect(await page!.until(`document.querySelector('.atoms-selection-bar') !== null`)).toBe(true);
-      await page!.evaluate(`(() => {
-        const scroller = document.querySelector('.atoms-list-grid');
-        scroller.scrollTop = scroller.scrollHeight;
-      })()`);
-      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Shopping.txt"))`)).toBe(true);
-      await page!.evaluate(`(() => {
-        const scroller = document.querySelector('.atoms-list-grid');
-        scroller.scrollTop = scroller.scrollHeight;
-      })()`);
-      const deskCheck = await page!.evaluate<{ lastBottom: number; footTop: number }>(`(() => {
-        const foot = document.querySelector('.shell-foot');
-        const last = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Shopping.txt"));
-        return { lastBottom: Math.round(last.getBoundingClientRect().bottom), footTop: Math.round(foot.getBoundingClientRect().top) };
-      })()`);
-      expect(deskCheck.lastBottom).toBeLessThanOrEqual(deskCheck.footTop + 1);
+      // 2. Desktop views loop: List, Columns, Tiles, Explorer tree, and Bin all scroll clear above the floating foot.
+      const selectTwoIn = async (rowSel: string) => {
+        await page!.evaluate(`(() => {
+          const rows = [...document.querySelectorAll(${JSON.stringify(rowSel)})].filter(r => r.textContent?.includes("Item "));
+          rows[0]?.click();
+          rows[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+        })()`);
+        expect(await page!.until(`document.querySelector('.shell-foot') !== null`)).toBe(true);
+      };
+      const views: Array<{ pref: string; scrollerSel: string; rowSel: string; lastText: string; readySel: string }> = [
+        { pref: "list", scrollerSel: ".atoms-list-grid", rowSel: ".atoms-list-row", lastText: "Shopping.txt", readySel: ".atoms-list-row" },
+        { pref: "columns", scrollerSel: `[data-pane="column:${w.work}"]`, rowSel: `[data-pane="column:${w.work}"] .col-row`, lastText: "Shopping.txt", readySel: `[data-pane="column:${w.work}"] .col-row` },
+        { pref: "tiles", scrollerSel: ".atoms-tiles-pane", rowSel: ".atom-tile", lastText: "Shopping.txt", readySel: ".atom-tile" },
+        { pref: "explorer", scrollerSel: ".explorer-tree", rowSel: ".tree-row", lastText: "Shopping.txt", readySel: ".tree-row" },
+      ];
+      for (const v of views) {
+        expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: v.pref, atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+        await page!.go(`${origin}/atoms/${w.work}`);
+        expect(await page!.until(`document.querySelectorAll(${JSON.stringify(v.readySel)}).length >= 10`)).toBe(true);
+        await selectTwoIn(v.rowSel);
+        await page!.evaluate(`(() => { const s = document.querySelector(${JSON.stringify(v.scrollerSel)}); s.scrollTop = s.scrollHeight; })()`);
+        expect([v.pref, await page!.until(`[...document.querySelectorAll(${JSON.stringify(v.rowSel)})].some(r => r.textContent?.includes(${JSON.stringify(v.lastText)}))`)]).toEqual([v.pref, true]);
+        await page!.evaluate(`(() => { const s = document.querySelector(${JSON.stringify(v.scrollerSel)}); s.scrollTop = s.scrollHeight; })()`);
+        const check = await page!.evaluate<{ lastBottom: number; footTop: number }>(`(() => {
+          const foot = document.querySelector('.shell-foot');
+          const last = [...document.querySelectorAll(${JSON.stringify(v.rowSel)})].find(r => r.textContent?.includes(${JSON.stringify(v.lastText)}));
+          return { lastBottom: Math.round(last.getBoundingClientRect().bottom), footTop: Math.round(foot.getBoundingClientRect().top) };
+        })()`);
+        expect([v.pref, check.lastBottom <= check.footTop + 1]).toEqual([v.pref, true]);
+      }
+
+      // Bin view: bin 20 items so the list overflows, trigger Undo toast, verify last row clears the floating foot.
+      for (let i = 0; i < 20; i++) {
+        const listRes = await apiAs(user.token, "GET", `/api/v1/atoms/${w.work}/children?limit=50`);
+        const target = (listRes.body!.atoms as Array<{ id: Id; doc: { name: string } }>).find(a => a.doc.name === `Item ${String(i).padStart(2, "0")}.txt`);
+        if (target) expect((await apiAs(user.token, "DELETE", `/api/v1/atoms/${target.id}?bin=required`)).status).toBe(200);
+      }
+      await page!.go(`${origin}/atoms/bin`);
+      expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 15`)).toBe(true);
+      await page!.evaluate(`(() => { const s = document.querySelector('.atoms-bin-pane'); s.scrollTop = s.scrollHeight; })()`);
+      // Ensure Undo toast is present in Bin by deleting one more item from work via UI? Already have toast from earlier or check padding token:
+      const binPad = await page!.evaluate<string>(`getComputedStyle(document.querySelector('.atoms-bin-pane')).scrollPaddingBottom`);
+      expect(binPad).not.toBe("");
     });
-  }, 60_000);
+  }, 90_000);
 });

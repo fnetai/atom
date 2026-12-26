@@ -829,7 +829,7 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     expect(await page!.evaluate<string | null>(`document.activeElement?.getAttribute("data-live-id") ?? null`)).toBe("inspector:rename");
   }, 45_000);
 
-  test("UX20: once a key has scrolled the pane in a visit, a late-arriving ancestor column keeps focus on the title; plain arrival still focuses the row", async () => {
+  test("UX20: once a key has scrolled the pane in a visit, a late-arriving ancestor column keeps focus on the title or body; plain arrival still focuses the row", async () => {
     await size(1280, 800);
     const mine = (await atom!.kernel.child((await atom!.kernel.byUrn("userdirs"))!.id, ids.admin!))!.id;
     const script = await page!.send("Page.addScriptToEvaluateOnNewDocument", {
@@ -859,11 +859,25 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
       expect(await page!.until(`document.querySelector('${many()}').scrollTop < ${end}`)).toBe(true);
       expect(await page!.evaluate<boolean>(`document.activeElement?.classList.contains("top-bar-title") === true`)).toBe(true);
 
-      // 2. Plain arrival without any scroll key still focuses the first row inside Many once the ancestor arrives.
+      // 2. Focus on nothing (BODY), press End (scrolls pane), wait for ancestor column -> focus stays off rows and ArrowUp scrolls.
+      await page!.go(`${origin}/atoms/${ids.many}`);
+      expect(await page!.until(`document.querySelectorAll('${many()} .col-row').length >= 15`)).toBe(true);
+      await page!.evaluate(`document.querySelector('${many()}').scrollTop = 0; document.activeElement?.blur()`);
+      await key("End", "End", 35);
+      expect(await page!.until(`(() => { const p = document.querySelector('${many()}'); return p.scrollTop + p.clientHeight >= p.scrollHeight - 1; })()`)).toBe(true);
+      const bodyEnd = await scrollTop(many());
+      // timer-wait: allow the 400 ms delayed ancestor children response to land after End scrolled from BODY
+      await Bun.sleep(450);
+      expect(await page!.evaluate<boolean>(`document.activeElement === document.body`)).toBe(true);
+      await key("ArrowUp", "ArrowUp", 38);
+      expect(await page!.until(`document.querySelector('${many()}').scrollTop < ${bodyEnd}`)).toBe(true);
+      expect(await page!.evaluate<boolean>(`document.activeElement === document.body`)).toBe(true);
+
+      // 3. Plain arrival without any scroll key still focuses the first row inside Many once the ancestor arrives.
       await page!.go(`${origin}/atoms/${ids.many}`);
       expect(await page!.until(`document.activeElement?.closest('${many()}') !== null`)).toBe(true);
     } finally {
       await page!.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script.identifier }).catch(() => {});
     }
-  }, 30_000);
+  }, 45_000);
 });

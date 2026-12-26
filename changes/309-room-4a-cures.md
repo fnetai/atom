@@ -2,3 +2,6 @@
 - Opening a desktop action menu or the New menu now moves keyboard focus to its first item once the menu is positioned and visible, so arrow keys move inside the menu rather than the list behind it.
 - An open desktop action menu now stays inside the window when the window is resized (keeping keyboard focus where it is), and closes cleanly if its button disappears.
 - On a phone at large text sizes (such as 200%), the Undo bar and the multi-select bar now stack cleanly in one foot without overlapping, so buttons like Duplicate stay reachable.
+- The last row in Atoms views (List, Columns, Tiles, Explorer tree, Bin, and protected lists) now stays reachable above the floating foot when scrolled to the end.
+- Long Undo toast messages now wrap cleanly to at most two lines, stay outlined in forced-colors mode, and are hidden when printing.
+- When scroll keys have already scrolled the main pane during a visit (with focus on the title or on nothing), a late-arriving folder response no longer moves keyboard focus away from the title or page.
