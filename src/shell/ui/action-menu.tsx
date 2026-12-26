@@ -189,6 +189,8 @@ function DesktopActionMenu({
     }
   };
 
+  const hasChecks = groups.some(g => g.items.some(it => it.checked !== undefined || it.sub?.items.some(s => s.checked !== undefined)));
+
   return (
     <>
       <div
@@ -229,7 +231,7 @@ function DesktopActionMenu({
                     item.onSelect();
                   }}
                 >
-                  {item.checked !== undefined ? (
+                  {hasChecks ? (
                     <span class="atom-menu-check" aria-hidden="true">
                       {item.checked ? <CheckIcon /> : null}
                     </span>
@@ -257,7 +259,7 @@ function DesktopActionMenu({
                           entry.onSelect();
                         }}
                       >
-                        {entry.checked !== undefined ? (
+                        {hasChecks ? (
                           <span class="atom-menu-check" aria-hidden="true">
                             {entry.checked ? <CheckIcon /> : null}
                           </span>
@@ -333,7 +335,7 @@ function PhoneActionMenu({
               <Fragment key={item.id}>
                 <button
                   type="button"
-                  role={item.checked !== undefined ? "menuitemcheckbox" : undefined}
+                  role={item.checked !== undefined ? "checkbox" : undefined}
                   aria-checked={item.checked !== undefined ? (item.checked ? "true" : "false") : undefined}
                   aria-disabled={item.disabled ? "true" : undefined}
                   class={`atom-phone-sheet-row${item.danger ? " danger" : ""}${item.disabled ? " disabled" : ""}`}
@@ -363,7 +365,7 @@ function PhoneActionMenu({
                           <button
                             key={entry.key}
                             type="button"
-                            role={entry.checked !== undefined ? "menuitemcheckbox" : undefined}
+                            role={entry.checked !== undefined ? "checkbox" : undefined}
                             aria-checked={entry.checked !== undefined ? (entry.checked ? "true" : "false") : undefined}
                             aria-disabled={entry.disabled ? "true" : undefined}
                             class={`atom-phone-sheet-row sub${entry.disabled ? " disabled" : ""}`}

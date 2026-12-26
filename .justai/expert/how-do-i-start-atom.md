@@ -43,6 +43,10 @@ queries:
   - "AVIOOS_RUNS AVIOOS_RUN_DAYS"
   - "How do I try a run that waits?"
   - "How do I open Atom in a browser?"
+  - "see all UI parts"
+  - "component gallery"
+  - "bun try/parts.ts"
+  - "add a new shared part"
   - "How do I try an app in Atom?"
   - "How do I try a flow on my machine?"
   - "How do I try a trigger on my machine?"
@@ -779,6 +783,22 @@ whoever began the run can send the message; a flow that waits for another party'
 hands the key to that party in the place of it. A run that waits when Atom is stopped says
 `waiting` when it is started again, takes its message, and returns with what it kept. The
 address `quote` goes on answering, now from `1.1.0`. Tried so on 2026-12-13, the restart too.
+
+## Trying the UI parts page
+
+`bun try/parts.ts [port]` serves a standalone local gallery of every visual UI part in
+`src/shell/ui/` and its states (default port `4282`, binding `127.0.0.1` only, with no store,
+no key, no sign-in, and invented English content). Each state has its own hash address
+(`#badge/quiet`, `#action-menu/desktop`, `#key-value/rows-narrow`, `#icons/all`, etc.) so both
+a person and `src/server/shell-parts-page.test.ts` open the exact same state. It lives outside
+`src/shell/` (`try/parts.ts` and `try/parts/`) and is never included in the shell's Home bundle,
+lazy chunks, or the compiled `avioos` binary; `bun run typecheck` checks it as a separate
+project (`bun check -p try/parts`).
+
+When you add a new shared part under `src/shell/ui/`, add its states (with the required
+`focus: "yes" | "not yet" | "does not apply"` field) to `try/parts/parts.tsx`;
+`src/server/shell-parts-page.test.ts` fails if any exported visual component is missing from
+the drawn page.
 
 ## Trying the shell
 

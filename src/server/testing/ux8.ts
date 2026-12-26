@@ -1,0 +1,197 @@
+// Shared UX8 DOM measurement, Tab reachability, and computed contrast helpers for Chrome shell tests.
+// Used by both `src/server/shell-people.test.ts` and `src/server/shell-parts-page.test.ts` so rules never drift.
+
+import type { Page } from "./chrome";
+
+export interface Measured {
+  small: string[];
+  bodySmall: string[];
+  targets: string[];
+  overlaps: string[];
+  unnamed: string[];
+  buttonOverflow: string[];
+  sideways: boolean;
+  controls: number;
+}
+
+export interface ContrastFinding {
+  text: string;
+  fg: string;
+  bg: string;
+  ratio: number;
+  min: number;
+}
+
+export const UX8_MEASURE = (phone: boolean, touch: boolean) => `(() => {
+  const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden], [inert]"); };
+  const name = el => (el.getAttribute("aria-label") || el.labels?.[0]?.textContent || el.textContent || el.getAttribute("title") || "").trim();
+  const fine = !${touch} && matchMedia("(hover: hover) and (pointer: fine)").matches;
+  const out = { small: [], bodySmall: [], targets: [], overlaps: [], unnamed: [], buttonOverflow: [], sideways: false, controls: 0 };
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node; (node = walker.nextNode()); ) {
+    const text = node.textContent.trim();
+    const el = node.parentElement;
+    if (!text || !el || !shown(el) || el.closest(".visually-hidden")) continue;
+    const size = parseFloat(getComputedStyle(el).fontSize);
+    if (size < 13) out.small.push(text.slice(0, 30) + " " + size);
+    if (el.closest(".row-title, .field-input, .empty, .field-row, .you-name, .inspector-quiet, .address-name") && size < (${phone} ? 17 : 15)) out.bodySmall.push(text.slice(0, 30) + " " + size);
+  }
+  const controls = [...document.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")].filter(shown);
+  // Roving-tabindex controls (Activity role=tab and Atoms list rows with tabindex=-1) are reached by Arrow keys, not Tab (AC9, UX4).
+  out.controls = controls.filter(el => el.getAttribute("tabindex") !== "-1").length;
+  // Also measure ARIA combobox options (role=option) for UX3 touch targets and overlaps (not Tab-stopped).
+  const touchables = [...controls, ...[...document.querySelectorAll('[role="option"]')].filter(shown)];
+  const boxes = touchables.map(el => ({ el, r: el.getBoundingClientRect() }));
+  for (const { el, r } of boxes) {
+    // UX3: touch (phone/tablet) requires >= 44; fine-pointer desktop allows dense 30px tree/col rows, 32px toolbar/search, 36px list/sidebar rows.
+    const isDense = fine && !!el.closest(".atoms-bar-actions, .explorer-bar, .atoms-list-header, .atoms-list-row, .col-row, .tree-row, .side-search, .side-place, .draft-bar");
+    const minDim = isDense ? 29.5 : 43.5;
+    if (r.width < minDim || r.height < minDim) out.targets.push(name(el).slice(0, 30) + " " + Math.round(r.width) + "x" + Math.round(r.height));
+    if (!name(el)) out.unnamed.push(el.outerHTML.slice(0, 60));
+    if (el.classList.contains("button")) {
+      if (el.scrollWidth > el.clientWidth + 1) {
+        out.buttonOverflow.push(name(el).slice(0, 30) + " scroll " + Math.round(el.scrollWidth) + ">" + Math.round(el.clientWidth));
+      } else {
+        const bw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        for (let tn; (tn = bw.nextNode()); ) {
+          if (!tn.textContent.trim() || tn.parentElement?.closest(".visually-hidden")) continue;
+          range.selectNodeContents(tn);
+          for (const tr of range.getClientRects()) {
+            if (tr.width === 0 || tr.height === 0) continue;
+            if (tr.left < r.left - 1 || tr.right > r.right + 1 || tr.top < r.top - 1 || tr.bottom > r.bottom + 1) {
+              out.buttonOverflow.push(name(el).slice(0, 30) + " text outside box");
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  // Two controls on one spot: of those a finger reaches, at the top where they lie and on the screen
+  // (a row scrolled under the bar at the bottom is under it, as on any phone, and is not touched there).
+  const reached = boxes.filter(({ el, r }) => {
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return false;
+    const top = document.elementFromPoint(x, y);
+    return top !== null && (el === top || el.contains(top));
+  });
+  for (let i = 0; i < reached.length; i++) for (let j = i + 1; j < reached.length; j++) {
+    const a = reached[i], b = reached[j];
+    if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+    const w = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left), h = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+    if (w > 1 && h > 1) out.overlaps.push(name(a.el).slice(0, 20) + " / " + name(b.el).slice(0, 20));
+  }
+  out.sideways = document.documentElement.scrollWidth > innerWidth + 1;
+  return out;
+})()`;
+
+/**
+ * Checks computed contrast of visible text nodes against their real composited ancestor background
+ * (4.5:1 normal text, 3:1 large text >= 24 px or bold >= 18.66 px; skips disabled controls).
+ */
+export const UX8_CONTRAST_MEASURE = `(() => {
+  const parseRgba = s => {
+    const m = s.match(/rgba?\\((\\d+(?:\\.\\d+)?),\\s*(\\d+(?:\\.\\d+)?),\\s*(\\d+(?:\\.\\d+)?)(?:,\\s*(\\d+(?:\\.\\d+)?))?\\)/);
+    if (!m) return null;
+    return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+  };
+  const blend = (top, bot) => {
+    const a = top[3] + bot[3] * (1 - top[3]);
+    if (a === 0) return [255, 255, 255, 1];
+    return [
+      (top[0] * top[3] + bot[0] * bot[3] * (1 - top[3])) / a,
+      (top[1] * top[3] + bot[1] * bot[3] * (1 - top[3])) / a,
+      (top[2] * top[3] + bot[2] * bot[3] * (1 - top[3])) / a,
+      a,
+    ];
+  };
+  const realBg = el => {
+    const layers = [];
+    for (let cur = el; cur; cur = cur.parentElement) {
+      const c = parseRgba(getComputedStyle(cur).backgroundColor);
+      if (c && c[3] > 0) {
+        layers.push(c);
+        if (c[3] >= 0.999) break;
+      }
+    }
+    let out = [255, 255, 255, 1];
+    if (matchMedia("(prefers-color-scheme: dark)").matches) out = [0, 0, 0, 1];
+    for (let i = layers.length - 1; i >= 0; i--) out = blend(layers[i], out);
+    return out;
+  };
+  const lum = c => {
+    const ch = v => { const n = v / 255; return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4; };
+    return 0.2126 * ch(c[0]) + 0.7152 * ch(c[1]) + 0.0722 * ch(c[2]);
+  };
+  const ratio = (a, b) => {
+    const la = lum(a), lb = lum(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  const fmt = c => "rgb(" + Math.round(c[0]) + "," + Math.round(c[1]) + "," + Math.round(c[2]) + ")";
+  const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden], [inert]"); };
+  const bad = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node; (node = walker.nextNode()); ) {
+    const text = node.textContent.trim();
+    const el = node.parentElement;
+    if (!text || !el || !shown(el) || el.closest(".visually-hidden, [disabled], [aria-disabled='true'], .disabled")) continue;
+    const cs = getComputedStyle(el);
+    const fgRaw = parseRgba(cs.color);
+    if (!fgRaw) continue;
+    const bg = realBg(el);
+    const fg = fgRaw[3] < 1 ? blend(fgRaw, bg) : fgRaw;
+    const size = parseFloat(cs.fontSize);
+    const weight = Number(cs.fontWeight) || 400;
+    const large = size >= 24 || (size >= 18.66 && weight >= 700);
+    const min = large ? 3 : 4.5;
+    const r = ratio(fg, bg);
+    if (r + 0.01 < min) bad.push({ text: text.slice(0, 30), fg: fmt(fg), bg: fmt(bg), ratio: Number(r.toFixed(2)), min });
+  }
+  return bad;
+})()`;
+
+/**
+ * Presses Tab as often as there are controls, and panes that take the focus themselves (UX20: a
+ * pane with nothing in it to focus is in the order of Tab), and more: which controls were reached
+ * (a pane reached is not counted: it is no control), and whether each showed its focus.
+ */
+export async function tabbingOnPage(page: Page, count: number): Promise<{ reached: number; missed: string[]; unshown: string[] }> {
+  await page.evaluate(`(() => {
+    document.activeElement?.blur();
+    window.scrollTo(0, 0);
+    const body = document.body;
+    const had = body.getAttribute("tabindex");
+    body.setAttribute("tabindex", "-1");
+    body.focus({ preventScroll: true });
+    if (had === null) body.removeAttribute("tabindex"); else body.setAttribute("tabindex", had);
+  })()`);
+  const panes = await page.evaluate<number>(`document.querySelectorAll('[data-pane][tabindex="0"]').length`);
+  const expected = await page.evaluate<string[]>(`(() => {
+    const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden], [inert]"); };
+    const all = [...document.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")];
+    return all
+      .map((el, idx) => ({ el, idx }))
+      .filter(({ el }) => shown(el) && el.getAttribute("tabindex") !== "-1")
+      .map(({ el, idx }) => String(idx) + ":" + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 20));
+  })()`);
+  const seen = new Set<string>();
+  const unshown: string[] = [];
+  for (let i = 0; i < count + panes + 2; i++) {
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    const focused = await page.evaluate<{ key: string; outline: string } | null>(`(() => {
+      const el = document.activeElement;
+      if (!el || el === document.body) return null;
+      const all = [...document.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")];
+      const idx = all.indexOf(el);
+      if (idx === -1) return null;
+      return { key: String(idx) + ":" + (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 20), outline: getComputedStyle(el).outlineStyle };
+    })()`);
+    if (focused === null) continue;
+    if (!focused.key.startsWith("-1:")) seen.add(focused.key);
+    if (focused.outline === "none" && !unshown.includes(focused.key)) unshown.push(focused.key);
+  }
+  const missed = expected.filter(key => !seen.has(key));
+  return { reached: seen.size, missed, unshown };
+}

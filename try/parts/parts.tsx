@@ -78,10 +78,14 @@ import { Split, SplitHandle } from "../../src/shell/ui/split";
 import { Foot, UndoToast } from "../../src/shell/ui/undo-toast";
 import { VirtualList } from "../../src/shell/ui/virtual-list";
 
+type FocusAnswer = "yes" | "not yet" | "does not apply";
+
 interface Specimen {
   id: string;
   part: string;
   state: string;
+  /** Required: answers whether keyboard focus restoration and visibility have been verified for this part. */
+  focus: FocusAnswer;
   render: (isolated: boolean) => ComponentChildren;
 }
 
@@ -98,7 +102,7 @@ function LiveBannerSpecimen() {
   return <LiveBanner />;
 }
 
-function ActionMenuSpecimen({ mode, autoOpen }: { mode: "desktop" | "phone"; autoOpen: boolean }) {
+function ActionMenuSpecimen({ mode, autoOpen, withChecks = true }: { mode: "desktop" | "phone"; autoOpen: boolean; withChecks?: boolean }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [showHidden, setShowHidden] = useState(true);
@@ -115,6 +119,53 @@ function ActionMenuSpecimen({ mode, autoOpen }: { mode: "desktop" | "phone"; aut
     setCount(c => c + 1);
   };
 
+  const mainItems = withChecks
+    ? [
+        { id: "open", label: "Open", hint: "Return", dataAction: "open", onSelect: () => record("Open") },
+        {
+          id: "open-with",
+          label: "Open with…",
+          dataAction: "open-with",
+          onSelect: () => record("Open with"),
+          sub: {
+            label: "Other editors",
+            items: [{ key: "md", label: "Markdown editor", dataAction: "sub-md", onSelect: () => record("Markdown editor") }],
+          },
+        },
+        {
+          id: "hidden",
+          label: "Show hidden",
+          checked: showHidden,
+          dataAction: "show-hidden",
+          onSelect: () => {
+            setShowHidden(v => !v);
+            record("Toggle hidden");
+          },
+        },
+        {
+          id: "dates",
+          label: "Show dates",
+          checked: showDates,
+          dataAction: "show-dates",
+          onSelect: () => {
+            setShowDates(v => !v);
+            record("Toggle dates");
+          },
+        },
+        {
+          id: "publish",
+          label: "Publish",
+          disabled: true,
+          hint: "Owner only",
+          dataAction: "publish",
+          onSelect: () => record("Publish"),
+        },
+      ]
+    : [
+        { id: "open", label: "Open", hint: "Return", dataAction: "open", onSelect: () => record("Open") },
+        { id: "rename", label: "Rename", hint: "F2", dataAction: "rename", onSelect: () => record("Rename") },
+      ];
+
   return (
     <div class="parts-stage">
       <div class="parts-row">
@@ -124,7 +175,7 @@ function ActionMenuSpecimen({ mode, autoOpen }: { mode: "desktop" | "phone"; aut
           expanded={open}
           onClick={() => setOpen(v => !v)}
         >
-          {mode === "phone" ? "Open phone menu" : "Open menu"}
+          {mode === "phone" ? "Open phone menu" : withChecks ? "Open menu" : "Open plain menu"}
         </Button>
         <p class="parts-menu-log" data-menu-log="" data-menu-count={String(count)}>
           Last action: {log} ({count})
@@ -137,50 +188,7 @@ function ActionMenuSpecimen({ mode, autoOpen }: { mode: "desktop" | "phone"; aut
           phoneHeader={{ icon: <DocumentIcon />, title: "Quarterly notes.md", subtitle: "Markdown document" }}
           onClose={() => setOpen(false)}
           groups={[
-            {
-              id: "main",
-              items: [
-                { id: "open", label: "Open", hint: "Return", dataAction: "open", onSelect: () => record("Open") },
-                {
-                  id: "open-with",
-                  label: "Open with…",
-                  dataAction: "open-with",
-                  onSelect: () => record("Open with"),
-                  sub: {
-                    label: "Other editors",
-                    items: [{ key: "md", label: "Markdown editor", dataAction: "sub-md", onSelect: () => record("Markdown editor") }],
-                  },
-                },
-                {
-                  id: "hidden",
-                  label: "Show hidden",
-                  checked: showHidden,
-                  dataAction: "show-hidden",
-                  onSelect: () => {
-                    setShowHidden(v => !v);
-                    record("Toggle hidden");
-                  },
-                },
-                {
-                  id: "dates",
-                  label: "Show dates",
-                  checked: showDates,
-                  dataAction: "show-dates",
-                  onSelect: () => {
-                    setShowDates(v => !v);
-                    record("Toggle dates");
-                  },
-                },
-                {
-                  id: "publish",
-                  label: "Publish",
-                  disabled: true,
-                  hint: "Owner only",
-                  dataAction: "publish",
-                  onSelect: () => record("Publish"),
-                },
-              ],
-            },
+            { id: "main", items: mainItems },
             {
               id: "danger",
               items: [{ id: "bin", label: "Move to Bin", danger: true, dataAction: "bin", onSelect: () => record("Move to Bin") }],
@@ -383,25 +391,26 @@ const SAMPLE_PLACES = [
 ];
 
 const SPECIMENS: readonly Specimen[] = [
-  { id: "button/primary", part: "Button", state: "primary", render: () => <Button kind="primary" onClick={noop}>Save changes</Button> },
-  { id: "button/plain", part: "Button", state: "plain", render: () => <Button kind="plain" onClick={noop}>Cancel</Button> },
-  { id: "button/quiet", part: "Button", state: "quiet", render: () => <Button kind="quiet" onClick={noop}>Learn more</Button> },
-  { id: "button/danger", part: "Button", state: "danger", render: () => <Button kind="danger" onClick={noop}>Move to Bin</Button> },
-  { id: "button/disabled", part: "Button", state: "disabled", render: () => <Button kind="primary" disabled onClick={noop}>Unavailable</Button> },
-  { id: "button/busy", part: "Button", state: "busy", render: () => <Button kind="primary" busy onClick={noop}>Saving</Button> },
+  { id: "button/primary", part: "Button", state: "primary", focus: "not yet", render: () => <Button kind="primary" onClick={noop}>Save changes</Button> },
+  { id: "button/plain", part: "Button", state: "plain", focus: "not yet", render: () => <Button kind="plain" onClick={noop}>Cancel</Button> },
+  { id: "button/quiet", part: "Button", state: "quiet", focus: "not yet", render: () => <Button kind="quiet" onClick={noop}>Learn more</Button> },
+  { id: "button/danger", part: "Button", state: "danger", focus: "not yet", render: () => <Button kind="danger" onClick={noop}>Move to Bin</Button> },
+  { id: "button/disabled", part: "Button", state: "disabled", focus: "does not apply", render: () => <Button kind="primary" disabled onClick={noop}>Unavailable</Button> },
+  { id: "button/busy", part: "Button", state: "busy", focus: "not yet", render: () => <Button kind="primary" busy onClick={noop}>Saving</Button> },
 
-  { id: "icon-button/default", part: "IconButton", state: "default", render: () => <IconButton label="Search" onClick={noop}><SearchIcon /></IconButton> },
+  { id: "icon-button/default", part: "IconButton", state: "default", focus: "not yet", render: () => <IconButton label="Search" onClick={noop}><SearchIcon /></IconButton> },
 
-  { id: "top-bar/title", part: "TopBar", state: "title", render: () => <TopBar title="Notes" /> },
-  { id: "top-bar/back-actions", part: "TopBar", state: "back-actions", render: () => <TopBar title="Garden plan" back={{ label: "My Atoms", onClick: noop }} actions={<IconButton label="Info" onClick={noop}><InfoIcon /></IconButton>} /> },
-  { id: "top-bar/lead-search", part: "TopBar", state: "lead-search", render: () => <TopBar title="Atoms" lead search={noop} /> },
+  { id: "top-bar/title", part: "TopBar", state: "title", focus: "not yet", render: () => <TopBar title="Notes" /> },
+  { id: "top-bar/back-actions", part: "TopBar", state: "back-actions", focus: "not yet", render: () => <TopBar title="Garden plan" back={{ label: "My Atoms", onClick: noop }} actions={<IconButton label="Info" onClick={noop}><InfoIcon /></IconButton>} /> },
+  { id: "top-bar/lead-search", part: "TopBar", state: "lead-search", focus: "not yet", render: () => <TopBar title="Atoms" lead search={noop} /> },
 
-  { id: "tab-bar/default", part: "TabBar", state: "default", render: () => <div class="parts-frame-box"><TabBar places={SAMPLE_PLACES} /></div> },
+  { id: "tab-bar/default", part: "TabBar", state: "default", focus: "not yet", render: () => <div class="parts-frame-box"><TabBar places={SAMPLE_PLACES} /></div> },
 
   {
     id: "side-bar/whole",
     part: "SideBar",
     state: "whole",
+    focus: "not yet",
     render: () => (
       <div class="parts-frame-box">
         <SideBar
@@ -421,6 +430,7 @@ const SPECIMENS: readonly Specimen[] = [
     id: "side-bar/rail",
     part: "SideBar",
     state: "rail",
+    focus: "not yet",
     render: () => (
       <div class="parts-frame-box">
         <SideBar
@@ -437,13 +447,14 @@ const SPECIMENS: readonly Specimen[] = [
       </div>
     ),
   },
-  { id: "hint/default", part: "Hint", state: "default", render: () => <div class="parts-row"><Hint rail={false} /><span class="parts-block-meta">Focus or hover a rail control to display Hint.</span></div> },
+  { id: "hint/default", part: "Hint", state: "default", focus: "does not apply", render: () => <div class="parts-row"><Hint rail={false} /><span class="parts-block-meta">Focus or hover a rail control to display Hint.</span></div> },
 
-  { id: "pane/default", part: "Pane", state: "default", render: () => <Pane id="parts-pane" label="Sample pane"><Empty>Pane contents.</Empty></Pane> },
+  { id: "pane/default", part: "Pane", state: "default", focus: "not yet", render: () => <Pane id="parts-pane" label="Sample pane"><Empty>Pane contents.</Empty></Pane> },
   {
     id: "list/default",
     part: "List",
     state: "default",
+    focus: "does not apply",
     render: () => (
       <div class="parts-list-box">
         <List label="Sample list">
@@ -457,6 +468,7 @@ const SPECIMENS: readonly Specimen[] = [
     id: "list/inset",
     part: "List",
     state: "inset",
+    focus: "does not apply",
     render: () => (
       <div class="parts-list-box">
         <List label="Inset list" inset>
@@ -470,6 +482,7 @@ const SPECIMENS: readonly Specimen[] = [
     id: "row/states",
     part: "Row",
     state: "states",
+    focus: "not yet",
     render: () => (
       <div class="parts-list-box">
         <List label="Row states">
@@ -485,24 +498,26 @@ const SPECIMENS: readonly Specimen[] = [
       </div>
     ),
   },
-  { id: "waiting/immediate", part: "Waiting", state: "immediate", render: () => <Waiting immediate label="Loading items" /> },
-  { id: "section/default", part: "Section", state: "default", render: () => <Section id="parts-sec-1" title="Recent"><Empty>Section body.</Empty></Section> },
-  { id: "section/action", part: "Section", state: "action", render: () => <Section id="parts-sec-2" title="Shared" action={{ label: "See all", onClick: noop }}><Empty>Section with action.</Empty></Section> },
-  { id: "banner/info", part: "Banner", state: "info", render: () => <Banner tone="info">Everything is up to date.</Banner> },
-  { id: "banner/info-action", part: "Banner", state: "info-action", render: () => <Banner tone="info" action={{ label: "Show", onClick: noop }}>Item moved to Archive.</Banner> },
-  { id: "banner/failure", part: "Banner", state: "failure", render: () => <Banner tone="failure" action={{ label: "Try again", onClick: noop }} secondAction={{ label: "Discard", danger: true, onClick: noop }}>Could not save your change.</Banner> },
-  { id: "banner/one-line", part: "Banner", state: "one-line", render: () => <Banner tone="info" oneLine action={{ label: "Reload", onClick: noop }}>A newer version is ready.</Banner> },
-  { id: "live-banner/paused", part: "LiveBanner", state: "paused", render: () => <LiveBannerSpecimen /> },
-  { id: "avatar/default", part: "Avatar", state: "default", render: () => <div class="parts-row"><Avatar name="Alex Rivera" /><Avatar name="Sam" /><Avatar name={undefined} /></div> },
-  { id: "avatar/compact", part: "Avatar", state: "compact", render: () => <Avatar name="Alex Rivera" compact /> },
-  { id: "chevron/default", part: "Chevron", state: "default", render: () => <div class="parts-row"><Chevron /><Chevron left /></div> },
+  { id: "waiting/immediate", part: "Waiting", state: "immediate", focus: "does not apply", render: () => <Waiting immediate label="Loading items" /> },
+  { id: "section/default", part: "Section", state: "default", focus: "does not apply", render: () => <Section id="parts-sec-1" title="Recent"><Empty>Section body.</Empty></Section> },
+  { id: "section/action", part: "Section", state: "action", focus: "not yet", render: () => <Section id="parts-sec-2" title="Shared" action={{ label: "See all", onClick: noop }}><Empty>Section with action.</Empty></Section> },
+  { id: "banner/info", part: "Banner", state: "info", focus: "does not apply", render: () => <Banner tone="info">Everything is up to date.</Banner> },
+  { id: "banner/info-action", part: "Banner", state: "info-action", focus: "not yet", render: () => <Banner tone="info" action={{ label: "Show", onClick: noop }}>Item moved to Archive.</Banner> },
+  { id: "banner/failure", part: "Banner", state: "failure", focus: "not yet", render: () => <Banner tone="failure" action={{ label: "Try again", onClick: noop }} secondAction={{ label: "Discard", danger: true, onClick: noop }}>Could not save your change.</Banner> },
+  { id: "banner/one-line", part: "Banner", state: "one-line", focus: "not yet", render: () => <Banner tone="info" oneLine action={{ label: "Reload", onClick: noop }}>A newer version is ready.</Banner> },
+  { id: "live-banner/paused", part: "LiveBanner", state: "paused", focus: "not yet", render: () => <LiveBannerSpecimen /> },
+  { id: "avatar/default", part: "Avatar", state: "default", focus: "does not apply", render: () => <div class="parts-row"><Avatar name="Alex Rivera" /><Avatar name="Sam" /><Avatar name={undefined} /></div> },
+  { id: "avatar/compact", part: "Avatar", state: "compact", focus: "does not apply", render: () => <Avatar name="Alex Rivera" compact /> },
+  { id: "chevron/default", part: "Chevron", state: "default", focus: "does not apply", render: () => <div class="parts-row"><Chevron /><Chevron left /></div> },
 
-  { id: "action-menu/desktop", part: "ActionMenu", state: "desktop", render: isolated => <ActionMenuSpecimen mode="desktop" autoOpen={isolated} /> },
-  { id: "action-menu/phone", part: "ActionMenu", state: "phone", render: isolated => <ActionMenuSpecimen mode="phone" autoOpen={isolated} /> },
+  { id: "action-menu/desktop", part: "ActionMenu", state: "desktop", focus: "not yet", render: isolated => <ActionMenuSpecimen mode="desktop" autoOpen={isolated} withChecks /> },
+  { id: "action-menu/no-checks", part: "ActionMenu", state: "no-checks", focus: "not yet", render: isolated => <ActionMenuSpecimen mode="desktop" autoOpen={isolated} withChecks={false} /> },
+  { id: "action-menu/phone", part: "ActionMenu", state: "phone", focus: "not yet", render: isolated => <ActionMenuSpecimen mode="phone" autoOpen={isolated} withChecks /> },
   {
     id: "more-button/variants",
     part: "MoreButton",
     state: "variants",
+    focus: "not yet",
     render: () => (
       <div class="parts-row">
         <MoreButton label="Row actions" variant="row" onClick={noop} />
@@ -513,30 +528,31 @@ const SPECIMENS: readonly Specimen[] = [
     ),
   },
 
-  { id: "badge/quiet", part: "Badge", state: "quiet", render: () => <Badge tone="quiet">Draft</Badge> },
-  { id: "badge/strong", part: "Badge", state: "strong", render: () => <Badge tone="strong">Published</Badge> },
-  { id: "badge/notice", part: "Badge", state: "notice", render: () => <Badge tone="notice">Updated</Badge> },
-  { id: "badge/notice-accent", part: "Badge", state: "notice-accent", render: () => <Badge tone="notice-accent">Pending</Badge> },
-  { id: "badge/mono-padded", part: "Badge", state: "mono-padded", render: () => <Badge tone="quiet" mono padded>v1.2.3</Badge> },
+  { id: "badge/quiet", part: "Badge", state: "quiet", focus: "does not apply", render: () => <Badge tone="quiet">Draft</Badge> },
+  { id: "badge/strong", part: "Badge", state: "strong", focus: "does not apply", render: () => <Badge tone="strong">Published</Badge> },
+  { id: "badge/notice", part: "Badge", state: "notice", focus: "does not apply", render: () => <Badge tone="notice">Updated</Badge> },
+  { id: "badge/notice-accent", part: "Badge", state: "notice-accent", focus: "does not apply", render: () => <Badge tone="notice-accent">Pending</Badge> },
+  { id: "badge/mono-padded", part: "Badge", state: "mono-padded", focus: "does not apply", render: () => <Badge tone="quiet" mono padded>v1.2.3</Badge> },
 
-  { id: "crumbs/short", part: "Crumbs", state: "short", render: () => <Crumbs items={[{ key: "a", label: "Atoms", onClick: noop }, { key: "b", label: "Projects", onClick: noop }, { key: "c", label: "Garden", current: true }]} /> },
-  { id: "crumbs/long", part: "Crumbs", state: "long", render: () => <div class="parts-narrow-box"><Crumbs items={[{ key: "1", label: "Atoms", onClick: noop }, { key: "2", label: "Department", onClick: noop }, { key: "3", label: "Planning", onClick: noop }, { key: "4", label: "Annual notes", current: true }]} /></div> },
+  { id: "crumbs/short", part: "Crumbs", state: "short", focus: "not yet", render: () => <Crumbs items={[{ key: "a", label: "Atoms", onClick: noop }, { key: "b", label: "Projects", onClick: noop }, { key: "c", label: "Garden", current: true }]} /> },
+  { id: "crumbs/long", part: "Crumbs", state: "long", focus: "not yet", render: () => <div class="parts-narrow-box"><Crumbs items={[{ key: "1", label: "Atoms", onClick: noop }, { key: "2", label: "Department", onClick: noop }, { key: "3", label: "Planning", onClick: noop }, { key: "4", label: "Annual notes", current: true }]} /></div> },
 
-  { id: "detail-pane/split", part: "DetailPane", state: "split", render: () => <DetailPane split id="parts-dp-split" label="Split detail"><Empty>Inline detail inside split.</Empty></DetailPane> },
-  { id: "detail-pane/single", part: "DetailPane", state: "single", render: () => <DetailPane split={false} id="parts-dp-single" label="Single detail"><Empty>Standalone pane detail.</Empty></DetailPane> },
+  { id: "detail-pane/split", part: "DetailPane", state: "split", focus: "does not apply", render: () => <DetailPane split id="parts-dp-split" label="Split detail"><Empty>Inline detail inside split.</Empty></DetailPane> },
+  { id: "detail-pane/single", part: "DetailPane", state: "single", focus: "not yet", render: () => <DetailPane split={false} id="parts-dp-single" label="Single detail"><Empty>Standalone pane detail.</Empty></DetailPane> },
 
-  { id: "door/default", part: "Door", state: "default", render: () => <div class="parts-door-box"><Door title="Sign in" who="Example home" lead="Enter your credentials to continue."><Command text="avioos status" /></Door></div> },
-  { id: "command/default", part: "Command", state: "default", render: () => <Command text="bun try/parts.ts 4282" /> },
+  { id: "door/default", part: "Door", state: "default", focus: "not yet", render: () => <div class="parts-door-box"><Door title="Sign in" who="Example home" lead="Enter your credentials to continue."><Command text="avioos status" /></Door></div> },
+  { id: "command/default", part: "Command", state: "default", focus: "not yet", render: () => <Command text="bun try/parts.ts 4282" /> },
 
-  { id: "draft-bar/default", part: "DraftBar", state: "default", render: () => <DraftBar message="You have unsaved edits." action={{ label: "Discard", onClick: noop }} /> },
-  { id: "draft-bar/disabled", part: "DraftBar", state: "disabled", render: () => <DraftBar message="Saving draft…" action={{ label: "Discard", disabled: true, onClick: noop }} /> },
+  { id: "draft-bar/default", part: "DraftBar", state: "default", focus: "not yet", render: () => <DraftBar message="You have unsaved edits." action={{ label: "Discard", onClick: noop }} /> },
+  { id: "draft-bar/disabled", part: "DraftBar", state: "disabled", focus: "does not apply", render: () => <DraftBar message="Saving draft…" action={{ label: "Discard", disabled: true, onClick: noop }} /> },
 
-  { id: "empty/default", part: "Empty", state: "default", render: () => <Empty>This folder is empty.</Empty> },
-  { id: "empty-view/default", part: "EmptyView", state: "default", render: () => <EmptyView title="No notes yet" sign="atoms" action={{ label: "New folder", onClick: noop }}>Create a folder to get started.</EmptyView> },
+  { id: "empty/default", part: "Empty", state: "default", focus: "does not apply", render: () => <Empty>This folder is empty.</Empty> },
+  { id: "empty-view/default", part: "EmptyView", state: "default", focus: "not yet", render: () => <EmptyView title="No notes yet" sign="atoms" action={{ label: "New folder", onClick: noop }}>Create a folder to get started.</EmptyView> },
   {
     id: "empty-view/signs",
     part: "EmptyView",
     state: "signs",
+    focus: "does not apply",
     render: () => (
       <div class="parts-row">
         <EmptyView title="Folder" sign="folder" />
@@ -548,21 +564,22 @@ const SPECIMENS: readonly Specimen[] = [
     ),
   },
 
-  { id: "field/default", part: "Field", state: "default", render: () => <Field label="Folder name" placeholder="Quarterly notes" /> },
-  { id: "field/optional-hint", part: "Field", state: "optional-hint", render: () => <Field label="Summary" optional description="Short note shown in lists." hint="Up to 120 characters." /> },
-  { id: "field/error", part: "Field", state: "error", render: () => <Field label="Title" defaultValue="bad/name" error="Names cannot include slashes." /> },
+  { id: "field/default", part: "Field", state: "default", focus: "not yet", render: () => <Field label="Folder name" placeholder="Quarterly notes" /> },
+  { id: "field/optional-hint", part: "Field", state: "optional-hint", focus: "not yet", render: () => <Field label="Summary" optional description="Short note shown in lists." hint="Up to 120 characters." /> },
+  { id: "field/error", part: "Field", state: "error", focus: "not yet", render: () => <Field label="Title" defaultValue="bad/name" error="Names cannot include slashes." /> },
 
-  { id: "toggle/off", part: "Toggle", state: "off", render: () => <FormControlsSpecimen kind="toggle-off" /> },
-  { id: "toggle/on", part: "Toggle", state: "on", render: () => <FormControlsSpecimen kind="toggle-on" /> },
-  { id: "toggle/busy-error", part: "Toggle", state: "busy-error", render: () => <FormControlsSpecimen kind="toggle-busy" /> },
-  { id: "radio-group/default", part: "RadioGroup", state: "default", render: () => <FormControlsSpecimen kind="radio" /> },
-  { id: "radio-group/optional-error", part: "RadioGroup", state: "optional-error", render: () => <FormControlsSpecimen kind="radio-error" /> },
-  { id: "picker-field/default", part: "PickerField", state: "default", render: () => <FormControlsSpecimen kind="picker" /> },
+  { id: "toggle/off", part: "Toggle", state: "off", focus: "not yet", render: () => <FormControlsSpecimen kind="toggle-off" /> },
+  { id: "toggle/on", part: "Toggle", state: "on", focus: "not yet", render: () => <FormControlsSpecimen kind="toggle-on" /> },
+  { id: "toggle/busy-error", part: "Toggle", state: "busy-error", focus: "not yet", render: () => <FormControlsSpecimen kind="toggle-busy" /> },
+  { id: "radio-group/default", part: "RadioGroup", state: "default", focus: "not yet", render: () => <FormControlsSpecimen kind="radio" /> },
+  { id: "radio-group/optional-error", part: "RadioGroup", state: "optional-error", focus: "not yet", render: () => <FormControlsSpecimen kind="radio-error" /> },
+  { id: "picker-field/default", part: "PickerField", state: "default", focus: "not yet", render: () => <FormControlsSpecimen kind="picker" /> },
 
   {
     id: "icons/all",
     part: "Icons",
     state: "all",
+    focus: "does not apply",
     render: () => (
       <div class="parts-icon-grid">
         <span class="parts-icon-cell"><HomeIcon />HomeIcon</span>
@@ -619,6 +636,7 @@ const SPECIMENS: readonly Specimen[] = [
     id: "key-value/rows-wide",
     part: "KeyValue",
     state: "rows-wide",
+    focus: "does not apply",
     render: () => (
       <KeyValue
         look="rows"
@@ -634,6 +652,7 @@ const SPECIMENS: readonly Specimen[] = [
     id: "key-value/rows-narrow",
     part: "KeyValue",
     state: "rows-narrow",
+    focus: "does not apply",
     render: () => (
       <div class="parts-narrow-box">
         <KeyValue
@@ -650,6 +669,7 @@ const SPECIMENS: readonly Specimen[] = [
     id: "key-value/compact",
     part: "KeyValue",
     state: "compact",
+    focus: "does not apply",
     render: () => (
       <KeyValue
         look="compact"
@@ -661,13 +681,14 @@ const SPECIMENS: readonly Specimen[] = [
     ),
   },
 
-  { id: "list-detail/default", part: "ListDetail", state: "default", render: () => <ListDetailSpecimen /> },
-  { id: "segmented-control/default", part: "SegmentedControl", state: "default", render: () => <SegmentedSpecimen /> },
+  { id: "list-detail/default", part: "ListDetail", state: "default", focus: "not yet", render: () => <ListDetailSpecimen /> },
+  { id: "segmented-control/default", part: "SegmentedControl", state: "default", focus: "not yet", render: () => <SegmentedSpecimen /> },
 
   {
     id: "selection-bar/desktop",
     part: "SelectionBar",
     state: "desktop",
+    focus: "not yet",
     render: () => (
       <div class="parts-static-foot">
         <SelectionBar count={3} actions={[{ id: "move", label: "Move", onSelect: noop }, { id: "bin", label: "Delete", danger: true, onSelect: noop }]} onCancel={noop} />
@@ -678,6 +699,7 @@ const SPECIMENS: readonly Specimen[] = [
     id: "selection-bar/phone",
     part: "SelectionBar",
     state: "phone",
+    focus: "not yet",
     render: () => (
       <div class="parts-static-foot">
         <SelectionBar count={2} phone actions={[{ id: "move", label: "Move", onSelect: noop }, { id: "bin", label: "Delete", danger: true, onSelect: noop }]} onCancel={noop} />
@@ -685,13 +707,14 @@ const SPECIMENS: readonly Specimen[] = [
     ),
   },
 
-  { id: "sheet/default", part: "Sheet", state: "default", render: isolated => <SheetSpecimen danger={false} autoOpen={isolated} /> },
-  { id: "sheet/danger", part: "Sheet", state: "danger", render: isolated => <SheetSpecimen danger autoOpen={isolated} /> },
+  { id: "sheet/default", part: "Sheet", state: "default", focus: "not yet", render: isolated => <SheetSpecimen danger={false} autoOpen={isolated} /> },
+  { id: "sheet/danger", part: "Sheet", state: "danger", focus: "not yet", render: isolated => <SheetSpecimen danger autoOpen={isolated} /> },
 
   {
     id: "split/start",
     part: "Split",
     state: "start",
+    focus: "not yet",
     render: () => (
       <div class="parts-split-box">
         <Split name="parts-start" side="start" own="12rem" min="8rem" restMin="10rem" label="Resize sidebar" pane={<Pane id="parts-s1" label="Sidebar"><Empty>Start pane</Empty></Pane>}>
@@ -704,6 +727,7 @@ const SPECIMENS: readonly Specimen[] = [
     id: "split/end",
     part: "Split",
     state: "end",
+    focus: "not yet",
     render: () => (
       <div class="parts-split-box">
         <Split name="parts-end" side="end" own="12rem" min="8rem" restMin="10rem" label="Resize panel" pane={<Pane id="parts-e1" label="Panel"><Empty>End pane</Empty></Pane>}>
@@ -712,12 +736,13 @@ const SPECIMENS: readonly Specimen[] = [
       </div>
     ),
   },
-  { id: "split-handle/standalone", part: "SplitHandle", state: "standalone", render: () => <SplitHandleSpecimen /> },
+  { id: "split-handle/standalone", part: "SplitHandle", state: "standalone", focus: "not yet", render: () => <SplitHandleSpecimen /> },
 
   {
     id: "foot/stacked",
     part: "Foot",
     state: "stacked",
+    focus: "does not apply",
     render: () => (
       <div class="parts-static-foot">
         <Foot hasBar>
@@ -731,6 +756,7 @@ const SPECIMENS: readonly Specimen[] = [
     id: "undo-toast/default",
     part: "UndoToast",
     state: "default",
+    focus: "not yet",
     render: () => (
       <div class="parts-static-foot">
         <UndoToast text="Moved Garden plan to Bin" spoken="Moved Garden plan to Bin. Press Undo to restore." onAction={noop} />
@@ -742,6 +768,7 @@ const SPECIMENS: readonly Specimen[] = [
     id: "virtual-list/default",
     part: "VirtualList",
     state: "default",
+    focus: "not yet",
     render: () => {
       const boxRef = useRef<HTMLDivElement>(null);
       return (
@@ -799,12 +826,12 @@ function PartsApp() {
       ) : null}
       <main class="parts-stage">
         {shown.map(s => (
-          <section key={s.id} id={s.id} class="parts-block" data-part={s.part} data-state={s.state}>
+          <section key={s.id} id={s.id} class="parts-block" data-part={s.part} data-state={s.state} data-focus={s.focus}>
             <div class="parts-block-head">
               <a class="parts-block-link" href={`#${s.id}`}>
                 {s.part} / {s.state}
               </a>
-              <span class="parts-block-meta">#{s.id}</span>
+              <span class="parts-block-meta">#{s.id} · Focus: {s.focus}</span>
             </div>
             {s.render(isolated)}
           </section>

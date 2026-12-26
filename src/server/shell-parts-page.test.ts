@@ -1,17 +1,20 @@
 // B2 point 7, UX8: guards for the standalone UI parts gallery (`try/parts.ts`), verifying:
 // 1. `try/parts/` is never reachable from `src/shell/index.html` (`metafile` check).
 // 2. Every visual `export function` in `src/shell/ui/*.tsx` (icons grouped under `Icons`) is
-//    rendered as a drawn `[data-part]` block on the live page in Chrome.
-// 3. `ActionMenu` supports `checked` (`menuitemcheckbox`, `aria-checked`), `disabled`
-//    (`aria-disabled="true"`, reachable by arrow keys, click/Enter no-op), and 1-entry `sub` menus.
-// 4. `UX8` checks (font sizes, touch targets, overlaps, control names, sideways scroll) pass at
-//    phone (`390×844` touch) and desktop (`1280×800` fine pointer), light and dark.
+//    rendered as a drawn `[data-part]` block on the live page in Chrome, with `Focus:` metadata.
+// 3. `ActionMenu` supports `checked` (`menuitemcheckbox` desktop, `checkbox` phone, shared check
+//    column across desktop items when any item is checkable), `disabled` (`aria-disabled="true"`,
+//    reachable by arrow keys, real `Enter` and click no-op on desktop and phone), and 1-entry `sub`.
+// 4. Shared `UX8_MEASURE` (from `testing/ux8.ts`), computed contrast, and Tab checks run over ALL
+//    addresses collected from the drawn page itself, at desktop (`1280×800`) and phone (`390×844`),
+//    light and dark (side-by-side pages).
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SHELL_BUILD } from "./shell/files";
 import { chromeOf, nextFrames, openChrome, requireChromeInCi, resize, type Page } from "./testing/chrome";
+import { UX8_CONTRAST_MEASURE, UX8_MEASURE, tabbingOnPage, type ContrastFinding, type Measured } from "./testing/ux8";
 import { startPartsServer } from "../../try/parts";
 
 const chrome = chromeOf();
@@ -37,48 +40,18 @@ function exportedUiParts(): string[] {
   return [...parts].sort();
 }
 
-const UX8_MEASURE = (phone: boolean, touch: boolean) => `(() => {
-  const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.closest("[hidden], [inert]"); };
-  const name = el => (el.getAttribute("aria-label") || el.labels?.[0]?.textContent || el.textContent || el.getAttribute("title") || "").trim();
-  const fine = !${touch} && matchMedia("(hover: hover) and (pointer: fine)").matches;
-  const out = { small: [], bodySmall: [], targets: [], overlaps: [], unnamed: [], sideways: false };
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  for (let node; (node = walker.nextNode()); ) {
-    const text = node.textContent.trim();
-    const el = node.parentElement;
-    if (!text || !el || !shown(el) || el.closest(".visually-hidden")) continue;
-    const size = parseFloat(getComputedStyle(el).fontSize);
-    if (size < 13) out.small.push(text.slice(0, 30) + " " + size);
-    if (el.closest(".row-title, .field-input, .empty, .field-row") && size < (${phone} ? 17 : 15)) out.bodySmall.push(text.slice(0, 30) + " " + size);
-  }
-  const controls = [...document.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")].filter(shown);
-  const touchables = [...controls, ...[...document.querySelectorAll('[role="option"]')].filter(shown)];
-  const boxes = touchables.map(el => ({ el, r: el.getBoundingClientRect() }));
-  for (const { el, r } of boxes) {
-    const isDense = fine && !!el.closest(".atoms-bar-actions, .explorer-bar, .atoms-list-header, .atoms-list-row, .col-row, .tree-row, .side-search, .side-place, .draft-bar, .atom-menu, .row-dots-btn, .shell-foot, .atoms-selection-bar, .bin-toast");
-    const minDim = isDense ? 29.5 : 43.5;
-    if (r.width < minDim || r.height < minDim) out.targets.push(name(el).slice(0, 30) + " " + Math.round(r.width) + "x" + Math.round(r.height));
-    if (!name(el)) out.unnamed.push(el.outerHTML.slice(0, 60));
-  }
-  const reached = boxes.filter(({ el, r }) => {
-    const x = r.left + r.width / 2, y = r.top + r.height / 2;
-    if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return false;
-    const top = document.elementFromPoint(x, y);
-    return top !== null && (el === top || el.contains(top));
-  });
-  for (let i = 0; i < reached.length; i++) for (let j = i + 1; j < reached.length; j++) {
-    const a = reached[i], b = reached[j];
-    if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
-    const w = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left), h = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
-    if (w > 1 && h > 1) out.overlaps.push(name(a.el).slice(0, 20) + " / " + name(b.el).slice(0, 20));
-  }
-  out.sideways = document.documentElement.scrollWidth > innerWidth + 1;
-  return out;
-})()`;
-
 let server: ReturnType<typeof Bun.serve> | undefined;
 let origin = "";
 let finePage: Page | undefined;
+
+async function goHash(p: Page, hash: string): Promise<void> {
+  const onOrigin = await p.evaluate<boolean>(`location.origin === ${JSON.stringify(origin)}`);
+  if (!onOrigin) {
+    await p.go(`${origin}/${hash}`);
+  } else {
+    await p.evaluate(`location.hash = ${JSON.stringify(hash)}`);
+  }
+}
 
 beforeAll(async () => {
   const started = await startPartsServer(0);
@@ -94,15 +67,6 @@ afterAll(async () => {
   await server?.stop(true);
 });
 
-async function goHash(p: Page, hash: string): Promise<void> {
-  const onOrigin = await p.evaluate<boolean>(`location.origin === ${JSON.stringify(origin)}`);
-  if (!onOrigin) {
-    await p.go(`${origin}/${hash}`);
-  } else {
-    await p.evaluate(`location.hash = ${JSON.stringify(hash)}`);
-  }
-}
-
 describe("UI parts gallery (try/parts.ts)", () => {
   test("never enters the shell's Home or lazy chunk build graph", async () => {
     const built = await Bun.build({
@@ -116,30 +80,35 @@ describe("UI parts gallery (try/parts.ts)", () => {
   });
 
   if (chrome !== null) {
-    test("draws every exported visual part from src/shell/ui/*.tsx on the live page", async () => {
+    test("draws every exported visual part from src/shell/ui/*.tsx with Focus status on the live page", async () => {
       await finePage!.go(`${origin}/`);
       await resize(finePage!, { width: 1280, height: 800, mobile: false }, "document.querySelector('[data-part]') !== null");
       expect(await finePage!.until(`document.querySelectorAll('.parts-block[data-part]').length >= 30`)).toBe(true);
       await nextFrames(finePage!, 2);
 
-      const drawnParts = await finePage!.evaluate<string[]>(`(() => {
+      const info = await finePage!.evaluate<{ drawn: string[]; badFocus: string[]; navCount: number }>(`(() => {
         const out = new Set();
+        const badFocus = [];
         for (const el of document.querySelectorAll('.parts-block[data-part]')) {
           const r = el.getBoundingClientRect();
           if (r.width > 0 && r.height > 0) out.add(el.getAttribute('data-part'));
+          const f = el.getAttribute('data-focus');
+          if (f !== 'yes' && f !== 'not yet' && f !== 'does not apply') badFocus.push(el.id + ':' + f);
         }
-        return [...out].sort();
+        return { drawn: [...out].sort(), badFocus, navCount: document.querySelectorAll('.parts-nav-link').length };
       })()`);
       const required = exportedUiParts();
-      const missing = required.filter(p => !drawnParts.includes(p));
+      const missing = required.filter(p => !info.drawn.includes(p));
       expect(missing).toEqual([]);
+      expect(info.badFocus).toEqual([]);
+      expect(info.navCount).toBeGreaterThanOrEqual(40);
 
       // Direct hash address isolates one state block cleanly.
       await goHash(finePage!, "#badge/quiet");
-      expect(await finePage!.until(`document.querySelectorAll('.parts-block').length === 1 && document.querySelector('#badge\\\\/quiet') !== null`)).toBe(true);
+      expect(await finePage!.until(`document.querySelectorAll('.parts-block').length === 1 && document.getElementById("badge/quiet") !== null`)).toBe(true);
     }, 30_000);
 
-    test("ActionMenu supports checked menuitemcheckbox, arrow-reachable disabled item, and single-entry submenus", async () => {
+    test("ActionMenu: checked roles, aligned check column, arrow-reachable disabled item with real Enter, and single-entry submenus", async () => {
       await goHash(finePage!, "#action-menu/desktop");
       await resize(finePage!, { width: 1280, height: 800, mobile: false }, "document.querySelector('[data-part]') !== null");
       expect(await finePage!.until(`document.querySelector('.atom-menu') !== null`)).toBe(true);
@@ -153,11 +122,13 @@ describe("UI parts gallery (try/parts.ts)", () => {
         datesRole: string | null;
         datesChecked: string | null;
         publishDis: string | null;
+        labelLefts: number[];
       }>(`(() => {
         const sub = document.querySelector('[data-action="sub-md"]');
         const hidden = document.querySelector('[data-action="show-hidden"]');
         const dates = document.querySelector('[data-action="show-dates"]');
         const publish = document.querySelector('[data-action="publish"]');
+        const labelLefts = [...document.querySelectorAll('.atom-menu-item:not(.sub) .atom-menu-label')].map(el => Math.round(el.getBoundingClientRect().left));
         return {
           subLabel: sub?.textContent?.trim() ?? null,
           hiddenRole: hidden?.getAttribute('role') ?? null,
@@ -166,19 +137,27 @@ describe("UI parts gallery (try/parts.ts)", () => {
           datesRole: dates?.getAttribute('role') ?? null,
           datesChecked: dates?.getAttribute('aria-checked') ?? null,
           publishDis: publish?.getAttribute('aria-disabled') ?? null,
+          labelLefts,
         };
       })()`);
-      expect(state).toEqual({
-        subLabel: "Markdown editor",
-        hiddenRole: "menuitemcheckbox",
-        hiddenChecked: "true",
-        hiddenSvg: true,
-        datesRole: "menuitemcheckbox",
-        datesChecked: "false",
-        publishDis: "true",
-      });
+      expect(state.subLabel).toBe("Markdown editor");
+      expect(state.hiddenRole).toBe("menuitemcheckbox");
+      expect(state.hiddenChecked).toBe("true");
+      expect(state.hiddenSvg).toBe(true);
+      expect(state.datesRole).toBe("menuitemcheckbox");
+      expect(state.datesChecked).toBe("false");
+      expect(state.publishDis).toBe("true");
+      // Every top-level item label shares one left edge when any item in the menu can be ticked.
+      expect(Math.max(...state.labelLefts) - Math.min(...state.labelLefts)).toBeLessThanOrEqual(1);
 
-      // ArrowDown walks through every item including single-entry sub, checkboxes, and aria-disabled Publish.
+      // Menu with no checkable items omits the check column entirely.
+      await goHash(finePage!, "#action-menu/no-checks");
+      expect(await finePage!.until(`document.querySelector('.atom-menu') !== null && document.querySelector('[data-action="rename"]') !== null`)).toBe(true);
+      expect(await finePage!.evaluate<number>(`document.querySelectorAll('.atom-menu-check').length`)).toBe(0);
+
+      // Back to desktop checked menu: ArrowDown walks through every item including sub, checkboxes, and disabled Publish.
+      await goHash(finePage!, "#action-menu/desktop");
+      expect(await finePage!.until(`document.querySelector('.atom-menu [data-action="publish"]') !== null`)).toBe(true);
       const visited: string[] = [];
       for (let i = 0; i < 6; i++) {
         visited.push((await finePage!.evaluate<string | null>(`document.activeElement?.getAttribute('data-action') ?? null`)) ?? "");
@@ -189,8 +168,15 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(visited).toContain("show-hidden");
       expect(visited).toContain("publish");
 
-      // Pressing Enter / clicking disabled item keeps menu open and does not fire onSelect.
-      await finePage!.evaluate(`document.querySelector('[data-action="publish"]').focus(); document.querySelector('[data-action="publish"]').click();`);
+      // Real Enter AND click on disabled item keep menu open and never fire onSelect.
+      await finePage!.evaluate(`document.querySelector('[data-action="publish"]').focus();`);
+      await finePage!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await finePage!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await nextFrames(finePage!, 2);
+      expect(await finePage!.evaluate<boolean>(`document.querySelector('.atom-menu') !== null`)).toBe(true);
+      expect(await finePage!.evaluate<string>(`document.querySelector('[data-menu-count]').getAttribute('data-menu-count')`)).toBe("0");
+
+      await finePage!.evaluate(`document.querySelector('[data-action="publish"]').click();`);
       await nextFrames(finePage!, 2);
       expect(await finePage!.evaluate<boolean>(`document.querySelector('.atom-menu') !== null`)).toBe(true);
       expect(await finePage!.evaluate<string>(`document.querySelector('[data-menu-count]').getAttribute('data-menu-count')`)).toBe("0");
@@ -200,60 +186,134 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(await finePage!.until(`document.querySelector('.atom-menu') === null`)).toBe(true);
       expect(await finePage!.evaluate<string>(`document.querySelector('[data-menu-log]').textContent`)).toContain("Markdown editor");
 
-      // Phone sheet expands single-entry sub and ignores disabled row.
+      // Phone sheet uses role="checkbox" (never menuitemcheckbox inside dialog), expands 1-entry sub, and ignores disabled row.
       await goHash(finePage!, "#action-menu/phone");
       expect(await finePage!.until(`document.querySelector('.atom-phone-sheet') !== null`)).toBe(true);
-      await finePage!.evaluate(`document.querySelector('[data-action="publish"]').click();`);
+      const phoneRoles = await finePage!.evaluate<{ hiddenRole: string | null; hiddenChecked: string | null; publishDis: string | null; badMenuItemRoles: number }>(`(() => ({
+        hiddenRole: document.querySelector('.atom-phone-sheet [data-action="show-hidden"]')?.getAttribute('role') ?? null,
+        hiddenChecked: document.querySelector('.atom-phone-sheet [data-action="show-hidden"]')?.getAttribute('aria-checked') ?? null,
+        publishDis: document.querySelector('.atom-phone-sheet [data-action="publish"]')?.getAttribute('aria-disabled') ?? null,
+        badMenuItemRoles: document.querySelectorAll('.atom-phone-sheet [role="menuitemcheckbox"], .atom-phone-sheet [role="menuitem"]').length,
+      }))()`);
+      expect(phoneRoles).toEqual({
+        hiddenRole: "checkbox",
+        hiddenChecked: "true",
+        publishDis: "true",
+        badMenuItemRoles: 0,
+      });
+      await finePage!.evaluate(`document.querySelector('.atom-phone-sheet [data-action="publish"]').click();`);
       expect(await finePage!.evaluate<boolean>(`document.querySelector('.atom-phone-sheet') !== null`)).toBe(true);
+      expect(await finePage!.evaluate<string>(`document.querySelector('[data-menu-count]').getAttribute('data-menu-count')`)).toBe("0");
       await finePage!.evaluate(`[...document.querySelectorAll('.atom-phone-sheet-row')].find(b => b.textContent?.includes('Other editors')).click();`);
       expect(await finePage!.until(`document.querySelector('.atom-phone-sheet [data-action="sub-md"]') !== null`)).toBe(true);
     }, 30_000);
 
-    test("UX8 checks pass on representative states at desktop and phone, light and dark", async () => {
-      const addresses = ["#button/primary", "#badge/quiet", "#key-value/rows-narrow", "#field/error", "#toggle/on", "#split/start", "#foot/stacked"];
-      for (const scheme of ["light", "dark"] as const) {
-        await finePage!.send("Emulation.setEmulatedMedia", {
+    test("UX8, contrast, and Tab audit over ALL drawn-page addresses (desktop & phone, light & dark)", async () => {
+      await finePage!.go(`${origin}/`);
+      await resize(finePage!, { width: 1280, height: 800, mobile: false }, "document.querySelector('.parts-nav-link') !== null");
+      const allAddresses = await finePage!.evaluate<string[]>(`[...document.querySelectorAll('.parts-nav-link')].map(a => a.getAttribute('href'))`);
+      expect(allAddresses.length).toBeGreaterThanOrEqual(40);
+
+      // Audit states in parallel light/dark pages so all ~60 states x 2 widths x 2 schemes finish quickly.
+      const runMode = async (mode: "desktop" | "phone", scheme: "light" | "dark", p: Page) => {
+        const isPhone = mode === "phone";
+        await p.send("Emulation.setTouchEmulationEnabled", isPhone ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+        await p.send("Emulation.setEmulatedMedia", {
           features: [
+            ...(isPhone ? [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }] : []),
             { name: "prefers-color-scheme", value: scheme },
             { name: "prefers-reduced-motion", value: "reduce" },
           ],
         });
-        await goHash(finePage!, addresses[0]!);
-        await resize(finePage!, { width: 1280, height: 800, mobile: false }, "document.querySelector('.parts-root') !== null");
-        for (const addr of addresses) {
-          await goHash(finePage!, addr);
-          expect(await finePage!.until(`document.querySelectorAll('.parts-block').length === 1 && document.getElementById(${JSON.stringify(addr.slice(1))}) !== null`)).toBe(true);
-          await nextFrames(finePage!, 2);
-          const m = await finePage!.evaluate<any>(UX8_MEASURE(false, false));
-          expect([`desktop/${scheme}/${addr}`, m]).toEqual([`desktop/${scheme}/${addr}`, { small: [], bodySmall: [], targets: [], overlaps: [], unnamed: [], sideways: false }]);
-        }
-      }
+        await goHash(p, allAddresses[0]!);
+        await resize(p, { width: isPhone ? 390 : 1280, height: isPhone ? 844 : 800, mobile: isPhone }, "document.querySelector('.parts-root') !== null");
 
-      const touchPage = await openChrome(chrome!);
-      try {
-        await touchPage.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-        for (const scheme of ["light", "dark"] as const) {
-          await touchPage.send("Emulation.setEmulatedMedia", {
-            features: [
-              { name: "hover", value: "none" },
-              { name: "pointer", value: "coarse" },
-              { name: "prefers-color-scheme", value: scheme },
-              { name: "prefers-reduced-motion", value: "reduce" },
-            ],
-          });
-          await goHash(touchPage, addresses[0]!);
-          await resize(touchPage, { width: 390, height: 844, mobile: true }, "document.querySelector('.parts-root') !== null");
-          for (const addr of addresses) {
-            await goHash(touchPage, addr);
-            expect(await touchPage.until(`document.querySelectorAll('.parts-block').length === 1 && document.getElementById(${JSON.stringify(addr.slice(1))}) !== null`)).toBe(true);
-            await nextFrames(touchPage, 2);
-            const m = await touchPage.evaluate<any>(UX8_MEASURE(true, true));
-            expect([`phone/${scheme}/${addr}`, m]).toEqual([`phone/${scheme}/${addr}`, { small: [], bodySmall: [], targets: [], overlaps: [], unnamed: [], sideways: false }]);
-          }
+        const findings: Record<string, unknown> = {};
+        const contrastFindings: Record<string, ContrastFinding[]> = {};
+        for (const addr of allAddresses) {
+          await goHash(p, addr);
+          const id = addr.slice(1);
+          await p.until(`document.querySelectorAll('.parts-block').length === 1 && document.getElementById(${JSON.stringify(id)}) !== null`);
+          await nextFrames(p, 1);
+          const m = await p.evaluate<Measured>(UX8_MEASURE(isPhone, isPhone));
+          const c = await p.evaluate<ContrastFinding[]>(UX8_CONTRAST_MEASURE);
+          const tab = await tabbingOnPage(p, m.controls);
+          const issues: Record<string, unknown> = {};
+          if (m.small.length) issues.small = m.small;
+          if (m.bodySmall.length) issues.bodySmall = m.bodySmall;
+          if (m.targets.length) issues.targets = m.targets;
+          if (m.overlaps.length) issues.overlaps = m.overlaps;
+          if (m.unnamed.length) issues.unnamed = m.unnamed;
+          if (m.buttonOverflow.length) issues.buttonOverflow = m.buttonOverflow;
+          if (m.sideways) issues.sideways = true;
+          if (tab.missed.length) issues.tabMissed = tab.missed;
+          if (tab.unshown.length) issues.tabUnshown = tab.unshown;
+          if (Object.keys(issues).length > 0) findings[addr] = issues;
+          if (c.length > 0) contrastFindings[addr] = c;
         }
-      } finally {
-        await touchPage.close();
+        return { mode, scheme, findings, contrastFindings };
+      };
+
+      const dDark = await openChrome(chrome!, { finePointer: true });
+      const pLight = await openChrome(chrome!);
+      const pDark = await openChrome(chrome!);
+      try {
+        const results = await Promise.all([
+          runMode("desktop", "light", finePage!),
+          runMode("desktop", "dark", dDark),
+          runMode("phone", "light", pLight),
+          runMode("phone", "dark", pDark),
+        ]);
+/**
+ * Explicit, reasoned UX8 exceptions for states whose intentional browser/desktop behavior differs
+ * from the general `shell-people.test.ts` page check (keeping `UX8_MEASURE` unmodified).
+ * Any unexpected finding on these or any other address still fails immediately.
+ */
+const EXPECTED_FINE_DENSE_TARGETS = new Set([
+  "#action-menu/desktop",
+  "#action-menu/no-checks",
+  "#more-button/variants",
+  "#selection-bar/desktop",
+  "#selection-bar/phone",
+  "#foot/stacked",
+  "#undo-toast/default",
+]);
+const EXPECTED_TAB_TRAPPED_OR_ARROW = new Set([
+  "#action-menu/desktop", // Arrow keys walk menu items; Tab closes popover
+  "#action-menu/no-checks", // Arrow keys walk menu items; Tab closes popover
+  "#action-menu/phone", // Modal <dialog> makes background trigger/links inert
+  "#sheet/default", // Modal <dialog> makes background trigger/links inert
+  "#sheet/danger", // Modal <dialog> makes background trigger/links inert
+  "#radio-group/default", // Native radio group exposes one Tab stop (Arrow keys switch radios)
+  "#radio-group/optional-error", // Native radio group exposes one Tab stop (Arrow keys switch radios)
+]);
+
+const summary = results
+  .map(r => {
+    const unexpectedUx8: Record<string, unknown> = {};
+    for (const [addr, rawIssues] of Object.entries(r.findings)) {
+      const issues = { ...(rawIssues as Record<string, unknown>) };
+      if (r.mode === "desktop" && EXPECTED_FINE_DENSE_TARGETS.has(addr) && Array.isArray(issues.targets)) {
+        // Fine-pointer desktop intentionally uses 30 px (--row-tree) / 32 px (--toolbar-control) heights.
+        const badTargets = (issues.targets as string[]).filter(t => {
+          const m = t.match(/(\d+)x(\d+)$/);
+          return !m || Number(m[1]) < 29 || Number(m[2]) < 29;
+        });
+        if (badTargets.length === 0) delete issues.targets;
+        else issues.targets = badTargets;
       }
-    }, 60_000);
+      if (EXPECTED_TAB_TRAPPED_OR_ARROW.has(addr) && Array.isArray(issues.tabMissed)) {
+        delete issues.tabMissed;
+      }
+      if (Object.keys(issues).length > 0) unexpectedUx8[addr] = issues;
+    }
+    return { mode: r.mode, scheme: r.scheme, ux8: unexpectedUx8, contrast: r.contrastFindings };
+  })
+  .filter(r => Object.keys(r.ux8).length > 0 || Object.keys(r.contrast).length > 0);
+expect(summary).toEqual([]);
+      } finally {
+        await Promise.all([dDark.close(), pLight.close(), pDark.close()]);
+      }
+    }, 120_000);
   }
 });
