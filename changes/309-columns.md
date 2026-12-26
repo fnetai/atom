@@ -1,0 +1,3 @@
+- With a mouse or trackpad, you can now make each column wider or narrower in Columns view: drag a column's right edge, or select it and use the arrow keys (`Home` and `End` go to the narrowest and widest allowed sizes). Double-click a column's edge (or press Enter) to fit the longest name, and again to go back to the usual width.
+- Your browser remembers the widths of the first eight columns. When no column is resized, Columns keeps its whole-column layout; resizing a column keeps the Inspector panel in view and lets you widen columns up to the room Inspector leaves.
+- Closing or reopening Inspector keeps your open columns and scroll positions in place.

@@ -144,7 +144,7 @@ html:has(.shell.wide) {
   .main [data-pane]:not([data-print]) {
     display: none;
   }
-  .shell.wide .columns > [data-pane]:last-child {
+  .shell.wide .columns > [data-pane].last {
     display: block;
   }
   .shell.wide .main,

@@ -380,6 +380,7 @@ export function Pane({
   as = "div",
   class: name,
   paneRef,
+  style,
   children,
 }: {
   id: string;
@@ -391,6 +392,7 @@ export function Pane({
   as?: "div" | "aside" | "section";
   class?: string;
   paneRef?: RefObject<HTMLDivElement | null>;
+  style?: Record<string, string>;
   children: ComponentChildren;
 }) {
   const own = useRef<HTMLDivElement | null>(null);
@@ -411,7 +413,7 @@ export function Pane({
   }, []);
   const Tag = as;
   return (
-    <Tag id={domId} class={name === undefined ? "pane" : `pane ${name}`} ref={ref} role={as === "div" ? "region" : undefined} aria-label={label} data-pane={id} data-main={main ? "" : undefined} data-print={print ? "" : undefined}>
+    <Tag id={domId} class={name === undefined ? "pane" : `pane ${name}`} ref={ref} style={style} role={as === "div" ? "region" : undefined} aria-label={label} data-pane={id} data-main={main ? "" : undefined} data-print={print ? "" : undefined}>
       {children}
     </Tag>
   );

@@ -593,26 +593,32 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       ],
     });
     await page!.evaluate(`document.querySelector('.split-handle[data-split-name="tree"]').focus()`);
-    const animResult = await page!.evaluate<{ sawAnimating: boolean; frames: number; maxDiffL: number; maxDiffW: number }>(`(async () => {
+    const animResult = await page!.evaluate<{ sawAnimating: boolean; frames: number; maxDiffL: number; maxDiffW: number; boxLefts: number[] }>(`(async () => {
       const h = document.querySelector('.split-handle[data-split-name="tree"]');
       h.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       let sawAnimating = false;
       let maxDiffL = 0;
       let maxDiffW = 0;
+      const boxLefts = [];
       for (let i = 0; i < 12; i++) {
         // Sample after rAF + ResizeObserver flush so both animation sync and ResizeObserver have run for this frame.
         await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
         if (document.querySelector('.split-pane.split-animating')) sawAnimating = true;
         const b = document.querySelector('.app-frame-box')?.getBoundingClientRect();
         const f = document.querySelector('iframe.app-frame')?.getBoundingClientRect();
+        if (b) boxLefts.push(b.left);
         if (b && f) {
           maxDiffL = Math.max(maxDiffL, Math.abs(b.left - f.left));
           maxDiffW = Math.max(maxDiffW, Math.abs(b.width - f.width));
         }
       }
-      return { sawAnimating, frames: 12, maxDiffL, maxDiffW };
+      return { sawAnimating, frames: 12, maxDiffL, maxDiffW, boxLefts };
     })()`);
     expect(animResult.sawAnimating).toBe(true);
+    expect(animResult.boxLefts.length).toBeGreaterThan(1);
+    const minBoxL = Math.min(...animResult.boxLefts);
+    const maxBoxL = Math.max(...animResult.boxLefts);
+    expect(maxBoxL - minBoxL, `expected .app-frame-box to move during animated fit, got lefts=${animResult.boxLefts.map(n => Math.round(n)).join(",")}`).toBeGreaterThan(20);
     expect(animResult.maxDiffL).toBeLessThanOrEqual(1);
     expect(animResult.maxDiffW).toBeLessThanOrEqual(1);
     await page!.send("Emulation.setEmulatedMedia", {
@@ -841,23 +847,30 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     expect(await page!.until(`document.querySelector('iframe.app-frame') !== null`)).toBe(true);
     await nextFrames(page!, 2);
 
-    // Non-draft tree row's "…" button is absolute, lies over the end of .tree-name, and carries a linear-gradient fade ::before.
-    const dotsGeo = await page!.evaluate<{ pos: string; dotsLeft: number; nameRight: number; hasDraft: boolean; fadeBg: string }>(`(() => {
+    // Non-draft tree row's "…" button is absolute, lies over the end of .tree-name, and carries a rendered linear-gradient fade ::before.
+    const dotsGeo = await page!.evaluate<{ pos: string; dotsLeft: number; nameRight: number; hasDraft: boolean; fadeBg: string; fadeDisplay: string; fadeContent: string; fadeVisibility: string }>(`(() => {
       const row = [...document.querySelectorAll('.tree-row')].find(r => !r.classList.contains('tree-bin-row') && !r.querySelector('.tree-draft') && r.querySelector('.row-dots-btn'));
       const btn = row.querySelector('.row-dots-btn');
       const dots = btn.getBoundingClientRect();
       const name = row.querySelector('.tree-name').getBoundingClientRect();
+      const before = getComputedStyle(btn, '::before');
       return {
         pos: getComputedStyle(btn).position,
         dotsLeft: dots.left,
         nameRight: name.right,
         hasDraft: Boolean(row.querySelector('.tree-draft')),
-        fadeBg: getComputedStyle(btn, '::before').backgroundImage,
+        fadeBg: before.backgroundImage,
+        fadeDisplay: before.display,
+        fadeContent: before.content,
+        fadeVisibility: before.visibility,
       };
     })()`);
     expect(dotsGeo.hasDraft).toBe(false);
     expect(dotsGeo.pos).toBe("absolute");
     expect(dotsGeo.dotsLeft).toBeLessThan(dotsGeo.nameRight + 1);
+    expect(dotsGeo.fadeDisplay).not.toBe("none");
+    expect(dotsGeo.fadeContent).not.toBe("none");
+    expect(dotsGeo.fadeVisibility).not.toBe("hidden");
     expect(dotsGeo.fadeBg).toContain("linear-gradient");
 
     // Narrow About (15 rem = 240 px) stacks label above value for every KeyValue row.

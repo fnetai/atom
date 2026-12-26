@@ -63,6 +63,8 @@ export interface SplitHandleProps {
   nameSelector?: string;
   /** Optional extra trailing room (in px) reserved beyond a row's measured chrome during auto-fit. */
   measureExtra?: (row: HTMLElement, rootPx: number, measureText: (el: HTMLElement) => number) => number;
+  /** Optional class added to the separator element. */
+  class?: string;
   /** Roving tabIndex override. */
   tabIndex?: number;
   /** Optional callback when handle receives focus. */
@@ -83,6 +85,7 @@ export function SplitHandle({
   measureSelector,
   nameSelector,
   measureExtra,
+  class: className,
   tabIndex = 0,
   onFocus,
 }: SplitHandleProps) {
@@ -352,7 +355,7 @@ export function SplitHandle({
   return (
     <div
       ref={handleRef}
-      class="split-handle"
+      class={className ? `split-handle ${className}` : "split-handle"}
       role="separator"
       aria-orientation="vertical"
       aria-label={label}

@@ -376,12 +376,14 @@
 
 /* ---- Columns view ---- */
 .atoms-columns {
+  container-type: inline-size;
   flex: 1;
   display: flex;
   min-height: 0;
   background: var(--pane);
 }
 .columns {
+  --col-max: max(var(--pane-min), calc(100cqi - var(--inspector-width)));
   flex: 0 1 auto;
   max-width: max(var(--column-width), calc(100% - var(--inspector-width)));
   max-width: max(var(--column-width), round(down, calc(100% - var(--inspector-width)), var(--column-width)));
@@ -393,12 +395,16 @@
   background: var(--pane);
   scroll-snap-type: x proximity;
 }
+.columns:has(> .column[style*="--split-w"]) {
+  max-width: max(var(--column-width), calc(100% - var(--inspector-width)));
+}
 .columns.full {
+  --col-max: max(var(--pane-min), 100cqi);
   flex: 1 1 auto;
   max-width: 100%;
 }
 .column {
-  flex: 0 0 var(--column-width);
+  flex: 0 0 clamp(var(--pane-min), var(--split-w, var(--column-width)), var(--col-max));
   display: flex;
   flex-direction: column;
   border-right: var(--hairline) solid var(--line);
@@ -409,12 +415,22 @@
   scroll-snap-align: start;
   scroll-padding-bottom: calc(var(--space-2) + var(--foot-height, 0rem));
 }
-.column:last-child {
+.column:last-child,
+.column.last {
   border-right: 0;
+}
+.columns > .split-handle.last::before {
+  inset-inline-start: calc(-1 * var(--space-2));
+}
+.columns > .split-handle.last::after {
+  inset-inline-start: -0.125rem;
 }
 .column.whole {
   flex: 1;
   display: flex;
+}
+.column.split-animating {
+  transition: flex-basis var(--quick) var(--ease), width var(--quick) var(--ease);
 }
 .col-list,
 .col-vlist {

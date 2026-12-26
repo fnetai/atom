@@ -3,6 +3,7 @@
 // preview/information pane offering Open and Read in Explorer (Space).
 
 import { batch } from "@preact/signals";
+import type { RefObject } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { again, go } from "../address";
 import {
@@ -53,6 +54,7 @@ import {
 import { MoreButton } from "../ui/action-menu";
 import { AtomKindIcon, BinIcon } from "../ui/icons";
 import { finePointer } from "../ui/layout";
+import { SplitHandle, readPaneWidth } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";
 import { UpdateSheet, useSystemUpdate } from "../update-data";
 import { said } from "../words";
@@ -91,6 +93,33 @@ function chooseInColumn(depth: number, atom: AtomSeen, parentPath: readonly Atom
 }
 
 let pendingFocusColumnId: string | null = null;
+
+function adjacentColumn(el: Element | null, dir: "prev" | "next"): HTMLElement | null {
+  let cur = dir === "prev" ? el?.previousElementSibling : el?.nextElementSibling;
+  while (cur !== null && cur !== undefined) {
+    if (cur.classList.contains("column")) return cur as HTMLElement;
+    cur = dir === "prev" ? cur.previousElementSibling : cur.nextElementSibling;
+  }
+  return null;
+}
+
+function useColumnPaneStyle(
+  colRef: RefObject<HTMLDivElement | null>,
+  colName: string | undefined,
+): Record<string, string> | undefined {
+  const prevNameRef = useRef<string | undefined>(colName);
+  const mountedRef = useRef(false);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    prevNameRef.current = colName;
+  }, [colName]);
+  if (mountedRef.current && prevNameRef.current === colName && colRef.current !== null) {
+    const cur = colRef.current.style.getPropertyValue("--split-w");
+    return cur ? { "--split-w": cur } : undefined;
+  }
+  const stored = readPaneWidth(colName);
+  return stored !== null ? { "--split-w": `${stored}rem` } : undefined;
+}
 
 function ColumnKeyNav(
   event: KeyboardEvent,
@@ -160,7 +189,7 @@ function ColumnKeyNav(
   if (event.key === prevKey) {
     event.preventDefault();
     const col = container.closest<HTMLElement>(".column");
-    const prevCol = col?.previousElementSibling as HTMLElement | null;
+    const prevCol = adjacentColumn(col, "prev");
     const target =
       prevCol?.querySelector<HTMLElement>(".col-row.selected, .col-row.ancestor") ??
       prevCol?.querySelector<HTMLElement>('[tabindex="0"]') ??
@@ -177,7 +206,7 @@ function ColumnKeyNav(
     event.preventDefault();
     if (isFolder(cur)) {
       const col = container.closest<HTMLElement>(".column");
-      const nextCol = col?.nextElementSibling as HTMLElement | null;
+      const nextCol = adjacentColumn(col, "next");
       const inWay = way.value[depth]?.id === cur.id;
       if (inWay && nextCol !== null) {
         const target =
@@ -320,8 +349,29 @@ function FirstLevelColumn({ chosen }: { chosen?: AtomSeen }) {
   );
 }
 
-function ProtectedColumn({ parent, app }: { parent: AtomSeen; app: ProtectedApp }) {
+function ProtectedColumn({
+  parent,
+  app,
+  colIdx,
+  isLastCol,
+  containerRef,
+  restMin,
+  dividerTabIndex,
+  onFocusCol,
+}: {
+  parent: AtomSeen;
+  app: ProtectedApp;
+  colIdx: number;
+  isLastCol: boolean;
+  containerRef: RefObject<HTMLDivElement | null>;
+  restMin?: string;
+  dividerTabIndex: number;
+  onFocusCol: () => void;
+}) {
   const colRef = useRef<HTMLDivElement>(null);
+  const colName = colIdx < 8 ? `column-${colIdx}` : undefined;
+  const domId = `atoms-col-${colIdx}`;
+  const colStyle = useColumnPaneStyle(colRef, colName);
   const { listed, loadMore } = useProtectedChildren(parent.id, app, colRef);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   useLayoutEffect(() => {
@@ -363,7 +413,7 @@ function ProtectedColumn({ parent, app }: { parent: AtomSeen; app: ProtectedApp 
       event.preventDefault();
     } else if (event.key === prevKey) {
       event.preventDefault();
-      const prevCol = colRef.current.previousElementSibling as HTMLElement | null;
+      const prevCol = adjacentColumn(colRef.current, "prev");
       const target =
         prevCol?.querySelector<HTMLElement>(".col-row.selected, .col-row.ancestor") ??
         prevCol?.querySelector<HTMLElement>('[tabindex="0"]') ??
@@ -375,18 +425,42 @@ function ProtectedColumn({ parent, app }: { parent: AtomSeen; app: ProtectedApp 
   };
 
   return (
-    <Pane id={`column:${parent.id}`} label={nameOf(parent)} class="column" paneRef={colRef}>
-      <div onKeyDown={onKeyDown}>
-        <ProtectedChildren
-          listed={listed}
-          label={nameOf(parent)}
-          whole={false}
-          showHeaderOpen={false}
-          tabIndexFor={id => (id === active ? 0 : -1)}
-          onMore={() => void loadMore()}
-        />
-      </div>
-    </Pane>
+    <>
+      <Pane
+        id={`column:${parent.id}`}
+        domId={domId}
+        label={nameOf(parent)}
+        print={isLastCol}
+        class={isLastCol ? "column last" : "column"}
+        paneRef={colRef}
+        style={colStyle}
+      >
+        <div onKeyDown={onKeyDown} onFocusIn={onFocusCol}>
+          <ProtectedChildren
+            listed={listed}
+            label={nameOf(parent)}
+            whole={false}
+            showHeaderOpen={false}
+            tabIndexFor={id => (id === active ? 0 : -1)}
+            onMore={() => void loadMore()}
+          />
+        </div>
+      </Pane>
+      <SplitHandle
+        name={colName}
+        side="start"
+        own="var(--column-width)"
+        min="var(--pane-min)"
+        restMin={restMin}
+        label={`Width of ${plainShown(nameOf(parent))}`}
+        controlsId={domId}
+        paneRef={colRef}
+        containerRef={containerRef}
+        class={isLastCol ? "last" : undefined}
+        tabIndex={dividerTabIndex}
+        onFocus={onFocusCol}
+      />
+    </>
   );
 }
 
@@ -396,14 +470,29 @@ function FolderColumn({
   parentPath,
   isLast,
   make,
+  colIdx,
+  isLastCol,
+  containerRef,
+  restMin,
+  dividerTabIndex,
+  onFocusCol,
 }: {
   parent: AtomSeen;
   depth: number;
   parentPath: readonly AtomSeen[];
   isLast: boolean;
   make?: () => void;
+  colIdx: number;
+  isLastCol: boolean;
+  containerRef: RefObject<HTMLDivElement | null>;
+  restMin?: string;
+  dividerTabIndex: number;
+  onFocusCol: () => void;
 }) {
   const paneRef = useRef<HTMLDivElement>(null);
+  const colName = colIdx < 8 ? `column-${colIdx}` : undefined;
+  const domId = `atoms-col-${colIdx}`;
+  const colStyle = useColumnPaneStyle(paneRef, colName);
   const order = atomsOrder.value;
   const orderSeq = orderChangeSeq.value;
   const resetOrderRef = useRef(orderSeq);
@@ -467,9 +556,19 @@ function FolderColumn({
     entry.next === null;
   const underUserDirs = parent.urn === "userdirs";
 
+  const colClass = whole ? "column whole last" : isLastCol ? "column last" : "column";
   return (
-    <Pane id={`column:${parent.id}`} label={nameOf(parent)} class={whole ? "column whole" : "column"} paneRef={paneRef}>
-      {entry === undefined || entry.loading || entry.loadingSort ? (
+    <>
+      <Pane
+        id={`column:${parent.id}`}
+        domId={domId}
+        label={nameOf(parent)}
+        print={isLastCol}
+        class={colClass}
+        paneRef={paneRef}
+        style={colStyle}
+      >
+        {entry === undefined || entry.loading || entry.loadingSort ? (
         <Waiting />
       ) : entry.failed !== null ? (
         notice.value?.tone === "failure" ? null : entry.failedRetryable ? (
@@ -526,6 +625,7 @@ function FolderColumn({
               <div
                 role="presentation"
                 class={`col-row-wrap${isSelected ? " selected" : isAncestor ? " ancestor" : ""}${menuOpen ? " menu-open" : ""}`}
+                onFocusIn={onFocusCol}
                 onContextMenu={ev => {
                   ev.preventDefault();
                   const rowEl = ev.currentTarget.querySelector<HTMLElement>(".col-row");
@@ -591,14 +691,37 @@ function FolderColumn({
           }}
         />
       )}
-    </Pane>
+      </Pane>
+      {whole ? null : (
+        <SplitHandle
+          name={colName}
+          side="start"
+          own="var(--column-width)"
+          min="var(--pane-min)"
+          restMin={restMin}
+          label={`Width of ${plainShown(nameOf(parent))}`}
+          controlsId={domId}
+          paneRef={paneRef}
+          containerRef={containerRef}
+          measureSelector=".col-row-wrap"
+          nameSelector=".col-row-name"
+          class={isLastCol ? "last" : undefined}
+          tabIndex={dividerTabIndex}
+          onFocus={onFocusCol}
+        />
+      )}
+    </>
   );
 }
 
 export function AtomsColumns() {
   const path = way.value;
   const top = mineOnly.value;
+  const atomsColumnsRef = useRef<HTMLDivElement>(null);
   const columnsRef = useRef<HTMLDivElement>(null);
+  const topColRef = useRef<HTMLDivElement>(null);
+  const [focusedColIdx, setFocusedColIdx] = useState<number | null>(null);
+  const topColStyle = useColumnPaneStyle(topColRef, top ? undefined : "column-0");
   const chosen = chosenAtom.value ?? path.at(-1) ?? null;
 
   // Keep the trailing column scrolled into view as the path grows deeper.
@@ -672,6 +795,128 @@ export function AtomsColumns() {
       ? lastFolderAtoms.filter(a => selSet.has(a.id)).map(a => ({ atom: a, path: [...folderPath, a] }))
       : [];
   useSelectionTargets(selSet.size >= 2 ? selectedTargets : null);
+
+  const visibleCols: Array<{ kind: "protected"; atom: AtomSeen; app: ProtectedApp; pathIdx: number } | { kind: "folder"; atom: AtomSeen; pathIdx: number }> = [];
+  for (let i = 0; i < path.length; i++) {
+    const atom = path[i]!;
+    const prev = i > 0 ? path[i - 1] : undefined;
+    const pApp = protectedAppOf(atom, prev);
+    if (pApp !== null) visibleCols.push({ kind: "protected", atom, app: pApp, pathIdx: i });
+    else if (!isProtectedFolder(atom, prev) && isFolder(atom)) visibleCols.push({ kind: "folder", atom, pathIdx: i });
+  }
+  const offset = top ? 0 : 1;
+  const totalCols = offset + visibleCols.length;
+  let activeDividerIdx = 0;
+  if (focusedColIdx !== null && focusedColIdx >= 0 && focusedColIdx < totalCols) {
+    activeDividerIdx = focusedColIdx;
+  } else if (chosen !== null) {
+    const wayMatch = visibleCols.findIndex(c => c.atom.id === chosen.id);
+    if (wayMatch >= 0) activeDividerIdx = offset + wayMatch;
+    else if (visibleCols.length > 0) activeDividerIdx = totalCols - 1;
+    else activeDividerIdx = 0;
+  }
+
+  const colRestMin = panelOpen ? "var(--inspector-width)" : undefined;
+  const columnsStrip = (
+    <div class={panelOpen ? "columns" : "columns full"} ref={columnsRef} tabIndex={-1} data-main="last">
+      {top ? null : (
+        <>
+          <Pane
+            id="column:top"
+            domId="atoms-col-0"
+            label="Atoms"
+            print={visibleCols.length === 0}
+            class={visibleCols.length === 0 ? "column last" : "column"}
+            paneRef={topColRef}
+            style={topColStyle}
+          >
+            <div onFocusIn={() => setFocusedColIdx(0)}>
+              <FirstLevelColumn chosen={path[0]} />
+            </div>
+          </Pane>
+          <SplitHandle
+            name="column-0"
+            side="start"
+            own="var(--column-width)"
+            min="var(--pane-min)"
+            restMin={colRestMin}
+            label="Width of Atoms"
+            controlsId="atoms-col-0"
+            paneRef={topColRef}
+            containerRef={atomsColumnsRef}
+            measureSelector=".col-row"
+            nameSelector=".col-row-name"
+            class={visibleCols.length === 0 ? "last" : undefined}
+            tabIndex={activeDividerIdx === 0 ? 0 : -1}
+            onFocus={() => setFocusedColIdx(0)}
+          />
+        </>
+      )}
+      {visibleCols.map((col, idx) => {
+        const colIdx = offset + idx;
+        const isLastCol = idx === visibleCols.length - 1;
+        if (col.kind === "protected") {
+          return (
+            <ProtectedColumn
+              key={col.atom.id}
+              parent={col.atom}
+              app={col.app}
+              colIdx={colIdx}
+              isLastCol={isLastCol}
+              containerRef={atomsColumnsRef}
+              restMin={colRestMin}
+              dividerTabIndex={activeDividerIdx === colIdx ? 0 : -1}
+              onFocusCol={() => setFocusedColIdx(colIdx)}
+            />
+          );
+        }
+        return (
+          <FolderColumn
+            key={col.atom.id}
+            parent={col.atom}
+            depth={col.pathIdx + 1}
+            parentPath={path.slice(0, col.pathIdx + 1)}
+            isLast={col.pathIdx === path.length - 1}
+            make={making.may ? making.open : undefined}
+            colIdx={colIdx}
+            isLastCol={isLastCol}
+            containerRef={atomsColumnsRef}
+            restMin={colRestMin}
+            dividerTabIndex={activeDividerIdx === colIdx ? 0 : -1}
+            onFocusCol={() => setFocusedColIdx(colIdx)}
+          />
+        );
+      })}
+    </div>
+  );
+
+  const inspectorEl = panelOpen ? (
+    <Pane id="inspector" domId="atoms-columns-inspector" as="aside" label="Inspector" print class="inspector-pane">
+      {chosen === null ? (
+        <Empty>Choose an atom to see it here.</Empty>
+      ) : (
+        <Inspector
+          key={chosen.id}
+          atom={chosen}
+          path={chosenPath}
+          preview={
+            !isFolder(chosen)
+              ? {
+                  parent: chosenParent,
+                  showSpaceHint: finePointer.value,
+                  onOpen: () => openAtom(chosen, chosenPath.slice(0, -1)),
+                  onReadInExplorer: () => {
+                    selectAtom(chosen, { parentPath: chosenPath.slice(0, -1) });
+                    switchAtomsView("explorer");
+                  },
+                }
+              : undefined
+          }
+        />
+      )}
+    </Pane>
+  ) : null;
+
   return (
     <>
       <AtomsBar
@@ -686,57 +931,9 @@ export function AtomsColumns() {
       <AtomsBanners />
       {anyTooMany ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
       {making.sheet}
-      <div class="atoms-columns" onFocusIn={noteAtomsContainerFocus} onPointerDown={noteAtomsRowPointerDown}>
-        <div class={panelOpen ? "columns" : "columns full"} ref={columnsRef} tabIndex={-1} data-main="last">
-          {top ? null : (
-            <Pane id="column:top" label="Atoms" class="column">
-              <FirstLevelColumn chosen={path[0]} />
-            </Pane>
-          )}
-          {path.map((atom, i) => {
-            const prev = i > 0 ? path[i - 1] : undefined;
-            const pApp = protectedAppOf(atom, prev);
-            if (pApp !== null) return <ProtectedColumn key={atom.id} parent={atom} app={pApp} />;
-            if (isProtectedFolder(atom, prev)) return null;
-            if (!isFolder(atom)) return null;
-            return (
-              <FolderColumn
-                key={atom.id}
-                parent={atom}
-                depth={i + 1}
-                parentPath={path.slice(0, i + 1)}
-                isLast={i === path.length - 1}
-                make={making.may ? making.open : undefined}
-              />
-            );
-          })}
-        </div>
-        {panelOpen ? (
-          <Pane id="inspector" as="aside" label="Inspector" print class="inspector-pane">
-            {chosen === null ? (
-              <Empty>Choose an atom to see it here.</Empty>
-            ) : (
-              <Inspector
-                key={chosen.id}
-                atom={chosen}
-                path={chosenPath}
-                preview={
-                  !isFolder(chosen)
-                    ? {
-                        parent: chosenParent,
-                        showSpaceHint: finePointer.value,
-                        onOpen: () => openAtom(chosen, chosenPath.slice(0, -1)),
-                        onReadInExplorer: () => {
-                          selectAtom(chosen, { parentPath: chosenPath.slice(0, -1) });
-                          switchAtomsView("explorer");
-                        },
-                      }
-                    : undefined
-                }
-              />
-            )}
-          </Pane>
-        ) : null}
+      <div class="atoms-columns" ref={atomsColumnsRef} onFocusIn={noteAtomsContainerFocus} onPointerDown={noteAtomsRowPointerDown}>
+        {columnsStrip}
+        {inspectorEl}
       </div>
     </>
   );
