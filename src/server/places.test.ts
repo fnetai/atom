@@ -199,7 +199,7 @@ test("#309 H14 parity: placesOf (pl2:), children, and shell comparators agree on
   const dir = mkdtempSync(join(tmpdir(), "atom-places-309-"));
   dirs.push(dir);
   const atom: Started = await start(
-    readSettings({
+    testSettings({
       AVIOOS_STORE: join(dir, "atom.db"),
       AVIOOS_FILES: join(dir, "files"),
       AVIOOS_KEY_FILE: join(dir, "key"),
