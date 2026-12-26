@@ -21,6 +21,12 @@ queries:
   - "Can two atoms have the same name?"
   - "Can an atom be moved under itself?"
   - "In what order are the children of an atom listed?"
+  - "Why does file 10 come after file 2?"
+  - "natural order of names"
+  - "Are names sorted without regard to case and accents?"
+  - "sort_key"
+  - "In what order does Atom list names?"
+  - "alphabetical order"
   - "How do I read a long list of atoms?"
   - "How many atoms does a list return?"
   - "How deep can atoms be nested?"
@@ -105,6 +111,8 @@ test is with P10).
 
 The order of children (`H14`) is natural, case- and accent-folded (`drafts` before `Work`, `file 2` before `file 10`, `café` beside `cafe`), breaking ties by raw name in UTF-8 byte order. The kernel computes `sort_key` for every atom and orders `(sort_key, name)` using `COLLATE "C"` / SQLite `BINARY`, so every store lists the same way regardless of database locale.
 
+What is not listed for a person keeps a plain order: `namesOfChildren` (H20), which triggers are the first 1,000 (TR11) and the grants of a list go by the bytes of the name; a subtree, and `grep`, by path (H16).
+
 The names of the children of an atom, or of the roots, can be read without the atoms (H20):
 `namesOfChildren` gives as many as are asked, up to a thousand, by the bytes of their names (not H14's order), from the
 index of names alone, so a folder of large atoms costs what its names cost. It is no page:
@@ -119,7 +127,7 @@ children (T14) are read the same way.
 
 A mark is made by Atom and means something to Atom only. It is good for the list it was
 given for (the children of that parent, as that user, with that permission; the subtree of
-that atom where it lay, with the atoms it closes, P23) and is refused for any other with `page.invalid`. When a subtree
+that atom where it lay, with the atoms it closes, P23) and is refused for any other with `page.invalid`. A mark given before format 16 begins the list again. When a subtree
 is moved, the marks of its pages are good for nothing: the list is begun again. So is a
 mark of an atom that has been removed, and anything longer than a mark can be. Do not keep
 marks for long: they are for going on, not for coming back.

@@ -250,7 +250,7 @@ test("#309 H14 parity: placesOf (pl2:), children, and shell comparators agree on
   }
 });
 
-test("#309 security (#932): pl2: cursor refuses > 2200 raw chars, > NAME_LIMIT name, > 12-char id, and stays fast", () => {
+test("#309 security: pl2: cursor refuses > 2200 raw chars, > NAME_LIMIT name, > 12-char id, and stays fast", () => {
   const places = Array.from({ length: 100 }, (_, i) => ({ name: `item ${i}`, id: `id${String(i).padStart(10, "0")}` }));
   const makePl2 = (name: string, id: string) => "pl2:" + Buffer.from(JSON.stringify([name, id]), "utf8").toString("base64url");
 

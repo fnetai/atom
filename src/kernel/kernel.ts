@@ -1125,7 +1125,7 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#childSync(parent_id, name));
   }
 
-  /** H14, H15. A page of the children of `parent_id`, in the order of their names. */
+  /** H14, H15. A page of the children of `parent_id`, in H14's order. */
   children(parent_id: Id | null, page?: PageRequest): Promise<Page> {
     return this.#readOp(undefined, () => this.#childrenSync(parent_id, page));
   }
@@ -1191,9 +1191,9 @@ export class SqliteKernel implements Kernel {
   }
 
   /**
-   * H20: the names of the parent's children (null: the roots) alone, in the order of their
-   * names, those after `after`, at most `limit`: read from the index of names, whatever the
-   * children hold.
+   * H20: the names of the parent's children (null: the roots) alone, by the bytes of their
+   * names (not H14's order), those after `after`, at most `limit`: read from the index of names,
+   * whatever the children hold.
    */
   namesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<string[]> {
     return this.#readOp(undefined, () => this.#namesOfChildrenSync(parent_id, limit, after));

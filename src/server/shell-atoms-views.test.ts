@@ -1078,5 +1078,16 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await page.go(`${origin}/atoms/${box}`);
     expect(await page.until(`document.querySelectorAll('.atoms-list-row .list-name-text').length === 5`)).toBe(true);
     expect(await rowNames()).toEqual(["Work", "file 10", "file 2", "drafts", "alpha"]);
+
+    // UX10: ties under Kind keep name ascending in BOTH directions (same type: atom.file.text).
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "kind", dir: "asc" } })).status).toBe(200);
+    await page.go(`${origin}/atoms/${box}`);
+    expect(await page.until(`document.querySelectorAll('.atoms-list-row .list-name-text').length === 5`)).toBe(true);
+    expect(await rowNames()).toEqual(["alpha", "drafts", "file 2", "file 10", "Work"]);
+
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "kind", dir: "desc" } })).status).toBe(200);
+    await page.go(`${origin}/atoms/${box}`);
+    expect(await page.until(`document.querySelectorAll('.atoms-list-row .list-name-text').length === 5`)).toBe(true);
+    expect(await rowNames()).toEqual(["alpha", "drafts", "file 2", "file 10", "Work"]);
   }, 60_000);
 });

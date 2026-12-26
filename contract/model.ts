@@ -210,8 +210,8 @@ export interface Model {
    */
   namesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<string[]>;
   /**
-   * The children of `parent_id` on which the user holds the permission, in the order of their
-   * names; with `also`, whether the user holds that permission too, on each of them.
+   * The children of `parent_id` on which the user holds the permission, in H14's order; with
+   * `also`, whether the user holds that permission too, on each of them.
    */
   childrenAs(user_id: Id, permission: string, parent_id: Id | null, page?: PageRequest, also?: string): Promise<PageAs>;
   /**

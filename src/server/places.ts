@@ -1,11 +1,11 @@
 // #309: Places of a caller limited to `scope.atoms` (the readable ones among `scope.atoms`,
-// without those below another readable one), ordered by `(name, id)`, and pure clipping of
+// without those below another readable one), ordered by `(sortKey(name), name, id)`, and pure clipping of
 // whole-atom responses so ancestor IDs above a caller's places are never told.
 
 import { AtomError, NAME_LIMIT, PAGE_LIMIT, type Atom, type Id, type PageRequest } from "../../contract/model";
 import type { KernelReader } from "../kernel/kernel";
 import { asked } from "../kernel/rules";
-import { compareCodePoints, compareNamesWithId, sortKey } from "../shared/sort-key";
+import { compareCodePoints, compareNames, sortByName, sortKey } from "../shared/sort-key";
 import type { Seen } from "./agents/seen";
 import { within, type Asker } from "./asker";
 import { out } from "./atoms";
@@ -38,7 +38,7 @@ const PLACE_ID_MAX_LENGTH = 12;
 
 /** Natural, folded `(sortKey(name), name, id)` code-point order shared by every door and cursor over places. */
 export function comparePlaces(a: Pick<PlaceRecord, "name" | "id">, b: Pick<PlaceRecord, "name" | "id">): number {
-  return compareNamesWithId(a, b);
+  return compareNames(a.name, b.name) || compareCodePoints(a.id, b.id);
 }
 
 /** True when the asker is bound to an explicit list of atoms (`scope.atoms !== null`). */
@@ -111,7 +111,7 @@ export async function placesOf(tx: KernelReader, asker: Asker, bans?: PlaceBans)
           return readable.filter(atom => !atom.path.slice(0, -1).some(anc => readableIds.has(anc)));
         })();
 
-  maximal.sort(comparePlaces);
+  sortByName(maximal, p => p.name, p => p.id);
   return maximal;
 }
 

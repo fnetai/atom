@@ -125,7 +125,7 @@ group the user is a member of, whose role holds the permission.
 | P7 | A grant that is removed stops counting at once. | old |
 | P8 | Asking about a permission that does not exist is an error, not a no. | new |
 | P9 | Removing an atom removes its grant list. | new |
-| P10 | Listing as a user comes in the order of the names, a page at a time, and a page holds only what the user may see. | new |
+| P10 | Listing as a user comes in H14's order, a page at a time, and a page holds only what the user may see. | new |
 | P11 | A page of what a user may see can be short, even empty, without being the end, and its mark says only that the list goes on. | new |
 | P12 | A grant counts only when its role is a role and its group is a group. | new |
 | P13 | A grant list holds at most a thousand grants to groups. | new |
@@ -142,8 +142,7 @@ group the user is a member of, whose role holds the permission.
 
 ## Listing as a user
 
-Two ways: the children of one atom (`childrenAs`: P5, P10, P11, in the order of their
-names), and an atom with what is below it (`subtreeAs`: P20, each atom after the one it is
+Two ways: the children of one atom (`childrenAs`: P5, P10, P11, in H14's order), and an atom with what is below it (`subtreeAs`: P20, each atom after the one it is
 in, in the order of their paths). In a subtree, an atom the user may not see hides what is
 below it, even an atom below that the user may see: what is shown is always a tree. Both
 come in pages as every list does (H15, H19), both look at ten thousand atoms at most for

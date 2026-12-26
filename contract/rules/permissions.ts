@@ -1,5 +1,4 @@
 import { expect } from "bun:test";
-import { compareNames } from "../../src/shared/sort-key";
 import { DOC_LIMIT, GRANT_LIMIT, GROUP_GRANTS_LIMIT, PAGE_BYTES, PAGE_LIMIT, type Atom, type Model } from "../model";
 import { all, batch, bytesOf, chapter, fails, names, unique, type Chapter, type Subject } from "../rule";
 import { loadSnapshot, readSnapshot } from "../snapshot";
@@ -107,28 +106,23 @@ export function permissionRules(subject: Subject) {
         expect(await m.can(user.id, "atom.get", root.id)).toBe(false);
       });
 
-      c.rule("P10", "listing as a user comes in the order of the names, a page at a time, and a page holds only what the user may see", "new", async m => {
+      c.rule("P10", "listing as a user comes in H14's order, a page at a time, and a page holds only what the user may see", "new", async m => {
         const root = await c.root();
         const elsewhere = await m.create({ parent_id: root.id, doc: { name: "elsewhere", type: "atom.folder" } });
         const folder = await m.create({ parent_id: root.id, doc: { name: "folder", type: "atom.folder" } });
         const [user, other] = [await makeUser(c), await makeUser(c)];
         await grant(c, root, { user }, await makeRole(c, ["atom.list", "atom.get"]));
         const hidden = await makeRole(c, ["atom.list"]);
-        const expected: string[] = [];
-        // H14: mixed names come in natural, case- and accent-folded order, breaking ties by raw name in UTF-8 byte order.
         const mixed = ["Work", "drafts", "file 10", "file 2", "n-7", "n-2", "n-8", "n-0", "n-5", "n-3", "n-1", "n-6", "n-4", "n-9"];
+        const expected = ["drafts", "file 2", "file 10", "n-0", "n-2", "n-3", "n-5", "n-6", "n-8", "Work"];
         for (const name of mixed) {
           const atom = await m.create({ parent_id: folder.id, doc: { name, type: "atom.folder" } });
           // every third numbered one has a grant list of its own that does not name the user; n-9 is one of them
           if (name.startsWith("n-")) {
             const i = Number(name.slice(2));
             if (i % 3 === 1 || i === 9) await grant(c, atom, { user: other }, hidden);
-            else expected.push(name);
-          } else {
-            expected.push(name);
           }
         }
-        expected.sort(compareNames);
 
         const first = await m.childrenAs(user.id, "atom.list", folder.id, { limit: 4 });
         expect(first.atoms.map(a => a.name)).toEqual(expected.slice(0, 4));

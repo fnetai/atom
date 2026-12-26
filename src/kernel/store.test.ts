@@ -3026,7 +3026,7 @@ describe("kernel: store", () => {
     }
   });
 
-  test("#309 H14: childrenAs/childrenAsLight preserve in-page cursorKey across >100 mostly hidden stale-key children, and breadth scan cut is a prefix at maxVisited=11", async () => {
+  test("#309 H14: childrenAs/childrenAsLight preserve in-page cursorKey across >100 mostly hidden stale-key children, and breadth scan cut is a prefix at maxVisited=6", async () => {
     const file = newFile();
     const k = await Kernel.open(file);
     try {
@@ -3072,7 +3072,24 @@ describe("kernel: store", () => {
         expect(asPage.atoms.map(a => a.name)).toEqual(["a-000", "a-115"]);
         expect(lightPage.atoms.map(a => a.name)).toEqual(["a-000", "a-115"]);
 
-        // Breadth LATERAL inner order: cut at maxVisited=11 over 4 places with mixed names is an exact prefix of full H14 traversal.
+        // placesOfChildren({ order: "sort" }) with limit 1 walks Work, drafts, file 10, file 2 via sort_key continuation.
+        const pBox = await k2.create({ parent_id: box.id, doc: { name: "PlacesSortBox", type: "atom.folder" } }, rootUser);
+        for (const pName of ["Work", "drafts", "file 10", "file 2"]) {
+          await k2.create({ parent_id: pBox.id, doc: { name: pName, type: "atom" } }, rootUser);
+        }
+        const walkedPlaces: string[] = [];
+        let pAfter: string | undefined;
+        while (true) {
+          const page = await k2.placesOfChildren(pBox.id, 1, pAfter, { order: "sort" });
+          walkedPlaces.push(...page.map(p => p.name));
+          if (page.length < 1) break;
+          pAfter = page.at(-1)!.name;
+        }
+        expect(walkedPlaces).toEqual(["drafts", "file 2", "file 10", "Work"]);
+        // Missing/deleted continuation name uses computed sortKey(after) fallback rather than raw name.
+        expect((await k2.placesOfChildren(pBox.id, 10, "file 3", { order: "sort" })).map(p => p.name)).toEqual(["file 10", "Work"]);
+
+        // Breadth LATERAL inner order: cut at maxVisited=6 over 4 places with mixed names is an exact prefix of full H14 traversal.
         const placeNames = ["Work", "drafts", "file 10", "file 2"];
         const placeIds: Id[] = [];
         const childNames = ["Zebra", "alpha", "item 10", "item 2"];
@@ -3084,8 +3101,9 @@ describe("kernel: store", () => {
           }
         }
         const full = await k2.scanPlacesAs(rootUser, placeIds, { permission: "atom.list", order: "breadth" });
-        const cut = await k2.scanPlacesAs(rootUser, placeIds, { permission: "atom.list", order: "breadth", maxVisited: 11 });
+        const cut = await k2.scanPlacesAs(rootUser, placeIds, { permission: "atom.list", order: "breadth", maxVisited: 6 });
         expect(cut.truncated).toBe(true);
+        expect(cut.places.map(p => p.name)).toEqual(["Work", "drafts", "file 10", "file 2", "alpha", "item 2"]);
         expect(cut.places.map(p => p.id)).toEqual(full.places.slice(0, cut.places.length).map(p => p.id));
         expect(cut.places.length).toBeGreaterThan(placeIds.length);
       } finally {

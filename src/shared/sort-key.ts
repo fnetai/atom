@@ -38,8 +38,38 @@ export function compareNames(a: string, b: string): number {
   return keyCmp !== 0 ? keyCmp : compareCodePoints(a, b);
 }
 
-/** Compares two entries from possibly different parents by `(sortKey(name), name, id)` in code-point order. */
-export function compareNamesWithId(a: { name: string; id: string }, b: { name: string; id: string }): number {
-  const nameCmp = compareNames(a.name, b.name);
-  return nameCmp !== 0 ? nameCmp : compareCodePoints(a.id, b.id);
+/** Options for `sortByName`. */
+export interface SortByNameOptions<T> {
+  /** Optional leading comparison run before `(sortKey(name), name, id)`. */
+  before?: (a: T, b: T) => number;
+  /** Optional sort-key function (defaults to `sortKey`). */
+  keyOf?: (name: string) => string;
+}
+
+/** Computes each item's sort key once, then sorts in place by `(sortKey(name), name, id)` in code-point order. */
+export function sortByName<T>(
+  items: T[],
+  nameOf: (item: T) => string,
+  idOf?: (item: T) => string,
+  options?: SortByNameOptions<T>,
+): T[] {
+  const keyOf = options?.keyOf ?? sortKey;
+  const before = options?.before;
+  const keyed = items.map(item => {
+    const name = nameOf(item);
+    return { item, key: keyOf(name), name, id: idOf?.(item) ?? "" };
+  });
+  keyed.sort((a, b) => {
+    if (before !== undefined) {
+      const lead = before(a.item, b.item);
+      if (lead !== 0) return lead;
+    }
+    const keyCmp = compareCodePoints(a.key, b.key);
+    if (keyCmp !== 0) return keyCmp;
+    const nameCmp = compareCodePoints(a.name, b.name);
+    if (nameCmp !== 0) return nameCmp;
+    return idOf !== undefined ? compareCodePoints(a.id, b.id) : 0;
+  });
+  for (let i = 0; i < keyed.length; i++) items[i] = keyed[i]!.item;
+  return items;
 }

@@ -2,8 +2,9 @@
 // asked of SQLite itself. Each character is put in a table of its own three times over, and
 // asked for again: the characters whose rows answer are those the index takes as one. The
 // kernel's folding (`fold.ts`) gives each of them one character, the same for all of a class.
-// Used by `fold.test.ts` to hold the two equal, and by `bun src/kernel/fold-classes.ts` to
-// write the table `fold.ts` keeps of where its folding is not `toLowerCase`.
+// Used by `fold.test.ts` to hold the two equal, and by `bun src/kernel/fold-classes.ts` to print
+// the unpacked pairs where folding is not `toLowerCase` (packed by hand as `SAME` and `MAP` in
+// `src/shared/fold.ts`).
 
 import { Database } from "bun:sqlite";
 

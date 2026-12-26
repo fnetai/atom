@@ -13,7 +13,7 @@
 
 import { AtomError, type Id, type JsonObject, type PageRequest } from "../../../contract/model";
 import type { Kernel, KernelReader } from "../../kernel/kernel";
-import { compareNames } from "../../shared/sort-key";
+import { sortByName } from "../../shared/sort-key";
 import { askedBy, may, type Asker } from "../asker";
 import type { AskerOf } from "../atoms";
 import { bodyOf, changing, OTHER_BODY_LIMIT, type Guard } from "../changes";
@@ -609,12 +609,9 @@ function listTargets(at: VaultRoutesAt): Handler {
         scopeAfter = scopes.at(-1)!.name;
       }
 
-      // Stable sort keeps `heldBy`'s newest-version-first order within each entry.
-      targets.sort(
-        (a, b) =>
-          compareNames(String(a.scope), String(b.scope)) ||
-          compareNames(String(a.entry_name), String(b.entry_name)),
-      );
+      // Stable sorts keep `heldBy`'s newest-version-first order within each entry while computing each key once.
+      sortByName(targets, t => String(t.entry_name));
+      sortByName(targets, t => String(t.scope));
 
       return answer({ targets, truncated });
     });

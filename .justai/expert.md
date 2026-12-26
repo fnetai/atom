@@ -48,7 +48,7 @@ What Atom does, as rules. Each rule has an id, one sentence, and a test with the
 | --- | --- |
 | `contract/the-contract-of-atom.md` | how the rules are kept and run; old and new; where the old Atom differs |
 | `contract/the-record.md` | the atom: its fields, name and type in the doc, the urn, the count of its changes (R1 to R14) |
-| `contract/the-hierarchy.md` | parents, names, the path, move and remove, lists in pages, how deep (H1 to H20) |
+| `contract/the-hierarchy.md` | parents, names, the path, the order names are listed in, move and remove, lists in pages, how deep (H1 to H20) |
 | `contract/permissions.md` | users, groups, roles and grants as atoms; the nearest grant list decides; what one answer costs, grant lists and the folders of permissions that stay what they are; a subtree as a user; what governs an atom (P1 to P23) |
 | `contract/the-snapshot.md` | the file format of a set of atoms, references, the seed, loading (S1 to S5) |
 | `contract/the-seed-upgrades.md` | how a store started with an older seed gains a newer seed's atoms (built, SU1 to SU9): seed revisions with `since` and `changed` per atom; the store's `seed_revision`, inferred for older stores from what no request removes; a seed atom found by urn or place and of the seed's type; what is new made unless what it depends on is gone, Atom's own definitions put back (never renamed or retyped), settings given the keys they lack (off), nothing added to grant lists or groups people had, what people own or removed never changed or made again; once, forward, after the key matches, with several Atoms; a later seed change held to rules by a test |

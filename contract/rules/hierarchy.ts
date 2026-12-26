@@ -282,7 +282,7 @@ export function hierarchyRules(subject: Subject) {
       expect((await m.children(root.id, { limit: 1 })).atoms).toHaveLength(1);
     }, 60_000);
 
-    c.rule("H20", "the names of the children of an atom, or of the roots, are read alone: in their order, those after a name when one is given, as many as are asked while there are so many, and never more than 1,000; how many that is not a whole number from 1 to 1,000, or a name to go on after that no name could be, is refused with input.invalid", "new", async m => {
+    c.rule("H20", "the names of the children of an atom, or of the roots, are read alone: by the bytes of their names (not H14's order), those after a name when one is given, as many as are asked while there are so many, and never more than 1,000; how many that is not a whole number from 1 to 1,000, or a name to go on after that no name could be, is refused with input.invalid", "new", async m => {
       const root = await c.root();
       const holder = await m.create({ parent_id: root.id, doc: { name: "holder", type: "atom.folder" } });
       // Made out of order, and of names that another order would put otherwise: one that folds

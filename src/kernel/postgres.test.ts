@@ -17,7 +17,7 @@ import type { ProfileEnv } from "../cli/profiles";
 import { asModel, Kernel, SqliteKernel } from "./kernel";
 import { SORTING } from "./fold";
 import { Marks } from "./mark";
-import { compareNames, sortKey } from "../shared/sort-key";
+import { compareCodePoints, compareNames, sortKey } from "../shared/sort-key";
 import { parsePostgresUrl } from "./pg-url";
 import { backfillSortKeysPg } from "./postgres";
 import { FORMAT } from "./store";
@@ -2005,7 +2005,7 @@ try {
         const p2Ren = await k.children(cFolder.id, { limit: 10, after: p1Ren.next! });
         expect(p2Ren.atoms.map(a => a.name)).toEqual(["file 10", "file 20", "file 30"]);
 
-        // #928: `tree` (scanPlacesAs breadth) matches H14 order, truncates as a prefix, works across multiple places, and uses atom_ix_order.
+        // H14, FL12: `tree` (scanPlacesAs breadth) matches H14 order, truncates as a prefix, works across multiple places, and uses atom_ix_order.
         const tHome = (await k.byUrn("userdir/root"))!.id;
         const tMixed = ["Work", "drafts", "file 10", "file 2", "file 02", "café", "cafe", "Bravo", "alpha", "I", "ı", "Zulu"];
         const tBox = await k.create({ parent_id: tHome, doc: { name: "PgTreeBox", type: "atom.folder" } }, rootUser);
@@ -2018,6 +2018,25 @@ try {
         }
         const tExpected = (await k.children(tBox.id, { limit: 100 })).atoms.map(a => a.name);
         expect(tExpected).toEqual(tMixed.toSorted(compareNames));
+
+        // placesOfChildren with `{ order: "sort" }` pages in H14 order (limit 1 and limit 2, including "file 2" / "file 02" tie); default order is UTF-8 byte order.
+        for (const pLimit of [1, 2]) {
+          const sortedPlaces: string[] = [];
+          let pAfter: string | undefined;
+          while (true) {
+            const page = await k.placesOfChildren(tBox.id, pLimit, pAfter, { order: "sort" });
+            sortedPlaces.push(...page.map(p => p.name));
+            if (page.length < pLimit) break;
+            pAfter = page.at(-1)!.name;
+          }
+          expect(sortedPlaces).toEqual(tExpected);
+        }
+        const defaultPlaces = await k.placesOfChildren(tBox.id, 100);
+        expect(defaultPlaces.map(p => p.name)).toEqual(tMixed.toSorted(compareCodePoints));
+        // Missing continuation name uses computed sortKey(after) fallback rather than raw name.
+        expect((await k.placesOfChildren(tBox.id, 10, "file 3", { order: "sort" })).map(p => p.name)).toEqual(
+          tExpected.filter(n => compareNames(n, "file 3") > 0),
+        );
 
         const tAll = await k.scanPlacesAs(rootUser, tBox.id, { permission: "atom.list", order: "breadth" });
         expect(tAll.truncated).toBe(false);
@@ -2036,7 +2055,7 @@ try {
         expect(tMultiCut.truncated).toBe(true);
         expect(tMultiCut.places.map(p => p.name)).toEqual(["PgPlaceA", "PgPlaceB", ...tExpected.slice(0, 3)]);
 
-        // Breadth LATERAL inner order cut with small maxVisited (11 over 4 places) is an exact prefix of full H14 traversal.
+        // Breadth LATERAL inner order cut with small maxVisited (6 over 4 places) is an exact prefix of full H14 traversal.
         const p4Names = ["Work", "drafts", "file 10", "file 2"];
         const p4Ids: Id[] = [];
         for (const pName of p4Names) {
@@ -2047,7 +2066,7 @@ try {
           }
         }
         const p4Full = await k.scanPlacesAs(rootUser, p4Ids, { permission: "atom.list", order: "breadth" });
-        const p4Cut = await k.scanPlacesAs(rootUser, p4Ids, { permission: "atom.list", order: "breadth", maxVisited: 11 });
+        const p4Cut = await k.scanPlacesAs(rootUser, p4Ids, { permission: "atom.list", order: "breadth", maxVisited: 6 });
         expect(p4Cut.truncated).toBe(true);
         expect(p4Cut.places.map(p => p.id)).toEqual(p4Full.places.slice(0, p4Cut.places.length).map(p => p.id));
 

@@ -5,10 +5,10 @@
 // A text is first put in Unicode's composed form (NFC), so that a letter written in two ways is
 // one; then each character is folded to one character, as SQLite's full-text index folds it
 // (Unicode's simple case folding, as that index knows it), and Turkish's I, ı, İ and i are one
-// letter, i, as a person who types either expects. `toLowerCase` of one character folds as SQLite
-// does for all but the characters of UNLIKE, which `bun src/kernel/fold-classes.ts` writes from
-// SQLite itself, and `fold.test.ts` holds this folding to SQLite's over the Basic Multilingual
-// Plane. A change of this folding or of SR1's accent stripping changes `FOLDING` and rebuilds the
+// letter, i, as a person who types either expects. `toLowerCase` of one character folds as SQLite does for all but the characters whose table now
+// lives in `src/shared/fold.ts` (packed by hand as `SAME` and `MAP`). `bun src/kernel/fold-classes.ts`
+// still prints the unpacked pairs from SQLite itself, and `fold.test.ts` holds this folding to
+// SQLite's over the Basic Multilingual Plane. A change of this folding or of SR1's accent stripping changes `FOLDING` and rebuilds the
 // name index and word table anew (SC12, SR10).
 
 import { release } from "node:os";

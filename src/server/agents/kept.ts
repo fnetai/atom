@@ -4,7 +4,7 @@
 
 import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
-import { compareNamesWithId } from "../../shared/sort-key";
+import { sortByName } from "../../shared/sort-key";
 import { DAY, iso, USER } from "../store/folders";
 
 export const AGENT = "atom.agent";
@@ -52,12 +52,7 @@ export async function agentsOf(kernel: KernelReader, owner: Id): Promise<Atom[]>
     found.push(...page.atoms.filter(atom => atom.type === AGENT && atom.name === atom.id));
     after = page.next ?? undefined;
   } while (after !== undefined);
-  found.sort((a, b) =>
-    compareNamesWithId(
-      { name: typeof a.doc.label === "string" ? a.doc.label : a.id, id: a.id },
-      { name: typeof b.doc.label === "string" ? b.doc.label : b.id, id: b.id },
-    ),
-  );
+  sortByName(found, a => (typeof a.doc.label === "string" ? a.doc.label : a.id), a => a.id);
   return found;
 }
 

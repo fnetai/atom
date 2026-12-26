@@ -21,7 +21,7 @@ import { formatHeldAskItem } from "../agents/held-asks";
 import { agentOf, agentsOf, stoppedAt } from "../agents/kept";
 import { canPutBackTrailEntry } from "../agents/put-back";
 import { readsSinceDay, type AgentReads } from "../agents/reads";
-import { compareNamesWithId } from "../../shared/sort-key";
+import { sortByName } from "../../shared/sort-key";
 import { iso } from "../store/folders";
 import { answer, type Handler } from "../serve";
 import { createBudgetedAccess, isActiveAdministrator, type BudgetedAccess } from "./access";
@@ -293,11 +293,13 @@ export function listActivityAgents(at: AgentsActivityDeps): Handler {
       }
 
       // Sort active agents with most recent activity first, then by name (H14 + id tie-break).
-      agentsOut.sort((a, b) => {
-        const au = typeof a.used === "string" ? a.used : "";
-        const bu = typeof b.used === "string" ? b.used : "";
-        if (au !== bu) return au < bu ? 1 : -1;
-        return compareNamesWithId({ name: String(a.name), id: String(a.id) }, { name: String(b.name), id: String(b.id) });
+      sortByName(agentsOut, a => String(a.name), a => String(a.id), {
+        before: (a, b) => {
+          const au = typeof a.used === "string" ? a.used : "";
+          const bu = typeof b.used === "string" ? b.used : "";
+          if (au !== bu) return au < bu ? 1 : -1;
+          return 0;
+        },
       });
 
       const ownUsage = await tx.agentTrailUsage(asker.user, now, at.agentTrailLimits);
