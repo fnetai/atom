@@ -412,4 +412,45 @@ describe("Part 2: place-scoped agent doors (#309)", () => {
       await env.atom.stop();
     }
   });
+
+  test("pagination across duplicate place names has no gap or repeat, and multi-place grep charges search rate once", async () => {
+    const env = await makeEnv();
+    try {
+      const f = env.fixture;
+      const expectedDupOrder = [f.nestedPlace, f.dupBeta].sort();
+      const dupTok = await env.makeScopedToken("dup-page-tok", [f.topRoot, f.nestedPlace, f.dupBeta]);
+      const dupMcp = await env.openMcp(dupTok);
+
+      // REST pagination: limit=2 stops between duplicate "Beta" places; next resumes with no gap or repeat.
+      const rest1 = await env.req("GET", "/api/v1/roots?limit=2", { token: dupTok });
+      expect(rest1.status).toBe(200);
+      expect(rest1.body.atoms.map((a: any) => a.id)).toEqual([f.topRoot, expectedDupOrder[0]!]);
+      expect(rest1.body.next).not.toBeNull();
+      const rest2 = await env.req("GET", `/api/v1/roots?limit=2&after=${encodeURIComponent(rest1.body.next)}`, { token: dupTok });
+      expect(rest2.status).toBe(200);
+      expect(rest2.body.atoms.map((a: any) => a.id)).toEqual([expectedDupOrder[1]!]);
+      expect(rest2.body.next).toBeNull();
+
+      // MCP atom_list_roots pagination: identical ordering with no gap or repeat.
+      const mcp1 = await dupMcp.call("atom_list_roots", { limit: 2 });
+      expect(mcp1.structuredContent.untrusted_data.atoms.map((a: any) => a.id)).toEqual([f.topRoot, expectedDupOrder[0]!]);
+      expect(mcp1.structuredContent.trusted.has_next).toBe(true);
+      const mcp2 = await dupMcp.call("atom_list_roots", { limit: 2, after: mcp1.structuredContent.untrusted_data.next });
+      expect(mcp2.structuredContent.untrusted_data.atoms.map((a: any) => a.id)).toEqual([expectedDupOrder[1]!]);
+      expect(mcp2.structuredContent.trusted.has_next).toBe(false);
+
+      // Multi-place grep across 3 places charges SR11's 10/s rate limit once per call (10 pass, 11th -> search.too_many).
+      const fileTok = await env.makeScopedToken("rate-grep-tok", [f.topRoot, f.nestedPlace, f.slashPlace]);
+      const fileMcp = await env.openMcp(fileTok);
+      for (let i = 0; i < 10; i++) {
+        const res = await fileMcp.call("grep", { pattern: "needle", limit: 1 });
+        expect(res.isError).toBeFalsy();
+      }
+      const eleventh = await fileMcp.call("grep", { pattern: "needle", limit: 1 });
+      expect(eleventh.isError).toBe(true);
+      expect(eleventh.structuredContent.error).toBe("search.too_many");
+    } finally {
+      await env.atom.stop();
+    }
+  });
 });
