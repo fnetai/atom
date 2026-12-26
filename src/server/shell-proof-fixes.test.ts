@@ -433,6 +433,34 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
         ),
       ),
     ).toBe(true);
+    await evalInAppFrame<void>(
+      page,
+      `(() => {
+        const log = [];
+        const record = (ev) => {
+          const ed = document.querySelector(".cm-editor");
+          log.push({
+            type: ev.type,
+            target: ev.target && ev.target.className ? String(ev.target.className).slice(0, 40) : ev.target && ev.target.tagName || "window",
+            active: document.activeElement ? (document.activeElement.className ? String(document.activeElement.className).slice(0, 40) : document.activeElement.tagName) : null,
+            hasFocus: document.hasFocus(),
+            kb: ed ? ed.getAttribute("data-kb-focus") : null,
+          });
+          if (log.length > 30) log.shift();
+        };
+        window.__focusLog = log;
+        window.__stopFocusLog = () => {
+          document.removeEventListener("focusin", record, true);
+          document.removeEventListener("focusout", record, true);
+          window.removeEventListener("focus", record);
+          window.removeEventListener("blur", record);
+        };
+        document.addEventListener("focusin", record, true);
+        document.addEventListener("focusout", record, true);
+        window.addEventListener("focus", record);
+        window.addEventListener("blur", record);
+      })()`,
+    );
     let afterTab: string | null = null;
     for (let i = 0; i < 12; i++) {
       await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
@@ -449,6 +477,21 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
         afterTab = st.kb;
         break;
       }
+    }
+    const focusLog =
+      afterTab === "true"
+        ? []
+        : await evalInAppFrame<unknown[]>(
+            page,
+            `(() => {
+              const out = window.__focusLog ?? [];
+              return [...out, { shellHasFocus: null, frameHasFocus: document.hasFocus(), active: document.activeElement?.tagName ?? null, kb: document.querySelector(".cm-editor")?.getAttribute("data-kb-focus") ?? null }];
+            })()`,
+          );
+    const shellHasFocus = afterTab === "true" ? true : await page.evaluate<boolean>(`document.hasFocus()`);
+    await evalInAppFrame<void>(page, `window.__stopFocusLog?.()`);
+    if (afterTab !== "true") {
+      console.error(`UX4 Tab ring focus log (shellHasFocus=${shellHasFocus}): ${JSON.stringify(focusLog)}`);
     }
     expect(afterTab).toBe("true");
 

@@ -75,6 +75,8 @@ function within<T>(promise: Promise<T>, what: string): Promise<T> {
 export async function openChrome(chrome: string): Promise<Page> {
   const profile = mkdtempSync(join(tmpdir(), "atom-chrome-"));
   const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars"];
+  // Avoid macOS "Keychain Not Found" dialogs when tests run under a throwaway HOME.
+  if (process.platform === "darwin") flags.push("--use-mock-keychain");
   // Chrome's sandbox refuses to run as root (as in a container); as any other user it is kept.
   if (process.getuid?.() === 0) flags.push("--no-sandbox");
   // PT13/PT14: route through the spawn door so an in-process Linux reaper running inside a shell
@@ -103,11 +105,19 @@ export async function openChrome(chrome: string): Promise<Page> {
       // best effort
     }
   };
+  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+  const onSignal = (sig: NodeJS.Signals) => {
+    onExit();
+    for (const s of signals) process.off(s, onSignal);
+    process.kill(process.pid, sig);
+  };
   process.once("exit", onExit);
+  for (const s of signals) process.once(s, onSignal);
   const end = async () => {
     if (ended) return;
     ended = true;
     process.off("exit", onExit);
+    for (const s of signals) process.off(s, onSignal);
     process_.kill();
     await process_.exited;
     rmSync(profile, { recursive: true, force: true });
@@ -176,6 +186,7 @@ export async function openChrome(chrome: string): Promise<Page> {
       );
     await send("Page.enable");
     await send("Runtime.enable");
+    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
     const evaluate = async <T>(expression: string): Promise<T> => {
       const answer = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
       if (answer.exceptionDetails) throw new Error(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text);

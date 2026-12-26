@@ -1,7 +1,7 @@
 // RT1, UX8: verifies Chrome discovery and CI guards across fast and full test tiers.
 
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromeOf, isFastTier, openChrome, requireChromeInCi, START_PATIENCE } from "./chrome";
@@ -55,6 +55,10 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
         await pages.stop(true);
       }
       await expect(openChrome(fake("ends", 'echo "no display" >&2; exit 3'))).rejects.toThrow("Chrome did not start (it ended with 3): no display");
+      const argsFile = join(folder, "argv.txt");
+      await expect(openChrome(fake("argv", `printf '%s\\n' "$@" > "${argsFile}"; echo "bye" >&2; exit 3`))).rejects.toThrow("bye");
+      const argv = readFileSync(argsFile, "utf8").split("\n");
+      if (process.platform === "darwin") expect(argv).toContain("--use-mock-keychain");
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
@@ -98,5 +102,50 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
       throw new Error(`Fast-tier Chrome skip failed:\n${ran.stderr.toString("utf8")}\n${ran.stdout.toString("utf8")}`);
     }
     expect(ran.exitCode).toBe(0);
+  });
+  test("openChrome kills its Chrome subprocess when the test process receives SIGTERM", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "atom-chrome-sigterm-"));
+    const pidFile = join(folder, "chrome.pid");
+    const fake = join(folder, "fake-chrome");
+    writeFileSync(fake, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`, { mode: 0o755 });
+    const chromeMod = resolve(import.meta.dir, "chrome.ts");
+    const child = Bun.spawn(
+      ["bun", "-e", `import { openChrome } from ${JSON.stringify(chromeMod)}; await openChrome(${JSON.stringify(fake)});`],
+      { stdout: "ignore", stderr: "ignore" },
+    );
+    let chromePid: number | null = null;
+    try {
+      const waitPidDeadline = Date.now() + 5_000;
+      while (!existsSync(pidFile) && Date.now() < waitPidDeadline) await Bun.sleep(20);
+      expect(existsSync(pidFile)).toBe(true);
+      chromePid = Number(readFileSync(pidFile, "utf8").trim());
+      expect(Number.isInteger(chromePid) && chromePid > 0).toBe(true);
+
+      child.kill("SIGTERM");
+      await child.exited;
+
+      let alive = true;
+      const waitGoneDeadline = Date.now() + 1_500;
+      while (Date.now() < waitGoneDeadline) {
+        try {
+          process.kill(chromePid, 0);
+        } catch {
+          alive = false;
+          break;
+        }
+        await Bun.sleep(25);
+      }
+      expect(alive).toBe(false);
+    } finally {
+      child.kill("SIGKILL");
+      if (chromePid !== null) {
+        try {
+          process.kill(chromePid, "SIGKILL");
+        } catch {
+          // already gone
+        }
+      }
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 });
