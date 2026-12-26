@@ -73,8 +73,11 @@
   --row-list: 2.75rem;
   --explorer-bar: 3.75rem;
   --tree-width: 16.25rem;
+  --pane-min: 11rem;
+  --list-min: 16rem;
   --content-min: 26.25rem;
   --info-width: 18.75rem;
+  --info-min: 15rem;
   --tile-width: 12.5rem;
   --tile-card-height: 7.5rem;
   --phone-read-bar: 4.875rem;

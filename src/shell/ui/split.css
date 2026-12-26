@@ -1,0 +1,135 @@
+/* UX1, UX4, UX7, UX20: shared pane-divider styles (zero pixel lengths except hairline, touch hidden). */
+
+.split {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.split-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 clamp(var(--split-min), var(--split-w, var(--split-own)), max(var(--split-min), calc(100% - var(--split-rest-min, 0rem))));
+  min-width: 0;
+  min-height: 0;
+}
+
+.split-pane.split-pane-overlay {
+  display: contents;
+}
+
+.split-pane.split-animating {
+  transition: flex-basis var(--quick) var(--ease), width var(--quick) var(--ease);
+}
+
+.split-rest {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.split-handle {
+  position: relative;
+  flex: 0 0 0;
+  width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  z-index: 5;
+  outline: none;
+}
+
+.split-handle::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  inset-inline-start: -0.25rem;
+  width: 0.5rem;
+  cursor: col-resize;
+}
+
+.split-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  inset-inline-start: -0.0625rem;
+  width: 0.125rem;
+  background: transparent;
+  pointer-events: none;
+  transition: background-color 0ms linear 0ms;
+}
+
+.split-handle:hover::after {
+  background: var(--accent);
+  transition-delay: 150ms;
+}
+
+.split-handle.dragging::after,
+.split-handle:active::after {
+  background: var(--accent);
+  transition-delay: 0ms;
+}
+
+.split-handle:focus-visible::after {
+  inset-inline-start: calc(-1 * var(--focus-ring) / 2);
+  width: var(--focus-ring);
+  background: var(--focus);
+  transition-delay: 0ms;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .split-handle {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .split-handle:hover::after,
+  .split-handle.dragging::after,
+  .split-handle:active::after {
+    background: CanvasText;
+  }
+  .split-handle:focus-visible::after {
+    background: Highlight;
+  }
+}
+
+body.split-dragging {
+  cursor: col-resize;
+  user-select: none;
+}
+
+body.split-dragging iframe {
+  pointer-events: none;
+}
+
+@media print {
+  .split-handle {
+    display: none;
+  }
+  .split,
+  .split-rest {
+    display: block;
+    width: auto;
+    height: auto;
+    overflow: visible;
+  }
+  .split-pane {
+    display: block;
+    flex: none;
+    width: auto;
+    height: auto;
+  }
+  .split-pane:has(> .explorer-tree-pane),
+  .split-pane:has(> [data-pane]:not([data-print])) {
+    display: none;
+  }
+}

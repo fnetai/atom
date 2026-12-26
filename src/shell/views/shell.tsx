@@ -34,6 +34,7 @@ import listDetailCss from "../ui/list-detail.css" with { type: "file" };
 import partsCss from "../ui/parts.css" with { type: "file" };
 import selectionBarCss from "../ui/selection-bar.css" with { type: "file" };
 import sheetCss from "../ui/sheet.css" with { type: "file" };
+import splitCss from "../ui/split.css" with { type: "file" };
 import undoToastCss from "../ui/undo-toast.css" with { type: "file" };
 import activityCss from "./activity.css" with { type: "file" };
 import agentsCss from "./agents.css" with { type: "file" };
@@ -141,7 +142,7 @@ const SignIn = lazyView<ComponentProps<typeof import("./sign-in").SignIn>>(() =>
 const Welcome = lazyView<ComponentProps<typeof import("./welcome").Welcome>>(() => import("./welcome").then(m => m.Welcome), [doorCss, fieldCss], "unreached");
 const Approve = lazyView(() => import("./approve").then(m => m.Approve), [doorCss, fieldCss, proofFieldsCss], "unreached");
 const WaitingView = lazyView(() => import("./waiting").then(m => m.default), [sheetCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, waitingCss, askRowCss]);
-const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [sheetCss, crumbsCss, fieldCss, draftBarCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, actionMenuCss, selectionBarCss, undoToastCss, atomsCss, atomsViewsCss, atomsMenuCss, newFileSheetCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss]);
+const Atoms = lazyView(() => import("./atoms").then(m => m.Atoms), [sheetCss, crumbsCss, fieldCss, draftBarCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, actionMenuCss, selectionBarCss, splitCss, undoToastCss, atomsCss, atomsViewsCss, atomsMenuCss, newFileSheetCss, atomsBinCss, appViewCss, inspectorCss, changesCss, proofFieldsCss]);
 const Sites = lazyView(() => import("./sites").then(m => m.Sites), [crumbsCss, emptyViewCss, sitesCss]);
 const ActivityView = lazyView(() => import("./activity").then(m => m.default), [sheetCss, badgeCss, fieldCss, keyValueCss, emptyViewCss, formControlsCss, partsCss, activityCss, inspectorCss, agentsCss]);
 const VaultView = lazyView(() => import("./vault").then(m => m.Vault), [sheetCss, badgeCss, crumbsCss, fieldCss, emptyViewCss, formControlsCss, vaultCss, proofFieldsCss]);

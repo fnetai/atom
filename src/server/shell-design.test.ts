@@ -231,6 +231,7 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
       [join(SHELL, "ui", "form-controls.tsx"), "fieldCss"],
       [join(SHELL, "ui", "action-menu.tsx"), "actionMenuCss"],
       [join(SHELL, "ui", "selection-bar.tsx"), "selectionBarCss"],
+      [join(SHELL, "ui", "split.tsx"), "splitCss"],
       [join(SHELL, "ui", "undo-toast.tsx"), "undoToastCss"],
       [join(SHELL, "views", "new-file-sheet.tsx"), "newFileSheetCss"],
       [join(SHELL, "ui", "list-detail.tsx"), "listDetailCss"],
