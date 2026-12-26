@@ -964,7 +964,7 @@ const SPECIMENS: readonly Specimen[] = [
     focus: "not yet",
     render: (isolated, atPart) => (
       <div class="parts-door-box">
-        <Door autoFocus={isolated || atPart} title="Sign in" who="Example home" lead="Enter your credentials to continue.">
+        <Door autoFocus={isolated || atPart ? undefined : false} title="Sign in" who="Example home" lead="Enter your credentials to continue.">
           <Command text="avioos status" />
         </Door>
       </div>
@@ -1103,10 +1103,12 @@ function PartsApp() {
   const prevHashRef = useRef(hash);
   const overviewScrollRef = useRef(0);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (hash !== "") return;
     const onScroll = () => {
-      overviewScrollRef.current = window.scrollY;
+      if (location.hash === "" || location.hash === "#") {
+        overviewScrollRef.current = window.scrollY;
+      }
     };
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);

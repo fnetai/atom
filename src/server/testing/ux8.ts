@@ -192,7 +192,8 @@ export const UX8_CONTRAST_MEASURE = `(() => {
   for (let node; (node = walker.nextNode()); ) {
     const text = node.textContent.trim();
     const el = node.parentElement;
-    if (!text || !el || !shown(el) || el.closest(".visually-hidden, [disabled], [aria-disabled='true'], .disabled")) continue;
+    if (!text || !el || !shown(el) || el.closest(".visually-hidden")) continue;
+    if (el.closest("[disabled], [aria-disabled='true'], .disabled") && !el.closest(".atom-menu-hint")) continue;
     const cs = getComputedStyle(el);
     const size = parseFloat(cs.fontSize);
     const weight = Number(cs.fontWeight) || 400;

@@ -87,92 +87,6 @@ afterAll(async () => {
   await server?.stop(true);
 });
 
-const DISABLED_HINT_CONTRAST_MEASURE = `(() => {
-  const parseRgba = s => {
-    const m = /rgba?\\(\\s*([\\d.]+)[,\\s]+([\\d.]+)[,\\s]+([\\d.]+)(?:[,\\s/]+([\\d.]+))?\\s*\\)/.exec(s || "");
-    if (!m) return null;
-    return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
-  };
-  const blend = (top, bot) => {
-    const a = top[3] + bot[3] * (1 - top[3]);
-    if (a <= 0) return [0, 0, 0, 0];
-    return [
-      (top[0] * top[3] + bot[0] * bot[3] * (1 - top[3])) / a,
-      (top[1] * top[3] + bot[1] * bot[3] * (1 - top[3])) / a,
-      (top[2] * top[3] + bot[2] * bot[3] * (1 - top[3])) / a,
-      a,
-    ];
-  };
-  const lum = rgb => {
-    const c = rgb.slice(0, 3).map(v => {
-      const n = v / 255;
-      return n <= 0.03928 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4);
-    });
-    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-  };
-  const ratio = (a, b) => {
-    const la = lum(a);
-    const lb = lum(b);
-    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
-  };
-  const fallback = matchMedia("(prefers-color-scheme: dark)").matches ? [0, 0, 0, 1] : [255, 255, 255, 1];
-  const stack = el => {
-    const chain = [];
-    for (let cur = el; cur; cur = cur.parentElement) chain.unshift(cur);
-    return chain;
-  };
-  const composite = (el, fgOverride) => {
-    const chain = stack(el);
-    const ops = chain.map(node => Number(getComputedStyle(node).opacity));
-    const compositeFrom = (nodeIdx, base) => {
-      if (nodeIdx >= chain.length) return base;
-      const op = ops[nodeIdx];
-      const bgColor = parseRgba(getComputedStyle(chain[nodeIdx]).backgroundColor);
-      const isLast = nodeIdx === chain.length - 1;
-      if (op < 1) {
-        let group = [0, 0, 0, 0];
-        if (bgColor && bgColor[3] > 0) group = blend(bgColor, group);
-        const childRes = isLast ? blend(fgOverride, group) : compositeFrom(nodeIdx + 1, group);
-        return blend([childRes[0], childRes[1], childRes[2], childRes[3] * op], base);
-      }
-      let cur = base;
-      if (bgColor && bgColor[3] > 0) cur = blend(bgColor, cur);
-      return isLast ? blend(fgOverride, cur) : compositeFrom(nodeIdx + 1, cur);
-    };
-    const compositeBgOnly = (nodeIdx, base) => {
-      if (nodeIdx >= chain.length) return base;
-      const op = ops[nodeIdx];
-      const bgColor = parseRgba(getComputedStyle(chain[nodeIdx]).backgroundColor);
-      const isLast = nodeIdx === chain.length - 1;
-      if (op < 1) {
-        let group = [0, 0, 0, 0];
-        if (bgColor && bgColor[3] > 0) group = blend(bgColor, group);
-        const childRes = isLast ? group : compositeBgOnly(nodeIdx + 1, group);
-        return blend([childRes[0], childRes[1], childRes[2], childRes[3] * op], base);
-      }
-      let cur = base;
-      if (bgColor && bgColor[3] > 0) cur = blend(bgColor, cur);
-      return isLast ? cur : compositeBgOnly(nodeIdx + 1, cur);
-    };
-    return {
-      fg: compositeFrom(0, fallback),
-      bg: compositeBgOnly(0, fallback),
-    };
-  };
-  return [...document.querySelectorAll('[aria-disabled="true"] .atom-menu-hint')].map(el => {
-    const r = el.getBoundingClientRect();
-    const fgRaw = parseRgba(getComputedStyle(el).color) || [0, 0, 0, 1];
-    const { fg, bg } = composite(el, fgRaw);
-    return {
-      action: el.closest('[data-action]')?.getAttribute('data-action') ?? null,
-      text: (el.textContent || "").trim(),
-      width: Math.round(r.width),
-      height: Math.round(r.height),
-      ratio: Math.round(ratio(fg, bg) * 100) / 100,
-    };
-  });
-})()`;
-
 describe("UI parts gallery (try/parts.ts)", () => {
   test("UX7: never enters the shell's Home or lazy chunk build graph", async () => {
     const built = await Bun.build({
@@ -334,25 +248,54 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(info.navCount).toBeGreaterThanOrEqual(35);
       expect(info.stateLinkCount).toBeGreaterThan(info.navCount);
       expect(info.focusSummary).toMatch(/^Focus: \d+ yes · \d+ not yet$/);
-      // Door never steals focus on the overview page.
+      // Door never steals focus or changes the document title on the overview page.
       expect(info.activeIsDoor).toBe(false);
+      expect(await finePage!.evaluate<string>(`document.title`)).not.toBe("Sign in – avioos");
 
-      // Returning from a part/state restores the overview scroll position.
-      await finePage!.evaluate(`window.scrollTo(0, 600); window.dispatchEvent(new Event("scroll"));`);
+      // Returning from a part/state with a real wheel scroll, mouse click, and history Back restores the scroll position.
+      await finePage!.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 640, y: 400, deltaX: 0, deltaY: 600 });
+      expect(await finePage!.until(`window.scrollY > 200`)).toBe(true);
+      await finePage!.evaluate(`new Promise(resolve => {
+        let last = window.scrollY;
+        let same = 0;
+        const tick = () => {
+          const cur = window.scrollY;
+          if (cur === last) {
+            if (++same >= 3) return resolve();
+          } else {
+            last = cur;
+            same = 0;
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      })`);
+      const beforeClick = await finePage!.evaluate<{ scrollY: number; targetHref: string; x: number; y: number }>(`(() => {
+        const links = [...document.querySelectorAll('[data-state-link]')];
+        const link = links.find(a => {
+          const r = a.getBoundingClientRect();
+          return r.top >= 40 && r.bottom <= window.innerHeight - 40 && r.width > 0 && r.height > 0;
+        });
+        if (!link) throw new Error("No visible state link after wheel scroll");
+        const r = link.getBoundingClientRect();
+        return { scrollY: window.scrollY, targetHref: link.getAttribute('href'), x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      await finePage!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: beforeClick.x, y: beforeClick.y, button: "left", buttons: 1, clickCount: 1 });
+      await finePage!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: beforeClick.x, y: beforeClick.y, button: "left", buttons: 0, clickCount: 1 });
+      expect(await finePage!.until(`document.querySelectorAll('.parts-block').length === 1 && location.hash === ${JSON.stringify(beforeClick.targetHref)}`)).toBe(true);
       await nextFrames(finePage!, 2);
-      await goHash(finePage!, "#badge/quiet");
-      expect(await finePage!.until(`document.querySelectorAll('.parts-block').length === 1 && document.getElementById("badge/quiet") !== null`)).toBe(true);
-      await goHash(finePage!, "#");
+      await finePage!.evaluate(`history.back()`);
       expect(await finePage!.until(`document.querySelectorAll('.parts-card').length === ${info.cardCount}`)).toBe(true);
       await nextFrames(finePage!, 2);
       const restoredScroll = await finePage!.evaluate<number>(`window.scrollY`);
-      expect(Math.abs(restoredScroll - 600)).toBeLessThanOrEqual(2);
+      expect(Math.abs(restoredScroll - beforeClick.scrollY), `expected Back scroll ${beforeClick.scrollY}, got ${restoredScroll}`).toBeLessThanOrEqual(2);
 
-      // Door takes focus when opened at its own address.
+      // Door takes focus and sets document.title when opened at its own address (using its default autoFocus = true).
       await goHash(finePage!, "#door/default");
       expect(await finePage!.until(`document.querySelector('.door-title') !== null`)).toBe(true);
       await nextFrames(finePage!, 2);
       expect(await finePage!.evaluate<boolean>(`document.activeElement?.classList?.contains('door-title') ?? false`)).toBe(true);
+      expect(await finePage!.evaluate<string>(`document.title`)).toBe("Sign in – avioos");
 
       // Unknown address says "No such part" with the link back to all parts.
       await goHash(finePage!, "#no-such-widget");
@@ -437,7 +380,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
       expect(state.groupEditorsHasMd).toBe(true);
       expect(state.groupMoreHasEntries).toBe(true);
 
-      // Disabled item hints remain at >= 4.5 contrast in both light and dark on desktop.
+      // Disabled item hints are drawn and pass shared UX8 contrast in both light and dark on desktop.
       for (const scheme of ["light", "dark"] as const) {
         await finePage!.send("Emulation.setEmulatedMedia", {
           features: [
@@ -446,15 +389,15 @@ describe("UI parts gallery (try/parts.ts)", () => {
           ],
         });
         await nextFrames(finePage!, 2);
-        const hints = await finePage!.evaluate<Array<{ action: string | null; text: string; width: number; height: number; ratio: number }>>(
-          DISABLED_HINT_CONTRAST_MEASURE,
+        const hints = await finePage!.evaluate<Array<{ action: string | null; text: string; width: number; height: number }>>(
+          `[...document.querySelectorAll('[aria-disabled="true"] .atom-menu-hint')].map(el => { const r = el.getBoundingClientRect(); return { action: el.closest('[data-action]')?.getAttribute('data-action') ?? null, text: (el.textContent || '').trim(), width: Math.round(r.width), height: Math.round(r.height) }; })`,
         );
         expect(hints.length, `desktop/${scheme} disabled hints`).toBe(2);
         for (const h of hints) {
           expect(h.width, `desktop/${scheme} ${h.action}`).toBeGreaterThan(0);
           expect(h.height, `desktop/${scheme} ${h.action}`).toBeGreaterThan(0);
-          expect(h.ratio, `desktop/${scheme} ${h.action} hint contrast`).toBeGreaterThanOrEqual(4.5);
         }
+        expect(await finePage!.evaluate<ContrastFinding[]>(UX8_CONTRAST_MEASURE), `desktop/${scheme} UX8 contrast`).toEqual([]);
       }
       await finePage!.send("Emulation.setEmulatedMedia", {
         features: [
@@ -556,7 +499,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
         lockedDis: "true",
         badMenuItemRoles: 0,
       });
-      // Disabled hints are drawn on phone (both top-level and submenu) and meet 4.5 contrast in light and dark.
+      // Disabled hints are drawn on phone (both top-level and submenu) and pass shared UX8 contrast in light and dark.
       for (const scheme of ["light", "dark"] as const) {
         await finePage!.send("Emulation.setEmulatedMedia", {
           features: [
@@ -565,8 +508,8 @@ describe("UI parts gallery (try/parts.ts)", () => {
           ],
         });
         await nextFrames(finePage!, 2);
-        const phoneHints = await finePage!.evaluate<Array<{ action: string | null; text: string; width: number; height: number; ratio: number }>>(
-          DISABLED_HINT_CONTRAST_MEASURE,
+        const phoneHints = await finePage!.evaluate<Array<{ action: string | null; text: string; width: number; height: number }>>(
+          `[...document.querySelectorAll('[aria-disabled="true"] .atom-menu-hint')].map(el => { const r = el.getBoundingClientRect(); return { action: el.closest('[data-action]')?.getAttribute('data-action') ?? null, text: (el.textContent || '').trim(), width: Math.round(r.width), height: Math.round(r.height) }; })`,
         );
         expect(phoneHints.map(h => ({ action: h.action, text: h.text })), `phone/${scheme} disabled hints`).toEqual([
           { action: "sub-locked", text: "Admin only" },
@@ -575,8 +518,8 @@ describe("UI parts gallery (try/parts.ts)", () => {
         for (const h of phoneHints) {
           expect(h.width, `phone/${scheme} ${h.action}`).toBeGreaterThan(0);
           expect(h.height, `phone/${scheme} ${h.action}`).toBeGreaterThan(0);
-          expect(h.ratio, `phone/${scheme} ${h.action} hint contrast`).toBeGreaterThanOrEqual(4.5);
         }
+        expect(await finePage!.evaluate<ContrastFinding[]>(UX8_CONTRAST_MEASURE), `phone/${scheme} UX8 contrast`).toEqual([]);
       }
       await finePage!.send("Emulation.setEmulatedMedia", {
         features: [
@@ -584,6 +527,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
           { name: "prefers-reduced-motion", value: "reduce" },
         ],
       });
+
       await finePage!.evaluate(`document.querySelector('.atom-phone-sheet [data-action="sub-locked"]').focus();`);
       await realEnter(finePage!);
       await nextFrames(finePage!, 2);
@@ -593,6 +537,27 @@ describe("UI parts gallery (try/parts.ts)", () => {
       await finePage!.evaluate(`document.querySelector('.atom-phone-sheet [data-action="sub-locked"]').click();`);
       expect(await finePage!.evaluate<boolean>(`document.querySelector('.atom-phone-sheet') !== null`)).toBe(true);
       expect(await finePage!.evaluate<string>(`document.querySelector('[data-menu-count]').getAttribute('data-menu-count')`)).toBe("0");
+
+      // Long labels on the phone sheet wrap rather than clipping with ellipsis (both top-level and expanded submenu).
+      await resize(finePage!, { width: 390, height: 844, mobile: true }, "document.querySelector('.parts-root') !== null");
+      await goHash(finePage!, "#action-menu/long");
+      expect(await finePage!.until(`document.querySelector('.atom-phone-sheet [data-action="open-long"] .atom-menu-label') !== null`)).toBe(true);
+      await nextFrames(finePage!, 2);
+      const longTop = await finePage!.evaluate<{ whiteSpace: string; cut: number }>(`(() => {
+        const el = document.querySelector('.atom-phone-sheet [data-action="open-long"] .atom-menu-label');
+        return { whiteSpace: getComputedStyle(el).whiteSpace, cut: el.scrollWidth - el.clientWidth };
+      })()`);
+      expect(longTop.whiteSpace).toBe("normal");
+      expect(longTop.cut).toBeLessThanOrEqual(1);
+      await finePage!.evaluate(`[...document.querySelectorAll('.atom-phone-sheet-row')].find(b => b.textContent?.includes('Other editors and preview tools')).click();`);
+      expect(await finePage!.until(`document.querySelector('.atom-phone-sheet [data-action="sub-md-long"] .atom-menu-label') !== null`)).toBe(true);
+      const longSub = await finePage!.evaluate<{ whiteSpace: string; cut: number }>(`(() => {
+        const el = document.querySelector('.atom-phone-sheet [data-action="sub-md-long"] .atom-menu-label');
+        return { whiteSpace: getComputedStyle(el).whiteSpace, cut: el.scrollWidth - el.clientWidth };
+      })()`);
+      expect(longSub.whiteSpace).toBe("normal");
+      expect(longSub.cut).toBeLessThanOrEqual(1);
+      await resize(finePage!, { width: 1280, height: 800, mobile: false }, "document.querySelector('.parts-root') !== null");
     }, 30_000);
 
     test("UX8, contrast, and Tab audit over ALL drawn-page addresses (desktop & phone, light & dark; two Chromes at a time)", async () => {

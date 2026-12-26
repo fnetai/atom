@@ -237,6 +237,10 @@
   opacity: var(--disabled);
 }
 
+.atom-phone-sheet-row > .atom-menu-label {
+  white-space: normal;
+}
+
 .atom-phone-sheet-row.sub {
   padding-inline-start: var(--space-6);
   font-size: var(--text-control);
