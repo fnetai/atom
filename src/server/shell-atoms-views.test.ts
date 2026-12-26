@@ -1032,6 +1032,38 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(scrollAudit.checked).toBeGreaterThanOrEqual(steps - 5);
     expect(scrollAudit.maxDrift).toBeLessThanOrEqual(0.5);
   }, 60_000);
+  test("rapid view switching followed by immediate reload keeps the last chosen view via pagehide keepalive", async () => {
+    await setViewport(1280, 800);
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector(".atoms-list-grid") !== null`)).toBe(true);
+
+    // Delay the first PUT ("columns") so Explorer and Tiles are still queued in pendingPatch when reload fires.
+    await page!.evaluate(`(() => {
+      window.__origReloadFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (init?.method === "PUT" && url.includes("/api/v1/me/prefs") && typeof init.body === "string" && init.body.includes('"columns"') && !init.keepalive) {
+          await new Promise(resolve => setTimeout(resolve, 600));
+        }
+        return window.__origReloadFetch(input, init);
+      };
+    })()`);
+
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="columns"]').click()`);
+    // timer-wait: queue Explorer 70 ms later while Columns PUT is held
+    await Bun.sleep(70);
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="explorer"]').click()`);
+    // timer-wait: queue Tiles 70 ms later while Columns PUT is held
+    await Bun.sleep(70);
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="tiles"]').click()`);
+    // timer-wait: reload 80 ms later while Tiles is still only in pendingPatch
+    await Bun.sleep(80);
+    await page!.reload();
+    expect(await page!.until(`document.querySelector(".atoms-tiles-pane") !== null`)).toBe(true);
+    // Clean up view preference back to explorer.
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+  }, 60_000);
 
   test("#309 H14: shell keeps natural order on initial load, create, rename, reload, and Name descending", async () => {
     if (chrome === null || page === undefined) return;

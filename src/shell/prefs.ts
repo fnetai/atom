@@ -155,6 +155,18 @@ function enqueuePrefsPatch(patch: Partial<{ atoms_view: AtomsViewMode; atoms_ord
   return flush;
 }
 
+/** Flushes any queued view/order preference write with `keepalive` when the page unloads (skipped after sign-out). */
+function flushPendingPrefsOnUnload(): void {
+  if (me.value === null || pendingPatch === null) return;
+  const body = pendingPatch;
+  pendingPatch = null;
+  void api("/api/v1/me/prefs", { method: "PUT", body, keepalive: true });
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushPendingPrefsOnUnload);
+}
+
 /** Persists `atoms_view` via serialized partial `PUT /api/v1/me/prefs`. Never writes from a phone (`!sideBar.value`). */
 export async function setAtomsView(next: AtomsViewMode): Promise<boolean> {
   if (me.value === null || !sideBar.value) return false;
