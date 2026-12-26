@@ -4,7 +4,8 @@
 // Goal: the merge queue confirms; it never discovers.
 
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   ALL_OSES,
@@ -13,6 +14,7 @@ import {
   encodePowerShellCommand,
   extractPreflightJson,
   formatDuration,
+  formatFailedSummaryLines,
   formatOsSummaryLine,
   formatPrSummaryLine,
   isTransientPrlctlError,
@@ -21,6 +23,8 @@ import {
   parseDockerFreeMb,
   parseLaunchServicesCheckOutput,
   parsePreflightArgs,
+  saveFailedShardLog,
+  shortTmpRoot,
   type GatedLegResult,
   type OsPreflightResult,
   type PreflightOptions,
@@ -191,13 +195,19 @@ async function runMacOsLeg(opts: PreflightOptions): Promise<OsPreflightResult> {
   const parsed = extractPreflightJson(res.stdout);
   if (parsed !== null) {
     if (res.code !== 0) parsed.ok = false;
+    if (!parsed.ok && (parsed.failedLogs?.some(l => !existsSync(l.logPath)) || !parsed.failedLogs?.length)) {
+      const hostLog = saveFailedShardLog(shortTmpRoot(process.platform, tmpdir()), "macos", "leg", res.stderr || res.stdout);
+      parsed.failedLogs = [...(parsed.failedLogs ?? []).filter(l => existsSync(l.logPath)), { label: "macos leg", logPath: hostLog }];
+    }
     return parsed;
   }
+  const hostLog = saveFailedShardLog(shortTmpRoot(process.platform, tmpdir()), "macos", "leg", res.stderr || res.stdout);
   return {
     os: "macos",
     ok: false,
     ms: res.ms,
     slowestFiles: [],
+    failedLogs: [{ label: "macos leg", logPath: hostLog }],
     error: `inner runner exited ${res.code} without JSON report`,
   };
 }
@@ -234,13 +244,20 @@ async function runLinuxLeg(opts: PreflightOptions, activeContainers: Set<string>
     const parsed = extractPreflightJson(res.stdout);
     if (parsed !== null) {
       if (res.code !== 0) parsed.ok = false;
+      if (!parsed.ok) {
+        // Docker runs with `--rm`, so container temp paths vanish when the leg ends: persist full output on the host.
+        const hostLog = saveFailedShardLog(shortTmpRoot(process.platform, tmpdir()), "linux", "leg", res.stderr || res.stdout);
+        parsed.failedLogs = [{ label: "linux leg", logPath: hostLog }];
+      }
       return parsed;
     }
+    const hostLog = saveFailedShardLog(shortTmpRoot(process.platform, tmpdir()), "linux", "leg", res.stderr || res.stdout);
     return {
       os: "linux",
       ok: false,
       ms: res.ms,
       slowestFiles: [],
+      failedLogs: [{ label: "linux leg", logPath: hostLog }],
       error: `docker leg exited ${res.code} without JSON report`,
     };
   } finally {
@@ -535,6 +552,9 @@ async function main(): Promise<void> {
     }
   }
 
+  for (const line of formatFailedSummaryLines(report.results)) {
+    console.log(line);
+  }
   console.log(`\n${formatPrSummaryLine(report)}`);
   if (opts.json) {
     console.log(JSON.stringify(report, null, 2));

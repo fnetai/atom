@@ -1,6 +1,9 @@
 // Pure helpers for `bun run preflight`: CLI flag parsing, output parsers, formatting,
 // Docker free-space validation, and PowerShell/prlctl seam helpers.
 
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 export const ALL_OSES = ["macos", "linux", "windows"] as const;
 export type PreflightOs = (typeof ALL_OSES)[number];
 
@@ -31,6 +34,17 @@ export interface FileTiming {
   file: string;
   ms: number;
   tests: number;
+}
+
+export interface FailedTestEntry {
+  file: string;
+  title: string;
+  error: string;
+}
+
+export interface FailedShardLog {
+  label: string;
+  logPath: string;
 }
 
 export interface StepResult {
@@ -64,6 +78,8 @@ export interface OsPreflightResult {
   idle?: StepResult & { cpuSeconds?: number; childrenStart?: number; childrenEnd?: number };
   notifySmoke?: StepResult;
   slowestFiles: FileTiming[];
+  failedTests?: FailedTestEntry[];
+  failedLogs?: FailedShardLog[];
   error?: string;
 }
 
@@ -380,6 +396,84 @@ export function parseBunTestOutput(output: string): {
     tests: stat.tests,
   }));
   return { pass, fail, skip, files };
+}
+
+/** Extracts each failed test's file, full title, and first error line from `bun test` output. */
+export function parseFailedTests(output: string): FailedTestEntry[] {
+  const clean = Bun.stripANSI(output);
+  const failed: FailedTestEntry[] = [];
+  let currentFile = "(unknown)";
+  let pendingError: string | null = null;
+  let fallbackLine: string | null = null;
+  for (const rawLine of clean.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    // Bun repeats failing tests at the end under `N tests failed:`; stop before that summary section.
+    if (/^\d+\s+tests?\s+failed:$/.test(line)) break;
+    const header = /^([^\s:]+(?:\.(?:test|spec)|_test)\.[jt]sx?):$/.exec(line);
+    if (header) {
+      currentFile = header[1]!;
+      pendingError = null;
+      fallbackLine = null;
+      continue;
+    }
+    const passLine = /^(?:\(pass\)|✓)\s+.*\[(\d+(?:\.\d+)?)ms\]$/.exec(line);
+    if (passLine || /^(?:\(skip\)|-)\s+/.test(line)) {
+      pendingError = null;
+      fallbackLine = null;
+      continue;
+    }
+    const failLine = /^(?:\(fail\)|✗)\s+(.+?)(?:\s+\[\d+(?:\.\d+)?ms\])?$/.exec(line);
+    if (failLine) {
+      failed.push({
+        file: currentFile,
+        title: failLine[1]!.trim(),
+        error: pendingError ?? fallbackLine ?? "(no error line captured)",
+      });
+      pendingError = null;
+      fallbackLine = null;
+      continue;
+    }
+    if (/^\d+\s+pass$|\d+\s+fail$|\d+\s+skip$|^Ran\s+\d+\s+test|^bun test\s+v/.test(line)) {
+      pendingError = null;
+      fallbackLine = null;
+      continue;
+    }
+    if (pendingError === null && /^(?:error:|(?:[A-Za-z]*Error):|Timed out|Killed)/i.test(line)) {
+      pendingError = line;
+    } else if (fallbackLine === null && !/^\^+$|^at\s+/.test(line)) {
+      fallbackLine = line;
+    }
+  }
+  return failed;
+}
+
+/** Writes a failed shard's full output to a temp file outside the repository. */
+export function saveFailedShardLog(tmpBase: string, os: PreflightOs, label: string, content: string): string {
+  const safeLabel = label.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "shard";
+  const dir = mkdtempSync(join(tmpBase, "atom-preflight-fail-"));
+  const logPath = join(dir, `${os}-${safeLabel}.log`);
+  writeFileSync(logPath, content.endsWith("\n") ? content : `${content}\n`, "utf8");
+  return logPath;
+}
+
+/** Formats per-OS failed test details and temp log paths to print right above `Preflight FAIL`. */
+export function formatFailedSummaryLines(results: readonly OsPreflightResult[]): string[] {
+  const lines: string[] = [];
+  for (const res of results) {
+    const tests = res.failedTests ?? [];
+    const logs = res.failedLogs ?? [];
+    if (tests.length === 0 && logs.length === 0) continue;
+    lines.push(`\nFailed tests (${res.os}):`);
+    for (const t of tests) {
+      lines.push(`  - ${t.file}: ${t.title}`);
+      lines.push(`    ${t.error}`);
+    }
+    for (const log of logs) {
+      lines.push(`  log (${log.label}): ${log.logPath}`);
+    }
+  }
+  return lines;
 }
 
 /** Parses `scripts/check-idle.ts` JSON summary output. */
