@@ -273,18 +273,16 @@ export const FOLDING: string = (() => {
 })();
 
 /**
- * ST19, H14 (#309): a fingerprint of `sortKey` over the Basic Multilingual Plane plus digit and
- * astral samples. The store keeps it under `store['sorting']`: an Atom whose `SORTING` differs
- * rebuilds every `atom.sort_key` in batches inside one transaction before answering anything.
+ * ST19, H14 (#309): a fingerprint of `sortKey` derived from `FOLDING` (covering NFC, folding, and
+ * accent stripping over the Basic Multilingual Plane without re-walking it), a short rule version,
+ * and digit/astral samples. The store keeps it under `store['sorting']`: an Atom whose `SORTING`
+ * differs rebuilds every `atom.sort_key` in batches inside one transaction before answering anything.
  */
+const SORTING_VERSION = "v1";
 export const SORTING: string = (() => {
   const h = new Bun.CryptoHasher("sha256");
-  for (let cp = 0x20; cp <= 0xffff; cp++) {
-    if (cp >= 0xd800 && cp <= 0xdfff) continue;
-    const c = String.fromCodePoint(cp);
-    h.update(sortKey(c) + "\0" + sortKey(c + "\u0301") + "\0");
-  }
-  for (const sample of ["0", "00", "2", "02", "10", "a2", "a10", "9".repeat(200), "\uffff", "\u{10000}"]) {
+  h.update(SORTING_VERSION + "\0" + FOLDING + "\0");
+  for (const sample of ["0", "00", "2", "02", "10", "a2", "a10", "9".repeat(200), "٢", "２", "\uffff", "\u{10000}"]) {
     h.update(sortKey(sample) + "\0");
   }
   return h.digest("hex").slice(0, 16);

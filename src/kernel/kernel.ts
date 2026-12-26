@@ -5108,11 +5108,6 @@ export class SqliteKernel implements Kernel {
   }
 
   /**
-   * SC12, SC13, SR10. The indexes of names and text as the store keeps them, for the folders kept
-   * out and the current folding/accent-stripping fingerprint: built anew, holding the store, where
-   * never built (an upgraded store) or built for other folders or another folding.
-   */
-  /**
    * ST19, H14 (#309): single writer for `atom.name` and `atom.sort_key` across create, update,
    * Bin restore/undo, copy, snapshot import, and seed loading.
    */
@@ -5142,6 +5137,11 @@ export class SqliteKernel implements Kernel {
       .immediate();
   }
 
+  /**
+   * SC12, SC13, SR10. The indexes of names and text as the store keeps them, for the folders kept
+   * out and the current folding/accent-stripping fingerprint: built anew, holding the store, where
+   * never built (an upgraded store) or built for other folders or another folding.
+   */
   #settleNames(said: readonly string[] | undefined): void {
     const stored = (): NameIndex | null => {
       const row = this.#db.prepare<{ value: string }, []>(STATEMENTS.nameIndex).get();
