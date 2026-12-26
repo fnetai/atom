@@ -45,9 +45,10 @@ import {
 } from "../atoms-actions";
 import { MoreButton } from "../ui/action-menu";
 import { AtomKindIcon } from "../ui/icons";
+import { Split } from "../ui/split";
 import { saidWhen } from "../when";
 import { said } from "../words";
-import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
+import { ActionsWaitingOverlay, AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, ProtectedChildren, activeFolderPath, isInfoPanelOpen, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 import { useSelectionTargets } from "./atoms-selection-bar";
 
 export function AtomsTiles() {
@@ -199,13 +200,8 @@ export function AtomsTiles() {
 
   useSelectionTargets(selSet.size >= 2 ? selectedTargets : null);
 
-  return (
-    <>
-      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} onMakeFile={making.openFile} protectedAction={protectedAction} />
-      <AtomsBanners />
-      {showTooManySortNotice(entry) ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
-      {making.sheet}
-      <div class="atoms-body-split">
+  const infoOpenNow = isInfoPanelOpen();
+  const tilesPaneEl = (
         <div
           class="atoms-tiles-pane"
           ref={scrollRef}
@@ -337,8 +333,28 @@ export function AtomsTiles() {
             </>
           )}
         </div>
-        <AtomsInfoPanel />
-      </div>
+  );
+
+  return (
+    <>
+      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} onMakeFile={making.openFile} protectedAction={protectedAction} />
+      <AtomsBanners waiting={false} />
+      {showTooManySortNotice(entry) ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
+      {making.sheet}
+      <Split
+        name="info"
+        side="end"
+        own="var(--info-width)"
+        min="var(--info-min)"
+        restMin="var(--list-min)"
+        label="Width of About"
+        controlsId="atoms-info-pane"
+        class="atoms-body-split"
+        pane={infoOpenNow ? <AtomsInfoPanel /> : null}
+      >
+        {tilesPaneEl}
+        <ActionsWaitingOverlay inline />
+      </Split>
     </>
   );
 }

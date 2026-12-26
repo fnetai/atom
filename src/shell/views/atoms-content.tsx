@@ -29,9 +29,10 @@ import { Empty } from "../ui/empty-view";
 import { DraftBar } from "../ui/draft-bar";
 import { ChevronDownIcon, ChevronUpIcon, TreeToggleIcon } from "../ui/icons";
 import { columns } from "../ui/layout";
+import { Split } from "../ui/split";
 import { asWords } from "../wording";
 import { saidWhen } from "../when";
-import { AtomsBanners, AtomsBar, AtomsInfoPanel, activeFolderPath, useNewFolder } from "./atoms-chrome";
+import { ActionsWaitingOverlay, AtomsBanners, AtomsBar, AtomsInfoPanel, activeFolderPath, isInfoPanelOpen, useNewFolder } from "./atoms-chrome";
 import { Inspector } from "./inspector";
 
 export interface AtomsContentProps {
@@ -330,21 +331,36 @@ export function AtomsOpenSurface() {
   const making = useNewFolder(path);
   const targetPath = target !== null ? (path.at(-1)?.id === target.id ? path : [...path, target]) : path;
 
+  const contentEl = (
+    <AtomsContent
+      atom={target}
+      atomPath={targetPath}
+      prev={prev}
+      next={next}
+      openSurface
+      backLabel={folder !== null ? nameOf(folder) : "Atoms"}
+    />
+  );
+
   return (
     <>
       <AtomsBar path={path} canMake={making.may} onMake={making.open} />
-      <AtomsBanners />
+      <AtomsBanners waiting={false} />
       {making.sheet}
       <div class="atoms-explorer open-surface">
-        <AtomsContent
-          atom={target}
-          atomPath={targetPath}
-          prev={prev}
-          next={next}
-          openSurface
-          backLabel={folder !== null ? nameOf(folder) : "Atoms"}
-        />
-        <AtomsInfoPanel hideOpen />
+        <Split
+          name="info"
+          side="end"
+          own="var(--info-width)"
+          min="var(--info-min)"
+          restMin="var(--content-min)"
+          label="Width of About"
+          controlsId="atoms-info-pane"
+          pane={isInfoPanelOpen() ? <AtomsInfoPanel hideOpen /> : null}
+        >
+          {contentEl}
+          <ActionsWaitingOverlay inline />
+        </Split>
       </div>
     </>
   );

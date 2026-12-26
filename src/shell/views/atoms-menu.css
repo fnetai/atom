@@ -1,9 +1,26 @@
 /* MK3, MK7, MK8, MK11, UX2, UX3, UX7: styles for the row "…" trigger, the phone's select box, and row helpers of Atoms. */
 
 /* ---- Row "…" action trigger (Door 3): reveal rules live here; base styles live in ui/action-menu.css ---- */
+.tree-row .row-dots-btn {
+  position: absolute;
+  inset-inline-end: var(--space-1);
+  top: 50%;
+  transform: translateY(-50%);
+  background: var(--tree-bg);
+}
+.tree-row:hover .row-dots-btn {
+  background: var(--selected);
+}
+.tree-row.selected .row-dots-btn {
+  background: var(--selected-row);
+}
+
 @media (hover: hover) and (pointer: fine) {
   .row-dots-btn {
     opacity: 0;
+  }
+  .tree-row .row-dots-btn {
+    pointer-events: none;
   }
   .tree-row:hover .row-dots-btn,
   .tree-row:focus-within .row-dots-btn,
@@ -23,10 +40,25 @@
   .tile-card.menu-open .row-dots-btn {
     opacity: 1;
   }
+  .tree-row:hover .row-dots-btn,
+  .tree-row:focus-within .row-dots-btn,
+  .tree-row.selected .row-dots-btn,
+  .tree-row.menu-open .row-dots-btn {
+    pointer-events: auto;
+  }
 }
 
 /* Touch long-press: suppress text selection and native iOS callout on touch rows */
 @media (hover: none), (pointer: coarse) {
+  .tree-row .row-dots-btn {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .tree-row.selected .row-dots-btn,
+  .tree-row.menu-open .row-dots-btn {
+    opacity: 1;
+    pointer-events: auto;
+  }
   .tree-row,
   .col-row,
   .atoms-list-row,
