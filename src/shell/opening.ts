@@ -13,6 +13,7 @@ import { nameOf } from "./names";
 import {
   initialOpeningState,
   reduceOpening,
+  shouldHideDrawnFrame,
   type OpenOutcome,
   type OpeningEffect,
   type OpeningEvent,
@@ -404,16 +405,13 @@ function executeEffect(eff: OpeningEffect): void {
       }
       return;
     }
-    case "pane-changed":
-      if (eff.pane.kind === "waiting" && ownerState.drawn !== null) {
-        setShownHidden(true);
-        openingWaitingAtom.value = atomById.get(eff.pane.atomId) ?? null;
-      } else {
-        if (!seeking.value) setShownHidden(false);
-        openingWaitingAtom.value = null;
-      }
+    case "pane-changed": {
+      const hide = ownerState.drawn !== null && shouldHideDrawnFrame(eff.pane, seeking.value);
+      setShownHidden(hide);
+      openingWaitingAtom.value = eff.pane.kind === "waiting" && ownerState.drawn !== null ? (atomById.get(eff.pane.atomId) ?? null) : null;
       runHook(h => h.onPane(eff.pane, atomById, appById));
       return;
+    }
   }
 }
 

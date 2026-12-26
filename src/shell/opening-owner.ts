@@ -113,6 +113,11 @@ export const OPENING_WAIT_MS = 100;
 /** Delay before hiding another file's drawn frame and showing the waiting sign (UX11). */
 export const OPENING_SWAP_WAIT_MS = 250;
 
+/** UX11: true when a drawn frame must be hidden (navigation seeking or waiting on a slow open). */
+export function shouldHideDrawnFrame(pane: { readonly kind: OpeningPaneState["kind"] }, seeking: boolean): boolean {
+  return seeking || pane.kind === "waiting";
+}
+
 const IDLE_PANE: OpeningPaneState = { kind: "idle" };
 
 export function initialOpeningState(): OpeningState {
@@ -392,9 +397,6 @@ function onChooseAtom(ctx: Context, event: Extract<OpeningEvent, { type: "choose
   if (clearedStandingAsk && state.current === null) {
     replayHeldWalk(ctx, true);
   }
-  if (event.atomId === null && previousChosen !== null && state.current === null) {
-    if (state.pane.kind === "waiting") restoreDrawnPane(ctx);
-  }
 }
 
 function onShowNonFile(ctx: Context, event: Extract<OpeningEvent, { type: "show-non-file" }>): void {
@@ -529,11 +531,6 @@ function onRestTimerFired(ctx: Context, event: Extract<OpeningEvent, { type: "re
   }
   const active = state.current;
   if (!state.signedIn || active === null || active.seq !== event.seq || active.phase !== "rest") return;
-  if (isEmbeddedStale(state, active)) {
-    clearCurrent(ctx);
-    if (state.pane.kind === "waiting") restoreDrawnPane(ctx);
-    return;
-  }
   active.phase = "apps";
   ensureWaitTimer(ctx, active);
   ctx.effects.push({ type: "lookup-apps", seq: event.seq, atomId: active.atomId });
@@ -549,7 +546,6 @@ function onWaitTimerFired(ctx: Context, event: Extract<OpeningEvent, { type: "wa
   if (active.kind !== "walk" && active.kind !== "explicit-mode" && active.kind !== "reopen") return;
   if (active.kind !== "reopen" && drawnIsAtom(state, active.atomId)) return;
   if (active.kind === "walk" && state.pane.kind === "unconsented" && state.pane.atomId === active.atomId) return;
-  if (isEmbeddedStale(state, active)) return;
   setPane(ctx, { kind: "waiting", atomId: active.atomId });
 }
 
@@ -557,11 +553,6 @@ function onAppsAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "apps
   const { state } = ctx;
   const active = state.current;
   if (!state.signedIn || active === null || active.seq !== event.seq || active.phase !== "apps") return;
-  if (isEmbeddedStale(state, active)) {
-    clearCurrent(ctx);
-    if (state.pane.kind === "waiting") restoreDrawnPane(ctx);
-    return;
-  }
   const appId = event.appId;
   if (appId === null || (active.kind === "reopen" && active.appId !== null && appId !== active.appId)) {
     clearCurrent(ctx, false);

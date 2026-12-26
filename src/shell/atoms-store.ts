@@ -1393,7 +1393,9 @@ function isFolderShown(folderId: string): boolean {
 }
 
 function drainPendingLiveRefresh(folderId: string, expectedStoreGen: number): void {
-  if (!pendingLiveRefresh.delete(folderId)) return;
+  if (!pendingLiveRefresh.has(folderId)) return;
+  if (folderLoadPromises.has(folderId) || folderMorePromises.has(folderId)) return;
+  pendingLiveRefresh.delete(folderId);
   if (storeGen !== expectedStoreGen || me.value === null || !isFolderShown(folderId)) return;
   const entry = folderMap.get(folderId);
   if (entry === undefined || entry.failed !== null) return;
@@ -1405,7 +1407,7 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
     const myStoreGen = storeGen;
     const prev = folderMap.get(folderId);
     if (prev === undefined) return;
-    if (prev.loading || prev.loadingSort || prev.loadingMore) {
+    if (prev.loading || prev.loadingSort || prev.loadingMore || folderLoadPromises.has(folderId) || folderMorePromises.has(folderId)) {
       if (isFolderShown(folderId)) pendingLiveRefresh.add(folderId);
       return;
     }
@@ -1628,6 +1630,14 @@ onLiveNotice(ev => {
     }
   }
   for (const folderId of affected) {
+    const entry = folderMap.get(folderId);
+    if (
+      entry !== undefined &&
+      (entry.loading || entry.loadingSort || entry.loadingMore || folderLoadPromises.has(folderId) || folderMorePromises.has(folderId))
+    ) {
+      pendingLiveRefresh.add(folderId);
+      continue;
+    }
     scheduleFolderLiveRefresh(folderId);
   }
 });

@@ -2911,4 +2911,87 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p.close();
     }
   }, 60_000);
+
+  test("LV7: live notice during a folder's first load and next page triggers a follow-up refresh", async () => {
+    const user = await makeTestUser("live-inflight");
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "InflightFolder", type: "atom.folder" } })).body.id as Id;
+    for (let i = 0; i < 105; i++) {
+      await adminAsk("POST", "/api/v1/atoms", {
+        parent_id: folder,
+        doc: { name: `f-${String(i).padStart(3, "0")}.md`, type: "atom.file.markdown", text: "x\n" },
+      });
+    }
+    const p = await openChrome(chrome!);
+    try {
+      await resize(p, 1280, 800, false);
+      await browserSignIn(p, user.creds);
+      await p.evaluate(`(async () => {
+        const me = await (await fetch("/api/v1/me")).json();
+        await fetch("/api/v1/me/prefs", { method: "PUT", headers: { "content-type": "application/json", "x-atom-guard": me.guard }, body: JSON.stringify({ atoms_view: "list", atoms_order: { by: "name", dir: "asc" } }) });
+      })()`);
+
+      await p.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__releaseFirst = null;
+          window.__releaseMore = null;
+          window.__firstHits = 0;
+          window.__moreHits = 0;
+          const origFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.includes(${JSON.stringify(`/api/v1/atoms/${folder}/children`)}) && !url.includes("after=")) {
+              window.__firstHits++;
+              if (window.__firstHits === 1) {
+                const res = await origFetch(input, init);
+                await new Promise(resolve => { window.__releaseFirst = resolve; });
+                return res;
+              }
+            }
+            if (url.includes(${JSON.stringify(`/api/v1/atoms/${folder}/children`)}) && url.includes("after=")) {
+              window.__moreHits++;
+              if (window.__moreHits === 1) {
+                const res = await origFetch(input, init);
+                await new Promise(resolve => { window.__releaseMore = resolve; });
+                return res;
+              }
+            }
+            return origFetch(input, init);
+          };
+        })()`,
+      });
+
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`window.__releaseFirst !== null`), Boolean, 5000, "first load held");
+      await adminAsk("POST", "/api/v1/atoms", {
+        parent_id: folder,
+        doc: { name: "000-during-first.md", type: "atom.file.markdown", text: "new\n" },
+      });
+      await Bun.sleep(250); // timer-wait: allow live notice to arrive while first load is held
+      await p.evaluate(`window.__releaseFirst(); window.__releaseFirst = null;`);
+      await waitFor(
+        () => p.evaluate<boolean>(`document.body.textContent.includes("000-during-first.md")`),
+        Boolean,
+        6000,
+        "000-during-first.md shown after follow-up refresh",
+      );
+
+      await clickWhen(p, `[...document.querySelectorAll("button")].find(b => (b.textContent || "").trim() === "Load more")`);
+      await waitFor(() => p.evaluate<boolean>(`window.__releaseMore !== null`), Boolean, 5000, "next page held");
+      await adminAsk("POST", "/api/v1/atoms", {
+        parent_id: folder,
+        doc: { name: "000-during-more.md", type: "atom.file.markdown", text: "more\n" },
+      });
+      await Bun.sleep(250); // timer-wait: allow live notice to arrive while next page is held
+      await p.evaluate(`window.__releaseMore(); window.__releaseMore = null;`);
+      await waitFor(
+        () => p.evaluate<boolean>(`document.body.textContent.includes("000-during-more.md")`),
+        Boolean,
+        6000,
+        "000-during-more.md shown after follow-up refresh",
+      );
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+      await p.close();
+    }
+  }, 60_000);
 });
