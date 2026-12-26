@@ -1293,6 +1293,66 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
       expect(coarseNarrow.cm).toBe("17px");
       expect(coarseNarrow.field).toBe("17px");
       expect(coarseNarrowProse).toBe("17px");
+
+      // Control labels stay 15px on touch at tablet (1180), 390, and 360 widths, and the toolbar fits on one line.
+      const readControlsAndToolbar = async () => {
+        await evalInAppFrame(`document.querySelector(".menu-btn")?.click()`);
+        expect(await untilFrameLaidOut(page, evalInAppFrame, ".menu-item")).toBe(true);
+        const res = await evalInAppFrame<{
+          btnFont: string | null;
+          tabFont: string | null;
+          menuItemFont: string | null;
+          toolbarOverflow: boolean;
+          toolbarW: number;
+          toolbarScrollW: number;
+          wrapped: boolean;
+        }>(`(() => {
+          const px = sel => {
+            const el = document.querySelector(sel);
+            return el ? getComputedStyle(el).fontSize : null;
+          };
+          const bar = document.querySelector(".toolbar");
+          const barRect = bar.getBoundingClientRect();
+          const kids = [...bar.querySelectorAll(".mode-tab, .menu-btn, .btn-primary")].filter(el => el.getBoundingClientRect().width > 0);
+          const midY = kids.length > 0 ? kids[0].getBoundingClientRect().top + kids[0].getBoundingClientRect().height / 2 : 0;
+          const wrapped = kids.some(el => {
+            const r = el.getBoundingClientRect();
+            return Math.abs(r.top + r.height / 2 - midY) > 6 || r.right > barRect.right + 1;
+          });
+          return {
+            btnFont: px(".toolbar .btn-primary"),
+            tabFont: px(".toolbar .mode-tab"),
+            menuItemFont: px(".menu-popover .menu-item"),
+            toolbarOverflow: bar.scrollWidth > bar.clientWidth + 1,
+            toolbarW: Math.round(bar.clientWidth),
+            toolbarScrollW: Math.round(bar.scrollWidth),
+            wrapped,
+          };
+        })()`);
+        await evalInAppFrame(`document.querySelector(".menu-btn")?.click()`);
+        return res;
+      };
+
+      for (const width of [1180, 390, 360] as const) {
+        await resize(page, { width, height: 800, mobile: true }, `innerWidth === ${width} && innerHeight === 800`);
+        expect(await waitUntil(async () => (await readFrameMetrics()).frameW <= width)).toBe(true);
+        const m = await readControlsAndToolbar();
+        expect({ width, btnFont: m.btnFont, tabFont: m.tabFont, menuItemFont: m.menuItemFont }).toEqual({
+          width,
+          btnFont: "15px",
+          tabFont: "15px",
+          menuItemFont: "15px",
+        });
+        if (width <= 390) {
+          expect({ width, overflow: m.toolbarOverflow, wrapped: m.wrapped, scrollW: m.toolbarScrollW, clientW: m.toolbarW }).toEqual({
+            width,
+            overflow: false,
+            wrapped: false,
+            scrollW: m.toolbarW,
+            clientW: m.toolbarW,
+          });
+        }
+      }
     } finally {
       frameTouch = false;
       await page.send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});

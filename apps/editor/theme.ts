@@ -209,7 +209,7 @@ button.pill:hover:not(:disabled) {
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 0.875rem;
+  font-size: 0.9375rem;
   font-weight: 500;
   line-height: 1.2;
   white-space: nowrap;
@@ -293,7 +293,7 @@ button.pill:hover:not(:disabled) {
   background: transparent;
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 0.875rem;
+  font-size: 0.9375rem;
   line-height: 1.25;
   text-align: left;
   cursor: pointer;
@@ -336,7 +336,7 @@ button.pill:hover:not(:disabled) {
   background: transparent;
   color: var(--muted);
   font-family: var(--font-ui);
-  font-size: 0.875rem;
+  font-size: 0.9375rem;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -689,8 +689,6 @@ button.pill:hover:not(:disabled) {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .btn,
-  .mode-tab,
   .editor-textarea,
   .editor-highlight,
   .editor-overlay,
