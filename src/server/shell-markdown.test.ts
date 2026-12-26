@@ -426,6 +426,8 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(await page.until(`document.querySelector(".home-title")`)).toBe(true);
   }
 
+  let frameTouch = false;
+
   async function evalInAppFrame<T>(expression: string): Promise<T> {
     const shownSrc = await page.evaluate<string | null>(`document.querySelector("iframe.app-frame")?.src ?? null`);
     if (!shownSrc) throw new Error("No shown sandboxed app iframe found");
@@ -436,6 +438,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     if (iframeTarget) {
       const { sessionId } = (await page.send("Target.attachToTarget", { targetId: iframeTarget.targetId, flatten: true })) as { sessionId: string };
       try {
+        if (frameTouch) await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, sessionId);
         const res = (await page.send(
           "Runtime.evaluate",
           { expression, returnByValue: true, awaitPromise: true },
@@ -663,39 +666,43 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(await waitFor(`document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
 
     // 5. Phone viewport (390x844): click external link in Preview -> >= 44x44 Copy/Close, >= 17px prompt/URL, zero horizontal overflow.
-    await resize(page, { width: 390, height: 844, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
-    await evalInAppFrame(`document.querySelector('[data-mode="preview"]').click()`);
-    expect(await waitFor(`document.querySelector('#md-pane-preview').getBoundingClientRect().width > 200 && document.querySelector('#md-pane-write').getBoundingClientRect().width === 0`)).toBe(true);
-    await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'Safe link').click()`);
-    expect(await waitFor(`!document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
-    expect(await untilFrameLaidOut(page, evalInAppFrame, '[data-role="link-copy"]')).toBe(true);
-    const phoneLinkMetrics = await evalInAppFrame<{
-      copyH: number;
-      closeH: number;
-      promptPx: number;
-      urlPx: number;
-      overflowX: boolean;
-    }>(`(() => {
-      const copy = document.querySelector('[data-role="link-copy"]');
-      const close = document.querySelector('[data-role="link-close"]');
-      const prompt = document.querySelector('[data-role="link-prompt"]');
-      const url = document.querySelector('[data-role="link-url"]');
-      return {
-        copyH: copy.getBoundingClientRect().height,
-        closeH: close.getBoundingClientRect().height,
-        promptPx: parseFloat(getComputedStyle(prompt).fontSize),
-        urlPx: parseFloat(getComputedStyle(url).fontSize),
-        overflowX: document.documentElement.scrollWidth > window.innerWidth,
-      };
-    })()`);
-    expect(phoneLinkMetrics.copyH).toBeGreaterThanOrEqual(44);
-    expect(phoneLinkMetrics.closeH).toBeGreaterThanOrEqual(44);
-    expect(phoneLinkMetrics.promptPx).toBeGreaterThanOrEqual(17);
-    expect(phoneLinkMetrics.urlPx).toBeGreaterThanOrEqual(17);
-    expect(phoneLinkMetrics.overflowX).toBe(false);
-
-    // Restore desktop viewport for subsequent tests.
-    await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
+    frameTouch = true;
+    try {
+      await resize(page, { width: 390, height: 844, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
+      await evalInAppFrame(`document.querySelector('[data-mode="preview"]').click()`);
+      expect(await waitFor(`document.querySelector('#md-pane-preview').getBoundingClientRect().width > 200 && document.querySelector('#md-pane-write').getBoundingClientRect().width === 0`)).toBe(true);
+      await evalInAppFrame(`[...document.querySelectorAll('[data-role="preview-content"] a')].find(a => a.textContent === 'Safe link').click()`);
+      expect(await waitFor(`!document.querySelector('[data-role="link-bar"]').hidden`)).toBe(true);
+      expect(await untilFrameLaidOut(page, evalInAppFrame, '[data-role="link-copy"]')).toBe(true);
+      const phoneLinkMetrics = await evalInAppFrame<{
+        copyH: number;
+        closeH: number;
+        promptPx: number;
+        urlPx: number;
+        overflowX: boolean;
+      }>(`(() => {
+        const copy = document.querySelector('[data-role="link-copy"]');
+        const close = document.querySelector('[data-role="link-close"]');
+        const prompt = document.querySelector('[data-role="link-prompt"]');
+        const url = document.querySelector('[data-role="link-url"]');
+        return {
+          copyH: copy.getBoundingClientRect().height,
+          closeH: close.getBoundingClientRect().height,
+          promptPx: parseFloat(getComputedStyle(prompt).fontSize),
+          urlPx: parseFloat(getComputedStyle(url).fontSize),
+          overflowX: document.documentElement.scrollWidth > window.innerWidth,
+        };
+      })()`);
+      expect(phoneLinkMetrics.copyH).toBeGreaterThanOrEqual(44);
+      expect(phoneLinkMetrics.closeH).toBeGreaterThanOrEqual(44);
+      expect(phoneLinkMetrics.promptPx).toBeGreaterThanOrEqual(17);
+      expect(phoneLinkMetrics.urlPx).toBeGreaterThanOrEqual(17);
+      expect(phoneLinkMetrics.overflowX).toBe(false);
+    } finally {
+      frameTouch = false;
+      // Restore desktop viewport for subsequent tests.
+      await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
+    }
   }, 30_000);
 
   test("FL16: CodeMirror 6 + Fields form preserves CRLF, BOM, and non-text doc fields, and handles 412 conflict recovery", async () => {
@@ -721,6 +728,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
       previewTabRect: { w: number; h: number };
       fieldsTabRect: { w: number; h: number };
       minCtrl: number;
+      fine: boolean;
       writePaneW: number;
       previewPaneW: number;
       fieldsPaneW: number;
@@ -753,6 +761,7 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
         previewTabRect: { w: pr.width, h: pr.height },
         fieldsTabRect: { w: fr.width, h: fr.height },
         minCtrl: matchMedia("(min-width: 43.75em) and (pointer: fine)").matches ? 32 : 44,
+        fine: matchMedia("(hover: hover) and (pointer: fine)").matches,
         writePaneW: document.querySelector('#md-pane-write').getBoundingClientRect().width,
         previewPaneW: document.querySelector('#md-pane-preview').getBoundingClientRect().width,
         fieldsPaneW: document.querySelector('#md-pane-fields').getBoundingClientRect().width,
@@ -771,7 +780,8 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(desktopLayout.writePaneW).toBeGreaterThan(200);
     expect(desktopLayout.previewPaneW).toBeGreaterThan(200);
     expect(desktopLayout.fieldsPaneW).toBe(0);
-    expect(desktopLayout.cmFontPx).toBe(15);
+    if (process.platform === "darwin") expect(desktopLayout.fine).toBe(true);
+    expect(desktopLayout.cmFontPx).toBe(desktopLayout.fine ? 15 : 17);
     expect(desktopLayout.programmaticOutlineStyle).toBe("none");
     expect(desktopLayout.kbOutlineStyle).not.toBe("none");
     expect(desktopLayout.tabDefaultPrevented).toBe(false);
@@ -914,50 +924,55 @@ describe.skipIf(chrome === null)("FL16, FL18: Chrome E2E for @avioos/markdown in
     expect(await evalInAppFrame<string>(`document.querySelector('.cm-content').textContent`)).toContain("foo: *alias");
 
     // 2. Phone viewport (390x844) + dark mode: single-pane Write / Preview / Fields switcher + >= 44x44 targets + >= 17px font.
-    await resize(page, { width: 390, height: 844, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
-    await page.send("Emulation.setEmulatedMedia", {
-      features: [
-        { name: "prefers-color-scheme", value: "dark" },
-        { name: "prefers-reduced-motion", value: "reduce" },
-      ],
-    });
-    expect(
-      await waitFor(
-        `getComputedStyle(document.body).backgroundColor === 'rgb(28, 28, 30)' && document.querySelector('#md-pane-write').getBoundingClientRect().width === 0 && document.querySelector('#md-pane-fields').getBoundingClientRect().width > 200`,
-      ),
-    ).toBe(true);
-    const phoneMetrics = await evalInAppFrame<{
-      tabCount: number;
-      minTabHeight: number;
-      editorFontPx: number;
-      fieldsErrorFontPx: number;
-      darkBg: string;
-      paneWidths: { w: number; p: number; f: number };
-    }>(`(() => {
-      const tabs = [...document.querySelectorAll('.mode-tab')];
-      const heights = tabs.map(t => t.getBoundingClientRect().height);
-      const cm = document.querySelector('.cm-editor');
-      const errMsg = document.querySelector('.md-fields-error-msg');
-      const w = document.querySelector('#md-pane-write').getBoundingClientRect().width;
-      const p = document.querySelector('#md-pane-preview').getBoundingClientRect().width;
-      const f = document.querySelector('#md-pane-fields').getBoundingClientRect().width;
-      return {
-        tabCount: tabs.length,
-        minTabHeight: Math.min(...heights),
-        editorFontPx: parseFloat(getComputedStyle(cm).fontSize),
-        fieldsErrorFontPx: parseFloat(getComputedStyle(errMsg).fontSize),
-        darkBg: getComputedStyle(document.body).backgroundColor,
-        paneWidths: { w, p, f },
-      };
-    })()`);
-    expect(phoneMetrics.tabCount).toBe(3);
-    expect(phoneMetrics.minTabHeight).toBeGreaterThanOrEqual(44);
-    expect(phoneMetrics.editorFontPx).toBeGreaterThanOrEqual(17);
-    expect(phoneMetrics.fieldsErrorFontPx).toBeGreaterThanOrEqual(17);
-    expect(phoneMetrics.darkBg).toBe("rgb(28, 28, 30)");
-    expect(phoneMetrics.paneWidths.w).toBe(0);
-    expect(phoneMetrics.paneWidths.p).toBe(0);
-    expect(phoneMetrics.paneWidths.f).toBeGreaterThan(200);
+    frameTouch = true;
+    try {
+      await resize(page, { width: 390, height: 844, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
+      await page.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "prefers-color-scheme", value: "dark" },
+          { name: "prefers-reduced-motion", value: "reduce" },
+        ],
+      });
+      expect(
+        await waitFor(
+          `getComputedStyle(document.body).backgroundColor === 'rgb(28, 28, 30)' && document.querySelector('#md-pane-write').getBoundingClientRect().width === 0 && document.querySelector('#md-pane-fields').getBoundingClientRect().width > 200`,
+        ),
+      ).toBe(true);
+      const phoneMetrics = await evalInAppFrame<{
+        tabCount: number;
+        minTabHeight: number;
+        editorFontPx: number;
+        fieldsErrorFontPx: number;
+        darkBg: string;
+        paneWidths: { w: number; p: number; f: number };
+      }>(`(() => {
+        const tabs = [...document.querySelectorAll('.mode-tab')];
+        const heights = tabs.map(t => t.getBoundingClientRect().height);
+        const cm = document.querySelector('.cm-editor');
+        const errMsg = document.querySelector('.md-fields-error-msg');
+        const w = document.querySelector('#md-pane-write').getBoundingClientRect().width;
+        const p = document.querySelector('#md-pane-preview').getBoundingClientRect().width;
+        const f = document.querySelector('#md-pane-fields').getBoundingClientRect().width;
+        return {
+          tabCount: tabs.length,
+          minTabHeight: Math.min(...heights),
+          editorFontPx: parseFloat(getComputedStyle(cm).fontSize),
+          fieldsErrorFontPx: parseFloat(getComputedStyle(errMsg).fontSize),
+          darkBg: getComputedStyle(document.body).backgroundColor,
+          paneWidths: { w, p, f },
+        };
+      })()`);
+      expect(phoneMetrics.tabCount).toBe(3);
+      expect(phoneMetrics.minTabHeight).toBeGreaterThanOrEqual(44);
+      expect(phoneMetrics.editorFontPx).toBeGreaterThanOrEqual(17);
+      expect(phoneMetrics.fieldsErrorFontPx).toBeGreaterThanOrEqual(17);
+      expect(phoneMetrics.darkBg).toBe("rgb(28, 28, 30)");
+      expect(phoneMetrics.paneWidths.w).toBe(0);
+      expect(phoneMetrics.paneWidths.p).toBe(0);
+      expect(phoneMetrics.paneWidths.f).toBeGreaterThan(200);
+    } finally {
+      frameTouch = false;
+    }
 
     // Switch through Write and Preview on phone: strictly one pane visible at a time.
     await evalInAppFrame(`document.querySelector('[data-mode="write"]').click()`);

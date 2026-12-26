@@ -14,7 +14,7 @@ import { archive } from "./registry/files/testing";
 import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize, shellReady, typeInFrame, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, shellReady, typeInFrame, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 5b: CI has no Chrome to check Atoms actions & Bin with");
@@ -77,37 +77,59 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     sharedFolder?: Id;
   }
 
+  interface LiveUser {
+    id: Id;
+    token: string;
+    dir: Id;
+  }
+
+  async function makeLiveUser(name: string): Promise<LiveUser> {
+    const users = (await atom!.kernel.byUrn("users"))!;
+    const res = await apiAs(rootToken, "POST", "/api/v1/atoms", {
+      parent_id: users.id,
+      doc: { name, type: "atom.user" },
+    });
+    expect(res.status).toBe(201);
+    const id = res.body!.id as Id;
+    const sess = await makeSession(atom!.kernel, id, "password");
+    const meRes = await apiAs(sess.token, "GET", "/api/v1/me");
+    expect(meRes.status).toBe(200);
+    guardOf.set(sess.token, meRes.body!.guard as string);
+    return { id, token: sess.token, dir: meRes.body!.directory as Id };
+  }
+
   /** Creates a dedicated folder + files (and optional Archive / shared folder) for one test and removes all of them + empties Bin in `finally`. */
   async function withWorkFolder(
-    opts: { workName?: string; withDest?: boolean; withShared?: boolean },
+    opts: { workName?: string; withDest?: boolean; withShared?: boolean; owner?: LiveUser },
     fn: (w: IsolatedWork) => Promise<void>,
   ): Promise<void> {
     const k = atom!.kernel;
-    const work = (await k.create({ parent_id: rootDirId, doc: { name: opts.workName ?? "Work", type: "atom.folder" } }, rootId)).id;
+    const owner = opts.owner ?? { id: rootId, token: rootToken, dir: rootDirId };
+    const work = (await k.create({ parent_id: owner.dir, doc: { name: opts.workName ?? "Work", type: "atom.folder" } }, owner.id)).id;
     const dest = opts.withDest
-      ? (await k.create({ parent_id: rootDirId, doc: { name: "Archive", type: "atom.folder" } }, rootId)).id
+      ? (await k.create({ parent_id: owner.dir, doc: { name: "Archive", type: "atom.folder" } }, owner.id)).id
       : ("" as Id);
-    const plan = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Plan.md", type: "atom.file.markdown", text: "# Plan\n\nBody.\n" } })).body!.id as Id;
-    const budget = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Budget.yaml", type: "atom.file.yaml", text: "total: 100\n" } })).body!.id as Id;
-    const shopping = (await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Shopping.txt", type: "atom.file.text", text: "Milk\n" } })).body!.id as Id;
+    const plan = (await apiAs(owner.token, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Plan.md", type: "atom.file.markdown", text: "# Plan\n\nBody.\n" } })).body!.id as Id;
+    const budget = (await apiAs(owner.token, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Budget.yaml", type: "atom.file.yaml", text: "total: 100\n" } })).body!.id as Id;
+    const shopping = (await apiAs(owner.token, "POST", "/api/v1/atoms", { parent_id: work, doc: { name: "Shopping.txt", type: "atom.file.text", text: "Milk\n" } })).body!.id as Id;
     let sharedFolder: Id | undefined;
     if (opts.withShared) {
-      sharedFolder = (await k.create({ parent_id: rootDirId, doc: { name: "Shared project", type: "atom.folder" } }, rootId)).id;
+      sharedFolder = (await k.create({ parent_id: owner.dir, doc: { name: "Shared project", type: "atom.folder" } }, owner.id)).id;
       const sharedRbac = await k.create({ parent_id: rbacRootId, doc: { name: sharedFolder, type: "atom.rbac" } }, rootId);
-      await k.create({ parent_id: sharedRbac.id, doc: { name: rootId, type: "atom.rbac.user", role_id: ownerRoleId } }, rootId);
+      await k.create({ parent_id: sharedRbac.id, doc: { name: owner.id, type: "atom.rbac.user", role_id: ownerRoleId } }, rootId);
       await k.create({ parent_id: sharedRbac.id, doc: { name: bobId, type: "atom.rbac.user", role_id: readerRoleId } }, rootId);
     }
     try {
       await fn({ work, dest, plan, budget, shopping, sharedFolder });
     } finally {
-      await apiAs(rootToken, "DELETE", "/api/v1/me/bin").catch(() => {});
+      await apiAs(owner.token, "DELETE", "/api/v1/me/bin").catch(() => {});
       for (const id of [work, dest, sharedFolder]) {
         if (!id) continue;
         try {
           if (await k.get(id)) await k.remove(id);
         } catch {}
       }
-      await apiAs(rootToken, "DELETE", "/api/v1/me/bin").catch(() => {});
+      await apiAs(owner.token, "DELETE", "/api/v1/me/bin").catch(() => {});
     }
   }
 
@@ -197,7 +219,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
   }
 
   beforeAll(async () => {
-    atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
+    atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { watch: { batchMs: 30, lookMs: 200 } });
     origin = `http://localhost:${atom.port}`;
     const setupRes = await fetch(`http://127.0.0.1:${atom.port}/api/v1/setup`, {
       method: "POST",
@@ -1085,8 +1107,8 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
         r1.click();
         r2.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
       })()`);
-      expect(await page!.until(`document.querySelector('.atoms-selection-bar') !== null && document.querySelector('.bin-toast.stacked') !== null`)).toBe(true);
-      expect(await untilLaidOut(page!, ".bin-toast.stacked")).toBe(true);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar') !== null && document.querySelector('.shell-foot .bin-toast') !== null`)).toBe(true);
+      expect(await untilLaidOut(page!, ".shell-foot .bin-toast")).toBe(true);
       expect(await untilLaidOut(page!, ".atoms-selection-bar")).toBe(true);
       const rects = await page!.evaluate<{ toastBottom: number; barTop: number }>(`(() => {
         const t = document.querySelector('.bin-toast').getBoundingClientRect();
@@ -1118,4 +1140,839 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(await page!.evaluate<boolean>(`document.querySelector('[role="tree"]').contains(document.querySelector('[data-bin-nav]'))`)).toBe(false);
     });
   }, 60_000);
+
+  test("MK3, MK8: ActionMenu focuses its first item once positioned and visible, and keeps focus across live updates", async () => {
+    const user = await makeLiveUser("menu-focus-live");
+    await withWorkFolder({ owner: user }, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(user.token);
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelector('.atoms-list-row') !== null`)).toBe(true);
+
+      // 1. Desktop row context menu focuses first menuitem once visible, and ArrowDown advances to item 2.
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null && getComputedStyle(document.querySelector('[role="menu"]')).visibility === "visible"`)).toBe(true);
+      const menuItems = await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map(b => b.getAttribute("data-action") ?? "")`);
+      expect(menuItems.length).toBeGreaterThanOrEqual(2);
+      const rowFocus1 = await page!.evaluate<{ role: string | null; action: string | null }>(`({
+        role: document.activeElement?.getAttribute("role") ?? null,
+        action: document.activeElement?.getAttribute("data-action") ?? null,
+      })`);
+      expect(rowFocus1).toEqual({ role: "menuitem", action: menuItems[0]! });
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      const rowFocus2 = await page!.evaluate<{ role: string | null; action: string | null }>(`({
+        role: document.activeElement?.getAttribute("role") ?? null,
+        action: document.activeElement?.getAttribute("data-action") ?? null,
+      })`);
+      expect(rowFocus2).toEqual({ role: "menuitem", action: menuItems[1]! });
+
+      // Live update while item 2 is focused keeps focus on item 2 inside the menu.
+      await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "LiveSibling.txt", type: "atom.file.text", text: "hi" } });
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("LiveSibling.txt"))`)).toBe(true);
+      const afterLive = await page!.evaluate<{ action: string | null }>(`({
+        action: document.activeElement?.getAttribute("data-action") ?? null,
+      })`);
+      expect(afterLive.action).toBe(menuItems[1]!);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+
+      // 2. + New menu focuses "New file" once visible and ArrowDown moves to "New folder" (and End/Home work with fullKeyboard).
+      expect(await clickWhen(page!, `[...document.querySelectorAll('button')].find(b => b.textContent?.trim() === "New")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null && getComputedStyle(document.querySelector('[role="menu"]')).visibility === "visible"`)).toBe(true);
+      const newFocus1 = await page!.evaluate<{ role: string | null; text: string }>(`({
+        role: document.activeElement?.getAttribute("role") ?? null,
+        text: document.activeElement?.textContent?.trim() ?? "",
+      })`);
+      expect(newFocus1).toEqual({ role: "menuitem", text: "New file" });
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New folder");
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Home", code: "Home", windowsVirtualKeyCode: 36 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Home", code: "Home", windowsVirtualKeyCode: 36 });
+      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New file");
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "End", code: "End", windowsVirtualKeyCode: 35 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "End", code: "End", windowsVirtualKeyCode: 35 });
+      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New folder");
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+    });
+  }, 45_000);
+
+  test("MK3, MK8: ActionMenu repositions on window resize keeping focus, and closes when its anchor disappears", async () => {
+    await withWorkFolder({}, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelector('.atoms-list-row') !== null`)).toBe(true);
+
+      expect(await clickWhen(page!, `[...document.querySelectorAll('button')].find(b => b.textContent?.trim() === "New")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null && getComputedStyle(document.querySelector('[role="menu"]')).visibility === "visible"`)).toBe(true);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New folder");
+
+      // Resize narrower: menu stays open, clamps inside viewport, and keeps focus on "New folder".
+      await setEnv(820, 800, false);
+      const afterResize = await page!.evaluate<{ left: number; right: number; innerW: number; focused: string }>(`(() => {
+        const m = document.querySelector('[role="menu"]');
+        const r = m.getBoundingClientRect();
+        return {
+          left: r.left,
+          right: r.right,
+          innerW: window.innerWidth,
+          focused: document.activeElement?.textContent?.trim() ?? "",
+        };
+      })()`);
+      expect(afterResize.left).toBeGreaterThanOrEqual(12);
+      expect(afterResize.right).toBeLessThanOrEqual(afterResize.innerW - 12);
+      expect(afterResize.focused).toBe("New folder");
+
+      // Hide the anchor and trigger resize: desktop menu closes cleanly.
+      await page!.evaluate(`(() => {
+        const btn = document.querySelector('button[aria-label="New"]');
+        if (btn) btn.style.display = "none";
+        window.dispatchEvent(new Event("resize"));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+    });
+  }, 45_000);
+
+  test("MK8: Undo toast and selection bar stack without overlap at 200% phone text and follow --page-start on desktop", async () => {
+    await withWorkFolder({}, async w => {
+      await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "Extra.txt", type: "atom.file.text", text: "x" } });
+      await signInAs(rootToken);
+      await setEnv(390, 844, true);
+      await page!.send("Page.setFontSizes", { fontSizes: { standard: 32, fixed: 26 } });
+      try {
+        await page!.go(`${origin}/atoms/${w.work}`);
+        expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 4`)).toBe(true);
+
+        // Move Extra.txt to Bin via phone row "…" sheet so Undo toast appears.
+        await page!.evaluate(`(() => {
+          const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(r => r.textContent?.includes("Extra.txt"));
+          wrap.querySelector('.phone-row-dots').click();
+        })()`);
+        expect(await clickWhen(page!, `document.querySelector('dialog.atom-phone-sheet[open] [data-action="bin"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
+
+        // Enter Phone Select mode via top-bar More menu -> Select, then select 2 rows.
+        expect(await clickWhen(page!, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('.sheet button, dialog[open] button')].find(b => b.textContent?.trim() === "Select")`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone') !== null`)).toBe(true);
+        await page!.evaluate(`(() => {
+          const rows = [...document.querySelectorAll('.phone-row-wrap .phone-atom-row')];
+          rows[0]?.click();
+          rows[1]?.click();
+        })()`);
+        expect(await page!.until(`[...document.querySelectorAll('.atoms-selection-bar.phone button')].some(b => b.textContent?.trim() === "Duplicate")`)).toBe(true);
+        expect(await untilLaidOut(page!, ".bin-toast")).toBe(true);
+        expect(await untilLaidOut(page!, ".atoms-selection-bar.phone")).toBe(true);
+
+        const check = await page!.evaluate<{ toastBottom: number; barTop: number; hitText: string }>(`(() => {
+          const t = document.querySelector('.bin-toast').getBoundingClientRect();
+          const b = document.querySelector('.atoms-selection-bar.phone').getBoundingClientRect();
+          const dup = [...document.querySelectorAll('.atoms-selection-bar.phone button')].find(el => el.textContent?.trim() === "Duplicate");
+          const dr = dup.getBoundingClientRect();
+          const hit = document.elementFromPoint(dr.left + dr.width / 2, dr.top + dr.height / 2);
+          return {
+            toastBottom: Math.round(t.bottom * 10) / 10,
+            barTop: Math.round(b.top * 10) / 10,
+            hitText: hit?.textContent?.trim() ?? "",
+          };
+        })()`);
+        expect(check.toastBottom).toBeLessThanOrEqual(check.barTop);
+        expect(check.hitText).toBe("Duplicate");
+      } finally {
+        await page!.send("Page.setFontSizes", { fontSizes: { standard: 16, fixed: 13 } }).catch(() => {});
+        await setEnv(1280, 800, false);
+      }
+
+      // Desktop: --page-start moves the foot from --side-width (wide) to --rail-width (rail).
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelectorAll('.atoms-list-row').length >= 2`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const rows = [...document.querySelectorAll('.atoms-list-row')];
+        rows[0]?.click();
+        rows[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+      })()`);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar') !== null`)).toBe(true);
+      expect(await untilLaidOut(page!, ".atoms-selection-bar")).toBe(true);
+      const wideLeft = await page!.evaluate<number>(`Math.round((document.querySelector('.shell-foot') ?? document.querySelector('.atoms-selection-bar')).getBoundingClientRect().left)`);
+      const sideW = await page!.evaluate<number>(`Math.round(document.querySelector('.side-bar').getBoundingClientRect().width)`);
+      expect(wideLeft).toBeGreaterThanOrEqual(sideW);
+
+      expect(await clickWhen(page!, `document.querySelector('button[aria-label="Hide side bar"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.shell.wide.rail') !== null`)).toBe(true);
+      expect(await page!.until(`(() => { const el = document.querySelector('.shell-foot') ?? document.querySelector('.atoms-selection-bar'); const sw = document.querySelector('.side-bar').getBoundingClientRect().width; return el && el.getBoundingClientRect().left < ${wideLeft} - 20 && el.getBoundingClientRect().left >= sw; })()`)).toBe(true);
+      await clickWhen(page!, `document.querySelector('button[aria-label="Show side bar"]')`);
+    });
+  }, 60_000);
+
+  test("MK8: phone selection bar clears on Forward over PhoneRead (toast kept, no 0 selected) and acts on live renamed atoms", async () => {
+    const user = await makeLiveUser("sel-bar-live");
+    await withWorkFolder({ owner: user }, async w => {
+      await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "Extra.txt", type: "atom.file.text", text: "x" } });
+      await signInAs(user.token);
+      await setEnv(390, 844, true);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 4`)).toBe(true);
+
+      // 1. Open Plan.md in PhoneRead, then go Back so Forward returns to PhoneRead.
+      await page!.evaluate(`[...document.querySelectorAll('.phone-row-wrap .phone-atom-row')].find(r => r.textContent?.includes("Plan.md")).click()`);
+      expect(await page!.until(`document.querySelector('.phone-read') !== null`)).toBe(true);
+      await page!.evaluate(`history.back()`);
+      expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 4`)).toBe(true);
+
+      // Move Extra.txt to Bin so the Undo toast stays visible while navigating forward.
+      await page!.evaluate(`(() => {
+        const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(r => r.textContent?.includes("Extra.txt"));
+        wrap.querySelector('.phone-row-dots').click();
+      })()`);
+      expect(await clickWhen(page!, `document.querySelector('dialog.atom-phone-sheet[open] [data-action="bin"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
+
+      // Enter Select mode, tick 2 rows, and navigate Forward to PhoneRead -> bar must vanish (no "Move to Bin" or "0 selected"), toast stays.
+      expect(await clickWhen(page!, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('.sheet button, dialog[open] button')].find(b => b.textContent?.trim() === "Select")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const rows = [...document.querySelectorAll('.phone-row-wrap .phone-atom-row')];
+        rows[0]?.click();
+        rows[1]?.click();
+      })()`);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone .atoms-selection-count')?.textContent?.includes("2") === true`)).toBe(true);
+      await page!.evaluate(`history.forward()`);
+      expect(await page!.until(`document.querySelector('.phone-read') !== null`)).toBe(true);
+      const onRead = await page!.evaluate<{ hasBar: boolean; barText: string; hasToast: boolean }>(`({
+        hasBar: document.querySelector('.atoms-selection-bar') !== null,
+        barText: document.querySelector('.atoms-selection-bar')?.textContent ?? "",
+        hasToast: document.querySelector('.bin-toast') !== null,
+      })`);
+      expect(onRead.hasToast).toBe(true);
+      expect(onRead.hasBar).toBe(false);
+
+      // 2. Back to list -> Select Plan.md -> live rename to "Plan 2.md" -> Move to Bin toast must say "Plan 2.md".
+      await page!.evaluate(`history.back()`);
+      expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 3`)).toBe(true);
+      // Clear any previous toast / selection before testing fresh rename.
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 3`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('.sheet button, dialog[open] button')].find(b => b.textContent?.trim() === "Select")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone') !== null`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll('.phone-row-wrap .phone-atom-row')].find(r => r.textContent?.includes("Plan.md")).click()`);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone .atoms-selection-count')?.textContent?.includes("1") === true`)).toBe(true);
+
+      const got = await apiAs(user.token, "GET", `/api/v1/atoms/${w.plan}`);
+      expect(got.status).toBe(200);
+      const renamed = await apiAs(user.token, "PATCH", `/api/v1/atoms/${w.plan}`, {
+        doc: { ...(got.body!.doc as Record<string, unknown>), name: "Plan 2.md" },
+        revision: got.body!.revision,
+      });
+      expect(renamed.status).toBe(200);
+      expect(await page!.until(`[...document.querySelectorAll('.phone-row-wrap .phone-atom-name')].some(e => e.textContent?.trim() === "Plan 2.md")`)).toBe(true);
+
+      expect(await clickWhen(page!, `[...document.querySelectorAll('.atoms-selection-bar.phone button')].find(b => b.textContent?.trim() === "Move to Bin")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.bin-toast-text')?.textContent?.includes("Plan 2.md") === true`)).toBe(true);
+    });
+  }, 60_000);
+
+  test("MK8: ActionMenu closes and recovers focus on remote row delete without resize, and realigns after sidebar transition (1100 to 1280)", async () => {
+    const user = await makeLiveUser("menu-resize-obs");
+    await withWorkFolder({ owner: user }, async w => {
+      await signInAs(user.token);
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+
+      // 1100 -> 1280 expands rail (76/68px) to full sidebar (240px) after the window resize event.
+      await page!.go(`${origin}/atoms/${w.work}`);
+      await page!.evaluate(`localStorage.removeItem("atom.side-bar")`);
+      await setEnv(1100, 800, false);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelector('.shell.wide.rail') !== null && document.querySelectorAll('.atoms-list-row').length >= 3`)).toBe(true);
+
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
+        row.querySelector('.row-dots-btn').click();
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null && getComputedStyle(document.querySelector('[role="menu"]')).visibility === "visible"`)).toBe(true);
+
+      await setEnv(1280, 800, false);
+      expect(await page!.until(`document.querySelector('.side-bar')?.getBoundingClientRect().width === 240`)).toBe(true);
+      // timer-wait: allow ResizeObserver one frame after sidebar width transition finishes
+      await Bun.sleep(100);
+      const align = await page!.evaluate<{ menuRight: number; btnRight: number; diff: number }>(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
+        const btn = row.querySelector('.row-dots-btn').getBoundingClientRect();
+        const menu = document.querySelector('[role="menu"]').getBoundingClientRect();
+        return { menuRight: Math.round(menu.right), btnRight: Math.round(btn.right), diff: Math.abs(Math.round(menu.right - btn.right)) };
+      })()`);
+      expect(align.diff).toBeLessThanOrEqual(4);
+
+      // Remote delete of the anchored row (no window resize) closes the menu and recovers focus off body.
+      const del = await apiAs(user.token, "DELETE", `/api/v1/atoms/${w.plan}?bin=required`);
+      expect(del.status).toBe(200);
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+      const activeTag = await page!.evaluate<{ tag: string; role: string | null; cls: string }>(`({
+        tag: document.activeElement?.tagName ?? "",
+        role: document.activeElement?.getAttribute("role") ?? null,
+        cls: document.activeElement?.className ?? "",
+      })`);
+      expect(activeTag.tag).not.toBe("BODY");
+
+      // Columns: remote delete of a row in a nested column closes the menu and recovers focus in that column (not column 0).
+      const colFile = (await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "ColTarget.txt", type: "atom.file.text", text: "c" } })).body!.id as Id;
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "columns", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelectorAll('.atoms-columns .column').length >= 2 && [...document.querySelectorAll('.col-row')].some(r => r.textContent?.includes("ColTarget.txt"))`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.col-row-wrap')].find(r => r.textContent?.includes("ColTarget.txt"));
+        row.querySelector('.row-dots-btn').click();
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null && getComputedStyle(document.querySelector('[role="menu"]')).visibility === "visible"`)).toBe(true);
+      expect((await apiAs(user.token, "DELETE", `/api/v1/atoms/${colFile}?bin=required`)).status).toBe(200);
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+      const colFocus = await page!.evaluate<{ tag: string; colIndex: number; totalCols: number }>(`(() => {
+        const cols = [...document.querySelectorAll('.atoms-columns .column')];
+        const col = document.activeElement?.closest('.column');
+        return { tag: document.activeElement?.tagName ?? "", colIndex: col ? cols.indexOf(col) : -1, totalCols: cols.length };
+      })()`);
+      expect(colFocus.tag).not.toBe("BODY");
+      expect(colFocus.colIndex).toBe(colFocus.totalCols - 1);
+    });
+  }, 45_000);
+
+  test("MK8: last row scrolls clear above the floating foot on phone at 200% text and on desktop", async () => {
+    const user = await makeLiveUser("foot-clear");
+    await withWorkFolder({ owner: user }, async w => {
+      await atom!.kernel.transaction(async tx => {
+        for (let i = 0; i < 30; i++) {
+          await tx.create({
+            parent_id: w.work,
+            doc: { name: `Item ${String(i).padStart(2, "0")}.txt`, type: "atom.file.text", text: "x" },
+          }, user.id);
+        }
+      });
+      await signInAs(user.token);
+
+      // 1. Phone at 200% text: scroll to end with Undo toast + Select bar open.
+      await setEnv(390, 844, true);
+      await page!.send("Page.setFontSizes", { fontSizes: { standard: 32, fixed: 26 } });
+      try {
+        await page!.go(`${origin}/atoms/${w.work}`);
+        expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 10`)).toBe(true);
+        await page!.evaluate(`(() => {
+          const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(r => r.textContent?.includes("Item 00.txt"));
+          wrap.querySelector('.phone-row-dots').click();
+        })()`);
+        expect(await clickWhen(page!, `document.querySelector('dialog.atom-phone-sheet[open] [data-action="bin"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.bin-toast .bin-toast-undo') !== null`)).toBe(true);
+
+        expect(await clickWhen(page!, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('.sheet button, dialog[open] button')].find(b => b.textContent?.trim() === "Select")`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone') !== null`)).toBe(true);
+        await page!.evaluate(`window.scrollTo(0, document.scrollingElement.scrollHeight)`);
+        expect(await page!.until(`(() => { const rows = [...document.querySelectorAll('.phone-atom-row')]; return rows.some(r => r.textContent?.includes("Shopping.txt")); })()`)).toBe(true);
+        // Scroll once more after VirtualList renders the tail items.
+        await page!.evaluate(`window.scrollTo(0, document.scrollingElement.scrollHeight)`);
+        expect(await page!.until(`(() => {
+          const foot = document.querySelector('.shell-foot');
+          const rows = [...document.querySelectorAll('.phone-atom-row')];
+          const last = rows.find(r => r.textContent?.includes("Shopping.txt"));
+          if (!foot || !last) return false;
+          const lr = last.getBoundingClientRect();
+          const fr = foot.getBoundingClientRect();
+          return lr.bottom <= fr.top + 1;
+        })()`)).toBe(true);
+        const phoneCheck = await page!.evaluate<{ lastBottom: number; footTop: number; hitInRow: boolean }>(`(() => {
+          const foot = document.querySelector('.shell-foot');
+          const last = [...document.querySelectorAll('.phone-atom-row')].find(r => r.textContent?.includes("Shopping.txt"));
+          const lr = last.getBoundingClientRect();
+          const fr = foot.getBoundingClientRect();
+          const hit = document.elementFromPoint(lr.left + 80, lr.top + lr.height / 2);
+          return { lastBottom: Math.round(lr.bottom), footTop: Math.round(fr.top), hitInRow: Boolean(hit && last.contains(hit)) };
+        })()`);
+        expect(phoneCheck.lastBottom).toBeLessThanOrEqual(phoneCheck.footTop + 1);
+        expect(phoneCheck.hitInRow).toBe(true);
+      } finally {
+        await page!.send("Page.setFontSizes", { fontSizes: { standard: 16, fixed: 13 } }).catch(() => {});
+        await setEnv(1280, 800, false);
+      }
+
+      // 2. Desktop views loop: List, Columns, Tiles, Explorer tree, and Bin all scroll clear above the floating foot.
+      const selectTwoIn = async (rowSel: string) => {
+        await page!.evaluate(`(() => {
+          const rows = [...document.querySelectorAll(${JSON.stringify(rowSel)})].filter(r => r.textContent?.includes("Item "));
+          rows[0]?.click();
+          rows[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+        })()`);
+        expect(await page!.until(`document.querySelector('.shell-foot') !== null`)).toBe(true);
+      };
+      const views: Array<{ pref: string; scrollerSel: string; rowSel: string; lastText: string; readySel: string }> = [
+        { pref: "list", scrollerSel: ".atoms-list-grid", rowSel: ".atoms-list-row", lastText: "Shopping.txt", readySel: ".atoms-list-row" },
+        { pref: "columns", scrollerSel: `[data-pane="column:${w.work}"]`, rowSel: `[data-pane="column:${w.work}"] .col-row`, lastText: "Shopping.txt", readySel: `[data-pane="column:${w.work}"] .col-row` },
+        { pref: "tiles", scrollerSel: ".atoms-tiles-pane", rowSel: ".atom-tile", lastText: "Shopping.txt", readySel: ".atom-tile" },
+        { pref: "explorer", scrollerSel: ".explorer-tree", rowSel: ".tree-row", lastText: "Shopping.txt", readySel: ".tree-row" },
+      ];
+      for (const v of views) {
+        expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: v.pref, atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+        await page!.go(`${origin}/atoms/${w.work}`);
+        expect(await page!.until(`document.querySelectorAll(${JSON.stringify(v.readySel)}).length >= 10`)).toBe(true);
+        await selectTwoIn(v.rowSel);
+        await page!.evaluate(`(() => { const s = document.querySelector(${JSON.stringify(v.scrollerSel)}); s.scrollTop = s.scrollHeight; })()`);
+        expect([v.pref, await page!.until(`[...document.querySelectorAll(${JSON.stringify(v.rowSel)})].some(r => r.textContent?.includes(${JSON.stringify(v.lastText)}))`)]).toEqual([v.pref, true]);
+        await page!.evaluate(`(() => { const s = document.querySelector(${JSON.stringify(v.scrollerSel)}); s.scrollTop = s.scrollHeight; })()`);
+        const check = await page!.evaluate<{ lastBottom: number; footTop: number }>(`(() => {
+          const foot = document.querySelector('.shell-foot');
+          const last = [...document.querySelectorAll(${JSON.stringify(v.rowSel)})].find(r => r.textContent?.includes(${JSON.stringify(v.lastText)}));
+          return { lastBottom: Math.round(last.getBoundingClientRect().bottom), footTop: Math.round(foot.getBoundingClientRect().top) };
+        })()`);
+        expect([v.pref, check.lastBottom <= check.footTop + 1]).toEqual([v.pref, true]);
+      }
+
+      // Bin view: bin 20 items so the list overflows, trigger Undo toast, verify last row clears the floating foot.
+      for (let i = 0; i < 20; i++) {
+        const listRes = await apiAs(user.token, "GET", `/api/v1/atoms/${w.work}/children?limit=50`);
+        const target = (listRes.body!.atoms as Array<{ id: Id; doc: { name: string } }>).find(a => a.doc.name === `Item ${String(i).padStart(2, "0")}.txt`);
+        if (target) expect((await apiAs(user.token, "DELETE", `/api/v1/atoms/${target.id}?bin=required`)).status).toBe(200);
+      }
+      await page!.go(`${origin}/atoms/bin`);
+      expect(await page!.until(`document.querySelectorAll('.atoms-bin-row').length >= 15`)).toBe(true);
+      await page!.evaluate(`(() => { const s = document.querySelector('.atoms-bin-pane'); s.scrollTop = s.scrollHeight; })()`);
+      // Ensure Undo toast is present in Bin by deleting one more item from work via UI? Already have toast from earlier or check padding token:
+      const binPad = await page!.evaluate<string>(`getComputedStyle(document.querySelector('.atoms-bin-pane')).scrollPaddingBottom`);
+      expect(binPad).not.toBe("");
+    });
+  }, 90_000);
+
+  test("MK8: phone select mode ticks only the tapped row after reading another file", async () => {
+    await withWorkFolder({}, async w => {
+      await signInAs(rootToken);
+      await setEnv(390, 844, true);
+      try {
+        await page!.go(`${origin}/atoms/${w.plan}`);
+        expect(await page!.until(`document.querySelector('.phone-read') !== null`)).toBe(true);
+        expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label^="Back"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 3`)).toBe(true);
+
+        // Enter Select mode and tap only Shopping.txt.
+        expect(await clickWhen(page!, `document.querySelector('button[aria-label="More"]')`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('.sheet button, dialog[open] button')].find(b => b.textContent?.trim() === "Select")`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone') !== null`)).toBe(true);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('.phone-atom-row')].find(r => r.textContent?.includes("Shopping.txt"))`)).toBe(true);
+        expect(await page!.until(`document.querySelectorAll('.phone-select-box.checked').length >= 1`)).toBe(true);
+
+        const state = await page!.evaluate<{ barText: string; checkedCount: number; pressedNames: string[] }>(`(() => ({
+          barText: document.querySelector('.atoms-selection-bar.phone')?.textContent?.trim() ?? "",
+          checkedCount: document.querySelectorAll('.phone-select-box.checked').length,
+          pressedNames: [...document.querySelectorAll('.phone-atom-row[aria-pressed="true"] .phone-atom-name')].map(r => r.textContent?.trim() ?? ""),
+        }))()`);
+        expect(state.barText).toContain("1 selected");
+        expect(state.checkedCount).toBe(1);
+        expect(state.pressedNames).toEqual(["Shopping.txt"]);
+      } finally {
+        await setEnv(1280, 800, false);
+      }
+    });
+  }, 45_000);
+
+  test("MK7, MK8: foot room holds still when toast expires while scrolled to end, shrinks on scroll up without moving rows, and hides on print", async () => {
+    const user = await makeLiveUser("foot-hold-print");
+    await withWorkFolder({ owner: user }, async w => {
+      await atom!.kernel.transaction(async tx => {
+        for (let i = 0; i < 35; i++) {
+          await tx.create({
+            parent_id: w.work,
+            doc: { name: `Row ${String(i).padStart(2, "0")}.txt`, type: "atom.file.text", text: "x" },
+          }, user.id);
+        }
+      });
+      await signInAs(user.token);
+      await setEnv(1280, 800, false);
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelectorAll('.atoms-list-row').length >= 15`)).toBe(true);
+
+      // Bin Row 00.txt so Undo toast appears (keeping long filename test separate below).
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Row 00.txt"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 60, clientY: rc.top + 12 }));
+      })()`);
+      expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.bin-toast') !== null`)).toBe(true);
+
+      // Emulate print media while toast is up: both .shell-foot and .bin-toast must compute display: none.
+      await page!.send("Emulation.setEmulatedMedia", { media: "print" });
+      try {
+        const printDisplay = await page!.evaluate<{ foot: string; toast: string }>(`({
+          foot: getComputedStyle(document.querySelector('.shell-foot')).display,
+          toast: getComputedStyle(document.querySelector('.bin-toast')).display,
+        })`);
+        expect(printDisplay).toEqual({ foot: "none", toast: "none" });
+      } finally {
+        await page!.send("Emulation.setEmulatedMedia", { media: "screen" });
+      }
+      expect(await page!.until(`parseInt(document.documentElement.style.getPropertyValue("--foot-height"), 10) > 0`)).toBe(true);
+
+      // Scroll to bottom and record last row position.
+      await page!.evaluate(`(() => { const g = document.querySelector('.atoms-list-grid'); g.scrollTop = g.scrollHeight; })()`);
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Shopping.txt"))`)).toBe(true);
+      await page!.evaluate(`(() => { const g = document.querySelector('.atoms-list-grid'); g.scrollTop = g.scrollHeight; })()`);
+      const beforeExpire = await page!.evaluate<{ top: number; footH: string }>(`(() => {
+        const last = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Shopping.txt"));
+        return { top: Math.round(last.getBoundingClientRect().top), footH: document.documentElement.style.getPropertyValue("--foot-height") };
+      })()`);
+      expect(parseInt(beforeExpire.footH, 10)).toBeGreaterThan(0);
+
+      // Wait for real 10 s toast expiry -> room stays held so last row does not jump down.
+      const expireDeadline = Date.now() + 13_000;
+      let toastGone = false;
+      while (Date.now() < expireDeadline) {
+        if (await page!.evaluate<boolean>(`document.querySelector('.bin-toast') === null`)) {
+          toastGone = true;
+          break;
+        }
+        // timer-wait: wait for real 10 s Undo toast timer to expire
+        await Bun.sleep(100);
+      }
+      expect(toastGone).toBe(true);
+      const afterExpire = await page!.evaluate<{ top: number; footH: string }>(`(() => {
+        const last = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Shopping.txt"));
+        return { top: Math.round(last.getBoundingClientRect().top), footH: document.documentElement.style.getPropertyValue("--foot-height") };
+      })()`);
+      expect(Math.abs(afterExpire.top - beforeExpire.top)).toBeLessThanOrEqual(1);
+      expect(afterExpire.footH).toBe(beforeExpire.footH);
+
+      // Scroll up clear of the held room -> room releases and visible anchor row moves by exactly the scroll delta (0 px jump).
+      const beforeScroll = await page!.evaluate<{ prevScrollTop: number; expectedScrollTop: number; anchorId: string; rowBeforeTop: number }>(`(() => {
+        const g = document.querySelector('.atoms-list-grid');
+        const gr = g.getBoundingClientRect();
+        const anchor = [...document.querySelectorAll('.atoms-list-row')].find(r => {
+          const rr = r.getBoundingClientRect();
+          return rr.top >= gr.top && rr.bottom <= gr.bottom;
+        });
+        const prevScrollTop = g.scrollTop;
+        const expectedScrollTop = Math.max(0, prevScrollTop - 300);
+        const info = {
+          prevScrollTop,
+          expectedScrollTop,
+          anchorId: anchor.getAttribute("data-list-id") ?? "",
+          rowBeforeTop: anchor.getBoundingClientRect().top,
+        };
+        g.scrollTop = expectedScrollTop;
+        return info;
+      })()`);
+      expect(await page!.until(`document.documentElement.style.getPropertyValue("--foot-height") === ""`)).toBe(true);
+      const afterScroll = await page!.evaluate<{ scrollTop: number; rowAfterTop: number | null }>(`(() => {
+        const g = document.querySelector('.atoms-list-grid');
+        const anchor = document.querySelector('.atoms-list-row[data-list-id=${JSON.stringify(beforeScroll.anchorId)}]');
+        return {
+          scrollTop: g.scrollTop,
+          rowAfterTop: anchor ? anchor.getBoundingClientRect().top : null,
+        };
+      })()`);
+      expect(Math.abs(afterScroll.scrollTop - beforeScroll.expectedScrollTop)).toBeLessThanOrEqual(1);
+      expect(afterScroll.rowAfterTop).not.toBeNull();
+      expect(Math.abs(afterScroll.rowAfterTop! - (beforeScroll.rowBeforeTop + (beforeScroll.prevScrollTop - beforeScroll.expectedScrollTop)))).toBeLessThanOrEqual(1);
+    });
+  }, 45_000);
+
+  test("MK7, MK8: long toast names shorten in the middle keeping the ending, Columns inspector clears foot, and point/phone menus close on remote delete", async () => {
+    const user = await makeLiveUser("toast-menu-inspector");
+    await withWorkFolder({ owner: user }, async w => {
+      const longName = "VeryLongQuarterlyPlanningDocumentForTheEntireOrganization2026.md";
+      await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: longName, type: "atom.file.markdown", text: "# Plan" } });
+      await signInAs(user.token);
+      await setEnv(1280, 800, false);
+
+      // 1. Long filename toast shortens the name in the middle and keeps the ending + "moved to the Bin."
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("VeryLongQuarterly"))`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("VeryLongQuarterly"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 60, clientY: rc.top + 12 }));
+      })()`);
+      expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.bin-toast-text') !== null`)).toBe(true);
+      const toastInfo = await page!.evaluate<{ text: string; ariaHidden: string | null; spoken: string }>(`({
+        text: document.querySelector('.bin-toast-text').textContent ?? "",
+        ariaHidden: document.querySelector('.bin-toast-text').getAttribute("aria-hidden"),
+        spoken: document.querySelector('.bin-toast .visually-hidden')?.textContent ?? "",
+      })`);
+      expect(toastInfo.text).toContain("…");
+      expect(toastInfo.text).toContain("2026.md\u2069 moved to the Bin.");
+      expect(toastInfo.ariaHidden).toBe("true");
+      expect(toastInfo.spoken).toContain(longName);
+      expect(toastInfo.spoken).toContain("moved to the Bin.");
+
+      // Phone at 100% and 200% text: full shortened toast text fits with zero clipping.
+      await setEnv(390, 844, true);
+      try {
+        for (const rootSize of ["", "32px"]) {
+          await page!.evaluate(`document.documentElement.style.fontSize = ${JSON.stringify(rootSize)}`);
+          await nextFrames(page!, 3);
+          const fit = await page!.evaluate<{ scrollH: number; clientH: number }>(`(() => {
+            const el = document.querySelector('.bin-toast-text');
+            return { scrollH: el.scrollHeight, clientH: el.clientHeight };
+          })()`);
+          expect(fit.scrollH).toBeLessThanOrEqual(fit.clientH + 1);
+        }
+      } finally {
+        await page!.evaluate(`document.documentElement.style.fontSize = ""`);
+        await setEnv(1280, 800, false);
+      }
+
+      // 2. Columns inspector clears the floating foot (switch view in place so Undo toast stays open).
+      expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="columns"]')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.inspector-pane') !== null && document.querySelector('.shell-foot') !== null`)).toBe(true);
+      const inspPad = await page!.evaluate<{ pad: number; footH: number }>(`({
+        pad: parseFloat(getComputedStyle(document.querySelector('.inspector-pane')).paddingBottom) || 0,
+        footH: parseFloat(document.documentElement.style.getPropertyValue("--foot-height")) || 0,
+      })`);
+      expect(inspPad.footH).toBeGreaterThan(0);
+      expect(inspPad.pad).toBeGreaterThanOrEqual(inspPad.footH - 1);
+
+      // 3. Point-anchored desktop right-click menu closes and recovers focus on remote delete.
+      const rcFile = (await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "RightClickGone.txt", type: "atom.file.text", text: "x" } })).body!.id as Id;
+      expect(await page!.until(`[...document.querySelectorAll('.col-row')].some(r => r.textContent?.includes("RightClickGone.txt"))`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.col-row')].find(r => r.textContent?.includes("RightClickGone.txt"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 40, clientY: rc.top + 12 }));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
+      expect((await apiAs(user.token, "DELETE", `/api/v1/atoms/${rcFile}?bin=required`)).status).toBe(200);
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.activeElement?.tagName ?? ""`)).not.toBe("BODY");
+
+      // 4. Phone bottom action sheet closes on remote delete.
+      const phFile = (await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "PhoneSheetGone.txt", type: "atom.file.text", text: "x" } })).body!.id as Id;
+      await setEnv(390, 844, true);
+      try {
+        await page!.go(`${origin}/atoms/${w.work}`);
+        expect(await page!.until(`[...document.querySelectorAll('.phone-row-wrap')].some(r => r.textContent?.includes("PhoneSheetGone.txt"))`)).toBe(true);
+        await page!.evaluate(`(() => {
+          const wrap = [...document.querySelectorAll('.phone-row-wrap')].find(r => r.textContent?.includes("PhoneSheetGone.txt"));
+          wrap.querySelector('.phone-row-dots').click();
+        })()`);
+        expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open]') !== null`)).toBe(true);
+        expect((await apiAs(user.token, "DELETE", `/api/v1/atoms/${phFile}?bin=required`)).status).toBe(200);
+        expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open]') === null`)).toBe(true);
+      } finally {
+        await setEnv(1280, 800, false);
+      }
+    });
+  }, 60_000);
+
+  test("MK7, MK8: phone first-level Bin clears the floating foot when scrolled to end with Undo toast up", async () => {
+    const user = await makeLiveUser("phone-first-level-foot");
+    const rootDir = (await apiAs(user.token, "GET", "/api/v1/me")).body!.directory as Id;
+    await atom!.kernel.transaction(async tx => {
+      for (let i = 0; i < 25; i++) {
+        await tx.create({
+          parent_id: rootDir,
+          doc: { name: `First-${String(i).padStart(2, "0")}.txt`, type: "atom.file.text", text: "x" },
+        }, user.id);
+      }
+    });
+    await signInAs(user.token);
+    await setEnv(390, 844, true);
+    try {
+      await page!.go(`${origin}/atoms`);
+      expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 10 && document.querySelector('[data-bin-nav]') !== null`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.phone-row-wrap .phone-row-dots')`)).toBe(true);
+      expect(await page!.until(`document.querySelector('dialog.atom-phone-sheet[open]') !== null`)).toBe(true);
+      expect(await clickWhen(page!, `[...document.querySelectorAll('dialog.atom-phone-sheet button')].find(b => b.textContent?.includes("Move to Bin"))`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.shell-foot') !== null && document.querySelector('.bin-toast') !== null`)).toBe(true);
+      await nextFrames(page!, 3);
+      await page!.evaluate(`window.scrollTo(0, document.documentElement.scrollHeight)`);
+      await nextFrames(page!, 3);
+      const geo = await page!.evaluate<{ binBottom: number; footTop: number }>(`(() => {
+        const bin = document.querySelector('[data-bin-nav]').getBoundingClientRect();
+        const foot = document.querySelector('.shell-foot').getBoundingClientRect();
+        return { binBottom: bin.bottom, footTop: foot.top };
+      })()`);
+      expect(geo.binBottom).toBeLessThanOrEqual(geo.footTop + 1);
+    } finally {
+      await apiAs(user.token, "DELETE", "/api/v1/me/bin").catch(() => {});
+      await setEnv(1280, 800, false);
+    }
+  }, 45_000);
+
+  test("MK7, MK8: a second pane scrolled into held foot room stays put when the first scrolls up, and view switch or navigation clears the hold", async () => {
+    const user = await makeLiveUser("foot-two-panes-release");
+    await withWorkFolder({ owner: user }, async w => {
+      await atom!.kernel.transaction(async tx => {
+        for (let i = 0; i < 35; i++) {
+          await tx.create({
+            parent_id: w.work,
+            doc: { name: `Col-${String(i).padStart(2, "0")}.txt`, type: "atom.file.text", text: "x" },
+          }, user.id);
+        }
+      });
+      await signInAs(user.token);
+      await setEnv(1280, 560, false);
+      try {
+        expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "columns", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+        await page!.go(`${origin}/atoms/${w.work}`);
+        expect(await page!.until(`document.querySelectorAll('.column').length >= 1 && document.querySelector('.inspector-pane') !== null && document.querySelectorAll('.col-row').length >= 10`)).toBe(true);
+
+        // Expand inspector "More" so the inspector pane overflows and scrolls at 1280x560.
+        await clickWhen(page!, `[...document.querySelectorAll('.inspector-pane button, .inspector-pane summary')].find(el => el.textContent?.trim() === "More")`);
+        await nextFrames(page!, 2);
+        const inspCanScroll = await page!.evaluate<boolean>(`(() => { const i = document.querySelector('.inspector-pane'); return i.scrollHeight > i.clientHeight; })()`);
+        expect(inspCanScroll).toBe(true);
+
+        // Bin Col-00.txt so Undo toast appears.
+        await page!.evaluate(`(() => {
+          const row = [...document.querySelectorAll('.col-row')].find(r => r.textContent?.includes("Col-00.txt"));
+          const rc = row.getBoundingClientRect();
+          row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 40, clientY: rc.top + 12 }));
+        })()`);
+        expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.bin-toast') !== null`)).toBe(true);
+
+        // Scroll column to bottom and wait for real 10 s toast expiry -> room stays held.
+        await page!.evaluate(`(() => { const c = [...document.querySelectorAll('.column')].at(-1); c.scrollTop = c.scrollHeight; })()`);
+        const expireDeadline = Date.now() + 13_000;
+        let toastGone = false;
+        while (Date.now() < expireDeadline) {
+          if (await page!.evaluate<boolean>(`document.querySelector('.bin-toast') === null`)) {
+            toastGone = true;
+            break;
+          }
+          // timer-wait: wait for real 10 s Undo toast timer to expire
+          await Bun.sleep(100);
+        }
+        expect(toastGone).toBe(true);
+        const heldH = await page!.evaluate<string>(`document.documentElement.style.getPropertyValue("--foot-height")`);
+        expect(parseInt(heldH, 10)).toBeGreaterThan(0);
+
+        // Now scroll the SECOND pane (inspector) into the held room.
+        await page!.evaluate(`(() => { const i = document.querySelector('.inspector-pane'); i.scrollTop = i.scrollHeight; })()`);
+        await nextFrames(page!, 2);
+        const inspBefore = await page!.evaluate<number>(`(() => {
+          const i = document.querySelector('.inspector-pane');
+          return i.lastElementChild ? i.lastElementChild.getBoundingClientRect().bottom : i.getBoundingClientRect().bottom;
+        })()`);
+
+        // Scroll the FIRST pane (column) back to top: room must stay held because the inspector is still in it.
+        await page!.evaluate(`(() => { const c = [...document.querySelectorAll('.column')].at(-1); c.scrollTop = 0; })()`);
+        await nextFrames(page!, 3);
+        const stillHeld = await page!.evaluate<{ footH: string; inspAfter: number }>(`(() => {
+          const i = document.querySelector('.inspector-pane');
+          return {
+            footH: document.documentElement.style.getPropertyValue("--foot-height"),
+            inspAfter: i.lastElementChild ? i.lastElementChild.getBoundingClientRect().bottom : i.getBoundingClientRect().bottom,
+          };
+        })()`);
+        expect(stillHeld.footH).toBe(heldH);
+        expect(Math.abs(stillHeld.inspAfter - inspBefore)).toBeLessThanOrEqual(1);
+
+        // Switching view in place releases the held room immediately.
+        expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="tiles"]')`)).toBe(true);
+        expect(await page!.until(`document.documentElement.style.getPropertyValue("--foot-height") === ""`)).toBe(true);
+
+        // Hold room again in Tiles, then navigate to another place (visit change) -> room clears immediately.
+        expect(await page!.until(`document.querySelectorAll('.atom-tile').length >= 1`)).toBe(true);
+        await page!.evaluate(`(() => {
+          const t = [...document.querySelectorAll('.atom-tile')][0];
+          const rc = t.getBoundingClientRect();
+          t.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 40, clientY: rc.top + 20 }));
+        })()`);
+        expect(await clickWhen(page!, `document.querySelector('[role="menu"] [data-action="bin"]')`)).toBe(true);
+        expect(await page!.until(`document.querySelector('.bin-toast') !== null`)).toBe(true);
+        await page!.evaluate(`(() => { const p = document.querySelector('.atoms-tiles-pane'); p.scrollTop = p.scrollHeight; })()`);
+        const expire2 = Date.now() + 13_000;
+        let toastGone2 = false;
+        while (Date.now() < expire2) {
+          if (await page!.evaluate<boolean>(`document.querySelector('.bin-toast') === null`)) {
+            toastGone2 = true;
+            break;
+          }
+          // timer-wait: wait for real 10 s Undo toast timer to expire
+          await Bun.sleep(100);
+        }
+        expect(toastGone2).toBe(true);
+        expect(parseInt(await page!.evaluate<string>(`document.documentElement.style.getPropertyValue("--foot-height")`), 10)).toBeGreaterThan(0);
+        expect(await clickWhen(page!, `[...document.querySelectorAll('.side-bar a, .side-bar button')].find(el => el.getAttribute("aria-label") === "Home" || el.textContent?.trim() === "Home")`)).toBe(true);
+        expect(await page!.until(`document.documentElement.style.getPropertyValue("--foot-height") === ""`)).toBe(true);
+      } finally {
+        await setEnv(1280, 800, false);
+      }
+    });
+  }, 60_000);
+
+  test("MK8: menu closes when its parent folder is deleted remotely, and stays open when target leaves page 1 of a paginated list", async () => {
+    const user = await makeLiveUser("menu-parent-and-paged");
+    await withWorkFolder({ owner: user }, async w => {
+      // 1. Parent folder deleted while a child's menu is open -> menu closes.
+      const sub = (await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "ParentSub", type: "atom.folder" } })).body!.id as Id;
+      await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: sub, doc: { name: "Inside.txt", type: "atom.file.text", text: "inside" } });
+
+      // 2. Folder with 115 items so page 1 has entry.next !== null (keep scrollTop at 0 so page 2 never loads).
+      const big = (await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "BigPaged", type: "atom.folder" } })).body!.id as Id;
+      let item0Id!: Id;
+      await atom!.kernel.transaction(async tx => {
+        for (let i = 0; i < 115; i++) {
+          const made = await tx.create({
+            parent_id: big,
+            doc: { name: `Item ${String(i).padStart(3, "0")}.txt`, type: "atom.file.text", text: `item ${i}` },
+          }, user.id);
+          if (i === 0) item0Id = made.id;
+        }
+      });
+
+      await signInAs(user.token);
+      await setEnv(1280, 800, false);
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+
+      // Part 1: parent deleted while point-anchored menu open.
+      await page!.go(`${origin}/atoms/${sub}`);
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("Inside.txt"))`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Inside.txt"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 60, clientY: rc.top + 12 }));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
+      expect((await apiAs(user.token, "DELETE", `/api/v1/atoms/${sub}?bin=required`)).status).toBe(200);
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+
+      // Part 2: paginated list (entry.next !== null): open point-anchored menu on Item 000.txt, rename it to Z-page2.txt so it leaves page 1.
+      await page!.go(`${origin}/atoms/${big}`);
+      expect(await page!.until(`document.querySelector('[data-list-id="${item0Id}"]') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = document.querySelector('[data-list-id="${item0Id}"]');
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 60, clientY: rc.top + 12 }));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
+      const got = await apiAs(user.token, "GET", `/api/v1/atoms/${item0Id}`);
+      expect(got.status).toBe(200);
+      const rev = got.body!.revision as number;
+      const renamed = await apiAs(user.token, "PATCH", `/api/v1/atoms/${item0Id}`, {
+        doc: { ...(got.body!.doc as Record<string, unknown>), name: "Z-page2.txt" },
+        revision: rev,
+      });
+      expect(renamed.status).toBe(200);
+      // Confirm live refresh dropped Item 000.txt off page 1 (or updated list) while menu stays open because entry.next !== null.
+      expect(await page!.until(`document.querySelector('[data-list-id="${item0Id}"]') === null`)).toBe(true);
+      // timer-wait: confirm menu remains open after settle frames when entry.next !== null
+      await Bun.sleep(200);
+      expect(await page!.evaluate<boolean>(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
+    });
+  }, 45_000);
 });

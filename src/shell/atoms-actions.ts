@@ -15,6 +15,7 @@ import {
   changeable,
   focusRow,
   loadChangingActions,
+  selectionTargets,
   tell,
   type ActionDialogState,
   type ActionPress,
@@ -101,13 +102,14 @@ export function clearSelection(): void {
   if (selectedIds.value.size > 0) selectedIds.value = new Set();
   selectionAnchorId.value = null;
   phoneSelectMode.value = false;
+  selectionTargets.value = null;
 }
 
-/** Toggles `atom.id` in multi-select (Cmd/Ctrl+Click or Phone select checkbox). */
-export function toggleMultiSelect(atom: AtomSeen, currentChosenId?: string | null): void {
+/** Toggles `atom.id` in multi-select (`seedChosen=true` for Cmd/Ctrl+Click, `false` for phone select-mode ticks). */
+export function toggleMultiSelect(atom: AtomSeen, currentChosenId?: string | null, seedChosen = true): void {
   const next = new Set(selectedIds.value);
   const current = chosenId.value ?? currentChosenId;
-  if (next.size === 0 && current && current !== atom.id) {
+  if (seedChosen && next.size === 0 && current && current !== atom.id) {
     next.add(current);
   }
   if (next.has(atom.id)) {
@@ -149,14 +151,35 @@ export function isMultiSelected(id: string): boolean {
 // ---- Menu lifecycle ----
 
 export function openAtomMenu(state: AtomMenuState): void {
-  atomMenu.value = state;
+  const anchorEl = typeof state.anchor === "object" && "el" in state.anchor ? state.anchor.el : null;
+  const columnEl = state.columnEl ?? state.returnFocus?.closest?.<HTMLElement>(".column") ?? anchorEl?.closest?.<HTMLElement>(".column") ?? null;
+  atomMenu.value = { ...state, columnEl };
 }
 
-export function closeAtomMenu(restoreFocus = false): void {
+export function closeAtomMenu(restoreFocus = false, recoverFocus = false): void {
   const prev = atomMenu.value;
   atomMenu.value = null;
   if (restoreFocus && prev?.returnFocus && prev.returnFocus.isConnected) {
     prev.returnFocus.focus({ preventScroll: true });
+    return;
+  }
+  if (recoverFocus) {
+    let target: HTMLElement | null = null;
+    if (prev?.columnEl && prev.columnEl.isConnected) {
+      target = prev.columnEl.querySelector<HTMLElement>('.col-row[tabindex="0"], .col-row');
+    }
+    if (target === null && document.querySelector(".atoms-columns") !== null) {
+      const cols = [...document.querySelectorAll<HTMLElement>(".atoms-columns .column")];
+      for (let i = cols.length - 1; i >= 0; i--) {
+        target = cols[i]!.querySelector<HTMLElement>('.col-row[tabindex="0"], .col-row');
+        if (target !== null) break;
+      }
+    }
+    if (target === null) {
+      target = document.querySelector<HTMLElement>('.atoms-list-row[tabindex="0"], .tree-row[tabindex="0"], .atom-tile[tabindex="0"]');
+    }
+    if (target !== null) target.focus({ preventScroll: true });
+    else focusRow(null);
   }
 }
 
@@ -200,14 +223,24 @@ export function dismissBinToast(): void {
   binToast.value = null;
 }
 
+function shortenToastName(name: string, max = 32): string {
+  const chars = [...name];
+  if (chars.length <= max) return name;
+  return `${chars.slice(0, max - 13).join("")}…${chars.slice(-12).join("")}`;
+}
+
 function showBinToast(entries: ReadonlyArray<{ binId: string; name: string; parentId: string | null }>): void {
   if (entries.length === 0) return;
   const text =
     entries.length === 1
-      ? `${asShown(entries[0]!.name)} moved to the Bin.`
+      ? `${asShown(shortenToastName(entries[0]!.name))} moved to the Bin.`
       : `${entries.length} items moved to the Bin.`;
-  binToast.value = { text, entries, seq: ++binToastSeq };
-  announce(text);
+  const spoken =
+    entries.length === 1
+      ? `${asShown(entries[0]!.name)} moved to the Bin.`
+      : text;
+  binToast.value = { text, spoken, entries, seq: ++binToastSeq };
+  announce(spoken);
   scheduleBinToastDismiss();
 }
 

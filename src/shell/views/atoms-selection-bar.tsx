@@ -1,34 +1,73 @@
-// MK8, MK11: lightweight multi-select action bar kept separate from modal sheets (`atoms-menu.tsx`)
-// so Atoms view chunks stay well under the SH4 96 KiB incremental JS budget.
+// MK7, MK8, MK11: lightweight stacking foot (Undo toast + multi-select action bar) kept separate
+// from modal sheets (`atoms-menu.tsx`) so Atoms view chunks stay well under SH4's 96 KiB budget.
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import {
   actionDialog,
   clearSelection,
   executeDuplicate,
   executeMoveToBin,
+  executeUndoBin,
+  pauseBinToast,
   phoneSelectMode,
   resolveActionsForTargets,
   selectedIds,
   type AtomActionTarget,
   type ResolvedActionGroup,
 } from "../atoms-actions";
+import { binToast, selectionTargets } from "../changing";
 import { atomsWide } from "../ui/layout";
 import { SelectionBar as BaseSelectionBar } from "../ui/selection-bar";
+import { Foot, UndoToast } from "../ui/undo-toast";
+
+function sameTargets(a: readonly AtomActionTarget[] | null, b: readonly AtomActionTarget[] | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (x.atom !== y.atom || x.path.length !== y.path.length) return false;
+    for (let j = 0; j < x.path.length; j++) {
+      if (x.path[j] !== y.path[j]) return false;
+    }
+  }
+  return true;
+}
 
 /**
- * Multi-select action bar shown when 2+ items are selected (desktop/tablet) or in Phone Select mode.
- * Resolves only the actions permitted for EVERY selected item.
+ * Publishes the current view's active multi-selection targets to Atoms' shared lazy `AtomsFoot`
+ * synchronously before paint (updating whenever an atom or path object changes) and clears them
+ * on unmount.
  */
-export function SelectionBar({ targets }: { targets: readonly AtomActionTarget[] }) {
+export function useSelectionTargets(targets: readonly AtomActionTarget[] | null): void {
+  useLayoutEffect(() => {
+    if (!sameTargets(selectionTargets.value, targets)) {
+      selectionTargets.value = targets;
+    }
+  });
+  useLayoutEffect(() => {
+    return () => {
+      selectionTargets.value = null;
+    };
+  }, []);
+}
+
+/**
+ * Single fixed foot rendered once inside `<Atoms />` that stacks `UndoToast` and `SelectionBar`
+ * in one flex column without overlap at any text size.
+ */
+export function AtomsFoot() {
+  const toast = binToast.value;
   const wide = atomsWide.value;
   const selSize = selectedIds.value.size;
   const phoneMode = !wide && phoneSelectMode.value;
+  const published = selectionTargets.value;
+  const targets = published ?? [];
+  const showBar = published !== null && (phoneMode || selSize >= 2);
   const [groups, setGroups] = useState<ResolvedActionGroup[]>([]);
 
-  const key = targets.map(t => t.atom.id).join(",");
   useEffect(() => {
-    if ((targets.length < 2 && !phoneMode) || targets.length === 0) {
+    if (!showBar || targets.length === 0) {
       setGroups([]);
       return;
     }
@@ -39,9 +78,9 @@ export function SelectionBar({ targets }: { targets: readonly AtomActionTarget[]
     return () => {
       gone = true;
     };
-  }, [key, phoneMode]);
+  }, [published, showBar]);
 
-  if (!phoneMode && selSize < 2) return null;
+  if (toast === null && !showBar) return null;
 
   const actions =
     targets.length > 0
@@ -63,11 +102,24 @@ export function SelectionBar({ targets }: { targets: readonly AtomActionTarget[]
       : [];
 
   return (
-    <BaseSelectionBar
-      count={targets.length}
-      actions={actions}
-      phone={!wide}
-      onCancel={wide ? clearSelection : undefined}
-    />
+    <Foot phone={!wide} hasBar={showBar}>
+      {toast !== null ? (
+        <UndoToast
+          text={toast.text}
+          spoken={toast.spoken}
+          phone={!wide}
+          onAction={() => void executeUndoBin()}
+          onPause={pauseBinToast}
+        />
+      ) : null}
+      {showBar ? (
+        <BaseSelectionBar
+          count={targets.length}
+          actions={actions}
+          phone={!wide}
+          onCancel={wide ? clearSelection : undefined}
+        />
+      ) : null}
+    </Foot>
   );
 }

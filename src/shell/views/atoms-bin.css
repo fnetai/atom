@@ -6,10 +6,12 @@
   background: var(--pane);
   overflow-y: auto;
   padding: var(--space-4) var(--space-5);
+  scroll-padding-bottom: calc(var(--space-4) + var(--foot-height, 0rem));
 }
 
 .atoms-bin-inner {
   max-width: var(--readable);
+  padding-bottom: var(--foot-height, 0rem);
 }
 
 .atoms-bin-section {

@@ -2,7 +2,7 @@
 // Zero domain imports: callers resolve actions, icons, and labels and pass them in.
 
 import { Fragment, type ComponentChildren, type Ref } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Chevron } from "./components";
 import { CloseIcon, DotsIcon } from "./icons";
 
@@ -46,16 +46,13 @@ export function ActionMenu({
   onClose,
   ignoreBackdropClick,
   phoneHeader,
-  fullKeyboard = true,
 }: {
   label: string;
   anchor: { x: number; y: number } | { el: HTMLElement } | "phone";
   groups: readonly ActionMenuGroup[];
-  onClose: (restoreFocus: boolean) => void;
+  onClose: (restoreFocus: boolean, reason?: "anchor-gone") => void;
   ignoreBackdropClick?: () => boolean;
   phoneHeader?: ActionMenuPhoneHeader;
-  /** DesktopAtomMenu handles Home/End/Tab in addition to ArrowDown/ArrowUp/Escape; NewItemMenu uses ArrowDown/ArrowUp/Escape. */
-  fullKeyboard?: boolean;
 }) {
   if (anchor === "phone") {
     return (
@@ -75,7 +72,6 @@ export function ActionMenu({
       groups={groups}
       onClose={onClose}
       ignoreBackdropClick={ignoreBackdropClick}
-      fullKeyboard={fullKeyboard}
     />
   );
 }
@@ -86,48 +82,76 @@ function DesktopActionMenu({
   groups,
   onClose,
   ignoreBackdropClick,
-  fullKeyboard,
 }: {
   label: string;
   anchor: { x: number; y: number } | { el: HTMLElement };
   groups: readonly ActionMenuGroup[];
-  onClose: (restoreFocus: boolean) => void;
+  onClose: (restoreFocus: boolean, reason?: "anchor-gone") => void;
   ignoreBackdropClick?: () => boolean;
-  fullKeyboard: boolean;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
+  const focusedOnceRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
   const anchorEl = "el" in anchor ? anchor.el : null;
   const anchorX = "el" in anchor ? null : anchor.x;
   const anchorY = "el" in anchor ? null : anchor.y;
 
-  useLayoutEffect(() => {
+  const placeMenu = useCallback(() => {
     const menu = menuRef.current;
     if (menu === null) return;
-    const mw = menu.offsetWidth || (fullKeyboard ? 224 : 200);
-    const mh = menu.offsetHeight || (fullKeyboard ? 240 : 88);
+    const mw = menu.offsetWidth || 224;
+    const mh = menu.offsetHeight || 240;
     let x: number;
     let y: number;
     if (anchorEl !== null) {
-      const rect = anchorEl.getBoundingClientRect();
-      if (fullKeyboard) {
-        x = rect.right - mw;
-        y = rect.bottom + 4;
-        if (x < 12) x = rect.left;
-      } else {
-        x = rect.right - mw;
-        y = rect.bottom + 6;
+      if (!anchorEl.isConnected) {
+        onCloseRef.current(false, "anchor-gone");
+        return;
       }
+      const rect = anchorEl.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        onCloseRef.current(false, "anchor-gone");
+        return;
+      }
+      x = rect.right - mw;
+      y = rect.bottom + 4;
+      if (x < 12) x = rect.left;
     } else {
       x = anchorX ?? 0;
       y = anchorY ?? 0;
     }
     const left = Math.max(12, Math.min(x, window.innerWidth - mw - 12));
     const top = Math.max(12, Math.min(y, window.innerHeight - mh - 12));
-    setPos({ left, top });
-    menu.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus(fullKeyboard ? { preventScroll: true } : undefined);
-  }, [anchorEl, anchorX, anchorY, groups.length, fullKeyboard]);
+    setPos(prev => (prev !== null && prev.left === left && prev.top === top ? prev : { left, top }));
+  }, [anchorEl, anchorX, anchorY]);
+
+  useLayoutEffect(() => {
+    placeMenu();
+  }, [placeMenu, groups.length]);
+
+  useEffect(() => {
+    window.addEventListener("resize", placeMenu);
+    if (typeof ResizeObserver === "undefined") {
+      return () => window.removeEventListener("resize", placeMenu);
+    }
+    const observer = new ResizeObserver(placeMenu);
+    if (anchorEl !== null) observer.observe(anchorEl);
+    const pageMain = anchorEl?.closest(".main") ?? document.querySelector(".main") ?? document.body;
+    observer.observe(pageMain);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", placeMenu);
+    };
+  }, [placeMenu, anchorEl]);
+
+  useLayoutEffect(() => {
+    if (pos === null || focusedOnceRef.current) return;
+    focusedOnceRef.current = true;
+    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+  }, [pos !== null]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -142,7 +166,7 @@ function DesktopActionMenu({
 
   const onMenuKeyDown = (ev: KeyboardEvent) => {
     const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
-    if (fullKeyboard && items.length === 0) return;
+    if (items.length === 0) return;
     const cur = items.indexOf(document.activeElement as HTMLButtonElement);
     if (ev.key === "ArrowDown") {
       ev.preventDefault();
@@ -150,13 +174,13 @@ function DesktopActionMenu({
     } else if (ev.key === "ArrowUp") {
       ev.preventDefault();
       items[(cur - 1 + items.length) % items.length]?.focus();
-    } else if (fullKeyboard && ev.key === "Home") {
+    } else if (ev.key === "Home") {
       ev.preventDefault();
       items[0]?.focus();
-    } else if (fullKeyboard && ev.key === "End") {
+    } else if (ev.key === "End") {
       ev.preventDefault();
       items.at(-1)?.focus();
-    } else if (fullKeyboard && ev.key === "Tab") {
+    } else if (ev.key === "Tab") {
       onClose(true);
     }
   };
@@ -242,7 +266,7 @@ function PhoneActionMenu({
 }: {
   label: string;
   groups: readonly ActionMenuGroup[];
-  onClose: (restoreFocus: boolean) => void;
+  onClose: (restoreFocus: boolean, reason?: "anchor-gone") => void;
   ignoreBackdropClick?: () => boolean;
   header?: ActionMenuPhoneHeader;
 }) {

@@ -14,7 +14,6 @@ import { levels, mineOnly } from "./first-level";
 import { RETIRE_MS, requestFocusEditFrame } from "./frame-host";
 import { isFolder, isProtectedFolder, kindLabelOf, readable } from "./kinds";
 import { computeWatch, focusViewTitle, onLiveNotice, scheduleRefresh, sentWatchedAtoms } from "./live";
-import { refreshWay } from "./live-sync";
 import { nameOf } from "./names";
 import {
   cancelOpenings,
@@ -30,6 +29,7 @@ import {
   showNonFileOpening,
 } from "./opening";
 import { scrolled } from "./panes";
+import { releaseHeldFootRoom } from "./ui/foot-room";
 import { atomsOrder, atomsView, setAtomsOrder, setAtomsView, showSystemAtoms, type AtomsOrder, type AtomsViewMode } from "./prefs";
 import {
   atomsBin,
@@ -758,6 +758,7 @@ export function changeOrder(by: AtomsOrder["by"]): void {
 /** Switches the active wide/tablet view while keeping place, choice, expanded folders, and order intact. */
 export function switchAtomsView(next: AtomsViewMode, opts?: { focusViewBtn?: boolean }): void {
   if (!atomsWide.value) return;
+  releaseHeldFootRoom();
   if (atomsOpen.value) {
     // Leaving the Open surface when explicitly choosing another view restores the folder surface cleanly.
     atomsOpen.value = false;
@@ -924,6 +925,12 @@ function markUnwatchedCachedFolders(watched: Set<string>, shownSet: Set<string>)
   }
 }
 
+// `session.ts` loads `live-sync.ts` for signed-in users and retries on `online`/reconnect;
+// stay quiet if the chunk fails so folder refreshes below still run.
+function refreshWayLazy(who: string): void {
+  void import("./live-sync").then(m => m.refreshWay(who), () => undefined);
+}
+
 function flushStaleFolders(): void {
   staleFlushQueued = false;
   if (me.value === null || seeking.value) return;
@@ -951,7 +958,8 @@ function flushStaleFolders(): void {
         isStale(standingId, standingEntry) &&
         (standingBecameShown || standingBecameWatched)))
   ) {
-    if (way.value.length > 0) refreshWay(me.value.id);
+    const who = me.value.id;
+    if (way.value.length > 0) refreshWayLazy(who);
   }
 
   for (const id of shownList) {

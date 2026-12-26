@@ -1,5 +1,5 @@
 // MK3, MK7, MK8, MK11: unified Atoms action menu (desktop/tablet floating popover & phone bottom sheet),
-// + New menu (New file / New folder), NewFileSheet, BatchMoveSheet, and Bin Undo toast.
+// + New menu (New file / New folder), NewFileSheet, and BatchMoveSheet.
 
 import { useEffect, useState } from "preact/hooks";
 import { NewFileSheet as BaseNewFileSheet } from "./new-file-sheet";
@@ -10,18 +10,14 @@ import {
   closeAtomMenu,
   executeBatchMove,
   executeOpenWith,
-  executeUndoBin,
-  pauseBinToast,
-  phoneSelectMode,
   resolveActionsForTargets,
   runAtomAction,
-  selectedIds,
   shouldIgnoreMenuBackdropClick,
   type AtomActionTarget,
   type ResolvedActionGroup,
 } from "../atoms-actions";
-import { openContentMode, selectAtom } from "../atoms-store";
-import { announce, asShown, binToast, captureActionPress, focusRow, marked, plainShown, useHeld, type ActionDialogState } from "../changing";
+import { foldersVersion, getFolderEntry, openContentMode, selectAtom } from "../atoms-store";
+import { announce, asShown, captureActionPress, focusRow, marked, plainShown, useHeld, type ActionDialogState } from "../changing";
 import { levels, mineOnly } from "../first-level";
 import { requestFocusEditFrame } from "../frame-host";
 import { iconKindOf, isFolder, readable } from "../kinds";
@@ -32,7 +28,6 @@ import { Chevron, List, Row, Waiting } from "../ui/components";
 import { AtomKindIcon } from "../ui/icons";
 import { atomsWide, finePointer } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
-import { UndoToast } from "../ui/undo-toast";
 import { saidWhen } from "../when";
 import { DeleteSheet, MoveSheet, NewFolderSheet, RenameSheet } from "./changes";
 import { api } from "../api";
@@ -216,11 +211,11 @@ export function NewItemMenu({
     <ActionMenu
       label="New"
       anchor={wide ? { el: anchorEl! } : "phone"}
-      fullKeyboard={false}
       phoneHeader={{ title: "New" }}
-      onClose={restore => {
+      onClose={(restore, reason) => {
         onClose();
-        if (restore && wide) anchorEl?.focus({ preventScroll: true });
+        if (restore && wide && anchorEl?.isConnected) anchorEl.focus({ preventScroll: true });
+        else if (reason === "anchor-gone") focusRow(null);
       }}
       groups={[
         {
@@ -290,7 +285,7 @@ function DesktopAtomMenu({
       label={targets.length === 1 ? `Actions for ${plainShown(nameOf(targets[0]!.atom))}` : `Actions for ${targets.length} items`}
       anchor={anchor}
       groups={toMenuGroups(targets, groups, onAbout)}
-      onClose={restore => closeAtomMenu(restore)}
+      onClose={(restore, reason) => closeAtomMenu(restore, reason === "anchor-gone")}
       ignoreBackdropClick={shouldIgnoreMenuBackdropClick}
     />
   );
@@ -325,35 +320,15 @@ function PhoneAtomMenu({
         subtitle: sub || undefined,
       }}
       groups={toMenuGroups(targets, groups, onAbout)}
-      onClose={restore => closeAtomMenu(restore)}
+      onClose={(restore, reason) => closeAtomMenu(restore, reason === "anchor-gone")}
       ignoreBackdropClick={shouldIgnoreMenuBackdropClick}
     />
   );
 }
 
 /**
- * MK7, MK11: Dark floating Undo toast shown immediately after Move to Bin succeeds.
- * Stacks cleanly above the floating multi-select bar whenever both are shown simultaneously.
- */
-export function BinUndoToast() {
-  const toast = binToast.value;
-  if (toast === null) return null;
-  const wide = atomsWide.value;
-  const selectionBarVisible = (!wide && phoneSelectMode.value) || selectedIds.value.size >= 2;
-  return (
-    <UndoToast
-      text={toast.text}
-      phone={!wide}
-      stacked={selectionBarVisible}
-      onAction={() => void executeUndoBin()}
-      onPause={pauseBinToast}
-    />
-  );
-}
-
-/**
- * Single host mounted once inside `<Atoms />` that renders the active menu (desktop popover or phone sheet),
- * the active modal dialog (New folder / New file / Rename / Move / Batch Move / Permanent Delete), and the Undo toast.
+ * Single host mounted once inside `<Atoms />` that renders the active menu (desktop popover or phone sheet)
+ * and the active modal dialog (New folder / New file / Rename / Move / Batch Move / Permanent Delete).
  */
 /** Closes `actionDialog` only when it still holds `own` (never clearing a newer dialog). */
 export function closeOwnActionDialog(own: ActionDialogState): () => void {
@@ -370,6 +345,8 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
   const [groups, setGroups] = useState<ResolvedActionGroup[] | null>(null);
 
   const menuKey = menu === null ? "" : menu.targets.map(t => t.atom.id).join(",");
+  const fv = foldersVersion.value;
+  const lv = levels.value;
   useEffect(() => {
     if (menu === null) {
       setGroups(null);
@@ -386,6 +363,36 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
       gone = true;
     };
   }, [menuKey, menu !== null, showShortcuts]);
+
+  // Close menus when a parent folder disappears (403/404) or a target is missing from a fully loaded list.
+  useEffect(() => {
+    if (menu === null) return;
+    for (const target of menu.targets) {
+      const parentId = target.path.at(-2)?.id ?? null;
+      if (parentId !== null) {
+        const entry = getFolderEntry(parentId);
+        if (entry === undefined || entry.loading || entry.loadingSort) continue;
+        if (entry.failed !== null) {
+          if (entry.failedStatus === 403 || entry.failedStatus === 404) {
+            closeAtomMenu(false, true);
+            return;
+          }
+          continue;
+        }
+        if (entry.next !== null) continue;
+        if (!entry.atoms.some(a => a.id === target.atom.id)) {
+          closeAtomMenu(false, true);
+          return;
+        }
+      } else if (lv !== null) {
+        const roots = [lv.mine, ...lv.others, ...lv.system].filter((a): a is AtomSeen => a !== null);
+        if (!roots.some(a => a.id === target.atom.id)) {
+          closeAtomMenu(false, true);
+          return;
+        }
+      }
+    }
+  }, [menu, fv, lv]);
 
   const closeOwn = closeOwnActionDialog;
 
@@ -434,8 +441,6 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
           onClose={closeOwn(dlg)}
         />
       ) : null}
-
-      <BinUndoToast />
     </>
   );
 }

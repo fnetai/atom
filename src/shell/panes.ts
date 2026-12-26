@@ -3,6 +3,7 @@
 // where the page itself does not scroll. On a phone, and in a window too short for the side
 // bar, the page scrolls as one, and what is kept is where the page was scrolled.
 
+import { currentVisit } from "./state";
 import { sideBar } from "./ui/layout";
 
 /** Where the panes of a view were scrolled, by the name of each (`Pane`'s `id`); `page` on a phone. */
@@ -63,6 +64,13 @@ function scrolledBy(event: KeyboardEvent, pane: HTMLElement): number | null {
   return null;
 }
 
+let scrolledVisit = -1;
+
+/** Whether `scrollKeys()` scrolled the view's main pane during the current navigation visit. */
+export function keyScrolledThisVisit(): boolean {
+  return scrolledVisit === currentVisit();
+}
+
 /**
  * UX20: on a wide screen, the keys that scroll (Space, Page Up and Down, Home, End, the arrows)
  * scroll the view's main pane where the focus is on its title or on nothing, as they scrolled
@@ -76,6 +84,7 @@ export function scrollKeys(): () => void {
     const top = scrolledBy(event, pane);
     if (top === null) return;
     event.preventDefault();
+    scrolledVisit = currentVisit();
     pane.scrollTo({ top, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   };
   window.addEventListener("keydown", onKey);

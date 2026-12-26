@@ -1,5 +1,6 @@
 /* UX1: the frame: a side bar and the view on a wide screen; the view and the places below on a phone. */
 .shell {
+  --page-start: 0rem;
   min-height: 100vh;
   min-height: 100dvh;
 }
@@ -7,6 +8,7 @@
    a view's top bar never scroll away; the page does not scroll, each pane does on its own, and a
    pane scrolled past its end bounces alone. UX21: the side bar a rail, the view taking the room. */
 .shell.wide {
+  --page-start: var(--side-width);
   display: grid;
   grid-template-columns: var(--side-width) minmax(0, 1fr);
   height: 100vh;
@@ -15,6 +17,7 @@
   transition: grid-template-columns var(--quick) var(--ease);
 }
 .shell.wide.rail {
+  --page-start: var(--rail-width);
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
 }
 .shell.narrow {
@@ -69,6 +72,9 @@
   overflow: hidden;
 }
 /* The page itself never bounces under the frame. */
+html {
+  scroll-padding-bottom: var(--foot-height, 0rem);
+}
 html:has(.shell.wide) {
   overscroll-behavior: none;
 }

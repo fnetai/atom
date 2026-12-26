@@ -1052,7 +1052,9 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
           const body = typeof init.body === "string" ? init.body : "";
           window.__prefsPuts.push(body);
           if (body.includes('"columns"')) {
-            await new Promise(resolve => setTimeout(resolve, 600));
+            await new Promise((_, reject) => {
+              init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+            });
             if (!init.signal?.aborted) window.__columnsPutDone = true;
           }
         }

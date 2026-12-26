@@ -119,7 +119,7 @@ const EDIT_RESPONSIVE_CSS = `
   outline-offset: -2px;
 }
 
-@media (min-width: 43.75em) {
+@media (hover: hover) and (pointer: fine) {
   .md-editor-host .cm-editor,
   .editor-pane .cm-editor {
     font-size: 0.9375rem;

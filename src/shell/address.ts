@@ -11,7 +11,7 @@ import { movedBanner, sheetOpen } from "./announce";
 import { drop, move, settle, type Move } from "./motion";
 import { scrolled, scrollsOf, type Scrolls } from "./panes";
 import { atomsWide, sideBar } from "./ui/layout";
-import { activity, activityTitle, adoptPendingEditOrigin, asking, atomsBin, atomsOpen, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, embeddedExplorerActive, finding, hasPendingEditFocus, inspecting, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
+import { activity, activityTitle, adoptPendingEditOrigin, asking, atomsBin, atomsOpen, bumpVisit, cancelOpeningsIfLoaded, changedWhileReading, chosenApp, chosenAtom, chosenId, currentVisit, embeddedExplorerActive, finding, hasPendingEditFocus, inspecting, looking, me, nameHooks, notice, notifyDrawnClosedIfLoaded, opened, pendingFocusChosen, pendingFocusListDetail, pendingOpenMode, place, scrollTo, seeking, settingsEntry, site, tries, vaultSecret, way, youAgent, youAgentTitle, youEntry, type ActivityTab, type AtomSeen, type SettingsEntryId, type YouEntryId } from "./state";
 import { NETWORK_FAILED } from "./common-words";
 import { chunkFailureMessage, classifyChunkFailure } from "./stale-build";
 
@@ -288,13 +288,9 @@ export function closeStep(): void {
   }
 }
 
-let showing = 0;
 let cachedRoutes: typeof import("./address-routes") | null = null;
 
-/** Current navigation visit number, incremented on every `show()` and sign-out (`forgetTrail()`). */
-export function currentVisit(): number {
-  return showing;
-}
+export { currentVisit } from "./state";
 
 /** SH4, SH22: loads a lazy chunk and handles stale/offline/failed errors consistently. */
 export async function loadChunk<T>(
@@ -345,7 +341,7 @@ async function loadRoutes(now: number, who: string | null, first: boolean, finis
  * Where Atom cannot be reached, it says that instead, and keeps the address.
  */
 export async function show(view: View | null, step: Step = {}, focus = true, fromPop = false): Promise<void> {
-  const now = ++showing;
+  const now = bumpVisit();
   const who = me.value?.id ?? null;
   const first = now === 1 || !focus;
   pendingFocus = false;
@@ -669,7 +665,7 @@ export const _nav = {
   position: () => position,
   nowPos: () => current.pos ?? position,
   syncCurrent: () => (current = stepOf(history.state)),
-  isCurrent: (now: number) => now === showing,
+  isCurrent: (now: number) => now === currentVisit(),
   clearPendingFocus: () => {
     pendingFocus = false;
   },
@@ -741,7 +737,7 @@ export function follow(): void {
 
 /** Clears the in-memory history trail and invalidates any in-flight `show`/`reopen` on sign-out (SC3). */
 export function forgetTrail(): void {
-  showing++;
+  bumpVisit();
   cancelOpeningsIfLoaded();
   trail.clear();
   pendingLiveNotice = null;

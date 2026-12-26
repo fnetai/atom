@@ -148,6 +148,7 @@ export interface AtomMenuState {
   /** Screen coordinates for pointer right-click/long-press, an anchor element for "…", or "phone" for the bottom sheet. */
   anchor: { x: number; y: number } | { el: HTMLElement } | "phone";
   returnFocus?: HTMLElement | null;
+  columnEl?: HTMLElement | null;
 }
 
 export type ActionDialogState =
@@ -346,6 +347,9 @@ export function focusRow(id: string | null, fallback = ".main .top-bar-title, .m
 /** What each list the shell shows holds, as last drawn: for the row that takes a deleted one's place (MK9). */
 export const listedOf = new Map<string, AtomSeen[]>();
 
+/** Active multi-selection targets for Atoms' lazy stacking Foot (keeps `atoms.tsx` free of `atoms-actions.ts`, SH4). */
+export const selectionTargets = signal<readonly AtomActionTarget[] | null>(null);
+
 /** MK3: a folder made in a stack's list, marked until the next press. */
 export const marked = signal<string | null>(null);
 
@@ -362,6 +366,7 @@ export function forgetChanges(): void {
   marked.value = null;
   atomMenu.value = null;
   actionDialog.value = null;
+  selectionTargets.value = null;
   activeWaiters = 0;
   changingActionsWaiting.value = false;
 }

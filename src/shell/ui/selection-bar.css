@@ -2,14 +2,14 @@
 
 .atoms-selection-bar {
   position: fixed;
-  inset-inline-start: var(--space-4);
+  inset-inline-start: calc(var(--page-start, 0rem) + var(--space-4));
   bottom: var(--space-4);
   z-index: 54;
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
-  max-width: calc(100vw - 2 * var(--space-4));
+  max-width: calc(100vw - var(--page-start, 0rem) - 2 * var(--space-4));
   padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
   border: var(--hairline) solid var(--line);
   border-radius: var(--radius);
@@ -19,14 +19,11 @@
   font-size: var(--text-control);
 }
 
-.shell.wide .atoms-selection-bar {
-  inset-inline-start: calc(var(--side-width) + var(--space-4));
-  max-width: calc(100vw - var(--side-width) - 2 * var(--space-4));
-}
-
-.shell.wide.rail .atoms-selection-bar {
-  inset-inline-start: calc(var(--rail-width) + var(--space-4));
-  max-width: calc(100vw - var(--rail-width) - 2 * var(--space-4));
+.shell-foot > .atoms-selection-bar {
+  position: static;
+  inset: auto;
+  bottom: auto;
+  max-width: 100%;
 }
 
 .atoms-selection-bar.phone {
@@ -44,6 +41,11 @@
   padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
   background: var(--raised);
   box-shadow: var(--shadow);
+}
+
+.shell-foot > .atoms-selection-bar.phone {
+  position: static;
+  inset: auto;
 }
 
 .atoms-selection-bar.phone .atoms-selection-actions {

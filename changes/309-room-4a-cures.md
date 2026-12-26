@@ -1,0 +1,9 @@
+- Text and controls in the built-in editor now follow how you point instead of the window's width: a touch tablet reads at 17 px with 44 px targets, and a narrow window with a mouse stays at 15 px.
+- Opening a desktop action menu or the New menu now moves keyboard focus to its first item once it is on screen, so arrow keys move inside the menu rather than the list behind it.
+- An open desktop action menu now stays inside the window when the window changes size (keeping keyboard focus where it is), and closes if its button disappears.
+- On a phone with large text, the Undo message and the selection bar no longer cover each other, so buttons like Duplicate stay in reach.
+- The last row of a list can be scrolled clear of the Undo message and the selection bar. When the message goes away, the rows stay where they are until you scroll up or go elsewhere.
+- Long Undo messages show their whole text, shorten very long names in the middle, keep an outline in high-contrast mode, and are not printed.
+- A right-click menu or a phone's action sheet closes when its item is deleted from another window or by someone else.
+- If you have scrolled with the keyboard while a folder is still loading, the focus no longer jumps to the list when it arrives.
+- In phone Select mode, tapping a row now selects only that row instead of also including the file you previously read.

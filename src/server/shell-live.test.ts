@@ -6,7 +6,9 @@
 // pause, and the 30 s calm paused banner. In CI Chrome must exist; elsewhere skipped if absent.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import type { Id } from "../../contract/model";
+import { SHELL_BUILD } from "./shell/files";
 import { Coalescer, parse4429WaitMs, WatchBudget } from "../shell/coalesce";
 import { appGone, LIVE_PAUSED, SAID, VIEW_GONE } from "../shell/words";
 import { archive } from "./registry/files/testing";
@@ -3053,6 +3055,116 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     } finally {
       await adminAsk("DELETE", `/api/v1/atoms/${folderX}`);
       await adminAsk("DELETE", `/api/v1/atoms/${folderY}`);
+      await p.close();
+    }
+  }, 60_000);
+
+  test("SH4: when lazy live-sync chunk fails to load, returning to Atoms stays quiet and refreshes folder rows", async () => {
+    const built = await Bun.build({
+      entrypoints: [join(import.meta.dir, "../shell/index.html")],
+      ...SHELL_BUILD,
+      metafile: true,
+    });
+    expect(built.success).toBe(true);
+    const liveSyncChunk = Object.entries(built.metafile!.outputs).find(
+      ([k, v]) => k.endsWith(".js") && Object.keys(v.inputs ?? {}).some(i => i.endsWith("src/shell/live-sync.ts")),
+    )?.[0];
+    expect(liveSyncChunk).toBeDefined();
+    const blockedUrl = `${origin}/${liveSyncChunk!.replace(/^\.\//, "")}`;
+
+    const user = await makeTestUser("lv-lazy-fail");
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "LazyBox", type: "atom.folder" } })).body.id as Id;
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Before.md", type: "atom.file.markdown", text: "before\n" } });
+
+    const p = await openTrackedPage();
+    try {
+      await p.send("Network.enable");
+      await p.send("Network.setBlockedURLs", { urls: [blockedUrl] });
+      await p.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__consoleErrors = [];
+          window.__pageErrors = [];
+          window.__unhandledRejections = [];
+          const origErr = console.error.bind(console);
+          console.error = (...args) => { window.__consoleErrors.push(args.map(String).join(" ")); origErr(...args); };
+          window.addEventListener("error", ev => window.__pageErrors.push(String(ev.message || ev.error)));
+          window.addEventListener("unhandledrejection", ev => window.__unhandledRejections.push(String(ev.reason)));
+        })()`,
+      });
+      await resize(p, 1280, 800, false);
+      await browserSignIn(p, user.creds);
+      await goLive(p, `${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`document.body.textContent?.includes("Before.md") === true`), Boolean, 5000, "Before.md loaded");
+
+      // Leave Atoms to Sites, mutate the folder, and return to Atoms.
+      await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites")?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites view shown");
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "AfterChunkFail.md", type: "atom.file.markdown", text: "after\n" } });
+      await p.evaluate(`history.back()`);
+
+      await waitFor(
+        () => p.evaluate<boolean>(`document.body.textContent?.includes("AfterChunkFail.md") === true`),
+        Boolean,
+        6000,
+        "folder rows refreshed while live-sync chunk blocked",
+      );
+      const check = await p.evaluate<{
+        failureBanner: string | null;
+        consoleErrors: string[];
+        pageErrors: string[];
+        unhandledRejections: string[];
+        importBlocked: boolean;
+      }>(`(async () => ({
+        failureBanner: document.querySelector(".banner.failure")?.textContent ?? null,
+        consoleErrors: window.__consoleErrors,
+        pageErrors: window.__pageErrors,
+        unhandledRejections: window.__unhandledRejections,
+        importBlocked: await import(${JSON.stringify(blockedUrl)}).then(() => false, () => true),
+      }))()`);
+      expect(check).toEqual({
+        failureBanner: null,
+        consoleErrors: [],
+        pageErrors: [],
+        unhandledRejections: [],
+        importBlocked: true,
+      });
+    } finally {
+      await p.send("Network.setBlockedURLs", { urls: [] }).catch(() => {});
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+      await p.close();
+    }
+  }, 60_000);
+
+  test("SH4: when lazy live-sync chunk loads normally, a parent renamed while away updates the crumb on return to Atoms", async () => {
+    const user = await makeTestUser("lv-lazy-ok");
+    const parent = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "ParentOld", type: "atom.folder" } })).body.id as Id;
+    const child = (await adminAsk("POST", "/api/v1/atoms", { parent_id: parent, doc: { name: "Child", type: "atom.folder" } })).body.id as Id;
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: child, doc: { name: "Inside.md", type: "atom.file.markdown", text: "hi\n" } });
+
+    const p = await openTrackedPage();
+    try {
+      await resize(p, 1280, 800, false);
+      await browserSignIn(p, user.creds);
+      await goLive(p, `${origin}/atoms/${child}`);
+      await waitFor(() => p.evaluate<boolean>(`document.body.textContent?.includes("ParentOld") === true && document.body.textContent?.includes("Inside.md") === true`), Boolean, 5000, "Child open with ParentOld crumb");
+
+      // Leave Atoms to Sites, rename Parent while away, and return to Atoms.
+      await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites")?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites view shown");
+      const gotParent = await adminAsk("GET", `/api/v1/atoms/${parent}`);
+      expect(gotParent.status).toBe(200);
+      const renamed = await adminAsk("PATCH", `/api/v1/atoms/${parent}`, { doc: { ...gotParent.body.doc, name: "Parent Renamed" }, revision: gotParent.body.revision });
+      expect(renamed.status).toBe(200);
+
+      await p.evaluate(`history.back()`);
+      await waitFor(
+        () => p.evaluate<boolean>(`document.querySelector(".top-bar")?.textContent?.includes("Parent Renamed") === true`),
+        Boolean,
+        6000,
+        "parent crumb refreshed to Parent Renamed on return to Atoms",
+      );
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${parent}`);
       await p.close();
     }
   }, 60_000);

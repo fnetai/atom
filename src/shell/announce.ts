@@ -29,6 +29,7 @@ export const movedBanner = signal<{ text: string; at: string; show: () => void }
 /** MK7, MK11: Undo toast shown after Move to Bin succeeds (`DELETE /api/v1/atoms/:id?bin=required`). */
 export interface BinToastState {
   text: string;
+  spoken?: string;
   entries: ReadonlyArray<{ binId: string; name: string; parentId: string | null }>;
   seq: number;
 }

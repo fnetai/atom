@@ -141,6 +141,8 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     await atom?.stop();
   });
 
+  let frameTouch = false;
+
   async function evalInAppFrame<T>(expression: string): Promise<T> {
     const shownSrc = await page.evaluate<string | null>(`document.querySelector("iframe.app-frame")?.src ?? null`);
     if (!shownSrc) throw new Error("No shown iframe.app-frame");
@@ -151,6 +153,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     if (target) {
       const { sessionId } = (await page.send("Target.attachToTarget", { targetId: target.targetId, flatten: true })) as { sessionId: string };
       try {
+        if (frameTouch) await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, sessionId);
         const res = (await page.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId)) as {
           result?: { value: T };
           exceptionDetails?: { text: string; exception?: { description?: string } };
@@ -478,21 +481,24 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     const viewports = [
       { label: "phone360", width: 360, height: 800, mobile: true, minFont: 17, isPhone: true, isTablet: false },
       { label: "phone", width: 390, height: 844, mobile: true, minFont: 17, isPhone: true, isTablet: false },
-      { label: "tablet", width: 820, height: 1180, mobile: false, minFont: 15, isPhone: false, isTablet: true },
+      { label: "tablet", width: 820, height: 1180, mobile: false, minFont: 17, isPhone: false, isTablet: true },
       { label: "desktop", width: 1280, height: 800, mobile: false, minFont: 15, isPhone: false, isTablet: false },
     ] as const;
 
     for (const scheme of ["light", "dark"] as const) {
-      await page.send("Emulation.setEmulatedMedia", {
-        features: [
-          { name: "prefers-color-scheme", value: scheme },
-          { name: "prefers-reduced-motion", value: "reduce" },
-        ],
-      });
       for (const vp of viewports) {
         const vpMobile = vp.isPhone || vp.isTablet;
+        frameTouch = vpMobile;
+        await page.send("Emulation.setEmulatedMedia", {
+          features: [
+            { name: "hover", value: vpMobile ? "none" : "hover" },
+            { name: "pointer", value: vpMobile ? "coarse" : "fine" },
+            { name: "prefers-color-scheme", value: scheme },
+            { name: "prefers-reduced-motion", value: "reduce" },
+          ],
+        });
         await resize(page, { width: vp.width, height: vp.height, mobile: vpMobile }, shellReady(vp.height));
-        await page.send("Emulation.setTouchEmulationEnabled", vp.isPhone || vp.isTablet ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+        await page.send("Emulation.setTouchEmulationEnabled", vpMobile ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
         await openRead(mdId);
         expect(await waitUntil(() => evalInAppFrame<boolean>(`document.querySelector('[data-role="preview-content"] h1')?.textContent === "Welcome"`))).toBe(true);
         expect(await untilLaidOut(page, ".draft-bar-action")).toBe(true);
@@ -564,7 +570,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
           lfHidden: boolean;
           tabMinH: number;
         }>(`(() => {
-          const minCtrl = matchMedia("(min-width: 43.75em) and (pointer: fine)").matches ? 32 : 44;
+          const minCtrl = matchMedia("(hover: hover) and (pointer: fine)").matches ? 32 : 44;
           const visibleTabs = [...document.querySelectorAll(".mode-tab")].filter(el => getComputedStyle(el).display !== "none");
           return {
             overflowX: document.documentElement.scrollWidth > window.innerWidth,
@@ -607,6 +613,7 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
     }
 
     // Restore desktop light mode and clean up draft.
+    frameTouch = false;
     await page.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
@@ -1170,4 +1177,198 @@ describe.skipIf(chrome === null)("FL15, FL16, SH17 (#297 Part 4): real-Chrome @a
       await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     }
   }, 30_000);
+
+  test("UX2, FL15: editor text size follows pointer type across frame widths above and below 700 px", async () => {
+    const readFrameMetrics = async () =>
+      evalInAppFrame<{
+        fine: boolean;
+        frameW: number;
+        prose: string | null;
+        cm: string | null;
+        field: string | null;
+      }>(`(() => {
+        const px = sel => {
+          const el = document.querySelector(sel);
+          return el ? getComputedStyle(el).fontSize : null;
+        };
+        return {
+          fine: matchMedia("(hover: hover) and (pointer: fine)").matches,
+          frameW: window.innerWidth,
+          prose: px(".md-preview"),
+          cm: px(".cm-editor"),
+          field: px(".md-fields .md-field-input"),
+        };
+      })()`);
+
+    try {
+      // 1. Fine pointer: open mdId in edit mode (shows .cm-editor, .md-fields .md-field-input, and .md-preview).
+      frameTouch = false;
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await page.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "hover", value: "hover" },
+          { name: "pointer", value: "fine" },
+          { name: "prefers-color-scheme", value: "light" },
+          { name: "prefers-reduced-motion", value: "reduce" },
+        ],
+      });
+      await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800`);
+      const hostFine = await page.evaluate<boolean>(`matchMedia("(hover: hover) and (pointer: fine)").matches`);
+      if (process.platform === "darwin") expect(hostFine).toBe(true);
+      await openRead(mdId);
+      await clickEdit();
+      expect(await untilFrameLaidOut(page, evalInAppFrame, ".cm-editor")).toBe(true);
+      await evalInAppFrame(`document.querySelector('[data-mode="fields"], [aria-controls="md-pane-fields"]')?.click()`);
+      expect(await untilFrameLaidOut(page, evalInAppFrame, ".md-fields .md-field-input")).toBe(true);
+
+      const readProseAtCurrentWidth = async () => {
+        await evalInAppFrame(`document.querySelector('[data-mode="preview"], [aria-controls="md-pane-preview"]')?.click()`);
+        expect(await untilFrameLaidOut(page, evalInAppFrame, ".md-preview")).toBe(true);
+        const prose = await evalInAppFrame<string | null>(`(() => { const el = document.querySelector(".md-preview"); return el ? getComputedStyle(el).fontSize : null; })()`);
+        await evalInAppFrame(`document.querySelector('[data-mode="fields"], [aria-controls="md-pane-fields"]')?.click()`);
+        expect(await untilFrameLaidOut(page, evalInAppFrame, ".md-fields .md-field-input")).toBe(true);
+        return prose;
+      };
+
+      // Wide frame (>= 700 px) with fine pointer: only asserted where the host browser reports a fine pointer (headless Linux reports none).
+      if (hostFine) {
+        await page.evaluate(`(() => {
+          if (document.querySelector('.atoms-info-pane')) document.querySelector('button[aria-label="Information"], button[data-live-id="atoms:info"]')?.click();
+          if (document.querySelector('.explorer-tree-pane')) document.querySelector('button[aria-label="Hide folders"]')?.click();
+        })()`);
+        expect(await waitUntil(async () => (await readFrameMetrics()).frameW >= 700)).toBe(true);
+        const fineWide = await readFrameMetrics();
+        const fineWideProse = await readProseAtCurrentWidth();
+        expect(fineWide.fine).toBe(true);
+        expect(fineWide.frameW).toBeGreaterThanOrEqual(700);
+        expect(fineWide.cm).toBe("15px");
+        expect(fineWide.field).toBe("15px");
+        expect(fineWideProse).toBe("15px");
+
+        // Narrow frame (<= 550 px) at the same fine pointer: narrow desktop window (520px wide).
+        await resize(page, { width: 520, height: 800, mobile: false }, `innerWidth === 520 && innerHeight === 800`);
+        expect(await waitUntil(async () => (await readFrameMetrics()).frameW <= 550)).toBe(true);
+        const fineNarrow = await readFrameMetrics();
+        const fineNarrowProse = await readProseAtCurrentWidth();
+        expect(fineNarrow.fine).toBe(true);
+        expect(fineNarrow.frameW).toBeLessThanOrEqual(550);
+        expect(fineNarrow.cm).toBe("15px");
+        expect(fineNarrow.field).toBe("15px");
+        expect(fineNarrowProse).toBe("15px");
+
+        // Back to wide frame (>= 700 px) with fine pointer.
+        await resize(page, { width: 1280, height: 800, mobile: false }, `innerWidth === 1280 && innerHeight === 800`);
+        expect(await waitUntil(async () => (await readFrameMetrics()).frameW >= 700)).toBe(true);
+        const fineBack = await readFrameMetrics();
+        expect(fineBack.cm).toBe("15px");
+        expect(fineBack.field).toBe("15px");
+      }
+
+      // 2. Coarse / touch pointer: wide tablet (>= 700 px) and narrow (<= 550 px) both stay 17px!
+      frameTouch = true;
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await page.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "hover", value: "none" },
+          { name: "pointer", value: "coarse" },
+          { name: "prefers-color-scheme", value: "light" },
+          { name: "prefers-reduced-motion", value: "reduce" },
+        ],
+      });
+      await resize(page, { width: 1180, height: 800, mobile: true }, `innerHeight === 800 && !matchMedia("(hover: hover) and (pointer: fine)").matches`);
+      expect(await waitUntil(async () => {
+        const m = await readFrameMetrics();
+        return !m.fine && m.frameW >= 700;
+      })).toBe(true);
+      const coarseWide = await readFrameMetrics();
+      const coarseWideProse = await readProseAtCurrentWidth();
+      expect(coarseWide.fine).toBe(false);
+      expect(coarseWide.frameW).toBeGreaterThanOrEqual(700);
+      expect(coarseWide.cm).toBe("17px");
+      expect(coarseWide.field).toBe("17px");
+      expect(coarseWideProse).toBe("17px");
+
+      await resize(page, { width: 500, height: 800, mobile: true }, `innerHeight === 800 && innerWidth === 500`);
+      expect(await waitUntil(async () => (await readFrameMetrics()).frameW <= 550)).toBe(true);
+      const coarseNarrow = await readFrameMetrics();
+      const coarseNarrowProse = await readProseAtCurrentWidth();
+      expect(coarseNarrow.fine).toBe(false);
+      expect(coarseNarrow.frameW).toBeLessThanOrEqual(550);
+      expect(coarseNarrow.cm).toBe("17px");
+      expect(coarseNarrow.field).toBe("17px");
+      expect(coarseNarrowProse).toBe("17px");
+
+      // Control labels stay 15px on touch at tablet (1180), 390, and 360 widths, and the toolbar fits on one line.
+      const readControlsAndToolbar = async () => {
+        await evalInAppFrame(`document.querySelector(".menu-btn")?.click()`);
+        expect(await untilFrameLaidOut(page, evalInAppFrame, ".menu-item")).toBe(true);
+        const res = await evalInAppFrame<{
+          btnFont: string | null;
+          tabFont: string | null;
+          menuItemFont: string | null;
+          toolbarOverflow: boolean;
+          toolbarW: number;
+          toolbarScrollW: number;
+          wrapped: boolean;
+        }>(`(() => {
+          const px = sel => {
+            const el = document.querySelector(sel);
+            return el ? getComputedStyle(el).fontSize : null;
+          };
+          const bar = document.querySelector(".toolbar");
+          const barRect = bar.getBoundingClientRect();
+          const kids = [...bar.querySelectorAll(".mode-tab, .menu-btn, .btn-primary")].filter(el => el.getBoundingClientRect().width > 0);
+          const midY = kids.length > 0 ? kids[0].getBoundingClientRect().top + kids[0].getBoundingClientRect().height / 2 : 0;
+          const wrapped = kids.some(el => {
+            const r = el.getBoundingClientRect();
+            return Math.abs(r.top + r.height / 2 - midY) > 6 || r.right > barRect.right + 1;
+          });
+          return {
+            btnFont: px(".toolbar .btn-primary"),
+            tabFont: px(".toolbar .mode-tab"),
+            menuItemFont: px(".menu-popover .menu-item"),
+            toolbarOverflow: bar.scrollWidth > bar.clientWidth + 1,
+            toolbarW: Math.round(bar.clientWidth),
+            toolbarScrollW: Math.round(bar.scrollWidth),
+            wrapped,
+          };
+        })()`);
+        await evalInAppFrame(`document.querySelector(".menu-btn")?.click()`);
+        return res;
+      };
+
+      for (const width of [1180, 390, 360] as const) {
+        await resize(page, { width, height: 800, mobile: true }, `innerWidth === ${width} && innerHeight === 800`);
+        expect(await waitUntil(async () => (await readFrameMetrics()).frameW <= width)).toBe(true);
+        const m = await readControlsAndToolbar();
+        expect({ width, btnFont: m.btnFont, tabFont: m.tabFont, menuItemFont: m.menuItemFont }).toEqual({
+          width,
+          btnFont: "15px",
+          tabFont: "15px",
+          menuItemFont: "15px",
+        });
+        if (width <= 390) {
+          expect({ width, overflow: m.toolbarOverflow, wrapped: m.wrapped, scrollW: m.toolbarScrollW, clientW: m.toolbarW }).toEqual({
+            width,
+            overflow: false,
+            wrapped: false,
+            scrollW: m.toolbarW,
+            clientW: m.toolbarW,
+          });
+        }
+      }
+    } finally {
+      frameTouch = false;
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});
+      await page.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "hover", value: "hover" },
+          { name: "pointer", value: "fine" },
+          { name: "prefers-color-scheme", value: "light" },
+          { name: "prefers-reduced-motion", value: "reduce" },
+        ],
+      }).catch(() => {});
+      await resize(page, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
+    }
+  }, 45_000);
 });

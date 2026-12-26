@@ -1,6 +1,6 @@
 // FL15, UX2, UX3, UX4, UX5, UX19, SH8: shared theme and responsive layout styles for built-in
-// `@avioos/editor`. System fonts only (zero remote fetches), `rem` typography (`17px` phone,
-// `15px` desktop, `>= 13px` min), `44x44` touch targets (`32px` on fine pointers),
+// `@avioos/editor`. System fonts only (zero remote fetches), `rem` typography (`17px` coarse/touch pointer,
+// `15px` fine pointer with hover, `>= 13px` min), `44x44` touch targets (`32px` on fine pointers),
 // `safe-area-inset-bottom`, WCAG AA contrast in light and dark modes, and `prefers-reduced-motion`.
 
 export const BASE_CSS = `
@@ -209,7 +209,7 @@ button.pill:hover:not(:disabled) {
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 0.875rem;
+  font-size: 0.9375rem;
   font-weight: 500;
   line-height: 1.2;
   white-space: nowrap;
@@ -293,7 +293,7 @@ button.pill:hover:not(:disabled) {
   background: transparent;
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 0.875rem;
+  font-size: 0.9375rem;
   line-height: 1.25;
   text-align: left;
   cursor: pointer;
@@ -336,7 +336,7 @@ button.pill:hover:not(:disabled) {
   background: transparent;
   color: var(--muted);
   font-family: var(--font-ui);
-  font-size: 0.875rem;
+  font-size: 0.9375rem;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -660,25 +660,10 @@ button.pill:hover:not(:disabled) {
 
   .btn {
     padding: 0.375rem 0.875rem;
-    font-size: 0.9375rem;
   }
 
   .mode-tab {
     padding: 0.375rem 0.75rem;
-    font-size: 0.9375rem;
-  }
-
-  .editor-textarea,
-  .editor-highlight,
-  .editor-overlay,
-  .read-text,
-  .read-empty,
-  .read-structured-pre,
-  .tree-pane,
-  .tree-empty,
-  .banner,
-  .loading-state {
-    font-size: 0.9375rem;
   }
 
   .read-structured-bar {
@@ -703,7 +688,20 @@ button.pill:hover:not(:disabled) {
   }
 }
 
-@media (min-width: 43.75em) and (pointer: fine) {
+@media (hover: hover) and (pointer: fine) {
+  .editor-textarea,
+  .editor-highlight,
+  .editor-overlay,
+  .read-text,
+  .read-empty,
+  .read-structured-pre,
+  .tree-pane,
+  .tree-empty,
+  .banner,
+  .loading-state {
+    font-size: 0.9375rem;
+  }
+
   .btn,
   button.pill,
   .mode-tab,
