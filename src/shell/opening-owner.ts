@@ -232,15 +232,30 @@ function endStaleFrame(ctx: Context, frame: string): void {
   ctx.effects.push({ type: "end-frame", frame, reason: "stale" });
 }
 
+function drawnIsAtom(state: OpeningState, atomId: string): boolean {
+  return state.drawn !== null && state.drawn.atomId === atomId;
+}
+
+function restoreDrawnPane(ctx: Context): void {
+  const drawn = ctx.state.drawn;
+  if (drawn !== null) {
+    setPane(ctx, { kind: "app", atomId: drawn.atomId, appId: drawn.appId });
+  } else {
+    clearWaitingPane(ctx);
+  }
+}
+
 function needsWaitTimer(state: OpeningState, active: ActiveOpening): boolean {
+  if (active.kind === "reopen") return true;
   return (
     (active.kind === "walk" || active.kind === "explicit-mode") &&
-    state.drawn?.atomId !== active.atomId &&
+    !drawnIsAtom(state, active.atomId) &&
     !(active.kind === "walk" && state.pane.kind === "unconsented" && state.pane.atomId === active.atomId)
   );
 }
 
 function waitDelayFor(state: OpeningState, active: ActiveOpening): number {
+  if (active.kind === "reopen") return state.drawn !== null ? OPENING_SWAP_WAIT_MS : OPENING_WAIT_MS;
   return state.drawn !== null && state.drawn.atomId !== active.atomId ? OPENING_SWAP_WAIT_MS : OPENING_WAIT_MS;
 }
 
@@ -290,10 +305,10 @@ function replayHeldWalk(ctx: Context, afterRefuse = false): void {
   const { state } = ctx;
   const held = state.heldWalk;
   if (held === null || state.current !== null) return;
+  if (state.standingAskAtomId === held.atomId) return;
   state.heldWalk = null;
   if (!state.signedIn || !state.showingContent) return;
   if (state.chosenAtomId !== held.atomId) return;
-  if (state.standingAskAtomId === held.atomId) return;
   const blockedByPane = afterRefuse
     ? isPaneSettledFor(state.pane, held.atomId) && state.pane.kind !== "unconsented"
     : isPaneSettledFor(state.pane, held.atomId);
@@ -334,7 +349,18 @@ function onSetView(ctx: Context, event: Extract<OpeningEvent, { type: "set-view"
   if (ctx.state.drawn !== null && ctx.state.drawn.embedded) {
     closeDrawn(ctx, "closed");
   }
-  setPane(ctx, IDLE_PANE);
+  const keepReopenWaiting =
+    ctx.state.current !== null &&
+    ctx.state.current.kind === "reopen" &&
+    ctx.state.pane.kind === "waiting" &&
+    ctx.state.pane.atomId === ctx.state.current.atomId;
+  if (!keepReopenWaiting) {
+    setPane(ctx, IDLE_PANE);
+  }
+  const active = ctx.state.current;
+  if (active !== null && (active.phase === "apps" || active.phase === "open")) {
+    ensureWaitTimer(ctx, active);
+  }
 }
 
 function onChooseAtom(ctx: Context, event: Extract<OpeningEvent, { type: "choose-atom" }>): void {
@@ -365,7 +391,7 @@ function onChooseAtom(ctx: Context, event: Extract<OpeningEvent, { type: "choose
   if (clearedStandingAsk && state.current === null) {
     replayHeldWalk(ctx, true);
   }
-  if (event.atomId === null && previousChosen !== null) {
+  if (event.atomId === null && previousChosen !== null && state.current === null) {
     clearWaitingPane(ctx);
   }
 }
@@ -389,7 +415,7 @@ function onRequestWalk(ctx: Context, event: Extract<OpeningEvent, { type: "reque
   }
   const active = state.current;
   if (active !== null && isUserPress(active.kind)) {
-    if (active.kind === "open-in" || (active.kind === "explicit-mode" && active.atomId === event.atomId)) {
+    if (active.kind === "open-in" || ((active.kind === "explicit-mode" || active.kind === "reopen") && active.atomId === event.atomId)) {
       const alreadyImmediate = state.heldWalk !== null && state.heldWalk.atomId === event.atomId && state.heldWalk.immediate;
       state.heldWalk = { atomId: event.atomId, immediate: alreadyImmediate || event.immediate };
     }
@@ -443,7 +469,7 @@ function onRequestOpenIn(ctx: Context, event: Extract<OpeningEvent, { type: "req
     state.showingContent &&
     state.chosenAtomId !== null &&
     active !== null &&
-    (active.kind === "walk" || active.kind === "explicit-mode" || (active.kind === "reopen" && state.drawn === null)) &&
+    (active.kind === "walk" || active.kind === "explicit-mode" || (active.kind === "reopen" && !drawnIsAtom(state, active.atomId))) &&
     active.atomId === state.chosenAtomId;
   if (replacesChosenView) {
     state.heldWalk = { atomId: state.chosenAtomId!, immediate: true };
@@ -461,7 +487,7 @@ function onRequestReopen(ctx: Context, event: Extract<OpeningEvent, { type: "req
   state.standingAskAtomId = null;
   const active = state.current;
   const replacesChosenView =
-    state.drawn === null &&
+    !drawnIsAtom(state, event.atomId) &&
     state.showingContent &&
     state.chosenAtomId !== null &&
     active !== null &&
@@ -519,8 +545,8 @@ function onWaitTimerFired(ctx: Context, event: Extract<OpeningEvent, { type: "wa
   }
   const active = state.current;
   if (!state.signedIn || active === null || active.seq !== event.seq) return;
-  if (active.kind !== "walk" && active.kind !== "explicit-mode") return;
-  if (state.drawn !== null && state.drawn.atomId === active.atomId) return;
+  if (active.kind !== "walk" && active.kind !== "explicit-mode" && active.kind !== "reopen") return;
+  if (active.kind !== "reopen" && drawnIsAtom(state, active.atomId)) return;
   if (active.kind === "walk" && state.pane.kind === "unconsented" && state.pane.atomId === active.atomId) return;
   if (isEmbeddedStale(state, active)) return;
   setPane(ctx, { kind: "waiting", atomId: active.atomId });
@@ -539,9 +565,17 @@ function onAppsAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "apps
   if (appId === null || (active.kind === "reopen" && active.appId !== null && appId !== active.appId)) {
     clearCurrent(ctx, false);
     if (active.kind === "reopen") {
-      clearWaitingPane(ctx);
+      const notDrawn = !drawnIsAtom(state, active.atomId);
+      if (notDrawn && state.drawn !== null) {
+        closeDrawn(ctx, "closed");
+      }
+      if (notDrawn) {
+        clearWaitingPane(ctx);
+      } else {
+        restoreDrawnPane(ctx);
+      }
       emitSettled(ctx, active, "no-app");
-      if (state.drawn === null && state.showingContent) {
+      if (notDrawn && state.showingContent) {
         state.chosenAtomId = active.atomId;
         startOpening(ctx, "walk", active.atomId, null, "read", true, "apps");
       }
@@ -628,12 +662,14 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
   if (active.kind === "live-reload") return;
 
   if (outcome.kind === "stale") {
+    const reopenSameDrawn = active.kind === "reopen" && drawnIsAtom(state, active.atomId);
     emitSettled(ctx, active, "replaced");
-    if (active.kind === "open-in" || (active.kind === "reopen" && state.drawn === null)) {
+    if (active.kind === "open-in" || (active.kind === "reopen" && !drawnIsAtom(state, active.atomId))) {
       replayHeldWalk(ctx);
     }
     if (state.current === null) {
-      clearWaitingPane(ctx);
+      if (reopenSameDrawn) restoreDrawnPane(ctx);
+      else clearWaitingPane(ctx);
     }
     return;
   }
@@ -677,18 +713,34 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
   }
 
   if (active.kind === "reopen") {
-    clearWaitingPane(ctx);
+    const notDrawn = !drawnIsAtom(state, active.atomId);
     if (outcome.kind === "unconsented") {
       state.standingAskAtomId = active.atomId;
-      if (state.drawn === null && state.showingContent) {
-        state.chosenAtomId = active.atomId;
-        state.heldWalk = { atomId: active.atomId, immediate: true };
+      if (notDrawn) {
+        clearWaitingPane(ctx);
+        if (state.drawn !== null) {
+          closeDrawn(ctx, "closed");
+        }
+        if (state.showingContent) {
+          state.chosenAtomId = active.atomId;
+          state.heldWalk = { atomId: active.atomId, immediate: true };
+        }
+      } else {
+        restoreDrawnPane(ctx);
       }
       emitSettled(ctx, active, "asked");
       return;
     }
+    if (notDrawn) {
+      clearWaitingPane(ctx);
+      if (state.drawn !== null) {
+        closeDrawn(ctx, "closed");
+      }
+    } else {
+      restoreDrawnPane(ctx);
+    }
     emitSettled(ctx, active, "failed", message);
-    if (state.drawn === null && state.showingContent) {
+    if (notDrawn && state.showingContent) {
       state.chosenAtomId = active.atomId;
       startOpening(ctx, "walk", active.atomId, null, "read", true, "apps");
     }
@@ -714,7 +766,7 @@ function onRefuse(ctx: Context): void {
   }
   replayHeldWalk(ctx, true);
   if (ctx.state.current === null) {
-    clearWaitingPane(ctx);
+    if (ctx.state.pane.kind === "waiting") restoreDrawnPane(ctx);
   }
 }
 

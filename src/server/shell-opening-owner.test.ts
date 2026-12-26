@@ -222,17 +222,46 @@ function step(sim: Sim, ev: OpeningEvent): OpeningEffect[] {
     }
   }
 
-  // Check 3: An opening in phase "apps" or "open" with nothing drawn has its wait timer or "waiting" (unless keeping walk's unconsented notice).
-  if (
+  // Check 3: A reopen on its way always has its wait timer or "waiting" (whatever is drawn); a walk or
+  // explicit-mode without this file drawn has its wait timer or "waiting" (unless keeping walk's unconsented notice).
+  const needsWaitCheck =
     state.current !== null &&
-    (state.current.kind === "walk" || state.current.kind === "explicit-mode") &&
     (state.current.phase === "apps" || state.current.phase === "open") &&
-    state.drawn?.atomId !== state.current.atomId &&
-    !(state.current.kind === "walk" && state.pane.kind === "unconsented" && state.pane.atomId === state.current.atomId)
-  ) {
-    const hasWaitTimer = state.waitTimerSeq === state.current.seq;
-    const isWaitingPane = state.pane.kind === "waiting" && state.pane.atomId === state.current.atomId;
+    (state.current.kind === "reopen" ||
+      ((state.current.kind === "walk" || state.current.kind === "explicit-mode") &&
+        state.drawn?.atomId !== state.current.atomId &&
+        !(state.current.kind === "walk" && state.pane.kind === "unconsented" && state.pane.atomId === state.current.atomId)));
+  if (needsWaitCheck) {
+    const hasWaitTimer = state.waitTimerSeq === state.current!.seq;
+    const isWaitingPane = state.pane.kind === "waiting" && state.pane.atomId === state.current!.atomId;
     expect(hasWaitTimer || isWaitingPane).toBe(true);
+  }
+
+  // Check 3b: Whenever an opening settles or a standing question ends (when prevState was not already
+  // left in a bare choose-atom mismatch before any walk started), leaving nothing on its way and no
+  // question standing, a drawn embedded frame belongs to the chosen file.
+  const noPreExistingBareMismatch =
+    prevState.drawn === null ||
+    !prevState.drawn.embedded ||
+    prevState.chosenAtomId === null ||
+    prevState.drawn.atomId === prevState.chosenAtomId;
+  const openingSettledOrAskEnded =
+    (prevCurrent !== null && state.current === null) ||
+    (prevState.standingAskAtomId !== null && state.standingAskAtomId === null);
+  if (
+    openingSettledOrAskEnded &&
+    noPreExistingBareMismatch &&
+    ev.type !== "choose-atom" &&
+    ev.type !== "cancel" &&
+    !(ev.type === "open-answered" && ev.outcome.kind === "stale") &&
+    state.current === null &&
+    state.standingAskAtomId === null &&
+    state.showingContent &&
+    state.chosenAtomId !== null &&
+    state.drawn !== null &&
+    state.drawn.embedded
+  ) {
+    expect(state.drawn.atomId).toBe(state.chosenAtomId);
   }
 
   // Check 4: live-reload starts if and only if idle on an uninteracted embedded reading frame for the chosen atom.
@@ -953,6 +982,132 @@ describe("opening-owner exhaustive order check", () => {
       expect(swapEff.some(e => e.type === "timer" && e.which === "wait" && e.seq === sim.state.current!.seq && e.ms === OPENING_SWAP_WAIT_MS)).toBe(true);
       const swapOpenEff = step(sim, { type: "apps-answered", seq: sim.state.current!.seq, appId: APP1 });
       expect(swapOpenEff.some(e => e.type === "timer" && e.which === "wait" && e.seq !== null)).toBe(false);
+    }
+
+    // 21. Reopen when another file is drawn closes the other frame on no-app/failed/unconsented, gets wait timers,
+    // and covers the 7 targeted mutation guards.
+    {
+      // (a) Reopen of A while B is drawn: wait timer is 250 ms; unconsented closes B's frame and holds walk for A.
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: B },
+      ]);
+      step(sim, { type: "request-walk", atomId: B, immediate: true });
+      step(sim, { type: "apps-answered", seq: sim.state.current!.seq, appId: APP1 });
+      step(sim, { type: "open-answered", seq: sim.state.current!.seq, outcome: { kind: "opened", frame: "f-b", appId: APP1 } });
+
+      const reopenEff = step(sim, { type: "request-reopen", atomId: A, appId: APP2 });
+      expect(reopenEff.some(e => e.type === "timer" && e.which === "wait" && e.seq === sim.state.current!.seq && e.ms === OPENING_SWAP_WAIT_MS)).toBe(true);
+      step(sim, { type: "apps-answered", seq: sim.state.current!.seq, appId: APP2 });
+      const askEff = step(sim, { type: "open-answered", seq: sim.state.current!.seq, outcome: { kind: "unconsented", appId: APP2 } });
+      expect(askEff.some(e => e.type === "end-frame" && e.frame === "f-b" && e.reason === "closed")).toBe(true);
+      expect(sim.state.drawn).toBe(null);
+      expect(sim.state.chosenAtomId).toBe(A);
+      expect(sim.state.heldWalk).toEqual({ atomId: A, immediate: true });
+
+      // (b) Reopen of A while B is drawn with no-app closes B's frame and starts walk for A.
+      const simNoApp = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: B },
+      ]);
+      step(simNoApp, { type: "request-walk", atomId: B, immediate: true });
+      step(simNoApp, { type: "apps-answered", seq: simNoApp.state.current!.seq, appId: APP1 });
+      step(simNoApp, { type: "open-answered", seq: simNoApp.state.current!.seq, outcome: { kind: "opened", frame: "f-b2", appId: APP1 } });
+      step(simNoApp, { type: "request-reopen", atomId: A, appId: APP2 });
+      step(simNoApp, { type: "wait-timer-fired", seq: simNoApp.state.current!.seq });
+      expect(simNoApp.state.pane).toEqual({ kind: "waiting", atomId: A });
+      const noAppEff = step(simNoApp, { type: "apps-answered", seq: simNoApp.state.current!.seq, appId: null });
+      expect(noAppEff.some(e => e.type === "end-frame" && e.frame === "f-b2" && e.reason === "closed")).toBe(true);
+      expect(simNoApp.state.pane).toEqual({ kind: "idle" });
+      expect(simNoApp.state.chosenAtomId).toBe(A);
+      expect(simNoApp.state.current?.kind).toBe("walk");
+      expect(simNoApp.state.current?.atomId).toBe(A);
+
+      // (c) Reopen of A while B is drawn with failed closes B's frame and starts walk for A.
+      const simFail = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: B },
+      ]);
+      step(simFail, { type: "request-walk", atomId: B, immediate: true });
+      step(simFail, { type: "apps-answered", seq: simFail.state.current!.seq, appId: APP1 });
+      step(simFail, { type: "open-answered", seq: simFail.state.current!.seq, outcome: { kind: "opened", frame: "f-b3", appId: APP1 } });
+      step(simFail, { type: "request-reopen", atomId: A, appId: APP2 });
+      step(simFail, { type: "apps-answered", seq: simFail.state.current!.seq, appId: APP2 });
+      const failEff = step(simFail, { type: "open-answered", seq: simFail.state.current!.seq, outcome: { kind: "failed", message: "down" } });
+      expect(failEff.some(e => e.type === "end-frame" && e.frame === "f-b3" && e.reason === "closed")).toBe(true);
+      expect(simFail.state.chosenAtomId).toBe(A);
+      expect(simFail.state.current?.kind).toBe("walk");
+
+      // (d) Break 1: open-in replacing a waiting reopen holds the walk.
+      const simOI = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(simOI, { type: "request-reopen", atomId: A, appId: APP2 });
+      step(simOI, { type: "request-open-in", atomId: A, appId: APP2, mode: "read" });
+      expect(simOI.state.heldWalk).toEqual({ atomId: A, immediate: true });
+
+      // (e) Break 2 & 3: no-app fallback does NOT run when this file's frame is drawn; waiting pane cleared after reopen no-app.
+      const simSame = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(simSame, { type: "request-walk", atomId: A, immediate: true });
+      step(simSame, { type: "apps-answered", seq: simSame.state.current!.seq, appId: APP1 });
+      step(simSame, { type: "open-answered", seq: simSame.state.current!.seq, outcome: { kind: "opened", frame: "f-a", appId: APP1 } });
+      step(simSame, { type: "request-reopen", atomId: A, appId: APP2 });
+      step(simSame, { type: "apps-answered", seq: simSame.state.current!.seq, appId: null });
+      expect(simSame.state.drawn?.frame).toBe("f-a");
+      expect(simSame.state.current).toBe(null);
+
+      // (f) Break 4: replay never drops heldWalk while standingAskAtomId stands, and never runs over a current opening.
+      const simAsk = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(simAsk, { type: "request-explicit-mode", atomId: A, appId: APP2, mode: "read" });
+      step(simAsk, { type: "open-answered", seq: simAsk.state.current!.seq, outcome: { kind: "unconsented", appId: APP2 } });
+      step(simAsk, { type: "request-walk", atomId: A, immediate: true });
+      // Cancelling or failing another open-in for A must NOT clear heldWalk while standingAskAtomId === A.
+      step(simAsk, { type: "request-open-in", atomId: A, appId: APP2, mode: "read" });
+      step(simAsk, { type: "open-answered", seq: simAsk.state.current!.seq, outcome: { kind: "failed", message: "err" } });
+      expect(simAsk.state.standingAskAtomId).toBe(A);
+      expect(simAsk.state.heldWalk).toEqual({ atomId: A, immediate: true });
+
+      // (g) Break 5: close-opened clears standingAskAtomId.
+      step(simAsk, { type: "close-opened" });
+      expect(simAsk.state.standingAskAtomId).toBe(null);
+
+      // (h) Break 6: cancel clears heldWalk.
+      const simCancel = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(simCancel, { type: "request-open-in", atomId: A, appId: APP2, mode: "read" });
+      step(simCancel, { type: "request-walk", atomId: A, immediate: true });
+      expect(simCancel.state.heldWalk).toEqual({ atomId: A, immediate: true });
+      step(simCancel, { type: "cancel" });
+      expect(simCancel.state.heldWalk).toBe(null);
+
+      // (i) Break 7: drawn-closed clears the app pane.
+      const simDC = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(simDC, { type: "request-walk", atomId: A, immediate: true });
+      step(simDC, { type: "apps-answered", seq: simDC.state.current!.seq, appId: APP1 });
+      step(simDC, { type: "open-answered", seq: simDC.state.current!.seq, outcome: { kind: "opened", frame: "f-dc", appId: APP1 } });
+      expect(simDC.state.pane.kind).toBe("app");
+      step(simDC, { type: "drawn-closed" });
+      expect(simDC.state.pane).toEqual({ kind: "idle" });
     }
   });
 });

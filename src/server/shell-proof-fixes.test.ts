@@ -1442,6 +1442,30 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
       const topDuring = await p3.evaluate<number>(`document.querySelector('[data-live-id="${fileId}"]').getBoundingClientRect().top`);
       expect(topDuring).toBe(topBefore);
 
+      // Pill sits below the top bar across 1280x800, 820x1180, 390x844, and with a 47 px safe-area top.
+      for (const vp of [
+        { width: 1280, height: 800, mobile: false, safeTop: 0 },
+        { width: 820, height: 1180, mobile: true, safeTop: 0 },
+        { width: 390, height: 844, mobile: true, safeTop: 0 },
+        { width: 390, height: 844, mobile: true, safeTop: 47 },
+      ]) {
+        await p3.send("Emulation.setDeviceMetricsOverride", { width: vp.width, height: vp.height, deviceScaleFactor: 1, mobile: vp.mobile });
+        if (vp.safeTop > 0) {
+          await p3.evaluate(`document.querySelector('.top-bar').style.paddingTop = "${vp.safeTop}px"`);
+        }
+        const geom = await p3.evaluate<{ pillTop: number; pillHeight: number; barBottom: number }>(`(() => {
+          const pill = document.querySelector('.actions-waiting-overlay').getBoundingClientRect();
+          const bar = document.querySelector('.top-bar').getBoundingClientRect();
+          return { pillTop: pill.top, pillHeight: pill.height, barBottom: bar.bottom };
+        })()`);
+        expect(geom.pillTop).toBeGreaterThanOrEqual(geom.barBottom);
+        expect(geom.pillHeight).toBeLessThanOrEqual(48);
+        if (vp.safeTop > 0) {
+          await p3.evaluate(`document.querySelector('.top-bar').style.paddingTop = ""`);
+        }
+      }
+      await p3.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+
       holdChunk = false;
       releaseChunk();
       expect(await p3.until(`document.querySelector('.actions-waiting-overlay') === null && document.querySelectorAll('[data-live-id]').length >= 2`)).toBe(true);

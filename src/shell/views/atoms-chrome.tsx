@@ -94,8 +94,10 @@ export function AtomsBanners() {
         </Banner>
       ) : null}
       {changingActionsWaiting.value && actionDialog.value === null && sheetOpen.value === null ? (
-        <div class="actions-waiting-overlay">
-          <Waiting immediate />
+        <div class="actions-waiting-holder">
+          <div class="actions-waiting-overlay">
+            <Waiting immediate />
+          </div>
         </div>
       ) : null}
       <MovedBanner />

@@ -4,10 +4,11 @@
 // lazily split so each route stays well within the SH4 incremental JS budget.
 
 import type { ComponentType } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import { refocusPending } from "../address";
 import {
   clearWalkTimers,
+  contentState,
   ensureChosenInFolder,
   ensureDraftMarks,
   ensureFolderLoaded,
@@ -17,6 +18,7 @@ import {
   selectAtom,
   syncChosenFromCache,
 } from "../atoms-store";
+import { setShownHidden } from "../frame-host";
 import { isFolder } from "../kinds";
 import { closeOpened } from "../opening";
 import { atomsView } from "../prefs";
@@ -161,6 +163,15 @@ export function Atoms() {
       void ensureChosenInFolder(activeFolderId, cId);
     }
   }, [cId, activeFolderId]);
+
+  // UX11: hide the drawn frame (without ending it) while Atoms shows Loading for a slow navigation.
+  useLayoutEffect(() => {
+    if (!seeking.value) return;
+    setShownHidden(true);
+    return () => {
+      if (contentState.value.kind !== "waiting") setShownHidden(false);
+    };
+  }, [seeking.value]);
 
   if (seeking.value) {
     return (

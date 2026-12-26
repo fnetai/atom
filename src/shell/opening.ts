@@ -62,6 +62,9 @@ export interface OpeningStoreHooks {
   onOpened?: (atom: AtomSeen, mode: OpenMode) => void;
   onEditFrameEnded?: (atomId: string) => void;
   onFallbackOpen?: (atom: AtomSeen) => void;
+  onClearStepApp?: () => void;
+  onReopenFailed?: (message: string) => void;
+  onReopenNotice?: (message: string) => void;
 }
 export type OpenInResult =
   | { kind: "opened" }
@@ -81,7 +84,7 @@ const appsByType = new Map<string, App[]>();
 const appsByTypeInFlight = new Map<string, Promise<App[]>>();
 
 export function registerOpeningStoreHooks(hooks: OpeningStoreHooks): void { storeHooks = hooks; }
-export let reopenRefuseFallback: AtomSeen | null = null;
+export let reopenAskedAtom: AtomSeen | null = null;
 
 function clearAppsTypeCache(): void { appsByType.clear(); appsByTypeInFlight.clear(); }
 
@@ -289,7 +292,7 @@ function executeEffect(eff: OpeningEffect): void {
       if (!atom || !app || !meta?.reply) return endUndrawnFrame(eff.frame, meta);
       frameLeft.value = null;
       changedWhileReading.value = null;
-      reopenRefuseFallback = null;
+      reopenAskedAtom = null;
       markFrameInteracted(false);
       opened.value = {
         app, atom, back: meta.back ?? backLabelFor(atom, app, false), frame: eff.frame, token: meta.reply.token,
@@ -320,14 +323,23 @@ function executeEffect(eff: OpeningEffect): void {
       const meta = seqMeta.get(eff.seq);
       if (!meta) return;
       if (eff.kind === "reopen") {
+        const notDrawn = ownerState.drawn === null || ownerState.drawn.atomId !== meta.atom.id;
         if (eff.outcome === "failed" && eff.message !== undefined) {
-          notice.value = { text: eff.message, tone: "failure" };
+          if (storeHooks.onReopenFailed) storeHooks.onReopenFailed(eff.message);
+          else notice.value = { text: eff.message, tone: "failure" };
         }
         if (eff.outcome === "asked") {
-          reopenRefuseFallback = ownerState.drawn === null ? meta.atom : null;
-        } else if ((eff.outcome === "no-app" || eff.outcome === "failed") && ownerState.drawn === null) {
-          reopenRefuseFallback = null;
-          storeHooks.onFallbackOpen?.(meta.atom);
+          reopenAskedAtom = meta.atom;
+        } else if (eff.outcome === "no-app" || eff.outcome === "failed") {
+          reopenAskedAtom = null;
+          storeHooks.onClearStepApp?.();
+          if (eff.outcome === "no-app") {
+            const name = appById.get(meta.app?.id ?? "")?.name ?? meta.app?.name;
+            const text = appGone(name ? asWords(name) : "This app");
+            if (storeHooks.onReopenNotice) storeHooks.onReopenNotice(text);
+            else notice.value = { text, tone: "info" };
+          }
+          if (notDrawn) storeHooks.onFallbackOpen?.(meta.atom);
         }
         return;
       }
@@ -337,7 +349,7 @@ function executeEffect(eff: OpeningEffect): void {
         if (eff.outcome === "opened") {
           // Clear `asking` before navigating so address.ts knows Allow succeeded rather than the user leaving.
           asking.value = null;
-          reopenRefuseFallback = null;
+          reopenAskedAtom = null;
           if (meta.app && opened.value?.app.id === meta.app.id && opened.value.atom.id === meta.atom.id) {
             way.value = wayTo(meta.atom);
             go(here(), { app: meta.app.id }, true, null, meta.scroll);
@@ -354,7 +366,7 @@ function executeEffect(eff: OpeningEffect): void {
       return;
     }
     case "pane-changed":
-      if (eff.pane.kind === "waiting" && ownerState.drawn !== null && ownerState.drawn.atomId !== eff.pane.atomId) {
+      if (eff.pane.kind === "waiting" && ownerState.drawn !== null) {
         setShownHidden(true);
       } else if (eff.pane.kind === "app") {
         setShownHidden(false);
@@ -385,15 +397,19 @@ export const setOpeningView = (showingContent: boolean) => dispatch({ type: "set
 export const chooseOpeningAtom = (atomId: string | null) => dispatch({ type: "choose-atom", atomId });
 export const notifyOpeningFrameInteracted = () => dispatch({ type: "frame-interacted" });
 export const refuseOpening = () => {
-  const fallback = reopenRefuseFallback;
-  reopenRefuseFallback = null;
+  const asked = reopenAskedAtom;
+  reopenAskedAtom = null;
   dispatch({ type: "refuse" });
-  if (fallback !== null && ownerState.drawn === null && ownerState.current === null) {
-    storeHooks.onFallbackOpen?.(fallback);
+  if (asked !== null) {
+    storeHooks.onClearStepApp?.();
+    const notDrawn = ownerState.drawn === null || ownerState.drawn.atomId !== asked.id;
+    if (notDrawn && ownerState.current === null) {
+      storeHooks.onFallbackOpen?.(asked);
+    }
   }
 };
 export const cancelOpenings = () => {
-  reopenRefuseFallback = null;
+  reopenAskedAtom = null;
   dispatch({ type: "cancel" });
 };
 export const closeOpened = () => dispatch({ type: "close-opened" });
@@ -482,7 +498,7 @@ export function reopen(id: string, atom: AtomSeen, still: () => boolean): void {
 registerFrameHooks({ cancelOpenings, notifyDrawnClosed: () => dispatch({ type: "drawn-closed" }), refuseOpening });
 if (typeof window !== "undefined") window.addEventListener("pagehide", cancelOpenings);
 onSignOutClean(() => {
-  reopenRefuseFallback = null;
+  reopenAskedAtom = null;
   dispatch({ type: "sign-out" });
   clearAppsTypeCache();
   pendingKeeps.clear();

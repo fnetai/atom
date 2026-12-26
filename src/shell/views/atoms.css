@@ -457,12 +457,19 @@
   background: var(--pane);
   overflow-y: auto;
 }
+.actions-waiting-holder {
+  position: sticky;
+  top: calc(max(var(--space-2), env(safe-area-inset-top)) + var(--touch) + var(--space-2));
+  height: 0;
+  overflow: visible;
+  z-index: 40;
+  pointer-events: none;
+}
 .actions-waiting-overlay {
-  position: fixed;
+  position: absolute;
   top: var(--space-3);
   left: 50%;
   transform: translateX(-50%);
-  z-index: 40;
   pointer-events: none;
   padding: var(--space-2) var(--space-4);
   background: var(--raised);
@@ -471,5 +478,6 @@
   box-shadow: var(--shadow);
 }
 .actions-waiting-overlay .waiting {
+  min-height: 0;
   padding: 0;
 }

@@ -1087,10 +1087,14 @@ export function selectAtom(atom: AtomSeen, opts?: { immediate?: boolean; parentF
     // without pushing a Back step, so reload and URL copy match the file shown.
     replacePath(addressOf({ place: "atoms", id: atom.id }));
   }
+  if (prevChosenId !== null && prevChosenId !== atom.id && reopenNoticeText !== null && notice.value?.text === reopenNoticeText) {
+    reopenNoticeText = null;
+    notice.value = null;
+  }
   chosenId.value = atom.id;
   chosenAtom.value = atom;
   chooseOpeningAtom(atom.id);
-  replaceStepState({ chosen: atom.id });
+  replaceStepState({ chosen: atom.id, app: undefined });
   syncDocumentTitle();
 
   if (isShowingContentView()) {
@@ -1293,23 +1297,32 @@ export function handleReadRevisionUpdate(freshAtom: AtomSeen, confirmedSelfChang
   }
 }
 
+let reopenNoticeText: string | null = null;
+
 // Wire the single opening owner's pane and draft notifications into `atoms-store.ts`.
 registerOpeningStoreHooks({
   onEditFrameEnded: atomId => notifyLeftEditFrame(atomId),
+  onClearStepApp: () => {
+    replaceStepState({ app: undefined });
+  },
+  onReopenFailed: message => {
+    reopenNoticeText = message;
+    notice.value = { text: message, tone: "failure" };
+  },
+  onReopenNotice: message => {
+    reopenNoticeText = message;
+    notice.value = { text: message, tone: "info" };
+  },
   onFallbackOpen: atom => {
     const curWay = way.value;
     if (curWay.length > 1 && curWay.at(-1)?.id === atom.id) {
       way.value = curWay.slice(0, -1);
     }
-    if (location.search.includes("app=")) {
-      const clean = new URLSearchParams(location.search);
-      clean.delete("app");
-      const qs = clean.toString();
-      history.replaceState(history.state, "", `${location.pathname}${qs ? `?${qs}` : ""}`);
-    }
+    const openSurface = !isShowingContentView();
+    replaceStepState({ app: undefined, chosen: atom.id, ...(openSurface ? { open: true } : {}) });
     chosenId.value = atom.id;
     chosenAtom.value = atom;
-    atomsOpen.value = true;
+    if (openSurface) atomsOpen.value = true;
     chooseOpeningAtom(atom.id);
     setOpeningView(true);
     requestWalkOpening(atom, true);

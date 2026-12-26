@@ -208,7 +208,7 @@ export async function showAtoms(view: { place: "atoms"; id: string | null; bin?:
     way.value = found.length > 1 ? found.slice(0, -1) : found;
     chosenId.value = target.id;
     chosenAtom.value = target;
-    atomsOpen.value = step.open === true;
+    atomsOpen.value = step.open === true || !atomsWide.value;
   } else {
     way.value = found;
     const nextChosen = typeof step.chosen === "string" ? step.chosen : null;

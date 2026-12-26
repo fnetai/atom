@@ -207,12 +207,16 @@ function moveOf(to: Step): Move | null {
 /** Whether a step is over the view its address says: back closes it. */
 const stepped = (step: Step) => step.about === true || step.inside === true || step.open === true || step.app !== undefined;
 
-/** SC1: updates fields (such as `chosen` or `scroll`) in the current history entry without pushing a new step. */
+/** SC1: updates fields (such as `chosen`, `scroll`, or clearing `app`) in the current history entry without pushing a new step. */
 export function replaceStepState(patch: Partial<Step>): void {
   const now = stepOf(history.state);
   const next: Step = { ...now, ...patch };
+  for (const key of Object.keys(patch) as (keyof Step)[]) {
+    if (patch[key] === undefined) delete next[key];
+  }
   history.replaceState(next, "", location.pathname + location.search + location.hash);
   current = stepOf(history.state);
+  recordTrail(current.pos ?? position, location.pathname, current);
 }
 
 /**
