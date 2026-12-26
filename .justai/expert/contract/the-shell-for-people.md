@@ -324,7 +324,7 @@ non-Home views (`sign-in`, `waiting`, `atoms`, `sites`, `activity`, `vault`, `ve
 Home's conditional lazy sections and sheets (`home-first`, `home-waiting`, `home-away`, `home-sheets`,
 `new-file-sheet`, `held-answer`, `held-copy`),
 `ui/sheet.tsx`, `ui/field.tsx` (with `field.css`), `ui/form-controls.tsx`, `ui/crumbs.tsx` (with `crumbs.css`), `ui/empty-view.tsx` (with `empty-view.css`), `ui/badge.tsx` (with `badge.css`), `ui/draft-bar.tsx` (with `draft-bar.css`), `ui/key-value.tsx` (with `key-value.css`), `ui/detail-pane.tsx`,
-`ui/icons.tsx`, `ui/segmented.tsx`, `ui/action-menu.tsx` (with `action-menu.css`), `ui/selection-bar.tsx`, `ui/split-drag.ts`, `ui/undo-toast.tsx`, `ui/list-detail.tsx`, `ui/door.tsx` (`Door`, `Command`, OW10), `address-routes.ts`, `first-level.ts`, `asks-more.ts`,
+`ui/icons.tsx`, `ui/segmented.tsx`, `ui/action-menu.tsx` (with `action-menu.css`), `ui/selection-bar.tsx`, `ui/split.tsx` (with `split.css`), `ui/split-drag.ts`, `ui/undo-toast.tsx`, `ui/list-detail.tsx`, `ui/door.tsx` (`Door`, `Command`, OW10), `address-routes.ts`, `first-level.ts`, `asks-more.ts`,
 `opening.ts`, `when-fully.ts`, `ask-words.ts`, `activity-data.ts`, `activity-words.ts`, `words.ts` (door and permission words, with `common-words.ts` for Home), `webauthn.ts`,
 `vault-data.ts`, `update-data.tsx`, `live-sync.ts`, and `live-sync-apps.ts` — alongside lazy views `welcome`, `approve`, and `recovery-banners`.
 
