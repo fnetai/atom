@@ -1139,4 +1139,102 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
       await touchPage.close();
     }
   }, 60_000);
+
+  test("UX23: interrupting tree fit/reset or About reset with a third click restores the target width and matching ARIA", async () => {
+    await setDesktop(page!, 1280, 800);
+    await page!.send("Emulation.setEmulatedMedia", {
+      features: [
+        { name: "prefers-color-scheme", value: "light" },
+        { name: "prefers-reduced-motion", value: "no-preference" },
+      ],
+    });
+    await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer" })).status).toBe(200);
+    await openExplorerOnNote(page!, origin);
+    await page!.evaluate(`if (document.querySelector('.atoms-info-pane')) document.querySelector('button[aria-label="About"]').click()`);
+    expect(await page!.until(`document.querySelector('.atoms-info-pane') === null`)).toBe(true);
+    await page!.evaluate(`(() => { for (const r of document.querySelectorAll('.tree-row[aria-expanded="true"]')) { if (r.textContent?.includes("ScrollList")) r.querySelector('.tree-toggle')?.click(); } })()`);
+    await page!.evaluate(`(() => { const n = [...document.querySelectorAll('.tree-row')].find(r => r.textContent?.includes("Very Long Quarterly Planning Note.md")); if (!n) { for (const r of document.querySelectorAll('.tree-row[aria-expanded="false"]')) r.click(); } })()`);
+    await nextFrames(page!, 2);
+
+    const readPane = (paneSel: string, handleSel: string, key: string) =>
+      page!.evaluate<{ shown: number; inlineW: string; ariaNow: number; stored: number | null }>(`(() => {
+        const pane = document.querySelector(${JSON.stringify(paneSel)});
+        const h = document.querySelector(${JSON.stringify(handleSel)});
+        const target = pane?.parentElement?.classList?.contains("split-pane") ? pane.parentElement : pane;
+        const panes = JSON.parse(localStorage.getItem("atom.panes") || "{}");
+        return {
+          shown: Math.round(pane.getBoundingClientRect().width),
+          inlineW: target.style.getPropertyValue("--split-w"),
+          ariaNow: Number(h.getAttribute("aria-valuenow")),
+          stored: typeof panes[${JSON.stringify(key)}] === "number" ? Math.round(panes[${JSON.stringify(key)}] * 16) : null,
+        };
+      })()`);
+
+    const pressSameFrame = (sel: string) =>
+      page!.evaluate<{ x: number; y: number; dragging: boolean }>(`(() => {
+        const h = document.querySelector(${JSON.stringify(sel)});
+        const r = h.getBoundingClientRect();
+        const x = r.left + r.width / 2;
+        const y = r.top + Math.min(80, Math.max(24, r.height / 2));
+        h.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", clientX: x, clientY: y }));
+        return { x, y, dragging: h.classList.contains("dragging") };
+      })()`);
+    const releaseSameFrame = (sel: string, x: number, y: number) =>
+      page!.evaluate(`(() => {
+        const h = document.querySelector(${JSON.stringify(sel)});
+        h.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, buttons: 0, pointerId: 1, pointerType: "mouse", clientX: ${x}, clientY: ${y} }));
+      })()`);
+
+    // 1. Tree fit interrupted by a third click restores the fit target.
+    const tFit = await handlePoint(page!, '.split-handle[data-split-name="tree"]');
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tFit.x, y: tFit.y, button: "left", buttons: 1, clickCount: 2 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tFit.x, y: tFit.y, button: "left", buttons: 0, clickCount: 2 });
+    expect(await page!.until(`document.querySelector('.explorer-tree-pane').parentElement.classList.contains("split-animating")`), "tree fit animation active").toBe(true);
+    await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 40))`);
+    const t3Fit = await pressSameFrame('.split-handle[data-split-name="tree"]');
+    expect(t3Fit.dragging, "third click landed during tree fit").toBe(true);
+    await releaseSameFrame('.split-handle[data-split-name="tree"]', t3Fit.x, t3Fit.y);
+    await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+    const treeAfterFit = await readPane('.explorer-tree-pane', '.split-handle[data-split-name="tree"]', "tree");
+    expect(treeAfterFit.stored, "tree fit stored target").not.toBeNull();
+    expect(Math.abs(treeAfterFit.shown - treeAfterFit.stored!), `tree fit shown ${treeAfterFit.shown} vs kept ${treeAfterFit.stored}`).toBeLessThanOrEqual(2);
+    expect(Math.abs(treeAfterFit.ariaNow - treeAfterFit.shown), `tree fit aria ${treeAfterFit.ariaNow} vs shown ${treeAfterFit.shown}`).toBeLessThanOrEqual(2);
+
+    // 2. Tree reset interrupted by a third click restores default 260 px.
+    const tReset = await handlePoint(page!, '.split-handle[data-split-name="tree"]');
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tReset.x, y: tReset.y, button: "left", buttons: 1, clickCount: 2 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tReset.x, y: tReset.y, button: "left", buttons: 0, clickCount: 2 });
+    expect(await page!.until(`document.querySelector('.explorer-tree-pane').parentElement.classList.contains("split-animating")`), "tree reset animation active").toBe(true);
+    await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 40))`);
+    const t3Reset = await pressSameFrame('.split-handle[data-split-name="tree"]');
+    expect(t3Reset.dragging, "third click landed during tree reset").toBe(true);
+    await releaseSameFrame('.split-handle[data-split-name="tree"]', t3Reset.x, t3Reset.y);
+    await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+    const treeAfterReset = await readPane('.explorer-tree-pane', '.split-handle[data-split-name="tree"]', "tree");
+    expect(Math.abs(treeAfterReset.shown - 260), `tree reset shown ${treeAfterReset.shown}`).toBeLessThanOrEqual(2);
+    expect(treeAfterReset.inlineW).toBe("");
+    expect(treeAfterReset.stored).toBeNull();
+    expect(Math.abs(treeAfterReset.ariaNow - 260), `tree reset aria ${treeAfterReset.ariaNow}`).toBeLessThanOrEqual(2);
+
+    // 3. About reset interrupted by a third click restores default 300 px.
+    await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.setItem("atom.panes", JSON.stringify({ info: 22 }));`);
+    await openExplorerOnNote(page!, origin);
+    await page!.evaluate(`if (!document.querySelector('.atoms-info-pane')) document.querySelector('button[aria-label="About"]').click()`);
+    expect(await page!.until(`document.querySelector('.split-handle[data-split-name="info"]') !== null && Math.abs(Math.round(document.querySelector('.atoms-info-pane').getBoundingClientRect().width) - 352) <= 2`)).toBe(true);
+    const iReset = await handlePoint(page!, '.split-handle[data-split-name="info"]');
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: iReset.x, y: iReset.y, button: "left", buttons: 1, clickCount: 2 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: iReset.x, y: iReset.y, button: "left", buttons: 0, clickCount: 2 });
+    expect(await page!.until(`document.querySelector('.atoms-info-pane').parentElement.classList.contains("split-animating")`), "About reset animation active").toBe(true);
+    await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 40))`);
+    const i3Reset = await pressSameFrame('.split-handle[data-split-name="info"]');
+    expect(i3Reset.dragging, "third click landed during About reset").toBe(true);
+    await releaseSameFrame('.split-handle[data-split-name="info"]', i3Reset.x, i3Reset.y);
+    await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+    const infoAfterReset = await readPane('.atoms-info-pane', '.split-handle[data-split-name="info"]', "info");
+    expect(Math.abs(infoAfterReset.shown - 300), `info reset shown ${infoAfterReset.shown}`).toBeLessThanOrEqual(2);
+    expect(infoAfterReset.inlineW).toBe("");
+    expect(infoAfterReset.stored).toBeNull();
+    expect(Math.abs(infoAfterReset.ariaNow - 300), `info reset aria ${infoAfterReset.ariaNow}`).toBeLessThanOrEqual(2);
+  }, 60_000);
 });

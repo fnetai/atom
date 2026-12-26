@@ -11,6 +11,7 @@ import {
   measureLimits,
   releaseBodyDrag,
   restoreFocusAfterDrag,
+  restorePaneTarget,
   syncHandleAria,
 } from "./split-measure";
 import { readPaneWidth, type DebouncedWriter } from "./split-state";
@@ -40,8 +41,10 @@ interface PendingPress {
   startX: number;
   lastX: number;
   prevFocus: HTMLElement | null;
+  frozenTarget: string | undefined;
   ended: boolean;
   detach: () => void;
+  cancel: () => void;
 }
 
 export interface SplitHandleProps {
@@ -133,16 +136,7 @@ export function SplitHandle({
       unmountedRef.current = true;
       const pending = pendingRef.current;
       if (pending !== null) {
-        pending.ended = true;
-        pending.detach();
-        pendingRef.current = null;
-        handleRef.current?.classList.remove("dragging");
-        releaseBodyDrag(ownerRef.current);
-        try {
-          const el = handleRef.current;
-          if (el?.hasPointerCapture?.(pending.pointerId)) el.releasePointerCapture(pending.pointerId);
-        } catch {}
-        onHold?.("cancel");
+        pending.cancel();
       }
       if (activeDragRef.current !== null) {
         activeDragRef.current.end(false);
@@ -188,7 +182,7 @@ export function SplitHandle({
 
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     ev.preventDefault();
-    loadedSplitDrag?.cancelPaneAnimation(paneEl, true);
+    const frozenTarget = loadedSplitDrag?.cancelPaneAnimation(paneEl, true);
     onHold?.("start");
     acquireBodyDrag(ownerRef.current);
     handleEl.classList.add("dragging");
@@ -202,7 +196,7 @@ export function SplitHandle({
     const onMove = (me: PointerEvent) => {
       if (me.pointerId === pending.pointerId) pending.lastX = me.clientX;
     };
-    const cancelPending = () => {
+    const endPending = (restoreFocus: boolean) => {
       if (pending.ended) return;
       pending.ended = true;
       pending.detach();
@@ -212,9 +206,14 @@ export function SplitHandle({
       try {
         if (handleEl.hasPointerCapture?.(pending.pointerId)) handleEl.releasePointerCapture(pending.pointerId);
       } catch {}
-      onHold?.("cancel");
-      restoreFocusAfterDrag(pending.prevFocus, handleEl);
+      if (pending.frozenTarget !== undefined) {
+        restorePaneTarget({ paneEl, handleEl, containerEl, min, restMin, targetInline: pending.frozenTarget, onHold });
+      } else {
+        onHold?.("cancel");
+      }
+      if (restoreFocus) restoreFocusAfterDrag(pending.prevFocus, handleEl);
     };
+    const cancelPending = () => endPending(true);
     const onUp = (ue: PointerEvent) => {
       if (ue.pointerId === pending.pointerId) cancelPending();
     };
@@ -238,8 +237,10 @@ export function SplitHandle({
       startX: ev.clientX,
       lastX: ev.clientX,
       prevFocus,
+      frozenTarget,
       ended: false,
       detach,
+      cancel: () => endPending(false),
     };
     pendingRef.current = pending;
     handleEl.addEventListener("pointermove", onMove);
@@ -252,18 +253,12 @@ export function SplitHandle({
     void loadSplitDrag().then(
       mod => {
         if (pending.ended || unmountedRef.current || pendingRef.current !== pending) return;
-        pending.detach();
-        pendingRef.current = null;
         if (!handleEl.isConnected || !paneEl.isConnected || !containerEl.isConnected) {
-          handleEl.classList.remove("dragging");
-          releaseBodyDrag(ownerRef.current);
-          try {
-            if (handleEl.hasPointerCapture?.(pending.pointerId)) handleEl.releasePointerCapture(pending.pointerId);
-          } catch {}
-          onHold?.("cancel");
-          restoreFocusAfterDrag(pending.prevFocus, handleEl);
+          endPending(true);
           return;
         }
+        pending.detach();
+        pendingRef.current = null;
         activeDragRef.current = mod.beginPointerDrag({
           owner: ownerRef.current,
           handleEl,
@@ -276,6 +271,7 @@ export function SplitHandle({
           prevFocus: pending.prevFocus,
           min,
           restMin,
+          frozenTarget: pending.frozenTarget,
           onCommitRem: rem => commitPersistNow(mod, rem),
           onHold,
           onDone: () => {

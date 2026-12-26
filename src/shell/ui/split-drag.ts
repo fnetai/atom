@@ -8,6 +8,7 @@ import {
   releaseBodyDrag,
   resolveCssLengthPx,
   restoreFocusAfterDrag,
+  restorePaneTarget,
   rootFontSizePx,
   syncHandleAria,
 } from "./split-measure";
@@ -37,14 +38,15 @@ export {
 };
 
 const DRAG_THRESHOLD_PX = 2;
-const runningAnimations = new WeakMap<HTMLElement, (freeze?: boolean) => void>();
+const runningAnimations = new WeakMap<HTMLElement, (freeze?: boolean) => string | undefined>();
 
-export function cancelPaneAnimation(paneEl: HTMLElement, freeze = false): void {
+export function cancelPaneAnimation(paneEl: HTMLElement, freeze = false): string | undefined {
   const stop = runningAnimations.get(paneEl);
   if (stop !== undefined) {
     runningAnimations.delete(paneEl);
-    stop(freeze);
+    return stop(freeze);
   }
+  return undefined;
 }
 
 function isRtl(el: HTMLElement): boolean {
@@ -75,16 +77,23 @@ export function beginPointerDrag(opts: {
   prevFocus?: HTMLElement | null;
   min: string;
   restMin?: string;
+  frozenTarget?: string;
   onCommitRem?: (rem: number) => void;
   onHold?: (event: "start" | "move" | "end" | "cancel", panePx?: number) => void;
   onDone: () => void;
 }): DragController {
   const { owner, handleEl, paneEl, containerEl, side, pointerId, startX, prevFocus, onCommitRem, onHold, onDone } = opts;
-  cancelPaneAnimation(paneEl, true);
+  const frozenFromBegin = cancelPaneAnimation(paneEl, true);
+  const hadFreeze = opts.frozenTarget !== undefined || frozenFromBegin !== undefined;
   const limits = measureLimits({ containerEl, min: opts.min, restMin: opts.restMin });
   const rtl = isRtl(containerEl);
   const startPx = paneEl.getBoundingClientRect().width;
-  const originalInline = paneEl.style.getPropertyValue("--split-w");
+  const originalInline =
+    opts.frozenTarget !== undefined
+      ? opts.frozenTarget
+      : frozenFromBegin !== undefined
+        ? frozenFromBegin
+        : paneEl.style.getPropertyValue("--split-w");
   let pendingX = opts.lastX;
   let engaged = Math.abs(pendingX - startX) > DRAG_THRESHOLD_PX;
   let currentPx = applyDragDelta(startPx, pendingX, startX, side, limits, rtl);
@@ -173,12 +182,8 @@ export function beginPointerDrag(opts: {
       syncHandleAria(handleEl, paneEl, limits, currentPx);
       onCommitRem?.(rem);
       onHold?.("end");
-    } else if (engaged) {
-      if (originalInline) paneEl.style.setProperty("--split-w", originalInline);
-      else paneEl.style.removeProperty("--split-w");
-      syncHandleAria(handleEl, paneEl, limits, startPx);
-      notifyPanesChanged();
-      onHold?.("cancel");
+    } else if (engaged || hadFreeze) {
+      restorePaneTarget({ paneEl, handleEl, containerEl, min: opts.min, restMin: opts.restMin, targetInline: originalInline, onHold });
     } else {
       onHold?.("cancel");
     }
@@ -273,15 +278,18 @@ function animatePaneOnce(paneEl: HTMLElement, onHold?: (event: "start" | "move" 
     paneEl.removeEventListener("transitionend", onTransitionEnd);
     paneEl.removeEventListener("transitioncancel", onTransitionEnd);
   };
-  const stop = (freeze?: boolean) => {
-    if (done) return;
+  const stop = (freeze?: boolean): string | undefined => {
+    if (done) return undefined;
     done = true;
+    let frozenTarget: string | undefined;
     if (freeze) {
+      frozenTarget = paneEl.style.getPropertyValue("--split-w");
       const curPx = paneEl.getBoundingClientRect().width;
       const rootPx = rootFontSizePx();
       paneEl.style.setProperty("--split-w", `${roundRem(curPx / rootPx)}rem`);
     }
     detach();
+    return frozenTarget;
   };
   const clear = () => {
     if (done) return;

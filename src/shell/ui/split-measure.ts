@@ -1,6 +1,7 @@
 // Shared CSS-length resolution, width bounds, drag state, and ARIA synchronization for Split dividers.
 // Used by both eager `split.tsx` and lazy `split-drag.ts` so limits, drag lock, and ARIA live in one place.
 
+import { notifyPanesChanged } from "../panes";
 import { clamp, type SplitLimits } from "./split-state";
 
 const activeDragOwners = new Set<symbol>();
@@ -87,4 +88,24 @@ export function syncHandleAria(handleEl: HTMLElement, paneEl: HTMLElement, limit
   handleEl.setAttribute("aria-valuetext", `${now} pixels`);
   if (max <= min) handleEl.setAttribute("aria-disabled", "true");
   else handleEl.removeAttribute("aria-disabled");
+}
+
+/** Restores a pane's inline `--split-w` target, syncs ARIA to the width now shown, notifies frames, and cancels hold. */
+export function restorePaneTarget(opts: {
+  paneEl: HTMLElement;
+  handleEl: HTMLElement;
+  containerEl: HTMLElement;
+  min: string;
+  restMin?: string;
+  targetInline: string;
+  onHold?: (event: "start" | "move" | "end" | "cancel", panePx?: number) => void;
+}): void {
+  const { paneEl, handleEl, containerEl, min, restMin, targetInline, onHold } = opts;
+  if (targetInline) paneEl.style.setProperty("--split-w", targetInline);
+  else paneEl.style.removeProperty("--split-w");
+  const limits = measureLimits({ containerEl, min, restMin });
+  const shownPx = paneEl.getBoundingClientRect().width;
+  syncHandleAria(handleEl, paneEl, limits, shownPx);
+  notifyPanesChanged();
+  onHold?.("cancel");
 }

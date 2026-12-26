@@ -621,35 +621,46 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
       })()`);
       expect(endInView.hRight).toBeLessThanOrEqual(endInView.stripRight + 2);
 
-      // Pressing the same divider 60 ms after Enter starts an animated fit keeps the hold alive past the old animation end.
-      await setDesktop(page!, 1280, 800, "no-preference");
-      await page!.evaluate(`localStorage.removeItem("atom.panes")`);
-      await page!.go(`${origin}/atoms/${deepest}`);
-      expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
-      await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; document.querySelector('.split-handle.last').focus(); })()`);
-      await nextFrames(page!, 2);
-      await dispatchKey(page!, "Enter", "Enter", 13);
-      await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 60))`);
-      const hpAnim = await handlePoint(page!, '.split-handle.last');
-      await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hpAnim.x, y: hpAnim.y, button: "left", buttons: 1, clickCount: 1 });
-      await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 320))`);
-      const stillHeld = await page!.evaluate<boolean>(`document.querySelector('.columns').classList.contains("held")`);
-      const animBefore = await page!.evaluate<{ hX: number; scrollL: number }>(`(() => {
-        const h = document.querySelector('.split-handle.last').getBoundingClientRect();
-        const c = document.querySelector('.columns');
-        return { hX: h.left, scrollL: c.scrollLeft };
-      })()`);
-      await mouseMoveSteps(page!, hpAnim.x, hpAnim.x - 60, hpAnim.y, 5);
-      await nextFrames(page!, 2);
-      const animMid = await page!.evaluate<{ hX: number; scrollL: number }>(`(() => {
-        const h = document.querySelector('.split-handle.last').getBoundingClientRect();
-        const c = document.querySelector('.columns');
-        return { hX: h.left, scrollL: c.scrollLeft };
-      })()`);
-      await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hpAnim.x - 60, y: hpAnim.y, button: "left", buttons: 0, clickCount: 1 });
-      expect(stillHeld, "hold survives past old fit animation end").toBe(true);
-      expect(Math.abs((animMid.hX - animBefore.hX) - (-60)), `post-fit press edge follows pointer -60 (${animBefore.hX}->${animMid.hX})`).toBeLessThanOrEqual(2);
-      expect(Math.abs(animMid.scrollL - animBefore.scrollL), `post-fit press scrollLeft steady (${animBefore.scrollL}->${animMid.scrollL})`).toBeLessThanOrEqual(1);
+      // Fitting a long name at the strip's end with About open (strip full, edge stands still) and pressing 60 ms later keeps the hold alive past the old animation end.
+      const deepLong = (
+        await k.create({
+          parent_id: deepest,
+          doc: { name: "Very Long Quarterly Planning Checklist At The Deepest Folder.md", type: "atom.file.markdown", text: "# Deep" },
+        })
+      ).id;
+      try {
+        await setDesktop(page!, 1280, 800, "no-preference");
+        await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+        await page!.go(`${origin}/atoms/${deepest}`);
+        expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7 && document.querySelector('.column.last .col-row-name') !== null`)).toBe(true);
+        await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; document.querySelector('.split-handle.last').focus(); })()`);
+        await nextFrames(page!, 2);
+        await dispatchKey(page!, "Enter", "Enter", 13);
+        await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 60))`);
+        const hpAnim = await handlePoint(page!, '.split-handle.last');
+        await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hpAnim.x, y: hpAnim.y, button: "left", buttons: 1, clickCount: 1 });
+        expect(await page!.evaluate<boolean>(`document.querySelector('.split-handle.last').classList.contains("dragging")`), "press landed on last handle during fit").toBe(true);
+        await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 320))`);
+        const stillHeld = await page!.evaluate<boolean>(`document.querySelector('.columns').classList.contains("held")`);
+        const animBefore = await page!.evaluate<{ hX: number; scrollL: number }>(`(() => {
+          const h = document.querySelector('.split-handle.last').getBoundingClientRect();
+          const c = document.querySelector('.columns');
+          return { hX: h.left, scrollL: c.scrollLeft };
+        })()`);
+        await mouseMoveSteps(page!, hpAnim.x, hpAnim.x - 60, hpAnim.y, 5);
+        await nextFrames(page!, 2);
+        const animMid = await page!.evaluate<{ hX: number; scrollL: number }>(`(() => {
+          const h = document.querySelector('.split-handle.last').getBoundingClientRect();
+          const c = document.querySelector('.columns');
+          return { hX: h.left, scrollL: c.scrollLeft };
+        })()`);
+        await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hpAnim.x - 60, y: hpAnim.y, button: "left", buttons: 0, clickCount: 1 });
+        expect(stillHeld, "hold survives past old fit animation end").toBe(true);
+        expect(Math.abs((animMid.hX - animBefore.hX) - (-60)), `post-fit press edge follows pointer -60 (${animBefore.hX}->${animMid.hX})`).toBeLessThanOrEqual(2);
+        expect(Math.abs(animMid.scrollL - animBefore.scrollL), `post-fit press scrollLeft steady (${animBefore.scrollL}->${animMid.scrollL})`).toBeLessThanOrEqual(1);
+      } finally {
+        await k.remove(deepLong).catch(() => {});
+      }
     } finally {
       for (const id of chain.reverse()) {
         await k.remove(id).catch(() => {});
@@ -1088,5 +1099,102 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
     } finally {
       await adminAsk("PUT", "/api/v1/me/prefs", { show_system_atoms: false }).catch(() => {});
     }
+  }, 45_000);
+
+  test("UX23: interrupting a column fit or reset with a third click or Escape restores the target width and matching ARIA", async () => {
+    await setDesktop(page!, 1280, 800, "no-preference");
+    await page!.evaluate(`window.dispatchEvent(new Event("pagehide")); localStorage.removeItem("atom.panes");`);
+    await page!.go(`${origin}/atoms/${folderB}`);
+    expect(await page!.until(`document.querySelector('.column.last .col-row-name') !== null`)).toBe(true);
+    await nextFrames(page!, 2);
+
+    const readCol2 = () =>
+      page!.evaluate<{ shown: number; inlineW: string; ariaNow: number; stored: number | null }>(`(() => {
+        const h = document.querySelector('.split-handle[data-split-name="column-2"]');
+        const col = document.querySelector('#atoms-col-2');
+        const panes = JSON.parse(localStorage.getItem("atom.panes") || "{}");
+        return {
+          shown: Math.round(col.getBoundingClientRect().width),
+          inlineW: col.style.getPropertyValue("--split-w"),
+          ariaNow: Number(h.getAttribute("aria-valuenow")),
+          stored: typeof panes["column-2"] === "number" ? Math.round(panes["column-2"] * 16) : null,
+        };
+      })()`);
+
+    const pressSameFrame = (sel: string) =>
+      page!.evaluate<{ x: number; y: number; dragging: boolean }>(`(() => {
+        const h = document.querySelector(${JSON.stringify(sel)});
+        const r = h.getBoundingClientRect();
+        const x = r.left + r.width / 2;
+        const y = r.top + Math.min(80, Math.max(24, r.height / 2));
+        h.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", clientX: x, clientY: y }));
+        return { x, y, dragging: h.classList.contains("dragging") };
+      })()`);
+    const releaseSameFrame = (sel: string, x: number, y: number) =>
+      page!.evaluate(`(() => {
+        const h = document.querySelector(${JSON.stringify(sel)});
+        h.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, buttons: 0, pointerId: 1, pointerType: "mouse", clientX: ${x}, clientY: ${y} }));
+      })()`);
+    const moveSameFrame = (sel: string, fromX: number, toX: number, y: number) =>
+      page!.evaluate(`(() => {
+        const h = document.querySelector(${JSON.stringify(sel)});
+        for (let i = 1; i <= 4; i++) {
+          const x = ${fromX} + (${toX} - ${fromX}) * (i / 4);
+          h.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 1, pointerType: "mouse", clientX: x, clientY: ${y} }));
+        }
+      })()`);
+
+    // 1. Third click during a fit restores the fit target.
+    const hpFit = await handlePoint(page!, '.split-handle[data-split-name="column-2"]');
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hpFit.x, y: hpFit.y, button: "left", buttons: 1, clickCount: 2 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hpFit.x, y: hpFit.y, button: "left", buttons: 0, clickCount: 2 });
+    expect(await page!.until(`document.querySelector('#atoms-col-2').classList.contains("split-animating")`), "column fit animation active").toBe(true);
+    await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 40))`);
+    const p3Fit = await pressSameFrame('.split-handle[data-split-name="column-2"]');
+    expect(p3Fit.dragging, "third click landed during column fit").toBe(true);
+    await releaseSameFrame('.split-handle[data-split-name="column-2"]', p3Fit.x, p3Fit.y);
+    await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+    const afterFitClick = await readCol2();
+    expect(afterFitClick.stored, "column fit stored target").not.toBeNull();
+    expect(Math.abs(afterFitClick.shown - afterFitClick.stored!), `column fit shown ${afterFitClick.shown} vs kept ${afterFitClick.stored}`).toBeLessThanOrEqual(2);
+    expect(Math.abs(afterFitClick.ariaNow - afterFitClick.shown), `column fit aria ${afterFitClick.ariaNow} vs shown ${afterFitClick.shown}`).toBeLessThanOrEqual(2);
+    const fitInView = await page!.evaluate<{ hRight: number; stripRight: number }>(`(() => {
+      const h = document.querySelector('.split-handle[data-split-name="column-2"]').getBoundingClientRect();
+      const s = document.querySelector('.columns').getBoundingClientRect();
+      return { hRight: h.right, stripRight: s.right };
+    })()`);
+    expect(fitInView.hRight, "interrupted fit divider stays in view").toBeLessThanOrEqual(fitInView.stripRight + 2);
+
+    // 2. Third click during a reset restores default 224 px.
+    const hpReset = await handlePoint(page!, '.split-handle[data-split-name="column-2"]');
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hpReset.x, y: hpReset.y, button: "left", buttons: 1, clickCount: 2 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hpReset.x, y: hpReset.y, button: "left", buttons: 0, clickCount: 2 });
+    expect(await page!.until(`document.querySelector('#atoms-col-2').classList.contains("split-animating")`), "column reset animation active").toBe(true);
+    await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 40))`);
+    const p3Reset = await pressSameFrame('.split-handle[data-split-name="column-2"]');
+    expect(p3Reset.dragging, "third click landed during column reset").toBe(true);
+    await releaseSameFrame('.split-handle[data-split-name="column-2"]', p3Reset.x, p3Reset.y);
+    await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+    const afterResetClick = await readCol2();
+    expect(Math.abs(afterResetClick.shown - 224), `column reset shown ${afterResetClick.shown}`).toBeLessThanOrEqual(2);
+    expect(afterResetClick.inlineW).toBe("");
+    expect(afterResetClick.stored).toBeNull();
+    expect(Math.abs(afterResetClick.ariaNow - 224), `column reset aria ${afterResetClick.ariaNow}`).toBeLessThanOrEqual(2);
+
+    // 3. Drag begun during a fit and cancelled with Escape restores the fit target.
+    const hpEscStart = await handlePoint(page!, '.split-handle[data-split-name="column-2"]');
+    await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hpEscStart.x, y: hpEscStart.y, button: "left", buttons: 1, clickCount: 2 });
+    await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hpEscStart.x, y: hpEscStart.y, button: "left", buttons: 0, clickCount: 2 });
+    expect(await page!.until(`document.querySelector('#atoms-col-2').classList.contains("split-animating")`), "column Escape fit animation active").toBe(true);
+    await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 40))`);
+    const pEsc = await pressSameFrame('.split-handle[data-split-name="column-2"]');
+    expect(pEsc.dragging, "press landed before Escape during column fit").toBe(true);
+    await moveSameFrame('.split-handle[data-split-name="column-2"]', pEsc.x, pEsc.x - 40, pEsc.y);
+    await dispatchKey(page!, "Escape", "Escape", 27);
+    await page!.evaluate(`new Promise(resolve => setTimeout(resolve, 400))`);
+    const afterEsc = await readCol2();
+    expect(afterEsc.stored, "column Escape stored target").not.toBeNull();
+    expect(Math.abs(afterEsc.shown - afterEsc.stored!), `column Escape shown ${afterEsc.shown} vs kept ${afterEsc.stored}`).toBeLessThanOrEqual(2);
+    expect(Math.abs(afterEsc.ariaNow - afterEsc.shown), `column Escape aria ${afterEsc.ariaNow} vs shown ${afterEsc.shown}`).toBeLessThanOrEqual(2);
   }, 45_000);
 });

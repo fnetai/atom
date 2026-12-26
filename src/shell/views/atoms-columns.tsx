@@ -892,6 +892,7 @@ export function AtomsColumns() {
       strip.scrollLeft = held.startScrollLeft;
       strip.classList.remove("held");
       strip.style.removeProperty("--strip-held");
+      if (held.handle.isConnected) ensureHandleInView(strip, held.handle);
       return;
     }
     if (held.handle.isConnected) {
