@@ -2023,7 +2023,7 @@ try {
         for (const pLimit of [1, 2]) {
           const sortedPlaces: string[] = [];
           let pAfter: string | undefined;
-          while (true) {
+          for (let i = 0; i < 20; i++) {
             const page = await k.placesOfChildren(tBox.id, pLimit, pAfter, { order: "sort" });
             sortedPlaces.push(...page.map(p => p.name));
             if (page.length < pLimit) break;

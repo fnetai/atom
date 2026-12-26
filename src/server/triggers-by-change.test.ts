@@ -1041,7 +1041,7 @@ describe("triggers by a change: what is kept, asked, and what bounds it (TR23, T
     const one = await served();
     try {
       const to = notes();
-      // A thousand triggers before it in the order of their names, each off: written past the requests, which let no more than a thousand be.
+      // A thousand triggers before it by the bytes of their names, each off: written past the requests, which let no more than a thousand be.
       for (let n = 0; n < 1000; n++) await one.kernel.create({ parent_id: one.triggers, doc: { ...doc(one, `a-${String(n).padStart(4, "0")}`, to), off: true } }, one.root);
       const before = await order(one);
       const late = await one.kernel.create({ parent_id: one.triggers, doc: doc(one, "zzz-the-last", to) }, one.root);

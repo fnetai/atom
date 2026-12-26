@@ -469,7 +469,7 @@ index to cost about 5 to 6% of a write; it was taken out of the format, and AG13
 uses the dedicated `agent_trail` table added in format 11 (keeping `change` unindexed and
 zero-overhead for non-agent writes).
 
-With format 16 (`atom.sort_key` and `atom_ix_order`, H14, ST19), measured on the same machine: upgrading a SQLite store of 1,000,000 atoms took 5.7 s and added 20 % on disk (with about twice the store free while it runs); upgrading PostgreSQL with 200,000 atoms took 3.1 s; creating was 4 to 6 % slower, renaming 3 to 4 %, and moving 250 to 308 µs.
+With format 16 (`atom.sort_key` and `atom_ix_order`, H14, ST19), measured on 2026-12-26 with probes outside the repository (Bun 1.5.0, the same machine), against format 15 at `7c3bdeb`: upgrading a SQLite store of 1,000,207 atoms took 5.7 s, and the store grew from 644 to 775 MB (20 %). The upgrade keeps a copy of the store beside it and writes through the log, so about twice the size of the store must be free while it runs. Upgrading PostgreSQL 17 (a container on the same machine) with 200,000 atoms took 3.1 s; what another replica reads waits that long. A create was 4 to 6 % slower, a rename 3 to 4 %, and a move of one atom about 308 µs, before about 250. `bun bench/targets.ts 10 normal` still meets its targets: moving about 11,000 atoms took 65.7 ms, before 54.0 (target 100).
 
 What the registry asks of the kernel is not in that command. It was measured once each, when
 it was made (2026-12-12, the same machine): the names of ten thousand children whose docs

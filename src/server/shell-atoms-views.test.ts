@@ -1091,3 +1091,67 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(await rowNames()).toEqual(["alpha", "drafts", "file 2", "file 10", "Work"]);
   }, 60_000);
 });
+
+test("UX10: sortAtoms keeps name ascending on equal updated_at in both asc and desc directions", async () => {
+  const saved = {
+    window: Object.getOwnPropertyDescriptor(globalThis, "window"),
+    document: Object.getOwnPropertyDescriptor(globalThis, "document"),
+    localStorage: Object.getOwnPropertyDescriptor(globalThis, "localStorage"),
+    getComputedStyle: Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle"),
+  };
+  const restore = (name: string, desc: PropertyDescriptor | undefined) => {
+    if (desc !== undefined) Object.defineProperty(globalThis, name, desc);
+    else delete (globalThis as Record<string, unknown>)[name];
+  };
+  try {
+    if (!saved.window) {
+      (globalThis as { window?: unknown }).window = {
+        matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        location: { pathname: "/atoms", search: "", origin: "http://localhost:4280" },
+      };
+    }
+    if (!saved.document) {
+      (globalThis as { document?: unknown }).document = {
+        title: "",
+        activeElement: null,
+        visibilityState: "visible",
+        documentElement: {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+    }
+    if (!saved.getComputedStyle) {
+      (globalThis as { getComputedStyle?: unknown }).getComputedStyle = () => ({ getPropertyValue: () => "" });
+    }
+    if (!saved.localStorage) {
+      (globalThis as { localStorage?: unknown }).localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+    }
+    const MOD = "../shell/atoms-store";
+    const { sortAtoms } = (await import(MOD)) as {
+      sortAtoms: (
+        atoms: ReadonlyArray<{ id: string; name: string; type: string; system: boolean; updated_at?: string }>,
+        order: { by: "name" | "changed" | "kind"; dir: "asc" | "desc" },
+        tooMany: boolean,
+      ) => Array<{ name: string }>;
+    };
+    const sameTime = "2026-12-20T12:00:00.000Z";
+    const items = [
+      { id: "1", name: "Work", type: "atom.file.text", system: false, updated_at: sameTime },
+      { id: "2", name: "drafts", type: "atom.file.text", system: false, updated_at: sameTime },
+      { id: "3", name: "file 10", type: "atom.file.text", system: false, updated_at: sameTime },
+      { id: "4", name: "file 2", type: "atom.file.text", system: false, updated_at: sameTime },
+    ];
+    expect(sortAtoms(items, { by: "changed", dir: "asc" }, false).map(a => a.name)).toEqual(["drafts", "file 2", "file 10", "Work"]);
+    expect(sortAtoms(items, { by: "changed", dir: "desc" }, false).map(a => a.name)).toEqual(["drafts", "file 2", "file 10", "Work"]);
+  } finally {
+    restore("window", saved.window);
+    restore("document", saved.document);
+    restore("localStorage", saved.localStorage);
+    restore("getComputedStyle", saved.getComputedStyle);
+  }
+});

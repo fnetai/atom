@@ -771,7 +771,7 @@ describe("triggers: several Atoms, clocks, and what Atom cannot read (TR5, TR11)
     }
   });
 
-  test("TR1 TR11 there are at most 1,000 triggers; where more lie there, the first 1,000 in the order of their names are read", async () => {
+  test("TR1 TR11 there are at most 1,000 triggers; where more lie there, the first 1,000 by the bytes of their names are read", async () => {
     const one = await served();
     try {
       const to = notes();

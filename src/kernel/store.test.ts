@@ -3079,7 +3079,7 @@ describe("kernel: store", () => {
         }
         const walkedPlaces: string[] = [];
         let pAfter: string | undefined;
-        while (true) {
+        for (let i = 0; i < 10; i++) {
           const page = await k2.placesOfChildren(pBox.id, 1, pAfter, { order: "sort" });
           walkedPlaces.push(...page.map(p => p.name));
           if (page.length < 1) break;
