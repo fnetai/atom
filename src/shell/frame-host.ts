@@ -150,6 +150,7 @@ function syncGeometry(target: FrameEntry | null = shown): void {
 
 function applyState(entry: FrameEntry): void {
   entry.el.dataset.frameState = entry.state;
+  entry.el.style.visibility = "";
   if (entry.state === "shown") {
     entry.el.className = "app-frame";
     entry.el.inert = false;
@@ -424,7 +425,7 @@ export function mountOpened(open: Opened, box: HTMLElement | null): void {
   if (shown !== null && shown.frame === open.frame) {
     // LV7: live metadata update (e.g. atom renamed) keeps the exact same frame without reloading.
     shown.el.title = title;
-    syncGeometry();
+    applyState(shown);
     return;
   }
 
@@ -496,6 +497,22 @@ export function detachBox(box: HTMLElement): void {
 /** SH8, SH10: retires or removes any shown frame when `opened` is cleared regardless of Preact unmount order. */
 export function retireShown(): void {
   retireOrRemoveShown(false);
+}
+
+/** UX11: hides the shown frame without ending it while another atom's waiting sign is shown. */
+export function setShownHidden(hidden: boolean): void {
+  if (shown === null) return;
+  if (hidden) {
+    if (typeof document !== "undefined" && document.activeElement === shown.el) {
+      shown.el.blur();
+    }
+    shown.el.style.visibility = "hidden";
+    shown.el.inert = true;
+    shown.el.setAttribute("aria-hidden", "true");
+    shown.el.tabIndex = -1;
+  } else {
+    applyState(shown);
+  }
 }
 
 /** SH8, SH10: ensures every frame that ends is retired or left, including frames whose view never mounted. */

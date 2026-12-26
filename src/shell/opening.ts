@@ -5,7 +5,7 @@
 import { go, here } from "./address";
 import { onSignOutClean } from "./announce";
 import { api } from "./api";
-import { discardSpare, endDrawnFrame, leaveFrame, spareUrlFor } from "./frame-host";
+import { discardSpare, endDrawnFrame, leaveFrame, setShownHidden, spareUrlFor } from "./frame-host";
 import { readable } from "./kinds";
 import { onLiveNotice } from "./live";
 import { nameOf } from "./names";
@@ -333,7 +333,14 @@ function executeEffect(eff: OpeningEffect): void {
       }
       return;
     }
-    case "pane-changed": storeHooks.onPane?.(eff.pane, atomById, appById); return;
+    case "pane-changed":
+      if (eff.pane.kind === "waiting" && ownerState.drawn !== null && ownerState.drawn.atomId !== eff.pane.atomId) {
+        setShownHidden(true);
+      } else if (eff.pane.kind === "app") {
+        setShownHidden(false);
+      }
+      storeHooks.onPane?.(eff.pane, atomById, appById);
+      return;
   }
 }
 

@@ -1842,4 +1842,66 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
     }
   }, 60_000);
+
+  test("UX11: switching to another file hides the previous frame once Loading appears after 100 ms", async () => {
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "HidePrev316", type: "atom.folder" } })).body.id as Id;
+    const aurora = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Aurora.md", type: "atom.file.markdown", text: "# Aurora" } })).body.id as Id;
+    const birch = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "Birch.md", type: "atom.file.markdown", text: "# Birch" } })).body.id as Id;
+    const p = await openChrome(chrome!);
+    try {
+      await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } });
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, ADMIN);
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${aurora}"]'))`), Boolean, 5000, "Aurora listed");
+      await p.evaluate(`document.querySelector('[data-tree-id="${aurora}"]')?.click()`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame[data-frame-state="shown"]'))`), Boolean, 5000, "Aurora frame shown");
+      const auroraSrc = await p.evaluate<string>(`document.querySelector('iframe.app-frame[data-frame-state="shown"]').src`);
+
+      await p.evaluate(`(() => {
+        const orig = window.fetch.bind(window);
+        window.__releaseBirch = () => {};
+        window.fetch = async (input, init) => {
+          const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (init?.method === "POST" && u.includes("/open") && String(init.body ?? "").includes(${JSON.stringify(birch)})) {
+            await new Promise(resolve => { window.__releaseBirch = resolve; });
+          }
+          return orig(input, init);
+        };
+      })()`);
+
+      await p.evaluate(`document.querySelector('[data-tree-id="${birch}"]')?.click()`);
+      // Before the 100 ms waiting sign is due, Aurora's frame stays visible (no flash on fast swaps).
+      const immediate = await p.evaluate<{ exists: boolean; visibility: string }>(`(() => {
+        const el = [...document.querySelectorAll('iframe')].find(f => f.src === ${JSON.stringify(auroraSrc)});
+        return el ? { exists: true, visibility: getComputedStyle(el).visibility } : { exists: false, visibility: "" };
+      })()`);
+      expect(immediate).toEqual({ exists: true, visibility: "visible" });
+      await waitFor(
+        () =>
+          p.evaluate<boolean>(`(() => {
+            const el = [...document.querySelectorAll('iframe')].find(f => f.src === ${JSON.stringify(auroraSrc)});
+            return el !== undefined && getComputedStyle(el).visibility === "hidden" && el.inert === true && Boolean(document.querySelector('.explorer-body .waiting'));
+          })()`),
+        Boolean,
+        5000,
+        "Aurora frame hidden and waiting sign shown after 100 ms",
+      );
+
+      await p.evaluate(`window.__releaseBirch()`);
+      await waitFor(
+        () =>
+          p.evaluate<boolean>(`(() => {
+            const el = document.querySelector('iframe.app-frame[data-frame-state="shown"]');
+            return el !== null && el.src !== ${JSON.stringify(auroraSrc)} && getComputedStyle(el).visibility === "visible" && !el.inert;
+          })()`),
+        Boolean,
+        5000,
+        "Birch frame visible after release",
+      );
+    } finally {
+      await p.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
 });
