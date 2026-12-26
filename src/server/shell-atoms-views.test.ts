@@ -994,44 +994,50 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await page!.go(`${origin}/atoms/${ids.walk}`);
     const phoneHeights = await checkRowHeightParity(".phone-vlist", ".vlist-item");
     const steps = Math.ceil((30 * phoneHeights.drawn) / 10);
-    const scrollAudit = await page!.evaluate<{ checked: number; maxDrift: number; worstStep: number; worstDelta: number }>(`(async () => {
-      window.scrollTo(0, 0);
-      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-      let checked = 0;
-      let maxDrift = 0;
-      let worstStep = -1;
-      let worstDelta = 0;
-      for (let step = 1; step <= ${steps}; step++) {
-        // Pick a currently mid-screen row before scrolling by 10 px.
-        const beforeRows = [...document.querySelectorAll(".phone-vlist .phone-atom-row[data-live-id]")];
-        const anchor = beforeRows.find(el => {
-          const r = el.getBoundingClientRect();
-          return r.top >= 180 && r.bottom <= window.innerHeight - 100;
-        });
-        const anchorId = anchor?.getAttribute("data-live-id") ?? null;
-        const topBefore = anchor ? anchor.getBoundingClientRect().top : 0;
-        const yBefore = window.scrollY;
-        window.scrollTo(0, yBefore + 10);
-        await new Promise(r => requestAnimationFrame(r));
-        const yAfter = window.scrollY;
-        const expectedMove = yAfter - yBefore;
-        if (anchorId && expectedMove === 10) {
-          const afterEl = document.querySelector('.phone-vlist .phone-atom-row[data-live-id="' + CSS.escape(anchorId) + '"]');
-          if (afterEl) {
-            const topAfter = afterEl.getBoundingClientRect().top;
-            const actualMove = topBefore - topAfter;
-            const drift = Math.abs(actualMove - 10);
-            checked++;
-            if (drift > maxDrift) {
-              maxDrift = drift;
-              worstStep = step;
-              worstDelta = actualMove;
+    await page!.evaluate(`(async () => { window.scrollTo(0, 0); await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); })()`);
+    // Each step waits for a drawn frame, and one evaluation has 15 s: a few steps at a time, so a
+    // machine that draws slowly takes longer instead of failing.
+    const scrollAudit = { checked: 0, maxDrift: 0, worstStep: -1, worstDelta: 0 };
+    for (let from = 1; from <= steps; from += 20) {
+      const part = await page!.evaluate<typeof scrollAudit>(`(async () => {
+        let checked = 0;
+        let maxDrift = 0;
+        let worstStep = -1;
+        let worstDelta = 0;
+        for (let step = ${from}; step <= ${Math.min(steps, from + 19)}; step++) {
+          // Pick a currently mid-screen row before scrolling by 10 px.
+          const beforeRows = [...document.querySelectorAll(".phone-vlist .phone-atom-row[data-live-id]")];
+          const anchor = beforeRows.find(el => {
+            const r = el.getBoundingClientRect();
+            return r.top >= 180 && r.bottom <= window.innerHeight - 100;
+          });
+          const anchorId = anchor?.getAttribute("data-live-id") ?? null;
+          const topBefore = anchor ? anchor.getBoundingClientRect().top : 0;
+          const yBefore = window.scrollY;
+          window.scrollTo(0, yBefore + 10);
+          await new Promise(r => requestAnimationFrame(r));
+          const yAfter = window.scrollY;
+          const expectedMove = yAfter - yBefore;
+          if (anchorId && expectedMove === 10) {
+            const afterEl = document.querySelector('.phone-vlist .phone-atom-row[data-live-id="' + CSS.escape(anchorId) + '"]');
+            if (afterEl) {
+              const topAfter = afterEl.getBoundingClientRect().top;
+              const actualMove = topBefore - topAfter;
+              const drift = Math.abs(actualMove - 10);
+              checked++;
+              if (drift > maxDrift) {
+                maxDrift = drift;
+                worstStep = step;
+                worstDelta = actualMove;
+              }
             }
           }
         }
-      }
-      return { checked, maxDrift, worstStep, worstDelta };
-    })()`);
+        return { checked, maxDrift, worstStep, worstDelta };
+      })()`);
+      scrollAudit.checked += part.checked;
+      if (part.maxDrift > scrollAudit.maxDrift) Object.assign(scrollAudit, { maxDrift: part.maxDrift, worstStep: part.worstStep, worstDelta: part.worstDelta });
+    }
     expect(scrollAudit.checked).toBeGreaterThanOrEqual(steps - 5);
     expect(scrollAudit.maxDrift).toBeLessThanOrEqual(0.5);
   }, 60_000);

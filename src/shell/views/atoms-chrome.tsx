@@ -83,8 +83,27 @@ export function crumbsOf(path: readonly AtomSeen[]): Crumb[] {
       ];
 }
 
+/** Floating waiting sign shown while `changing-actions.ts` loads (>100 ms); `inline` centres inside `.split-rest`. */
+export function ActionsWaitingOverlay({ inline = false }: { inline?: boolean } = {}) {
+  if (!(changingActionsWaiting.value && actionDialog.value === null && sheetOpen.value === null)) return null;
+  if (inline) {
+    return (
+      <div class="actions-waiting-overlay">
+        <Waiting immediate />
+      </div>
+    );
+  }
+  return (
+    <div class="actions-waiting-holder">
+      <div class="actions-waiting-overlay">
+        <Waiting immediate />
+      </div>
+    </div>
+  );
+}
+
 /** SC2: route notice, moved banner, and live-paused banner shared across all Atoms views. */
-export function AtomsBanners() {
+export function AtomsBanners({ waiting = true }: { waiting?: boolean } = {}) {
   return (
     <>
       {notice.value !== null ? (
@@ -95,13 +114,7 @@ export function AtomsBanners() {
           {notice.value.text}
         </Banner>
       ) : null}
-      {changingActionsWaiting.value && actionDialog.value === null && sheetOpen.value === null ? (
-        <div class="actions-waiting-holder">
-          <div class="actions-waiting-overlay">
-            <Waiting immediate />
-          </div>
-        </div>
-      ) : null}
+      {waiting ? <ActionsWaitingOverlay /> : null}
       <MovedBanner />
       <LiveBanner />
     </>
@@ -548,7 +561,7 @@ export function AtomsInfoPanel({ hideOpen }: { hideOpen?: boolean } = {}) {
           : [...way.value, target];
   const inExplorer = hideOpen === true || atomsView.value === "explorer" || atomsOpen.value;
   return (
-    <Pane id="inspector" as="aside" label="About" print class="atoms-info-pane">
+    <Pane id="inspector" domId="atoms-info-pane" as="aside" label="About" print class="atoms-info-pane">
       {target === null ? (
         <Empty>Choose an atom to see it here.</Empty>
       ) : (

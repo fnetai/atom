@@ -54,8 +54,9 @@ import {
 import { MoreButton } from "../ui/action-menu";
 import { AtomKindIcon, BinIcon } from "../ui/icons";
 import { explorerCanSplit, finePointer } from "../ui/layout";
+import { Split } from "../ui/split";
 import { VirtualList } from "../ui/virtual-list";
-import { AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, activeFolderPath, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
+import { ActionsWaitingOverlay, AtomsBanners, AtomsBar, AtomsInfoPanel, EmptyOf, activeFolderPath, isInfoPanelOpen, useAtomsPlaceFocus, useNewFolder } from "./atoms-chrome";
 import { AtomsContent } from "./atoms-content";
 import { useSelectionTargets } from "./atoms-selection-bar";
 
@@ -642,25 +643,16 @@ export function AtomsExplorer() {
 
   useSelectionTargets(selCount >= 2 ? selectedTargets : null);
 
-  return (
-    <>
-      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} onMakeFile={making.openFile} protectedAction={protectedAction} />
-      <AtomsBanners />
-      {tooManyFolder ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
-      {making.sheet}
-      <div class={canSplit ? "atoms-explorer" : "atoms-explorer narrow-split"}>
-        {!treeHidden && !canSplit ? (
-          <div class="explorer-tree-scrim" onClick={() => setNarrowTreeOpen(false)} aria-hidden="true" />
-        ) : null}
-        {!treeHidden ? (
-          <aside
-            ref={treePaneRef}
-            tabIndex={-1}
-            class={canSplit ? "explorer-tree-pane" : "explorer-tree-pane overlay"}
-            aria-label="Folders and files"
-            onFocusIn={noteAtomsContainerFocus}
-            onPointerDown={noteAtomsRowPointerDown}
-          >
+  const treeAside = !treeHidden ? (
+    <aside
+      id="explorer-tree-pane"
+      ref={treePaneRef}
+      tabIndex={-1}
+      class={canSplit ? "explorer-tree-pane" : "explorer-tree-pane overlay"}
+      aria-label="Folders and files"
+      onFocusIn={noteAtomsContainerFocus}
+      onPointerDown={noteAtomsRowPointerDown}
+    >
             {lv === null || (rootEntry?.loading === true && nodes.length === 0) ? (
               <Waiting />
             ) : rootEntry?.failed != null && nodes.length === 0 ? (
@@ -832,19 +824,79 @@ export function AtomsExplorer() {
                 <span class="tree-name">Bin</span>
               </button>
             </div>
-          </aside>
+    </aside>
+  ) : null;
+
+  const contentEl = (
+    <AtomsContent
+      atom={displayAtom}
+      atomPath={displayPath}
+      prev={prev}
+      next={next}
+      onStep={stepToTreeAtom}
+      openSurface={false}
+      treeHidden={treeHidden}
+      onToggleTree={handleToggleTree}
+    />
+  );
+
+  const infoOpenNow = isInfoPanelOpen();
+  const mainContent = (
+    <Split
+      name="info"
+      side="end"
+      own="var(--info-width)"
+      min="var(--info-min)"
+      restMin="var(--content-min)"
+      label="Width of About"
+      controlsId="atoms-info-pane"
+      print
+      pane={infoOpenNow ? <AtomsInfoPanel hideOpen /> : null}
+    >
+      {contentEl}
+      <ActionsWaitingOverlay inline />
+    </Split>
+  );
+
+  return (
+    <>
+      <AtomsBar path={folderPath} canMake={making.may} onMake={making.open} onMakeFile={making.openFile} protectedAction={protectedAction} />
+      <AtomsBanners waiting={false} />
+      {tooManyFolder ? <Banner tone="info">{TOO_MANY_SORT_SENTENCE}</Banner> : null}
+      {making.sheet}
+      <div class={canSplit ? "atoms-explorer" : "atoms-explorer narrow-split"}>
+        {!treeHidden && !canSplit ? (
+          <div class="explorer-tree-scrim" onClick={() => setNarrowTreeOpen(false)} aria-hidden="true" />
         ) : null}
-        <AtomsContent
-          atom={displayAtom}
-          atomPath={displayPath}
-          prev={prev}
-          next={next}
-          onStep={stepToTreeAtom}
-          openSurface={false}
-          treeHidden={treeHidden}
-          onToggleTree={handleToggleTree}
-        />
-        <AtomsInfoPanel hideOpen />
+        <Split
+          name="tree"
+          side="start"
+          own="var(--tree-width)"
+          min="var(--pane-min)"
+          restMin={infoOpenNow ? "calc(var(--content-min) + var(--info-min))" : "var(--content-min)"}
+          label="Width of the folders"
+          controlsId="explorer-tree-pane"
+          measureSelector=".tree-row"
+          nameSelector=".tree-name"
+          measureExtra={(row, rootPx, measureText) => {
+            const draft = row.querySelector<HTMLElement>(".tree-draft");
+            if (draft) {
+              const cs = getComputedStyle(draft);
+              const startMargin = parseFloat(cs.marginInlineStart || cs.marginLeft) || 0;
+              const drawnW = draft.getBoundingClientRect().width;
+              const wordW = measureText(draft);
+              const marginDelta = Math.max(0, rootPx * 0.5 - startMargin);
+              const wordDelta = Math.max(0, wordW - drawnW);
+              return rootPx * 0.5 + marginDelta + wordDelta;
+            }
+            const over = row.querySelector<HTMLElement>(".row-dots-btn");
+            return over ? over.offsetWidth : rootPx * 0.5;
+          }}
+          paneMode={canSplit ? "split" : "overlay"}
+          pane={treeAside}
+        >
+          {mainContent}
+        </Split>
       </div>
     </>
   );

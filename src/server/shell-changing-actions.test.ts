@@ -824,4 +824,41 @@ describe("lazy changing-actions loader (SH4, SH22)", () => {
       restoreGlobals();
     }
   });
+
+  test("firstLevel records moreRoots from /api/v1/roots pagination cursor", async () => {
+    const restoreGlobals = installShellGlobals();
+    const firstLevelModPath = "../shell/first-level";
+    const { firstLevel, levels } = (await import(firstLevelModPath)) as {
+      firstLevel: () => Promise<{ moreRoots: boolean } | "unreachable">;
+      levels: SignalLike<unknown>;
+    };
+    const origFetch = globalThis.fetch;
+    const prevLevels = levels.value;
+    let rootsNext: string | null = "cursor-page-2";
+    try {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (u.includes("/api/v1/roots")) {
+          return new Response(JSON.stringify({ atoms: [{ id: "r1", name: "Root 1", type: "atom.folder" }], next: rootsNext }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({}), { status: 404, headers: { "content-type": "application/json" } });
+      }) as unknown as typeof fetch;
+
+      const paged = await firstLevel();
+      expect(paged).not.toBe("unreachable");
+      expect(paged !== "unreachable" && paged.moreRoots).toBe(true);
+
+      rootsNext = null;
+      const done = await firstLevel();
+      expect(done).not.toBe("unreachable");
+      expect(done !== "unreachable" && done.moreRoots).toBe(false);
+    } finally {
+      globalThis.fetch = origFetch;
+      levels.value = prevLevels;
+      restoreGlobals();
+    }
+  });
 });

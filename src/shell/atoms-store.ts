@@ -1464,7 +1464,9 @@ atomsStoreHooks.onEmbeddedAppRevoked = (freshAtom, message) => {
 
 /**
  * Watch while live: refreshes affected cached folders passively without moving choice or scroll.
- * Caps native live refreshes at `LIVE_REFRESH_MAX_PAGES` (preserving loaded tail pages beyond the cap),
+ * Caps native live refreshes at `LIVE_REFRESH_MAX_PAGES` (reading further when a row from the first
+ * pages leaves them, and keeping `next` non-null when anything loaded is still missing), preserving
+ * loaded tail pages beyond the refreshed head so choice & scroll never jump or disappear,
  * refreshes only active folders on `reset` (pruning stale inactive cache entries), verifies whether
  * a missing choice is genuinely gone before moving to its neighbour, and never closes an active
  * editing frame if its atom is deleted elsewhere (showing a copy-your-text notice instead).
@@ -1539,19 +1541,63 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
         if (nextCursor === null || (wantSort && collected.length >= SORT_CAP_ATOMS)) break;
         cursor = nextCursor;
       }
-      const cur = folderMap.get(folderId);
+      let cur = folderMap.get(folderId);
       if (storeGen !== myStoreGen || cur === undefined) return;
       if (cur.loadingMore) {
         if (isFolderShown(folderId)) pendingLiveRefresh.add(folderId);
         return;
       }
 
-      // When native refresh hit LIVE_REFRESH_MAX_PAGES on a deeper-scrolled folder, preserve the
-      // already-loaded tail pages beyond page 5 so choice & scroll past page 5 never jump or disappear.
+      // When native refresh hit LIVE_REFRESH_MAX_PAGES on a deeper-loaded folder, check whether any
+      // row from the earlier pages left them (for example renamed past page 5). Read on up to the
+      // loaded page count (capped at SORT_MAX_PAGES) so the row does not vanish from a complete list.
+      if (!wantSort && cur.pagesLoaded > LIVE_REFRESH_MAX_PAGES && nextCursor !== null && collected.length > 0) {
+        const initialBoundary = collected.at(-1)!;
+        const missingHead = new Set<string>();
+        for (const old of cur.atoms) {
+          if (!seen.has(old.id) && compareByCodePoint(old, initialBoundary) <= 0) {
+            missingHead.add(old.id);
+          }
+        }
+        if (missingHead.size > 0) {
+          const readOnCap = Math.min(cur.pagesLoaded, SORT_MAX_PAGES);
+          while (missingHead.size > 0 && nextCursor !== null && pagesRead < readOnCap) {
+            const pageUrl: string = `/api/v1/atoms/${encodeURIComponent(folderId)}/children?fields=light&after=${encodeURIComponent(nextCursor)}`;
+            const res = await api<ChildrenPage>(pageUrl, { passive: true });
+            if (storeGen !== myStoreGen) return;
+            if (!res.ok || res.data === null) {
+              if (res.status === 403 || res.status === 404) {
+                putFolderEntry(folderId, emptyFailedEntry(res.status, said(res.data?.error), false));
+                bumpFolders();
+              }
+              return;
+            }
+            pagesRead++;
+            for (const item of res.data.atoms) {
+              missingHead.delete(item.id);
+              if (!seen.has(item.id)) {
+                seen.add(item.id);
+                collected.push(item);
+              }
+            }
+            nextCursor = res.data.next;
+          }
+          cur = folderMap.get(folderId);
+          if (storeGen !== myStoreGen || cur === undefined) return;
+          if (cur.loadingMore) {
+            if (isFolderShown(folderId)) pendingLiveRefresh.add(folderId);
+            return;
+          }
+        }
+      }
+
+      // Preserve already-loaded tail pages beyond the refreshed head so choice & scroll never jump
+      // or disappear. If any previously loaded row is still absent from both parts, keep `next`
+      // non-null so the list is not treated as complete.
       let mergedAtoms = collected;
       let mergedNext = nextCursor;
       let mergedPages = Math.max(1, pagesRead);
-      if (!wantSort && cur.pagesLoaded > LIVE_REFRESH_MAX_PAGES && nextCursor !== null && collected.length > 0) {
+      if (!wantSort && cur.pagesLoaded > pagesRead && nextCursor !== null && collected.length > 0) {
         const boundary = collected.at(-1)!;
         const tail: AtomSeen[] = [];
         for (const old of cur.atoms) {
@@ -1561,8 +1607,9 @@ function scheduleFolderLiveRefresh(folderId: string, fromStale = false): void {
           }
         }
         if (tail.length > 0) {
+          const stillMissing = cur.atoms.some(old => !seen.has(old.id));
           mergedAtoms = [...collected, ...tail];
-          mergedNext = cur.next;
+          mergedNext = stillMissing ? nextCursor : cur.next;
           mergedPages = cur.pagesLoaded;
         }
       }

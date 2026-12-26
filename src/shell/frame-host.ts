@@ -6,6 +6,7 @@
 // created while `document.hidden` is true).
 
 import { api, currentGuard } from "./api";
+import { onPanesChanged } from "./panes";
 import { classifyChunkFailure, registerStaleBuildHooks, updateReloadNeeded } from "./stale-build";
 import { asking, frameLeft, hasSpare, me, opened, registerFrameHooks, type App, type Opened, type OpenMode } from "./state";
 import { asWords } from "./wording";
@@ -348,6 +349,7 @@ function wireListeners(): void {
   window.addEventListener("resize", () => syncGeometry());
   window.visualViewport?.addEventListener("resize", () => syncGeometry());
   window.visualViewport?.addEventListener("scroll", () => syncGeometry());
+  onPanesChanged(() => syncGeometry());
 }
 
 function createIframeEntry(

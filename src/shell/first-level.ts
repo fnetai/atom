@@ -19,6 +19,8 @@ export interface Levels {
   system: AtomSeen[];
   /** VT11: whether the signed-in user may list the vault (`GET /api/v1/vault`). */
   vault: boolean;
+  /** Whether `GET /api/v1/roots` returned a non-null `next` cursor (more root pages exist). */
+  moreRoots: boolean;
 }
 
 export const levels = signal<Levels | null>(null);
@@ -41,7 +43,7 @@ export async function firstLevel(passive = false): Promise<Levels | "unreachable
   const directory = me.value?.directory ?? null;
   const opts = passive ? { passive: true } : {};
   const [roots, mine, vault] = await Promise.all([
-    api<{ atoms: AtomSeen[] }>("/api/v1/roots?fields=light", opts),
+    api<{ atoms: AtomSeen[]; next?: string | null }>("/api/v1/roots?fields=light", opts),
     directory === null ? null : api<AtomSeen>(`/api/v1/atoms/${encodeURIComponent(directory)}`, opts),
     api("/api/v1/vault?limit=1", { passive: true }),
     ensurePrefs(passive),
@@ -49,9 +51,10 @@ export async function firstLevel(passive = false): Promise<Levels | "unreachable
   if (roots.status === 0 || mine?.status === 0) return "unreachable";
   if (passive && (!roots.ok || (mine !== null && !mine.ok && mine.status !== 404))) return "unreachable";
   const all = roots.ok ? roots.data!.atoms : [];
+  const moreRoots = roots.ok ? (roots.data!.next ?? null) !== null : false;
   const seeded = (atom: AtomSeen) => atom.urn !== undefined && atom.urn !== null && SEED_ROOTS.includes(atom.urn);
   const canVault = vault.ok ? true : vault.status === 0 ? (levels.value?.vault ?? false) : false;
-  const found: Levels = { mine: mine?.ok ? mine.data! : null, others: all.filter(atom => !seeded(atom)), system: all.filter(seeded), vault: canVault };
+  const found: Levels = { mine: mine?.ok ? mine.data! : null, others: all.filter(atom => !seeded(atom)), system: all.filter(seeded), vault: canVault, moreRoots };
   levels.value = found;
   return found;
 }

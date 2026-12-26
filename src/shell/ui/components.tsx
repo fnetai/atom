@@ -373,6 +373,7 @@ export function SideBar({
  */
 export function Pane({
   id,
+  domId,
   label,
   main,
   print,
@@ -382,6 +383,7 @@ export function Pane({
   children,
 }: {
   id: string;
+  domId?: string;
   label: string;
   main?: boolean;
   /** Printed: what is open in the view (UX20); a pane without it is left out of a print. */
@@ -409,7 +411,7 @@ export function Pane({
   }, []);
   const Tag = as;
   return (
-    <Tag class={name === undefined ? "pane" : `pane ${name}`} ref={ref} role={as === "div" ? "region" : undefined} aria-label={label} data-pane={id} data-main={main ? "" : undefined} data-print={print ? "" : undefined}>
+    <Tag id={domId} class={name === undefined ? "pane" : `pane ${name}`} ref={ref} role={as === "div" ? "region" : undefined} aria-label={label} data-pane={id} data-main={main ? "" : undefined} data-print={print ? "" : undefined}>
       {children}
     </Tag>
   );

@@ -384,7 +384,7 @@ export function AtomMenuHost({ onAbout }: { onAbout?: (target: AtomActionTarget)
           closeAtomMenu(false, true);
           return;
         }
-      } else if (lv !== null) {
+      } else if (lv !== null && !lv.moreRoots) {
         const roots = [lv.mine, ...lv.others, ...lv.system].filter((a): a is AtomSeen => a !== null);
         if (!roots.some(a => a.id === target.atom.id)) {
           closeAtomMenu(false, true);

@@ -1,0 +1,6 @@
+- With a mouse or trackpad, you can now make Explorer's folder tree and the About panel wider or narrower: drag the panel's edge, or select the edge and use the arrow keys. Double-click the tree's edge (or press Enter) to fit the longest name, and again to go back to the usual width; on About's edge it goes back to the usual width.
+- Your browser remembers the widths you choose. In a narrower window the panels shrink, and your widths come back when there is room.
+- Opening or closing About, hiding the folder tree, or resizing the window keeps an open editor, unsaved draft, and list scroll position in place.
+- Narrow About panels now stack each field name above its value so words stay readable, and narrow folder trees shorten the Draft label to a dot while keeping room for file names.
+- On a touch screen, the folder tree shows the "…" button only on the chosen row.
+- Renaming an item in a very long folder no longer makes it disappear from the list or closes its open menu.

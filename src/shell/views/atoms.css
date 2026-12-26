@@ -116,6 +116,11 @@
   padding-bottom: var(--foot-height, 0rem);
   scroll-padding-bottom: var(--foot-height, 0rem);
 }
+.split-pane > .atoms-info-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
 
 /* ---- Explorer & Open surface ---- */
 .atoms-explorer {
@@ -133,6 +138,11 @@
   border-right: var(--hairline) solid var(--line);
   background: var(--tree-bg);
   min-height: 0;
+}
+.split-pane:not(.split-pane-overlay) > .explorer-tree-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
 }
 .explorer-tree-scrim {
   position: absolute;
@@ -155,6 +165,7 @@
   padding: var(--space-2) var(--space-1);
 }
 .tree-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-1);
@@ -492,17 +503,20 @@
 .shell.wide .main:has(.explorer-bar) .actions-waiting-overlay {
   top: calc(var(--explorer-bar) + var(--space-3));
 }
-/* Desktop/Tablet Explorer with split tree: centre on the content pane below its bar. */
-.shell.wide .main:has(.atoms-explorer:not(.narrow-split) > .explorer-tree-pane) .actions-waiting-overlay {
+/* Centred inside the active `.split-rest` content pane regardless of resized tree or About widths. */
+.split-rest > .actions-waiting-overlay {
+  position: absolute;
+  top: var(--space-3);
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+}
+.split-rest:has(> .explorer-content .explorer-bar) > .actions-waiting-overlay {
   top: calc(var(--explorer-bar) + var(--space-3));
-  inset-inline-start: calc(50% + var(--tree-width) / 2);
 }
-/* Desktop/Tablet with trailing Info panel open (List, Tiles, Open, Explorer). */
-.shell.wide .main:has(.atoms-info-pane) .actions-waiting-overlay {
-  inset-inline-start: calc(50% - var(--info-width) / 2);
-}
-.shell.wide .main:has(.atoms-explorer:not(.narrow-split) > .explorer-tree-pane):has(.atoms-info-pane) .actions-waiting-overlay {
-  inset-inline-start: calc(50% + (var(--tree-width) - var(--info-width)) / 2);
+.atoms-explorer:not(.narrow-split):has(.explorer-tree-pane):has(.atoms-info-pane) .split-rest > .actions-waiting-overlay {
+  top: auto;
+  bottom: calc(var(--space-4) + var(--foot-height, 0rem));
 }
 .actions-waiting-overlay .waiting {
   min-height: 0;
