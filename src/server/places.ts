@@ -1,0 +1,151 @@
+// #309: Places of a caller limited to `scope.atoms` (the readable ones among `scope.atoms`,
+// without those below another readable one), ordered by `(name, id)`, and pure clipping of
+// whole-atom responses so ancestor IDs above a caller's places are never told.
+
+import { AtomError, PAGE_LIMIT, type Atom, type Id, type PageRequest } from "../../contract/model";
+import type { KernelReader } from "../kernel/kernel";
+import { asked } from "../kernel/rules";
+import type { Seen } from "./agents/seen";
+import { within, type Asker } from "./asker";
+import { out } from "./atoms";
+
+/** Optional extra ban predicate (e.g. FL11 bans for MCP file tools, or `settings/sign-in` for MCP). */
+export type PlaceBans = (atom: Atom) => boolean | Promise<boolean>;
+
+/** Short place record returned in lists (`GET /api/v1/roots`, MCP `atom_list_roots`). */
+export interface PlaceItem {
+  id: Id;
+  name: string;
+  type: string;
+  path: [Id];
+  place: true;
+}
+
+const PLACE_CURSOR_PREFIX = "pl:";
+
+/** Code-unit `(name, id)` order shared by every door and cursor over places. */
+export function comparePlaces(a: Pick<Atom, "name" | "id">, b: Pick<Atom, "name" | "id">): number {
+  if (a.name < b.name) return -1;
+  if (a.name > b.name) return 1;
+  if (a.id < b.id) return -1;
+  if (a.id > b.id) return 1;
+  return 0;
+}
+
+/** True when the asker is bound to an explicit list of atoms (`scope.atoms !== null`). */
+export function isPlaceScoped(asker: Asker): boolean {
+  return asker.scope !== undefined && asker.scope.atoms !== null;
+}
+
+/**
+ * Resolves the maximal readable places of a caller with `scope.atoms !== null` using batched
+ * `getMany` + `canMany` reads (never one by one). Always enforces W14 secret-folder bans and
+ * MC8 `settings/sign-in` for agents, plus optional door-specific `bans`.
+ * For `exact: true` tokens (app windows), each readable atom in `scope.atoms` stays its own
+ * place because it opens nothing below it.
+ * Callers with `scope.atoms === null` receive `[]` (callers should guard with `isPlaceScoped`).
+ */
+export async function placesOf(tx: KernelReader, asker: Asker, bans?: PlaceBans): Promise<Atom[]> {
+  const scope = asker.scope;
+  if (scope === undefined || scope.atoms === null || scope.atoms.length === 0) return [];
+
+  const uniqueIds = [...new Set(scope.atoms)];
+  const fetched: Atom[] = [];
+  for (let i = 0; i < uniqueIds.length; i += PAGE_LIMIT) {
+    const chunk = uniqueIds.slice(i, i + PAGE_LIMIT);
+    const batch = await tx.getMany(chunk);
+    for (const atom of batch) fetched.push(atom);
+  }
+  if (fetched.length === 0) return [];
+
+  const hidden = await out(tx);
+  const signInId = asker.agent !== undefined ? ((await tx.placeByUrn("settings/sign-in"))?.id ?? null) : null;
+  const perms = await tx.canMany(asker.user, ["atom.get"], fetched.map(a => a.id));
+  const bound = new Map<Id, boolean>();
+
+  const readable: Atom[] = [];
+  for (const atom of fetched) {
+    if (await hidden.ofReach(atom)) continue;
+    if (signInId !== null && (atom.id === signInId || atom.path.includes(signInId))) continue;
+    if (bans !== undefined && (await bans(atom))) continue;
+    if (perms.get(atom.id)?.has("atom.get") !== true) continue;
+    if (!(await within(tx, scope, "atom.get", atom, bound))) continue;
+    readable.push(atom);
+  }
+
+  const maximal =
+    scope.exact === true
+      ? readable
+      : (() => {
+          const readableIds = new Set(readable.map(a => a.id));
+          return readable.filter(atom => !atom.path.slice(0, -1).some(anc => readableIds.has(anc)));
+        })();
+
+  maximal.sort(comparePlaces);
+  return maximal;
+}
+
+/**
+ * Clips a whole-atom response to begin at the highest readable place in `placeIds`.
+ * - For a place itself, or a reachable atom that lies below no readable place:
+ *   `parent_id: null` and `path: [atom.id]` (null: nothing above it that the asker is told of).
+ * - For a descendant below a place: `path` begins at that place; `parent_id` stays because
+ *   the parent is that place or below it.
+ * Pure helper; never called for `scope.atoms === null` callers.
+ */
+export function fromItsPlace<T extends Atom | Seen>(atom: T, placeIds: ReadonlySet<Id>): T {
+  const first = atom.path.findIndex(id => placeIds.has(id));
+  if (first === -1 || first === atom.path.length - 1) {
+    if (atom.parent_id === null && atom.path.length === 1 && atom.path[0] === atom.id) return atom;
+    return { ...atom, parent_id: null, path: [atom.id] };
+  }
+  if (first === 0) return atom;
+  return { ...atom, path: atom.path.slice(first) };
+}
+
+/** Short place record for list doors (`GET /api/v1/roots`, MCP `atom_list_roots`). */
+export function placeItemOf(atom: Pick<Atom, "id" | "name" | "type">): PlaceItem {
+  return { id: atom.id, name: atom.name, type: atom.type, path: [atom.id], place: true };
+}
+
+function encodePlaceCursor(place: Pick<Atom, "name" | "id">): string {
+  return PLACE_CURSOR_PREFIX + Buffer.from(JSON.stringify([place.name, place.id]), "utf8").toString("base64url");
+}
+
+function decodePlaceCursor(raw: string): [string, Id] {
+  if (!raw.startsWith(PLACE_CURSOR_PREFIX)) {
+    throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
+  }
+  const encoded = raw.slice(PLACE_CURSOR_PREFIX.length);
+  if (encoded.length === 0 || !/^[A-Za-z0-9_-]+$/.test(encoded)) {
+    throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
+  }
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[0] !== "string" || typeof parsed[1] !== "string") {
+      throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
+    }
+    return [parsed[0], parsed[1]];
+  } catch (error) {
+    if (error instanceof AtomError) throw error;
+    throw new AtomError("page.invalid", "after: not a mark that Atom gave for this list");
+  }
+}
+
+/**
+ * Paginates an already-sorted (`comparePlaces`) list of places purely from those places.
+ * Never reads roots, so `next` depends on the caller's places alone.
+ */
+export function paginatePlaces(places: readonly Atom[], page?: PageRequest): { places: Atom[]; next: string | null } {
+  const { after, limit } = asked(page);
+  let start = 0;
+  if (after !== null) {
+    const [cursorName, cursorId] = decodePlaceCursor(after);
+    const marker = { name: cursorName, id: cursorId };
+    while (start < places.length && comparePlaces(places[start]!, marker) <= 0) start++;
+  }
+  const slice = places.slice(start, start + limit);
+  const hasMore = start + limit < places.length;
+  const next = hasMore && slice.length > 0 ? encodePlaceCursor(slice[slice.length - 1]!) : null;
+  return { places: slice, next };
+}
