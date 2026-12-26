@@ -214,6 +214,7 @@ export interface FrameLifecycleHooks {
   syncSpare?: (listed: readonly App[]) => void;
   cancelOpenings?: () => void;
   notifyDrawnClosed?: () => void;
+  refuseOpening?: () => void;
 }
 const frameHooks: FrameLifecycleHooks = {};
 
@@ -239,6 +240,10 @@ export function cancelOpeningsIfLoaded(): void {
 
 export function notifyDrawnClosedIfLoaded(): void {
   frameHooks.notifyDrawnClosed?.();
+}
+
+export function refuseOpeningIfLoaded(): void {
+  frameHooks.refuseOpening?.();
 }
 
 /** Lazy hooks registered by `atoms-store.ts` so Home and `live-sync-apps.ts` never eagerly pull Atoms store code (SH4). */

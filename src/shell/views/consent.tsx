@@ -88,7 +88,7 @@ export function Consent({
 
   const close = () => {
     attemptRef.current++;
-    if (busyRef.current) refuseOpening();
+    refuseOpening();
     abandonPendingKeeps(app.id);
     busyRef.current = false;
     asking.value = null;

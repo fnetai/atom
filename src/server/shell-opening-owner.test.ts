@@ -319,10 +319,17 @@ function step(sim: Sim, ev: OpeningEvent): OpeningEffect[] {
   }
 
   // Invariant 1: when nothing is on its way, the pane does not say "Loading...",
-  // and a chosen file in a content view is never left idle with nothing on its way.
+  // and a chosen file in a content view is never left idle with nothing on its way
+  // (unless a user-initiated consent question stands).
   if (state.current === null) {
     expect(state.pane.kind).not.toBe("waiting");
-    if (sim.chosenNeedsContent && state.signedIn && state.showingContent && state.chosenAtomId !== null) {
+    if (
+      sim.chosenNeedsContent &&
+      state.signedIn &&
+      state.showingContent &&
+      state.chosenAtomId !== null &&
+      state.standingAskAtomId === null
+    ) {
       expect(state.pane.kind).not.toBe("idle");
     }
   }
@@ -366,6 +373,28 @@ function assertDrainable(sim: Sim): void {
       });
     }
   }
+  if (probe.state.standingAskAtomId !== null) {
+    step(probe, { type: "refuse" });
+    for (let i = 0; i < 8; i++) {
+      if (probe.state.restTimerSeq !== null) {
+        step(probe, { type: "rest-timer-fired", seq: probe.state.restTimerSeq });
+        continue;
+      }
+      const cur = probe.state.current;
+      if (cur === null) break;
+      const match = probe.pending.find(p => p.seq === cur.seq && p.phase === cur.phase);
+      if (!match) break;
+      if (match.phase === "apps") {
+        step(probe, { type: "apps-answered", seq: match.seq, appId: APP1 });
+      } else {
+        step(probe, {
+          type: "open-answered",
+          seq: match.seq,
+          outcome: { kind: "opened", frame: match.frameId, appId: cur.appId ?? APP1 },
+        });
+      }
+    }
+  }
   expect(probe.state.current).toBe(null);
   expect(probe.state.pane.kind).not.toBe("waiting");
   if (probe.trackedPress !== null) {
@@ -384,7 +413,7 @@ function stateKey(sim: Sim): string {
     .map(p => `${p.seq === s.current?.seq ? "C" : "S"}:${p.phase}:${p.atomId}`)
     .sort()
     .join(",");
-  return `${s.signedIn ? 1 : 0}|${s.showingContent ? 1 : 0}|${s.chosenAtomId ?? "-"}|${cur}|${held}|${dr}|${pn}|${s.frameInteracted ? 1 : 0}|${s.restTimerSeq !== null ? 1 : 0}|${s.waitTimerSeq !== null ? 1 : 0}|${sim.chosenNeedsContent ? 1 : 0}|${pr}|${pend}`;
+  return `${s.signedIn ? 1 : 0}|${s.showingContent ? 1 : 0}|${s.chosenAtomId ?? "-"}|${s.standingAskAtomId ?? "-"}|${cur}|${held}|${dr}|${pn}|${s.frameInteracted ? 1 : 0}|${s.restTimerSeq !== null ? 1 : 0}|${s.waitTimerSeq !== null ? 1 : 0}|${sim.chosenNeedsContent ? 1 : 0}|${pr}|${pend}`;
 }
 
 function candidateEvents(sim: Sim): OpeningEvent[] {
@@ -557,7 +586,7 @@ describe("opening-owner exhaustive order check", () => {
       expect(sim.drawnFrame).toBe(null);
     }
 
-    // 4. Refuse does not cancel a walk that already replayed after Consent opened.
+    // 4. While a consent question of open-in stands, walks for the same atom stay held until refuse.
     {
       const sim = makeSim([
         { type: "sign-in" },
@@ -568,10 +597,16 @@ describe("opening-owner exhaustive order check", () => {
       const openSeq = sim.state.current!.seq;
       step(sim, { type: "request-walk", atomId: A, immediate: true });
       step(sim, { type: "open-answered", seq: openSeq, outcome: { kind: "unconsented", appId: APP2 } });
+      expect(sim.state.current).toBe(null);
+      expect(sim.state.standingAskAtomId).toBe(A);
+      expect(sim.state.heldWalk).toEqual({ atomId: A, immediate: true });
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      expect(sim.state.current).toBe(null);
+      expect(sim.state.heldWalk).toEqual({ atomId: A, immediate: true });
+      const refuseEffects = step(sim, { type: "refuse" });
+      expect(sim.state.standingAskAtomId).toBe(null);
       expect(sim.state.current?.kind).toBe("walk");
-      const walkSeq = sim.state.current!.seq;
-      step(sim, { type: "refuse" });
-      expect(sim.state.current?.seq).toBe(walkSeq);
+      expect(refuseEffects.some(e => e.type === "lookup-apps" && e.atomId === A)).toBe(true);
     }
 
     // 5. live-reload only runs when idle on uninteracted read frame; failure keeps drawn frame; interaction cancels it.
@@ -746,6 +781,33 @@ describe("opening-owner exhaustive order check", () => {
       const out = reduceOpening(prev, { type: "open-answered", seq: 1, outcome: { kind: "opened", frame: "f-stale", appId: APP1 } });
       expect(out.state.current).toBe(null);
       expect(out.effects.some(e => e.type === "end-frame" && e.frame === "f-stale" && e.reason === "stale")).toBe(true);
+    }
+
+    // 15. Context-menu Open with (explicit-mode -> unconsented) holds automatic walks until Don't allow.
+    {
+      const sim = makeSim([
+        { type: "sign-in" },
+        { type: "set-view", showingContent: true },
+        { type: "choose-atom", atomId: A },
+      ]);
+      step(sim, { type: "request-explicit-mode", atomId: A, appId: APP2, mode: "read" });
+      const expSeq = sim.state.current!.seq;
+      step(sim, { type: "open-answered", seq: expSeq, outcome: { kind: "unconsented", appId: APP2 } });
+      expect(sim.state.standingAskAtomId).toBe(A);
+      expect(sim.state.pane).toEqual({ kind: "unconsented", atomId: A, appId: APP2 });
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      expect(sim.state.current).toBe(null);
+      expect(sim.state.heldWalk).toEqual({ atomId: A, immediate: true });
+      expect(sim.state.pane).toEqual({ kind: "unconsented", atomId: A, appId: APP2 });
+      step(sim, { type: "request-open-in", atomId: A, appId: APP2, mode: "read" });
+      const openSeq = sim.state.current!.seq;
+      step(sim, { type: "open-answered", seq: openSeq, outcome: { kind: "unconsented", appId: APP2 } });
+      expect(sim.state.standingAskAtomId).toBe(A);
+      expect(sim.state.current).toBe(null);
+      const refuseEffects = step(sim, { type: "refuse" });
+      expect(sim.state.standingAskAtomId).toBe(null);
+      expect(sim.state.current?.kind).toBe("walk");
+      expect(refuseEffects.some(e => e.type === "lookup-apps" && e.atomId === A)).toBe(true);
     }
   });
 });

@@ -62,6 +62,7 @@ export interface OpeningState {
   signedIn: boolean;
   showingContent: boolean;
   chosenAtomId: string | null;
+  standingAskAtomId: string | null;
   current: ActiveOpening | null;
   heldWalk: HeldWalk | null;
   drawn: DrawnFrame | null;
@@ -118,6 +119,7 @@ export function initialOpeningState(): OpeningState {
     signedIn: false,
     showingContent: false,
     chosenAtomId: null,
+    standingAskAtomId: null,
     current: null,
     heldWalk: null,
     drawn: null,
@@ -268,14 +270,18 @@ function startOpening(
   }
 }
 
-function replayHeldWalk(ctx: Context): void {
+function replayHeldWalk(ctx: Context, afterRefuse = false): void {
   const { state } = ctx;
   const held = state.heldWalk;
   if (held === null) return;
   state.heldWalk = null;
   if (!state.signedIn || !state.showingContent) return;
   if (state.chosenAtomId !== held.atomId) return;
-  if (isPaneSettledFor(state.pane, held.atomId)) return;
+  if (state.standingAskAtomId === held.atomId) return;
+  const blockedByPane = afterRefuse
+    ? isPaneSettledFor(state.pane, held.atomId) && state.pane.kind !== "unconsented"
+    : isPaneSettledFor(state.pane, held.atomId);
+  if (blockedByPane) return;
   if (state.current !== null) return;
   if (state.drawn !== null && state.drawn.embedded && state.drawn.atomId === held.atomId) {
     setPane(ctx, { kind: "app", atomId: held.atomId, appId: state.drawn.appId });
@@ -294,6 +300,7 @@ function onSignOut(ctx: Context): void {
   ctx.state.signedIn = false;
   ctx.state.showingContent = false;
   ctx.state.chosenAtomId = null;
+  ctx.state.standingAskAtomId = null;
   ctx.state.heldWalk = null;
   clearCurrent(ctx);
   closeDrawn(ctx, "closed");
@@ -303,6 +310,7 @@ function onSignOut(ctx: Context): void {
 function onSetView(ctx: Context, event: Extract<OpeningEvent, { type: "set-view" }>): void {
   ctx.state.showingContent = event.showingContent;
   if (event.showingContent) return;
+  ctx.state.standingAskAtomId = null;
   ctx.state.heldWalk = null;
   if (ctx.state.current !== null && ctx.state.current.embedded) {
     ctx.state.seq++;
@@ -318,6 +326,10 @@ function onChooseAtom(ctx: Context, event: Extract<OpeningEvent, { type: "choose
   const { state } = ctx;
   const previousChosen = state.chosenAtomId;
   state.chosenAtomId = event.atomId;
+  const clearedStandingAsk = state.standingAskAtomId !== null && state.standingAskAtomId !== event.atomId;
+  if (clearedStandingAsk) {
+    state.standingAskAtomId = null;
+  }
   if (state.heldWalk !== null && state.heldWalk.atomId !== event.atomId) {
     state.heldWalk = null;
   }
@@ -335,12 +347,16 @@ function onChooseAtom(ctx: Context, event: Extract<OpeningEvent, { type: "choose
     }
     return;
   }
+  if (clearedStandingAsk && state.current === null) {
+    replayHeldWalk(ctx, true);
+  }
   if (event.atomId === null && previousChosen !== null) {
     clearWaitingPane(ctx);
   }
 }
 
 function onShowNonFile(ctx: Context, event: Extract<OpeningEvent, { type: "show-non-file" }>): void {
+  ctx.state.standingAskAtomId = null;
   ctx.state.heldWalk = null;
   ctx.state.seq++;
   clearCurrent(ctx);
@@ -358,10 +374,15 @@ function onRequestWalk(ctx: Context, event: Extract<OpeningEvent, { type: "reque
   }
   const active = state.current;
   if (active !== null && isUserPress(active.kind)) {
-    if (active.kind === "open-in") {
+    if (active.kind === "open-in" || (active.kind === "explicit-mode" && active.atomId === event.atomId)) {
       const alreadyImmediate = state.heldWalk !== null && state.heldWalk.atomId === event.atomId && state.heldWalk.immediate;
       state.heldWalk = { atomId: event.atomId, immediate: alreadyImmediate || event.immediate };
     }
+    return;
+  }
+  if (state.standingAskAtomId === event.atomId) {
+    const alreadyImmediate = state.heldWalk !== null && state.heldWalk.atomId === event.atomId && state.heldWalk.immediate;
+    state.heldWalk = { atomId: event.atomId, immediate: alreadyImmediate || event.immediate };
     return;
   }
   if (active !== null && active.kind === "walk" && active.atomId === event.atomId) {
@@ -385,6 +406,7 @@ function onRequestWalk(ctx: Context, event: Extract<OpeningEvent, { type: "reque
 
 function onRequestExplicitMode(ctx: Context, event: Extract<OpeningEvent, { type: "request-explicit-mode" }>): void {
   if (!ctx.state.signedIn) return;
+  ctx.state.standingAskAtomId = null;
   if (ctx.state.heldWalk !== null && ctx.state.heldWalk.atomId === event.atomId) {
     ctx.state.heldWalk = null;
   }
@@ -395,6 +417,7 @@ function onRequestExplicitMode(ctx: Context, event: Extract<OpeningEvent, { type
 function onRequestOpenIn(ctx: Context, event: Extract<OpeningEvent, { type: "request-open-in" }>): void {
   const { state } = ctx;
   if (!state.signedIn) return;
+  state.standingAskAtomId = null;
   const active = state.current;
   const replacesChosenView =
     state.showingContent &&
@@ -414,7 +437,8 @@ function onRequestOpenIn(ctx: Context, event: Extract<OpeningEvent, { type: "req
 function onRequestReopen(ctx: Context, event: Extract<OpeningEvent, { type: "request-reopen" }>): void {
   const { state } = ctx;
   if (!state.signedIn) return;
-  if (state.drawn !== null && state.drawn.appId === event.appId && state.drawn.atomId === event.atomId) return;
+  if (state.drawn !== null && !state.drawn.embedded && state.drawn.appId === event.appId && state.drawn.atomId === event.atomId) return;
+  state.standingAskAtomId = null;
   state.heldWalk = null;
   clearCurrent(ctx);
   closeDrawn(ctx, "closed");
@@ -547,10 +571,17 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
     });
     if (active.kind === "open-in") {
       state.heldWalk = null;
+      state.standingAskAtomId = null;
       setPane(ctx, IDLE_PANE);
+    } else if (active.kind === "explicit-mode") {
+      state.heldWalk = null;
+      state.standingAskAtomId = null;
+      setPane(ctx, { kind: "app", atomId: active.atomId, appId: outcome.appId });
     } else if (active.kind === "reopen") {
+      state.standingAskAtomId = null;
       setPane(ctx, IDLE_PANE);
     } else {
+      if (state.standingAskAtomId === active.atomId) state.standingAskAtomId = null;
       setPane(ctx, { kind: "app", atomId: active.atomId, appId: outcome.appId });
     }
     emitSettled(ctx, active, "opened");
@@ -578,6 +609,14 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
   const message = outcome.kind === "failed" ? outcome.message : undefined;
 
   if (active.kind === "open-in") {
+    if (outcome.kind === "unconsented") {
+      state.standingAskAtomId = active.atomId;
+      emitSettled(ctx, active, settledOutcome, message);
+      if (state.pane.kind === "waiting") {
+        setPane(ctx, nextPane);
+      }
+      return;
+    }
     emitSettled(ctx, active, settledOutcome, message);
     const held = state.heldWalk;
     const canReplay =
@@ -601,6 +640,9 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
     return;
   }
 
+  if (active.kind === "explicit-mode" && outcome.kind === "unconsented") {
+    state.standingAskAtomId = active.atomId;
+  }
   if (state.drawn !== null && state.drawn.embedded) {
     closeDrawn(ctx, "closed");
   }
@@ -610,11 +652,12 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
 
 function onRefuse(ctx: Context): void {
   const active = ctx.state.current;
+  ctx.state.standingAskAtomId = null;
   if (active !== null && active.kind === "open-in") {
     ctx.state.seq++;
     clearCurrent(ctx);
-    replayHeldWalk(ctx);
   }
+  replayHeldWalk(ctx, true);
   if (ctx.state.current === null) {
     clearWaitingPane(ctx);
   }
@@ -622,6 +665,7 @@ function onRefuse(ctx: Context): void {
 
 function onCancel(ctx: Context): void {
   ctx.state.seq++;
+  ctx.state.standingAskAtomId = null;
   ctx.state.heldWalk = null;
   clearCurrent(ctx);
   clearWaitingPane(ctx);
@@ -629,6 +673,7 @@ function onCancel(ctx: Context): void {
 
 function onCloseOpened(ctx: Context): void {
   ctx.state.seq++;
+  ctx.state.standingAskAtomId = null;
   ctx.state.heldWalk = null;
   clearCurrent(ctx);
   closeDrawn(ctx, "closed");

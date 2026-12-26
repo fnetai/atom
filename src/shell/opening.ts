@@ -448,7 +448,7 @@ export function reopen(id: string, atom: AtomSeen, still: () => boolean): void {
   );
 }
 
-registerFrameHooks({ cancelOpenings, notifyDrawnClosed: () => dispatch({ type: "drawn-closed" }) });
+registerFrameHooks({ cancelOpenings, notifyDrawnClosed: () => dispatch({ type: "drawn-closed" }), refuseOpening });
 if (typeof window !== "undefined") window.addEventListener("pagehide", cancelOpenings);
 onSignOutClean(() => {
   dispatch({ type: "sign-out" });
