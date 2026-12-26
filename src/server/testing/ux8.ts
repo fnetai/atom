@@ -88,11 +88,13 @@ export const UX8_MEASURE = (phone: boolean, touch: boolean) => `(() => {
 })()`;
 
 /**
- * Checks computed contrast of visible text nodes (4.5:1 normal, 3:1 large text >= 24 px or bold
- * >= 18.66 px) and standalone SVG signs inside icon buttons/links (3:1) against their real
- * composited ancestor background using a 1x1 canvas so any CSS color syntax (`rgb`, `color(srgb)`,
- * `oklch`, `color-mix`, etc.) is decoded cleanly. Unparseable colors and text over
- * `background-image` / gradients are reported as findings rather than silently skipped.
+ * Checks computed contrast of visible text nodes, `input`/`textarea` values and placeholders
+ * (4.5:1 normal, 3:1 large text >= 24 px or bold >= 18.66 px), and standalone SVG signs inside icon
+ * buttons/links (3:1) against their real composited ancestor background using a 1x1 canvas so any
+ * CSS color syntax (`rgb`, `color(srgb)`, `oklch`, `color-mix`, etc.) is decoded cleanly.
+ * Unparseable colors and text over `background-image` / gradients are reported as findings rather
+ * than silently skipped. Ancestor `opacity` multiplies through to the root even after an opaque
+ * descendant stops background collection. Control edges (3:1) are not measured here yet.
  */
 export const UX8_CONTRAST_MEASURE = `(() => {
   const canvas = document.createElement("canvas");
@@ -129,17 +131,19 @@ export const UX8_CONTRAST_MEASURE = `(() => {
     let hasImage = false;
     let effOpacity = 1;
     let badColor = null;
+    let bgDone = false;
     for (let cur = el; cur; cur = cur.parentElement) {
       const cs = getComputedStyle(cur);
       const op = parseFloat(cs.opacity);
       if (Number.isFinite(op)) effOpacity *= op;
+      if (bgDone) continue;
       if (cs.backgroundImage && cs.backgroundImage !== "none") hasImage = true;
       const c = parseColor(cs.backgroundColor);
       if (c === null) {
         badColor = cs.backgroundColor;
       } else if (c[3] > 0) {
         layers.push([c[0], c[1], c[2], c[3] * (Number.isFinite(op) ? op : 1)]);
-        if (c[3] >= 0.999 && (!Number.isFinite(op) || op >= 0.999) && !hasImage) break;
+        if (c[3] >= 0.999 && (!Number.isFinite(op) || op >= 0.999) && !hasImage) bgDone = true;
       }
     }
     let out = matchMedia("(prefers-color-scheme: dark)").matches ? [0, 0, 0, 1] : [255, 255, 255, 1];
@@ -189,6 +193,23 @@ export const UX8_CONTRAST_MEASURE = `(() => {
     const weight = Number(cs.fontWeight) || 400;
     const large = size >= 24 || (size >= 18.66 && weight >= 700);
     checkItem(text.slice(0, 30), el, cs.color, large ? 3 : 4.5);
+  }
+
+  for (const field of document.querySelectorAll("input, textarea")) {
+    if (!shown(field) || field.matches("[disabled], [aria-disabled='true'], .disabled") || field.closest("[disabled], [aria-disabled='true'], .disabled")) continue;
+    const t = (field.getAttribute("type") || "").toLowerCase();
+    if (field.tagName === "INPUT" && ["hidden", "checkbox", "radio", "button", "submit", "reset", "range", "color", "file"].includes(t)) continue;
+    const cs = getComputedStyle(field);
+    const size = parseFloat(cs.fontSize);
+    const weight = Number(cs.fontWeight) || 400;
+    const large = size >= 24 || (size >= 18.66 && weight >= 700);
+    const min = large ? 3 : 4.5;
+    if (field.value && field.value.trim() !== "") {
+      checkItem("value:" + field.value.trim().slice(0, 24), field, cs.color, min);
+    } else if (field.placeholder && field.placeholder.trim() !== "") {
+      const ps = getComputedStyle(field, "::placeholder");
+      checkItem("placeholder:" + field.placeholder.trim().slice(0, 24), field, ps.color, min);
+    }
   }
 
   for (const btn of document.querySelectorAll("button, a[href]")) {

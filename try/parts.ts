@@ -60,8 +60,8 @@ export async function startPartsServer(port = 0): Promise<{ server: ReturnType<t
 
 if (import.meta.main) {
   const portArg = process.argv[2] ?? "4282";
-  if (!/^\d{1,5}$/.test(portArg)) {
-    console.error("usage: bun try/parts.ts [port]");
+  if (!/^\d{1,5}$/.test(portArg) || Number(portArg) > 65535) {
+    console.error("Invalid port: give a number from 0 to 65535 (usage: bun try/parts.ts [port]).");
     process.exit(2);
   }
   const { server, origin } = await startPartsServer(Number(portArg));

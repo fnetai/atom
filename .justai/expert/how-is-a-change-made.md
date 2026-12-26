@@ -141,7 +141,7 @@ For quick iteration before preflight, `bun run test:fast` runs the same `tier.ts
 To run the full suite steps manually on one machine:
 
 ```sh
-bun run typecheck          # bun check, then bun check -p src/shell, then bun check -p apps
+bun run typecheck          # bun check, then src/shell, apps, and try/parts
 bun test                   # all store formats + Chrome
 bun bench/targets.ts 3     # the measurement on a small store: 30,000 atoms
 bun run build && bun scripts/check-idle.ts --bin ./avioos

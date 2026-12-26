@@ -280,6 +280,7 @@ const SLOW_SUITE_HINTS: readonly string[] = [
   "src/server/shell-live.test.ts",
   "src/server/shell-reading.test.ts",
   "src/server/shell-people.test.ts",
+  "src/server/shell-parts-page.test.ts",
   "src/server/runs.test.ts",
   "src/server/activity.test.ts",
 ];

@@ -107,6 +107,7 @@ function ActionMenuSpecimen({ mode, autoOpen, withChecks = true }: { mode: "desk
   const [open, setOpen] = useState(false);
   const [showHidden, setShowHidden] = useState(true);
   const [showDates, setShowDates] = useState(false);
+  const [wrapSub, setWrapSub] = useState(true);
   const [log, setLog] = useState("None yet");
   const [count, setCount] = useState(0);
 
@@ -150,6 +151,22 @@ function ActionMenuSpecimen({ mode, autoOpen, withChecks = true }: { mode: "desk
           onSelect: () => {
             setShowDates(v => !v);
             record("Toggle dates");
+          },
+          sub: {
+            label: "More options",
+            items: [
+              {
+                key: "wrap",
+                label: "Wrap lines",
+                checked: wrapSub,
+                dataAction: "sub-wrap",
+                onSelect: () => {
+                  setWrapSub(v => !v);
+                  record("Toggle wrap");
+                },
+              },
+              { key: "locked", label: "Raw editor", disabled: true, hint: "Admin only", dataAction: "sub-locked", onSelect: () => record("Raw editor") },
+            ],
           },
         },
         {
@@ -619,7 +636,7 @@ const SPECIMENS: readonly Specimen[] = [
         <span class="parts-icon-cell"><BellIcon />BellIcon</span>
         <span class="parts-icon-cell"><StorageIcon />StorageIcon</span>
         <span class="parts-icon-cell"><KeyIcon />KeyIcon</span>
-        <span class="parts-icon-cell"><AtomKindIcon kind="protected" />protected</span>
+        <span class="parts-icon-cell"><AtomKindIcon kind="protected" />AtomKindIcon protected</span>
         <span class="parts-icon-cell"><AtomKindIcon kind="folder" />folder</span>
         <span class="parts-icon-cell"><AtomKindIcon kind="markdown" />markdown</span>
         <span class="parts-icon-cell"><AtomKindIcon kind="data" />data</span>
