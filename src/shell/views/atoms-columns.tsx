@@ -713,13 +713,13 @@ function FolderColumn({
           measureExtra={(row, rootPx, measureText) => {
             const over = row.querySelector<HTMLElement>(".row-dots-btn");
             if (over === null || getComputedStyle(over).position !== "absolute") return rootPx * 0.5;
-            const draft = row.querySelector<HTMLElement>(".tree-draft");
+            const draft = row.querySelector<HTMLElement>(".tree-draft, .col-row-tag");
             if (draft === null) return over.offsetWidth + rootPx * 0.5;
             const cs = getComputedStyle(draft);
             const startMargin = parseFloat(cs.marginInlineStart || cs.marginLeft) || 0;
             const endMargin = parseFloat(cs.marginInlineEnd || cs.marginRight) || 0;
             const narrowDraftSpan = draft.getBoundingClientRect().width + startMargin + endMargin;
-            const wideDraftSpan = measureText(draft) + rootPx * 0.5;
+            const wideDraftSpan = measureText(draft) + (draft.classList.contains("tree-draft") ? rootPx * 0.5 : 0);
             const draftDelta = Math.max(0, wideDraftSpan - narrowDraftSpan);
             return over.offsetWidth + draftDelta + rootPx * 0.5;
           }}

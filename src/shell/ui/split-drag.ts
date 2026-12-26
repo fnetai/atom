@@ -37,13 +37,13 @@ export {
 };
 
 const DRAG_THRESHOLD_PX = 2;
-const runningAnimations = new WeakMap<HTMLElement, () => void>();
+const runningAnimations = new WeakMap<HTMLElement, (freeze?: boolean) => void>();
 
-function cancelPaneAnimation(paneEl: HTMLElement): void {
+export function cancelPaneAnimation(paneEl: HTMLElement, freeze = false): void {
   const stop = runningAnimations.get(paneEl);
   if (stop !== undefined) {
     runningAnimations.delete(paneEl);
-    stop();
+    stop(freeze);
   }
 }
 
@@ -80,6 +80,7 @@ export function beginPointerDrag(opts: {
   onDone: () => void;
 }): DragController {
   const { owner, handleEl, paneEl, containerEl, side, pointerId, startX, prevFocus, onCommitRem, onHold, onDone } = opts;
+  cancelPaneAnimation(paneEl, true);
   const limits = measureLimits({ containerEl, min: opts.min, restMin: opts.restMin });
   const rtl = isRtl(containerEl);
   const startPx = paneEl.getBoundingClientRect().width;
@@ -272,9 +273,14 @@ function animatePaneOnce(paneEl: HTMLElement, onHold?: (event: "start" | "move" 
     paneEl.removeEventListener("transitionend", onTransitionEnd);
     paneEl.removeEventListener("transitioncancel", onTransitionEnd);
   };
-  const stop = () => {
+  const stop = (freeze?: boolean) => {
     if (done) return;
     done = true;
+    if (freeze) {
+      const curPx = paneEl.getBoundingClientRect().width;
+      const rootPx = rootFontSizePx();
+      paneEl.style.setProperty("--split-w", `${roundRem(curPx / rootPx)}rem`);
+    }
     detach();
   };
   const clear = () => {
@@ -321,6 +327,7 @@ export function autoFitSplit(opts: {
   onHold?: (event: "start" | "move" | "end" | "cancel", panePx?: number) => void;
 }): void {
   const { handleEl, paneEl, containerEl, own, measureSelector, nameSelector, measureExtra, hasStoredWidth, onScheduleRem, onHold } = opts;
+  cancelPaneAnimation(paneEl);
   const limits = measureLimits({ containerEl, min: opts.min, restMin: opts.restMin });
   if (Math.round(limits.maxPx) <= Math.round(limits.minPx)) {
     syncHandleAria(handleEl, paneEl, limits);

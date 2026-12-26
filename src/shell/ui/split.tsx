@@ -18,13 +18,19 @@ import { readPaneWidth, type DebouncedWriter } from "./split-state";
 export { readPaneWidth };
 
 let splitDragPromise: Promise<typeof import("./split-drag")> | null = null;
+let loadedSplitDrag: typeof import("./split-drag") | null = null;
 
 function loadSplitDrag(): Promise<typeof import("./split-drag")> {
   if (splitDragPromise === null) {
-    splitDragPromise = import("./split-drag").catch(err => {
-      splitDragPromise = null;
-      throw err;
-    });
+    splitDragPromise = import("./split-drag")
+      .then(mod => {
+        loadedSplitDrag = mod;
+        return mod;
+      })
+      .catch(err => {
+        splitDragPromise = null;
+        throw err;
+      });
   }
   return splitDragPromise;
 }
@@ -136,6 +142,7 @@ export function SplitHandle({
           const el = handleRef.current;
           if (el?.hasPointerCapture?.(pending.pointerId)) el.releasePointerCapture(pending.pointerId);
         } catch {}
+        onHold?.("cancel");
       }
       if (activeDragRef.current !== null) {
         activeDragRef.current.end(false);
@@ -181,6 +188,7 @@ export function SplitHandle({
 
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     ev.preventDefault();
+    loadedSplitDrag?.cancelPaneAnimation(paneEl, true);
     onHold?.("start");
     acquireBodyDrag(ownerRef.current);
     handleEl.classList.add("dragging");

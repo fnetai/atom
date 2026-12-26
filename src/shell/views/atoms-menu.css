@@ -166,7 +166,7 @@
 .column {
   container: col / inline-size;
 }
-@container col (max-width: 13.5rem) {
+@container col (max-width: 12.75rem) {
   .col-row-wrap {
     position: relative;
     --row-ground: var(--pane);
@@ -204,10 +204,11 @@
     text-indent: var(--space-4);
   }
   .col-row .col-row-tag {
-    margin-inline-end: var(--row-tree);
+    width: 0;
+    margin-inline-end: calc(-1 * var(--space-2));
+    overflow: hidden;
   }
-  .col-row-wrap:has(.tree-draft) .row-dots-btn::before,
-  .col-row-wrap:has(.col-row-tag) .row-dots-btn::before {
+  .col-row-wrap:has(.tree-draft) .row-dots-btn::before {
     inset-inline-start: 0;
     background: var(--row-ground);
   }
@@ -235,7 +236,7 @@
   }
 }
 @media (forced-colors: active) {
-  @container col (max-width: 13.5rem) {
+  @container col (max-width: 12.75rem) {
     .col-row .tree-draft {
       forced-color-adjust: none;
       background: CanvasText;
