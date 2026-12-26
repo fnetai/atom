@@ -786,7 +786,7 @@ describe("resizable Atoms panes (UX1, UX4, UX7, UX23, MK8)", () => {
     await page!.evaluate(`document.querySelector("iframe.app-frame")?.focus()`);
     await evalInAppFrame(page!, `document.querySelector(".cm-content").focus();`);
     await typeInFrame(page!, expr => evalInAppFrame(page!, expr), "DOT_TEST", { expected: "DOT_TEST" });
-    expect(await page!.until(`document.querySelector('.tree-row .tree-draft') !== null`, 10_000)).toBe(true);
+    expect(await page!.until(`document.querySelector('.tree-row .tree-draft') !== null`)).toBe(true);
     const dotGeo = await page!.evaluate<{ w: number; h: number; text: string }>(`(() => {
       const d = document.querySelector('.tree-row .tree-draft');
       const r = d.getBoundingClientRect();

@@ -1318,7 +1318,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     });
   }, 60_000);
 
-  test("MK8: phone selection bar clears on Forward over PhoneRead (toast kept, no 0 selected) and acts on live renamed atoms", async () => {
+  test("MK8: phone selection bar hides on Forward over PhoneRead (toast kept, ticks kept on Back) and acts on live renamed atoms", async () => {
     const user = await makeLiveUser("sel-bar-live");
     await withWorkFolder({ owner: user }, async w => {
       await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "Extra.txt", type: "atom.file.text", text: "x" } });
@@ -1361,9 +1361,11 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(onRead.hasToast).toBe(true);
       expect(onRead.hasBar).toBe(false);
 
-      // 2. Back to list -> Select Plan.md -> live rename to "Plan 2.md" -> Move to Bin toast must say "Plan 2.md".
+      // 2. Back to list -> ticks are still present -> Select Plan.md -> live rename to "Plan 2.md" -> Move to Bin toast must say "Plan 2.md".
       await page!.evaluate(`history.back()`);
       expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 3`)).toBe(true);
+      expect(await page!.until(`document.querySelector('.atoms-selection-bar.phone .atoms-selection-count')?.textContent?.includes("2") === true`)).toBe(true);
+      expect(await page!.evaluate<number>(`document.querySelectorAll('.phone-select-box.checked').length`)).toBe(2);
       // Clear any previous toast / selection before testing fresh rename.
       await page!.go(`${origin}/atoms/${w.work}`);
       expect(await page!.until(`document.querySelectorAll('.phone-row-wrap').length >= 3`)).toBe(true);
@@ -1975,4 +1977,133 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(await page!.evaluate<boolean>(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
     });
   }, 45_000);
+
+  test("MK8, LV6: renaming a row past page 5 in a fully loaded >500-row folder keeps the row and any open menu", async () => {
+    const user = await makeLiveUser("long-list-rename");
+    await withWorkFolder({ owner: user }, async w => {
+      const longDir = (await apiAs(user.token, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "LongList", type: "atom.folder" } })).body!.id as Id;
+      let item0Id!: Id;
+      await atom!.kernel.transaction(async tx => {
+        for (let i = 0; i < 520; i++) {
+          const made = await tx.create({
+            parent_id: longDir,
+            doc: { name: `Item ${String(i).padStart(3, "0")}.txt`, type: "atom.file.text", text: `item ${i}` },
+          }, user.id);
+          if (i === 0) item0Id = made.id;
+        }
+      });
+
+      await signInAs(user.token);
+      await setEnv(1280, 800, false);
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${longDir}`);
+      expect(await page!.until(`document.querySelector('[data-list-id="${item0Id}"]') !== null`)).toBe(true);
+
+      // Load all 6 pages to the end (entry.next === null -> aria-rowcount === 521).
+      for (let step = 0; step < 12; step++) {
+        const count = await page!.evaluate<string | null>(`document.querySelector('[role="grid"]')?.getAttribute("aria-rowcount") ?? null`);
+        if (count === "521") break;
+        const clicked = await page!.evaluate<boolean>(`(() => {
+          const btn = document.querySelector('.atoms-more button');
+          if (btn) { btn.click(); return true; }
+          const g = document.querySelector('.vlist');
+          if (g) g.scrollTop = g.scrollHeight;
+          return false;
+        })()`);
+        if (!clicked) await nextFrames(page!, 3);
+        // timer-wait: wait for paginated light page load to finish
+        await Bun.sleep(150);
+      }
+      expect(await page!.until(`document.querySelector('[role="grid"]')?.getAttribute("aria-rowcount") === "521"`)).toBe(true);
+
+      // Scroll back to top, open a point-anchored context menu on Item 000.txt.
+      await page!.evaluate(`(() => { const g = document.querySelector('.vlist'); if (g) g.scrollTop = 0; })()`);
+      expect(await page!.until(`document.querySelector('[data-list-id="${item0Id}"]') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = document.querySelector('[data-list-id="${item0Id}"]');
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 60, clientY: rc.top + 12 }));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
+
+      // Rename Item 000.txt so it sorts past page 5 (after Item 519.txt).
+      const got = await apiAs(user.token, "GET", `/api/v1/atoms/${item0Id}`);
+      expect(got.status).toBe(200);
+      const renamed = await apiAs(user.token, "PATCH", `/api/v1/atoms/${item0Id}`, {
+        doc: { ...(got.body!.doc as Record<string, unknown>), name: "ZZZ-moved-past-5.txt" },
+        revision: got.body!.revision,
+      });
+      expect(renamed.status).toBe(200);
+
+      // Wait for live refresh to rename Item 000.txt (VirtualList keeps the focused row mounted at its new position).
+      expect(await page!.until(`document.querySelector('[data-list-id="${item0Id}"]')?.textContent?.includes("ZZZ-moved-past-5.txt") === true`)).toBe(true);
+      await nextFrames(page!, 4);
+      // timer-wait: allow live refresh and menu effect to settle
+      await Bun.sleep(200);
+
+      // The open menu must stay open and total row count must stay 520 (+ 1 header = 521).
+      const state = await page!.evaluate<{ menuOpen: boolean; rowCount: string | null }>(`({
+        menuOpen: document.querySelector('[role="menu"]') !== null,
+        rowCount: document.querySelector('[role="grid"]')?.getAttribute("aria-rowcount") ?? null,
+      })`);
+      expect(state.menuOpen).toBe(true);
+      expect(state.rowCount).toBe("521");
+
+      // Close menu, scroll to bottom, and confirm the renamed row is still present without reload.
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await page!.evaluate(`(() => { const g = document.querySelector('.vlist'); if (g) g.scrollTop = g.scrollHeight; })()`);
+      expect(await page!.until(`document.querySelector('[data-list-id="${item0Id}"]')?.textContent?.includes("ZZZ-moved-past-5.txt") === true`)).toBe(true);
+    });
+  }, 60_000);
+
+  test("MK8: menu stays open when a root leaves page 1 of paginated roots", async () => {
+    const createdRoots: Id[] = [];
+    const createdRbacs: Id[] = [];
+    let root0Id!: Id;
+    await atom!.kernel.transaction(async tx => {
+      for (let i = 0; i < 105; i++) {
+        const made = await tx.create({
+          parent_id: null,
+          doc: { name: `AAA-PagedRoot ${String(i).padStart(3, "0")}`, type: "atom.folder" },
+        }, rootId);
+        const rbac = await tx.create({ parent_id: rbacRootId, doc: { name: made.id, type: "atom.rbac" } }, rootId);
+        await tx.create({ parent_id: rbac.id, doc: { name: rootId, type: "atom.rbac.user", role_id: ownerRoleId } }, rootId);
+        createdRoots.push(made.id);
+        createdRbacs.push(rbac.id);
+        if (i === 0) root0Id = made.id;
+      }
+    });
+    try {
+      await signInAs(rootToken);
+      await setEnv(1280, 800, false);
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms`);
+      expect(await page!.until(`document.querySelector('[data-list-id="${root0Id}"]') !== null`)).toBe(true);
+      await page!.evaluate(`(() => {
+        const row = document.querySelector('[data-list-id="${root0Id}"]');
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 60, clientY: rc.top + 12 }));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
+
+      const got = await apiAs(rootToken, "GET", `/api/v1/atoms/${root0Id}`);
+      expect(got.status).toBe(200);
+      const renamed = await apiAs(rootToken, "PATCH", `/api/v1/atoms/${root0Id}`, {
+        doc: { ...(got.body!.doc as Record<string, unknown>), name: "ZZZ-PagedRoot-page2" },
+        revision: got.body!.revision,
+      });
+      expect(renamed.status).toBe(200);
+
+      expect(await page!.until(`document.querySelector('[data-list-id="${root0Id}"]') === null`)).toBe(true);
+      // timer-wait: confirm menu remains open after settle frames when roots are paginated
+      await Bun.sleep(200);
+      expect(await page!.evaluate<boolean>(`document.querySelector('[role="menu"]') !== null`)).toBe(true);
+    } finally {
+      await atom!.kernel.transaction(async tx => {
+        for (const id of createdRbacs) await tx.remove(id);
+        for (const id of createdRoots) await tx.remove(id);
+      });
+    }
+  }, 60_000);
 });
