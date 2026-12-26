@@ -15,6 +15,8 @@ import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { exportStore, importStore } from "../cli/export";
 import type { ProfileEnv } from "../cli/profiles";
 import { asModel, Kernel, SqliteKernel } from "./kernel";
+import { SORTING } from "./fold";
+import { sortKey } from "../shared/sort-key";
 import { parsePostgresUrl } from "./pg-url";
 import { FORMAT } from "./store";
 
@@ -1630,6 +1632,61 @@ try {
         expect((await upgraded.getDraft(rootUser.id, note.id))?.base).toBe(sha);
       } finally {
         await upgraded.close();
+      }
+    });
+
+    // 8) Format 15 -> 16 PG upgrade backfills sort_key, sets NOT NULL, adds atom_ix_order, and rebuilds on wrong SORTING.
+    await withFreshDb(async url => {
+      const initK = await Kernel.open(url);
+      await loadSnapshot(asModel(initK), await readSnapshot(seedFile));
+      const rootUser = (await initK.byUrn("user/root"))!;
+      const rootDir = (await initK.byUrn("userdir/root"))!;
+      const f2 = await initK.create({ parent_id: rootDir.id, doc: { name: "file 2", type: "atom" } }, rootUser.id);
+      const f10 = await initK.create({ parent_id: rootDir.id, doc: { name: "file 10", type: "atom" } }, rootUser.id);
+      await initK.close();
+
+      const raw = new SQL(parsePostgresUrl(url));
+      try {
+        await raw`DROP INDEX IF EXISTS atom_ix_order`;
+        await raw`ALTER TABLE atom DROP COLUMN sort_key`;
+        await raw`DELETE FROM store WHERE name = 'sorting'`;
+        await raw`UPDATE store SET value = '15' WHERE name = 'format'`;
+      } finally {
+        await raw.close();
+      }
+
+      expect(await catchCode(() => Kernel.open(url))).toBe("store.failed");
+      const upgraded = await Kernel.open(url, { upgradeCopy: 15 });
+      try {
+        expect("sort_key" in (await upgraded.get(f2.id))!).toBe(false);
+        expect("sort_key" in (await upgraded.get(f10.id))!).toBe(false);
+      } finally {
+        await upgraded.close();
+      }
+
+      const check = new SQL(parsePostgresUrl(url));
+      try {
+        const [sortingRow] = await check<{ value: string }[]>`SELECT value FROM store WHERE name = 'sorting'`;
+        expect(sortingRow?.value).toBe(SORTING);
+        const rows = await check<{ name: string; sort_key: string }[]>`SELECT name, sort_key FROM atom`;
+        for (const r of rows) expect(r.sort_key).toBe(sortKey(r.name));
+        // Corrupt SORTING + keys and verify reopen repairs both.
+        await check`UPDATE store SET value = 'wrong-sorting-00' WHERE name = 'sorting'`;
+        await check`UPDATE atom SET sort_key = 'BROKEN'`;
+      } finally {
+        await check.close();
+      }
+
+      const rebuilt = await Kernel.open(url);
+      await rebuilt.close();
+      const check2 = new SQL(parsePostgresUrl(url));
+      try {
+        const [sortingRow] = await check2<{ value: string }[]>`SELECT value FROM store WHERE name = 'sorting'`;
+        expect(sortingRow?.value).toBe(SORTING);
+        const rows = await check2<{ name: string; sort_key: string }[]>`SELECT name, sort_key FROM atom`;
+        for (const r of rows) expect(r.sort_key).toBe(sortKey(r.name));
+      } finally {
+        await check2.close();
       }
     });
   });

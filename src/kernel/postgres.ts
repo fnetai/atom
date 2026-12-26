@@ -39,10 +39,12 @@ import {
   ID_NAMED_TYPES,
   NEAR_QUERY_MAX,
   NEAR_QUERY_MIN,
+  SORTING,
   strip,
   WORD_BREAKS,
   wordsOf,
 } from "./fold";
+import { sortKey } from "../shared/sort-key";
 import type {
   AgentReadBatch,
   AgentReadDay,
@@ -176,6 +178,7 @@ const PG_CORE_DDL: readonly string[] = [
     parent_id   text COLLATE "C",
     path        text COLLATE "C" NOT NULL,
     name        text COLLATE "C" NOT NULL,
+    sort_key    text COLLATE "C" NOT NULL,
     type        text COLLATE "C" NOT NULL,
     system      smallint NOT NULL,
     doc         text NOT NULL,
@@ -439,6 +442,9 @@ const PG_STEPS: Record<number, readonly string[]> = {
   15: [
     `ALTER TABLE draft ADD COLUMN base text COLLATE "C"`,
   ],
+  16: [
+    `ALTER TABLE atom ADD COLUMN sort_key text COLLATE "C"`,
+  ],
 };
 
 const PG_OPERATIONAL_DDL: readonly string[] = [
@@ -475,6 +481,7 @@ const PG_OPERATIONAL_DDL: readonly string[] = [
 
 const PG_INDEX_DDL: readonly string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS atom_ix_sibling ON atom ((coalesce(parent_id, '') COLLATE "C"), name COLLATE "C")`,
+  `CREATE INDEX IF NOT EXISTS atom_ix_order ON atom ((coalesce(parent_id, '') COLLATE "C"), sort_key COLLATE "C", name COLLATE "C")`,
   `CREATE UNIQUE INDEX IF NOT EXISTS atom_ix_path ON atom (path COLLATE "C")`,
   `CREATE UNIQUE INDEX IF NOT EXISTS atom_ix_urn_one ON atom (urn COLLATE "C") WHERE urn IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS atom_ix_kind ON atom ((coalesce(parent_id, '') COLLATE "C"), type COLLATE "C", name COLLATE "C")`,
@@ -518,6 +525,8 @@ interface Row {
   /** AG12: the agent beside its owner, where an agent wrote. */
   created_via?: string | null;
   updated_via?: string | null;
+  /** H14 (#309): stored sort key; never exposed by `toAtom()`. */
+  sort_key?: string;
 }
 
 interface NameIndex {
@@ -703,6 +712,35 @@ function normalizePlace(row: Place): Place {
     ...row,
     system: Number(row.system),
   };
+}
+
+/**
+ * ST5, ST19 (#309): recomputes `atom.sort_key` for every row in bounded `id` batches without
+ * holding all names in memory, then stamps `store['sorting'] = SORTING`. Runs inside the caller's
+ * write transaction under `STORE_WRITE_LOCK`.
+ */
+export async function backfillSortKeysPg(pg: TransactionSQL, batchSize = 2_000): Promise<void> {
+  let lastId = "";
+  for (;;) {
+    const batch = await pg<{ id: string; name: string }[]>`
+      SELECT id, name FROM atom WHERE id > ${lastId} ORDER BY id ASC LIMIT ${batchSize}
+    `;
+    if (batch.length === 0) break;
+    const ids = batch.map(r => r.id);
+    const keys = batch.map(r => sortKey(r.name));
+    await pg`
+      UPDATE atom AS a
+      SET sort_key = v.sort_key
+      FROM UNNEST(${pg.array(ids, "TEXT")}::text[], ${pg.array(keys, "TEXT")}::text[]) AS v(id, sort_key)
+      WHERE a.id = v.id
+    `;
+    lastId = batch[batch.length - 1]!.id;
+    if (batch.length < batchSize) break;
+  }
+  await pg`
+    INSERT INTO store (name, value) VALUES ('sorting', ${SORTING})
+    ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+  `;
 }
 
 function waitOfPg(wait: number | undefined): number {
@@ -926,6 +964,10 @@ export class PostgresKernel implements Kernel {
               // loudly if a stray table already exists, then indexed idempotently.
               for (let step = currentFormat + 1; step <= targetFormat; step++) {
                 for (const stmt of PG_STEPS[step] ?? []) await pgTx.unsafe(stmt);
+                if (step === 16) {
+                  await backfillSortKeysPg(pgTx);
+                  await pgTx.unsafe(`ALTER TABLE atom ALTER COLUMN sort_key SET NOT NULL`);
+                }
               }
               if (options.plan?.steps) {
                 for (let step = currentFormat + 1; step <= targetFormat; step++) {
@@ -957,6 +999,12 @@ export class PostgresKernel implements Kernel {
                 INSERT INTO store (name, value) VALUES ('text_seq', '0')
                 ON CONFLICT (name) DO NOTHING
               `;
+              if (isBrandNew) {
+                await pgTx`
+                  INSERT INTO store (name, value) VALUES ('sorting', ${SORTING})
+                  ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value
+                `;
+              }
             }
 
             // Ensure mark_key exists (`ST3`).
@@ -974,6 +1022,7 @@ export class PostgresKernel implements Kernel {
 
         const marks = new Marks(resolvedMarkKey);
         const kernel = new PostgresKernel(sql, targetFormat, durability, waitMs, kept, marks, [], upgradeSeconds);
+        await kernel.#settleSortingPg();
         await kernel.#settleNames(options.unindexed);
         return kernel;
       });
@@ -1766,29 +1815,7 @@ export class PostgresKernel implements Kernel {
         if (batch.length === 0) return;
         const rows = batch.splice(0, batch.length);
         try {
-          await pg`
-            INSERT INTO atom (
-              id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via
-            )
-            SELECT * FROM UNNEST(
-              ${pg.array(rows.map(r => r.id), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.parent_id), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.path), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.name), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.type), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.system), "INT2")}::smallint[],
-              ${pg.array(rows.map(r => r.doc), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.config), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.urn), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.revision), "INT4")}::integer[],
-              ${pg.array(rows.map(r => r.created_at), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.updated_at), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.created_by), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.updated_by), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.created_via ?? null), "TEXT")}::text[],
-              ${pg.array(rows.map(r => r.updated_via ?? null), "TEXT")}::text[]
-            )
-          `;
+          await this.#writeAtomPg(pg, { kind: "insertMany", rows });
         } catch (error) {
           throw nameOf(error);
         }
@@ -2630,65 +2657,24 @@ export class PostgresKernel implements Kernel {
       const kWords = keys.map(x => x[0]);
       const kKeys = keys.map(x => x[1]);
       // Single-RTT atomic writable CTE: atom + name_key + name_del + name_text + change.
-      await pg`
-        WITH
-          ins_atom AS (
-            INSERT INTO atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
-            VALUES (
-              ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.system},
-              ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
-              ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}
-            )
-          ),
-          ins_key AS (
-            INSERT INTO name_key (word, key, id)
-            SELECT w, k, ${row.id}
-            FROM UNNEST(${pg.array(kWords, "INT2")}::smallint[], ${pg.array(kKeys, "TEXT")}::text[]) AS t(w, k)
-            ON CONFLICT DO NOTHING
-          ),
-          ins_del AS (
-            INSERT INTO name_del (del, id)
-            SELECT d, ${row.id}
-            FROM UNNEST(${pg.array(dels, "TEXT")}::text[]) AS t(d)
-            ON CONFLICT DO NOTHING
-          ),
-          ins_ntext AS (
-            INSERT INTO name_text (id, name, plain, name_trgm, plain_trgm)
-            VALUES (${row.id}, ${folded}, ${plain}, ${pg.array(nameTrgm, "TEXT")}, ${pg.array(plainTrgm, "TEXT")})
-            ON CONFLICT (id) DO UPDATE SET
-              name = EXCLUDED.name,
-              plain = EXCLUDED.plain,
-              name_trgm = EXCLUDED.name_trgm,
-              plain_trgm = EXCLUDED.plain_trgm
-          )
-        INSERT INTO change (
-          number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms, for_user, allowed_by
-        ) VALUES (
-          ${changeNum}, 'created', ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.revision},
-          ${row.updated_at}, ${maker?.by ?? null}, ${null}, ${null}, ${null}, ${null}, ${null}, ${maker?.for ?? null}, ${maker?.allowed_by ?? null}
-        )
-      `;
+      await this.#writeAtomPg(pg, {
+        kind: "insertWithChange",
+        row,
+        changeNum,
+        maker,
+        indexData: { kWords, kKeys, dels, folded, plain, nameTrgm, plainTrgm },
+      });
       if (!typeDefBuiltIn) {
         ws.freshCreated.set(id, { type: row.type, doc: row.doc, indexed: true });
         if (typeDefFound) ws.bodyOps.push(id);
       }
     } else {
-      await pg`
-        WITH ins_atom AS (
-          INSERT INTO atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
-          VALUES (
-            ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.system},
-            ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
-            ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}
-          )
-        )
-        INSERT INTO change (
-          number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms, for_user, allowed_by
-        ) VALUES (
-          ${changeNum}, 'created', ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.revision},
-          ${row.updated_at}, ${maker?.by ?? null}, ${null}, ${null}, ${null}, ${null}, ${null}, ${maker?.for ?? null}, ${maker?.allowed_by ?? null}
-        )
-      `;
+      await this.#writeAtomPg(pg, {
+        kind: "insertWithChange",
+        row,
+        changeNum,
+        maker,
+      });
     }
     if (await this.#touchesTypesPg(pg, parent_id, row.type, urn)) ws.typesTouched = true;
     return toAtom(row);
@@ -2815,13 +2801,7 @@ export class PostgresKernel implements Kernel {
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       await this.#unindexBelowPg(pg, ws, row.path, under, over);
-      await pg`
-        UPDATE atom
-        SET name = ${updated.name}, type = ${updated.type}, system = ${updated.system},
-            doc = ${updated.doc}, config = ${config}, urn = ${urn},
-            revision = ${updated.revision}, updated_at = ${updated.updated_at}, updated_by = ${updated.updated_by}, updated_via = ${updated.updated_via ?? null}
-        WHERE id = ${id}
-      `;
+      await this.#writeAtomPg(pg, { kind: "update", row: updated });
       const subRows = await pg<{ id: string; path: string; name: string; urn: string | null }[]>`
         SELECT id, path, name, urn FROM atom WHERE path = ${row.path} OR (path > ${under} AND path < ${over})
       `;
@@ -2829,13 +2809,7 @@ export class PostgresKernel implements Kernel {
         if (await this.#indexedPg(pg, atom.path, atom.urn)) await this.#indexPg(pg, ws, atom.id, atom.name);
       }
     } else {
-      await pg`
-        UPDATE atom
-        SET name = ${updated.name}, type = ${updated.type}, system = ${updated.system},
-            doc = ${updated.doc}, config = ${config}, urn = ${urn},
-            revision = ${updated.revision}, updated_at = ${updated.updated_at}, updated_by = ${updated.updated_by}, updated_via = ${updated.updated_via ?? null}
-        WHERE id = ${id}
-      `;
+      await this.#writeAtomPg(pg, { kind: "update", row: updated });
       const isIndexed = await this.#indexedPg(pg, row.path, urn, ws);
       if (wasIndexed && (!isIndexed || renamed)) await this.#unindexNamePg(pg, ws, id, row.name);
       if (isIndexed && (!wasIndexed || renamed)) await this.#indexNamePg(pg, ws, id, updated.name);
@@ -4182,30 +4156,7 @@ export class PostgresKernel implements Kernel {
     const ATOM_BATCH = 250;
     for (let i = 0; i < rowsToInsert.length; i += ATOM_BATCH) {
       const slice = rowsToInsert.slice(i, i + ATOM_BATCH);
-      await pg`
-        INSERT INTO atom (
-          id, parent_id, path, name, type, system, doc, config, urn, revision,
-          created_at, updated_at, created_by, updated_by, created_via, updated_via
-        )
-        SELECT * FROM UNNEST(
-          ${pg.array(slice.map(r => r.id), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.parent_id), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.path), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.name), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.type), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.system), "INT2")}::smallint[],
-          ${pg.array(slice.map(r => r.doc), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.config), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.urn), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.revision), "INT4")}::integer[],
-          ${pg.array(slice.map(r => r.created_at), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.updated_at), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.created_by), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.updated_by), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.created_via ?? null), "TEXT")}::text[],
-          ${pg.array(slice.map(r => r.updated_via ?? null), "TEXT")}::text[]
-        )
-      `;
+      await this.#writeAtomPg(pg, { kind: "insertMany", rows: slice });
     }
 
     // Batch-index every indexed row into `name_key`, `name_del`, and queue `name_text` + `atom_text` flush.
@@ -5903,6 +5854,155 @@ export class PostgresKernel implements Kernel {
       if (fp !== keptFp) pending.push({ type: name, paths, fingerprint: fp });
     }
     return pending;
+  }
+
+  /**
+   * ST19, H14 (#309): single writer for `atom.name` and `atom.sort_key` across create, update,
+   * Bin restore/undo, copy, snapshot import, and seed loading on PostgreSQL.
+   */
+  async #writeAtomPg(
+    pg: TransactionSQL,
+    op:
+      | { kind: "insertMany"; rows: readonly (Row | ExportRow)[] }
+      | {
+          kind: "insertWithChange";
+          row: Row;
+          changeNum: number;
+          maker: Maker | null;
+          indexData?: {
+            kWords: number[];
+            kKeys: string[];
+            dels: string[];
+            folded: string;
+            plain: string;
+            nameTrgm: string[];
+            plainTrgm: string[];
+          };
+        }
+      | { kind: "update"; row: Row },
+  ): Promise<void> {
+    if (op.kind === "insertMany") {
+      const rows = op.rows;
+      await pg`
+        INSERT INTO atom (
+          id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision,
+          created_at, updated_at, created_by, updated_by, created_via, updated_via
+        )
+        SELECT * FROM UNNEST(
+          ${pg.array(rows.map(r => r.id), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.parent_id), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.path), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.name), "TEXT")}::text[],
+          ${pg.array(rows.map(r => sortKey(r.name)), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.type), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.system), "INT2")}::smallint[],
+          ${pg.array(rows.map(r => r.doc), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.config), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.urn), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.revision), "INT4")}::integer[],
+          ${pg.array(rows.map(r => r.created_at), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.updated_at), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.created_by), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.updated_by), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.created_via ?? null), "TEXT")}::text[],
+          ${pg.array(rows.map(r => r.updated_via ?? null), "TEXT")}::text[]
+        )
+      `;
+      return;
+    }
+    if (op.kind === "update") {
+      const r = op.row;
+      await pg`
+        UPDATE atom
+        SET name = ${r.name}, sort_key = ${sortKey(r.name)}, type = ${r.type}, system = ${r.system},
+            doc = ${r.doc}, config = ${r.config}, urn = ${r.urn},
+            revision = ${r.revision}, updated_at = ${r.updated_at}, updated_by = ${r.updated_by}, updated_via = ${r.updated_via ?? null}
+        WHERE id = ${r.id}
+      `;
+      return;
+    }
+    const { row, changeNum, maker, indexData } = op;
+    const key = sortKey(row.name);
+    if (indexData !== undefined) {
+      await pg`
+        WITH
+          ins_atom AS (
+            INSERT INTO atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
+            VALUES (
+              ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${key}, ${row.type}, ${row.system},
+              ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
+              ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}
+            )
+          ),
+          ins_key AS (
+            INSERT INTO name_key (word, key, id)
+            SELECT w, k, ${row.id}
+            FROM UNNEST(${pg.array(indexData.kWords, "INT2")}::smallint[], ${pg.array(indexData.kKeys, "TEXT")}::text[]) AS t(w, k)
+            ON CONFLICT DO NOTHING
+          ),
+          ins_del AS (
+            INSERT INTO name_del (del, id)
+            SELECT d, ${row.id}
+            FROM UNNEST(${pg.array(indexData.dels, "TEXT")}::text[]) AS t(d)
+            ON CONFLICT DO NOTHING
+          ),
+          ins_ntext AS (
+            INSERT INTO name_text (id, name, plain, name_trgm, plain_trgm)
+            VALUES (${row.id}, ${indexData.folded}, ${indexData.plain}, ${pg.array(indexData.nameTrgm, "TEXT")}, ${pg.array(indexData.plainTrgm, "TEXT")})
+            ON CONFLICT (id) DO UPDATE SET
+              name = EXCLUDED.name,
+              plain = EXCLUDED.plain,
+              name_trgm = EXCLUDED.name_trgm,
+              plain_trgm = EXCLUDED.plain_trgm
+          )
+        INSERT INTO change (
+          number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms, for_user, allowed_by
+        ) VALUES (
+          ${changeNum}, 'created', ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.revision},
+          ${row.updated_at}, ${maker?.by ?? null}, ${null}, ${null}, ${null}, ${null}, ${null}, ${maker?.for ?? null}, ${maker?.allowed_by ?? null}
+        )
+      `;
+    } else {
+      await pg`
+        WITH ins_atom AS (
+          INSERT INTO atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
+          VALUES (
+            ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${key}, ${row.type}, ${row.system},
+            ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
+            ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}
+          )
+        )
+        INSERT INTO change (
+          number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms, for_user, allowed_by
+        ) VALUES (
+          ${changeNum}, 'created', ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${row.type}, ${row.revision},
+          ${row.updated_at}, ${maker?.by ?? null}, ${null}, ${null}, ${null}, ${null}, ${null}, ${maker?.for ?? null}, ${maker?.allowed_by ?? null}
+        )
+      `;
+    }
+  }
+
+  /**
+   * ST19, CL5 (#309): ensures every `atom.sort_key` matches the current Bun/Unicode `SORTING`
+   * fingerprint before anything is answered, serialized under `UPGRADE_LOCK_KEY` -> `STORE_WRITE_LOCK`.
+   */
+  async #settleSortingPg(): Promise<void> {
+    const readMark = async (conn: SQL | TransactionSQL): Promise<string | null> => {
+      const [row] = await conn<{ value: string }[]>`SELECT value FROM store WHERE name = 'sorting'`;
+      return row?.value ?? null;
+    };
+    let before: string | null;
+    try {
+      before = await readMark(this.#sql);
+    } catch (error) {
+      throw nameOf(error, "postgres");
+    }
+    if (before === SORTING) return;
+    await this.transaction(async () => {
+      const ctx = this.#als.getStore()!;
+      if ((await readMark(ctx.pg)) === SORTING) return;
+      await backfillSortKeysPg(ctx.pg);
+    });
   }
 
   async #settleNames(said: readonly string[] | undefined): Promise<void> {

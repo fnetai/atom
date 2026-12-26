@@ -55,10 +55,12 @@ import {
   NEAR_QUERY_MIN,
   NEAR_WORD_MAX,
   NEAR_WORD_MIN,
+  SORTING,
   strip,
   WORD_BREAKS,
   wordsOf,
 } from "./fold";
+import { sortKey } from "../shared/sort-key";
 import {
   BIN_MAX_ATOMS,
   BIN_OWNER_MAX_BYTES,
@@ -110,7 +112,7 @@ import {
   text,
   textOrNull,
 } from "./rules";
-import { openStore, tooNew, type StoreOptions } from "./store";
+import { backfillSortKeysSqlite, openStore, tooNew, type StoreOptions } from "./store";
 import {
   extractText,
   fingerprintOfPaths,
@@ -144,6 +146,8 @@ type Row = {
   /** AG12: the agent that made it and that changed it last, beside the user they wrote for. */
   created_via: string | null;
   updated_via: string | null;
+  /** H14 (#309): stored sort key; never exposed by `toAtom()`. */
+  sort_key?: string;
 };
 
 /** What is read of an atom when its doc is not needed. */
@@ -617,9 +621,9 @@ export const STATEMENTS = {
   byUrn: "select * from atom where urn = ?",
   placeByUrn: "select id, parent_id, path, name, type, system from atom where urn = ?",
   childPlace: "select id, parent_id, path, name, type, system from atom where coalesce(parent_id, '') = ?1 and name = ?2",
-  insert: `insert into atom (id, parent_id, path, name, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
-           values ($id, $parent_id, $path, $name, $type, $system, $doc, $config, $urn, $revision, $created_at, $updated_at, $created_by, $updated_by, $created_via, $updated_via)`,
-  write: "update atom set name = ?, type = ?, system = ?, doc = ?, config = ?, urn = ?, revision = ?, updated_at = ?, updated_by = ?, updated_via = ? where id = ?",
+  insert: `insert into atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
+           values ($id, $parent_id, $path, $name, $sort_key, $type, $system, $doc, $config, $urn, $revision, $created_at, $updated_at, $created_by, $updated_by, $created_via, $updated_via)`,
+  write: "update atom set name = ?, sort_key = ?, type = ?, system = ?, doc = ?, config = ?, urn = ?, revision = ?, updated_at = ?, updated_by = ?, updated_via = ? where id = ?",
   reparent: "update atom set parent_id = ?, revision = ?, updated_at = ?, updated_by = ?, updated_via = ? where id = ?",
   // H7: the new path of the moved atom, then what followed the old one.
   repath: `update atom set path = ?1 || substr(path, ?2) where ${inSubtree(3)}`,
@@ -843,8 +847,8 @@ export class SqliteKernel implements Kernel {
   readonly #byUrn: Statement<Row, [string]>;
   readonly #placeByUrn: Statement<Place, [string]>;
   readonly #childPlace: Statement<Place, [string, string]>;
-  readonly #insert: Statement<unknown, [Row]>;
-  readonly #write: Statement<unknown, [string, string, number, string, string | null, string | null, number, string, string | null, string | null, string]>;
+  readonly #insert: Statement<unknown, [Row & { sort_key: string }]>;
+  readonly #write: Statement<unknown, [string, string, string, number, string, string | null, string | null, number, string, string | null, string | null, string]>;
   readonly #reparent: Statement<unknown, [string | null, number, string, string | null, string | null, string]>;
   readonly #repath: Statement<unknown, [string, number, string, string, string]>;
   readonly #count: Statement<{ n: number }, [string, string, string]>;
@@ -1022,6 +1026,7 @@ export class SqliteKernel implements Kernel {
     const key = db.prepare<{ value: string }, [string]>(STATEMENTS.setting).get("mark_key");
     if (!key) throw new AtomError("store.failed", "the store has no key for its marks");
     this.#marks = new Marks(key.value);
+    this.#settleSorting();
     this.#settleNames(unindexed);
     this.#fileWriteLock = retainFileWriteLock(this.#fileKey);
   }
@@ -1678,7 +1683,7 @@ export class SqliteKernel implements Kernel {
       const bulkInsert = (row: ExportRow): void => {
         if (!insertActive) throw new AtomError("input.invalid", "transaction has ended");
         try {
-          this.#insert.run({ ...row, created_via: row.created_via ?? null, updated_via: row.updated_via ?? null });
+          this.#writeAtomRow({ kind: "insert", row: { ...row, created_via: row.created_via ?? null, updated_via: row.updated_via ?? null } });
         } catch (error) {
           throw nameOf(error);
         }
@@ -1754,7 +1759,7 @@ export class SqliteKernel implements Kernel {
       created_via: maker?.via ?? null,
       updated_via: maker?.via ?? null,
     };
-    this.#insert.run(row);
+    this.#writeAtomRow({ kind: "insert", row });
     if (this.#indexed(row.path, urn)) this.#index(ws, id, row.name);
     if (this.#touchesTypes(parent_id, row.type, urn)) ws.typesTouched = true;
     this.#changed(ws, "created", row, maker);
@@ -1876,10 +1881,10 @@ export class SqliteKernel implements Kernel {
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       this.#unindexBelow(ws, row.path, under, over);
-      this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, updated.updated_via, id);
+      this.#writeAtomRow({ kind: "update", row: updated });
       for (const atom of this.#subtreeNames.iterate(row.path, under, over)) if (this.#indexed(atom.path, atom.urn)) this.#index(ws, atom.id, atom.name);
     } else {
-      this.#write.run(updated.name, updated.type, updated.system, updated.doc, config, urn, updated.revision, updated.updated_at, updated.updated_by, updated.updated_via, id);
+      this.#writeAtomRow({ kind: "update", row: updated });
       const isIndexed = this.#indexed(row.path, urn);
       if (wasIndexed && (!isIndexed || renamed)) this.#unindexName(ws, id, row.name);
       if (isIndexed && (!wasIndexed || renamed)) this.#indexName(ws, id, updated.name);
@@ -2871,7 +2876,7 @@ export class SqliteKernel implements Kernel {
         created_via: a.created_via,
         updated_via: a.updated_via,
       };
-      this.#insert.run(row);
+      this.#writeAtomRow({ kind: "insert", row });
       if (this.#indexed(row.path, row.urn)) this.#index(ws, row.id, row.name);
       if (this.#touchesTypes(row.parent_id, row.type, row.urn)) ws.typesTouched = true;
       if (a.id === input.rootId) rootRow = row;
@@ -2905,7 +2910,7 @@ export class SqliteKernel implements Kernel {
           created_via: maker?.via ?? null,
           updated_via: maker?.via ?? null,
         };
-        this.#insert.run(listRow);
+        this.#writeAtomRow({ kind: "insert", row: listRow });
         if (this.#indexed(listRow.path, null)) this.#index(ws, listRow.id, listRow.name);
         for (const g of gl.grants) {
           const gType = g.kind === "user" ? "atom.rbac.user" : "atom.rbac.group";
@@ -2930,7 +2935,7 @@ export class SqliteKernel implements Kernel {
             created_via: maker?.via ?? null,
             updated_via: maker?.via ?? null,
           };
-          this.#insert.run(gRow);
+          this.#writeAtomRow({ kind: "insert", row: gRow });
           if (this.#indexed(gRow.path, null)) this.#index(ws, gRow.id, gRow.name);
         }
       }
@@ -5107,6 +5112,36 @@ export class SqliteKernel implements Kernel {
    * out and the current folding/accent-stripping fingerprint: built anew, holding the store, where
    * never built (an upgraded store) or built for other folders or another folding.
    */
+  /**
+   * ST19, H14 (#309): single writer for `atom.name` and `atom.sort_key` across create, update,
+   * Bin restore/undo, copy, snapshot import, and seed loading.
+   */
+  #writeAtomRow(op: { kind: "insert"; row: Row } | { kind: "update"; row: Row }): void {
+    const key = sortKey(op.row.name);
+    if (op.kind === "insert") {
+      this.#insert.run({ ...op.row, sort_key: key });
+    } else {
+      const r = op.row;
+      this.#write.run(r.name, key, r.type, r.system, r.doc, r.config, r.urn, r.revision, r.updated_at, r.updated_by, r.updated_via, r.id);
+    }
+  }
+
+  /**
+   * ST19, H14 (#309): ensures every `atom.sort_key` matches the current Bun/Unicode `SORTING`
+   * fingerprint before anything is answered, rebuilding in batches inside one transaction when not.
+   */
+  #settleSorting(): void {
+    const current = () =>
+      this.#db.prepare<{ value: string }, [string]>(STATEMENTS.setting).get("sorting")?.value ?? null;
+    if (current() === SORTING) return;
+    this.#db
+      .transaction(() => {
+        if (current() === SORTING) return;
+        backfillSortKeysSqlite(this.#db);
+      })
+      .immediate();
+  }
+
   #settleNames(said: readonly string[] | undefined): void {
     const stored = (): NameIndex | null => {
       const row = this.#db.prepare<{ value: string }, []>(STATEMENTS.nameIndex).get();

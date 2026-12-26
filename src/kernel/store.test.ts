@@ -10,7 +10,9 @@ import { AtomError, CHANGES_KEPT, GROUP_GRANTS_LIMIT, PAGE_LIMIT, type ErrorCode
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { ASK_AT_MOST, asModel, Kernel, STATEMENTS, type ReadTx, type WriteTx } from "./kernel";
 import { LIGHT_ATOM_SQL_PG, LIGHT_ATOM_SQL_SQLITE } from "./format14";
+import { SORTING } from "./fold";
 import { FORMAT, NEEDS, PLAN, STEPS, type Plan } from "./store";
+import { sortKey } from "../shared/sort-key";
 
 const folder = mkdtempSync(join(tmpdir(), "atom-store-"));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -479,7 +481,7 @@ describe("kernel: store", () => {
       "type_search",
     ]);
     expect(columns).toEqual(
-      ["config", "created_at", "created_by", "created_via", "doc", "id", "name", "parent_id", "path", "revision", "system", "type", "updated_at", "updated_by", "updated_via", "urn"].sort(),
+      ["config", "created_at", "created_by", "created_via", "doc", "id", "name", "parent_id", "path", "revision", "sort_key", "system", "type", "updated_at", "updated_by", "updated_via", "urn"].sort(),
     );
     expect(unlike.n).toBe(0);
     expect(astray(file)).toBe(0);
@@ -501,6 +503,7 @@ describe("kernel: store", () => {
       "atom_ix_kind",
       "atom_ix_name_row",
       "atom_ix_of_a_newer_atom",
+      "atom_ix_order",
       "atom_ix_path",
       "atom_ix_sibling",
       "atom_ix_text_row",
@@ -810,6 +813,7 @@ describe("kernel: store", () => {
     expect(indexesOf(file)).toEqual([
       "atom_ix_kind",
       "atom_ix_name_row",
+      "atom_ix_order",
       "atom_ix_path",
       "atom_ix_sibling",
       "atom_ix_text_row",
@@ -898,7 +902,7 @@ describe("kernel: store", () => {
 
     const db = new Database(file);
     const columns = (table: string) => (db.query(`select name from pragma_table_info('${table}')`).all() as { name: string }[]).map(row => row.name);
-    expect(columns("atom").slice(-2)).toEqual(["created_via", "updated_via"]);
+    expect(columns("atom").slice(-3)).toEqual(["created_via", "updated_via", "sort_key"]);
     expect(columns("change").slice(-2)).toEqual(["for_user", "allowed_by"]);
     const counted = db.query("select count(*) as atoms, (select count(*) from change) as changes from atom").get() as { atoms: number; changes: number };
     expect(counted).toEqual({ atoms: before.atoms + 1, changes: before.changes + 1 });
@@ -1171,6 +1175,263 @@ describe("kernel: store", () => {
     expect(astray(file)).toBe(0);
   });
 
+  test("#309 ST7 format 15 -> 16 upgrade fills sort_key in the same tx, keeps draft.base, adds atom_ix_order, and stops format 15", async () => {
+    const file = newFile();
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-15.sqlite", import.meta.url)), file);
+    expect(formatOf(file)).toBe(15);
+    const plan15: Plan = { format: 15, steps: Object.fromEntries(Object.entries(STEPS).filter(([k]) => Number(k) <= 15)) };
+
+    const upgraded = await Kernel.open(file, { unindexed: ["sessions", "vault", "agents", "held"] });
+    expect(upgraded.pragma("user_version")).toBe(FORMAT);
+    expect(upgraded.copy).toBe(`${file}.format-15.copy`);
+    expect(formatOf(upgraded.copy!)).toBe(15);
+    expect(await codeOf(() => Kernel.open(file, { plan: plan15 }))).toBe("store.too_new");
+
+    const owner = (await upgraded.byUrn("user/root"))!.id;
+    const notes = (await upgraded.child(null, "notes"))!;
+    const sampleMd = (await upgraded.child(notes.id, "sample.md"))!;
+    expect((await upgraded.getDraft(owner, sampleMd.id))?.base).toBe("sha256-format15-base");
+    await upgraded.close();
+
+    const db = new Database(file);
+    try {
+      const sorting = db.query("select value from store where name = 'sorting'").get() as { value: string } | null;
+      expect(sorting?.value).toBe(SORTING);
+      const ix = db.query("select 1 from sqlite_master where type = 'index' and name = 'atom_ix_order'").get();
+      expect(ix).not.toBeNull();
+      const rows = db.query("select id, name, sort_key from atom").all() as { id: string; name: string; sort_key: string }[];
+      expect(rows.length).toBeGreaterThanOrEqual(207);
+      for (const r of rows) expect(r.sort_key).toBe(sortKey(r.name));
+    } finally {
+      db.close(true);
+    }
+    expect(astray(file)).toBe(0);
+  });
+
+  test("#309 ST19 wrong SORTING mark and corrupted sort_keys are rebuilt before answering", async () => {
+    const file = newFile();
+    const k1 = await Kernel.open(file);
+    const a = await k1.create({ parent_id: null, doc: { name: "file 2", type: "atom" } });
+    const b = await k1.create({ parent_id: null, doc: { name: "file 10", type: "atom" } });
+    const c = await k1.create({ parent_id: null, doc: { name: "Café", type: "atom" } });
+    await k1.close();
+
+    const db = new Database(file);
+    db.run("update store set value = 'wrong-sorting-00' where name = 'sorting'");
+    db.run("update atom set sort_key = 'BROKEN'");
+    db.close(true);
+
+    const k2 = await Kernel.open(file);
+    await k2.close();
+
+    const check = new Database(file);
+    try {
+      expect((check.query("select value from store where name = 'sorting'").get() as { value: string }).value).toBe(SORTING);
+      const rows = check.query("select id, name, sort_key from atom").all() as { id: string; name: string; sort_key: string }[];
+      expect(rows.map(r => r.id).sort()).toEqual([a.id, b.id, c.id].sort());
+      for (const r of rows) expect(r.sort_key).toBe(sortKey(r.name));
+    } finally {
+      check.close(true);
+    }
+  });
+
+  test("#309 ST5/ST19 SIGKILL mid-fill leaves format 15 intact and reopening completes format 16", async () => {
+    const file = newFile();
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-15.sqlite", import.meta.url)), file);
+    const storeMod = Bun.fileURLToPath(new URL("./store.ts", import.meta.url));
+    const script = `
+      import { openStore, STEPS } from ${JSON.stringify(storeMod)};
+      openStore(${JSON.stringify(file)}, {
+        plan: {
+          format: 16,
+          steps: STEPS,
+          after: {
+            16: (db) => {
+              const rows = db.query("select rowid, name from atom order by rowid limit 100").all();
+              const upd = db.prepare("update atom set sort_key = ? where rowid = ?");
+              for (const r of rows) upd.run("PARTIAL", r.rowid);
+              process.kill(process.pid, "SIGKILL");
+            },
+          },
+        },
+      });
+    `;
+    const child = Bun.spawn([Bun.argv[0]!, "-e", script], { stdout: "ignore", stderr: "ignore" });
+    await child.exited;
+    expect(child.signalCode).toBe("SIGKILL");
+    expect(formatOf(file)).toBe(15);
+
+    const recovered = await Kernel.open(file, { unindexed: ["sessions", "vault", "agents", "held"] });
+    expect(recovered.pragma("user_version")).toBe(16);
+    await recovered.close();
+
+    const db = new Database(file);
+    try {
+      expect((db.query("select value from store where name = 'sorting'").get() as { value: string }).value).toBe(SORTING);
+      const rows = db.query("select name, sort_key from atom").all() as { name: string; sort_key: string }[];
+      for (const r of rows) expect(r.sort_key).toBe(sortKey(r.name));
+    } finally {
+      db.close(true);
+    }
+  });
+
+  test("#309 every write path keeps sort_key exact and no kernel read exposes sort_key", async () => {
+    const file = newFile();
+    const k = await Kernel.open(file, { unindexed: ["sessions", "vault", "agents", "held"] });
+    await loadSnapshot(asModel(k), await readSnapshot(seedFile));
+    const rootUser = (await k.byUrn("user/root"))!.id;
+    const f1 = await k.create({ parent_id: null, doc: { name: "Work", type: "atom.folder" } }, rootUser);
+    const a2 = await k.create({ parent_id: f1.id, doc: { name: "file 2", type: "atom" } }, rootUser);
+    const a10 = await k.create({ parent_id: f1.id, doc: { name: "file 10", type: "atom" } }, rootUser);
+    await k.update(a10.id, { doc: { name: "Café 10", type: "atom" } }, rootUser);
+
+    // Move to Bin + restore via insertBulkSubtree
+    const srcFolder = await k.create({ parent_id: f1.id, doc: { name: "ToBin", type: "atom.folder" } }, rootUser);
+    const srcLeaf = await k.create({ parent_id: srcFolder.id, doc: { name: "Draft 02", type: "atom" } }, rootUser);
+    const stats = (await k.subtreeBinStats(srcFolder.id, 100, 1024 * 1024))!;
+    await k.moveToBin({
+      atomId: srcFolder.id,
+      binId: "bin000000001",
+      ownerId: rootUser,
+      by: rootUser,
+      byVia: null,
+      byAllowedBy: null,
+      fromParent: f1.id,
+      name: "ToBin",
+      rootId: srcFolder.id,
+      rootType: "atom.folder",
+      at: Date.now(),
+      atoms: stats.atoms,
+      bytes: stats.bytes,
+      grants: [],
+      shareCount: 0,
+    });
+    const nowIso = new Date().toISOString();
+    await k.insertBulkSubtree({
+      rootId: "restored0001",
+      deleteBinId: "bin000000001",
+      atoms: [
+        {
+          id: "restored0001",
+          parent_id: f1.id,
+          path: `${f1.id}/restored0001`,
+          name: "Restored 2",
+          type: "atom.folder",
+          system: false,
+          doc: { name: "Restored 2", type: "atom.folder" },
+          docText: JSON.stringify({ name: "Restored 2", type: "atom.folder" }),
+          config: null,
+          configText: null,
+          urn: null,
+          revision: 1,
+          created_at: nowIso,
+          updated_at: nowIso,
+          created_by: rootUser,
+          updated_by: rootUser,
+          created_via: null,
+          updated_via: null,
+        },
+        {
+          id: "restored0002",
+          parent_id: "restored0001",
+          path: `${f1.id}/restored0001/restored0002`,
+          name: "Copied 10",
+          type: "atom",
+          system: false,
+          doc: { name: "Copied 10", type: "atom" },
+          docText: JSON.stringify({ name: "Copied 10", type: "atom" }),
+          config: null,
+          configText: null,
+          urn: null,
+          revision: 1,
+          created_at: nowIso,
+          updated_at: nowIso,
+          created_by: rootUser,
+          updated_by: rootUser,
+          created_via: null,
+          updated_via: null,
+        },
+      ],
+      grants: [],
+    });
+    expect(srcLeaf.id.length).toBeGreaterThan(0);
+
+    // Import snapshot path on a fresh empty store
+    const impFile = newFile();
+    const imp = await Kernel.open(impFile, { unindexed: ["sessions", "vault", "agents", "held"] });
+    async function* rows() {
+      yield {
+        id: "imp000000001",
+        parent_id: null,
+        path: "imp000000001",
+        name: "Imported 9",
+        type: "atom",
+        system: 0,
+        doc: JSON.stringify({ name: "Imported 9", type: "atom" }),
+        config: null,
+        urn: null,
+        revision: 1,
+        created_at: nowIso,
+        updated_at: nowIso,
+        created_by: rootUser,
+        updated_by: rootUser,
+      };
+    }
+    await imp.importSnapshot({ seed_revision: null, unindexed: [], rows: rows() });
+    await imp.close();
+
+    // Verify no kernel read exposes `sort_key`.
+    const g = await k.get(a2.id);
+    const gm = await k.getMany([a2.id, a10.id]);
+    const ch = await k.child(f1.id, "file 2");
+    const children = await k.children(f1.id);
+    const childrenAs = await k.childrenAs(rootUser, "atom.get", f1.id);
+    const childrenLight = await k.childrenAsLight(rootUser, "atom.get", f1.id);
+    const sub = await k.subtree(f1.id);
+    const urnAtom = await k.byUrn("user/root");
+    for (const obj of [g, ...gm, ch, ...children.atoms, ...childrenAs.atoms, ...childrenLight.atoms, ...sub.atoms, urnAtom]) {
+      expect(obj).not.toBeNull();
+      expect("sort_key" in obj!).toBe(false);
+    }
+    await k.close();
+
+    for (const f of [file, impFile]) {
+      const db = new Database(f);
+      try {
+        const all = db.query("select name, sort_key from atom").all() as { name: string; sort_key: string }[];
+        for (const r of all) expect(r.sort_key).toBe(sortKey(r.name));
+      } finally {
+        db.close(true);
+      }
+    }
+  });
+
+  test("#309 source guard: only the single writer method writes atom.name or atom.sort_key", () => {
+    const sqliteSrc = readFileSync(Bun.fileURLToPath(new URL("./kernel.ts", import.meta.url)), "utf8");
+    expect([...sqliteSrc.matchAll(/this\.#insert\.run\(/g)]).toHaveLength(1);
+    expect([...sqliteSrc.matchAll(/this\.#write\.run\(/g)]).toHaveLength(1);
+    expect([...sqliteSrc.matchAll(/#writeAtomRow\(/g)].length).toBeGreaterThanOrEqual(6);
+
+    const pgSrc = readFileSync(Bun.fileURLToPath(new URL("./postgres.ts", import.meta.url)), "utf8");
+    const pgInserts = [...pgSrc.matchAll(/INSERT INTO atom\s*\(/gi)];
+    expect(pgInserts).toHaveLength(3); // all 3 live inside #writeAtomPg
+    const writerStart = pgSrc.indexOf("async #writeAtomPg(");
+    const writerEnd = pgSrc.indexOf("async #settleSortingPg(", writerStart);
+    expect(writerStart).toBeGreaterThan(-1);
+    expect(writerEnd).toBeGreaterThan(writerStart);
+    for (const m of pgInserts) {
+      expect(m.index!).toBeGreaterThan(writerStart);
+      expect(m.index!).toBeLessThan(writerEnd);
+    }
+    const bfStart = pgSrc.indexOf("export async function backfillSortKeysPg(");
+    const bfEnd = pgSrc.indexOf("function waitOfPg(", bfStart);
+    const pgUpdates = [...pgSrc.matchAll(/UPDATE atom(?:\s+AS\s+\w+)?\s+SET\s+(?:name|sort_key)\s*=/gi)];
+    expect(pgUpdates).toHaveLength(2); // #writeAtomPg + backfillSortKeysPg
+    expect(
+      pgUpdates.every(m => (m.index! > writerStart && m.index! < writerEnd) || (m.index! > bfStart && m.index! < bfEnd)),
+    ).toBe(true);
+  });
+
   test("#297 childrenAsLight SQL statements never select doc or config", () => {
     for (const sql of [LIGHT_ATOM_SQL_SQLITE, LIGHT_ATOM_SQL_PG]) {
       const selectClause = sql.toLowerCase().split("from")[0]!;
@@ -1200,6 +1461,7 @@ describe("kernel: store", () => {
       13: "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
       14: "0279d0e6373de9dbfacb2d98f1166a2bd470a7c44fe151367abc41ba046a6acd",
       15: "971d224907c5f3a02c1efad6895f4476c601ef3b490c40c329ceba1f8dc00d74",
+      16: "289a8021eab9de4ca661a89be9e7e6a6166c86601f9ba8aae359d5683b0bf3b1",
     };
     const now = Object.fromEntries(Object.entries(STEPS).map(([format, steps]) => [format, createHash("sha256").update(JSON.stringify(steps)).digest("hex")]));
     expect(now).toEqual(onMain);
@@ -1693,7 +1955,7 @@ describe("kernel: store", () => {
     await again.close();
     // it is kept in the table of what the store knows of itself, beside the key of its marks
     const db = new Database(file);
-    expect((db.query("select name from store order by name").all() as { name: string }[]).map(row => row.name)).toEqual(["key_fingerprint", "mark_key", "name_index"]);
+    expect((db.query("select name from store order by name").all() as { name: string }[]).map(row => row.name)).toEqual(["key_fingerprint", "mark_key", "name_index", "sorting"]);
     db.close(true);
   });
 
