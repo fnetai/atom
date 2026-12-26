@@ -1,6 +1,6 @@
 // FL15, UX2, UX3, UX4, UX5, UX19, SH8: shared theme and responsive layout styles for built-in
-// `@avioos/editor`. System fonts only (zero remote fetches), `rem` typography (`17px` phone,
-// `15px` desktop, `>= 13px` min), `44x44` touch targets (`32px` on fine pointers),
+// `@avioos/editor`. System fonts only (zero remote fetches), `rem` typography (`17px` coarse/touch pointer,
+// `15px` fine pointer with hover, `>= 13px` min), `44x44` touch targets (`32px` on fine pointers),
 // `safe-area-inset-bottom`, WCAG AA contrast in light and dark modes, and `prefers-reduced-motion`.
 
 export const BASE_CSS = `
