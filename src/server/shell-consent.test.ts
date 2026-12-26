@@ -1434,4 +1434,119 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
     }
   }, 60_000);
+
+  test("Chrome: UX11 deferred walk skips hidden views, fills Explorer after unshown openIn, and replaced openIn never traps Loading", async () => {
+    const typesRoot = (await atom!.kernel.byUrn("types"))!.id;
+    expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRoot, doc: { name: "cs.defer", type: "atom.type" } })).status).toBe(201);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "DeferWalk", type: "atom.folder" } })).body.id as Id;
+    const note = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "note.md", type: "atom.file.markdown", text: "# Hello" } })).body.id as Id;
+    const unconDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "aa-uncon", type: "cs.defer" } })).body.id as Id;
+    const otherDoc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "bb-other", type: "atom.file.markdown", text: "other" } })).body.id as Id;
+    const extMdApp = await publishOutsideApp("@cs", "col-defer-app", "1.0.0", ["atom.get"], ["atom.get"], ["atom.file.markdown"]);
+    const unconApp = await publishOutsideApp("@cs", "replaced-open-app", "1.0.0", ["atom.get"], ["atom.get"], ["cs.defer"]);
+    const builtinMd = ((await adminAsk("GET", "/api/v1/apps")).body.apps as Array<{ id: Id; builtin?: boolean; opens: string[] }>).find(
+      a => a.builtin === true && a.opens.includes("atom.file.markdown"),
+    )!;
+    const p6 = await openChrome(chrome!);
+    try {
+      await p6.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p6, ADMIN);
+
+      // 1. Columns -> Open with outside app (held) -> Explorer -> Columns before answer:
+      //    no hidden built-in editor opens behind Columns when openIn settles as "asked".
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "columns", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await p6.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.col-row[data-col-id="${note}"]'))`), Boolean, 5000, "note.md in Columns");
+      await p6.evaluate(`(() => {
+        window.__origDeferFetch = window.fetch.bind(window);
+        window.__extOpenStarted = false;
+        window.__releaseExtOpen = () => {};
+        window.__builtinOpenCalls = 0;
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (init?.method === "POST" && url.includes("/api/v1/apps/${builtinMd.id}/open")) {
+            window.__builtinOpenCalls++;
+          }
+          if (init?.method === "POST" && url.includes("/api/v1/apps/${extMdApp}/open")) {
+            window.__extOpenStarted = true;
+            const held = new Promise(resolve => { window.__releaseExtOpen = resolve; });
+            const res = await window.__origDeferFetch(input, init);
+            await held;
+            return res;
+          }
+          return window.__origDeferFetch(input, init);
+        };
+      })()`);
+      await p6.evaluate(`document.querySelector('.col-row[data-col-id="${note}"]')?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`[...document.querySelectorAll('.inspector button')].some(b => b.textContent?.includes("Open with"))`), Boolean, 5000, "Open with button in Columns inspector");
+      await p6.evaluate(`[...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open with"))?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`[...document.querySelectorAll('.sheet .row')].some(r => r.textContent?.includes("Col defer app"))`), Boolean, 4000, "Col defer app in sheet");
+      await p6.evaluate(`[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Col defer app"))?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`window.__extOpenStarted === true`), Boolean, 5000, "ext /open started");
+      await p6.evaluate(`document.querySelector('.view-switch-btn[data-view="explorer"]')?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.atoms-explorer'))`), Boolean, 4000, "switched to Explorer");
+      await p6.evaluate(`document.querySelector('.view-switch-btn[data-view="columns"]')?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.atoms-columns'))`), Boolean, 4000, "switched back to Columns");
+      await p6.evaluate(`window.__releaseExtOpen()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 5000, "consent sheet opened in Columns");
+      // timer-wait: confirm no deferred walk opened a hidden built-in editor frame behind Columns
+      await Bun.sleep(200);
+      expect(await p6.evaluate<{ builtinCalls: number; frames: number }>(`({ builtinCalls: window.__builtinOpenCalls, frames: document.querySelectorAll('iframe.app-frame').length })`)).toEqual({ builtinCalls: 0, frames: 0 });
+      await p6.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow")?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`!document.querySelector('dialog[open] .consent-title')`), Boolean, 4000, "consent closed in Columns");
+
+      // 2. Columns -> Open with outside app (held) -> stay in Explorer -> Don't allow:
+      //    the deferred walk runs and fills Explorer with note.md.
+      await p6.evaluate(`window.__extOpenStarted = false; window.__builtinOpenCalls = 0;`);
+      await p6.evaluate(`[...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open with"))?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`[...document.querySelectorAll('.sheet .row')].some(r => r.textContent?.includes("Col defer app"))`), Boolean, 4000, "Col defer app in sheet again");
+      await p6.evaluate(`[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Col defer app"))?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`window.__extOpenStarted === true`), Boolean, 5000, "second ext /open started");
+      await p6.evaluate(`document.querySelector('.view-switch-btn[data-view="explorer"]')?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.atoms-explorer'))`), Boolean, 4000, "stayed in Explorer");
+      // timer-wait: ensure Explorer's mount effect runs while ext /open is still held (so the walk is deferred)
+      await Bun.sleep(120);
+      expect(await p6.evaluate<number>(`window.__builtinOpenCalls`)).toBe(0);
+      await p6.evaluate(`window.__releaseExtOpen()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('dialog[open] .consent-title'))`), Boolean, 5000, "consent sheet opened over Explorer");
+      await p6.evaluate(`[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow")?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`window.__builtinOpenCalls >= 1 && Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 5000, "deferred walk filled Explorer with note.md");
+      expect(await p6.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`)).toBe(true);
+
+      // 3. Explorer: press Open (held with no answer) -> click another file -> click first file again:
+      //    must show the unconsented prompt immediately, never trapped on Loading.
+      await p6.evaluate(`if (window.__origDeferFetch) window.fetch = window.__origDeferFetch;`);
+      await p6.evaluate(`document.querySelector('[data-tree-id="${unconDoc}"]')?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "aa-uncon notice visible");
+      await p6.evaluate(`(() => {
+        window.__origRepFetch = window.fetch.bind(window);
+        window.__releaseStuckOpen = () => {};
+        window.__stuckCount = 0;
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (init?.method === "POST" && url.includes("/api/v1/apps/${unconApp}/open")) {
+            window.__stuckCount++;
+            if (window.__stuckCount === 1) {
+              const held = new Promise(resolve => { window.__releaseStuckOpen = resolve; });
+              const res = await window.__origRepFetch(input, init);
+              await held;
+              return res;
+            }
+          }
+          return window.__origRepFetch(input, init);
+        };
+      })()`);
+      await p6.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`window.__stuckCount === 1`), Boolean, 4000, "first open held");
+      await p6.evaluate(`document.querySelector('[data-tree-id="${otherDoc}"]')?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.explorer-title')?.textContent?.includes("bb-other"))`), Boolean, 4000, "switched to bb-other");
+      await p6.evaluate(`document.querySelector('[data-tree-id="${unconDoc}"]')?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 3000, "aa-uncon prompt shown while old open still held");
+      expect(await p6.evaluate<boolean>(`!document.querySelector('.explorer-body .waiting')`)).toBe(true);
+      await p6.evaluate(`window.__releaseStuckOpen()`);
+    } finally {
+      await p6.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
 });

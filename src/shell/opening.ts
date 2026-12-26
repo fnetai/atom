@@ -22,7 +22,7 @@ let activeOpenInSeq = 0;
 
 /** True while an explicit `openIn` request is currently in flight for `atomId`. */
 export function isOpenInActive(atomId: string): boolean {
-  return activeOpenInAtomId === atomId;
+  return activeOpenInAtomId === atomId && activeOpenInSeq === openSeq;
 }
 const KEEP_WAIT_MS = 3_000;
 interface PendingKeep {

@@ -1427,6 +1427,7 @@ atomsStoreHooks.onOpenInSettled = (atomId, didOpen) => {
   if (held === null || held.atom.id !== atomId) return;
   deferredWalkAtom = null;
   if (didOpen || chosenId.value !== atomId) return;
+  if (!atomsOpen.value && !(atomsWide.value && atomsView.value === "explorer")) return;
   const cur = contentState.value;
   const showingAtom =
     (cur.kind === "app" && cur.atomId === atomId) ||
