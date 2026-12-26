@@ -412,16 +412,19 @@ export interface Plan {
  * immediate write transaction.
  */
 export function backfillSortKeysSqlite(db: Database, batchSize = 2_000): void {
-  const read = db.prepare<{ rowid: number; name: string }, [number, number]>(
-    "select rowid, name from atom where rowid > ?1 order by rowid limit ?2",
+  const read = db.prepare<{ rowid: number; name: string; sort_key: string | null }, [number, number]>(
+    "select rowid, name, sort_key from atom where rowid > ?1 order by rowid limit ?2",
   );
-  const write = db.prepare<unknown, [string, number]>("update atom set sort_key = ?1 where rowid = ?2");
+  const write = db.prepare<unknown, [string, number]>(
+    "update atom set sort_key = ?1 where rowid = ?2 and sort_key is not ?1",
+  );
   let lastRowid = 0;
   for (;;) {
     const batch = read.all(lastRowid, batchSize);
     if (batch.length === 0) break;
     for (const row of batch) {
-      write.run(sortKey(row.name), row.rowid);
+      const key = sortKey(row.name);
+      if (key !== row.sort_key) write.run(key, row.rowid);
       lastRowid = row.rowid;
     }
     if (batch.length < batchSize) break;

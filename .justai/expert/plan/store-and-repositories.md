@@ -89,7 +89,7 @@ dependencies are asked about too. Rule ids here are `PK*` and are proposals unti
 chapter takes them.
 
 **A word first.** In Atom's documents "the store" already names where atoms are kept (SQLite or
-PostgreSQL, `the-store-and-its-upgrades.md`, ST1 to ST18). So this chapter says **package store**
+PostgreSQL, `the-store-and-its-upgrades.md`, ST1 to ST19). So this chapter says **package store**
 for what people see as "Store", and "the store" keeps its old meaning. The shell may simply say
 "Store".
 

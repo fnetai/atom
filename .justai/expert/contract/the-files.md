@@ -307,7 +307,7 @@ One tree in Atoms (system roots hidden by default; ⌘⇧. reveals them):
 - `the-api.md`: W1 to W23, especially W2, W3, W8, W9, W11, W13, W14, W17
 - `the-types.md`: T1 to T15, type inheritance and Atom-owned types
 - `the-search.md`: SR1 to SR12, `search: true` word indexing and W3/W14 safety
-- `the-store-and-its-upgrades.md`: ST1 to ST18, store formats 12 to 15, backups, and older-Atom refusal
+- `the-store-and-its-upgrades.md`: ST1 to ST19, store formats 12 to 15, backups, and older-Atom refusal
 - `the-shell-and-its-apps.md`: SH1 to SH21, sandboxed app frames, tokens, consent, and one-program build
 - `the-shell-for-people.md` & `the-shell-screens.md`: UX1 to UX22, SC1 to SC13
 - `the-mcp-server.md`: MC1 to MC12, Streamable HTTP `/mcp`, `MC8` bans, `MC9` framing, `MC10` bounds

@@ -18,6 +18,7 @@ import { asModel, Kernel, SqliteKernel } from "./kernel";
 import { SORTING } from "./fold";
 import { sortKey } from "../shared/sort-key";
 import { parsePostgresUrl } from "./pg-url";
+import { backfillSortKeysPg } from "./postgres";
 import { FORMAT } from "./store";
 
 const seedFile = Bun.fileURLToPath(new URL("../../seed/system.yaml", import.meta.url));
@@ -312,9 +313,11 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
+        await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
         await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
-        await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via");
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN created_via, DROP COLUMN updated_via, DROP COLUMN sort_key");
         await raw.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
+        await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
         await raw.close();
       }
@@ -378,9 +381,11 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       const stray = new SQL(parsePostgresUrl(url));
       try {
         await stray`UPDATE store SET value = ${String(oldFormat)} WHERE name = 'format'`;
+        await stray.unsafe("DROP INDEX IF EXISTS atom_ix_order");
         await stray.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
-        await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via");
+        await stray.unsafe("ALTER TABLE atom DROP COLUMN updated_via, DROP COLUMN sort_key");
         await stray.unsafe("ALTER TABLE change DROP COLUMN for_user, DROP COLUMN allowed_by");
+        await stray.unsafe("DELETE FROM store WHERE name = 'sorting'");
         expect(await catchCode(() => Kernel.open(url, { upgradeCopy: oldFormat }))).toBe("store.failed");
         const [left] = await stray<{ value: string }[]>`SELECT value FROM store WHERE name = 'format'`;
         expect(left!.value).toBe(String(oldFormat));
@@ -401,7 +406,10 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`UPDATE store SET value = '10' WHERE name = 'format'`;
+        await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
         await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin, agent_trail, agent_reads");
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key");
+        await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
         await raw.close();
       }
@@ -1358,7 +1366,10 @@ try {
       const raw = new SQL(parsePostgresUrl(url));
       try {
         await raw`UPDATE store SET value = '13' WHERE name = 'format'`;
+        await raw.unsafe("DROP INDEX IF EXISTS atom_ix_order");
         await raw.unsafe("DROP TABLE IF EXISTS draft, opened, bin_grant, bin_atom, bin");
+        await raw.unsafe("ALTER TABLE atom DROP COLUMN sort_key");
+        await raw.unsafe("DELETE FROM store WHERE name = 'sorting'");
       } finally {
         await raw.close();
       }
@@ -1611,6 +1622,9 @@ try {
 
       const raw = new SQL(parsePostgresUrl(url));
       try {
+        await raw`DROP INDEX IF EXISTS atom_ix_order`;
+        await raw`ALTER TABLE atom DROP COLUMN sort_key`;
+        await raw`DELETE FROM store WHERE name = 'sorting'`;
         await raw`ALTER TABLE draft DROP COLUMN base`;
         await raw`UPDATE store SET value = '14' WHERE name = 'format'`;
         await raw`
@@ -1634,8 +1648,9 @@ try {
         await upgraded.close();
       }
     });
+  });
 
-    // 8) Format 15 -> 16 PG upgrade backfills sort_key, sets NOT NULL, adds atom_ix_order, and rebuilds on wrong SORTING.
+  test("#309 Format 15 -> 16 PG upgrade: sort_key NOT NULL, atom_ix_order SQL, batchSize 50, write paths, and two-kernel stale SORTING", async () => {
     await withFreshDb(async url => {
       const initK = await Kernel.open(url);
       await loadSnapshot(asModel(initK), await readSnapshot(seedFile));
@@ -1657,9 +1672,58 @@ try {
 
       expect(await catchCode(() => Kernel.open(url))).toBe("store.failed");
       const upgraded = await Kernel.open(url, { upgradeCopy: 15 });
+      const checkAll = async (label: string) => {
+        const db = new SQL(parsePostgresUrl(url));
+        try {
+          const rows = await db<{ id: string; name: string; sort_key: string }[]>`SELECT id, name, sort_key FROM atom`;
+          expect(rows.length, label).toBeGreaterThan(50);
+          for (const r of rows) expect(r.sort_key, `${label}: ${r.name}`).toBe(sortKey(r.name));
+        } finally {
+          await db.close();
+        }
+      };
+
       try {
         expect("sort_key" in (await upgraded.get(f2.id))!).toBe(false);
         expect("sort_key" in (await upgraded.get(f10.id))!).toBe(false);
+        // Exercise create, rename (update), move, and bulk insert, checking whole table after each.
+        const dest = await upgraded.create({ parent_id: rootDir.id, doc: { name: "dest 1", type: "atom.folder" } }, rootUser.id);
+        await checkAll("after create");
+        await upgraded.update(f2.id, { doc: { name: "file 02", type: "atom" } }, rootUser.id);
+        await checkAll("after rename");
+        await upgraded.move(f10.id, dest.id, rootUser.id);
+        await checkAll("after move");
+        const bulkId = "bulk-309-pg-0001";
+        await upgraded.transaction(tx =>
+          tx.insertBulkSubtree({
+            rootId: bulkId,
+            atoms: [
+              {
+                id: bulkId,
+                parent_id: dest.id,
+                path: `${dest.path}${bulkId}/`,
+                name: "Bulk 2",
+                type: "atom",
+                system: false,
+                doc: { name: "Bulk 2", type: "atom" },
+                docText: JSON.stringify({ name: "Bulk 2", type: "atom" }),
+                config: null,
+                configText: null,
+                urn: null,
+                revision: 1,
+                created_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+                created_by: rootUser.id,
+                updated_by: rootUser.id,
+                created_via: null,
+                updated_via: null,
+              },
+            ],
+            grants: [],
+            by: rootUser.id,
+          }),
+        );
+        await checkAll("after bulk insert");
       } finally {
         await upgraded.close();
       }
@@ -1668,8 +1732,30 @@ try {
       try {
         const [sortingRow] = await check<{ value: string }[]>`SELECT value FROM store WHERE name = 'sorting'`;
         expect(sortingRow?.value).toBe(SORTING);
-        const rows = await check<{ name: string; sort_key: string }[]>`SELECT name, sort_key FROM atom`;
-        for (const r of rows) expect(r.sort_key).toBe(sortKey(r.name));
+        const [ix] = await check<{ indexdef: string }[]>`
+          SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'atom' AND indexname = 'atom_ix_order'
+        `;
+        expect(ix?.indexdef).toMatch(
+          /^CREATE INDEX atom_ix_order ON \w+\.atom USING btree \(\(COALESCE\(parent_id, ''::text\) COLLATE "C"\), \(?sort_key COLLATE "C"\)?, \(?name COLLATE "C"\)?\)$/,
+        );
+
+        // Multi-batch backfill (batchSize = 50) + unchanged-row skip (IS DISTINCT FROM).
+        await check`UPDATE store SET value = 'wrong-sorting-00' WHERE name = 'sorting'`;
+        await check`UPDATE atom SET sort_key = 'BROKEN'`;
+        await check.begin(async pgTx => {
+          await backfillSortKeysPg(pgTx, 50);
+        });
+        const fixedRows = await check<{ id: string; name: string; sort_key: string; xmin: string }[]>`
+          SELECT id, name, sort_key, xmin::text AS xmin FROM atom ORDER BY id
+        `;
+        expect(fixedRows.length).toBeGreaterThan(50);
+        for (const r of fixedRows) expect(r.sort_key).toBe(sortKey(r.name));
+        await check.begin(async pgTx => {
+          await backfillSortKeysPg(pgTx, 50);
+        });
+        const afterNoop = await check<{ id: string; xmin: string }[]>`SELECT id, xmin::text AS xmin FROM atom ORDER BY id`;
+        expect(afterNoop.map(r => r.xmin)).toEqual(fixedRows.map(r => r.xmin));
+
         // Corrupt SORTING + keys and verify reopen repairs both.
         await check`UPDATE store SET value = 'wrong-sorting-00' WHERE name = 'sorting'`;
         await check`UPDATE atom SET sort_key = 'BROKEN'`;
@@ -1679,15 +1765,38 @@ try {
 
       const rebuilt = await Kernel.open(url);
       await rebuilt.close();
-      const check2 = new SQL(parsePostgresUrl(url));
+      await checkAll("after reopen rebuild");
+
+      // Two-kernel stale SORTING write clears mark without refusing, then next open rebuilds.
+      const kA = await Kernel.open(url);
+      const kB = await Kernel.open(url);
       try {
-        const [sortingRow] = await check2<{ value: string }[]>`SELECT value FROM store WHERE name = 'sorting'`;
-        expect(sortingRow?.value).toBe(SORTING);
-        const rows = await check2<{ name: string; sort_key: string }[]>`SELECT name, sort_key FROM atom`;
-        for (const r of rows) expect(r.sort_key).toBe(sortKey(r.name));
+        const raw2 = new SQL(parsePostgresUrl(url));
+        try {
+          await raw2`UPDATE store SET value = 'other-sorting-00' WHERE name = 'sorting'`;
+          await raw2`UPDATE atom SET sort_key = 'OTHER_KEY'`;
+        } finally {
+          await raw2.close();
+        }
+        const added = await kA.create({ parent_id: rootDir.id, doc: { name: "stale write 2", type: "atom" } }, rootUser.id);
+        const mid = new SQL(parsePostgresUrl(url));
+        try {
+          const [mark] = await mid<{ value: string }[]>`SELECT value FROM store WHERE name = 'sorting'`;
+          expect(mark).toBeUndefined();
+          const [addedRow] = await mid<{ name: string; sort_key: string }[]>`SELECT name, sort_key FROM atom WHERE id = ${added.id}`;
+          expect(addedRow!.sort_key).toBe(sortKey(addedRow!.name));
+          const [oldRow] = await mid<{ sort_key: string }[]>`SELECT sort_key FROM atom WHERE id = ${f2.id}`;
+          expect(oldRow!.sort_key).toBe("OTHER_KEY");
+        } finally {
+          await mid.close();
+        }
       } finally {
-        await check2.close();
+        await kB.close();
+        await kA.close();
       }
+      const kC = await Kernel.open(url);
+      await kC.close();
+      await checkAll("after two-kernel reopen");
     });
   });
 });

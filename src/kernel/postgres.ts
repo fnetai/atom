@@ -548,6 +548,8 @@ interface PgWriteState {
   listedFolders: readonly string[] | null;
   /** Freshly created atoms in this tx (avoids re-SELECTing atom + deleting non-existent `atom_text`). */
   freshCreated: Map<Id, { type: string; doc: string; indexed: boolean }>;
+  /** ST19: whether this write tx has already checked `store['sorting']` against `SORTING`. */
+  sortingChecked: boolean;
 }
 
 interface PgTxContext {
@@ -732,7 +734,7 @@ export async function backfillSortKeysPg(pg: TransactionSQL, batchSize = 2_000):
       UPDATE atom AS a
       SET sort_key = v.sort_key
       FROM UNNEST(${pg.array(ids, "TEXT")}::text[], ${pg.array(keys, "TEXT")}::text[]) AS v(id, sort_key)
-      WHERE a.id = v.id
+      WHERE a.id = v.id AND a.sort_key IS DISTINCT FROM v.sort_key
     `;
     lastId = batch[batch.length - 1]!.id;
     if (batch.length < batchSize) break;
@@ -1815,7 +1817,7 @@ export class PostgresKernel implements Kernel {
         if (batch.length === 0) return;
         const rows = batch.splice(0, batch.length);
         try {
-          await this.#writeAtomPg(pg, { kind: "insertMany", rows });
+          await this.#writeAtomPg(pg, ctx.writeState!, { kind: "insertMany", rows });
         } catch (error) {
           throw nameOf(error);
         }
@@ -1993,6 +1995,7 @@ export class PostgresKernel implements Kernel {
     const savedTextSeqDirty = ws.textSeqDirty;
     const savedListedFolders = ws.listedFolders;
     const savedFreshCreated = new Map(ws.freshCreated);
+    const savedSortingChecked = ws.sortingChecked;
     try {
       return await pg.savepoint(async sp => {
         try {
@@ -2012,6 +2015,7 @@ export class PostgresKernel implements Kernel {
       ws.textSeqDirty = savedTextSeqDirty;
       ws.listedFolders = savedListedFolders;
       ws.freshCreated = savedFreshCreated;
+      ws.sortingChecked = savedSortingChecked;
       throw nameOf(error);
     }
   }
@@ -2148,6 +2152,7 @@ export class PostgresKernel implements Kernel {
       let savedTextSeqDirty = false;
       let savedListedFolders: readonly string[] | null = null;
       let savedFreshCreated: Map<Id, { type: string; doc: string; indexed: boolean }> | null = null;
+      let savedSortingChecked = false;
       try {
         if (this.#closed) throw new AtomError("store.closed");
         if (!this.#isCtxActive(outer)) throw new AtomError("input.invalid", "transaction has ended");
@@ -2162,6 +2167,7 @@ export class PostgresKernel implements Kernel {
         savedTextSeqDirty = ws.textSeqDirty;
         savedListedFolders = ws.listedFolders;
         savedFreshCreated = new Map(ws.freshCreated);
+        savedSortingChecked = ws.sortingChecked;
         savedCaptured = true;
 
         let caught: unknown;
@@ -2207,6 +2213,7 @@ export class PostgresKernel implements Kernel {
             ws.textSeqDirty = savedTextSeqDirty;
             ws.listedFolders = savedListedFolders;
             if (savedFreshCreated !== null) ws.freshCreated = savedFreshCreated;
+            ws.sortingChecked = savedSortingChecked;
           }
           if (hasCaught) throw caught;
           throw nameOf(error);
@@ -2232,6 +2239,7 @@ export class PostgresKernel implements Kernel {
       textSeqDirty: false,
       listedFolders: null,
       freshCreated: new Map(),
+      sortingChecked: false,
     };
     let committed = false;
     try {
@@ -2657,7 +2665,7 @@ export class PostgresKernel implements Kernel {
       const kWords = keys.map(x => x[0]);
       const kKeys = keys.map(x => x[1]);
       // Single-RTT atomic writable CTE: atom + name_key + name_del + name_text + change.
-      await this.#writeAtomPg(pg, {
+      await this.#writeAtomPg(pg, ws, {
         kind: "insertWithChange",
         row,
         changeNum,
@@ -2669,7 +2677,7 @@ export class PostgresKernel implements Kernel {
         if (typeDefFound) ws.bodyOps.push(id);
       }
     } else {
-      await this.#writeAtomPg(pg, {
+      await this.#writeAtomPg(pg, ws, {
         kind: "insertWithChange",
         row,
         changeNum,
@@ -2801,7 +2809,7 @@ export class PostgresKernel implements Kernel {
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       await this.#unindexBelowPg(pg, ws, row.path, under, over);
-      await this.#writeAtomPg(pg, { kind: "update", row: updated });
+      await this.#writeAtomPg(pg, ws, { kind: "update", row: updated });
       const subRows = await pg<{ id: string; path: string; name: string; urn: string | null }[]>`
         SELECT id, path, name, urn FROM atom WHERE path = ${row.path} OR (path > ${under} AND path < ${over})
       `;
@@ -2809,7 +2817,7 @@ export class PostgresKernel implements Kernel {
         if (await this.#indexedPg(pg, atom.path, atom.urn)) await this.#indexPg(pg, ws, atom.id, atom.name);
       }
     } else {
-      await this.#writeAtomPg(pg, { kind: "update", row: updated });
+      await this.#writeAtomPg(pg, ws, { kind: "update", row: updated });
       const isIndexed = await this.#indexedPg(pg, row.path, urn, ws);
       if (wasIndexed && (!isIndexed || renamed)) await this.#unindexNamePg(pg, ws, id, row.name);
       if (isIndexed && (!wasIndexed || renamed)) await this.#indexNamePg(pg, ws, id, updated.name);
@@ -4156,7 +4164,7 @@ export class PostgresKernel implements Kernel {
     const ATOM_BATCH = 250;
     for (let i = 0; i < rowsToInsert.length; i += ATOM_BATCH) {
       const slice = rowsToInsert.slice(i, i + ATOM_BATCH);
-      await this.#writeAtomPg(pg, { kind: "insertMany", rows: slice });
+      await this.#writeAtomPg(pg, ws, { kind: "insertMany", rows: slice });
     }
 
     // Batch-index every indexed row into `name_key`, `name_del`, and queue `name_text` + `atom_text` flush.
@@ -5858,10 +5866,13 @@ export class PostgresKernel implements Kernel {
 
   /**
    * ST19, H14 (#309): single writer for `atom.name` and `atom.sort_key` across create, update,
-   * Bin restore/undo, copy, snapshot import, and seed loading on PostgreSQL.
+   * Bin restore/undo, copy, snapshot import, and seed loading on PostgreSQL. Checks
+   * `store['sorting']` once per write transaction and deletes it in the same transaction when
+   * written by a different `SORTING`.
    */
   async #writeAtomPg(
     pg: TransactionSQL,
+    ws: PgWriteState,
     op:
       | { kind: "insertMany"; rows: readonly (Row | ExportRow)[] }
       | {
@@ -5882,6 +5893,9 @@ export class PostgresKernel implements Kernel {
       | { kind: "update"; row: Row },
   ): Promise<void> {
     if (op.kind === "insertMany") {
+      if (!ws.sortingChecked) {
+        await pg`DELETE FROM store WHERE name = 'sorting' AND value <> ${SORTING}`;
+      }
       const rows = op.rows;
       await pg`
         INSERT INTO atom (
@@ -5908,9 +5922,13 @@ export class PostgresKernel implements Kernel {
           ${pg.array(rows.map(r => r.updated_via ?? null), "TEXT")}::text[]
         )
       `;
+      ws.sortingChecked = true;
       return;
     }
     if (op.kind === "update") {
+      if (!ws.sortingChecked) {
+        await pg`DELETE FROM store WHERE name = 'sorting' AND value <> ${SORTING}`;
+      }
       const r = op.row;
       await pg`
         UPDATE atom
@@ -5919,13 +5937,18 @@ export class PostgresKernel implements Kernel {
             revision = ${r.revision}, updated_at = ${r.updated_at}, updated_by = ${r.updated_by}, updated_via = ${r.updated_via ?? null}
         WHERE id = ${r.id}
       `;
+      ws.sortingChecked = true;
       return;
     }
     const { row, changeNum, maker, indexData } = op;
     const key = sortKey(row.name);
+    const checkSorting = !ws.sortingChecked;
     if (indexData !== undefined) {
       await pg`
         WITH
+          del_sorting AS (
+            DELETE FROM store WHERE name = 'sorting' AND value <> ${SORTING} AND ${checkSorting}
+          ),
           ins_atom AS (
             INSERT INTO atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
             VALUES (
@@ -5964,14 +5987,18 @@ export class PostgresKernel implements Kernel {
       `;
     } else {
       await pg`
-        WITH ins_atom AS (
-          INSERT INTO atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
-          VALUES (
-            ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${key}, ${row.type}, ${row.system},
-            ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
-            ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}
+        WITH
+          del_sorting AS (
+            DELETE FROM store WHERE name = 'sorting' AND value <> ${SORTING} AND ${checkSorting}
+          ),
+          ins_atom AS (
+            INSERT INTO atom (id, parent_id, path, name, sort_key, type, system, doc, config, urn, revision, created_at, updated_at, created_by, updated_by, created_via, updated_via)
+            VALUES (
+              ${row.id}, ${row.parent_id}, ${row.path}, ${row.name}, ${key}, ${row.type}, ${row.system},
+              ${row.doc}, ${row.config}, ${row.urn}, ${row.revision},
+              ${row.created_at}, ${row.updated_at}, ${row.created_by}, ${row.updated_by}, ${row.created_via ?? null}, ${row.updated_via ?? null}
+            )
           )
-        )
         INSERT INTO change (
           number, kind, id, parent_id, path, name, type, revision, at, by, from_parent, from_path, was_name, was_type, atoms, for_user, allowed_by
         ) VALUES (
@@ -5980,10 +6007,11 @@ export class PostgresKernel implements Kernel {
         )
       `;
     }
+    ws.sortingChecked = true;
   }
 
   /**
-   * ST19, CL5 (#309): ensures every `atom.sort_key` matches the current Bun/Unicode `SORTING`
+   * ST19 (#309): ensures every `atom.sort_key` matches the current Bun/Unicode `SORTING`
    * fingerprint before anything is answered, serialized under `UPGRADE_LOCK_KEY` -> `STORE_WRITE_LOCK`.
    */
   async #settleSortingPg(): Promise<void> {

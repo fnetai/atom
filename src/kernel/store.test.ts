@@ -11,7 +11,7 @@ import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { ASK_AT_MOST, asModel, Kernel, STATEMENTS, type ReadTx, type WriteTx } from "./kernel";
 import { LIGHT_ATOM_SQL_PG, LIGHT_ATOM_SQL_SQLITE } from "./format14";
 import { SORTING } from "./fold";
-import { FORMAT, NEEDS, PLAN, STEPS, type Plan } from "./store";
+import { backfillSortKeysSqlite, FORMAT, NEEDS, openStore, PLAN, STEPS, type Plan } from "./store";
 import { sortKey } from "../shared/sort-key";
 
 const folder = mkdtempSync(join(tmpdir(), "atom-store-"));
@@ -1197,8 +1197,8 @@ describe("kernel: store", () => {
     try {
       const sorting = db.query("select value from store where name = 'sorting'").get() as { value: string } | null;
       expect(sorting?.value).toBe(SORTING);
-      const ix = db.query("select 1 from sqlite_master where type = 'index' and name = 'atom_ix_order'").get();
-      expect(ix).not.toBeNull();
+      const ix = db.query("select sql from sqlite_master where type = 'index' and name = 'atom_ix_order'").get() as { sql: string } | null;
+      expect(ix?.sql).toBe("CREATE INDEX atom_ix_order on atom (coalesce(parent_id, ''), sort_key, name)");
       const rows = db.query("select id, name, sort_key from atom").all() as { id: string; name: string; sort_key: string }[];
       expect(rows.length).toBeGreaterThanOrEqual(207);
       for (const r of rows) expect(r.sort_key).toBe(sortKey(r.name));
@@ -1206,6 +1206,84 @@ describe("kernel: store", () => {
       db.close(true);
     }
     expect(astray(file)).toBe(0);
+  });
+
+  test("#309 PLAN.after[16] fills sort_key before #settleSorting runs, backfill batches at 50 and skips unchanged rows", () => {
+    const file = newFile();
+    copyFileSync(Bun.fileURLToPath(new URL("./fixtures/format-15.sqlite", import.meta.url)), file);
+    const { db, copy } = openStore(file);
+    try {
+      expect(copy).toBe(`${file}.format-15.copy`);
+      expect((db.query("select value from store where name = 'sorting'").get() as { value: string } | null)?.value).toBe(SORTING);
+      const rows = db.query("select id, name, sort_key from atom").all() as { id: string; name: string; sort_key: string }[];
+      expect(rows.length).toBeGreaterThanOrEqual(207);
+      for (const r of rows) expect(r.sort_key).toBe(sortKey(r.name));
+
+      // Multi-batch backfill (207 rows at batchSize = 50 -> 5 batches).
+      db.run("update atom set sort_key = 'BROKEN'");
+      db.run("update store set value = 'old-sorting-0000' where name = 'sorting'");
+      const beforeAll = (db.query("select total_changes() as n").get() as { n: number }).n;
+      backfillSortKeysSqlite(db, 50);
+      const afterAll = (db.query("select total_changes() as n").get() as { n: number }).n;
+      expect(afterAll - beforeAll).toBe(rows.length + 1); // every atom row + store['sorting']
+      const fixed = db.query("select name, sort_key from atom").all() as { name: string; sort_key: string }[];
+      for (const r of fixed) expect(r.sort_key).toBe(sortKey(r.name));
+
+      // Re-running skips every unchanged atom row (only writes store['sorting']).
+      const beforeNoop = (db.query("select total_changes() as n").get() as { n: number }).n;
+      backfillSortKeysSqlite(db, 50);
+      const afterNoop = (db.query("select total_changes() as n").get() as { n: number }).n;
+      expect(afterNoop - beforeNoop).toBe(1);
+    } finally {
+      db.close(true);
+    }
+  });
+
+  test("#309 ST19 two-kernel SQLite: stale SORTING write clears mark without refusing and next open rebuilds", async () => {
+    const file = newFile();
+    const kA = await Kernel.open(file);
+    const kB = await Kernel.open(file);
+    try {
+      await kA.create({ parent_id: null, doc: { name: "before", type: "atom" } });
+      // Simulate kB having opened with another SORTING and rebuilt every row.
+      const db = new Database(file);
+      try {
+        db.run("update store set value = 'other-sorting-00' where name = 'sorting'");
+        db.run("update atom set sort_key = 'OTHER_KEY'");
+      } finally {
+        db.close(true);
+      }
+
+      // kA (still open) writes: succeeds, deletes store['sorting'], writes kA's key for the new row.
+      const added = await kA.create({ parent_id: null, doc: { name: "file 2", type: "atom" } });
+      const mid = new Database(file);
+      try {
+        const mark = mid.query("select value from store where name = 'sorting'").get() as { value: string } | null;
+        expect(mark).toBeNull();
+        const addedRow = mid.query("select name, sort_key from atom where id = ?").get(added.id) as { name: string; sort_key: string };
+        expect(addedRow.sort_key).toBe(sortKey(addedRow.name));
+        const otherRow = mid.query("select sort_key from atom where name = 'before'").get() as { sort_key: string };
+        expect(otherRow.sort_key).toBe("OTHER_KEY");
+      } finally {
+        mid.close(true);
+      }
+    } finally {
+      await kB.close();
+      await kA.close();
+    }
+
+    // Reopening sees the cleared mark, rebuilds every row, and stamps SORTING.
+    const kC = await Kernel.open(file);
+    await kC.close();
+    const check = new Database(file);
+    try {
+      const mark = check.query("select value from store where name = 'sorting'").get() as { value: string } | null;
+      expect(mark?.value).toBe(SORTING);
+      const rows = check.query("select name, sort_key from atom").all() as { name: string; sort_key: string }[];
+      for (const r of rows) expect(r.sort_key).toBe(sortKey(r.name));
+    } finally {
+      check.close(true);
+    }
   });
 
   test("#309 ST19 wrong SORTING mark and corrupted sort_keys are rebuilt before answering", async () => {
@@ -1407,13 +1485,22 @@ describe("kernel: store", () => {
   });
 
   test("#309 source guard: only the single writer method writes atom.name or atom.sort_key", () => {
+    const updateWritesNameOrKey = (src: string): RegExpMatchArray[] =>
+      [...src.matchAll(/UPDATE\s+atom\b[\s\S]*?\bSET\b((?:(?!\bWHERE\b|;|`|\n\s*\n)[\s\S])*)/gi)].filter(m =>
+        /\b(?:name|sort_key)\s*=/i.test(m[1]!),
+      );
+
     const sqliteSrc = readFileSync(Bun.fileURLToPath(new URL("./kernel.ts", import.meta.url)), "utf8");
     expect([...sqliteSrc.matchAll(/this\.#insert\.run\(/g)]).toHaveLength(1);
     expect([...sqliteSrc.matchAll(/this\.#write\.run\(/g)]).toHaveLength(1);
     expect([...sqliteSrc.matchAll(/#writeAtomRow\(/g)].length).toBeGreaterThanOrEqual(6);
+    expect([...sqliteSrc.matchAll(/INSERT\s+INTO\s+atom\s*\(/gi)]).toHaveLength(1); // STATEMENTS.insert only
+    const sqliteUpdates = updateWritesNameOrKey(sqliteSrc);
+    expect(sqliteUpdates).toHaveLength(1); // STATEMENTS.write only
+    expect(sqliteUpdates[0]![0]).toContain("sort_key = ?");
 
     const pgSrc = readFileSync(Bun.fileURLToPath(new URL("./postgres.ts", import.meta.url)), "utf8");
-    const pgInserts = [...pgSrc.matchAll(/INSERT INTO atom\s*\(/gi)];
+    const pgInserts = [...pgSrc.matchAll(/INSERT\s+INTO\s+atom\s*\(/gi)];
     expect(pgInserts).toHaveLength(3); // all 3 live inside #writeAtomPg
     const writerStart = pgSrc.indexOf("async #writeAtomPg(");
     const writerEnd = pgSrc.indexOf("async #settleSortingPg(", writerStart);
@@ -1425,7 +1512,7 @@ describe("kernel: store", () => {
     }
     const bfStart = pgSrc.indexOf("export async function backfillSortKeysPg(");
     const bfEnd = pgSrc.indexOf("function waitOfPg(", bfStart);
-    const pgUpdates = [...pgSrc.matchAll(/UPDATE atom(?:\s+AS\s+\w+)?\s+SET\s+(?:name|sort_key)\s*=/gi)];
+    const pgUpdates = updateWritesNameOrKey(pgSrc);
     expect(pgUpdates).toHaveLength(2); // #writeAtomPg + backfillSortKeysPg
     expect(
       pgUpdates.every(m => (m.index! > writerStart && m.index! < writerEnd) || (m.index! > bfStart && m.index! < bfEnd)),

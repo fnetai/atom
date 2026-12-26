@@ -11,6 +11,7 @@
 // Plane. A change of this folding or of SR1's accent stripping changes `FOLDING` and rebuilds the
 // name index and word table anew (SC12, SR10).
 
+import { release } from "node:os";
 import type { MatchRange } from "../../contract/model";
 import { fold, foldChar, strip, stripFolded } from "../shared/fold";
 import { sortKey } from "../shared/sort-key";
@@ -275,6 +276,7 @@ export const FOLDING: string = (() => {
 /**
  * ST19, H14 (#309): a fingerprint of `sortKey` derived from `FOLDING` (covering NFC, folding, and
  * accent stripping over the Basic Multilingual Plane without re-walking it), a short rule version,
+ * the runtime Unicode/ICU versions (plus macOS `os.release()`, since Bun uses system ICU on darwin),
  * and digit/astral samples. The store keeps it under `store['sorting']`: an Atom whose `SORTING`
  * differs rebuilds every `atom.sort_key` in batches inside one transaction before answering anything.
  */
@@ -282,6 +284,8 @@ const SORTING_VERSION = "v1";
 export const SORTING: string = (() => {
   const h = new Bun.CryptoHasher("sha256");
   h.update(SORTING_VERSION + "\0" + FOLDING + "\0");
+  h.update((process.versions.unicode ?? "") + "\0" + (process.versions.icu ?? "") + "\0");
+  if (process.platform === "darwin") h.update(release() + "\0");
   for (const sample of ["0", "00", "2", "02", "10", "a2", "a10", "9".repeat(200), "٢", "２", "\uffff", "\u{10000}"]) {
     h.update(sortKey(sample) + "\0");
   }

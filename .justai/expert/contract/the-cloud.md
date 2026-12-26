@@ -222,7 +222,7 @@ Decided for the new Atom (`kind: new`). Rules `CL1` to `CL16`.
 | Rule | What changed |
 | --- | --- |
 | `R13` (`the-record.md`) | Forbids raw `\u0000` (NUL) in `name`, `type`, and `urn` so SQLite and PostgreSQL UTF-8 `text` columns agree (`CL2`). |
-| `ST1`–`ST18` (`the-store-and-its-upgrades.md`) | PostgreSQL joins SQLite under one async kernel contract (`CL1`–`CL5`); `ST6` adds `AVIOOS_UPGRADE_COPY` for PostgreSQL (`CL5`); `ST8` is defined as streaming NDJSON preserving atom IDs and empty `W14` folder shells (`CL6`, `CL7`); `ST14`/`ST17` cover PostgreSQL URLs, `--store-file`, and mounted secret file permissions (`CL1`, `CL6`, `CL16`). |
+| `ST1`–`ST19` (`the-store-and-its-upgrades.md`) | PostgreSQL joins SQLite under one async kernel contract (`CL1`–`CL5`); `ST6` adds `AVIOOS_UPGRADE_COPY` for PostgreSQL (`CL5`); `ST8` is defined as streaming NDJSON preserving atom IDs and empty `W14` folder shells (`CL6`, `CL7`); `ST14`/`ST17` cover PostgreSQL URLs, `--store-file`, and mounted secret file permissions (`CL1`, `CL6`, `CL16`). |
 | `C1`, `C3`, `C5`, `C7` (`the-record-of-changes.md`) | PostgreSQL satisfies gap-free, commit-ordered `C5` via `STORE_WRITE_LOCK` + `store['change_last']` (`CL3`); `ST8` bulk import leaves `change` empty (`last = 0`, `CL6`); `C7` keeps refusing `changes()` on `WriteTx` (`CL1`). |
 | `SU2`, `SU5`, `SU6` (`the-seed-upgrades.md`) | Run under `CL5`'s `UPGRADE_LOCK_KEY`; `ST8` import records `seed_revision` while keeping empty `W14` seed folder shells (`CL6`). |
 | `SC12`, `SC13` (`the-shell-screens.md`), `SR1`–`SR12` (`the-search.md`) | PostgreSQL matches every search tier via `COLLATE "C"` B-trees, kernel-computed exact 3-codepoint `text[]` GIN trigrams, and bounded `array_to_tsvector` GIN ordered by `seq DESC` (`CL4`). |

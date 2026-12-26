@@ -518,6 +518,8 @@ interface WriteState {
   textOps: Id[];
   /** SR5, SR7: append-only log of atom ids whose `atom_text` row needs syncing in last-written order (O(1) savepoint rollback). */
   bodyOps: Id[];
+  /** ST19: whether this write tx has already checked `store['sorting']` against `SORTING`. */
+  sortingChecked: boolean;
 }
 
 /** Transaction/reading handle context carried through `AsyncLocalStorage` (CL1, ST18, C7). */
@@ -655,6 +657,7 @@ export const STATEMENTS = {
   kid: "select id, type from atom where coalesce(parent_id, '') = ? and name = ?",
   has: "select 1 as yes from atom where coalesce(parent_id, '') = ? and name = ? and type = ?",
   setting: "select value from store where name = ?",
+  clearStaleSorting: "delete from store where name = 'sorting' and value <> ?",
   // ST2: the fingerprint of the key of the installation, which a server keeps here (A45).
   fingerprint: "select value from store where name = 'key_fingerprint'",
   setFingerprint: "insert into store (name, value) values ('key_fingerprint', ?1) on conflict (name) do update set value = excluded.value",
@@ -857,6 +860,7 @@ export class SqliteKernel implements Kernel {
   readonly #listsOf: Statement<{ path: string }, [string, string, string, string]>;
   readonly #listedBelow: Statement<{ name: string }, [string, string, string, string, number]>;
   readonly #fingerprint: Statement<{ value: string }, []>;
+  readonly #clearStaleSorting: Statement<unknown, [string]>;
   readonly #setFingerprint: Statement<unknown, [string]>;
   readonly #seedRevision: Statement<{ value: string }, []>;
   readonly #setSeedRevision: Statement<unknown, [string]>;
@@ -968,6 +972,7 @@ export class SqliteKernel implements Kernel {
     this.#listsOf = db.prepare(STATEMENTS.listsOf);
     this.#listedBelow = db.prepare(STATEMENTS.listedBelow);
     this.#fingerprint = db.prepare(STATEMENTS.fingerprint);
+    this.#clearStaleSorting = db.prepare(STATEMENTS.clearStaleSorting);
     this.#setFingerprint = db.prepare(STATEMENTS.setFingerprint);
     this.#seedRevision = db.prepare(STATEMENTS.seedRevision);
     this.#setSeedRevision = db.prepare(STATEMENTS.setSeedRevision);
@@ -1683,7 +1688,7 @@ export class SqliteKernel implements Kernel {
       const bulkInsert = (row: ExportRow): void => {
         if (!insertActive) throw new AtomError("input.invalid", "transaction has ended");
         try {
-          this.#writeAtomRow({ kind: "insert", row: { ...row, created_via: row.created_via ?? null, updated_via: row.updated_via ?? null } });
+          this.#writeAtomRow(this.#als.getStore()!.writeState!, { kind: "insert", row: { ...row, created_via: row.created_via ?? null, updated_via: row.updated_via ?? null } });
         } catch (error) {
           throw nameOf(error);
         }
@@ -1759,7 +1764,7 @@ export class SqliteKernel implements Kernel {
       created_via: maker?.via ?? null,
       updated_via: maker?.via ?? null,
     };
-    this.#writeAtomRow({ kind: "insert", row });
+    this.#writeAtomRow(ws, { kind: "insert", row });
     if (this.#indexed(row.path, urn)) this.#index(ws, id, row.name);
     if (this.#touchesTypes(parent_id, row.type, urn)) ws.typesTouched = true;
     this.#changed(ws, "created", row, maker);
@@ -1881,10 +1886,10 @@ export class SqliteKernel implements Kernel {
     if (listedNow !== listedBefore) {
       const { lower: under, upper: over } = below(row.path);
       this.#unindexBelow(ws, row.path, under, over);
-      this.#writeAtomRow({ kind: "update", row: updated });
+      this.#writeAtomRow(ws, { kind: "update", row: updated });
       for (const atom of this.#subtreeNames.iterate(row.path, under, over)) if (this.#indexed(atom.path, atom.urn)) this.#index(ws, atom.id, atom.name);
     } else {
-      this.#writeAtomRow({ kind: "update", row: updated });
+      this.#writeAtomRow(ws, { kind: "update", row: updated });
       const isIndexed = this.#indexed(row.path, urn);
       if (wasIndexed && (!isIndexed || renamed)) this.#unindexName(ws, id, row.name);
       if (isIndexed && (!wasIndexed || renamed)) this.#indexName(ws, id, updated.name);
@@ -2876,7 +2881,7 @@ export class SqliteKernel implements Kernel {
         created_via: a.created_via,
         updated_via: a.updated_via,
       };
-      this.#writeAtomRow({ kind: "insert", row });
+      this.#writeAtomRow(ws, { kind: "insert", row });
       if (this.#indexed(row.path, row.urn)) this.#index(ws, row.id, row.name);
       if (this.#touchesTypes(row.parent_id, row.type, row.urn)) ws.typesTouched = true;
       if (a.id === input.rootId) rootRow = row;
@@ -2910,7 +2915,7 @@ export class SqliteKernel implements Kernel {
           created_via: maker?.via ?? null,
           updated_via: maker?.via ?? null,
         };
-        this.#writeAtomRow({ kind: "insert", row: listRow });
+        this.#writeAtomRow(ws, { kind: "insert", row: listRow });
         if (this.#indexed(listRow.path, null)) this.#index(ws, listRow.id, listRow.name);
         for (const g of gl.grants) {
           const gType = g.kind === "user" ? "atom.rbac.user" : "atom.rbac.group";
@@ -2935,7 +2940,7 @@ export class SqliteKernel implements Kernel {
             created_via: maker?.via ?? null,
             updated_via: maker?.via ?? null,
           };
-          this.#writeAtomRow({ kind: "insert", row: gRow });
+          this.#writeAtomRow(ws, { kind: "insert", row: gRow });
           if (this.#indexed(gRow.path, null)) this.#index(ws, gRow.id, gRow.name);
         }
       }
@@ -4173,6 +4178,7 @@ export class SqliteKernel implements Kernel {
     const savedTypesTouched = ws.typesTouched;
     const savedTextLen = ws.textOps.length;
     const savedBodyLen = ws.bodyOps.length;
+    const savedSortingChecked = ws.sortingChecked;
     let saved = false;
     try {
       this.#opSavepoint.run();
@@ -4185,6 +4191,7 @@ export class SqliteKernel implements Kernel {
       ws.typesTouched = savedTypesTouched;
       ws.textOps.length = savedTextLen;
       ws.bodyOps.length = savedBodyLen;
+      ws.sortingChecked = savedSortingChecked;
       if (saved && this.#db.inTransaction) {
         try {
           this.#opRollback.run();
@@ -4201,7 +4208,7 @@ export class SqliteKernel implements Kernel {
     if (this.#fileWriteLock !== null) this.#fileWriteLock.locked = true;
     this.#locked = true;
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [] };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -4241,7 +4248,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [] };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
     let begun = false;
     let committed = false;
     try {
@@ -4406,6 +4413,7 @@ export class SqliteKernel implements Kernel {
       let savedTypesTouched = false;
       let savedTextLen = 0;
       let savedBodyLen = 0;
+      let savedSortingChecked = false;
       let sp = "";
       let saved = false;
       const child: TxContext = {
@@ -4428,6 +4436,7 @@ export class SqliteKernel implements Kernel {
         savedTypesTouched = ws.typesTouched;
         savedTextLen = ws.textOps.length;
         savedBodyLen = ws.bodyOps.length;
+        savedSortingChecked = ws.sortingChecked;
         sp = `sp_${++this.#spSeq}`;
         try {
           this.#db.run(`SAVEPOINT ${sp}`);
@@ -4454,6 +4463,7 @@ export class SqliteKernel implements Kernel {
           ws.typesTouched = savedTypesTouched;
           ws.textOps.length = savedTextLen;
           ws.bodyOps.length = savedBodyLen;
+          ws.sortingChecked = savedSortingChecked;
           if (saved && this.#db.inTransaction) {
             try {
               this.#db.run(`ROLLBACK TO SAVEPOINT ${sp}`);
@@ -4488,7 +4498,7 @@ export class SqliteKernel implements Kernel {
       throw error;
     }
     this.#activeTx++;
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [] };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
     const ctx: TxContext = {
       owner: this,
       parent: null,
@@ -5109,9 +5119,14 @@ export class SqliteKernel implements Kernel {
 
   /**
    * ST19, H14 (#309): single writer for `atom.name` and `atom.sort_key` across create, update,
-   * Bin restore/undo, copy, snapshot import, and seed loading.
+   * Bin restore/undo, copy, snapshot import, and seed loading. Checks `store['sorting']` once per
+   * write transaction and deletes it in the same transaction when written by a different `SORTING`.
    */
-  #writeAtomRow(op: { kind: "insert"; row: Row } | { kind: "update"; row: Row }): void {
+  #writeAtomRow(ws: WriteState, op: { kind: "insert"; row: Row } | { kind: "update"; row: Row }): void {
+    if (!ws.sortingChecked) {
+      this.#clearStaleSorting.run(SORTING);
+      ws.sortingChecked = true;
+    }
     const key = sortKey(op.row.name);
     if (op.kind === "insert") {
       this.#insert.run({ ...op.row, sort_key: key });
@@ -5185,7 +5200,7 @@ export class SqliteKernel implements Kernel {
       if (fp !== "") this.#typeSearchPut.run(typeName, fp);
     }
 
-    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [] };
+    const ws: WriteState = { by: null, committedPaths: [], typesTouched: false, textOps: [], bodyOps: [], sortingChecked: false };
     // SR5: build the word table in oldest-first order so the last written stays the last changed.
     for (const row of this.#db
       .query<{ id: string; path: string; name: string; type: string; doc: string; urn: string | null }, []>(
