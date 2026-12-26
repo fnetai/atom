@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { SAID } from "../shell/words";
 
 const SHELL = join(import.meta.dir, "..", "shell");
@@ -217,10 +217,17 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
     expect(missingIcons).toEqual([]);
   });
 
-  test("UX7 every lazy view or sheet whose imports reach ui/sheet.tsx or ui/form-controls.tsx includes its lazy stylesheet", () => {
+  test("UX7 every lazy view or sheet whose imports reach shared UI or sheet parts includes its lazy stylesheet", () => {
     const viewsDir = join(SHELL, "views");
-    const sheetTarget = join(SHELL, "ui", "sheet.tsx");
-    const controlsTarget = join(SHELL, "ui", "form-controls.tsx");
+    const requiredCss: Array<[string, string]> = [
+      [join(SHELL, "ui", "sheet.tsx"), "sheetCss"],
+      [join(SHELL, "ui", "form-controls.tsx"), "formControlsCss"],
+      [join(SHELL, "ui", "action-menu.tsx"), "actionMenuCss"],
+      [join(SHELL, "ui", "selection-bar.tsx"), "selectionBarCss"],
+      [join(SHELL, "ui", "undo-toast.tsx"), "undoToastCss"],
+      [join(SHELL, "views", "new-file-sheet.tsx"), "newFileSheetCss"],
+      [join(SHELL, "ui", "list-detail.tsx"), "listDetailCss"],
+    ];
 
     const resolveRel = (fromFile: string, spec: string): string | null => {
       if (!spec.startsWith(".")) return null;
@@ -274,9 +281,33 @@ describe("the shell's design (UX2, UX4, UX6, UX7)", () => {
     for (const e of entries) {
       const graph = reaches(e.target);
       const label = `${e.source} -> ${e.target.slice(SHELL.length + 1)}`;
-      if (graph.has(sheetTarget) && !e.styles.includes("sheetCss")) missing.push(`${label} missing sheetCss`);
-      if (graph.has(controlsTarget) && !e.styles.includes("formControlsCss")) missing.push(`${label} missing formControlsCss`);
+      for (const [targetFile, cssName] of requiredCss) {
+        if (graph.has(targetFile) && !e.styles.includes(cssName)) missing.push(`${label} missing ${cssName}`);
+      }
     }
     expect(missing).toEqual([]);
+  });
+
+  test("UX7 shared parts in src/shell/ui/ never import from src/shell/views/ or domain modules", () => {
+    const uiDir = join(SHELL, "ui");
+    const viewsDir = resolve(SHELL, "views");
+    const forbiddenDomainRe = /^(atoms-.*|names|kinds|changing.*|first-level)(\.(ts|tsx))?$/;
+    const violations: string[] = [];
+    const importRe = /(?:from\s+|import\s*\(\s*|^\s*import\s+)["'](\.[^"']+)["']/gm;
+    for (const name of readdirSync(uiDir).filter(f => /\.(ts|tsx)$/.test(f)).sort()) {
+      const file = join(uiDir, name);
+      const text = readFileSync(file, "utf8");
+      for (const m of text.matchAll(importRe)) {
+        const spec = m[1]!;
+        const target = resolve(dirname(file), spec);
+        if (target === viewsDir || target.startsWith(viewsDir + sep)) {
+          violations.push(`ui/${name} imports ${spec}`);
+        } else if (dirname(target) === SHELL) {
+          const base = target.slice(SHELL.length + 1);
+          if (forbiddenDomainRe.test(base)) violations.push(`ui/${name} imports domain module ${spec}`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
   });
 });

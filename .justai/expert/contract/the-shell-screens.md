@@ -65,7 +65,7 @@ queries:
   - "src/shell/views/sites.tsx"
   - "src/shell/views/find.tsx"
   - "src/shell/views/settings.tsx"
-  - "src/shell/views/list-detail.tsx"
+  - "src/shell/ui/list-detail.tsx"
   - "avioos serves no site to you"
   - "This host serves nothing yet"
   - "More matches exist — type a longer name to narrow it down."

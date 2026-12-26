@@ -1,0 +1,1 @@
+- On a computer or a tablet, clicking outside the "+ New" menu to close it puts the keyboard focus back on the "+ New" button.

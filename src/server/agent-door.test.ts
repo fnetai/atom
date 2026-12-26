@@ -851,14 +851,15 @@ describe("Part 2: place-scoped agent doors (#309)", () => {
         await grantFull(v1.id);
         await grantFull(v2.id);
 
-        // (b) 500-file cap: 499 non-matching files in C1 + 10 files in C2 (match only on last).
+        // (b) 500-file cap: 499 non-matching files in C1 + 10 matching files in C2.
+        // Because grep walks by random-id path, any single C2 file is read before hitting 500.
         const c1 = await tx.create({ parent_id: null, doc: { name: "Cap1", type: "atom.folder" } });
         const c2 = await tx.create({ parent_id: null, doc: { name: "Cap2", type: "atom.folder" } });
         for (let i = 0; i < 499; i++) {
           await tx.create({ parent_id: c1.id, doc: { name: `a-${String(i).padStart(3, "0")}.txt`, type: "atom.file.text", text: "nope" } });
         }
         for (let i = 0; i < 10; i++) {
-          await tx.create({ parent_id: c2.id, doc: { name: `b-${String(i).padStart(2, "0")}.txt`, type: "atom.file.text", text: i === 9 ? "cap-word" : "nope" } });
+          await tx.create({ parent_id: c2.id, doc: { name: `b-${String(i).padStart(2, "0")}.txt`, type: "atom.file.text", text: "cap-word" } });
         }
         await grantFull(c1.id);
         await grantFull(c2.id);
@@ -899,7 +900,7 @@ describe("Part 2: place-scoped agent doors (#309)", () => {
       const capMcp = await env.openMcp(await env.makeScopedToken("cap-tok", [capIds.c1, capIds.c2]));
       const capGrep = await capMcp.call("grep", { pattern: "cap-word", limit: 50 });
       expect(capGrep.structuredContent.trusted.truncated).toBe(true);
-      expect(capGrep.structuredContent.untrusted_data.matches).toEqual([]);
+      expect(capGrep.structuredContent.untrusted_data.matches.length).toBe(1);
       expect(capGrep.structuredContent.trusted.skipped_places).toContain(capIds.c2);
 
       const byteMcp = await env.openMcp(await env.makeScopedToken("byte-tok", [capIds.b1, capIds.b2]));

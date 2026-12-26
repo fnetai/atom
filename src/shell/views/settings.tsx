@@ -16,7 +16,7 @@ import { FRESHNESS_NOTICE_TEXT, retrySystemUpdate, UpdateSheet, useSystemUpdateS
 import { locale } from "../when";
 import { asWords } from "../wording";
 import { said } from "../words";
-import { ListDetail, type ListDetailEntry } from "./list-detail";
+import { ListDetail, type ListDetailEntry } from "../ui/list-detail";
 import { RemoveKeySheet } from "./remove-key-sheet";
 
 interface NotificationStatus {

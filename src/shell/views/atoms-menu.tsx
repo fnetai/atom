@@ -1,8 +1,7 @@
 // MK3, MK7, MK8, MK11: unified Atoms action menu (desktop/tablet floating popover & phone bottom sheet),
 // + New menu (New file / New folder), NewFileSheet, BatchMoveSheet, and Bin Undo toast.
 
-import { Fragment } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { NewFileSheet as BaseNewFileSheet } from "./new-file-sheet";
 import {
   actionDialog,
@@ -28,10 +27,12 @@ import { requestFocusEditFrame } from "../frame-host";
 import { iconKindOf, isFolder, readable } from "../kinds";
 import { nameOf, rowByOf } from "../names";
 import { atomsOpen, way, type AtomSeen } from "../state";
+import { ActionMenu, type ActionMenuGroup } from "../ui/action-menu";
 import { Chevron, List, Row, Waiting } from "../ui/components";
-import { AtomKindIcon, CloseIcon } from "../ui/icons";
+import { AtomKindIcon } from "../ui/icons";
 import { atomsWide, finePointer } from "../ui/layout";
 import { Sheet } from "../ui/sheet";
+import { UndoToast } from "../ui/undo-toast";
 import { saidWhen } from "../when";
 import { DeleteSheet, MoveSheet, NewFolderSheet, RenameSheet } from "./changes";
 import { api } from "../api";
@@ -194,133 +195,64 @@ export function NewItemMenu({
   onClose: () => void;
 }) {
   const wide = atomsWide.value;
-  const menuRef = useRef<HTMLDivElement>(null);
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
-
-  useLayoutEffect(() => {
-    if (!wide) {
-      const dlg = dialogRef.current;
-      if (dlg !== null && !dlg.open) dlg.showModal();
-      return;
-    }
-    const menu = menuRef.current;
-    if (menu === null || anchorEl === null) return;
-    const rect = anchorEl.getBoundingClientRect();
-    const mw = menu.offsetWidth || 200;
-    const mh = menu.offsetHeight || 88;
-    const left = Math.max(12, Math.min(rect.right - mw, window.innerWidth - mw - 12));
-    const top = Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - mh - 12));
-    setPos({ left, top });
-    menu.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
-  }, [wide, anchorEl]);
-
-  useEffect(() => {
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        onClose();
-        anchorEl?.focus({ preventScroll: true });
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, anchorEl]);
-
-  if (!wide) {
-    return (
-      <dialog
-        ref={dialogRef}
-        class="atom-phone-sheet"
-        aria-label="New"
-        onCancel={ev => {
-          ev.preventDefault();
-          onClose();
-        }}
-        onClick={ev => {
-          if (ev.target === dialogRef.current) onClose();
-        }}
-      >
-        <div class="atom-phone-sheet-head">
-          <div class="atom-phone-sheet-meta">
-            <h2 class="atom-phone-sheet-title">New</h2>
-          </div>
-          <button type="button" class="atom-phone-sheet-close" aria-label="Close" onClick={onClose}>
-            <CloseIcon />
-          </button>
-        </div>
-        <div class="atom-phone-sheet-group">
-          <button
-            type="button"
-            class="atom-phone-sheet-row"
-            onClick={() => {
-              onClose();
-              onNewFile();
-            }}
-          >
-            New file
-          </button>
-          <button
-            type="button"
-            class="atom-phone-sheet-row"
-            onClick={() => {
-              onClose();
-              onNewFolder();
-            }}
-          >
-            New folder
-          </button>
-        </div>
-      </dialog>
-    );
-  }
-
+  if (wide && anchorEl === null) return null;
   return (
-    <>
-      <div class="atom-menu-backdrop" onClick={onClose} onContextMenu={ev => { ev.preventDefault(); onClose(); }} />
-      <div
-        ref={menuRef}
-        class="atom-menu"
-        role="menu"
-        aria-label="New"
-        style={pos !== null ? { left: `${pos.left}px`, top: `${pos.top}px` } : { visibility: "hidden" }}
-        onKeyDown={ev => {
-          const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
-          const cur = items.indexOf(document.activeElement as HTMLButtonElement);
-          if (ev.key === "ArrowDown") {
-            ev.preventDefault();
-            items[(cur + 1) % items.length]?.focus();
-          } else if (ev.key === "ArrowUp") {
-            ev.preventDefault();
-            items[(cur - 1 + items.length) % items.length]?.focus();
-          }
-        }}
-      >
-        <button
-          type="button"
-          class="atom-menu-item"
-          role="menuitem"
-          onClick={() => {
-            onClose();
-            onNewFile();
-          }}
-        >
-          <span class="atom-menu-label">New file</span>
-        </button>
-        <button
-          type="button"
-          class="atom-menu-item"
-          role="menuitem"
-          onClick={() => {
-            onClose();
-            onNewFolder();
-          }}
-        >
-          <span class="atom-menu-label">New folder</span>
-        </button>
-      </div>
-    </>
+    <ActionMenu
+      label="New"
+      anchor={wide ? { el: anchorEl! } : "phone"}
+      fullKeyboard={false}
+      phoneHeader={{ title: "New" }}
+      onClose={restore => {
+        onClose();
+        if (restore && wide) anchorEl?.focus({ preventScroll: true });
+      }}
+      groups={[
+        {
+          id: "new",
+          items: [
+            { id: "new-file", label: "New file", onSelect: onNewFile },
+            { id: "new-folder", label: "New folder", onSelect: onNewFolder },
+          ],
+        },
+      ]}
+    />
   );
+}
+
+function toMenuGroups(
+  targets: readonly AtomActionTarget[],
+  groups: readonly ResolvedActionGroup[],
+  onAbout?: (target: AtomActionTarget) => void,
+): ActionMenuGroup[] {
+  return groups.map(group => ({
+    id: group.id,
+    items: group.items.map(item => ({
+      id: item.id,
+      label: item.label,
+      hint: item.shortcut,
+      danger: item.danger,
+      dataAction: item.id,
+      onSelect: () => {
+        void runAtomAction(item.id, targets, { onAbout });
+      },
+      ...(item.openWith !== undefined && item.openWith.length >= 2
+        ? {
+            sub: {
+              label: "Open with",
+              items: item.openWith.map(entry => ({
+                key: entry.app.id,
+                label: appLabelOf(entry.app),
+                hint: entry.usual ? "usual" : undefined,
+                dataAction: "open-with",
+                onSelect: () => {
+                  void executeOpenWith(targets[0]!, entry.app);
+                },
+              })),
+            },
+          }
+        : {}),
+    })),
+  }));
 }
 
 /**
@@ -337,132 +269,14 @@ function DesktopAtomMenu({
   groups: readonly ResolvedActionGroup[];
   onAbout?: (target: AtomActionTarget) => void;
 }) {
-  const menuRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
-
-  useLayoutEffect(() => {
-    const menu = menuRef.current;
-    if (menu === null) return;
-    const mw = menu.offsetWidth || 224;
-    const mh = menu.offsetHeight || 240;
-    let x: number;
-    let y: number;
-    if ("el" in anchor) {
-      const rect = anchor.el.getBoundingClientRect();
-      x = rect.right - mw;
-      y = rect.bottom + 4;
-      if (x < 12) x = rect.left;
-    } else {
-      x = anchor.x;
-      y = anchor.y;
-    }
-    const left = Math.max(12, Math.min(x, window.innerWidth - mw - 12));
-    const top = Math.max(12, Math.min(y, window.innerHeight - mh - 12));
-    setPos({ left, top });
-    menu.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
-  }, [anchor, groups.length]);
-
-  useEffect(() => {
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        closeAtomMenu(true);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
-  const onMenuKeyDown = (ev: KeyboardEvent) => {
-    const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
-    if (items.length === 0) return;
-    const cur = items.indexOf(document.activeElement as HTMLButtonElement);
-    if (ev.key === "ArrowDown") {
-      ev.preventDefault();
-      items[(cur + 1) % items.length]?.focus();
-    } else if (ev.key === "ArrowUp") {
-      ev.preventDefault();
-      items[(cur - 1 + items.length) % items.length]?.focus();
-    } else if (ev.key === "Home") {
-      ev.preventDefault();
-      items[0]?.focus();
-    } else if (ev.key === "End") {
-      ev.preventDefault();
-      items.at(-1)?.focus();
-    } else if (ev.key === "Tab") {
-      closeAtomMenu(true);
-    }
-  };
-
   return (
-    <>
-      <div
-        class="atom-menu-backdrop"
-        onClick={() => {
-          if (shouldIgnoreMenuBackdropClick()) return;
-          closeAtomMenu(true);
-        }}
-        onContextMenu={ev => {
-          ev.preventDefault();
-          if (shouldIgnoreMenuBackdropClick()) return;
-          closeAtomMenu(true);
-        }}
-      />
-      <div
-        ref={menuRef}
-        class="atom-menu"
-        role="menu"
-        aria-label={targets.length === 1 ? `Actions for ${plainShown(nameOf(targets[0]!.atom))}` : `Actions for ${targets.length} items`}
-        style={pos !== null ? { left: `${pos.left}px`, top: `${pos.top}px` } : { visibility: "hidden" }}
-        onKeyDown={onMenuKeyDown}
-      >
-        {groups.map((group, gIdx) => (
-          <div key={group.id} role="none">
-            {gIdx > 0 ? <hr class="atom-menu-sep" role="separator" /> : null}
-            {group.items.map(item => (
-              <div key={item.id} role="none">
-                <button
-                  type="button"
-                  role="menuitem"
-                  class={item.danger ? "atom-menu-item danger" : "atom-menu-item"}
-                  data-action={item.id}
-                  onClick={() => {
-                    closeAtomMenu(false);
-                    void runAtomAction(item.id, targets, { onAbout });
-                  }}
-                >
-                  <span class="atom-menu-label">{item.label}</span>
-                  {item.shortcut ? <span class="atom-menu-hint">{item.shortcut}</span> : null}
-                </button>
-                {item.openWith !== undefined && item.openWith.length >= 2 ? (
-                  <>
-                    <div class="atom-menu-heading" aria-hidden="true">
-                      Open with
-                    </div>
-                    {item.openWith.map(entry => (
-                      <button
-                        key={entry.app.id}
-                        type="button"
-                        role="menuitem"
-                        class="atom-menu-item sub"
-                        data-action="open-with"
-                        onClick={() => {
-                          closeAtomMenu(false);
-                          void executeOpenWith(targets[0]!, entry.app);
-                        }}
-                      >
-                        <span class="atom-menu-label">{appLabelOf(entry.app)}</span>
-                        {entry.usual ? <span class="atom-menu-hint">usual</span> : null}
-                      </button>
-                    ))}
-                  </>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
-    </>
+    <ActionMenu
+      label={targets.length === 1 ? `Actions for ${plainShown(nameOf(targets[0]!.atom))}` : `Actions for ${targets.length} items`}
+      anchor={anchor}
+      groups={toMenuGroups(targets, groups, onAbout)}
+      onClose={restore => closeAtomMenu(restore)}
+      ignoreBackdropClick={shouldIgnoreMenuBackdropClick}
+    />
   );
 }
 
@@ -478,14 +292,6 @@ function PhoneAtomMenu({
   groups: readonly ResolvedActionGroup[];
   onAbout?: (target: AtomActionTarget) => void;
 }) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const [openWithExpanded, setOpenWithExpanded] = useState(false);
-
-  useLayoutEffect(() => {
-    const dlg = dialogRef.current;
-    if (dlg !== null && !dlg.open) dlg.showModal();
-  }, []);
-
   const first = targets[0]!;
   const single = targets.length === 1;
   const title = single ? plainShown(nameOf(first.atom)) : `${targets.length} items selected`;
@@ -494,80 +300,18 @@ function PhoneAtomMenu({
   const sub = when && by ? `${when}, ${by}` : when;
 
   return (
-    <dialog
-      ref={dialogRef}
-      class="atom-phone-sheet"
-      aria-label={title}
-      onCancel={ev => {
-        ev.preventDefault();
-        closeAtomMenu(true);
+    <ActionMenu
+      label={title}
+      anchor="phone"
+      phoneHeader={{
+        icon: single ? <AtomKindIcon kind={iconKindOf(first.atom, first.path.at(-2))} /> : null,
+        title,
+        subtitle: sub || undefined,
       }}
-      onClick={ev => {
-        if (ev.target === dialogRef.current && !shouldIgnoreMenuBackdropClick()) closeAtomMenu(true);
-      }}
-    >
-      <div class="atom-phone-sheet-head">
-        {single ? <AtomKindIcon kind={iconKindOf(first.atom, first.path.at(-2))} /> : null}
-        <div class="atom-phone-sheet-meta">
-          <h2 class="atom-phone-sheet-title">
-            <bdi dir="auto">{title}</bdi>
-          </h2>
-          {sub ? <p class="atom-phone-sheet-sub">{sub}</p> : null}
-        </div>
-        <button type="button" class="atom-phone-sheet-close" aria-label="Close" onClick={() => closeAtomMenu(true)}>
-          <CloseIcon />
-        </button>
-      </div>
-      {groups.map(group => (
-        <div key={group.id} class="atom-phone-sheet-group">
-          {group.items.map(item => (
-            <Fragment key={item.id}>
-              <button
-                type="button"
-                class={item.danger ? "atom-phone-sheet-row danger" : "atom-phone-sheet-row"}
-                data-action={item.id}
-                onClick={() => {
-                  closeAtomMenu(false);
-                  void runAtomAction(item.id, targets, { onAbout });
-                }}
-              >
-                <span>{item.label}</span>
-              </button>
-              {item.openWith !== undefined && item.openWith.length >= 2 ? (
-                <>
-                  <button
-                    type="button"
-                    class="atom-phone-sheet-row"
-                    aria-expanded={openWithExpanded ? "true" : "false"}
-                    onClick={() => setOpenWithExpanded(v => !v)}
-                  >
-                    <span>Open with</span>
-                    <Chevron />
-                  </button>
-                  {openWithExpanded
-                    ? item.openWith.map(entry => (
-                        <button
-                          key={entry.app.id}
-                          type="button"
-                          class="atom-phone-sheet-row sub"
-                          data-action="open-with"
-                          onClick={() => {
-                            closeAtomMenu(false);
-                            void executeOpenWith(first, entry.app);
-                          }}
-                        >
-                          <span>{appLabelOf(entry.app)}</span>
-                          {entry.usual ? <span class="atom-menu-hint">usual</span> : null}
-                        </button>
-                      ))
-                    : null}
-                </>
-              ) : null}
-            </Fragment>
-          ))}
-        </div>
-      ))}
-    </dialog>
+      groups={toMenuGroups(targets, groups, onAbout)}
+      onClose={restore => closeAtomMenu(restore)}
+      ignoreBackdropClick={shouldIgnoreMenuBackdropClick}
+    />
   );
 }
 
@@ -580,24 +324,14 @@ export function BinUndoToast() {
   if (toast === null) return null;
   const wide = atomsWide.value;
   const selectionBarVisible = (!wide && phoneSelectMode.value) || selectedIds.value.size >= 2;
-  const cls = `bin-toast${wide ? "" : " phone"}${selectionBarVisible ? " stacked" : ""}`;
   return (
-    <div
-      class={cls}
-      role="status"
-      aria-live="polite"
-      onMouseEnter={() => pauseBinToast(true)}
-      onMouseLeave={() => pauseBinToast(false)}
-      onFocusIn={() => pauseBinToast(true)}
-      onFocusOut={() => pauseBinToast(false)}
-    >
-      <span class="bin-toast-text">
-        <bdi dir="auto">{toast.text}</bdi>
-      </span>
-      <button type="button" class="bin-toast-undo" onClick={() => void executeUndoBin()}>
-        Undo
-      </button>
-    </div>
+    <UndoToast
+      text={toast.text}
+      phone={!wide}
+      stacked={selectionBarVisible}
+      onAction={() => void executeUndoBin()}
+      onPause={pauseBinToast}
+    />
   );
 }
 

@@ -1,0 +1,7 @@
+/* MK3, FL12: styles for the lazy-loaded New file / New note sheet. */
+
+.new-file-kind {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+}

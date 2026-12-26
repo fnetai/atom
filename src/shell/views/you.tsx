@@ -33,7 +33,7 @@ import { useSystemUpdate } from "../update-data";
 import { createPasskeyResponse, webAuthnSupported, type CreationOptionsJson } from "../webauthn";
 import { locale, saidUntil, saidWhen } from "../when";
 import { said } from "../words";
-import { ListDetail, type ListDetailEntry } from "./list-detail";
+import { ListDetail, type ListDetailEntry } from "../ui/list-detail";
 import { ProofFields, proofIssueForCode, useProofState, type ProofIssue } from "./proof-fields";
 
 interface WayItem {

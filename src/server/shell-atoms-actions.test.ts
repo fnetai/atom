@@ -282,9 +282,25 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       await page!.go(`${origin}/atoms/${w.work}`);
       expect(await page!.until(`document.querySelector('.top-bar button[aria-label="New"]') !== null`)).toBe(true);
 
+      // Open + New popover, click outside with a real mouse click, and verify focus returns to the "+ New" button (desktop/tablet).
+      await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
+      expect(await page!.until(`(() => { const m = document.querySelector('[role="menu"]'); return m !== null && getComputedStyle(m).visibility === "visible"; })()`)).toBe(true);
+      await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 20, y: 200, button: "left", clickCount: 1 });
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 20, y: 200, button: "left", clickCount: 1 });
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null && document.activeElement?.getAttribute("aria-label") === "New"`)).toBe(true);
+
       // Open + New popover and pick New file.
       await page!.evaluate(`document.querySelector('.top-bar button[aria-label="New"]').click()`);
       expect(await page!.until(`[...document.querySelectorAll('[role="menuitem"]')].map(b => b.textContent.trim()).join(",") === "New file,New folder"`)).toBe(true);
+      // #309: live change in the folder while + New is open keeps focus on the chosen item ("New folder").
+      expect(await page!.until(`(() => { const m = document.querySelector('[role="menu"]'); return m !== null && getComputedStyle(m).visibility === "visible"; })()`)).toBe(true);
+      await page!.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New file").focus()`);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      expect(await page!.until(`document.activeElement?.textContent?.trim() === "New folder"`)).toBe(true);
+      expect((await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "from-other.md", type: "atom.file.markdown", text: "hi" } })).status).toBe(201);
+      expect(await page!.until(`document.body.textContent?.includes("from-other.md") === true`)).toBe(true);
+      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New folder");
       await page!.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New file").click()`);
       expect(await page!.until(`document.querySelector('dialog[open] input')?.value === "Untitled.md"`)).toBe(true);
 
