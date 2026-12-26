@@ -14,7 +14,6 @@ import { levels, mineOnly } from "./first-level";
 import { RETIRE_MS, requestFocusEditFrame } from "./frame-host";
 import { isFolder, isProtectedFolder, kindLabelOf, readable } from "./kinds";
 import { computeWatch, focusViewTitle, onLiveNotice, scheduleRefresh, sentWatchedAtoms } from "./live";
-import { refreshWay } from "./live-sync";
 import { nameOf } from "./names";
 import {
   cancelOpenings,
@@ -924,6 +923,12 @@ function markUnwatchedCachedFolders(watched: Set<string>, shownSet: Set<string>)
   }
 }
 
+// `session.ts` loads `live-sync.ts` for signed-in users and retries on `online`/reconnect;
+// stay quiet if the chunk fails so folder refreshes below still run.
+function refreshWayLazy(who: string): void {
+  void import("./live-sync").then(m => m.refreshWay(who), () => undefined);
+}
+
 function flushStaleFolders(): void {
   staleFlushQueued = false;
   if (me.value === null || seeking.value) return;
@@ -951,7 +956,8 @@ function flushStaleFolders(): void {
         isStale(standingId, standingEntry) &&
         (standingBecameShown || standingBecameWatched)))
   ) {
-    if (way.value.length > 0) refreshWay(me.value.id);
+    const who = me.value.id;
+    if (way.value.length > 0) refreshWayLazy(who);
   }
 
   for (const id of shownList) {
