@@ -418,7 +418,7 @@ export function parseFailedTests(output: string): FailedTestEntry[] {
       continue;
     }
     const passLine = /^(?:\(pass\)|✓)\s+.*\[(\d+(?:\.\d+)?)ms\]$/.exec(line);
-    if (passLine || /^(?:\(skip\)|-)\s+/.test(line)) {
+    if (passLine || /^\(skip\)\s+/.test(line)) {
       pendingError = null;
       fallbackLine = null;
       continue;

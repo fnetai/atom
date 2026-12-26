@@ -368,11 +368,23 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
       "      at <anonymous> (/tmp/work/src/server/flaky.test.ts:18:20)",
       "(fail) flaky suite > keeps focus after reload [45.00ms]",
       "",
-      "1 tests failed:",
+      "src/server/diff.test.ts:",
+      "9 | expect(actual).toEqual(expected);",
+      "                   ^",
+      "\x1b[31merror:\x1b[0m expect(received).toEqual(expected)",
+      "",
+      "  - Expected  - 4",
+      "  + Received  + 1",
+      "",
+      "      at <anonymous> (/tmp/work/src/server/diff.test.ts:9:20)",
+      "(fail) diff suite > matches object shape [12.00ms]",
+      "",
+      "2 tests failed:",
       "(fail) flaky suite > keeps focus after reload [45.00ms]",
+      "(fail) diff suite > matches object shape [12.00ms]",
       "",
       " 1 pass",
-      " 1 fail",
+      " 2 fail",
     ].join("\n");
 
     const parsed = parseFailedTests(madeUpShard);
@@ -381,6 +393,11 @@ describe("P2: scripts/preflight harness helpers and image parity", () => {
         file: "src/server/flaky.test.ts",
         title: "flaky suite > keeps focus after reload",
         error: "error: expect(received).toBe(expected)",
+      },
+      {
+        file: "src/server/diff.test.ts",
+        title: "diff suite > matches object shape",
+        error: "error: expect(received).toEqual(expected)",
       },
     ]);
 
