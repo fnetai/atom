@@ -28,7 +28,7 @@ import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
 import { levels, mineOnly } from "../first-level";
 import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
 import { MY_ATOMS, nameOf, rowByOf } from "../names";
-import { openIn } from "../opening";
+import { clearAppsTypeCache, openIn } from "../opening";
 import { putBackPane } from "../panes";
 import { showSystemAtoms } from "../prefs";
 import { useProtectedChildren } from "../protected";
@@ -156,7 +156,11 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     setFailure("");
     const res = await openIn(state.app, state.atom, undefined, "read");
     setBusy(false);
-    if (res.kind === "failed") setFailure(res.message);
+    if (res.kind === "failed") {
+      setFailure(res.message);
+      clearAppsTypeCache();
+      scheduleExplorerContent(state.atom, true);
+    }
   };
 
   const stepTo = (target: AtomSeen | null) => {

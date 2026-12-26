@@ -22,7 +22,7 @@ import { plainShown } from "../changing";
 import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
 import { isFolder } from "../kinds";
 import { nameOf, rowByOf } from "../names";
-import { openIn } from "../opening";
+import { clearAppsTypeCache, openIn } from "../opening";
 import { chosenAtom, frameLeft, opened, way, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, Empty, Pane, Waiting } from "../ui/components";
 import { ChevronDownIcon, ChevronUpIcon, TreeToggleIcon } from "../ui/icons";
@@ -150,7 +150,11 @@ export function AtomsContent({
     // Delegate to `openIn` which opens the standard Consent sheet; once accepted, reload embedded.
     const res = await openIn(state.app, state.atom, undefined, "read");
     setBusy(false);
-    if (res.kind === "failed") setFailure(res.message);
+    if (res.kind === "failed") {
+      setFailure(res.message);
+      clearAppsTypeCache();
+      scheduleExplorerContent(state.atom, true);
+    }
   };
 
   if (atom === null) {

@@ -37,9 +37,9 @@ import {
 import { asWords } from "./wording";
 import { appGone, said, VIEW_GONE } from "./words";
 
-const KEEP_WAIT_MS = 3_000;
+const KEEP_ABORT_MS = 10_000;
 type FrameReply = { token: string; can_edit: boolean; builtin: boolean; draft: { at: string } | null };
-interface PendingKeep { frame: string; promise: Promise<void>; }
+interface PendingKeep { frame: string; controller: AbortController; promise: Promise<void>; }
 interface SeqMeta {
   who: string;
   atom: AtomSeen;
@@ -82,8 +82,14 @@ const seqMeta = new Map<number, SeqMeta>();
 const atomById = new Map<string, AtomSeen>();
 const appById = new Map<string, App>();
 const pendingKeeps = new Map<string, Set<PendingKeep>>();
+const keepWaitCancels = new Set<() => void>();
 const appsByType = new Map<string, App[]>();
 const appsByTypeInFlight = new Map<string, Promise<App[]>>();
+
+function cancelKeepWaiters(): void {
+  for (const resolve of keepWaitCancels) resolve();
+  keepWaitCancels.clear();
+}
 
 function runHook(call: (hooks: OpeningStoreHooks) => void, still?: () => boolean): void {
   if (storeHooks !== null) {
@@ -106,16 +112,20 @@ export const openingWaitingAtom = signal<AtomSeen | null>(null);
 export let reopenAskedAtom: AtomSeen | null = null;
 let reopenAskedStill: (() => boolean) | undefined;
 
-function clearAppsTypeCache(): void { appsByType.clear(); appsByTypeInFlight.clear(); }
+export function clearAppsTypeCache(): void { appsByType.clear(); appsByTypeInFlight.clear(); }
 
 function keepConsent(appId: string, frame: string): Promise<void> {
-  const entry: PendingKeep = { frame, promise: Promise.resolve() };
+  // SH13: each frame's keep runs immediately and owns a 10 s abort so a hung keep never stalls follow-up opens forever.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), KEEP_ABORT_MS);
+  const entry: PendingKeep = { frame, controller, promise: Promise.resolve() };
   let set = pendingKeeps.get(appId);
   if (set === undefined) pendingKeeps.set(appId, (set = new Set()));
   set.add(entry);
-  entry.promise = api("/api/v1/apps/keep", { method: "POST", body: { frame } })
+  entry.promise = api("/api/v1/apps/keep", { method: "POST", body: { frame }, signal: controller.signal })
     .then(() => undefined, () => undefined)
     .finally(() => {
+      clearTimeout(timer);
       const cur = pendingKeeps.get(appId);
       if (cur !== undefined) {
         cur.delete(entry);
@@ -123,14 +133,6 @@ function keepConsent(appId: string, frame: string): Promise<void> {
       }
     });
   return entry.promise;
-}
-
-/** SH13: abandoning a consent question while an older keep of that app is in flight sends leave for its frame. */
-export function abandonPendingKeeps(appId: string): void {
-  const set = pendingKeeps.get(appId);
-  if (set === undefined) return;
-  pendingKeeps.delete(appId);
-  for (const entry of set) leaveFrame(entry.frame);
 }
 
 /** Resolves apps that open `atom` (in SH12 order), caching by `atom.type` until apps change or sign-out. */
@@ -220,14 +222,22 @@ async function runOpenRequest(eff: Extract<OpeningEffect, { type: "start-open" }
   if (!atom || !app || !who) return stale();
 
   const consent = meta?.consent;
+  // SH13: wait until all in-flight `keep` calls for this app settle (each owns a 10 s abort); Back/navigation cancels immediately.
   if (consent === undefined) {
-    const keeping = pendingKeeps.get(app.id);
-    if (keeping && keeping.size > 0) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
+    while (true) {
+      const keeping = pendingKeeps.get(app.id);
+      if (!keeping || keeping.size === 0) break;
+      let cancelWait: (() => void) | undefined;
+      const cancelled = new Promise<void>(r => {
+        cancelWait = r;
+        keepWaitCancels.add(r);
+      });
       await Promise.race([
         Promise.all([...keeping].map(e => e.promise)),
-        new Promise<void>(r => { timer = setTimeout(r, KEEP_WAIT_MS); }),
-      ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+        cancelled,
+      ]).finally(() => {
+        if (cancelWait !== undefined) keepWaitCancels.delete(cancelWait);
+      });
       if (!isCurrent()) return stale();
     }
   }
@@ -445,9 +455,13 @@ export const cancelOpenings = () => {
   reopenAskedAtom = null;
   reopenAskedStill = undefined;
   queuedHookCalls = [];
+  cancelKeepWaiters();
   dispatch({ type: "cancel" });
 };
-export const closeOpened = () => dispatch({ type: "close-opened" });
+export const closeOpened = () => {
+  cancelKeepWaiters();
+  dispatch({ type: "close-opened" });
+};
 
 export function showNonFileOpening(atom: AtomSeen, paneKind: "folder" | "no-app"): void {
   syncSignedIn();
@@ -539,6 +553,10 @@ onSignOutClean(() => {
   queuedHookCalls = [];
   dispatch({ type: "sign-out" });
   clearAppsTypeCache();
+  cancelKeepWaiters();
+  for (const set of pendingKeeps.values()) {
+    for (const entry of set) entry.controller.abort();
+  }
   pendingKeeps.clear();
   atomById.clear();
   appById.clear();

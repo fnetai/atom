@@ -14,7 +14,7 @@ import type { Log } from "./serve";
 import { readSettings } from "./settings";
 import { start, type Started } from "./start";
 import { shellOf } from "./shell/files";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "SH13: CI has no Chrome to check consent sheet rules with");
@@ -1020,13 +1020,46 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await pEdit.close();
     }
 
-    // 2b. A1 (round 2): ONLY the first keep hangs -> Edit proceeds after ~3 s, Allow again runs the second keep cleanly (1 consent on record)!
+    // 2b. A 5 s held keep -> Edit waits and opens without re-asking; a hung keep aborts after 10 s so Edit asks once, Allow records, and next Edit opens at once!
     const typesRootKeep = (await atom!.kernel.byUrn("types"))!.id;
     expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRootKeep, doc: { name: "cs.hung", type: "atom.type" } })).status).toBe(201);
     expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRootKeep, doc: { name: "cs.lastwins", type: "atom.type" } })).status).toBe(201);
     const docHung = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "hung-doc", type: "cs.hung" } })).body.id as Id;
     const appHung = await publishOutsideApp("@cs", "hung-keep-app", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["cs.hung"]);
     const docHung2 = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "hung-doc-2", type: "cs.lastwins" } })).body.id as Id;
+    const pSlow = await openChrome(chrome!);
+    try {
+      await pSlow.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(pSlow, ADMIN);
+      await pSlow.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => pSlow.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${docHung2}"]'))`), Boolean, 5000, "hung-doc-2 listed");
+      const appLastWins = await publishOutsideApp("@cs", "last-wins-app", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["cs.lastwins"]);
+      await pSlow.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => pSlow.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${docHung2}"]'))`), Boolean, 5000, "hung-doc-2 listed with app");
+      await pSlow.evaluate(`(() => {
+        window.__origF = window.fetch.bind(window);
+        window.__slowKeepStarted = false;
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes("/api/v1/apps/keep")) {
+            window.__slowKeepStarted = true;
+            await new Promise(resolve => setTimeout(resolve, 5000));
+          }
+          return window.__origF(input, init);
+        };
+      })()`);
+      await openAppConsent(pSlow, docHung2, "Last wins app");
+      await pSlow.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow")).click()`);
+      await waitFor(() => pSlow.evaluate<boolean>(`Boolean(window.__slowKeepStarted && [...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit shown while 5 s keep running");
+      await pSlow.evaluate(`([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")).click()`);
+      await waitFor(() => pSlow.evaluate<boolean>(`Boolean([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Done"))`), Boolean, 8000, "Edit opened after 5 s keep without re-asking");
+      expect(await pSlow.evaluate<boolean>(`!document.querySelector('.consent-title')`)).toBe(true);
+      expect((await consentsOf(adminCookie, appLastWins)).length).toBe(1);
+    } finally {
+      await pSlow.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${docHung2}`);
+    }
+
     const pHung = await openChrome(chrome!);
     try {
       await pHung.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -1040,7 +1073,11 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           if (url.includes("/api/v1/apps/keep")) {
             window.__keepCount++;
-            if (window.__keepCount === 1) await new Promise(() => {});
+            if (window.__keepCount === 1) {
+              await new Promise((_, reject) => {
+                init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+              });
+            }
           }
           return window.__origF(input, init);
         };
@@ -1050,52 +1087,57 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
       await waitFor(() => pHung.evaluate<boolean>(`Boolean(window.__keepCount === 1 && [...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit shown while first keep hung");
       await pHung.evaluate(`([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")).click()`);
       const t0 = Date.now();
-      await waitFor(() => pHung.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 6000, "Edit proceeded after ~3 s bound on hung keep");
-      expect(Date.now() - t0).toBeGreaterThanOrEqual(2400);
+      await waitFor(() => pHung.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 13000, "Edit asked once after 10 s keep abort");
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(9000);
       await waitFor(() => pHung.evaluate<boolean>(`Boolean([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow" && !x.disabled))`), Boolean, 4000, "Allow enabled for second attempt");
       await pHung.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow")).click()`);
-      await waitFor(() => consentsOf(adminCookie, appHung).then(cs => cs.length === 1), Boolean, 6000, "second keep recorded 1 consent without waiting on hung first keep");
+      await waitFor(() => consentsOf(adminCookie, appHung).then(cs => cs.length === 1), Boolean, 6000, "second keep recorded 1 consent after abort");
+      await waitFor(() => pHung.evaluate<boolean>(`Boolean([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Done"))`), Boolean, 5000, "Done shown after second Allow");
+      await pHung.evaluate(`([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Done")).click()`);
+      await waitFor(() => pHung.evaluate<boolean>(`Boolean([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit shown after Done");
+      await pHung.evaluate(`([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")).click()`);
+      await waitFor(() => pHung.evaluate<boolean>(`Boolean([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Done"))`), Boolean, 5000, "next Edit opened at once without re-asking");
+      expect(await pHung.evaluate<boolean>(`!document.querySelector('.consent-title')`)).toBe(true);
     } finally {
       await pHung.close();
       await adminAsk("DELETE", `/api/v1/atoms/${docHung}`);
     }
 
-    // 2c. A2 (round 2): first keep held, Edit re-asks after 3 s, Don't allow abandons & leaves the held keep -> 0 consents when released!
-    const appLastWins = await publishOutsideApp("@cs", "last-wins-app", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["cs.lastwins"]);
-    const pLast = await openChrome(chrome!);
+    // 2c. Back/navigation cancels an Edit waiting on an in-flight keep immediately without waiting 10 s.
+    expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRootKeep, doc: { name: "cs.backkeep", type: "atom.type" } })).status).toBe(201);
+    const docBack = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "back-keep-doc", type: "cs.backkeep" } })).body.id as Id;
+    await publishOutsideApp("@cs", "back-keep-app", "1.0.0", ["atom.get", "atom.edit"], ["atom.get", "atom.edit"], ["cs.backkeep"]);
+    const pBack = await openChrome(chrome!);
     try {
-      await pLast.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
-      await browserSignIn(pLast, ADMIN);
-      await pLast.go(`${origin}/atoms/${folder}`);
-      await waitFor(() => pLast.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${docHung2}"]'))`), Boolean, 5000, "hung-doc-2 listed");
-      await pLast.evaluate(`(() => {
+      await pBack.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(pBack, ADMIN);
+      await pBack.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => pBack.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${docBack}"]'))`), Boolean, 5000, "back-keep-doc listed");
+      await pBack.evaluate(`(() => {
         window.__origF = window.fetch.bind(window);
-        window.__heldKeepRelease = null;
-        window.__leftFrames = [];
+        window.__backKeepStarted = false;
         window.fetch = async (input, init) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-          if (url.includes("/api/v1/apps/leave")) {
-            try { window.__leftFrames.push(JSON.parse(init?.body ?? "{}").frame ?? ""); } catch {}
-          }
           if (url.includes("/api/v1/apps/keep")) {
-            await new Promise(resolve => { window.__heldKeepRelease = resolve; });
+            window.__backKeepStarted = true;
+            await new Promise((_, reject) => {
+              init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+            });
           }
           return window.__origF(input, init);
         };
       })()`);
-      await openAppConsent(pLast, docHung2, "Last wins app");
-      await pLast.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow")).click()`);
-      await waitFor(() => pLast.evaluate<boolean>(`Boolean(window.__heldKeepRelease !== null && [...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit shown while keep held");
-      await pLast.evaluate(`([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")).click()`);
-      await waitFor(() => pLast.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`), Boolean, 6000, "Consent re-opened after 3 s");
-      await pLast.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Don’t allow")).click()`);
-      await waitFor(() => pLast.evaluate<number>(`window.__leftFrames.length`), n => n >= 1, 3000, "leave sent for abandoned in-flight keep frame");
-      await pLast.evaluate(`window.__heldKeepRelease(); window.__heldKeepRelease = null;`);
-      await nextFrames(pLast);
-      expect(await consentsOf(adminCookie, appLastWins)).toEqual([]);
+      await openAppConsent(pBack, docBack, "Back keep app");
+      await pBack.evaluate(`([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(x => x.textContent === "Allow")).click()`);
+      await waitFor(() => pBack.evaluate<boolean>(`Boolean(window.__backKeepStarted && [...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit shown while keep held");
+      await pBack.evaluate(`([...document.querySelectorAll('.app-view button')].find(b => b.textContent?.trim() === "Edit")).click()`);
+      const tBack = Date.now();
+      await pBack.evaluate(`document.querySelector('.app-view .top-bar button[aria-label^="Back"]')?.click() ?? history.back()`);
+      await waitFor(() => pBack.evaluate<boolean>(`!document.querySelector('.app-view')`), Boolean, 2000, "Back closed app immediately");
+      expect(Date.now() - tBack).toBeLessThan(2000);
     } finally {
-      await pLast.close();
-      await adminAsk("DELETE", `/api/v1/atoms/${docHung2}`);
+      await pBack.close();
+      await adminAsk("DELETE", `/api/v1/atoms/${docBack}`);
     }
 
     // 3. (C) Real POST /api/v1/sign-out while consent POST /open is in flight drops late frame and records zero consent!
@@ -2653,6 +2695,66 @@ describe.skipIf(chrome === null)("pending consent and keep flow (SH13, SH14, SH1
     } finally {
       await p.close();
       proxy.stop(true);
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+    }
+  }, 60_000);
+
+  test("Chrome: UX11 Open with another app shows waiting; stale taken-back button refreshes to replacement version", async () => {
+    const typesRoot = (await atom!.kernel.byUrn("types"))!.id;
+    expect((await adminAsk("POST", "/api/v1/atoms", { parent_id: typesRoot, doc: { name: "cs.openwithwait", type: "atom.type" } })).status).toBe(201);
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: adminDir, doc: { name: "OpenWithWait", type: "atom.folder" } })).body.id as Id;
+    const doc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "ow-doc", type: "cs.openwithwait" } })).body.id as Id;
+    const sent = archive([{ path: `package/${ENTRY}`, content: MODULE }]);
+    expect((await adminAsk("PUT", `/api/v1/registry/@cs/ow-first/files/${sent.digest}`, undefined, sent.bytes)).status).toBeLessThan(202);
+    expect((await adminAsk("PUT", "/api/v1/registry/@cs/ow-first/1.0.0", { kind: "fnet.flow", doc: { app: { entry: ENTRY, opens: ["cs.openwithwait"], asks: ["atom.get"] } }, files: { build: sent.digest } })).status).toBe(201);
+    expect((await adminAsk("PUT", "/api/v1/registry/@cs/ow-first/1.0.0/app", { app: true, opens: ["cs.openwithwait"], grants: ["atom.get"], current: ADMIN.password })).status).toBe(200);
+    const secondApp = await publishOutsideApp("@cs", "ow-second", "1.0.0", ["atom.get"], ["atom.get"], ["cs.openwithwait"]);
+    const p6 = await openChrome(chrome!);
+    try {
+      await p6.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p6, ADMIN);
+      expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await p6.go(`${origin}/atoms/${folder}`);
+      expect(await clickWhen(p6, `document.querySelector('[data-tree-id="${doc}"]')`)).toBe(true);
+      await waitFor(() => p6.evaluate<boolean>(`document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow first") === true`), Boolean, 5000, "Ow first notice visible");
+
+      // 1. Delay second app's /open past 100 ms; Open with -> Ow second shows waiting sign (not Ow first's notice).
+      await p6.evaluate(`(() => {
+        window.__origOwFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (init?.method === "POST" && url.includes("/api/v1/apps/${secondApp}/open")) {
+            await new Promise(resolve => setTimeout(resolve, 260));
+          }
+          return window.__origOwFetch(input, init);
+        };
+      })()`);
+      await p6.evaluate(`(() => {
+        const row = document.querySelector('[data-tree-id="${doc}"]');
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
+      })()`);
+      expect(await clickWhen(p6, `[...document.querySelectorAll('[role="menu"] [data-action="open-with"]')].find(b => b.textContent?.includes("Ow second"))`)).toBe(true);
+      // timer-wait: allow 100 ms walkWaitTimer to fire while Ow second's /open (260 ms) is still in flight
+      await Bun.sleep(150);
+      const midOw = await p6.evaluate<{ waiting: boolean; firstBtn: boolean }>(`({
+        waiting: Boolean(document.querySelector('.explorer-body .waiting, .open-surface .waiting, [aria-busy="true"]')),
+        firstBtn: Boolean(document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow first")),
+      })`);
+      expect(midOw).toEqual({ waiting: true, firstBtn: false });
+      await p6.evaluate(`if (window.__origOwFetch) window.fetch = window.__origOwFetch;`);
+      await waitFor(() => p6.evaluate<boolean>(`Boolean(document.querySelector('.explorer-unconsented button'))`), Boolean, 5000, "unconsented notice settled again");
+
+      // 2. Take back ow-first 1.0.0; pressing the drawn button fails (404) and refreshes the pane to Ow second.
+      await p6.go(`${origin}/atoms/${folder}`);
+      expect(await clickWhen(p6, `document.querySelector('[data-tree-id="${doc}"]')`)).toBe(true);
+      await waitFor(() => p6.evaluate<boolean>(`document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow first") === true`), Boolean, 5000, "Ow first 1.0.0 notice visible");
+      expect((await adminAsk("PUT", "/api/v1/registry/@cs/ow-first/1.0.0/app", { app: false })).status).toBe(200);
+      // Wait for stale button press to return 404 and re-ask for the file, updating to Ow second.
+      await p6.evaluate(`document.querySelector('.explorer-unconsented button')?.click()`);
+      await waitFor(() => p6.evaluate<boolean>(`document.querySelector('.explorer-unconsented button')?.textContent?.includes("Ow second") === true`), Boolean, 5000, "pane refreshed to Ow second after failed stale button press");
+    } finally {
+      await p6.close();
       await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
     }
   }, 60_000);
