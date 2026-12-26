@@ -46,7 +46,6 @@ export function ActionMenu({
   onClose,
   ignoreBackdropClick,
   phoneHeader,
-  fullKeyboard = true,
 }: {
   label: string;
   anchor: { x: number; y: number } | { el: HTMLElement } | "phone";
@@ -54,8 +53,6 @@ export function ActionMenu({
   onClose: (restoreFocus: boolean) => void;
   ignoreBackdropClick?: () => boolean;
   phoneHeader?: ActionMenuPhoneHeader;
-  /** DesktopAtomMenu handles Home/End/Tab in addition to ArrowDown/ArrowUp/Escape; NewItemMenu uses ArrowDown/ArrowUp/Escape. */
-  fullKeyboard?: boolean;
 }) {
   if (anchor === "phone") {
     return (
@@ -75,7 +72,6 @@ export function ActionMenu({
       groups={groups}
       onClose={onClose}
       ignoreBackdropClick={ignoreBackdropClick}
-      fullKeyboard={fullKeyboard}
     />
   );
 }
@@ -86,16 +82,15 @@ function DesktopActionMenu({
   groups,
   onClose,
   ignoreBackdropClick,
-  fullKeyboard,
 }: {
   label: string;
   anchor: { x: number; y: number } | { el: HTMLElement };
   groups: readonly ActionMenuGroup[];
   onClose: (restoreFocus: boolean) => void;
   ignoreBackdropClick?: () => boolean;
-  fullKeyboard: boolean;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
+  const focusedOnceRef = useRef(false);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
   const anchorEl = "el" in anchor ? anchor.el : null;
@@ -105,20 +100,15 @@ function DesktopActionMenu({
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (menu === null) return;
-    const mw = menu.offsetWidth || (fullKeyboard ? 224 : 200);
-    const mh = menu.offsetHeight || (fullKeyboard ? 240 : 88);
+    const mw = menu.offsetWidth || 224;
+    const mh = menu.offsetHeight || 240;
     let x: number;
     let y: number;
     if (anchorEl !== null) {
       const rect = anchorEl.getBoundingClientRect();
-      if (fullKeyboard) {
-        x = rect.right - mw;
-        y = rect.bottom + 4;
-        if (x < 12) x = rect.left;
-      } else {
-        x = rect.right - mw;
-        y = rect.bottom + 6;
-      }
+      x = rect.right - mw;
+      y = rect.bottom + 4;
+      if (x < 12) x = rect.left;
     } else {
       x = anchorX ?? 0;
       y = anchorY ?? 0;
@@ -126,8 +116,13 @@ function DesktopActionMenu({
     const left = Math.max(12, Math.min(x, window.innerWidth - mw - 12));
     const top = Math.max(12, Math.min(y, window.innerHeight - mh - 12));
     setPos({ left, top });
-    menu.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus(fullKeyboard ? { preventScroll: true } : undefined);
-  }, [anchorEl, anchorX, anchorY, groups.length, fullKeyboard]);
+  }, [anchorEl, anchorX, anchorY, groups.length]);
+
+  useLayoutEffect(() => {
+    if (pos === null || focusedOnceRef.current) return;
+    focusedOnceRef.current = true;
+    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+  }, [pos !== null]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -142,7 +137,7 @@ function DesktopActionMenu({
 
   const onMenuKeyDown = (ev: KeyboardEvent) => {
     const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
-    if (fullKeyboard && items.length === 0) return;
+    if (items.length === 0) return;
     const cur = items.indexOf(document.activeElement as HTMLButtonElement);
     if (ev.key === "ArrowDown") {
       ev.preventDefault();
@@ -150,13 +145,13 @@ function DesktopActionMenu({
     } else if (ev.key === "ArrowUp") {
       ev.preventDefault();
       items[(cur - 1 + items.length) % items.length]?.focus();
-    } else if (fullKeyboard && ev.key === "Home") {
+    } else if (ev.key === "Home") {
       ev.preventDefault();
       items[0]?.focus();
-    } else if (fullKeyboard && ev.key === "End") {
+    } else if (ev.key === "End") {
       ev.preventDefault();
       items.at(-1)?.focus();
-    } else if (fullKeyboard && ev.key === "Tab") {
+    } else if (ev.key === "Tab") {
       onClose(true);
     }
   };

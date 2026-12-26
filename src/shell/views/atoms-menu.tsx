@@ -216,7 +216,6 @@ export function NewItemMenu({
     <ActionMenu
       label="New"
       anchor={wide ? { el: anchorEl! } : "phone"}
-      fullKeyboard={false}
       phoneHeader={{ title: "New" }}
       onClose={restore => {
         onClose();

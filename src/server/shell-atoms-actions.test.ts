@@ -1118,4 +1118,64 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(await page!.evaluate<boolean>(`document.querySelector('[role="tree"]').contains(document.querySelector('[data-bin-nav]'))`)).toBe(false);
     });
   }, 60_000);
+
+  test("ActionMenu focuses its first item once positioned and visible, and keeps focus across live updates", async () => {
+    await withWorkFolder({}, async w => {
+      await setEnv(1280, 800, false);
+      await signInAs(rootToken);
+      expect((await apiAs(rootToken, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelector('.atoms-list-row') !== null`)).toBe(true);
+
+      // 1. Desktop row context menu focuses first menuitem once visible, and ArrowDown advances to item 2.
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
+        const rc = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rc.left + 80, clientY: rc.top + 14 }));
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null && getComputedStyle(document.querySelector('[role="menu"]')).visibility === "visible"`)).toBe(true);
+      const menuItems = await page!.evaluate<string[]>(`[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map(b => b.getAttribute("data-action") ?? "")`);
+      expect(menuItems.length).toBeGreaterThanOrEqual(2);
+      const rowFocus1 = await page!.evaluate<{ role: string | null; action: string | null }>(`({
+        role: document.activeElement?.getAttribute("role") ?? null,
+        action: document.activeElement?.getAttribute("data-action") ?? null,
+      })`);
+      expect(rowFocus1).toEqual({ role: "menuitem", action: menuItems[0]! });
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      const rowFocus2 = await page!.evaluate<{ role: string | null; action: string | null }>(`({
+        role: document.activeElement?.getAttribute("role") ?? null,
+        action: document.activeElement?.getAttribute("data-action") ?? null,
+      })`);
+      expect(rowFocus2).toEqual({ role: "menuitem", action: menuItems[1]! });
+
+      // Live update while item 2 is focused keeps focus on item 2 inside the menu.
+      await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "LiveSibling.txt", type: "atom.file.text", text: "hi" } });
+      expect(await page!.until(`[...document.querySelectorAll('.atoms-list-row')].some(r => r.textContent?.includes("LiveSibling.txt"))`)).toBe(true);
+      const afterLive = await page!.evaluate<{ action: string | null }>(`({
+        action: document.activeElement?.getAttribute("data-action") ?? null,
+      })`);
+      expect(afterLive.action).toBe(menuItems[1]!);
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+
+      // 2. + New menu focuses "New file" once visible and ArrowDown moves to "New folder" (and End/Home work with fullKeyboard).
+      expect(await clickWhen(page!, `[...document.querySelectorAll('button')].find(b => b.textContent?.trim() === "New")`)).toBe(true);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null && getComputedStyle(document.querySelector('[role="menu"]')).visibility === "visible"`)).toBe(true);
+      const newFocus1 = await page!.evaluate<{ role: string | null; text: string }>(`({
+        role: document.activeElement?.getAttribute("role") ?? null,
+        text: document.activeElement?.textContent?.trim() ?? "",
+      })`);
+      expect(newFocus1).toEqual({ role: "menuitem", text: "New file" });
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 });
+      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New folder");
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Home", code: "Home", windowsVirtualKeyCode: 36 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Home", code: "Home", windowsVirtualKeyCode: 36 });
+      expect(await page!.evaluate<string>(`document.activeElement?.textContent?.trim() ?? ""`)).toBe("New file");
+      await page!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await page!.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    });
+  }, 45_000);
 });
