@@ -1141,7 +1141,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     });
   }, 60_000);
 
-  test("ActionMenu focuses its first item once positioned and visible, and keeps focus across live updates", async () => {
+  test("MK3, MK8: ActionMenu focuses its first item once positioned and visible, and keeps focus across live updates", async () => {
     const user = await makeLiveUser("menu-focus-live");
     await withWorkFolder({ owner: user }, async w => {
       await setEnv(1280, 800, false);
@@ -1202,7 +1202,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     });
   }, 45_000);
 
-  test("ActionMenu repositions on window resize keeping focus, and closes when its anchor disappears", async () => {
+  test("MK3, MK8: ActionMenu repositions on window resize keeping focus, and closes when its anchor disappears", async () => {
     await withWorkFolder({}, async w => {
       await setEnv(1280, 800, false);
       await signInAs(rootToken);
@@ -1242,7 +1242,7 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
     });
   }, 45_000);
 
-  test("Undo toast and selection bar stack without overlap at 200% phone text and follow --page-start on desktop", async () => {
+  test("MK8: Undo toast and selection bar stack without overlap at 200% phone text and follow --page-start on desktop", async () => {
     await withWorkFolder({}, async w => {
       await apiAs(rootToken, "POST", "/api/v1/atoms", { parent_id: w.work, doc: { name: "Extra.txt", type: "atom.file.text", text: "x" } });
       await signInAs(rootToken);
@@ -1379,4 +1379,48 @@ describe.skipIf(chrome === null)("Atoms Part 5b: Actions, Multi-select, New file
       expect(await page!.until(`document.querySelector('.bin-toast-text')?.textContent?.includes("Plan 2.md") === true`)).toBe(true);
     });
   }, 60_000);
+
+  test("MK8: ActionMenu closes and recovers focus on remote row delete without resize, and realigns after sidebar transition (1100 to 1280)", async () => {
+    const user = await makeLiveUser("menu-resize-obs");
+    await withWorkFolder({ owner: user }, async w => {
+      await signInAs(user.token);
+      expect((await apiAs(user.token, "PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+
+      // 1100 -> 1280 expands rail (76/68px) to full sidebar (240px) after the window resize event.
+      await page!.go(`${origin}/atoms/${w.work}`);
+      await page!.evaluate(`localStorage.removeItem("atom.side-bar")`);
+      await setEnv(1100, 800, false);
+      await page!.go(`${origin}/atoms/${w.work}`);
+      expect(await page!.until(`document.querySelector('.shell.wide.rail') !== null && document.querySelectorAll('.atoms-list-row').length >= 3`)).toBe(true);
+
+      await page!.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
+        row.querySelector('.row-dots-btn').click();
+      })()`);
+      expect(await page!.until(`document.querySelector('[role="menu"]') !== null && getComputedStyle(document.querySelector('[role="menu"]')).visibility === "visible"`)).toBe(true);
+
+      await setEnv(1280, 800, false);
+      expect(await page!.until(`document.querySelector('.side-bar')?.getBoundingClientRect().width === 240`)).toBe(true);
+      // timer-wait: allow ResizeObserver one frame after sidebar width transition finishes
+      await Bun.sleep(100);
+      const align = await page!.evaluate<{ menuRight: number; btnRight: number; diff: number }>(`(() => {
+        const row = [...document.querySelectorAll('.atoms-list-row')].find(r => r.textContent?.includes("Plan.md"));
+        const btn = row.querySelector('.row-dots-btn').getBoundingClientRect();
+        const menu = document.querySelector('[role="menu"]').getBoundingClientRect();
+        return { menuRight: Math.round(menu.right), btnRight: Math.round(btn.right), diff: Math.abs(Math.round(menu.right - btn.right)) };
+      })()`);
+      expect(align.diff).toBeLessThanOrEqual(4);
+
+      // Remote delete of the anchored row (no window resize) closes the menu and recovers focus off body.
+      const del = await apiAs(user.token, "DELETE", `/api/v1/atoms/${w.plan}?bin=required`);
+      expect(del.status).toBe(200);
+      expect(await page!.until(`document.querySelector('[role="menu"]') === null`)).toBe(true);
+      const activeTag = await page!.evaluate<{ tag: string; role: string | null; cls: string }>(`({
+        tag: document.activeElement?.tagName ?? "",
+        role: document.activeElement?.getAttribute("role") ?? null,
+        cls: document.activeElement?.className ?? "",
+      })`);
+      expect(activeTag.tag).not.toBe("BODY");
+    });
+  }, 45_000);
 });

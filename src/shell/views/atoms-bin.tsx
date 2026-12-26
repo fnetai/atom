@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { go, up } from "../address";
 import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
+import { focusRow } from "../changing";
 import { iconKindOf } from "../kinds";
 import { nameOf } from "../names";
 import { me, openFind, type AtomSeen } from "../state";
@@ -136,11 +137,15 @@ export function AtomsBin() {
   >(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
-  const closeRowMenu = (restoreFocus: boolean) => {
+  const closeRowMenu = (restoreFocus: boolean, reason?: "anchor-gone") => {
     const prev = rowMenu;
     setRowMenu(null);
     if (restoreFocus && prev?.anchorEl && prev.anchorEl.isConnected) {
       prev.anchorEl.focus({ preventScroll: true });
+    } else if (reason === "anchor-gone") {
+      const first = document.querySelector<HTMLElement>(".atoms-bin-row button");
+      if (first !== null) first.focus({ preventScroll: true });
+      else focusRow(null);
     }
   };
 

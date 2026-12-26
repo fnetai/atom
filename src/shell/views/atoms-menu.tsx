@@ -212,9 +212,10 @@ export function NewItemMenu({
       label="New"
       anchor={wide ? { el: anchorEl! } : "phone"}
       phoneHeader={{ title: "New" }}
-      onClose={restore => {
+      onClose={(restore, reason) => {
         onClose();
-        if (restore && wide) anchorEl?.focus({ preventScroll: true });
+        if (restore && wide && anchorEl?.isConnected) anchorEl.focus({ preventScroll: true });
+        else if (reason === "anchor-gone") focusRow(null);
       }}
       groups={[
         {
@@ -284,7 +285,7 @@ function DesktopAtomMenu({
       label={targets.length === 1 ? `Actions for ${plainShown(nameOf(targets[0]!.atom))}` : `Actions for ${targets.length} items`}
       anchor={anchor}
       groups={toMenuGroups(targets, groups, onAbout)}
-      onClose={restore => closeAtomMenu(restore)}
+      onClose={(restore, reason) => closeAtomMenu(restore, reason === "anchor-gone")}
       ignoreBackdropClick={shouldIgnoreMenuBackdropClick}
     />
   );
@@ -319,7 +320,7 @@ function PhoneAtomMenu({
         subtitle: sub || undefined,
       }}
       groups={toMenuGroups(targets, groups, onAbout)}
-      onClose={restore => closeAtomMenu(restore)}
+      onClose={(restore, reason) => closeAtomMenu(restore, reason === "anchor-gone")}
       ignoreBackdropClick={shouldIgnoreMenuBackdropClick}
     />
   );

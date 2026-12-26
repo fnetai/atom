@@ -50,7 +50,7 @@ export function ActionMenu({
   label: string;
   anchor: { x: number; y: number } | { el: HTMLElement } | "phone";
   groups: readonly ActionMenuGroup[];
-  onClose: (restoreFocus: boolean) => void;
+  onClose: (restoreFocus: boolean, reason?: "anchor-gone") => void;
   ignoreBackdropClick?: () => boolean;
   phoneHeader?: ActionMenuPhoneHeader;
 }) {
@@ -86,7 +86,7 @@ function DesktopActionMenu({
   label: string;
   anchor: { x: number; y: number } | { el: HTMLElement };
   groups: readonly ActionMenuGroup[];
-  onClose: (restoreFocus: boolean) => void;
+  onClose: (restoreFocus: boolean, reason?: "anchor-gone") => void;
   ignoreBackdropClick?: () => boolean;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -108,12 +108,12 @@ function DesktopActionMenu({
     let y: number;
     if (anchorEl !== null) {
       if (!anchorEl.isConnected) {
-        onCloseRef.current(false);
+        onCloseRef.current(false, "anchor-gone");
         return;
       }
       const rect = anchorEl.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) {
-        onCloseRef.current(false);
+        onCloseRef.current(false, "anchor-gone");
         return;
       }
       x = rect.right - mw;
@@ -134,8 +134,18 @@ function DesktopActionMenu({
 
   useEffect(() => {
     window.addEventListener("resize", placeMenu);
-    return () => window.removeEventListener("resize", placeMenu);
-  }, [placeMenu]);
+    if (typeof ResizeObserver === "undefined") {
+      return () => window.removeEventListener("resize", placeMenu);
+    }
+    const observer = new ResizeObserver(placeMenu);
+    if (anchorEl !== null) observer.observe(anchorEl);
+    const pageMain = anchorEl?.closest(".main") ?? document.querySelector(".main") ?? document.body;
+    observer.observe(pageMain);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", placeMenu);
+    };
+  }, [placeMenu, anchorEl]);
 
   useLayoutEffect(() => {
     if (pos === null || focusedOnceRef.current) return;
@@ -256,7 +266,7 @@ function PhoneActionMenu({
 }: {
   label: string;
   groups: readonly ActionMenuGroup[];
-  onClose: (restoreFocus: boolean) => void;
+  onClose: (restoreFocus: boolean, reason?: "anchor-gone") => void;
   ignoreBackdropClick?: () => boolean;
   header?: ActionMenuPhoneHeader;
 }) {

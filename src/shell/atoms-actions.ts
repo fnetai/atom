@@ -154,11 +154,19 @@ export function openAtomMenu(state: AtomMenuState): void {
   atomMenu.value = state;
 }
 
-export function closeAtomMenu(restoreFocus = false): void {
+export function closeAtomMenu(restoreFocus = false, recoverFocus = false): void {
   const prev = atomMenu.value;
   atomMenu.value = null;
   if (restoreFocus && prev?.returnFocus && prev.returnFocus.isConnected) {
     prev.returnFocus.focus({ preventScroll: true });
+    return;
+  }
+  if (recoverFocus) {
+    const activeRow = document.querySelector<HTMLElement>(
+      '.atoms-list-row[tabindex="0"], .tree-row[tabindex="0"], .col-row[tabindex="0"], .atom-tile[tabindex="0"]',
+    );
+    if (activeRow !== null) activeRow.focus({ preventScroll: true });
+    else focusRow(null);
   }
 }
 
