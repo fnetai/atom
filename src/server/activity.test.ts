@@ -1443,6 +1443,26 @@ describe("Activity AC4: GET /api/v1/activity/triggers & /triggers/<id>", () => {
     expect((await http(env.atom, "GET", `/api/v1/activity/triggers?after=${encodeURIComponent(p1.body.next)}`, { session: viewerSession })).body.error).toBe("page.invalid");
     expect((await http(env.atom, "GET", `/api/v1/activity/triggers?after=${encodeURIComponent(p1.body.next + "!!!")}`, { session: adminSession })).body.error).toBe("page.invalid");
 
+    // Old v1 sealed trigger cursor (byte order) is refused as 400 page.invalid under v2 (H14 order).
+    const { seal } = await import("./secrets");
+    const v1Plain = Buffer.alloc(256);
+    v1Plain[0] = Buffer.byteLength("a-time", "utf8");
+    v1Plain.write("a-time", 1, "utf8");
+    const adminUser = (await env.kernel.byUrn("user/root"))!.id;
+    const v1Cursor = seal(env.atom.key, `atom:activity:triggers:v1\0${adminUser}`, v1Plain);
+    expect((await http(env.atom, "GET", `/api/v1/activity/triggers?after=${encodeURIComponent(v1Cursor)}`, { session: adminSession })).body.error).toBe("page.invalid");
+
+    // H14: mixed-name triggers list naturally (`drafts` < `file 2` < `file 10` < `Work`).
+    for (const name of ["Work", "drafts", "file 10", "file 2"]) {
+      const r = await http(env.atom, "POST", A, {
+        token: adminToken,
+        body: { parent_id: env.triggers, doc: { name, type: "trigger", every: 300, off: true, runs: { of: PKG, version: "1.0.0", flow: "steps" } } },
+      });
+      expect(r.status).toBe(201);
+    }
+    const mixedTrigs = await http(env.atom, "GET", "/api/v1/activity/triggers?limit=20", { session: adminSession });
+    expect(mixedTrigs.body.triggers.map((t: any) => t.trigger.name)).toEqual(["a-time", "b-change", "c-paused", "drafts", "file 2", "file 10", "Work"]);
+
     // TR10/TR23 parity: `last.came === "running"` past `longest` answers `"lost"`, and editing a change trigger hides stale `taking.of !== revision`!
     await env.kernel.transaction(async tx => {
       const firings = (await tx.byUrn("firings"))!;

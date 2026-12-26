@@ -281,13 +281,31 @@ export const FOLDING: string = (() => {
  * differs rebuilds every `atom.sort_key` in batches inside one transaction before answering anything.
  */
 const SORTING_VERSION = "v1";
-export const SORTING: string = (() => {
+
+/** Inputs hashed into `SORTING`; exposed so tests can verify every input affects the fingerprint. */
+export interface SortingInputs {
+  version?: string;
+  folding?: string;
+  unicode?: string;
+  icu?: string;
+  darwinRelease?: string;
+}
+
+/** Computes the ST19/H14 sort-key fingerprint for the given runtime/rule inputs. */
+export function computeSorting(inputs: SortingInputs = {}): string {
+  const version = inputs.version ?? SORTING_VERSION;
+  const folding = inputs.folding ?? FOLDING;
+  const unicode = inputs.unicode ?? (process.versions.unicode ?? "");
+  const icu = inputs.icu ?? (process.versions.icu ?? "");
+  const darwinRelease = inputs.darwinRelease ?? (process.platform === "darwin" ? release() : undefined);
   const h = new Bun.CryptoHasher("sha256");
-  h.update(SORTING_VERSION + "\0" + FOLDING + "\0");
-  h.update((process.versions.unicode ?? "") + "\0" + (process.versions.icu ?? "") + "\0");
-  if (process.platform === "darwin") h.update(release() + "\0");
+  h.update(version + "\0" + folding + "\0");
+  h.update(unicode + "\0" + icu + "\0");
+  if (darwinRelease !== undefined) h.update(darwinRelease + "\0");
   for (const sample of ["0", "00", "2", "02", "10", "a2", "a10", "9".repeat(200), "٢", "２", "\uffff", "\u{10000}"]) {
     h.update(sortKey(sample) + "\0");
   }
   return h.digest("hex").slice(0, 16);
-})();
+}
+
+export const SORTING: string = computeSorting();

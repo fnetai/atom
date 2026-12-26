@@ -122,4 +122,16 @@ describe("shared fold and sortKey (#309, Part 3)", () => {
     expect(compareNamesWithId({ name: "file 2", id: "a" }, { name: "file 2", id: "b" })).toBeLessThan(0);
     expect(compareNamesWithId({ name: "file 2", id: "b" }, { name: "file 10", id: "a" })).toBeLessThan(0);
   });
+
+  test("ST19: computeSorting changes whenever any input changes", async () => {
+    const { computeSorting } = await import("../kernel/fold");
+    const base = { version: "v1", folding: "f1", unicode: "15.1", icu: "74.1", darwinRelease: "24.0.0" };
+    const h0 = computeSorting(base);
+    expect(computeSorting({ ...base, version: "v2" })).not.toBe(h0);
+    expect(computeSorting({ ...base, folding: "f2" })).not.toBe(h0);
+    expect(computeSorting({ ...base, unicode: "16.0" })).not.toBe(h0);
+    expect(computeSorting({ ...base, icu: "75.1" })).not.toBe(h0);
+    expect(computeSorting({ ...base, darwinRelease: "25.0.0" })).not.toBe(h0);
+    expect(computeSorting({ ...base, darwinRelease: undefined })).not.toBe(h0);
+  });
 });

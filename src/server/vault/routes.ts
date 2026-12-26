@@ -13,7 +13,7 @@
 
 import { AtomError, type Id, type JsonObject, type PageRequest } from "../../../contract/model";
 import type { Kernel, KernelReader } from "../../kernel/kernel";
-import { compareCodePoints, compareNames } from "../../shared/sort-key";
+import { compareNames } from "../../shared/sort-key";
 import { askedBy, may, type Asker } from "../asker";
 import type { AskerOf } from "../atoms";
 import { bodyOf, changing, OTHER_BODY_LIMIT, type Guard } from "../changes";
@@ -531,14 +531,14 @@ function listTargets(at: VaultRoutesAt): Handler {
       let truncated = false;
       let scannedEntries = 0;
 
-      // Walk scopes -> entries in name order using doc-free `placesOfChildren` & `heldBy`.
+      // Walk scopes -> entries in H14 name order using doc-free `placesOfChildren` & `heldBy`.
       outer: for (let scopeAfter: string | undefined; ; ) {
-        const scopes = await tx.placesOfChildren(registry.id, 100, scopeAfter);
+        const scopes = await tx.placesOfChildren(registry.id, 100, scopeAfter, { order: "sort" });
         if (scopes.length === 0) break;
         for (const scope of scopes) {
           if (scope.type !== SCOPE) continue;
           for (let entryAfter: string | undefined; ; ) {
-            const entries = await tx.placesOfChildren(scope.id, 100, entryAfter);
+            const entries = await tx.placesOfChildren(scope.id, 100, entryAfter, { order: "sort" });
             if (entries.length === 0) break;
             for (const entry of entries) {
               if (scannedEntries >= TARGETS_SCAN_ENTRIES_AT_MOST) {
@@ -609,12 +609,11 @@ function listTargets(at: VaultRoutesAt): Handler {
         scopeAfter = scopes.at(-1)!.name;
       }
 
+      // Stable sort keeps `heldBy`'s newest-version-first order within each entry.
       targets.sort(
         (a, b) =>
           compareNames(String(a.scope), String(b.scope)) ||
-          compareNames(String(a.entry_name), String(b.entry_name)) ||
-          compareNames(String(a.version), String(b.version)) ||
-          compareCodePoints(String(a.entry_id), String(b.entry_id)),
+          compareNames(String(a.entry_name), String(b.entry_name)),
       );
 
       return answer({ targets, truncated });

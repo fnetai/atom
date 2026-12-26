@@ -135,7 +135,7 @@ export function hierarchyRules(subject: Subject) {
       await fails(m.create({ parent_id: null, doc: { name: root.name, type: "atom.folder" } }), "atom.name_taken");
     });
 
-    c.rule("H14", "children come in the order of their names, a page at a time, and a page says where the next begins", "new", async m => {
+    c.rule("H14", "children come in natural, case- and accent-folded name order (`file 2` before `file 10`, `drafts` before `Work`, `café` beside `cafe`), breaking ties by raw name in UTF-8 byte order, a page at a time, and a page says where the next begins", "new", async m => {
       const root = await c.root();
       // Natural, case- and accent-folded name order, breaking ties by raw name in UTF-8 byte order.
       const made = ["delta", "Zulu", "alpha", "10", "9", "éclair", "echo", "\uffff", "\u{10000}", "a b", "Bravo", "z"];

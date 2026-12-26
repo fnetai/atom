@@ -1265,8 +1265,8 @@ export class PostgresKernel implements Kernel {
     return this.#readOp(undefined, pg => this.#childPlacePg(pg, parent_id, name));
   }
 
-  placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]> {
-    return this.#readOp(undefined, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after));
+  placesOfChildren(parent_id: Id | null, limit: number, after?: string, options?: { order?: "name" | "sort" }): Promise<Place[]> {
+    return this.#readOp(undefined, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after, options));
   }
 
   scanPlacesAs(user_id: Id, root_id: Id | readonly Id[], options: ScanPlacesOptions): Promise<ScanPlacesResult> {
@@ -2404,7 +2404,7 @@ export class PostgresKernel implements Kernel {
       places: ids => this.#readOp(ctx, pg => this.#placesPg(pg, ids)),
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, pg => this.#childPlacePg(pg, parent_id, name)),
-      placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after)),
+      placesOfChildren: (parent_id, limit, after, options) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after, options)),
       scanPlacesAs: (user_id, root_id, options) => this.#readOp(ctx, pg => this.#scanPlacesAsPg(pg, user_id, root_id, options)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, pg => this.#subtreeSummaryPg(pg, id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, pg => this.#agentTrailUsagePg(pg, ownerId, nowMs, limits)),
@@ -2468,7 +2468,7 @@ export class PostgresKernel implements Kernel {
       places: ids => this.#readOp(ctx, pg => this.#placesPg(pg, ids)),
       placeByUrn: urn => this.#readOp(ctx, pg => this.#placeByUrnPg(pg, urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, pg => this.#childPlacePg(pg, parent_id, name)),
-      placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after)),
+      placesOfChildren: (parent_id, limit, after, options) => this.#readOp(ctx, pg => this.#placesOfChildrenPg(pg, parent_id, limit, after, options)),
       scanPlacesAs: (user_id, root_id, options) => this.#readOp(ctx, pg => this.#scanPlacesAsPg(pg, user_id, root_id, options)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, pg => this.#subtreeSummaryPg(pg, id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, pg => this.#agentTrailUsagePg(pg, ownerId, nowMs, limits)),
@@ -3457,15 +3457,52 @@ export class PostgresKernel implements Kernel {
     return await this.#childPlaceRowPg(pg, textOrNull(parent_id, "parent_id") ?? ROOTS, text(name, "name"));
   }
 
-  async #placesOfChildrenPg(pg: TransactionSQL, parent_id: Id | null, limit: number, after?: string): Promise<Place[]> {
+  async #placesOfChildrenPg(
+    pg: TransactionSQL,
+    parent_id: Id | null,
+    limit: number,
+    after?: string,
+    options?: { order?: "name" | "sort" },
+  ): Promise<Place[]> {
     const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+    const step = counted(limit);
+    if (options?.order === "sort") {
+      const rows =
+        after === undefined
+          ? await pg<Place[]>`
+              SELECT id, parent_id, path, name, type, system
+              FROM atom
+              WHERE coalesce(parent_id, '') COLLATE "C" = ${parent}
+                AND (sort_key COLLATE "C", name COLLATE "C") > (''::text COLLATE "C", ''::text COLLATE "C")
+              ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+              LIMIT ${step}
+            `
+          : await (() => {
+              const from = text(after, "after");
+              return pg<Place[]>`
+                SELECT id, parent_id, path, name, type, system
+                FROM atom
+                WHERE coalesce(parent_id, '') COLLATE "C" = ${parent}
+                  AND (sort_key COLLATE "C", name COLLATE "C") > (
+                    coalesce(
+                      (SELECT sort_key FROM atom WHERE coalesce(parent_id, '') COLLATE "C" = ${parent} AND name COLLATE "C" = ${from}),
+                      ${sortKey(from)}
+                    )::text COLLATE "C",
+                    ${from}::text COLLATE "C"
+                  )
+                ORDER BY sort_key COLLATE "C" ASC, name COLLATE "C" ASC
+                LIMIT ${step}
+              `;
+            })();
+      return rows.map(normalizePlace);
+    }
     const from = after === undefined ? "" : text(after, "after");
     const rows = await pg<Place[]>`
       SELECT id, parent_id, path, name, type, system
       FROM atom
       WHERE coalesce(parent_id, '') = ${parent} AND name > ${from}
       ORDER BY name ASC
-      LIMIT ${counted(limit)}
+      LIMIT ${step}
     `;
     return rows.map(normalizePlace);
   }

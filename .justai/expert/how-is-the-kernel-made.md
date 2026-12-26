@@ -221,10 +221,10 @@ store has them then (SQLite's full-text tables write what they hold at every sav
 each operation is). The folders whose atoms are kept out are the server's secret folders,
 by their urns, read from `store` (`name_index`) at each write; `name_index` also keeps a fingerprint of the folding the keys were made with (`FOLDING`), and an Atom whose folding is another builds the indexes anew. A move writes nothing to the name indexes.
 
-Eight indexes, all derived (ST3): one name among the children of one parent
-(`atom_ix_sibling`, which also lists children in the order of their names, and gives
-their names alone without reading a doc, H20, where the SQLite reads an index on an expression
-whole, as 3.54 does; older 3.43 reads each row it finds), the path
+Nine indexes, all derived (ST3): one name among the children of one parent
+(`atom_ix_sibling`, which also gives their names alone in UTF-8 byte order without reading a doc, H20, where the SQLite reads an index on an expression
+whole, as 3.54 does; older 3.43 reads each row it finds), natural name order under one parent
+(`atom_ix_order` on `(coalesce(parent_id, ''), sort_key, name)`, H14), the path
 (`atom_ix_path`), one atom to a urn (`atom_ix_urn_one`), the children of one parent that
 are of one type (`atom_ix_kind`, for the grants to groups of a grant list, and the types of
 a parent's children, T14), the atoms of one type over the whole store (`atom_ix_type`,

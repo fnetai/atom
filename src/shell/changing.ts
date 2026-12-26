@@ -279,7 +279,7 @@ export function tell(change: Change): void {
   for (const listener of [...told]) listener(change);
 }
 
-/** The atoms of a list with a change of the shell's made in them, in the API's order (H14: by the name's code points). */
+/** The atoms of a list with a change of the shell's made in them, in the API's order (H14: natural, case- and accent-folded). */
 export function changedList(parent: string, atoms: readonly AtomSeen[], change: Change): AtomSeen[] | null {
   const without = (id: string) => atoms.filter(each => each.id !== id);
   switch (change.kind) {

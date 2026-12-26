@@ -1039,4 +1039,44 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     expect(scrollAudit.checked).toBeGreaterThanOrEqual(steps - 5);
     expect(scrollAudit.maxDrift).toBeLessThanOrEqual(0.5);
   }, 60_000);
+
+  test("#309 H14: shell keeps natural order on initial load, create, rename, reload, and Name descending", async () => {
+    if (chrome === null || page === undefined) return;
+    await setViewport(1280, 800, { touch: false });
+    const box = (await atom!.kernel.create({ parent_id: rootDir, doc: { name: "OrderBox", type: "atom.folder" } })).id;
+    for (const name of ["Work", "drafts", "file 10", "file 2"]) {
+      await atom!.kernel.create({ parent_id: box, doc: { name, type: "atom.file.text", text: name } });
+    }
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page.go(`${origin}/atoms/${box}`);
+    const rowNames = () =>
+      page!.evaluate<string[]>(
+        `[...document.querySelectorAll('.atoms-list-row .list-name-text')].map(el => el.textContent.replace(/[\\u2068\\u2069]/g, '').trim())`,
+      );
+    expect(await page.until(`document.querySelectorAll('.atoms-list-row .list-name-text').length === 4`)).toBe(true);
+    expect(await rowNames()).toEqual(["drafts", "file 2", "file 10", "Work"]);
+
+    // Create a row via API (live update) and verify natural insertion order.
+    const made = await adminAsk("POST", "/api/v1/atoms", { parent_id: box, doc: { name: "file 3", type: "atom.file.text", text: "3" } });
+    expect(made.status).toBe(201);
+    expect(await page.until(`document.querySelectorAll('.atoms-list-row .list-name-text').length === 5`)).toBe(true);
+    expect(await rowNames()).toEqual(["drafts", "file 2", "file 3", "file 10", "Work"]);
+
+    // Rename "file 3" -> "alpha" and verify live reorder matches H14.
+    const ren = await adminAsk("PATCH", `/api/v1/atoms/${made.body.id}`, { doc: { name: "alpha", type: "atom.file.text", text: "3" }, revision: made.body.revision });
+    expect(ren.status).toBe(200);
+    expect(await page.until(`[...document.querySelectorAll('.atoms-list-row .list-name-text')].map(el => el.textContent.replace(/[\\u2068\\u2069]/g, '').trim())[0] === "alpha"`)).toBe(true);
+    expect(await rowNames()).toEqual(["alpha", "drafts", "file 2", "file 10", "Work"]);
+
+    // Reload: nothing moves.
+    await page.go(`${origin}/atoms/${box}`);
+    expect(await page.until(`document.querySelectorAll('.atoms-list-row .list-name-text').length === 5`)).toBe(true);
+    expect(await rowNames()).toEqual(["alpha", "drafts", "file 2", "file 10", "Work"]);
+
+    // Name descending: exact reverse of H14.
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "desc" } })).status).toBe(200);
+    await page.go(`${origin}/atoms/${box}`);
+    expect(await page.until(`document.querySelectorAll('.atoms-list-row .list-name-text').length === 5`)).toBe(true);
+    expect(await rowNames()).toEqual(["Work", "file 10", "file 2", "drafts", "alpha"]);
+  }, 60_000);
 });

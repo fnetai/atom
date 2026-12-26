@@ -90,7 +90,7 @@ structure. Any atom can hold others: a folder is only one type among the rest.
 | H17 | An atom is at most 64 levels deep; a create or a move that would go deeper is refused. | new |
 | H18 | A mark is good for the list it was given for and for no other. | new |
 | H19 | A page holds at most eight mebibytes of docs and configs: a page of large atoms is shorter, and says where the next begins. | new |
-| H20 | The names of the children of an atom, or of the roots, are read alone: in their order, those after a name when one is given, as many as are asked while there are so many, and never more than 1,000; how many that is not a whole number from 1 to 1,000, or a name to go on after that no name could be, is refused with `input.invalid`. | new |
+| H20 | The names of the children of an atom, or of the roots, are read alone: by the bytes of their names (not H14's order), those after a name when one is given, as many as are asked while there are so many, and never more than 1,000; how many that is not a whole number from 1 to 1,000, or a name to go on after that no name could be, is refused with `input.invalid`. | new |
 
 ## Lists come in pages
 
@@ -103,12 +103,10 @@ asked for, and its `next` says where to go on. One atom is never too much for a 
 holds two mebibytes at most. This is so for every list, listing as a user included (its
 test is with P10).
 
-The order of names is by the bytes of the name in UTF-8. It is the one order every store
-can give, so a folder lists the same way wherever it is kept. It is not the order of a
-dictionary: `Zulu` comes before `alpha`, and `10` before `9`.
+The order of children (`H14`) is natural, case- and accent-folded (`drafts` before `Work`, `file 2` before `file 10`, `café` beside `cafe`), breaking ties by raw name in UTF-8 byte order. The kernel computes `sort_key` for every atom and orders `(sort_key, name)` using `COLLATE "C"` / SQLite `BINARY`, so every store lists the same way regardless of database locale.
 
 The names of the children of an atom, or of the roots, can be read without the atoms (H20):
-`namesOfChildren` gives as many as are asked, up to a thousand, in that order, from the
+`namesOfChildren` gives as many as are asked, up to a thousand, by the bytes of their names (not H14's order), from the
 index of names alone, so a folder of large atoms costs what its names cost. It is no page:
 it has no size of its own, no mark and no bound in bytes (a thousand names are a quarter of
 a mebibyte at most), and what it refuses it refuses with `input.invalid`. The last name it

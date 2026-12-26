@@ -301,7 +301,7 @@ export const STEPS: Record<number, string[]> = {
  */
 const DERIVED: Record<string, string> = {
   // H2, H13: one name among the children of one parent; the roots count as children of ''.
-  // Also what lists the children of a parent in the order of their names. H14.
+  // Also gives their names alone in UTF-8 byte order without reading a doc (H20).
   atom_ix_sibling: `create unique index atom_ix_sibling on atom (coalesce(parent_id, ''), name)`,
   // H14 (#309): natural, case- and accent-folded order of children under one parent (format 16+).
   atom_ix_order: `create index atom_ix_order on atom (coalesce(parent_id, ''), sort_key, name)`,

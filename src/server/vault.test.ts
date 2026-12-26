@@ -2200,6 +2200,15 @@ describe("Vault (VT1 to VT10, VT12, VT13)", () => {
       expect(clearRoles.body.version.runs.roles).toBeUndefined();
       expect(clearRoles.body.version.runs.direct).toBeUndefined();
       expect(clearRoles.body.version.runs.secrets).toEqual({ api_key: "pay_key" });
+
+      // VT11: GET /api/v1/vault/targets preserves newest-version-first (`heldBy`) order within each entry (10.0.0 > 2.0.0 > 2.0.0-rc.1 > 1.0.0).
+      for (const ver of ["2.0.0", "10.0.0", "2.0.0-rc.1"]) {
+        await env.publish(ver, ["api_key"]);
+        expect((await env.letRun(ver)).status).toBe(200);
+      }
+      const orderedTargets = await env.ask("GET", "/api/v1/vault/targets", { session: env.admin });
+      expect(orderedTargets.status).toBe(200);
+      expect(orderedTargets.body.targets.map((t: any) => t.version)).toEqual(["10.0.0", "2.0.0", "2.0.0-rc.1", "1.0.0"]);
     } finally {
       await env.atom.stop();
     }

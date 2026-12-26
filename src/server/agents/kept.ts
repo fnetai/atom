@@ -4,6 +4,7 @@
 
 import { type Atom, AtomError, type Id, type JsonObject } from "../../../contract/model";
 import type { KernelReader, KernelWriter } from "../../kernel/kernel";
+import { compareNamesWithId } from "../../shared/sort-key";
 import { DAY, iso, USER } from "../store/folders";
 
 export const AGENT = "atom.agent";
@@ -40,7 +41,7 @@ export async function ownerFolderOf(kernel: KernelReader | KernelWriter, owner: 
   return (kernel as KernelWriter).create({ parent_id: agents.id, doc: { name: owner, type: AGENT_FOLDER } });
 }
 
-/** AG1: every agent of an owner, in the order of their ids. */
+/** AG1: every agent of an owner, ordered by label (H14, breaking ties by id). */
 export async function agentsOf(kernel: KernelReader, owner: Id): Promise<Atom[]> {
   const folder = await ownerFolderOf(kernel, owner);
   if (folder === null) return [];
@@ -51,6 +52,12 @@ export async function agentsOf(kernel: KernelReader, owner: Id): Promise<Atom[]>
     found.push(...page.atoms.filter(atom => atom.type === AGENT && atom.name === atom.id));
     after = page.next ?? undefined;
   } while (after !== undefined);
+  found.sort((a, b) =>
+    compareNamesWithId(
+      { name: typeof a.doc.label === "string" ? a.doc.label : a.id, id: a.id },
+      { name: typeof b.doc.label === "string" ? b.doc.label : b.id, id: b.id },
+    ),
+  );
   return found;
 }
 

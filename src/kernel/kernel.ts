@@ -354,7 +354,7 @@ export interface KernelReader {
   places(ids: readonly Id[]): Promise<Map<Id, Place>>;
   placeByUrn(urn: string): Promise<Place | null>;
   childPlace(parent_id: Id | null, name: string): Promise<Place | null>;
-  placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]>;
+  placesOfChildren(parent_id: Id | null, limit: number, after?: string, options?: { order?: "name" | "sort" }): Promise<Place[]>;
   /**
    * FL12, ST9: bounded batched index-only permission-checked subtree scan (`tree`, `grep`) without N+1 RTTs.
    * When `root_id` is a list of multiple tops, `maxDepth` is measured below each top and `"path"` order
@@ -1262,9 +1262,9 @@ export class SqliteKernel implements Kernel {
     return this.#readOp(undefined, () => this.#childPlaceSync(parent_id, name));
   }
 
-  /** AC4: the metadata of a parent's children (without docs), in name order after `after`, at most `limit`. */
-  placesOfChildren(parent_id: Id | null, limit: number, after?: string): Promise<Place[]> {
-    return this.#readOp(undefined, () => this.#placesOfChildrenSync(parent_id, limit, after));
+  /** AC4: the metadata of a parent's children (without docs), in byte (`"name"`, default) or H14 (`"sort"`) order after `after`, at most `limit`. */
+  placesOfChildren(parent_id: Id | null, limit: number, after?: string, options?: { order?: "name" | "sort" }): Promise<Place[]> {
+    return this.#readOp(undefined, () => this.#placesOfChildrenSync(parent_id, limit, after, options));
   }
 
   scanPlacesAs(user_id: Id, root_id: Id | readonly Id[], options: ScanPlacesOptions): Promise<ScanPlacesResult> {
@@ -2209,10 +2209,21 @@ export class SqliteKernel implements Kernel {
     return this.#childPlace.get(textOrNull(parent_id, "parent_id") ?? ROOTS, text(name, "name")) ?? null;
   }
 
-  #placesOfChildrenSync(parent_id: Id | null, limit: number, after?: string): Place[] {
+  #placesOfChildrenSync(parent_id: Id | null, limit: number, after?: string, options?: { order?: "name" | "sort" }): Place[] {
     const parent = textOrNull(parent_id, "parent_id") ?? ROOTS;
+    const step = counted(limit);
+    if (options?.order === "sort") {
+      const rows =
+        after === undefined
+          ? this.#lookByOrder.all(parent, "", "", step)
+          : (() => {
+              const from = text(after, "after");
+              return this.#lookByOrderFrom.all(parent, from, sortKey(from), step);
+            })();
+      return rows.map(({ sort_key: _sortKey, ...place }) => place);
+    }
     const from = after === undefined ? "" : text(after, "after");
-    return this.#look.all(parent, from, counted(limit));
+    return this.#look.all(parent, from, step);
   }
 
   #subtreeSummarySync(id: Id, limit = 10_000): SubtreeSummary | null {
@@ -4674,7 +4685,7 @@ export class SqliteKernel implements Kernel {
       places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
-      placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
+      placesOfChildren: (parent_id, limit, after, options) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after, options)),
       scanPlacesAs: (user_id, root_id, options) => this.#readOp(ctx, () => this.#scanPlacesAsSync(user_id, root_id, options)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, () => this.#subtreeSummarySync(id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, () => this.#agentTrailUsageSync(ownerId, nowMs, limits)),
@@ -4738,7 +4749,7 @@ export class SqliteKernel implements Kernel {
       places: ids => this.#readOp(ctx, () => this.#placesSync(ids)),
       placeByUrn: urn => this.#readOp(ctx, () => this.#placeByUrnSync(urn)),
       childPlace: (parent_id, name) => this.#readOp(ctx, () => this.#childPlaceSync(parent_id, name)),
-      placesOfChildren: (parent_id, limit, after) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after)),
+      placesOfChildren: (parent_id, limit, after, options) => this.#readOp(ctx, () => this.#placesOfChildrenSync(parent_id, limit, after, options)),
       scanPlacesAs: (user_id, root_id, options) => this.#readOp(ctx, () => this.#scanPlacesAsSync(user_id, root_id, options)),
       subtreeSummary: (id, limit) => this.#readOp(ctx, () => this.#subtreeSummarySync(id, limit)),
       agentTrailUsage: (ownerId, nowMs, limits) => this.#readOp(ctx, () => this.#agentTrailUsageSync(ownerId, nowMs, limits)),

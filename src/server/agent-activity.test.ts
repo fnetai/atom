@@ -539,6 +539,14 @@ describe("Agents Part 3a: trail, put-back, approximate reads, and Activity > Age
       expect(list.status).toBe(200);
       expect(list.body.trail_usage).toMatchObject({ count: 2, count_limit: 2, full: true });
 
+      // H14: agents with equal last-used (unused) sort by label naturally.
+      for (const name of ["Work", "drafts", "file 10", "file 2", "élan", "alpha"]) {
+        await env.makeAgent(env.other, { name, holds: [] });
+      }
+      const ordered = await env.req("GET", "/api/v1/activity/agents", { session: env.other });
+      expect(ordered.status).toBe(200);
+      expect((ordered.body.agents as Array<{ name: string }>).map(a => a.name)).toEqual(["alpha", "drafts", "élan", "file 2", "file 10", "Work"]);
+
       // Advance clock past 30 days -> expired rows purged, writes succeed again!
       env.advance(AGENT_TRAIL_RETENTION_MS + 60_000);
       const afterExpiry = await env.req("POST", "/api/v1/atoms", {

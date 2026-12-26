@@ -130,13 +130,13 @@ describe.skipIf(!PG_URL)("CL1–CL7: PostgreSQL kernel", () => {
         expect(await catchCode(() => k.create({ parent_id: null, doc: { name: "ok", type: "bad\u0000type" } }))).toBe("atom.type_invalid");
         expect(await catchCode(() => k.create({ parent_id: null, doc: { name: "ok2", type: "atom.folder" }, urn: "bad\u0000urn" }))).toBe("atom.urn_invalid");
 
-        // COLLATE "C" byte order: uppercase ASCII < lowercase ASCII < UTF-8 multibyte.
+        // H14 natural, case- and accent-folded order: Alpha < alpha < beta < élan < Zeta.
         const parent = await k.create({ parent_id: null, doc: { name: "order-root", type: "atom.folder" } });
         for (const n of ["élan", "alpha", "Alpha", "beta", "Zeta"]) {
           await k.create({ parent_id: parent.id, doc: { name: n, type: "atom.folder" } });
         }
         const kids = await k.children(parent.id, { limit: 100 });
-        expect(kids.atoms.map(x => x.name)).toEqual(["Alpha", "Zeta", "alpha", "beta", "élan"]);
+        expect(kids.atoms.map(x => x.name)).toEqual(["Alpha", "alpha", "beta", "élan", "Zeta"]);
       } finally {
         await k.close();
       }
@@ -2035,6 +2035,46 @@ try {
         const tMultiCut = await k.scanPlacesAs(rootUser, [tA.id, tB.id], { permission: "atom.list", order: "breadth", limit: 5 });
         expect(tMultiCut.truncated).toBe(true);
         expect(tMultiCut.places.map(p => p.name)).toEqual(["PgPlaceA", "PgPlaceB", ...tExpected.slice(0, 3)]);
+
+        // Breadth LATERAL inner order cut with small maxVisited (11 over 4 places) is an exact prefix of full H14 traversal.
+        const p4Names = ["Work", "drafts", "file 10", "file 2"];
+        const p4Ids: Id[] = [];
+        for (const pName of p4Names) {
+          const p = await k.create({ parent_id: tHome, doc: { name: pName, type: "atom.folder" } }, rootUser);
+          p4Ids.push(p.id);
+          for (const cName of ["Zebra", "alpha", "item 10", "item 2"]) {
+            await k.create({ parent_id: p.id, doc: { name: cName, type: "atom" } }, rootUser);
+          }
+        }
+        const p4Full = await k.scanPlacesAs(rootUser, p4Ids, { permission: "atom.list", order: "breadth" });
+        const p4Cut = await k.scanPlacesAs(rootUser, p4Ids, { permission: "atom.list", order: "breadth", maxVisited: 11 });
+        expect(p4Cut.truncated).toBe(true);
+        expect(p4Cut.places.map(p => p.id)).toEqual(p4Full.places.slice(0, p4Cut.places.length).map(p => p.id));
+
+        // Stale sort_key across >100 mostly hidden children preserves in-page cursorKey (both childrenAs and childrenAsLight).
+        const limUser = await k.create({ parent_id: (await k.byUrn("users"))!.id, doc: { name: "pg-limited", type: "atom.user" } }, rootUser);
+        const pgPerms = (await k.byUrn("permissions"))!;
+        const pgPList = (await k.child(pgPerms.id, "atom.list")) ?? (await k.create({ parent_id: pgPerms.id, doc: { name: "atom.list", type: "atom.permission", system: true } }, rootUser));
+        const pgRoles = (await k.byUrn("roles"))!;
+        const pgListRole = await k.create({ parent_id: pgRoles.id, doc: { name: "pg-stale-cursor-lister", type: "atom.role", system: true } }, rootUser);
+        await k.create({ parent_id: pgListRole.id, doc: { name: pgPList.id, type: "atom.role.permission", system: true } }, rootUser);
+        const rbac = (await k.byUrn("rbac"))!;
+        const spBox = await k.create({ parent_id: tHome, doc: { name: "PgStalePageBox", type: "atom.folder" } }, rootUser);
+        let boundaryId = "";
+        for (let i = 0; i < 120; i++) {
+          const name = i === 0 ? "a-000" : i === 99 ? "z-boundary" : i === 115 ? "a-115" : `a-${String(i).padStart(3, "0")}`;
+          const made = await k.create({ parent_id: spBox.id, doc: { name, type: "atom" } }, rootUser);
+          if (i === 99) boundaryId = made.id;
+          if (i === 0 || i === 115) {
+            const list = await k.create({ parent_id: rbac.id, doc: { name: made.id, type: "atom.rbac" } }, rootUser);
+            await k.create({ parent_id: list.id, doc: { name: limUser.id, type: "atom.rbac.user", role_id: pgListRole.id } }, rootUser);
+          }
+        }
+        await raw`UPDATE atom SET sort_key = ${`${sortKey("a-098")}_stale`} WHERE id = ${boundaryId}`;
+        const pgAs = await k.childrenAs(limUser.id, "atom.list", spBox.id, { limit: 10 });
+        const pgLight = await k.childrenAsLight(limUser.id, "atom.list", spBox.id, { limit: 10 });
+        expect(pgAs.atoms.map(a => a.name)).toEqual(["a-000", "a-115"]);
+        expect(pgLight.atoms.map(a => a.name)).toEqual(["a-000", "a-115"]);
 
         await raw.begin(async tx => {
           await tx`SET LOCAL enable_seqscan = off`;

@@ -3025,4 +3025,74 @@ describe("kernel: store", () => {
       await kernel.close();
     }
   });
+
+  test("#309 H14: childrenAs/childrenAsLight preserve in-page cursorKey across >100 mostly hidden stale-key children, and breadth scan cut is a prefix at maxVisited=11", async () => {
+    const file = newFile();
+    const k = await Kernel.open(file);
+    try {
+      await loadSnapshot(asModel(k), await readSnapshot(seedFile));
+      const rootUser = (await k.byUrn("user/root"))!.id;
+      const other = await k.create({ parent_id: (await k.byUrn("users"))!.id, doc: { name: "reader-limited", type: "atom.user" } }, rootUser);
+      const perms = (await k.byUrn("permissions"))!;
+      const pList = (await k.child(perms.id, "atom.list")) ?? (await k.create({ parent_id: perms.id, doc: { name: "atom.list", type: "atom.permission", system: true } }, rootUser));
+      const roles = (await k.byUrn("roles"))!;
+      const listRole = await k.create({ parent_id: roles.id, doc: { name: "stale-cursor-lister", type: "atom.role", system: true } }, rootUser);
+      await k.create({ parent_id: listRole.id, doc: { name: pList.id, type: "atom.role.permission", system: true } }, rootUser);
+      const rbac = (await k.byUrn("rbac"))!;
+      const box = await k.create({ parent_id: (await k.byUrn("userdir/root"))!.id, doc: { name: "StalePageBox", type: "atom.folder" } }, rootUser);
+      const visibleNames = new Set(["a-000", "a-115"]);
+      const boundaryName = "z-boundary";
+      const allNames = Array.from({ length: 120 }, (_, i) => {
+        if (i === 0) return "a-000";
+        if (i === 99) return boundaryName;
+        if (i === 115) return "a-115";
+        return `a-${String(i).padStart(3, "0")}`;
+      });
+      const idByName = new Map<string, Id>();
+      for (const name of allNames) {
+        const made = await k.create({ parent_id: box.id, doc: { name, type: "atom" } }, rootUser);
+        idByName.set(name, made.id);
+        if (visibleNames.has(name)) {
+          const list = await k.create({ parent_id: rbac.id, doc: { name: made.id, type: "atom.rbac" } }, rootUser);
+          await k.create({ parent_id: list.id, doc: { name: other.id, type: "atom.rbac.user", role_id: listRole.id } }, rootUser);
+        }
+      }
+      await k.close();
+
+      // Place z-boundary at index 99 (last row of inner step 100) via a stale sort_key between a-099 and a-100.
+      // If cursorKey used sortKey(place.name) instead of rowKey, batch 2 seeks past sortKey("z-boundary") and drops a-115!
+      const rawDb = new Database(file);
+      rawDb.run("update atom set sort_key = ? where id = ?", [`${sortKey("a-098")}_stale`, idByName.get(boundaryName)!]);
+      rawDb.close(true);
+
+      const k2 = await Kernel.open(file);
+      try {
+        const asPage = await k2.childrenAs(other.id, "atom.list", box.id, { limit: 10 });
+        const lightPage = await k2.childrenAsLight(other.id, "atom.list", box.id, { limit: 10 });
+        expect(asPage.atoms.map(a => a.name)).toEqual(["a-000", "a-115"]);
+        expect(lightPage.atoms.map(a => a.name)).toEqual(["a-000", "a-115"]);
+
+        // Breadth LATERAL inner order: cut at maxVisited=11 over 4 places with mixed names is an exact prefix of full H14 traversal.
+        const placeNames = ["Work", "drafts", "file 10", "file 2"];
+        const placeIds: Id[] = [];
+        const childNames = ["Zebra", "alpha", "item 10", "item 2"];
+        for (const pName of placeNames) {
+          const p = await k2.create({ parent_id: box.id, doc: { name: pName, type: "atom.folder" } }, rootUser);
+          placeIds.push(p.id);
+          for (const cName of childNames) {
+            await k2.create({ parent_id: p.id, doc: { name: cName, type: "atom" } }, rootUser);
+          }
+        }
+        const full = await k2.scanPlacesAs(rootUser, placeIds, { permission: "atom.list", order: "breadth" });
+        const cut = await k2.scanPlacesAs(rootUser, placeIds, { permission: "atom.list", order: "breadth", maxVisited: 11 });
+        expect(cut.truncated).toBe(true);
+        expect(cut.places.map(p => p.id)).toEqual(full.places.slice(0, cut.places.length).map(p => p.id));
+        expect(cut.places.length).toBeGreaterThan(placeIds.length);
+      } finally {
+        await k2.close();
+      }
+    } finally {
+      try { await k.close(); } catch {}
+    }
+  });
 });

@@ -21,7 +21,7 @@ export interface RunActivityCursor {
 const runCursorAad = (user: Id, state: ActivityRunStateFilter, source: string): string =>
   `atom:activity:runs:v1\0${user}\0${state}\0${source}`;
 
-const triggerCursorAad = (user: Id): string => `atom:activity:triggers:v1\0${user}`;
+const triggerCursorAad = (user: Id): string => `atom:activity:triggers:v2\0${user}`;
 
 /** AC1: seals `(updated, id)` into a fixed-length opaque base64url cursor bound to `(user, state, source)`. */
 export function sealRunCursor(

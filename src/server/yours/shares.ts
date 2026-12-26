@@ -7,6 +7,7 @@
 // (never loading `doc`/`config` blobs and never exceeding `getMany`'s 1,000-ID cap).
 
 import type { Id } from "../../../contract/model";
+import { compareNamesWithId } from "../../shared/sort-key";
 import { out } from "../atoms";
 import { directoryOf } from "../directory";
 import { answer, type Handler } from "../serve";
@@ -193,8 +194,7 @@ export const listMyShares = (gate: Gate): Handler => async req => {
 
     shares.sort((a, b) => {
       if (a.is_directory !== b.is_directory) return a.is_directory ? -1 : 1;
-      const cmp = a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-      return cmp !== 0 ? cmp : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      return compareNamesWithId(a, b);
     });
 
     const total = shares.length;
