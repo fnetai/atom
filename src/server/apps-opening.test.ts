@@ -11,7 +11,7 @@ import { openFiles } from "./registry/files/folder";
 import { archive } from "./registry/files/testing";
 import { BUILTIN_APPS, registerBuiltinManifest, syncBuiltinApps, type BuiltinAppSpec } from "./apps/builtin";
 import { APP_READ_TOKENS_AT_MOST, LEAVE_MS, SPARE_FRAMES_AT_MOST } from "./apps/tokens";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
 import { digestOf, guardOf } from "./secrets";
@@ -138,7 +138,7 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
   beforeAll(async () => {
     now = Date.now();
     atom = await start(
-      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }),
       silentLog,
       {
         terminal: false,
@@ -624,7 +624,7 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
     const baseEditor = BUILTIN_APPS.find(a => a.name === "editor")!;
     const v1Spec: BuiltinAppSpec = { ...baseEditor, version: "1.0.0" };
     const v2Spec: BuiltinAppSpec = { ...baseEditor, version: "1.1.0" };
-    const up = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, {
+    const up = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, {
       terminal: false,
       builtinApps: [v1Spec],
     });
@@ -647,7 +647,7 @@ describe("#297 Part 3: opening, exact scope, pools, leave, spare frames, and per
   });
 
   test("SH6, SH10, FL14: admin narrowing built-in grants to omit atom.get blocks mode: edit from re-granting atom.get", async () => {
-    const narrowAtom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, { terminal: false });
+    const narrowAtom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), silentLog, { terminal: false });
     try {
       const setup = await req(narrowAtom, "POST", "/api/v1/setup", {
         body: { code: narrowAtom.gate.setup!.code, name: "admin@atom.test", password: ADMIN_PASS },

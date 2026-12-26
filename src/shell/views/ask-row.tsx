@@ -1,7 +1,8 @@
 // AS12, AG14: a single Waiting row shared by Home's "Waiting for you" section and `/waiting`.
 // NEVER shows an agent's `reason` in a row.
 
-import { askAttribution, askRowTime, isHeldCall, waitingId, type HeldCallItem, type WaitingItem } from "../asks";
+import { isHeldCall, waitingId, type HeldCallItem, type WaitingItem } from "../asks";
+import { askAttribution, askRowTime } from "../when-fully";
 import { plainShown } from "../announce";
 import { heldAtomLabel, heldCallSentenceParts, heldCallSubline } from "../held-copy";
 import { nameOf } from "../names";

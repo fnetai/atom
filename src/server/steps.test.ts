@@ -5,7 +5,7 @@ import type { Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import { newest, since, writers } from "./record/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { createDecipheriv } from "node:crypto";
 import { digestOf, keyed, seal, unseal } from "./secrets";
@@ -100,7 +100,7 @@ function laterCode(secret: string, steps = 1): string {
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
   kernel = atom.kernel;
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });

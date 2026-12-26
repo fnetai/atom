@@ -1,10 +1,9 @@
 // SC2, LV7, SH4: non-Home route loaders (Waiting detail, Sites, Atoms) and live step-up helpers,
 // loaded lazily on demand so Home's entry chunk stays well under SH4's 150 KiB budget.
 
-import { addressOf, syncDocumentTitle, _nav, type Step, type View } from "./address";
+import { addressOf, loadChunk, syncDocumentTitle, _nav, type Step, type View } from "./address";
 import { api } from "./api";
 import { activeAsk, activeAskGone, asksList, loadAsks } from "./asks";
-import { clearAskDraftsForRun, fetchAskById } from "./asks-more";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
@@ -46,11 +45,29 @@ export async function wayTo(id: string, passive = false): Promise<AtomSeen[] | n
 }
 
 /** AS5, AS13, AS14: deep link to `/waiting/<id>` past page 1 (or cold open). */
-export async function showWaitingDetail(id: string, now: number, who: string | null, first: boolean, finish: (skipFocus: boolean) => void): Promise<void> {
+export async function showWaitingDetail(
+  id: string,
+  now: number,
+  who: string | null,
+  first: boolean,
+  finish: (skipFocus: boolean) => void,
+  opts?: {
+    loader?: () => Promise<typeof import("./asks-more")>;
+    classify?: typeof import("./stale-build").classifyChunkFailure;
+  },
+): Promise<void> {
   activeAsk.value = null;
   activeAskGone.value = false;
-  seeking.value = true;
-  const found = await fetchAskById(id);
+  const asksMore = await loadChunk(
+    opts?.loader ?? (() => import("./asks-more")),
+    now,
+    who,
+    first,
+    finish,
+    { onFail: () => _nav.clearPendingFocus(), classify: opts?.classify },
+  );
+  if (asksMore === null) return;
+  const found = await asksMore.fetchAskById(id);
   if (!_nav.isCurrent(now) || me.value === null || me.value.id !== who) return;
   _nav.clearPendingFocus();
   seeking.value = false;
@@ -62,7 +79,7 @@ export async function showWaitingDetail(id: string, now: number, who: string | n
   }
   if (found === null) {
     // AS14, SC2: stale deep link replaces URL with `/waiting`, clears any draft, and shows one calm info banner.
-    clearAskDraftsForRun(id);
+    asksMore.clearAskDraftsForRun(id);
     const pos = _nav.position();
     history.replaceState({ pos }, "", "/waiting");
     const step = _nav.syncCurrent();

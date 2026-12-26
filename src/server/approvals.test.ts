@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const silent: Log = { info: () => {}, error: () => {} };
@@ -20,7 +20,7 @@ function cookiePair(cookies: string[], prefix: string): string {
 async function boot() {
   const dir = mkdtempSync(join(tmpdir(), "av-approve-"));
   const sock = join(dir, "a.sock");
-  const settings = readSettings({
+  const settings = testSettings({
     AVIOOS_STORE: join(dir, "atom.db"),
     AVIOOS_FILES: join(dir, "files"),
     AVIOOS_KEY: TEST_KEY,

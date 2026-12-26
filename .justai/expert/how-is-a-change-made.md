@@ -30,6 +30,15 @@ queries:
   - "Who checks that avioos installs as the README says?"
   - "Which role reads a change to install.sh or the Homebrew formula?"
   - "How do I test installing avioos?"
+  - "How do I write a browser test for the shell?"
+  - "clickWhen"
+  - "resize(page, viewport, ready)"
+  - "testSettings"
+  - "timer-wait"
+  - "scripts/ci/hygiene.test.ts"
+  - "wait-then-click on … — use clickWhen()"
+  - "raw Emulation.setDeviceMetricsOverride after load on page — use resize(page, viewport, ready)"
+  - "a beforeEach/afterEach hook timed out for this test"
 
   # Noun/keyword phrases
   - "CLAUDE.md"
@@ -143,6 +152,16 @@ stores.
 
 `.bun-version` names the version of Bun. A newer one is taken as a change like any other:
 the contract and the measurement pass on it first.
+
+## Writing a browser test
+
+The helpers are in `src/server/testing/`.
+- **Start Atom** with `testSettings({ … })` (`settings.ts`), not `readSettings`: it stops after 1 s at most when a request hangs (25 s in production), because `bun test` gives `afterAll` five seconds. A test about the drain itself says its own `AVIOOS_SHUTDOWN_SECONDS`.
+- **Click** with `clickWhen(page, "<expression that finds the element>")` (`chrome.ts`) and expect `true`. Waiting for an element and then clicking it in a second `evaluate` can hit a node that was drawn again.
+- **Change the size of a loaded page** with `resize(page, { width, height, mobile }, "<ready>")`. A raw `Emulation.setDeviceMetricsOverride` is only for a fresh page, before its first `go`.
+- **Wait** for a state, not a time. A `Bun.sleep` that is needed carries `// timer-wait: <why>`.
+
+`scripts/ci/hygiene.test.ts` checks the click and the sleep in `src/server/shell-*.test.ts`, and the size in every `src/server/**/*.test.ts`. It reads text, so it misses some shapes (they are listed beside each guard). Nothing checks `testSettings`.
 
 ## Related
 

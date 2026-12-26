@@ -9,7 +9,7 @@ import { folderOf } from "./store/folders";
 import { archive } from "./registry/files/testing";
 import { PREFS, keepPrefs } from "./yours/prefs";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const ADMIN_PASSWORD = "a very strong admin password";
@@ -79,7 +79,7 @@ async function signIn(name: string, password: string): Promise<Session> {
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
   const code = lines.findLast(l => l.startsWith("the setup code: "))!.slice("the setup code: ".length);
   const setup = await raw("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
   expect(setup.status).toBe(201);

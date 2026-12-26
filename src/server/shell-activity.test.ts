@@ -22,9 +22,9 @@ import { archive } from "./registry/files/testing";
 import { chance, runOf } from "./runs/places";
 import { docOf as runDocOf } from "./runs/said";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 import { firingsOf, triggersOf } from "./triggers/places";
 
 const chrome = chromeOf();
@@ -136,14 +136,12 @@ async function startRunAt(addrPath: string, params: Record<string, unknown> = {}
 }
 
 async function resize(p: Page, width: number, height: number, mobile: boolean, scheme: "light" | "dark" = "light"): Promise<void> {
-  await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
   await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
-  const expectWide = width >= 700 && (height >= 500 || !mobile);
-  expect(
-    await p.until(
-      `innerWidth === ${width} && innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
-    ),
-  ).toBe(true);
+  await chromeResize(
+    p,
+    { width, height, mobile },
+    `innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && ${shellReady(height)}`,
+  );
 }
 
 async function browserSignIn(p: Page, creds: { name: string; password: string }): Promise<void> {
@@ -171,7 +169,7 @@ async function browserSignIn(p: Page, creds: { name: string; password: string })
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     watch: { batchMs: 30, lookMs: 200 },
   });
   origin = `http://localhost:${atom.port}`;
@@ -599,12 +597,10 @@ describe("Activity in the shell (AC8 to AC12)", () => {
 
     // Back to Triggers -> open waitingTrigger -> Open run -> back button reads "‹ Approval watcher"!
     await page.evaluate(`document.querySelector(".top-bar .back").click()`);
-    expect(await page.until(`location.pathname === "/activity/triggers" && document.querySelector('[data-live-id="${waitingTriggerId}"]')`)).toBe(true);
-    await page.evaluate(`document.querySelector('[data-live-id="${waitingTriggerId}"]').click()`);
+    expect(await clickWhen(page, `location.pathname === "/activity/triggers" ? document.querySelector('[data-live-id="${waitingTriggerId}"]') : null`)).toBe(true);
     expect(await page.until(`location.pathname === "/activity/triggers/${waitingTriggerId}" && !!document.querySelector(".activity-detail")?.textContent?.includes("Open run")`)).toBe(true);
     expect(await page.press("Open run")).toBe(true);
-    expect(await page.until(`location.pathname.startsWith("/activity/runs/") && document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to Approval watcher"`)).toBe(true);
-    await page.evaluate(`document.querySelector(".top-bar .back").click()`);
+    expect(await clickWhen(page, `location.pathname.startsWith("/activity/runs/") && document.querySelector(".top-bar .back")?.getAttribute("aria-label") === "Back to Approval watcher" ? document.querySelector(".top-bar .back") : null`)).toBe(true);
     expect(await page.until(`location.pathname === "/activity/triggers/${waitingTriggerId}"`)).toBe(true);
 
     // Processes on desktop (1280x800): single readable pane, Section "On this avioos", non-interactive static <li> items (0 buttons inside list).

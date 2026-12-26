@@ -11,7 +11,7 @@ import { authorOf } from "./agents/seen";
 import { AGENTS_AT_MOST } from "./agents/kept";
 import { told } from "./triggers/follow";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { AGENT_KEYS_AT_MOST, tokenStandsById } from "./store/tokens";
 
@@ -91,7 +91,7 @@ async function grant(atom_id: Id, user: Id, role: string): Promise<void> {
 
 beforeAll(async () => {
   // MC10's rate is AG17's to count per agent (Part 1b): here it is out of the way of the counts of sessions.
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log, { mcp: { rateLimit: 100_000 } });
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log, { mcp: { rateLimit: 100_000 } });
   kernel = atom.kernel;
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
@@ -121,7 +121,7 @@ beforeEach(() => {
 
 /** An Atom of its own for counting MCP sessions and streams, with one owner, its agents' keys, the owner's own key and another person's. */
 async function mcpWorld(mcp: Record<string, number> = {}) {
-  const own = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), { info: () => {}, error: () => {} }, { mcp: { rateLimit: 100_000, ...mcp } });
+  const own = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), { info: () => {}, error: () => {} }, { mcp: { rateLimit: 100_000, ...mcp } });
   const k = own.kernel;
   const { ownerFolderOf, NEW_HOLDS } = await import("./agents/kept");
   const { makeAgentKey, makeToken } = await import("./store/tokens");

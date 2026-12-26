@@ -3,7 +3,6 @@
 // where the page itself does not scroll. On a phone, and in a window too short for the side
 // bar, the page scrolls as one, and what is kept is where the page was scrolled.
 
-import { scrollTo } from "./state";
 import { sideBar } from "./ui/layout";
 
 /** Where the panes of a view were scrolled, by the name of each (`Pane`'s `id`); `page` on a phone. */
@@ -31,18 +30,6 @@ export function scrollsOf(kept: unknown): Scrolls {
   return at;
 }
 
-/** Puts each pane back where it was scrolled; a pane not said is left where it is (a column still shown keeps its place). */
-export function putBack(scrolls: Scrolls): void {
-  if (!sideBar.value) {
-    window.scrollTo(0, scrolls[PAGE] ?? 0);
-    return;
-  }
-  for (const pane of panes()) {
-    const top = scrolls[pane.dataset.pane!];
-    if (top !== undefined) pane.scrollTop = top;
-  }
-}
-
 /** The view's main pane: Atoms' last column, a list beside its detail, Home, a stack's one pane. */
 export function mainPane(): HTMLElement | null {
   const main = document.querySelector<HTMLElement>(".main [data-main]");
@@ -50,30 +37,6 @@ export function mainPane(): HTMLElement | null {
   // Panes side by side whose last is the main one: Atoms' columns.
   const all = main.querySelectorAll<HTMLElement>(":scope > [data-pane]");
   return all[all.length - 1] ?? null;
-}
-
-/**
- * UX5, UX20: a pane whose list came after the view was shown (a column of Atoms) goes back to
- * where it was scrolled once its list is there, and the place kept for it is used once.
- */
-export function putBackPane(pane: HTMLElement | null): void {
-  const kept = scrollTo.value;
-  if (kept === null) return;
-  if (!sideBar.value) {
-    if (kept[PAGE] === undefined) return;
-    window.scrollTo(0, kept[PAGE]!);
-    const rest = { ...kept };
-    delete rest[PAGE];
-    scrollTo.value = rest;
-    return;
-  }
-  if (pane === null) return;
-  const name = pane.dataset.pane!;
-  if (kept[name] === undefined) return;
-  pane.scrollTop = kept[name]!;
-  const rest = { ...kept };
-  delete rest[name];
-  scrollTo.value = rest;
 }
 
 /** How far a key scrolls: a line, and a page less a little of it, as the browser's own keys do. */

@@ -83,7 +83,7 @@ import type { Unpacked } from "./gateway/unpacked";
 import { startRunner } from "./runner/server";
 import { readRunnerSettings } from "./runner/settings";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start } from "./start";
 
 const REPO_ROOT = join(import.meta.dir, "../..");
@@ -3009,7 +3009,7 @@ export default class Engine {
       const sentinelCrash = join(memSrvRunning, `${crypto.randomUUID()}.process.json`);
       writeFileSync(sentinelCrash, "{}", { mode: 0o600 });
       const memAtom = await start(
-        readSettings({
+        testSettings({
           AVIOOS_STORE: ":memory:",
           AVIOOS_FILES: memSrvFiles,
           AVIOOS_PORT: "0",
@@ -3077,7 +3077,7 @@ export default class Engine {
       lutimesSync(serverCrashFolder, staleTime, staleTime);
 
       const atom = await start(
-        readSettings({
+        testSettings({
           AVIOOS_STORE: join(storeDir, "atom.db"),
           AVIOOS_FILES: serverFilesDir,
           AVIOOS_PORT: "0",

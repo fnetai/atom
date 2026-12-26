@@ -5,7 +5,6 @@
 import { signal } from "@preact/signals";
 import type { Answer } from "./api";
 import type { HeldCallAction, HeldCallItem, HeldTouch, HeldTouchAtom, HeldTouchDiff, HeldTouchPair } from "./held-title";
-export { askAttribution, askRowTime } from "./when";
 export type { HeldCallAction, HeldCallItem, HeldTouch, HeldTouchAtom, HeldTouchDiff, HeldTouchPair };
 
 export interface AskAnswer {

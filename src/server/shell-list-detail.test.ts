@@ -2,7 +2,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { chromeOf, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "ListDetail: CI has no Chrome to check shared UI behavior with");
@@ -178,8 +178,7 @@ render(<Harness />, document.getElementById("root")!);
 
     // mode=default exercises the default phone detail head branch: omitted sentence renders no empty element.
     await page!.go(`${origin}/?mode=default`);
-    expect(await page!.until(`document.querySelector('[data-entry-id="b1"]') !== null`)).toBe(true);
-    await page!.evaluate(`document.querySelector('[data-entry-id="b1"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('[data-entry-id="b1"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector(".ld-phone-detail-pane") !== null`)).toBe(true);
     expect(await page!.evaluate<string>(`document.querySelector(".top-bar-title")?.textContent?.trim() ?? ""`)).toBe("Beta One");
     expect(await page!.evaluate<boolean>(`document.querySelector(".ld-phone-detail-pane .ld-detail-sentence") === null`)).toBe(true);

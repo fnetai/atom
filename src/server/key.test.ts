@@ -8,7 +8,8 @@ import { AtomError } from "../../contract/model";
 import { Kernel } from "../kernel/kernel";
 import { fingerprintOf, keyOfStore, replacing } from "./key";
 import { KEYCHAIN_SERVICE, macKeychain, memoryKeychain, SECURITY_DUPLICATE, SECURITY_NOT_FOUND } from "./keychain";
-import { readSettings, type StartSettings } from "./settings";
+import { type StartSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { loadSnapshot, readSnapshot } from "../../contract/snapshot";
 import { asModel } from "../kernel/kernel";
 import { SEED } from "./start";
@@ -20,7 +21,7 @@ let stores = 0;
 /** A store of its own in the folder, with its key file in a config folder of its own. */
 function place(env: Record<string, string> = {}): StartSettings {
   stores++;
-  return readSettings({ AVIOOS_STORE: join(folder, `store-${stores}.db`), XDG_CONFIG_HOME: join(folder, `config-${stores}`), ...env });
+  return testSettings({ AVIOOS_STORE: join(folder, `store-${stores}.db`), XDG_CONFIG_HOME: join(folder, `config-${stores}`), ...env });
 }
 
 async function seeded(settings: StartSettings): Promise<Kernel> {
@@ -74,7 +75,7 @@ describe("server: the key of the installation", () => {
     expect(existsSync(settings.keyFile!)).toBe(false);
     await kernel.close();
 
-    const memory = readSettings({ AVIOOS_STORE: ":memory:" });
+    const memory = testSettings({ AVIOOS_STORE: ":memory:" });
     const inMemory = await Kernel.open(":memory:");
     expect((await keyOfStore(inMemory, memory)).from).toBe("memory");
     expect(await inMemory.keyFingerprint()).not.toBeNull();
@@ -241,7 +242,7 @@ describe("server: the key of the installation", () => {
       return { exitCode: 1, stdout: "", stderr: "unexpected" };
     });
 
-    const settings = readSettings({ AVIOOS_STORE: join(folder, "kc-store.db"), AVIOOS_KEY_FILE: "keychain:work" }, { platform: "darwin" });
+    const settings = testSettings({ AVIOOS_STORE: join(folder, "kc-store.db"), AVIOOS_KEY_FILE: "keychain:work" }, { platform: "darwin" });
     const kernel = await seeded(settings);
     try {
       const made = await keyOfStore(kernel, settings, kc);

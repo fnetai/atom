@@ -10,7 +10,7 @@ import { AtomError } from "../../contract/model";
 import { Kernel } from "../kernel/kernel";
 import { keyed } from "./secrets";
 import { addressFrom, type Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { cookieNameOf, markCookieOf } from "./signin/gate";
 import { recoveryStamp } from "./signin/setup";
 import { start, type Started } from "./start";
@@ -59,7 +59,7 @@ function codeFromLog(): string {
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
   kernel = atom.kernel;
   origin = atom.origin;
 });
@@ -453,7 +453,7 @@ describe("server: signing in", () => {
 
   test("A15 over TLS from elsewhere, an IPv6 address is counted by its /64", async () => {
     const fixtures = join(import.meta.dir, "fixtures");
-    const tls = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1", AVIOOS_CERT: join(fixtures, "localhost.cert.pem"), AVIOOS_CERT_KEY: join(fixtures, "localhost.key.pem") }), log);
+    const tls = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1", AVIOOS_CERT: join(fixtures, "localhost.cert.pem"), AVIOOS_CERT_KEY: join(fixtures, "localhost.key.pem") }), log);
     const attempt = (address: string, name: string) =>
       fetch(`https://127.0.0.1:${tls.port}/api/v1/sign-in/password`, {
         method: "POST",
@@ -510,7 +510,7 @@ describe("server: the setup code of a store in a file", () => {
   test("A38 written for its owner alone, said only to a terminal, and gone once taken; a new start gives a new one; taken once by two at once", async () => {
     const env = place("setup.db");
     const file = `${env.AVIOOS_STORE}.setup`;
-    const first = await start(readSettings({ ...env }), log, { terminal: false });
+    const first = await start(testSettings({ ...env }), log, { terminal: false });
     // A17: without a front server named, a forwarded address is refused.
     const forwarded = await fetch(`http://127.0.0.1:${first.port}/api/v1/me`, { headers: { host: `localhost:${first.port}`, "x-forwarded-for": "192.0.2.9" } });
     expect([forwarded.status, await forwarded.json()]).toEqual([400, { error: "request.forwarded" }]);
@@ -519,7 +519,7 @@ describe("server: the setup code of a store in a file", () => {
     expect(lines.some(line => line.includes(code))).toBe(false);
     await first.stop();
 
-    const second = await start(readSettings({ ...env }), log, { terminal: false });
+    const second = await start(testSettings({ ...env }), log, { terminal: false });
     const code2 = readFileSync(file, "utf8").trim();
     expect(code2).not.toBe(code);
     // Two at once with the right code: one is taken, the other refused.
@@ -529,7 +529,7 @@ describe("server: the setup code of a store in a file", () => {
     await second.stop();
 
     // An administrator has a password: no setup code at the next start.
-    const third = await start(readSettings({ ...env }), log, { terminal: false });
+    const third = await start(testSettings({ ...env }), log, { terminal: false });
     expect(existsSync(file)).toBe(false);
     const names = ["one@atom.test", "two@atom.test"];
     const statuses = await Promise.all(names.map(name => post(third.port, "/api/v1/sign-in/password", { name, password: PASSWORD }).then(answer => answer.status)));
@@ -541,7 +541,7 @@ describe("server: the setup code of a store in a file", () => {
     // Over TLS, where A43 does not turn the setup code off: still only from this machine.
     const env = place("elsewhere.db");
     const fixtures = join(import.meta.dir, "fixtures");
-    const atom = await start(readSettings({ ...env, AVIOOS_FRONT: "127.0.0.1", AVIOOS_CERT: join(fixtures, "localhost.cert.pem"), AVIOOS_CERT_KEY: join(fixtures, "localhost.key.pem") }), log, { terminal: false });
+    const atom = await start(testSettings({ ...env, AVIOOS_FRONT: "127.0.0.1", AVIOOS_CERT: join(fixtures, "localhost.cert.pem"), AVIOOS_CERT_KEY: join(fixtures, "localhost.key.pem") }), log, { terminal: false });
     const code = readFileSync(`${env.AVIOOS_STORE}.setup`, "utf8").trim();
     const answer = await fetch(`https://127.0.0.1:${atom.port}/api/v1/setup`, {
       method: "POST",
@@ -555,7 +555,7 @@ describe("server: the setup code of a store in a file", () => {
 
   test("A38 A39 the code is good for an hour, said to a terminal; its tries count; a loopback name in Host; not for a user who is not an administrator", async () => {
     const env = place("rules.db");
-    const atom = await start(readSettings({ ...env, AVIOOS_HOSTS: "atom.test" }), log, { terminal: true });
+    const atom = await start(testSettings({ ...env, AVIOOS_HOSTS: "atom.test" }), log, { terminal: true });
     const code = readFileSync(`${env.AVIOOS_STORE}.setup`, "utf8").trim();
     expect(lines.some(line => line === `the setup code: ${code}`)).toBe(true);
     expect(Math.abs(atom.gate.setup!.until - (Date.now() + 3_600_000))).toBeLessThan(60_000);
@@ -581,7 +581,7 @@ describe("server: the setup code of a store in a file", () => {
 
   test("A43 over plain http from elsewhere, passwords, the setup code and sessions are off; tokens are taken", async () => {
     const env = place("plain.db");
-    const atom = await start(readSettings({ ...env, AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PLAIN_HTTP: "yes", AVIOOS_FRONT: "127.0.0.1" }), log);
+    const atom = await start(testSettings({ ...env, AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PLAIN_HTTP: "yes", AVIOOS_FRONT: "127.0.0.1" }), log);
     const code = readFileSync(`${env.AVIOOS_STORE}.setup`, "utf8").trim();
     const elsewhere = { "x-forwarded-for": "192.0.2.50" };
     const setupAway = await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD }, elsewhere);
@@ -605,7 +605,7 @@ describe("server: the setup code of a store in a file", () => {
     expect((await me({ authorization: `Bearer ${token}`, ...elsewhere })).status).toBe(200);
     await atom.stop();
     // Through a front server that speaks http to its clients, the same.
-    const fronted = await start(readSettings({ ...place("plain-front.db"), AVIOOS_LISTEN: "0.0.0.0", AVIOOS_FRONT: "127.0.0.1", AVIOOS_ORIGIN: "http://atom.test", AVIOOS_HOSTS: "atom.test" }), log, { terminal: false });
+    const fronted = await start(testSettings({ ...place("plain-front.db"), AVIOOS_LISTEN: "0.0.0.0", AVIOOS_FRONT: "127.0.0.1", AVIOOS_ORIGIN: "http://atom.test", AVIOOS_HOSTS: "atom.test" }), log, { terminal: false });
     const through = await post(fronted.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD }, { host: "atom.test", origin: "http://atom.test", "x-forwarded-for": "203.0.113.9" });
     expect([through.status, await through.json()]).toEqual([403, { error: "sign_in.way_off" }]);
     await fronted.stop();
@@ -613,7 +613,7 @@ describe("server: the setup code of a store in a file", () => {
 
   test("A39 the setup code gives an administrator a password again", async () => {
     const env = place("root.db");
-    const atom = await start(readSettings({ ...env }), log, { terminal: false });
+    const atom = await start(testSettings({ ...env }), log, { terminal: false });
     const code = readFileSync(`${env.AVIOOS_STORE}.setup`, "utf8").trim();
     expect((await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD })).status).toBe(201);
     expect((await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD })).status).toBe(200);
@@ -624,7 +624,7 @@ describe("server: the setup code of a store in a file", () => {
 
   test("A55 an administrator who lost its second step is let back in from this machine, said for one start", async () => {
     const env = place("recover.db");
-    let atom = await start(readSettings({ ...env }), log, { terminal: false });
+    let atom = await start(testSettings({ ...env }), log, { terminal: false });
     const code = readFileSync(`${env.AVIOOS_STORE}.setup`, "utf8").trim();
     const made = await post(atom.port, "/api/v1/setup", { code, name: "root", password: PASSWORD });
     expect(made.status).toBe(201);
@@ -656,7 +656,7 @@ describe("server: the setup code of a store in a file", () => {
     expect(((await (await post(atom.port, "/api/v1/sign-in/password", { name: "root", password: PASSWORD })).json()) as { error: string }).error).toBe("sign_in.step_required");
     await atom.stop();
     // Without it, no code: root has a way to sign in.
-    atom = await start(readSettings({ ...env }), log, { terminal: false });
+    atom = await start(testSettings({ ...env }), log, { terminal: false });
     expect(existsSync(`${env.AVIOOS_STORE}.setup`)).toBe(false);
     await atom.stop();
     // Naming no administrator, Atom does not start, and lets go of its port.
@@ -664,33 +664,33 @@ describe("server: the setup code of a store in a file", () => {
     const port = String(free.port);
     free.stop(true);
     for (const recover of ["nobody@atom.test", "guest"]) {
-      const refused = await start(readSettings({ ...env, AVIOOS_PORT: port, AVIOOS_RECOVER: recover }), log, { terminal: false }).catch(error => error);
+      const refused = await start(testSettings({ ...env, AVIOOS_PORT: port, AVIOOS_RECOVER: recover }), log, { terminal: false }).catch(error => error);
       expect(refused.code).toBe("settings.invalid");
     }
-    const after = await start(readSettings({ ...env, AVIOOS_PORT: port }), log, { terminal: false });
+    const after = await start(testSettings({ ...env, AVIOOS_PORT: port }), log, { terminal: false });
     expect(after.port).toBe(Number(port));
     await after.stop();
     // Said by its name alone, Atom says the value to start with, bound to how root signs in now, and does not start.
-    const told = await start(readSettings({ ...env, AVIOOS_RECOVER: "root" }), log, { terminal: false }).catch(error => error);
+    const told = await start(testSettings({ ...env, AVIOOS_RECOVER: "root" }), log, { terminal: false }).catch(error => error);
     expect(told.code).toBe("settings.invalid");
     const recover = /AVIOOS_RECOVER=(root:[0-9a-f]{16})/.exec(told.message)![1]!;
-    const withColon = await start(readSettings({ ...env, AVIOOS_RECOVER: "ops:admin" }), log, { terminal: false }).catch(error => error);
+    const withColon = await start(testSettings({ ...env, AVIOOS_RECOVER: "ops:admin" }), log, { terminal: false }).catch(error => error);
     expect(withColon.message).toMatch(/AVIOOS_RECOVER=ops:admin:[0-9a-f]{16}/);
     // A value with a stamp that names no administrator, or a stamp of nothing, gives nothing and stops nothing.
     for (const value of ["nobody@atom.test:0123456789abcdef", "guest:0123456789abcdef", "root:", "root:0123456789abcdef"]) {
       lines.length = 0;
-      const started = await start(readSettings({ ...env, AVIOOS_RECOVER: value }), log, { terminal: false });
+      const started = await start(testSettings({ ...env, AVIOOS_RECOVER: value }), log, { terminal: false });
       expect([value, existsSync(`${env.AVIOOS_STORE}.setup`), lines.some(line => line.includes("nothing is given"))]).toEqual([value, false, true]);
       await started.stop();
     }
     // A code said for one start and not taken is gone at the next start without it.
-    await (await start(readSettings({ ...env, AVIOOS_RECOVER: recover }), log, { terminal: false })).stop();
+    await (await start(testSettings({ ...env, AVIOOS_RECOVER: recover }), log, { terminal: false })).stop();
     expect(existsSync(`${env.AVIOOS_STORE}.setup`)).toBe(true);
-    await (await start(readSettings({ ...env }), log, { terminal: false })).stop();
+    await (await start(testSettings({ ...env }), log, { terminal: false })).stop();
     expect(existsSync(`${env.AVIOOS_STORE}.setup`)).toBe(false);
     // Said for root: a code for root alone.
     lines.length = 0;
-    atom = await start(readSettings({ ...env, AVIOOS_RECOVER: recover }), log, { terminal: false });
+    atom = await start(testSettings({ ...env, AVIOOS_RECOVER: recover }), log, { terminal: false });
     expect(lines.some(line => line.includes("root is let back in from this machine"))).toBe(true);
     const again = readFileSync(`${env.AVIOOS_STORE}.setup`, "utf8").trim();
     expect((await post(atom.port, "/api/v1/setup", { code: again, name: "other@atom.test", password: "another long password" })).status).toBe(403);
@@ -727,11 +727,11 @@ describe("server: the setup code of a store in a file", () => {
     expect((await post(atom.port, "/api/v1/setup", { code: again, name: "root", password: "root's newer password" })).status).toBe(403);
     await atom.stop();
     // And the next start without it gives none; nor one with it left behind, which stops nothing.
-    atom = await start(readSettings({ ...env }), log, { terminal: false });
+    atom = await start(testSettings({ ...env }), log, { terminal: false });
     expect(existsSync(`${env.AVIOOS_STORE}.setup`)).toBe(false);
     await atom.stop();
     lines.length = 0;
-    atom = await start(readSettings({ ...env, AVIOOS_RECOVER: recover }), log, { terminal: false });
+    atom = await start(testSettings({ ...env, AVIOOS_RECOVER: recover }), log, { terminal: false });
     expect(existsSync(`${env.AVIOOS_STORE}.setup`)).toBe(false);
     expect(lines.some(line => line.includes("nothing is given"))).toBe(true);
     await atom.stop();

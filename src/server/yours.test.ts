@@ -6,7 +6,7 @@ import type { Kernel } from "../kernel/kernel";
 import { hashOf, keepPassword, passwordOf } from "./store/passwords";
 import { makeSession, SESSIONS_AT_MOST } from "./store/sessions";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const PASSWORD = "a long enough password";
@@ -51,7 +51,7 @@ async function signIn(name: string, password = PASSWORD): Promise<Session> {
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
   kernel = atom.kernel;
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length);
   const setup = await ask("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });

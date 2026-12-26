@@ -10,7 +10,8 @@ import type { Scope } from "./asker";
 import { isHostName, isPart, isPattern, namesOf, withoutPort } from "./gateway/names";
 import { readServes, servesOf } from "./gateway/serves";
 import type { Log } from "./serve";
-import { ownNames, readSettings } from "./settings";
+import { ownNames } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const log: Log = { info: () => {}, error: () => {} };
@@ -27,7 +28,7 @@ type Answer = { status: number; body: any };
 /** A server whose requests are asked by whom the test says, the guest when it says nobody. */
 async function started(env: Record<string, string> = {}): Promise<Started> {
   let guestId: Id;
-  const made = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", ...env }), log, {
+  const made = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", ...env }), log, {
     askedBy: req => {
       if (req.headers.get("x-test-ended") !== null) throw new AtomError("token.ended");
       const as = req.headers.get("x-test-as");
@@ -253,16 +254,16 @@ describe("server: the gateway's atoms", () => {
 
   test("GW2 the start settings say the names, and never one of Atom's own", async () => {
     // Unsaid: `*.localhost` where Atom answers this machine only and has no certificate; elsewhere none.
-    expect(readSettings({ AVIOOS_STORE: ":memory:" }).gatewayHosts).toEqual(["*.localhost"]);
-    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_LISTEN: "0.0.0.0", AVIOOS_PLAIN_HTTP: "yes", AVIOOS_ORIGIN: "http://atom.example.com" }).gatewayHosts).toEqual([]);
+    expect(testSettings({ AVIOOS_STORE: ":memory:" }).gatewayHosts).toEqual(["*.localhost"]);
+    expect(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_LISTEN: "0.0.0.0", AVIOOS_PLAIN_HTTP: "yes", AVIOOS_ORIGIN: "http://atom.example.com" }).gatewayHosts).toEqual([]);
     const cert = new URL("./fixtures/localhost.cert.pem", import.meta.url).pathname;
     const key = new URL("./fixtures/localhost.key.pem", import.meta.url).pathname;
-    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_CERT: cert, AVIOOS_CERT_KEY: key }).gatewayHosts).toEqual([]);
-    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_GATEWAY_HOSTS: "*.apps.example.com, www.example.com" }).gatewayHosts).toEqual(["*.apps.example.com", "www.example.com"]);
+    expect(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_CERT: cert, AVIOOS_CERT_KEY: key }).gatewayHosts).toEqual([]);
+    expect(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_GATEWAY_HOSTS: "*.apps.example.com, www.example.com" }).gatewayHosts).toEqual(["*.apps.example.com", "www.example.com"]);
 
     const invalid = (env: Record<string, string>) => {
       try {
-        readSettings({ AVIOOS_STORE: ":memory:", ...env });
+        testSettings({ AVIOOS_STORE: ":memory:", ...env });
         return "started";
       } catch (error) {
         return (error as { code?: string }).code;

@@ -1,0 +1,6 @@
+- If you change the view or the order in Atoms and close or reload the page at once, avioos now remembers your choice.
+- Files added to a folder while it is still loading, or while you move to another folder, now appear by themselves.
+- If the app a file offers to open with was taken back, pressing its button now looks for the apps again, so you can go on with one that works.
+- On a slow connection, pressing Edit right after Allow no longer asks you a second time: avioos waits up to ten seconds for your answer to be saved, and only then asks again.
+- If avioos could not save that you allowed an app and you then press Don't allow, the app closes at once.
+- For those who run avioos: if it has to stop while requests are still running, the log says how many and what kind, without addresses or keys.

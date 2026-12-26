@@ -28,8 +28,8 @@ import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
 import { levels, mineOnly } from "../first-level";
 import { iconKindOf, isFolder, isProtectedFolder, protectedAppOf } from "../kinds";
 import { MY_ATOMS, nameOf, rowByOf } from "../names";
-import { openIn } from "../opening";
-import { putBackPane } from "../panes";
+import { clearAppsTypeCache, openIn } from "../opening";
+import { putBackPane } from "../panes-back";
 import { showSystemAtoms } from "../prefs";
 import { useProtectedChildren } from "../protected";
 import { atomsOpen, chosenAtom, chosenId, frameLeft, inspecting, me, notice, openFind, opened, way, type AtomSeen } from "../state";
@@ -87,6 +87,11 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     setBusy(false);
     scheduleExplorerContent(atom, true);
   }, [atom.id]);
+
+  useEffect(() => {
+    setFailure("");
+    setBusy(false);
+  }, [open?.frame]);
 
   useLayoutEffect(() => {
     if (open === null || left || boxRef.current === null) {
@@ -156,7 +161,11 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
     setFailure("");
     const res = await openIn(state.app, state.atom, undefined, "read");
     setBusy(false);
-    if (res.kind === "failed") setFailure(res.message);
+    if (res.kind === "failed") {
+      setFailure(res.message);
+      clearAppsTypeCache();
+      scheduleExplorerContent(state.atom, true);
+    }
   };
 
   const stepTo = (target: AtomSeen | null) => {
@@ -225,7 +234,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
       {deletedWhileEditing.value === atom.id ? (
         <Banner tone="failure">This file was deleted. Copy your text before leaving.</Banner>
       ) : null}
-      {failure ? <Banner tone="failure">{failure}</Banner> : null}
+      {failure && state.kind !== "failed" ? <Banner tone="failure">{failure}</Banner> : null}
       <div class="phone-read-body">
         {state.kind === "waiting" ? <Waiting immediate /> : null}
         {open !== null ? (
@@ -248,7 +257,7 @@ function PhoneRead({ atom, atomPath, siblings }: { atom: AtomSeen; atomPath: rea
           </div>
         ) : state.kind === "failed" && state.atom.id === atom.id ? (
           <Pane id={`phone:failed:${atom.id}`} label={nameOf(atom)} main print class="atoms-stack">
-            <Banner tone="failure" action={{ label: "Try again", onClick: () => scheduleExplorerContent(atom, true) }}>
+            <Banner tone="failure" action={{ label: "Try again", onClick: () => { setFailure(""); scheduleExplorerContent(atom, true); } }}>
               {state.message}
             </Banner>
             <Inspector key={atom.id} atom={atom} path={atomPath} stacked hideOpen />

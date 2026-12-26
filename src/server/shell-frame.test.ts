@@ -7,9 +7,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Id } from "../../contract/model";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "UX20: CI has no Chrome to check the frame with");
@@ -57,9 +57,12 @@ async function made(parent: Id, doc: Record<string, unknown>): Promise<Id> {
  */
 async function size(width: number, height: number, { touch = false, motion = "reduce" }: { touch?: boolean; motion?: "reduce" | "no-preference" } = {}): Promise<void> {
   await page!.send("Emulation.setTouchEmulationEnabled", { enabled: touch, maxTouchPoints: touch ? 5 : 1 });
-  await page!.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: touch });
   await page!.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }, { name: "prefers-reduced-motion", value: motion }] });
-  await page!.until(`innerWidth === ${width} && innerHeight === ${height}`);
+  await resize(
+    page!,
+    { width, height, mobile: touch },
+    shellReady(height),
+  );
 }
 
 /** The platform the browser says it is on: SC6 and UX21 tell Apple's systems from the others by it. */
@@ -88,8 +91,7 @@ async function signIn(who: { name: string; password: string }): Promise<void> {
 
 async function signOut(): Promise<void> {
   await page!.go(`${origin}/you/account`);
-  expect(await page!.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Sign out")`)).toBe(true);
-  await page!.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Sign out").click()`);
+  expect(await clickWhen(page!, `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Sign out")`)).toBe(true);
   expect(await page!.until(`document.querySelector(".sign-in")`)).toBe(true);
 }
 
@@ -110,7 +112,7 @@ const pane = (id: string) => `.main [data-pane="${id}"]`;
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "no" }), log, { watch: { batchMs: 30, lookMs: 200 } });
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "no" }), log, { watch: { batchMs: 30, lookMs: 200 } });
   origin = `http://localhost:${atom.port}`;
   const code = lines.findLast(line => line.startsWith("the setup code: "))!.slice("the setup code: ".length).trim();
   const setup = await fetch(`http://127.0.0.1:${atom.port}/api/v1/setup`, { method: "POST", headers: { host: `localhost:${atom.port}`, origin, "content-type": "application/json" }, body: JSON.stringify({ code, name: ADMIN.name, password: ADMIN.password }) });
@@ -592,10 +594,8 @@ describe.skipIf(chrome === null)("the frame on a wide screen", () => {
     await key("Escape", "Escape", 27);
     expect(await page!.until(`!document.querySelector(".find-box")`)).toBe(true);
     // A sheet open (New folder via + New menu): the key does nothing.
-    expect(await page!.until(`document.querySelector('.main .top-bar button[aria-label="New"]')`)).toBe(true);
-    await page!.evaluate(`document.querySelector('.main .top-bar button[aria-label="New"]').click()`);
-    expect(await page!.until(`[...document.querySelectorAll('[role="menuitem"]')].some(b => b.textContent.trim() === "New folder")`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New folder").click()`);
+    expect(await clickWhen(page!, `document.querySelector('.main .top-bar button[aria-label="New"]')`)).toBe(true);
+    expect(await clickWhen(page!, `[...document.querySelectorAll('[role="menuitem"]')].find(b => b.textContent.trim() === "New folder")`)).toBe(true);
     expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
     await key("s", "KeyS", 83, 2 | 4);
     await nextFrames(page!);

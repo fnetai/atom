@@ -223,6 +223,8 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
   let readyInFlight: Promise<boolean> | null = null;
   const inFlightPings = new Set<Promise<unknown>>();
   let inFlightHttp = 0;
+  let nextReqId = 0;
+  const inFlightRequests = new Map<number, string>();
   let drainWaiters: Array<() => void> = [];
 
   const trackPing = <T>(p: Promise<T>): Promise<T> => {
@@ -395,13 +397,21 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     if (address === null) return failure("request.forwarded", !isGatewayHost ? { Vary: "Origin" } : {});
     addresses.set(req, address);
 
-    // CL14: track active non-probe HTTP requests so `stop(drainMs)` drains them cleanly before closing sockets.
+    // CL14: track active non-probe HTTP requests by method + route pattern (or fixed word) — never raw paths, query, or frame keys.
     const tracked = pathname !== "/health";
-    if (tracked) inFlightHttp++;
+    const reqId = tracked ? ++nextReqId : 0;
+    const safeMethod = /^[\x21-\x7e]{1,16}$/.test(req.method) ? req.method : "UNKNOWN";
+    if (tracked) {
+      inFlightHttp++;
+      inFlightRequests.set(reqId, `${safeMethod} unknown`);
+    }
     try {
-      return await dispatchTracked(req, server, pathname, isGatewayHost, hosting, under);
+      return await dispatchTracked(req, server, pathname, isGatewayHost, hosting, under, reqId, safeMethod);
     } finally {
-      if (tracked) finishInFlight();
+      if (tracked) {
+        inFlightRequests.delete(reqId);
+        finishInFlight();
+      }
     }
   };
 
@@ -412,6 +422,8 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     isGatewayHost: boolean,
     hosting: Hosting | null,
     under: string | null,
+    reqId: number,
+    safeMethod: string,
   ): Promise<Response> => {
     // CL5: before startup upgrades complete, `/health` answers 503 `{ up: true, store: false }` and non-probe routes answer `503 store.busy`.
     if (active === null) {
@@ -429,6 +441,7 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
 
     const { options, routes } = active;
     if (hosting !== null) {
+      if (reqId !== 0) inFlightRequests.set(reqId, `${safeMethod} gateway`);
       // GW3: nothing of the API is there: no route, no other origin answered about (W13).
       try {
         // F10: the server ends a request without a body (a `GET`, a `DELETE`) that is not answered within ten seconds or so, unless it is told how long this one may take.
@@ -447,6 +460,7 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
         return failure("request.forged", { Vary: "Origin" });
       }
       if (pathname === "/mcp" && options.mcp !== undefined) {
+        if (reqId !== 0) inFlightRequests.set(reqId, `${safeMethod} /mcp`);
         if (req.method === "OPTIONS") {
           if (reqOrigin === null) {
             return failure("method.unknown", { Allow: "GET, POST, DELETE", Vary: "Origin" });
@@ -514,6 +528,9 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
     let answered: Response | undefined;
     try {
       // SH8, SH9: what lies under an app's frame, whatever its depth.
+      if (reqId !== 0 && FRAME_PATH.test(pathname)) {
+        inFlightRequests.set(reqId, `${safeMethod} ${pathname === "/api/v1/apps/frame.js" ? "/api/v1/apps/frame.js" : "/api/v1/apps/:id/frames/:key"}`);
+      }
       const framedAnswer = (await options.frames?.(req, pathname)) ?? null;
       if (framedAnswer !== null) {
         answered = framedAnswer;
@@ -521,6 +538,7 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
         const found = matching(routes, pathname);
         if (found.length === 0) {
           // SH1: a path that no route takes, and is not the API's, is the shell's.
+          if (reqId !== 0 && options.shell !== undefined) inFlightRequests.set(reqId, `${safeMethod} shell`);
           answered = options.shell?.(req, pathname) ?? failure("path.unknown");
         } else {
           const allowedHere = new Set(found.flatMap(({ methods }) => Object.keys(methods)));
@@ -540,6 +558,7 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
             const want = (req.method === "HEAD" ? "GET" : req.method) as keyof Routes[string];
             const route = found.find(({ methods }) => methods[want] !== undefined);
             if (route !== undefined) {
+              if (reqId !== 0) inFlightRequests.set(reqId, `${safeMethod} ${route.pattern}`);
               if (pathname === "/api/v1/watch" && want === "GET" && options.watch) {
                 answered = await options.watch.upgrade(req, server);
               } else {
@@ -717,11 +736,17 @@ export function openStartingServer(settings: StartSettings, log: Log): StartingS
         })();
         await waitBudget(remainingMs(), waitAll);
       } else if (inFlightPings.size > 0) {
-        // Even with drainMs = 0 (test default), wait briefly for any in-flight /health or /health/ready ping to finish its reading (ST13).
+        // When drainMs = 0, wait briefly for any in-flight /health or /health/ready ping to finish its reading (ST13).
         await waitBudget(2_000, Promise.allSettled([...inFlightPings]));
       }
       // Stop HTTP/Unix listeners cleanly (or force-close if drain window expired).
       if (timedOut) {
+        if (inFlightRequests.size > 0) {
+          const all = [...inFlightRequests.values()];
+          const shown = all.slice(0, 20).join(", ");
+          const more = all.length > 20 ? `, and ${all.length - 20} more` : "";
+          log.error(`stop gave up with ${all.length} request(s) in flight: ${shown}${more}`);
+        }
         for (const server of servers) server.stop(true);
       } else {
         let forceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -799,9 +824,9 @@ export function cleared(name: string): string {
  * never empty, and a part written out is taken before a `:name` in the same place. Bun
  * chooses for each method apart, so every pattern that fits is kept, the closest first.
  */
-function matching(routes: Routes, path: string): { methods: Routes[string]; params: Params }[] {
+function matching(routes: Routes, path: string): { pattern: string; methods: Routes[string]; params: Params }[] {
   const parts = path.split("/");
-  const found: { methods: Routes[string]; params: Params }[] = [];
+  const found: { pattern: string; methods: Routes[string]; params: Params }[] = [];
   const patterns = Object.keys(routes)
     .map(pattern => pattern.split("/"))
     .filter(wanted => wanted.length === parts.length)
@@ -814,7 +839,10 @@ function matching(routes: Routes, path: string): { methods: Routes[string]; para
       params[part.slice(1)] = decoded(parts[i]!);
       return true;
     });
-    if (fits) found.push({ methods: routes[wanted.join("/")]!, params });
+    if (fits) {
+      const pattern = wanted.join("/");
+      found.push({ pattern, methods: routes[pattern]!, params });
+    }
   }
   return found;
 }

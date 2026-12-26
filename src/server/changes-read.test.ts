@@ -13,7 +13,7 @@ import { FORMAT } from "../kernel/store";
 import { SECRET_FOLDERS } from "./atoms";
 import { newest, since as read } from "./record/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const PASSWORD = "a long enough password";
@@ -91,7 +91,7 @@ async function setUp(on: Started): Promise<Id> {
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
   kernel = atom.kernel;
   ids.seeded = String(await last());
   ids.admin = await setUp(atom);
@@ -362,7 +362,7 @@ describe("server: a store of an earlier format", () => {
     db.run("update store set value = ? where name = 'key_fingerprint'", [fingerprint]);
     db.close(true);
     const settings = { AVIOOS_STORE: file, AVIOOS_KEY_FILE: join(folder, "atom.key"), AVIOOS_PORT: "0", AVIOOS_KEY_REPLACED: fingerprint.slice(0, 16) };
-    const older = await start(readSettings(settings), { info: line => said.push(line), error: line => said.push(line) });
+    const older = await start(testSettings(settings), { info: line => said.push(line), error: line => said.push(line) });
     try {
       const copy = `${file}.format-2.copy`;
       expect(said.filter(line => line.startsWith(`the store was brought to format ${FORMAT}`))).toEqual([`the store was brought to format ${FORMAT}; as it was before, it is in ${copy}: keep it as carefully as the store, and remove it when nobody will go back to it`]);
@@ -530,7 +530,7 @@ describe("server: the record of changes, read", () => {
     expect(await kernel.byUrn("permission/changes.read")).toMatchObject({ type: "atom.permission", name: "changes.read", system: true });
 
     // A store whose seed has no such permission: an Atom started on it does not load the seed again (A52).
-    const older = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
+    const older = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FRONT: "127.0.0.1" }), log);
     try {
       await older.kernel.remove((await older.kernel.byUrn("permission/changes.read"))!.id);
       await setUp(older);

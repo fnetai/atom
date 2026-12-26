@@ -11,7 +11,7 @@ import type { Kernel } from "../kernel/kernel";
 import type { Asker, Scope } from "./asker";
 import { guardOf } from "./secrets";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const log: Log = { info: () => {}, error: () => {} };
@@ -57,7 +57,7 @@ const as = (user: Id) => ({ as: user, session: `session-of-${user}` });
 const names = async (q: string, who: Id = alice) => (await ask({ q }, as(who))).body.atoms.map((found: { name: string }) => found.name);
 
 beforeAll(async () => {
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, flows: { now: () => clockMs } });
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested, flows: { now: () => clockMs } });
   kernel = atom.kernel;
   guest = (await kernel.byUrn("user/guest"))!.id;
   root = (await kernel.byUrn("user/root"))!.id;
@@ -353,7 +353,7 @@ describe("an index made wrong answers no secret (SC10)", () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-search-"));
     try {
       const file = join(folder, "atom.db");
-      const other = await start(readSettings({ AVIOOS_STORE: file, AVIOOS_PORT: "0", AVIOOS_KEY_FILE: join(folder, "atom.key") }), log, { askedBy: tested });
+      const other = await start(testSettings({ AVIOOS_STORE: file, AVIOOS_PORT: "0", AVIOOS_KEY_FILE: join(folder, "atom.key") }), log, { askedBy: tested });
       try {
         const k = other.kernel;
         const session = await k.create({ parent_id: (await k.byUrn("sessions"))!.id, doc: { name: "a1b2c3d4e5f60718", type: "atom" } });

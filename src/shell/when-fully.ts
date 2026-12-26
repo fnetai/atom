@@ -1,7 +1,8 @@
 // UX14, AS13: a time said in full, with its clock: what the inspector and an ask's view say,
 // apart from when.ts so that Home, which says neither, does not load them (SH4).
 
-import { capital, locale } from "./when";
+import { capital, locale, saidUntil, saidWhen } from "./when";
+import { asWords } from "./wording";
 
 /**
  * UX14: `iso` said in full, with its time: "Today at 21:20", "Yesterday at 23:20" by the
@@ -60,4 +61,38 @@ export function saidWhenInSentence(iso: string, now = new Date()): string {
   if (days === 1) return `yesterday at ${time}`;
   if (days <= 6) return `on ${then.toLocaleDateString(at, { weekday: "long" })} at ${time}`;
   return `on ${then.toLocaleDateString(at, { day: "numeric", month: "long", year: "numeric" })} at ${time}`;
+}
+
+/** UX17: a date written as ISO 8601 (`2027-03-02`) said as a date with its year, in the shell's language. */
+export function saidDate(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y!, m! - 1, d!).toLocaleDateString(locale(), { day: "numeric", month: "long", year: "numeric" });
+}
+
+const SEVEN_DAYS_MS = 7 * 86_400_000;
+
+/** AS12: single time cue for a Waiting row (`saidUntil` when within 7 days, else `saidWhen`). */
+export function askRowTime(ask: { until?: string; asked_at: string }, now = new Date()): string {
+  if (ask.until !== undefined) {
+    const untilMs = Date.parse(ask.until);
+    if (!Number.isNaN(untilMs) && untilMs - now.getTime() <= SEVEN_DAYS_MS) {
+      return saidUntil(ask.until, now);
+    }
+  }
+  return saidWhen(ask.asked_at, now);
+}
+
+/**
+ * AS12, AS13: attribution hierarchy — `from.source`, else `from.flow` when not `"main"`,
+ * else humanized package name from `from.entry`, else `asWords(from.flow)`.
+ */
+export function askAttribution(from: { flow: string; entry?: string; source?: string }): string {
+  if (from.source) return from.source;
+  if (from.flow && from.flow !== "main") return asWords(from.flow);
+  if (from.entry) {
+    const slash = from.entry.indexOf("/");
+    const pkg = slash >= 0 ? from.entry.slice(slash + 1) : from.entry;
+    return asWords(pkg || from.entry);
+  }
+  return asWords(from.flow || "flow");
 }

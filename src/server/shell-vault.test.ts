@@ -10,9 +10,9 @@ import type { Id } from "../../contract/model";
 import { SAID } from "../shell/words";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "VT11: CI has no Chrome to check Vault in the shell");
@@ -81,14 +81,12 @@ async function apiReq(
 
 async function setViewport(p: Page, width: number, height: number, scheme: "light" | "dark"): Promise<void> {
   const mobile = width < 600;
-  await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile });
   await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
-  const expectWide = width >= 700 && (height >= 500 || !mobile);
-  expect(
-    await p.until(
-      `innerWidth === ${width} && innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
-    ),
-  ).toBe(true);
+  await chromeResize(
+    p,
+    { width, height, mobile, deviceScaleFactor: 2 },
+    `innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && ${shellReady(height)}`,
+  );
 }
 
 async function browserSignIn(p: Page, creds: { name: string; password: string }): Promise<void> {
@@ -130,7 +128,7 @@ async function setInputValue(p: Page, selector: string, value: string): Promise<
 describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
   beforeAll(async () => {
     atom = await start(
-      readSettings({
+      testSettings({
         AVIOOS_STORE: ":memory:",
         AVIOOS_PORT: "0",
         AVIOOS_GATEWAY_HOSTS: HOST,
@@ -450,8 +448,7 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
       const btn = [...picker.querySelectorAll("button.row")].find(b => b.textContent.includes("service_key"));
       btn.click();
     })()`);
-    expect(await p.until(`document.querySelectorAll("dialog[open]").length === 1 && document.querySelector("dialog[open] #runs-secret-ver-api_key") !== null`)).toBe(true);
-    await p.evaluate(`document.querySelector("dialog[open] #runs-secret-ver-api_key").click()`);
+    expect(await clickWhen(p, `document.querySelectorAll("dialog[open]").length === 1 ? document.querySelector("dialog[open] #runs-secret-ver-api_key") : null`)).toBe(true);
     expect(await p.until(`document.querySelectorAll("dialog[open]").length === 2`)).toBe(true);
     await p.evaluate(`(() => {
       const dialogs = document.querySelectorAll("dialog[open]");
@@ -767,10 +764,8 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     // 10. Removing the ONLY version of `solo_key` warns it deletes the secret too, redirects to `/vault`, and Back doesn't return to `/vault/solo_key`!
     await setViewport(p, 1280, 800, "light");
     await p.go(`${origin}/vault`);
-    expect(await p.until(`document.querySelector('[data-live-id="vault:solo_key"]') !== null`)).toBe(true);
-    await p.evaluate(`document.querySelector('[data-live-id="vault:solo_key"]').click()`);
-    expect(await p.until(`location.pathname === "/vault/solo_key" && document.querySelector('button[aria-label="Remove version 1"]') !== null`)).toBe(true);
-    await p.evaluate(`document.querySelector('button[aria-label="Remove version 1"]').click()`);
+    expect(await clickWhen(p, `document.querySelector('[data-live-id="vault:solo_key"]')`)).toBe(true);
+    expect(await clickWhen(p, `location.pathname === "/vault/solo_key" ? document.querySelector('button[aria-label="Remove version 1"]') : null`)).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open]")?.textContent?.includes("only version left") ?? false`)).toBe(true);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
     await p.evaluate(`document.querySelector('dialog[open] button.danger').click()`);
@@ -786,10 +781,8 @@ describe.skipIf(chrome === null)("Vault in the shell (VT9, VT11, VT17)", () => {
     expect(await p.until(`document.querySelector("dialog[open]") === null && document.body.textContent.includes("Not allowed to run.")`)).toBe(true);
 
     await p.go(`${origin}/vault`);
-    expect(await p.until(`document.querySelector('[data-live-id="vault:service_key"]') !== null`)).toBe(true);
-    await p.evaluate(`document.querySelector('[data-live-id="vault:service_key"]').click()`);
-    expect(await p.until(`location.pathname === "/vault/service_key" && document.querySelector('button[aria-label="Remove version 1"]') !== null`)).toBe(true);
-    await p.evaluate(`document.querySelector('button[aria-label="Remove version 1"]').click()`);
+    expect(await clickWhen(p, `document.querySelector('[data-live-id="vault:service_key"]')`)).toBe(true);
+    expect(await clickWhen(p, `location.pathname === "/vault/service_key" ? document.querySelector('button[aria-label="Remove version 1"]') : null`)).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open] #vault-proof-password") !== null`)).toBe(true);
     await setInputValue(p, "dialog[open] #vault-proof-password", ADMIN.password);
     // #160: pressing Enter inside an input in a danger sheet MUST NOT submit the destructive action!

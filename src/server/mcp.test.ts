@@ -12,7 +12,7 @@ import { escapeWireJson } from "../shared/shown";
 import { SAID } from "../shared/words";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { endToken, makeAgentKey, makeToken } from "./store/tokens";
 import { makeSession } from "./store/sessions";
@@ -196,7 +196,7 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
 
   beforeAll(async () => {
     atom = await start(
-      readSettings({
+      testSettings({
         AVIOOS_STORE: ":memory:",
         AVIOOS_PORT: "0",
         AVIOOS_ORIGINS: ALLOWED_ORIGIN,
@@ -1254,7 +1254,7 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
     expect(MCP_REQUESTS_PER_MINUTE).toBe(120);
     let clock = 1_700_000_000_000;
     const { log: rateLog, lines: rateLines } = makeLog();
-    const bounded = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), rateLog, {
+    const bounded = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), rateLog, {
       mcp: {
         now: () => clock,
         rateWindowMs: 60_000,
@@ -1315,7 +1315,7 @@ describe("server: MCP Part 1 (MC1 to MC12 reads)", () => {
       }
 
       // 4b. Clean serving.stop() while an SSE stream is actively open and uncancelled returns promptly!
-      const stoppable = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), makeLog().log);
+      const stoppable = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), makeLog().log);
       const stopTok = (
         await stoppable.kernel.transaction(async tx =>
           makeToken(tx, (await tx.byUrn("user/root"))!.id, { label: "stop", permissions: ["atom.get"], atoms: null, days: 1 }),
@@ -1458,7 +1458,7 @@ describe("server: MCP Part 2 (MC5 writes, flow_list, flow_run, MC8 write bans)",
     const testKeyHex = "a".repeat(64);
     const testKeyBytes = new Uint8Array(Buffer.from(testKeyHex, "hex"));
     atom = await start(
-      readSettings({
+      testSettings({
         AVIOOS_STORE: ":memory:",
         AVIOOS_PORT: "0",
         AVIOOS_KEY: testKeyHex,

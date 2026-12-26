@@ -17,9 +17,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Id } from "../../contract/model";
 import { directoryOf } from "./directory";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, typeInFrame, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "Part 6b: CI has no Chrome to check Home");
@@ -104,14 +104,12 @@ async function setInput(p: Page, selector: string, value: string): Promise<void>
 }
 
 async function resize(p: Page, width: number, height: number, mobile: boolean, scheme: "light" | "dark" = "light"): Promise<void> {
-  await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
   await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
-  const expectWide = width >= 700 && (height >= 500 || !mobile);
-  expect(
-    await p.until(
-      `innerWidth === ${width} && innerHeight === ${height} && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
-    ),
-  ).toBe(true);
+  await chromeResize(
+    p,
+    { width, height, mobile },
+    shellReady(height),
+  );
   await p.evaluate(`(async () => {
     const anims = document.getAnimations ? document.getAnimations() : [];
     await Promise.allSettled(anims.map(a => a.finished));
@@ -121,7 +119,7 @@ async function resize(p: Page, width: number, height: number, mobile: boolean, s
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "no" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_UPDATES: "no" }), log, {
     terminal: true,
   });
   origin = `http://localhost:${atom.port}`;
@@ -363,16 +361,13 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
 
     // Phone Home -> "All activity" -> Activity has top-left back button labeled "Home" returning to "/".
     await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "All activity").click()`);
-    expect(await p.until(`location.pathname.startsWith("/activity") && document.querySelector(".top-bar .back")?.textContent?.includes("Home")`)).toBe(true);
-    await p.evaluate(`document.querySelector(".top-bar .back").click()`);
+    expect(await clickWhen(p, `location.pathname.startsWith("/activity") && document.querySelector(".top-bar .back")?.textContent?.includes("Home") ? document.querySelector(".top-bar .back") : null`)).toBe(true);
     expect(await p.until(`location.pathname === "/" && document.querySelector(".home-title") !== null`)).toBe(true);
 
     // Phone You -> Activity row -> Activity has top-left back button labeled "You" returning to "/you".
     await p.evaluate(`[...document.querySelectorAll(".tab")].find(b => b.textContent.includes("You")).click()`);
-    expect(await p.until(`document.querySelector('[data-you-activity="1"]') !== null`)).toBe(true);
-    await p.evaluate(`document.querySelector('[data-you-activity="1"]').click()`);
-    expect(await p.until(`location.pathname.startsWith("/activity") && document.querySelector(".top-bar .back")?.textContent?.includes("You")`)).toBe(true);
-    await p.evaluate(`document.querySelector(".top-bar .back").click()`);
+    expect(await clickWhen(p, `document.querySelector('[data-you-activity="1"]')`)).toBe(true);
+    expect(await clickWhen(p, `location.pathname.startsWith("/activity") && document.querySelector(".top-bar .back")?.textContent?.includes("You") ? document.querySelector(".top-bar .back") : null`)).toBe(true);
     expect(await p.until(`location.pathname === "/you"`)).toBe(true);
     // Direct URL visit to /activity on phone also shows "You" as its top-left back button.
     await p.go(`${origin}/activity`);
@@ -381,8 +376,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     // 4) Settings › Storage -> Unsaved drafts "Carry on" links back to Home, and clicking the draft opens Edit mode!
     await resize(p, 1280, 860, false, "light");
     await p.go(`${origin}/settings/storage`);
-    expect(await p.until(`[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Carry on")`)).toBe(true);
-    await p.evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Carry on").click()`);
+    expect(await clickWhen(p, `[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Carry on")`)).toBe(true);
     expect(await p.until(`location.pathname === "/" && document.querySelector('[data-carry-id="${notes[0]}"]') !== null`)).toBe(true);
 
     // 5) AG14 & UX4: contextual button labels, proof-required delete opens /waiting/<delHc>, real mouse double-clicks
@@ -648,12 +642,8 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     })`);
     expect(newNoteState).toEqual({ mode: "edit", focusedInCm: true });
 
-    await p.send("Input.insertText", { text: "Typed right after Create" });
-    expect(
-      await p.until(`(() => true)()`),
-    ).toBe(true);
-    const typedNew = await evalFrame<string>(`document.querySelector(".cm-content")?.textContent ?? ""`);
-    expect(typedNew).toContain("Typed right after Create");
+    const typedNew = await typeInFrame(p, evalFrame, "Typed right after Create");
+    expect(typedNew.text).toContain("Typed right after Create");
 
     // 2) Freshly loaded Home -> Carry on draft -> opens directly in Edit mode with draft content, focus inside `.cm-content`, real typing lands in text.
     const draftNote = (
@@ -691,8 +681,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     expect(draftState.focusedInCm).toBe(true);
     expect(draftState.text).toContain("Draft ready to resume");
 
-    await p.send("Input.insertText", { text: " and kept typing" });
-    const typedDraft = await evalFrame<string>(`document.querySelector(".cm-content")?.textContent ?? ""`);
-    expect(typedDraft).toContain("and kept typing");
+    const typedDraft = await typeInFrame(p, evalFrame, " and kept typing");
+    expect(typedDraft.text).toContain("and kept typing");
   }, 60_000);
 });

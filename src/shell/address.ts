@@ -288,27 +288,44 @@ export function closeStep(): void {
 let showing = 0;
 let cachedRoutes: typeof import("./address-routes") | null = null;
 
-/** SH4: loads `address-routes.ts` once (synchronous once cached so UX18 slides never flicker). */
-async function loadRoutes(now: number, who: string | null, first: boolean, finish: (skipFocus: boolean) => void, onFail?: () => void): Promise<typeof import("./address-routes") | null> {
-  if (cachedRoutes !== null) return cachedRoutes;
+/** SH4, SH22: loads a lazy chunk and handles stale/offline/failed errors consistently. */
+export async function loadChunk<T>(
+  load: () => Promise<T>,
+  now: number,
+  who: string | null,
+  first: boolean,
+  finish: (skipFocus: boolean) => void,
+  opts?: {
+    onFail?: () => void;
+    classify?: typeof classifyChunkFailure;
+  },
+): Promise<T | null> {
   seeking.value = true;
+  let loaded: T;
   try {
-    cachedRoutes = await import("./address-routes");
+    loaded = await load();
   } catch {
-    if (now !== showing || me.value?.id !== who) return null;
+    if (!_nav.isCurrent(now) || me.value?.id !== who) return null;
     pendingFocus = false;
     seeking.value = false;
-    onFail?.();
-    const kind = await classifyChunkFailure();
-    if (now !== showing || me.value?.id !== who || kind === "signed_out" || kind === "updated") {
-      finish(first);
-      return null;
+    opts?.onFail?.();
+    const kind = await (opts?.classify ? opts.classify() : classifyChunkFailure());
+    if (!_nav.isCurrent(now) || me.value?.id !== who) return null;
+    if (kind !== "signed_out" && kind !== "updated") {
+      notice.value = { text: chunkFailureMessage(kind), tone: "failure" };
     }
-    notice.value = { text: chunkFailureMessage(kind), tone: "failure" };
     finish(first);
     return null;
   }
-  if (now !== showing || me.value?.id !== who) return null;
+  if (!_nav.isCurrent(now) || me.value?.id !== who) return null;
+  return loaded;
+}
+
+/** SH4: loads `address-routes.ts` once (synchronous once cached so UX18 slides never flicker). */
+async function loadRoutes(now: number, who: string | null, first: boolean, finish: (skipFocus: boolean) => void, onFail?: () => void): Promise<typeof import("./address-routes") | null> {
+  if (cachedRoutes !== null) return cachedRoutes;
+  const loaded = await loadChunk(() => import("./address-routes").then(m => (cachedRoutes = m)), now, who, first, finish, { onFail });
+  if (loaded === null) return null;
   seeking.value = false;
   return cachedRoutes;
 }

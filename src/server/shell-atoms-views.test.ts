@@ -8,9 +8,9 @@ import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:
 import type { Id } from "../../contract/model";
 import { TOO_MANY_SORT_SENTENCE } from "../shell/words";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 import { installShellGlobals } from "./testing/shell-globals";
 
 const chrome = chromeOf();
@@ -48,14 +48,17 @@ async function setViewport(
   { touch = false }: { touch?: boolean } = {},
 ): Promise<void> {
   await page!.send("Emulation.setTouchEmulationEnabled", touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
-  await page!.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: touch });
   await page!.send("Emulation.setEmulatedMedia", {
     features: [
       { name: "prefers-color-scheme", value: "light" },
       { name: "prefers-reduced-motion", value: "reduce" },
     ],
   });
-  await page!.until(`innerWidth === ${width} && innerHeight === ${height}`);
+  await resize(
+    page!,
+    { width, height, mobile: touch },
+    shellReady(height),
+  );
 }
 
 async function signIn(): Promise<void> {
@@ -87,7 +90,7 @@ async function key(name: string, code: string, keyCode: number): Promise<void> {
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     watch: { batchMs: 30, lookMs: 200 },
   });
   origin = `http://localhost:${atom.port}`;
@@ -340,8 +343,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "alpha.md").click()`);
     expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "alpha.md"`)).toBe(true);
     await page!.reload();
-    expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"]')].some(r => r.querySelector(".tree-name")?.textContent?.trim() === "draft-note.md" && r.querySelector(".tree-draft")?.textContent === "Draft")`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "draft-note.md").click()`);
+    expect(await clickWhen(page!, `[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "draft-note.md" && r.querySelector(".tree-draft")?.textContent === "Draft")`)).toBe(true);
     expect(await page!.until(`document.querySelector(".draft-bar .draft-bar-text")?.textContent === "You have a draft that is not saved" && document.querySelector(".draft-bar .draft-bar-action")?.textContent === "Continue"`)).toBe(true);
     // Clean up draft so later tests start fresh.
     await adminAsk("DELETE", `/api/v1/atoms/${ids.editTarget}/draft`);
@@ -360,8 +362,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-name")].some(e => e.textContent.trim() === "alpha.md")`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll(".atoms-phone-list .phone-atom-row")].find(r => r.querySelector(".phone-atom-name")?.textContent?.trim() === "alpha.md").click()`);
-    expect(await page!.until(`document.querySelector(".phone-read-bar") !== null && document.querySelector(".phone-edit-pill") !== null`)).toBe(true);
-    await page!.evaluate(`document.querySelector(".phone-edit-pill").click()`);
+    expect(await clickWhen(page!, `document.querySelector(".phone-read-bar") !== null ? document.querySelector(".phone-edit-pill") : null`)).toBe(true);
     expect(await page!.until(`!document.querySelector(".phone-read-bar") && [...document.querySelectorAll(".phone-read .top-bar button")].some(b => b.textContent?.trim() === "Done")`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll(".phone-read .top-bar button")].find(b => b.textContent?.trim() === "Done").click()`);
     expect(await page!.until(`document.querySelector(".phone-read-bar") !== null`)).toBe(true);
@@ -371,9 +372,8 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
   test("multi-page sorting (Name desc, Changed newest first, Kind), 1,005-item virtualization & ARIA, and > 1,000 sort fallback clears on Name asc", async () => {
     await setViewport(1280, 800);
     await page!.go(`${origin}/atoms/${ids.sortable}`);
-    expect(await page!.until(`document.querySelector('.view-switch-btn[data-view="list"]') !== null`)).toBe(true);
     // Switch to List view to inspect columns & sort headers.
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector(".atoms-list-grid") !== null && document.querySelectorAll(".atoms-list-row").length >= 10`)).toBe(true);
 
     // Name descending on 119-item multi-page folder must fetch page 2 and show `zzz-newest.md` first!
@@ -441,8 +441,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
 
     // 1. Live update while scrolled past page 5 in Huge folder does NOT move choice or jump scroll.
     await page!.go(`${origin}/atoms/${ids.huge}`);
-    expect(await page!.until(`document.querySelector('.view-switch-btn[data-view="list"]') !== null`)).toBe(true);
-    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]').click()`);
+    expect(await clickWhen(page!, `document.querySelector('.view-switch-btn[data-view="list"]')`)).toBe(true);
     expect(await page!.until(`document.querySelector(".atoms-list-grid") !== null && document.querySelectorAll(".atoms-list-row").length >= 15`)).toBe(true);
     // Load 6 pages (600 items) by scrolling down repeatedly, reading live row height (36 px fine / 44 px coarse Linux CI).
     const rowH = await page!.evaluate<number>(`document.querySelector(".atoms-list-row")?.getBoundingClientRect().height || 44`);
@@ -493,8 +492,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     const editVictim = (await adminAsk("POST", "/api/v1/atoms", { parent_id: ids.notes, doc: { name: "aaa-edit-victim.md", type: "atom.file.markdown", text: "keep this text" } })).body.id as Id;
     expect(await page!.until(`[...document.querySelectorAll('[role="treeitem"] .tree-name')].some(e => e.textContent.trim() === "aaa-edit-victim.md")`)).toBe(true);
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-edit-victim.md").click()`);
-    expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "aaa-edit-victim.md" && [...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Edit")`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit").click()`);
+    expect(await clickWhen(page!, `document.querySelector(".explorer-title")?.textContent?.trim() === "aaa-edit-victim.md" ? [...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit") : null`)).toBe(true);
     expect(await page!.until(`[...document.querySelectorAll(".explorer-action-btn")].some(b => b.textContent?.trim() === "Done") && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
     expect((await adminAsk("DELETE", `/api/v1/atoms/${editVictim}`)).status).toBe(200);
     expect(await page!.until(`(document.querySelector(".banner.failure")?.textContent ?? "").includes("This file was deleted. Copy your text before leaving.") && document.querySelector("iframe.app-frame") !== null`)).toBe(true);
@@ -506,8 +504,7 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await page!.evaluate(`[...document.querySelectorAll('[role="treeitem"]')].find(r => r.querySelector(".tree-name")?.textContent?.trim() === "aaa-local-victim.md").click()`);
     expect(await page!.until(`document.querySelector(".explorer-title")?.textContent?.trim() === "aaa-local-victim.md"`)).toBe(true);
     await page!.evaluate(`document.querySelector('.top-bar button[aria-label="About"]').click()`);
-    expect(await page!.until(`[...document.querySelectorAll(".atoms-info-pane .row.action")].some(r => r.textContent?.trim() === "Move to Bin")`)).toBe(true);
-    await page!.evaluate(`[...document.querySelectorAll(".atoms-info-pane .row.action")].find(r => r.textContent?.trim() === "Move to Bin").click()`);
+    expect(await clickWhen(page!, `[...document.querySelectorAll(".atoms-info-pane .row.action")].find(r => r.textContent?.trim() === "Move to Bin")`)).toBe(true);
     expect(await page!.until(`document.querySelector(".bin-toast .bin-toast-undo") !== null && document.querySelector(".explorer-title")?.textContent?.trim() !== "aaa-local-victim.md" && document.querySelector('[role="treeitem"].selected') !== null`)).toBe(true);
     expect(await atom!.kernel.get(localVictim)).toBeNull();
   }, 60_000);
@@ -705,10 +702,8 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     await setViewport(1280, 800);
     expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "columns", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
     await page!.go(`${origin}/atoms/${ids.notes}`);
-    expect(await page!.until(`[...document.querySelectorAll(".col-row-name")].some(e => e.textContent?.trim() === "alpha.md")`)).toBe(true);
-
     // Select alpha.md in Columns.
-    await page!.evaluate(`[...document.querySelectorAll(".col-row")].find(r => r.querySelector(".col-row-name")?.textContent?.trim() === "alpha.md").click()`);
+    expect(await clickWhen(page!, `[...document.querySelectorAll(".col-row")].find(r => r.querySelector(".col-row-name")?.textContent?.trim() === "alpha.md")`)).toBe(true);
     expect(await page!.until(`document.querySelector(".col-row.selected .col-row-name")?.textContent?.trim() === "alpha.md"`)).toBe(true);
 
     // 1. Mouse click on List view button -> focus moves to chosen row (alpha.md), so ArrowDown works immediately!
@@ -1039,6 +1034,91 @@ describe.skipIf(chrome === null)("Atoms Part 5a views (Explorer, Columns, List, 
     })()`);
     expect(scrollAudit.checked).toBeGreaterThanOrEqual(steps - 5);
     expect(scrollAudit.maxDrift).toBeLessThanOrEqual(0.5);
+  }, 60_000);
+  test("rapid view switching followed by immediate reload keeps the last chosen view via pagehide keepalive", async () => {
+    await setViewport(1280, 800);
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "list", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector(".atoms-list-grid") !== null`)).toBe(true);
+
+    // Delay the first PUT ("columns") so Explorer and Tiles are still queued in pendingPatch when reload fires.
+    await page!.evaluate(`(() => {
+      window.__origReloadFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (init?.method === "PUT" && url.includes("/api/v1/me/prefs") && typeof init.body === "string" && init.body.includes('"columns"') && !init.keepalive) {
+          await new Promise(resolve => setTimeout(resolve, 600));
+        }
+        return window.__origReloadFetch(input, init);
+      };
+    })()`);
+
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="columns"]').click()`);
+    // timer-wait: queue Explorer 70 ms later while Columns PUT is held
+    await Bun.sleep(70);
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="explorer"]').click()`);
+    // timer-wait: queue Tiles 70 ms later while Columns PUT is held
+    await Bun.sleep(70);
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="tiles"]').click()`);
+    // timer-wait: reload 80 ms later while Tiles is still only in pendingPatch
+    await Bun.sleep(80);
+    await page!.reload();
+    expect(await page!.until(`document.querySelector(".atoms-tiles-pane") !== null`)).toBe(true);
+    // Clean up view preference back to explorer.
+    expect((await adminAsk("PUT", "/api/v1/me/prefs", { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+  }, 60_000);
+
+  test("FL2: pagehide aborts an in-flight prefs PUT and merges it with queued changes (one choice & two choices)", async () => {
+    const prefsUrl = "/api/v1/me/prefs";
+    // One choice: in-flight PUT delayed, reload immediately -> keepalive PUT persists it.
+    await setViewport(1280, 800);
+    expect((await adminAsk("PUT", prefsUrl, { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector('.view-switch-btn[data-view="list"]') !== null`)).toBe(true);
+    await page!.evaluate(`(() => {
+      window.__origPrefsFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (init?.method === "PUT" && url.includes("/api/v1/me/prefs") && !init.keepalive) {
+          await new Promise((_, reject) => {
+            init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+          });
+        }
+        return window.__origPrefsFetch(input, init);
+      };
+    })()`);
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="list"]').click()`);
+    // timer-wait: ensure first PUT is in flight before triggering pagehide
+    await Bun.sleep(60);
+    await page!.reload();
+    expect(await page!.until(`document.querySelector(".atoms-list-grid") !== null`)).toBe(true);
+    expect((await adminAsk("GET", prefsUrl)).body.atoms_view).toBe("list");
+
+    // Two choices: first PUT held (`tiles`), second queued (`columns`) -> merged keepalive persists `columns`.
+    await page!.go(`${origin}/atoms/${ids.notes}`);
+    expect(await page!.until(`document.querySelector('.view-switch-btn[data-view="tiles"]') !== null`)).toBe(true);
+    await page!.evaluate(`(() => {
+      window.__origPrefsFetch2 = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (init?.method === "PUT" && url.includes("/api/v1/me/prefs") && !init.keepalive) {
+          await new Promise((_, reject) => {
+            init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+          });
+        }
+        return window.__origPrefsFetch2(input, init);
+      };
+    })()`);
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="tiles"]').click()`);
+    // timer-wait: keep tiles PUT in flight while queuing columns PUT
+    await Bun.sleep(60);
+    await page!.evaluate(`document.querySelector('.view-switch-btn[data-view="columns"]').click()`);
+    // timer-wait: let columns queue before pagehide aborts & merges
+    await Bun.sleep(40);
+    await page!.reload();
+    expect(await page!.until(`document.querySelector(".atoms-columns-pane, .column") !== null`)).toBe(true);
+    expect((await adminAsk("GET", prefsUrl)).body.atoms_view).toBe("columns");
+    expect((await adminAsk("PUT", prefsUrl, { atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } })).status).toBe(200);
   }, 60_000);
 
   test("#309 H14: shell keeps natural order on initial load, create, rename, reload, and Name descending", async () => {

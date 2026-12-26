@@ -12,13 +12,13 @@ import type { Id } from "../../contract/model";
 import type { Asker } from "./asker";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { keepPasskey } from "./store/passkeys";
 import { hashOf, keepPassword } from "./store/passwords";
 import { makeSession } from "./store/sessions";
 import { makeToken } from "./store/tokens";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, type Page } from "./testing/chrome";
+import { chromeOf, nextFrames, openChrome, requireChromeInCi, resize, shellReady, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -196,7 +196,7 @@ const press = (text: string) => page.press(text);
 beforeAll(async () => {
   if (chrome === null) return;
   mkdirSync(PICTURES, { recursive: true });
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested });
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested });
   origin = `http://localhost:${atom.port}`;
   // A site with files, a redirect and an unmet version so Sites draws healthy and problem rows (UX8).
   rootId = (await atom.kernel.byUrn("user/root"))!.id;
@@ -239,6 +239,7 @@ beforeAll(async () => {
     await tx.create({ parent_id: host.id, doc: { name: "old", type: "gateway.address", serves: { redirect: { to: "/docs/", status: 302 } } } });
   }, rootId);
   page = await openChrome(chrome);
+  await page.go(origin);
 }, 60_000);
 
 afterAll(async () => {
@@ -253,7 +254,7 @@ describe.skipIf(chrome === null)("the shell in a browser (UX1 to UX4, UX8)", () 
   for (const size of SIZES) {
     for (const scheme of ["light", "dark"]) {
       test(`UX1 UX2 UX3 UX4 at ${size.width} by ${size.height}, ${scheme}: the views read, touch and tab as people need`, async () => {
-        await page.send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: size.mobile });
+        await resize(page, { width: size.width, height: size.height, mobile: size.mobile }, shellReady(size.height));
         await page.send("Emulation.setTouchEmulationEnabled", size.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
         await page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
         const problems: Record<string, unknown> = {};

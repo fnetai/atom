@@ -13,6 +13,7 @@ import { nameOf } from "./names";
 import {
   initialOpeningState,
   reduceOpening,
+  shouldHideDrawnFrame,
   type OpenOutcome,
   type OpeningEffect,
   type OpeningEvent,
@@ -37,9 +38,9 @@ import {
 import { asWords } from "./wording";
 import { appGone, said, VIEW_GONE } from "./words";
 
-const KEEP_WAIT_MS = 3_000;
+const KEEP_ABORT_MS = 10_000;
 type FrameReply = { token: string; can_edit: boolean; builtin: boolean; draft: { at: string } | null };
-interface PendingKeep { frame: string; promise: Promise<void>; }
+interface PendingKeep { frame: string; controller: AbortController; promise: Promise<void>; }
 interface SeqMeta {
   who: string;
   atom: AtomSeen;
@@ -82,6 +83,7 @@ const seqMeta = new Map<number, SeqMeta>();
 const atomById = new Map<string, AtomSeen>();
 const appById = new Map<string, App>();
 const pendingKeeps = new Map<string, Set<PendingKeep>>();
+const abortedKeepFrames = new Map<string, Set<string>>();
 const appsByType = new Map<string, App[]>();
 const appsByTypeInFlight = new Map<string, Promise<App[]>>();
 
@@ -106,16 +108,36 @@ export const openingWaitingAtom = signal<AtomSeen | null>(null);
 export let reopenAskedAtom: AtomSeen | null = null;
 let reopenAskedStill: (() => boolean) | undefined;
 
-function clearAppsTypeCache(): void { appsByType.clear(); appsByTypeInFlight.clear(); }
+export function clearAppsTypeCache(): void { appsByType.clear(); appsByTypeInFlight.clear(); }
 
 function keepConsent(appId: string, frame: string): Promise<void> {
-  const entry: PendingKeep = { frame, promise: Promise.resolve() };
+  // SH13: each frame's keep runs immediately and owns a 10 s abort so a hung keep never stalls follow-up opens forever.
+  const controller = new AbortController();
+  let unknownOutcome = false;
+  const timer = setTimeout(() => {
+    unknownOutcome = true;
+    controller.abort();
+  }, KEEP_ABORT_MS);
+  const entry: PendingKeep = { frame, controller, promise: Promise.resolve() };
   let set = pendingKeeps.get(appId);
   if (set === undefined) pendingKeeps.set(appId, (set = new Set()));
   set.add(entry);
-  entry.promise = api("/api/v1/apps/keep", { method: "POST", body: { frame } })
-    .then(() => undefined, () => undefined)
+  entry.promise = api("/api/v1/apps/keep", { method: "POST", body: { frame }, signal: controller.signal })
+    .then(
+      res => {
+        if (!res.ok && (res.status === 0 || res.status >= 500)) unknownOutcome = true;
+      },
+      () => {
+        unknownOutcome = true;
+      },
+    )
     .finally(() => {
+      clearTimeout(timer);
+      if (unknownOutcome && me.value !== null) {
+        let aborted = abortedKeepFrames.get(appId);
+        if (aborted === undefined) abortedKeepFrames.set(appId, (aborted = new Set()));
+        aborted.add(frame);
+      }
       const cur = pendingKeeps.get(appId);
       if (cur !== undefined) {
         cur.delete(entry);
@@ -123,14 +145,6 @@ function keepConsent(appId: string, frame: string): Promise<void> {
       }
     });
   return entry.promise;
-}
-
-/** SH13: abandoning a consent question while an older keep of that app is in flight sends leave for its frame. */
-export function abandonPendingKeeps(appId: string): void {
-  const set = pendingKeeps.get(appId);
-  if (set === undefined) return;
-  pendingKeeps.delete(appId);
-  for (const entry of set) leaveFrame(entry.frame);
 }
 
 /** Resolves apps that open `atom` (in SH12 order), caching by `atom.type` until apps change or sign-out. */
@@ -220,14 +234,12 @@ async function runOpenRequest(eff: Extract<OpeningEffect, { type: "start-open" }
   if (!atom || !app || !who) return stale();
 
   const consent = meta?.consent;
+  // SH13: wait until all in-flight `keep` calls for this app settle (each owns a 10 s abort); Back/navigation cancels immediately via owner.
   if (consent === undefined) {
-    const keeping = pendingKeeps.get(app.id);
-    if (keeping && keeping.size > 0) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        Promise.all([...keeping].map(e => e.promise)),
-        new Promise<void>(r => { timer = setTimeout(r, KEEP_WAIT_MS); }),
-      ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+    while (true) {
+      const keeping = pendingKeeps.get(app.id);
+      if (!keeping || keeping.size === 0) break;
+      await Promise.all([...keeping].map(e => e.promise));
       if (!isCurrent()) return stale();
     }
   }
@@ -254,19 +266,22 @@ async function runOpenRequest(eff: Extract<OpeningEffect, { type: "start-open" }
     return finishOpen(seq, { kind: "opened", frame: answer.data.frame, appId: app.id, mode }, true);
   }
   if (!isCurrent()) return stale();
-  if (answer.data?.error !== "app.unconsented") return fail(said(answer.data?.error));
-  if (embedded && consent === undefined && mode === "read") return finishOpen(seq, { kind: "unconsented", appId: app.id });
+  if (answer.data?.error !== "app.unconsented" && answer.data?.error !== "atom.not_found") return fail(said(answer.data?.error));
+  const isNotFound = answer.data?.error === "atom.not_found";
+  if (!isNotFound && embedded && consent === undefined && mode === "read") return finishOpen(seq, { kind: "unconsented", appId: app.id });
 
   const [listed, atomRes] = await Promise.all([
     api<{ apps: App[]; error?: string }>(`/api/v1/apps?for=${encodeURIComponent(atom.id)}`),
     api<AtomSeen & { error?: string }>(`/api/v1/atoms/${encodeURIComponent(atom.id)}`),
   ]);
   if (!isCurrent()) return stale();
-  if (!listed.ok || !listed.data) return fail(said(listed.data?.error));
+  // Check atomRes 404/403 before listed.ok because GET /apps?for= answers 404 itself for a gone file.
   if (atomRes.status === 404 || atomRes.status === 403) return fail(VIEW_GONE);
+  if (!listed.ok || !listed.data) return fail(said(listed.data?.error));
   if (!atomRes.ok || !atomRes.data) return fail(said(atomRes.data?.error));
   const fresh = listed.data.apps.find(e => e.id === app.id);
   if (!fresh) return fail(appGone(asWords(app.name)));
+  if (isNotFound) return fail(said("atom.not_found"));
   const freshAtom = atomRes.data;
   appById.set(fresh.id, fresh);
   atomById.set(freshAtom.id, freshAtom);
@@ -394,16 +409,13 @@ function executeEffect(eff: OpeningEffect): void {
       }
       return;
     }
-    case "pane-changed":
-      if (eff.pane.kind === "waiting" && ownerState.drawn !== null) {
-        setShownHidden(true);
-        openingWaitingAtom.value = atomById.get(eff.pane.atomId) ?? null;
-      } else {
-        if (!seeking.value) setShownHidden(false);
-        openingWaitingAtom.value = null;
-      }
+    case "pane-changed": {
+      const hide = ownerState.drawn !== null && shouldHideDrawnFrame(eff.pane, seeking.value);
+      setShownHidden(hide);
+      openingWaitingAtom.value = eff.pane.kind === "waiting" && ownerState.drawn !== null ? (atomById.get(eff.pane.atomId) ?? null) : null;
       runHook(h => h.onPane(eff.pane, atomById, appById));
       return;
+    }
   }
 }
 
@@ -427,12 +439,22 @@ function startOwner(ev: OpeningEvent, kind: NonNullable<typeof ownerState.curren
 export const setOpeningView = (showingContent: boolean) => dispatch({ type: "set-view", showingContent });
 export const chooseOpeningAtom = (atomId: string | null) => dispatch({ type: "choose-atom", atomId });
 export const notifyOpeningFrameInteracted = () => dispatch({ type: "frame-interacted" });
-export const refuseOpening = () => {
+export const refuseOpening = (appId?: string) => {
   const asked = reopenAskedAtom;
   const askedStill = reopenAskedStill;
   reopenAskedAtom = null;
   reopenAskedStill = undefined;
-  dispatch({ type: "refuse" });
+  const frames = appId !== undefined ? abortedKeepFrames.get(appId) : undefined;
+  if (appId !== undefined && frames !== undefined) abortedKeepFrames.delete(appId);
+  const drawn = ownerState.drawn;
+  const drawnFrame = drawn?.frame;
+  const abandonDrawn = drawnFrame !== undefined && frames?.has(drawnFrame) === true;
+  if (abandonDrawn && frames !== undefined && drawn?.mode !== "edit") frames.delete(drawnFrame);
+  dispatch({ type: "refuse", ...(abandonDrawn ? { abandonDrawn: true } : {}) });
+  if (abandonDrawn) runHook(h => h.onClearStepApp());
+  if (frames !== undefined) {
+    for (const frame of frames) leaveFrame(frame);
+  }
   if (asked !== null) {
     runHook(h => h.onClearStepApp(), askedStill);
     const notDrawn = ownerState.drawn === null || ownerState.drawn.atomId !== asked.id;
@@ -539,7 +561,11 @@ onSignOutClean(() => {
   queuedHookCalls = [];
   dispatch({ type: "sign-out" });
   clearAppsTypeCache();
+  for (const set of pendingKeeps.values()) {
+    for (const entry of set) entry.controller.abort();
+  }
   pendingKeeps.clear();
+  abortedKeepFrames.clear();
   atomById.clear();
   appById.clear();
   seqMeta.clear();

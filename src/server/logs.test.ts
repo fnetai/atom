@@ -12,7 +12,7 @@ import { openUnpacked } from "./gateway/unpacked";
 import { dailyLogger, readDailyLogs } from "./logs";
 import { openFiles } from "./registry/files/folder";
 import { archive } from "./registry/files/testing";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const ADMIN_PASS = "SECRET-ADMIN-PASS-0001-long-enough";
@@ -81,7 +81,7 @@ describe("DI5: daily profile logs UTC-midnight rollover & metadata-only operatio
       },
     };
 
-    const settings = readSettings({
+    const settings = testSettings({
       AVIOOS_STORE: join(dir, "atom.db"),
       AVIOOS_FILES: join(dir, "files"),
       AVIOOS_KEY_FILE: join(dir, "atom.key"),

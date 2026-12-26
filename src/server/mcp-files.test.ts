@@ -12,7 +12,7 @@ import type { Id } from "../../contract/model";
 import { MCP_PROTOCOL_VERSION } from "../shared/mcp";
 import { TRUST_BOUNDARY } from "./mcp/frame";
 import { type Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { hashOf, keepPassword } from "./store/passwords";
 import { makeToken } from "./store/tokens";
@@ -38,7 +38,7 @@ async function makeEnv(opts: { mcpRateLimit?: number; agentLimit?: number } = {}
   };
 
   const atom: Started = await start(
-    readSettings({
+    testSettings({
       AVIOOS_STORE: join(dir, "store.sqlite"),
       AVIOOS_FILES: join(dir, "files"),
       AVIOOS_KEY_FILE: join(dir, "key"),

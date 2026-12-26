@@ -64,6 +64,8 @@ let orderSeq = 0;
 let inFlight: Promise<boolean> | null = null;
 let prefsWriteInFlight: Promise<boolean> | null = null;
 let pendingPatch: Partial<{ atoms_view: AtomsViewMode; atoms_order: AtomsOrder }> | null = null;
+let inFlightBody: Partial<{ atoms_view: AtomsViewMode; atoms_order: AtomsOrder }> | null = null;
+let inFlightAbort: AbortController | null = null;
 
 onSignOutClean(() => {
   gen++;
@@ -72,6 +74,9 @@ onSignOutClean(() => {
   inFlight = null;
   prefsWriteInFlight = null;
   pendingPatch = null;
+  inFlightAbort?.abort();
+  inFlightAbort = null;
+  inFlightBody = null;
   showSystemAtoms.value = false;
   atomsView.value = DEFAULT_ATOMS_VIEW;
   atomsOrder.value = { ...DEFAULT_ATOMS_ORDER };
@@ -133,10 +138,18 @@ function enqueuePrefsPatch(patch: Partial<{ atoms_view: AtomsViewMode; atoms_ord
         pendingPatch = null;
         const sentViewSeq = viewSeq;
         const sentOrderSeq = orderSeq;
+        const ctrl = new AbortController();
+        inFlightBody = body;
+        inFlightAbort = ctrl;
         const res = await api<PrefsPayload>("/api/v1/me/prefs", {
           method: "PUT",
           body,
+          signal: ctrl.signal,
         });
+        if (inFlightAbort === ctrl) {
+          inFlightAbort = null;
+          inFlightBody = null;
+        }
         if (gen !== now) return false;
         if (res.ok && res.data !== null) {
           if (body.atoms_view !== undefined && viewSeq === sentViewSeq) atomsView.value = parseView(res.data.atoms_view);
@@ -153,6 +166,21 @@ function enqueuePrefsPatch(patch: Partial<{ atoms_view: AtomsViewMode; atoms_ord
   })();
   prefsWriteInFlight = flush;
   return flush;
+}
+
+/** Aborts any in-flight prefs write and flushes merged view/order prefs with `keepalive` on unload (skipped after sign-out). */
+function flushPendingPrefsOnUnload(): void {
+  if (me.value === null || (inFlightBody === null && pendingPatch === null)) return;
+  const body = { ...inFlightBody, ...pendingPatch };
+  inFlightAbort?.abort();
+  inFlightAbort = null;
+  inFlightBody = null;
+  pendingPatch = null;
+  void api("/api/v1/me/prefs", { method: "PUT", body, keepalive: true });
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushPendingPrefsOnUnload);
 }
 
 /** Persists `atoms_view` via serialized partial `PUT /api/v1/me/prefs`. Never writes from a phone (`!sideBar.value`). */

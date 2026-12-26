@@ -7,7 +7,7 @@ import type { Kernel, ReadTx, WriteTx } from "../kernel/kernel";
 import type { Scope } from "./asker";
 import { VERSIONS_AT_MOST } from "./registry/places";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const log: Log = { info: () => {}, error: () => {} };
@@ -55,7 +55,7 @@ const versionOf = async (scope: string, name: string, version: string) => kernel
 
 beforeAll(async () => {
   let guestId: Id;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     askedBy: req => {
       const as = req.headers.get("x-test-as");
       if (as === null) return { user: guestId, how: "guest" };

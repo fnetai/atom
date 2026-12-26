@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { DOC_LIMIT, type Id } from "../../contract/model";
 import { sanitizeParsedValue } from "./files/yaml";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeToken } from "./store/tokens";
 
@@ -89,7 +89,7 @@ function sha256Of(text: string): string {
 }
 
 beforeAll(async () => {
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
   const code = lines.findLast(l => l.startsWith("the setup code: "))!.slice("the setup code: ".length);
   const setup = await raw("POST", "/api/v1/setup", { body: { code, name: "admin@atom.test", password: ADMIN_PASSWORD } });
   expect(setup.status).toBe(201);

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import type { Id } from "../../contract/model";
 import { KEEPALIVE_MS } from "./mcp/server";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { AGENT, ownerFolderOf } from "./agents/kept";
 import { makeSession } from "./store/sessions";
@@ -198,7 +198,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
   const errOf = async (res: Response) => ((await res.json()) as { error?: string }).error;
 
   beforeAll(async () => {
-    const settings = readSettings({
+    const settings = testSettings({
       AVIOOS_STORE: ":memory:",
       AVIOOS_PORT: "0",
       AVIOOS_ORIGINS: "https://other.example",
@@ -648,10 +648,10 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     let a: Started | undefined;
     let b: Started | undefined;
     try {
-      a = await start(readSettings({ AVIOOS_STORE: storePath, AVIOOS_KEY_FILE: keyPath, AVIOOS_PORT: "0" }), log, {
+      a = await start(testSettings({ AVIOOS_STORE: storePath, AVIOOS_KEY_FILE: keyPath, AVIOOS_PORT: "0" }), log, {
         watch: { batchMs: 25, lookMs: 120 },
       });
-      b = await start(readSettings({ AVIOOS_STORE: storePath, AVIOOS_KEY_FILE: keyPath, AVIOOS_PORT: "0" }), log, {
+      b = await start(testSettings({ AVIOOS_STORE: storePath, AVIOOS_KEY_FILE: keyPath, AVIOOS_PORT: "0" }), log, {
         watch: { batchMs: 25, lookMs: 120 },
       });
       const u = await createUser(a, "multi@atom.test");
@@ -706,7 +706,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
   });
 
   test("LV10 connection caps (including pre-guard), frame > 4 KiB 1009, watch rate 4429, 100 ms batching, and 1000-group-grant budget reset", async () => {
-    const capped = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+    const capped = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
       watch: { batchMs: 40, lookMs: 200, guardMs: 5000, maxConnsPerUser: 2, maxConnsTotal: 3 },
     });
     try {
@@ -1066,7 +1066,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
 
     // 9. Separate Atom: A43 plain HTTP, `1 -> 0` zero store reads, `> 1000` behind & `missed` `after`, and 31st upgrade -> 429.
     const small = await start(
-      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_HOSTS: "remote.example", AVIOOS_ORIGIN: "http://remote.example", AVIOOS_FRONT: "127.0.0.1" }),
+      testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_HOSTS: "remote.example", AVIOOS_ORIGIN: "http://remote.example", AVIOOS_FRONT: "127.0.0.1" }),
       log,
       { changesKept: 60, watch: { batchMs: 20, lookMs: 80, maxConnsPerUser: 40, maxConnsTotal: 50 } },
     );
@@ -1131,7 +1131,7 @@ describe("live updates over GET /api/v1/watch (LV1 to LV5, LV9, LV10)", () => {
     expect(HEARTBEAT_MS).toBeLessThanOrEqual(20_000);
     expect(KEEPALIVE_MS).toBeLessThanOrEqual(20_000);
 
-    const hb = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+    const hb = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
       watch: { heartbeatMs: 40, lookMs: 500 },
       mcp: { keepaliveMs: 40, lookMs: 500 },
     });

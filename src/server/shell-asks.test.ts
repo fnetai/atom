@@ -9,9 +9,9 @@ import { ASK_ANSWER_SENT, ASK_GONE_OPEN, ASK_LINK_GONE, SAID } from "../shell/wo
 import { archive } from "./registry/files/testing";
 import { runOf } from "./runs/places";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "AS11: CI has no Chrome to check Waiting with");
@@ -180,14 +180,12 @@ async function triggerAsk(flowPath: string, params: Record<string, unknown> = {}
 }
 
 async function resize(p: Page, width: number, height: number, mobile: boolean, scheme: "light" | "dark" = "light"): Promise<void> {
-  await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
   await p.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
-  const expectWide = width >= 700 && (height >= 500 || !mobile);
-  expect(
-    await p.until(
-      `innerWidth === ${width} && innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
-    ),
-  ).toBe(true);
+  await chromeResize(
+    p,
+    { width, height, mobile },
+    `innerHeight === ${height} && matchMedia("(prefers-color-scheme: ${scheme})").matches && ${shellReady(height)}`,
+  );
 }
 
 async function userSessions(userId: Id) {
@@ -242,7 +240,7 @@ async function clearOpenAsks(): Promise<void> {
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     watch: { batchMs: 30, lookMs: 200 },
   });
   origin = `http://localhost:${atom.port}`;
@@ -547,7 +545,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
       await resize(page!, w, h, mobile, scheme);
       await page!.go(`${origin}/waiting`);
       expect(await page!.until(`document.querySelectorAll(".waiting-stack-list .ask-row").length === 3`)).toBe(true);
-      await page!.evaluate(`document.querySelector(".waiting-stack-list .ask-row").click()`);
+      expect(await clickWhen(page!, `document.querySelector(".waiting-stack-list .ask-row")`)).toBe(true);
       expect(await page!.until(`location.pathname === "/waiting/${firstId}" && document.querySelector("h1.ask-title")`)).toBe(true);
       const stackCheck = await page!.evaluate<{ h1Count: number; backLabel: string; hasTopH1: boolean }>(`({
         h1Count: document.querySelectorAll("h1").length,
@@ -1253,8 +1251,7 @@ run("Waiting in the shell (AS11 to AS14)", () => {
     expect(pkRes.status).toBe(202);
     const hcPk = String(pkRes.body.held_call.id);
     // Wait for live arrival via `watch: { asks: true }`, then open via SPA (keeps fetch/WebAuthn hook intact)!
-    expect(await page!.until(`document.querySelector('[data-live-id="${hcPk}"]')`)).toBe(true);
-    await page!.evaluate(`document.querySelector('[data-live-id="${hcPk}"]')?.click()`);
+    expect(await clickWhen(page!, `document.querySelector('[data-live-id="${hcPk}"]')`)).toBe(true);
     // Wait until passkey options were prefetched BEFORE any button click!
     expect(await page!.until(`window.__pkLog.includes("prefetch-options")`)).toBe(true);
     expect(await page!.press("Delete")).toBe(true);
@@ -1315,10 +1312,8 @@ run("Waiting in the shell (AS11 to AS14)", () => {
 
     // Expand group -> opens first item -> test Stop sheet (focus on Cancel, Enter does NOT stop agent!).
     await page!.evaluate(`document.querySelector('[data-live-id="group:${agBurstId}"]')?.click()`);
-    expect(await page!.until(`document.querySelector('[data-live-id="${burstIds[0]}"]')`)).toBe(true);
-    await page!.evaluate(`document.querySelector('[data-live-id="${burstIds[0]}"]')?.click()`);
-    expect(await page!.until(`document.querySelector(".held-foot-stop button")`)).toBe(true);
-    await page!.evaluate(`document.querySelector(".held-foot-stop button")?.click()`);
+    expect(await clickWhen(page!, `document.querySelector('[data-live-id="${burstIds[0]}"]')`)).toBe(true);
+    expect(await clickWhen(page!, `document.querySelector(".held-foot-stop button")`)).toBe(true);
     expect(await page!.until(`document.querySelector("dialog[open]")`)).toBe(true);
     expect(await page!.evaluate<string>(`document.querySelector("dialog[open]")?.getAttribute("aria-label") ?? ""`)).toContain("Burst Agent");
     expect(await page!.evaluate<boolean>(`document.activeElement?.classList.contains("sheet-cancel") ?? false`)).toBe(true);

@@ -78,11 +78,46 @@ export function parseCpuRate(raw: string | undefined): number | null {
   return rate;
 }
 
+/** Stops a spawned Chrome subprocess cleanly, escalating to `SIGKILL` after `graceMs` and logging `caller` on stderr. */
+export async function terminateChromeProcess(
+  proc: { kill: (sig?: NodeJS.Signals | number) => void; exited: Promise<number> },
+  profile: string,
+  caller: string,
+  graceMs = 2_000,
+): Promise<boolean> {
+  proc.kill();
+  let killTimer: Timer | undefined;
+  const exitedEarly = await Promise.race([
+    proc.exited.then(() => true),
+    new Promise<boolean>(resolve => {
+      killTimer = setTimeout(() => resolve(false), graceMs);
+    }),
+  ]);
+  if (killTimer !== undefined) clearTimeout(killTimer);
+  if (!exitedEarly) {
+    console.error(`Chrome did not exit within ${graceMs} ms after SIGTERM; sending SIGKILL (opened at ${caller})`);
+    try {
+      proc.kill("SIGKILL");
+    } catch {
+      // already exited
+    }
+    await proc.exited;
+  }
+  rmSync(profile, { recursive: true, force: true });
+  return exitedEarly;
+}
+
 /**
  * Starts a Chrome with no window and opens a page in it. When it cannot, it says why (with what
  * Chrome wrote) and leaves neither a Chrome running nor its profile behind.
  */
 export async function openChrome(chrome: string): Promise<Page> {
+  const caller =
+    new Error().stack
+      ?.split("\n")
+      .slice(2)
+      .find(l => !l.includes("/testing/chrome.ts"))
+      ?.trim() ?? "unknown";
   const cpuRate = parseCpuRate(process.env.ATOM_CPU_RATE);
   const profile = mkdtempSync(join(tmpdir(), "atom-chrome-"));
   const flags = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--hide-scrollbars"];
@@ -129,9 +164,7 @@ export async function openChrome(chrome: string): Promise<Page> {
     ended = true;
     process.off("exit", onExit);
     for (const s of signals) process.off(s, onSignal);
-    process_.kill();
-    await process_.exited;
-    rmSync(profile, { recursive: true, force: true });
+    await terminateChromeProcess(process_, profile, caller);
   };
   let socket: WebSocket | undefined;
   try {
@@ -288,6 +321,82 @@ export async function resize(
 }
 
 /**
+ * Polls `findExpression` inside `page` and clicks the returned element in the same evaluation step
+ * so a re-render between waiting and clicking cannot detach the node.
+ */
+export async function clickWhen(
+  page: Page,
+  findExpression: string,
+  opts: { timeoutMs?: number; focus?: boolean } = {},
+): Promise<boolean> {
+  const timeoutMs = opts.timeoutMs ?? 5_000;
+  const focus = opts.focus === true ? "el.focus(); " : "";
+  const expr = `(() => { const el = (${findExpression}); if (!el) return false; ${focus}el.click(); return true; })()`;
+  for (const end = Date.now() + timeoutMs; Date.now() < end; await Bun.sleep(25)) {
+    try {
+      if (await page.evaluate<boolean>(expr)) return true;
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("Execution context was destroyed")) throw error;
+    }
+  }
+  return false;
+}
+
+/**
+ * Types `text` into the currently focused app frame via `Input.insertText` and waits, bounded,
+ * until `expected` (default `text`) appears inside `selector` (default `".cm-content"`).
+ * On timeout, throws with shell/frame focus and observed text diagnostics.
+ */
+export async function typeInFrame(
+  page: Page,
+  evalInFrame: <T>(expression: string) => Promise<T>,
+  text: string,
+  opts: { selector?: string; expected?: string; timeoutMs?: number } = {},
+): Promise<{ text: string; elapsedMs: number; polls: number }> {
+  const selector = opts.selector ?? ".cm-content";
+  const expected = opts.expected ?? text;
+  const timeoutMs = opts.timeoutMs ?? 5_000;
+  const readExpr = `document.querySelector(${JSON.stringify(selector)})?.textContent ?? ""`;
+  const started = Date.now();
+  await page.send("Input.insertText", { text });
+  let polls = 0;
+  let observed = "";
+  const deadline = started + timeoutMs;
+  for (;;) {
+    polls++;
+    try {
+      observed = await evalInFrame<string>(readExpr);
+      if (observed.includes(expected)) {
+        return { text: observed, elapsedMs: Date.now() - started, polls };
+      }
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("Execution context was destroyed")) throw error;
+    }
+    if (Date.now() >= deadline) break;
+    // timer-wait: polling interval inside typeInFrame waiting for OOPIF text IPC to settle
+    await Bun.sleep(25);
+  }
+  const elapsedMs = Date.now() - started;
+  const shellDiag = await page
+    .evaluate<{ active: string; hasFocus: boolean }>(
+      `({ active: document.activeElement ? document.activeElement.tagName + (document.activeElement.id ? "#" + document.activeElement.id : "") + (typeof document.activeElement.className === "string" && document.activeElement.className.trim() ? "." + document.activeElement.className.trim().split(/\\s+/).join(".") : "") : "null", hasFocus: document.hasFocus() })`,
+    )
+    .catch(() => ({ active: "unavailable", hasFocus: false }));
+  const frameDiag = await evalInFrame<{ active: string; hasFocus: boolean }>(
+    `({ active: document.activeElement ? document.activeElement.tagName + (document.activeElement.id ? "#" + document.activeElement.id : "") + (typeof document.activeElement.className === "string" && document.activeElement.className.trim() ? "." + document.activeElement.className.trim().split(/\\s+/).join(".") : "") : "null", hasFocus: document.hasFocus() })`,
+  ).catch(() => ({ active: "unavailable", hasFocus: false }));
+  throw new Error(
+    `typeInFrame timed out waiting for ${JSON.stringify(expected)} in ${selector} after ${elapsedMs}ms (${polls} polls): ${JSON.stringify({
+      shellActive: shellDiag.active,
+      shellHasFocus: shellDiag.hasFocus,
+      frameActive: frameDiag.active,
+      frameHasFocus: frameDiag.hasFocus,
+      text: observed,
+    })}`,
+  );
+}
+
+/**
  * Waits until `selector` exists in `page` and has non-zero laid-out dimensions (plus an optional
  * animation-frame flush), preventing "exists in DOM, measured before layout" flakes under CI load.
  */
@@ -349,4 +458,11 @@ export async function untilFrameLaidOut(
     await Bun.sleep(25);
   }
   return false;
+}
+
+const SHELL_SIDEBAR_MEDIA = "(min-width: 43.75em) and ((min-height: 31.25em) or ((hover: hover) and (pointer: fine)))";
+
+/** Ready predicate for `resize()` matching `sideBar` in `src/shell/ui/layout.ts`. */
+export function shellReady(height: number): string {
+  return `innerHeight === ${height} && (!document.querySelector(".shell") || !!document.querySelector(matchMedia(${JSON.stringify(SHELL_SIDEBAR_MEDIA)}).matches ? ".shell.wide" : ".shell.narrow"))`;
 }

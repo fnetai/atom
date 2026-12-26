@@ -21,7 +21,7 @@ import { chance, SOURCE } from "./runs/places";
 import { writeRunRoles } from "./runs/roles";
 import { docOf, type Run } from "./runs/said";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { KEPT_OF_ADMINISTRATORS } from "./store/users";
 
@@ -288,7 +288,7 @@ describe("AG15: macOS local notification controller and routes", () => {
     // 1. Linux platform -> ineligible.
     const linuxProf = createLocalProfileDir("linuxprof");
     const linuxAtom = await start(
-      readSettings({ AVIOOS_SETTINGS: linuxProf.settingsPath }),
+      testSettings({ AVIOOS_SETTINGS: linuxProf.settingsPath }),
       silentLog,
       { notifications: { platform: "linux", runner } },
     );
@@ -309,7 +309,7 @@ describe("AG15: macOS local notification controller and routes", () => {
 
     // 2. :memory: store -> ineligible even on darwin.
     const memAtom = await start(
-      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_PROFILE_NAME: "memprof" }),
+      testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_PROFILE_NAME: "memprof" }),
       silentLog,
       { notifications: { platform: "darwin", runner } },
     );
@@ -320,7 +320,7 @@ describe("AG15: macOS local notification controller and routes", () => {
     // 3. Non-loopback origin -> ineligible.
     const remoteProf = createLocalProfileDir("remoteprof", { origin: "https://avioos.example.com" });
     const remoteAtom = await start(
-      readSettings({ AVIOOS_SETTINGS: remoteProf.settingsPath }),
+      testSettings({ AVIOOS_SETTINGS: remoteProf.settingsPath }),
       silentLog,
       { notifications: { platform: "darwin", runner } },
     );
@@ -331,7 +331,7 @@ describe("AG15: macOS local notification controller and routes", () => {
     // 4. Bare binary (no nested avioos-notify.app) without test runner -> ineligible.
     const bareProf = createLocalProfileDir("bareprof");
     const bareAtom = await start(
-      readSettings({ AVIOOS_SETTINGS: bareProf.settingsPath }),
+      testSettings({ AVIOOS_SETTINGS: bareProf.settingsPath }),
       silentLog,
       { notifications: { platform: "darwin", execPath: "/usr/local/bin/avioos" } },
     );
@@ -354,7 +354,7 @@ describe("AG15: macOS local notification controller and routes", () => {
 
     const prof = createLocalProfileDir("legacyprof");
     const atom = await start(
-      readSettings({ AVIOOS_SETTINGS: prof.settingsPath }),
+      testSettings({ AVIOOS_SETTINGS: prof.settingsPath }),
       silentLog,
       { notifications: { platform: "darwin", runner, rateCapMs: 5000 } },
     );
@@ -366,7 +366,7 @@ describe("AG15: macOS local notification controller and routes", () => {
 
     // Restart with no notifications.json and strictly 1 active non-root admin.
     const atom2 = await start(
-      readSettings({ AVIOOS_SETTINGS: prof.settingsPath }),
+      testSettings({ AVIOOS_SETTINGS: prof.settingsPath }),
       silentLog,
       { notifications: { platform: "darwin", runner, rateCapMs: 5000 } },
     );
@@ -455,7 +455,7 @@ describe("AG15: macOS local notification controller and routes", () => {
 
     const prof = createLocalProfileDir("macwork");
     const atom = await start(
-      readSettings({ AVIOOS_SETTINGS: prof.settingsPath }),
+      testSettings({ AVIOOS_SETTINGS: prof.settingsPath }),
       captureLog,
       {
         notifications: {
@@ -684,7 +684,7 @@ describe("AG15: macOS local notification controller and routes", () => {
     const silentLog: Log = { info: () => {}, error: () => {} };
 
     const prof = createLocalProfileDir("macfail");
-    const atom = await start(readSettings({ AVIOOS_SETTINGS: prof.settingsPath }), silentLog, {
+    const atom = await start(testSettings({ AVIOOS_SETTINGS: prof.settingsPath }), silentLog, {
       notifications: { platform: "darwin", runner, rateCapMs: 80 },
     });
     startedAtoms.push(atom);

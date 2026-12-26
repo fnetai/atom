@@ -1,6 +1,7 @@
 // P3 determinism & platform hygiene guards: prevents reintroducing flaky sleeps,
 // locale-dependent test assertions, uncached Swift helper builds, hard-coded file counts,
-// or Docker anonymous volume leaks across macOS and Linux runs.
+// Docker anonymous volume leaks, same-selector wait-then-click pairs, or post-load raw
+// Emulation.setDeviceMetricsOverride calls across macOS and Linux runs.
 
 import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -473,7 +474,174 @@ describe("P3 determinism and hygiene guards", () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  test("wait-then-click guard detects same-selector until/waitFor -> evaluate(.click()) pairs without false alarms", () => {
+    const sample = [
+      `expect(await page.until(\`document.querySelector(".a")\`)).toBe(true);`,
+      `await page.evaluate(\`document.querySelector(".a").click()\`);`,
+      `await waitFor(() => p.evaluate<boolean>(\`Boolean([...document.querySelectorAll(".b")].find(x => x.textContent === "Go"))\`), Boolean, 5000, "Go");`,
+      `await p.evaluate(\`[...document.querySelectorAll(".b")].find(x => x.textContent === "Go").click()\`);`,
+      `expect(await page.until(\`document.querySelector(".g")\`)).toBe(true);`,
+      `const unrelated = 1;`,
+      `await page.evaluate<boolean>(\n  \`Boolean(document.querySelector(".g")?.click())\`\n);`,
+      `expect(await page.until(\`!document.querySelector(".c")\`)).toBe(true);`,
+      `await page.evaluate(\`document.querySelector(".c").click()\`);`,
+      `expect(await page.until(\`document.querySelector(".d")\`)).toBe(true);`,
+      `await page.evaluate(\`document.querySelector(".e").click()\`);`,
+      `expect(await clickWhen(page, \`document.querySelector(".f")\`)).toBe(true);`,
+    ].join("\n");
+    const found = findWaitThenClickPairs("sample.test.ts", sample);
+    expect(found).toEqual([
+      `sample.test.ts:1: wait-then-click on .a — use clickWhen()`,
+      `sample.test.ts:3: wait-then-click on .b — use clickWhen()`,
+      `sample.test.ts:5: wait-then-click on .g — use clickWhen()`,
+    ]);
+  });
+
+  test("Chrome shell tests have no same-selector wait-then-click pairs", () => {
+    const shellTests = walkFiles(join(REPO_ROOT, "src/server"), rel => /^src\/server\/shell-.*\.test\.ts$/.test(rel));
+    expect(shellTests.length).toBeGreaterThan(0);
+
+    const offenders: string[] = [];
+    for (const rel of shellTests) {
+      offenders.push(...findWaitThenClickPairs(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  test("raw setDeviceMetricsOverride guard catches helper-wrapped and post-load calls without flagging pre-load setup", () => {
+    const sample = [
+      `beforeAll(async () => {`,
+      `  page = await openChrome(chrome);`,
+      `  await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });`,
+      `  await page.go(origin);`,
+      `});`,
+      `async function helper(p) {`,
+      `  await p.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });`,
+      `}`,
+      `test("resizes after load", async () => {`,
+      `  await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });`,
+      `});`,
+      `test("fresh page pre-load ok", async () => {`,
+      `  const p2 = await openChrome(chrome);`,
+      `  await p2.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });`,
+      `  await p2.go(origin);`,
+      `});`,
+      `test("fresh page post-load caught", async () => {`,
+      `  const p3 = await openChrome(chrome);`,
+      `  await p3.go(origin);`,
+      `  await p3.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });`,
+      `});`,
+      `test("multiline send post-load caught", async () => {`,
+      `  await page!.send(`,
+      `    "Emulation.setDeviceMetricsOverride",`,
+      `    { width: 390, height: 844, deviceScaleFactor: 1, mobile: true },`,
+      `  );`,
+      `});`,
+    ].join("\n");
+    expect(findPostLoadSetDeviceMetricsOverride("sample.test.ts", sample)).toEqual([
+      `sample.test.ts:7: raw Emulation.setDeviceMetricsOverride inside helper — use resize(page, viewport, ready)`,
+      `sample.test.ts:10: raw Emulation.setDeviceMetricsOverride after load on page — use resize(page, viewport, ready)`,
+      `sample.test.ts:20: raw Emulation.setDeviceMetricsOverride after load on p3 — use resize(page, viewport, ready)`,
+      `sample.test.ts:23: raw Emulation.setDeviceMetricsOverride after load on page — use resize(page, viewport, ready)`,
+    ]);
+  });
+
+  test("server Chrome tests do not call raw Emulation.setDeviceMetricsOverride after page load or in helpers", () => {
+    const testFiles = walkFiles(join(REPO_ROOT, "src/server"), rel => /^src\/server\/.*\.test\.ts$/.test(rel));
+    const offenders: string[] = [];
+    for (const rel of testFiles) {
+      offenders.push(...findPostLoadSetDeviceMetricsOverride(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  test("raw Input.insertText guard catches direct calls and ignores comments", () => {
+    const sample = [
+      `// await page.send("Input.insertText", { text: "ok" });`,
+      `await page.send("Input.insertText", { text: "a" });`,
+      `await p.send('Input.insertText', { text: "b" });`,
+      `await p.send(\`Input.insertText\`, { text: "c" });`,
+      `await typeInFrame(p, evalFrame, "ok");`,
+    ].join("\n");
+    expect(findRawInsertTextCalls("sample.test.ts", sample)).toEqual([
+      `sample.test.ts:2: raw Input.insertText — use typeInFrame()`,
+      `sample.test.ts:3: raw Input.insertText — use typeInFrame()`,
+      `sample.test.ts:4: raw Input.insertText — use typeInFrame()`,
+    ]);
+  });
+
+  test("test files call Input.insertText only through src/server/testing/chrome.ts", () => {
+    const testFiles = [
+      ...walkFiles(join(REPO_ROOT, "src"), rel => /\.test\.tsx?$/.test(rel) && rel !== "src/server/testing/chrome.test.ts"),
+      ...walkFiles(join(REPO_ROOT, "apps"), rel => /\.test\.tsx?$/.test(rel)),
+      ...walkFiles(join(REPO_ROOT, "scripts"), rel => /\.test\.tsx?$/.test(rel) && rel !== "scripts/ci/hygiene.test.ts"),
+    ];
+    const offenders: string[] = [];
+    for (const rel of testFiles) {
+      offenders.push(...findRawInsertTextCalls(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  test("always-true wait guard catches trivial waits without flagging real predicates", () => {
+    const sample = [
+      `// await p.until(\`(() => true)()\`);`,
+      `await p.until(\`(() => true)()\`);`,
+      `await p.until("true");`,
+      `await p.until(\`true\`);`,
+      `await waitUntil(() => true);`,
+      `await waitUntil(async () => true);`,
+      `await waitFor(() => true, Boolean, 5000, "x");`,
+      `await p.until(\`document.querySelector(".ok") !== null\`);`,
+      `await waitUntil(async () => (await check()) === true);`,
+    ].join("\n");
+    expect(findAlwaysTrueWaits("sample.test.ts", sample)).toEqual([
+      `sample.test.ts:2: always-true wait in until() — wait on the real condition`,
+      `sample.test.ts:3: always-true wait in until() — wait on the real condition`,
+      `sample.test.ts:4: always-true wait in until() — wait on the real condition`,
+      `sample.test.ts:5: always-true wait in waitUntil() — wait on the real condition`,
+      `sample.test.ts:6: always-true wait in waitUntil() — wait on the real condition`,
+      `sample.test.ts:7: always-true wait in waitFor() — wait on the real condition`,
+    ]);
+  });
+
+  test("test files have no waits on always-true conditions", () => {
+    const testFiles = walkFiles(join(REPO_ROOT, "src"), rel => /\.test\.tsx?$/.test(rel));
+    const offenders: string[] = [];
+    for (const rel of testFiles) {
+      offenders.push(...findAlwaysTrueWaits(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+    }
+    expect(offenders).toEqual([]);
+  });
 });
+
+function findRawInsertTextCalls(rel: string, rawText: string): string[] {
+  const clean = stripJsComments(rawText);
+  const lines = clean.split("\n");
+  const out: string[] = [];
+  const re = /["'`]Input\.insertText["'`]/;
+  for (let i = 0; i < lines.length; i++) {
+    if (re.test(lines[i]!)) {
+      out.push(`${rel}:${i + 1}: raw Input.insertText — use typeInFrame()`);
+    }
+  }
+  return out;
+}
+
+function findAlwaysTrueWaits(rel: string, rawText: string): string[] {
+  const clean = stripJsComments(rawText);
+  const lines = clean.split("\n");
+  const out: string[] = [];
+  const callRe = /\b(until|waitFor|waitUntil)\s*\(\s*(?:(?:async\s*)?\(\s*\)\s*=>\s*true\s*(?:,|\))|true\s*(?:,|\))|["'`]\s*(?:\(\s*\(\s*\)\s*=>\s*true\s*\)\s*\(\s*\)|true)\s*["'`]\s*(?:,|\)))/;
+  for (let i = 0; i < lines.length; i++) {
+    const m = callRe.exec(lines[i]!);
+    if (m !== null) {
+      out.push(`${rel}:${i + 1}: always-true wait in ${m[1]}() — wait on the real condition`);
+    }
+  }
+  return out;
+}
 
 const SHELL_GLOBAL_KEY_PATTERN = "window|document|localStorage|getComputedStyle";
 
@@ -510,4 +678,150 @@ function findDirectGlobalDomWrites(rel: string, source: string): string[] {
     }
   }
   return offenders;
+}
+
+// Static guard for raw post-load/helper `Emulation.setDeviceMetricsOverride`.
+// Known holes not detected: dynamic method names passed in variables, aliases of `page.send`,
+// or calls spread across more than two lines / helper indirection without `openChrome`.
+function findPostLoadSetDeviceMetricsOverride(rel: string, rawText: string): string[] {
+  const lines = rawText.split(/\r?\n/);
+  const out: string[] = [];
+  const loadedInBeforeAll = new Set<string>();
+  const goRe = /\b(\w+)!?\.(?:go|reload)\s*\(/g;
+  const openRe = /(?:const|let)\s+(\w+)\s*=\s*await\s+(?:openChrome|openFreshPage)\b|\b(\w+)\s*=\s*await\s+(?:openChrome|openFreshPage)\b/;
+  const setRe = /\b(\w+)!?\.\s*send\(\s*["']Emulation\.setDeviceMetricsOverride["']/;
+
+  let depth = 0;
+  let blockKind: "beforeAll" | "test" | "helper" | null = null;
+  let blockDepth = 0;
+  const loadedLocal = new Set<string>();
+  const freshLocal = new Set<string>();
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!;
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("//")) continue;
+
+    if (blockKind === null || depth <= blockDepth) {
+      if (
+        raw.includes("{") &&
+        (/^(?:export\s+)?(?:async\s+)?function\s+\w+\s*\(/.test(trimmed) ||
+          /^(?:const|let)\s+\w+\s*=\s*(?:async\s*)?\([^)]*\)\s*(?::[^=]+)?=>/.test(trimmed))
+      ) {
+        blockKind = "helper";
+        blockDepth = depth;
+        loadedLocal.clear();
+        freshLocal.clear();
+      } else if (/^\s*(?:beforeAll|beforeEach)\s*\(/.test(raw)) {
+        blockKind = "beforeAll";
+        blockDepth = depth;
+        loadedLocal.clear();
+        freshLocal.clear();
+      } else if (/^\s*test(?:\.\w+)?\s*\(/.test(raw)) {
+        blockKind = "test";
+        blockDepth = depth;
+        loadedLocal.clear();
+        freshLocal.clear();
+      }
+    }
+
+    const openMatch = openRe.exec(raw);
+    if (openMatch) {
+      const name = openMatch[1] ?? openMatch[2]!;
+      freshLocal.add(name);
+      loadedLocal.delete(name);
+    }
+
+    const sendJoined = /\.\s*send\s*\(\s*$/.test(raw) && i + 1 < lines.length ? `${raw} ${lines[i + 1]!.trim()}` : raw;
+    const setMatch = setRe.exec(sendJoined);
+    if (setMatch) {
+      const name = setMatch[1]!;
+      if (blockKind === "helper" && !freshLocal.has(name)) {
+        out.push(`${rel}:${i + 1}: raw Emulation.setDeviceMetricsOverride inside helper — use resize(page, viewport, ready)`);
+      } else if (loadedLocal.has(name) || (!freshLocal.has(name) && loadedInBeforeAll.has(name))) {
+        out.push(`${rel}:${i + 1}: raw Emulation.setDeviceMetricsOverride after load on ${name} — use resize(page, viewport, ready)`);
+      }
+    }
+
+    for (const m of raw.matchAll(goRe)) {
+      const name = m[1]!;
+      loadedLocal.add(name);
+      if (blockKind === "beforeAll") loadedInBeforeAll.add(name);
+    }
+
+    const opens = (raw.match(/\{/g) ?? []).length;
+    const closes = (raw.match(/\}/g) ?? []).length;
+    depth += opens - closes;
+    if (blockKind !== null && depth < blockDepth) {
+      blockKind = null;
+    }
+  }
+  return out;
+}
+
+// Static guard for same-selector wait-then-click pairs (`until`/`waitFor` followed by `.evaluate(.click())`).
+// Known holes not detected: selectors stored in variables, clicks inside helper functions,
+// two different selectors targeting the same element, or more than one intervening statement.
+function findWaitThenClickPairs(rel: string, rawText: string): string[] {
+  const lines = rawText.split(/\r?\n/);
+  const selRe = /querySelector(?:All)?\((["'`])((?:\\.|(?!\1).)+)\1\)/g;
+  const negatedRe = /!\s*document\.querySelector|===\s*null|===\s*false|!==\s*true|\.length\s*===\s*0/;
+  const evalRe = /\.evaluate(?:<[^>]+>)?\s*\(/;
+  const out: string[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!;
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("//")) continue;
+    if (!/\.(?:until)\s*\(|\bwaitFor\s*\(/.test(raw)) continue;
+
+    let end = i;
+    if (!raw.trimEnd().endsWith(";")) {
+      while (end < Math.min(lines.length - 1, i + 7) && !lines[end]!.trimEnd().endsWith(";")) {
+        end++;
+      }
+    }
+    const waitStmt = lines
+      .slice(i, end + 1)
+      .filter(l => !l.trim().startsWith("//"))
+      .join(" ");
+    if (negatedRe.test(waitStmt)) continue;
+
+    const waitSels = new Set([...waitStmt.matchAll(selRe)].map(m => m[2]!));
+    if (waitSels.size === 0) continue;
+
+    // Allow up to 1 intervening non-empty statement line before the click statement.
+    let j = end + 1;
+    let skipped = 0;
+    let matchedLine = "";
+    while (j < lines.length && skipped <= 1) {
+      const t = lines[j]!.trim();
+      if (t === "" || t.startsWith("//")) {
+        j++;
+        continue;
+      }
+      if (evalRe.test(lines[j]!)) {
+        let clickEnd = j;
+        if (!lines[j]!.trimEnd().endsWith(";")) {
+          while (clickEnd < Math.min(lines.length - 1, j + 7) && !lines[clickEnd]!.trimEnd().endsWith(";")) {
+            clickEnd++;
+          }
+        }
+        matchedLine = lines
+          .slice(j, clickEnd + 1)
+          .filter(l => !l.trim().startsWith("//"))
+          .join(" ");
+        break;
+      }
+      skipped++;
+      j++;
+    }
+    if (matchedLine === "" || !matchedLine.includes(".click()")) continue;
+    const clickSels = [...matchedLine.matchAll(selRe)].map(m => m[2]!);
+    const hit = clickSels.find(s => waitSels.has(s));
+    if (hit !== undefined) {
+      out.push(`${rel}:${i + 1}: wait-then-click on ${hit} — use clickWhen()`);
+    }
+  }
+  return out;
 }

@@ -11,9 +11,9 @@ import { Coalescer, parse4429WaitMs, WatchBudget } from "../shell/coalesce";
 import { appGone, LIVE_PAUSED, SAID, VIEW_GONE } from "../shell/words";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize as chromeResize, shellReady, showPasswordSignIn, typeInFrame, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 
 const chrome = chromeOf();
@@ -94,13 +94,11 @@ async function publishApp(
 }
 
 async function resize(p: Page, width: number, height: number, mobile: boolean): Promise<void> {
-  await p.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
-  const expectWide = width >= 700 && (height >= 500 || !mobile);
-  expect(
-    await p.until(
-      `innerWidth === ${width} && innerHeight === ${height} && (!document.querySelector(".shell") || !!document.querySelector(${JSON.stringify(expectWide ? ".shell.wide" : ".shell.narrow")}))`,
-    ),
-  ).toBe(true);
+  await chromeResize(
+    p,
+    { width, height, mobile },
+    shellReady(height),
+  );
 }
 
 /** Returns all session atoms belonging to `userId` (stored under `sessions/<userId>`, A6). */
@@ -249,7 +247,7 @@ async function browserSignOut(p: Page): Promise<void> {
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     watch: { batchMs: 30, lookMs: 200 },
   });
   origin = `http://localhost:${atom.port}`;
@@ -525,13 +523,12 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
     // LV6 Inspector Show source & text selection preserved when `doc` did not change.
     await p.evaluate(`document.querySelector('[data-live-id="${docA}"]')?.click()`);
-    await waitFor(
-      () => p.evaluate<boolean>(`document.querySelector('.inspector-name')?.textContent === "alpha" && Boolean([...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Show source"))`),
-      Boolean,
-      5000,
-      "inspector alpha ready",
-    );
-    await p.evaluate(`([...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Show source"))?.click()`);
+    expect(
+      await clickWhen(
+        p,
+        `document.querySelector('.inspector-name')?.textContent === "alpha" ? [...document.querySelectorAll('.inspector button')].find(b => b.textContent === "Show source") : null`,
+      ),
+    ).toBe(true);
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.inspector pre.source'))`), Boolean, 3000, "source shown");
     await p.evaluate(`(() => {
       const pre = document.querySelector('.inspector pre.source');
@@ -657,8 +654,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
     // Navigate boxA -> item so Back history has boxA directly before item.
     await goLive(p, `${origin}/atoms/${boxA}`);
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${item}"]'))`), Boolean, 5000, "item listed in boxA");
-    await p.evaluate(`document.querySelector('[data-live-id="${item}"]')?.click()`);
+    expect(await clickWhen(p, `document.querySelector('[data-live-id="${item}"]')`)).toBe(true);
     await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${item}`, 5000, "at item");
 
     const curItem = (await adminAsk("GET", `/api/v1/atoms/${item}`)).body;
@@ -689,8 +685,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
     // 4. Delete viewed atom -> steps up cleanly to surviving parent (boxB) with VIEW_GONE, focus on title, no dead Back entry.
     await goLive(p, `${origin}/atoms/${boxB}`);
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${item}"]'))`), Boolean, 5000, "item in boxB");
-    await p.evaluate(`document.querySelector('[data-live-id="${item}"]')?.click()`);
+    expect(await clickWhen(p, `document.querySelector('[data-live-id="${item}"]')`)).toBe(true);
     await waitFor(() => p.evaluate<string>(`location.pathname`), path => path === `/atoms/${item}`, 5000, "navigated from boxB to item");
 
     expect((await adminAsk("DELETE", `/api/v1/atoms/${item}`)).status).toBe(200);
@@ -823,8 +818,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
     const doc = (await adminAsk("POST", "/api/v1/atoms", { parent_id: folder, doc: { name: "app-doc", type: "atom" } })).body.id as Id;
 
     await goLive(p, `${origin}/atoms/${folder}`);
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-live-id="${doc}"]'))`), Boolean, 5000, "app-doc listed");
-    await p.evaluate(`document.querySelector('[data-live-id="${doc}"]')?.click()`);
+    expect(await clickWhen(p, `document.querySelector('[data-live-id="${doc}"]')`)).toBe(true);
     await waitFor(
       () => p.evaluate<boolean>(`Boolean([...document.querySelectorAll('.inspector button')].find(b => b.textContent?.includes("Open with") || b.textContent?.includes("Open in")))`),
       Boolean,
@@ -961,28 +955,20 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       4000,
       "re-open frame, consent, or Open with",
     );
-    await p.evaluate(`(() => {
-      if (!document.querySelector('iframe.app-frame') && !document.querySelector('.consent-title')) {
-        ([...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Sheet app")))?.click();
-      }
-    })()`);
+    const needSheet = await p.evaluate<boolean>(`!document.querySelector('iframe.app-frame') && !document.querySelector('.consent-title')`);
+    if (needSheet) {
+      expect(await clickWhen(p, `[...document.querySelectorAll('.sheet .row')].find(r => r.textContent?.includes("Sheet app"))`)).toBe(true);
+    }
     await waitFor(
       () => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame') || document.querySelector('.consent-title'))`),
       Boolean,
       4000,
       "re-open frame or consent sheet",
     );
-    await waitFor(
-      () => p.evaluate<boolean>(`Boolean(([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")) && !([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow")).disabled)`),
-      Boolean,
-      3000,
-      "re-open Allow button enabled",
-    );
-    await p.evaluate(`(() => {
-      if (document.querySelector('.consent-title')) {
-        ([...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow"))?.click();
-      }
-    })()`);
+    const needConsent = await p.evaluate<boolean>(`Boolean(document.querySelector('.consent-title'))`);
+    if (needConsent) {
+      expect(await clickWhen(p, `[...document.querySelectorAll('dialog[open] .sheet-actions button')].find(b => b.textContent === "Allow" && !b.disabled)`, { timeoutMs: 3000 })).toBe(true);
+    }
     await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('iframe.app-frame'))`), Boolean, 5000, "app frame reopened");
 
     expect((await adminAsk("DELETE", `/api/v1/atoms/${doc}`)).status).toBe(200);
@@ -1205,8 +1191,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(p3, 1280, 800, false);
       await browserSignIn(p3, user.creds);
       await goLive(p3, `${origin}/atoms/${topId}`);
-      await waitFor(() => p3.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
-      await p3.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      expect(await clickWhen(p3, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
       await waitFor(
         () => p3.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("ProbeA") === true`),
         Boolean,
@@ -1468,8 +1453,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(page, 1280, 800, false);
       await browserSignIn(page, user.creds);
       await goLive(page, `${origin}/atoms/${topId}`);
-      await waitFor(() => page.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
-      await page.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      expect(await clickWhen(page, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
       await waitFor(
         () => page.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("ProbeB") === true`),
         Boolean,
@@ -1632,8 +1616,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(p4, 1280, 800, false);
       await browserSignIn(p4, user.creds);
       await goLive(p4, `${origin}/atoms/${topId}`);
-      await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
-      await p4.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      expect(await clickWhen(p4, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
       await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("Cap00") === true`), Boolean, 5000, "Cap00 shown");
 
       // 1. Expand 34 folders -> Cap00 falls out past the 32-atom cut; entering it refreshes quietly.
@@ -1771,7 +1754,8 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await browserSignIn(p4, user.creds);
       await goLive(p4, `${origin}/atoms/${topId}`);
       await waitFor(() => p4.evaluate<boolean>(`Boolean(document.querySelector('.columns [data-col-id="${colFresh}"]'))`), Boolean, 5000, "Columns shows ColFresh");
-      await p4.evaluate(`window.__childrenHits[${JSON.stringify(colFresh)}] = 0; document.querySelector('.columns [data-col-id="${colFresh}"]').click();`);
+      await p4.evaluate(`window.__childrenHits[${JSON.stringify(colFresh)}] = 0;`);
+      expect(await clickWhen(p4, `document.querySelector('.columns [data-col-id="${colFresh}"]')`)).toBe(true);
       await waitFor(() => p4.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("ColOld.md") === true`), Boolean, 5000, "ColOld shown in Columns");
       await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
       expect(await p4.evaluate<number>(`window.__childrenHits[${JSON.stringify(colFresh)}]`)).toBe(1);
@@ -1823,8 +1807,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p4.evaluate(`document.querySelector('[data-tree-id="${colFresh}"]').click()`);
       // Switch sort order to Changed via Options sheet.
       await p4.evaluate(`document.querySelector('button[aria-label="More"]').click()`);
-      await waitFor(() => p4.evaluate<boolean>(`Boolean([...document.querySelectorAll(".sheet button, .sheet [role='button']")].find(b => b.textContent?.includes("Last changed")))`), Boolean, 5000, "Order by Last changed");
-      await p4.evaluate(`[...document.querySelectorAll(".sheet button, .sheet [role='button']")].find(b => b.textContent?.includes("Last changed")).click()`);
+      expect(await clickWhen(p4, `[...document.querySelectorAll(".sheet button, .sheet [role='button']")].find(b => b.textContent?.includes("Last changed"))`)).toBe(true);
       await Bun.sleep(450); // timer-wait: past 250 ms Coalescer gap before counting requests
       await p4.evaluate(`window.__childrenHits[${JSON.stringify(sortedId)}] = 0;`);
       await p4.evaluate(`document.querySelector('[data-tree-id="${sortedId}"] .tree-twisty').click()`);
@@ -1867,8 +1850,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(p5, 1280, 800, false);
       await browserSignIn(p5, user.creds);
       await goLive(p5, `${origin}/atoms/${topId}`);
-      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
-      await p5.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      expect(await clickWhen(p5, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
       await waitFor(() => p5.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("ErrBox") === true`), Boolean, 5000, "ErrBox shown");
 
       // Expand ErrBox -> KeepMe.md loads.
@@ -1944,8 +1926,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
       // 4. Returning from Sites while the chosen file was deleted: shows VIEW_GONE notice and moves choice to ChoiceB.md.
       await goLive(p5, `${origin}/atoms/${choiceFolder}`);
-      await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${choiceA}"]'))`), Boolean, 5000, "ChoiceA shown");
-      await p5.evaluate(`document.querySelector('[data-tree-id="${choiceA}"]').click()`);
+      expect(await clickWhen(p5, `document.querySelector('[data-tree-id="${choiceA}"]')`)).toBe(true);
       await waitFor(() => p5.evaluate<boolean>(`document.querySelector('[data-tree-id="${choiceA}"]')?.classList.contains("selected") === true`), Boolean, 5000, "ChoiceA selected");
       await p5.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
       await waitFor(() => p5.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before deleting ChoiceA");
@@ -2003,12 +1984,19 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
   async function openEditAndType(p: Page, folderIdToOpen: Id, fileIdToOpen: Id, markerText: string): Promise<void> {
     await goLive(p, `${origin}/atoms/${folderIdToOpen}`);
-    await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${fileIdToOpen}"]'))`), Boolean, 5000, `file ${fileIdToOpen} shown`);
-    await p.evaluate(`document.querySelector('[data-tree-id="${fileIdToOpen}"]').click()`);
-    await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit"))`), Boolean, 5000, "Edit button ready");
-    await p.evaluate(`[...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit").click()`);
+    expect(await clickWhen(p, `document.querySelector('[data-tree-id="${fileIdToOpen}"]')`)).toBe(true);
+    expect(await clickWhen(p, `[...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Edit")`)).toBe(true);
     await waitFor(() => p.evaluate<boolean>(`Boolean([...document.querySelectorAll(".explorer-action-btn")].find(b => b.textContent?.trim() === "Done")) && Boolean(document.querySelector("iframe.app-frame"))`), Boolean, 5000, "Edit frame open");
-    await waitFor(() => evalInEditFrame<boolean>(p, `Boolean(document.querySelector(".cm-content"))`), Boolean, 5000, "CodeMirror ready in edit frame");
+    await waitFor(
+      () =>
+        evalInEditFrame<boolean>(p, `Boolean(document.querySelector(".cm-content"))`).catch(err => {
+          if (err instanceof Error && (err.message === "No iframe found" || err.message === "No shown iframe.app-frame")) return false;
+          throw err;
+        }),
+      Boolean,
+      5000,
+      "CodeMirror ready in edit frame",
+    );
     await p.evaluate(`document.querySelector("iframe.app-frame")?.focus()`);
     await evalInEditFrame(p, `(() => {
       const content = document.querySelector(".cm-content");
@@ -2019,8 +2007,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       sel.removeAllRanges();
       sel.addRange(range);
     })()`);
-    await p.send("Input.insertText", { text: markerText });
-    await waitFor(() => evalInEditFrame<string>(p, `document.querySelector(".cm-content")?.textContent ?? ""`), t => t.includes(markerText), 5000, "typed text present in editor");
+    await typeInFrame(p, expr => evalInEditFrame(p, expr), markerText);
   }
 
   test("LV7: My Atoms refreshes on return from Home", async () => {
@@ -2032,8 +2019,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(p, 1280, 800, false);
       await browserSignIn(p, user.creds);
       await goLive(p, `${origin}/atoms/${user.dir}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
-      await p.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`document.querySelector(".explorer-tree")?.textContent?.includes("HomeSeed.md") === true`), Boolean, 5000, "HomeSeed shown in My Atoms");
       await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Home").click()`);
       await waitFor(() => p.evaluate<boolean>(`location.pathname === "/"`), Boolean, 5000, "Home opened");
@@ -2079,10 +2065,8 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(p, 1280, 800, false);
       await browserSignIn(p, user.creds);
       await goLive(p, `${origin}/atoms/${caseTop}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
-      await p.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${errRecFolder}"] .tree-twisty'))`), Boolean, 5000, "ErrRecBox visible under caseTop");
-      await p.evaluate(`document.querySelector('[data-tree-id="${errRecFolder}"] .tree-twisty').click()`);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${errRecFolder}"] .tree-twisty')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${errRecFile}"]'))`), Boolean, 5000, "ReadKeep.md shown");
       await p.evaluate(`document.querySelector('[data-tree-id="${stayFile}"]').click()`);
       await waitFor(() => p.evaluate<string | null>(`history.state?.chosen ?? null`), id => id === stayFile, 5000, "StayHere.md chosen (standing in caseTop)");
@@ -2140,12 +2124,9 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(p, 1280, 800, false);
       await browserSignIn(p, user.creds);
       await goLive(p, `${origin}/atoms/${caseTop}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
-      await p.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${errRecFolder}"] .tree-twisty'))`), Boolean, 5000, "ErrRecBox visible under caseTop");
-      await p.evaluate(`document.querySelector('[data-tree-id="${errRecFolder}"] .tree-twisty').click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${errRecFile}"]'))`), Boolean, 5000, "ReadKeep.md shown");
-      await p.evaluate(`document.querySelector('[data-tree-id="${errRecFile}"]').click()`);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${errRecFolder}"] .tree-twisty')`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${errRecFile}"]')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".app-frame"))`), Boolean, 5000, "ReadKeep reading frame open");
       await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before 403 with reading frame");
@@ -2178,10 +2159,8 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(p, 1280, 800, false);
       await browserSignIn(p, user.creds);
       await goLive(p, `${origin}/atoms/${caseTop}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
-      await p.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${movedFile}"]'))`), Boolean, 5000, "MoveMe.md shown");
-      await p.evaluate(`document.querySelector('[data-tree-id="${movedFile}"]').click()`);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${movedFile}"]')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`document.querySelector('[data-tree-id="${movedFile}"]')?.classList.contains("selected") === true`), Boolean, 5000, "MoveMe.md selected");
       await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before moving chosen file");
@@ -2227,10 +2206,8 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(p, 1280, 800, false);
       await browserSignIn(p, user.creds);
       await goLive(p, `${origin}/atoms/${caseTop}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
-      await p.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${stayFile}"]'))`), Boolean, 5000, "StayHere.md shown");
-      await p.evaluate(`document.querySelector('[data-tree-id="${stayFile}"]').click()`);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
+      expect(await clickWhen(p, `document.querySelector('[data-tree-id="${stayFile}"]')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`document.querySelector('[data-tree-id="${stayFile}"]')?.classList.contains("selected") === true`), Boolean, 5000, "StayHere.md selected");
       await p.evaluate(`[...document.querySelectorAll("nav a, nav button")].find(el => el.textContent?.trim() === "Sites").click()`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector(".sites-view, .sites-list-pane"))`), Boolean, 5000, "Sites before 500 chosen-file check");
@@ -2254,8 +2231,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(p, 1280, 800, false);
       await browserSignIn(p, user.creds);
       await goLive(p, `${origin}/atoms/${caseTop}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
-      await p.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
       await openEditAndType(p, editFolder, editFile, "UNSAVED_KEEP_TEXT_LIVE");
       expect((await adminAsk("DELETE", `/api/v1/atoms/${editFolder}`)).status).toBe(200);
       await waitFor(
@@ -2284,8 +2260,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(p, 1280, 800, false);
       await browserSignIn(p, user.creds);
       await goLive(p, `${origin}/atoms/${caseTop}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
-      await p.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
       await openEditAndType(p, editFolder2, editFile2, "UNSAVED_KEEP_TEXT_RETURN");
       const watchBeforeReconnect = atom!.watch.watchCount;
       await p.evaluate(`window.__wsList.at(-1)?.close();`);
@@ -2520,8 +2495,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(p, 1280, 800, false);
       await browserSignIn(p, user.creds);
       await p.go(`${origin}/atoms/${topId}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('.columns [data-col-id="${aa}"]'))`), Boolean, 5000, "AA visible");
-      await p.evaluate(`document.querySelector('.columns [data-col-id="${aa}"]').click()`);
+      expect(await clickWhen(p, `document.querySelector('.columns [data-col-id="${aa}"]')`)).toBe(true);
       await waitFor(() => p.evaluate<boolean>(`document.querySelector(".columns")?.textContent?.includes("A0.md") === true`), Boolean, 5000, "A0.md shown");
       // Go to BB, add A1.md to AA, return to AA -> A1.md must appear even with zero WebSocket frames sent.
       await p.evaluate(`document.querySelector('.columns [data-col-id="${bb}"]').click()`);
@@ -2601,8 +2575,7 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await resize(p, 1280, 3200, false);
       await browserSignIn(p, user.creds);
       await p.go(`${origin}/atoms/${topId}`);
-      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('button[aria-label="Explorer"]'))`), Boolean, 5000, "Explorer toggle");
-      await p.evaluate(`document.querySelector('button[aria-label="Explorer"]').click()`);
+      expect(await clickWhen(p, `document.querySelector('button[aria-label="Explorer"]')`)).toBe(true);
       await waitFor(
         () => p.evaluate<number>(`document.querySelectorAll('.explorer-tree [data-tree-id] .tree-twisty').length`),
         n => n >= 38,
@@ -2924,6 +2897,162 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       }
     } finally {
       await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+      await p.close();
+    }
+  }, 60_000);
+
+  test("LV7: live notice during a folder's first load and next page triggers a follow-up refresh", async () => {
+    const user = await makeTestUser("live-inflight");
+    const folder = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "InflightFolder", type: "atom.folder" } })).body.id as Id;
+    for (let i = 0; i < 105; i++) {
+      await adminAsk("POST", "/api/v1/atoms", {
+        parent_id: folder,
+        doc: { name: `f-${String(i).padStart(3, "0")}.md`, type: "atom.file.markdown", text: "x\n" },
+      });
+    }
+    const p = await openChrome(chrome!);
+    try {
+      await resize(p, 1280, 800, false);
+      await browserSignIn(p, user.creds);
+      await p.evaluate(`(async () => {
+        const me = await (await fetch("/api/v1/me")).json();
+        await fetch("/api/v1/me/prefs", { method: "PUT", headers: { "content-type": "application/json", "x-atom-guard": me.guard }, body: JSON.stringify({ atoms_view: "list", atoms_order: { by: "name", dir: "asc" } }) });
+      })()`);
+
+      await p.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__releaseFirst = null;
+          window.__releaseMore = null;
+          window.__firstHits = 0;
+          window.__moreHits = 0;
+          const origFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+            if (url.includes(${JSON.stringify(`/api/v1/atoms/${folder}/children`)}) && !url.includes("after=")) {
+              window.__firstHits++;
+              if (window.__firstHits === 1) {
+                const res = await origFetch(input, init);
+                await new Promise(resolve => { window.__releaseFirst = resolve; });
+                return res;
+              }
+            }
+            if (url.includes(${JSON.stringify(`/api/v1/atoms/${folder}/children`)}) && url.includes("after=")) {
+              window.__moreHits++;
+              if (window.__moreHits === 1) {
+                const res = await origFetch(input, init);
+                await new Promise(resolve => { window.__releaseMore = resolve; });
+                return res;
+              }
+            }
+            return origFetch(input, init);
+          };
+        })()`,
+      });
+
+      await p.go(`${origin}/atoms/${folder}`);
+      await waitFor(() => p.evaluate<boolean>(`window.__releaseFirst !== null`), Boolean, 5000, "first load held");
+      await adminAsk("POST", "/api/v1/atoms", {
+        parent_id: folder,
+        doc: { name: "000-during-first.md", type: "atom.file.markdown", text: "new\n" },
+      });
+      await Bun.sleep(300); // timer-wait: allow live notice to arrive after response landed while load promise stays registered
+      await p.evaluate(`window.__releaseFirst(); window.__releaseFirst = null;`);
+      await waitFor(
+        () => p.evaluate<boolean>(`document.body.textContent.includes("000-during-first.md")`),
+        Boolean,
+        6000,
+        "000-during-first.md shown after follow-up refresh",
+      );
+
+      await clickWhen(p, `[...document.querySelectorAll("button")].find(b => (b.textContent || "").trim() === "Load more")`);
+      await waitFor(() => p.evaluate<boolean>(`window.__releaseMore !== null`), Boolean, 5000, "next page held");
+      await adminAsk("POST", "/api/v1/atoms", {
+        parent_id: folder,
+        doc: { name: "000-during-more.md", type: "atom.file.markdown", text: "more\n" },
+      });
+      await Bun.sleep(300); // timer-wait: allow live notice to arrive while next page promise stays registered
+      await p.evaluate(`window.__releaseMore(); window.__releaseMore = null;`);
+      await waitFor(
+        () => p.evaluate<boolean>(`document.body.textContent.includes("000-during-more.md")`),
+        Boolean,
+        6000,
+        "000-during-more.md shown after follow-up refresh",
+      );
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${folder}`);
+      await p.close();
+    }
+  }, 60_000);
+
+  test("LV7: notice kept across seeking pause drains when navigation finishes", async () => {
+    const user = await makeTestUser("live-seeking-drain");
+    const folderX = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "SeekX", type: "atom.folder" } })).body.id as Id;
+    const folderY = (await adminAsk("POST", "/api/v1/atoms", { parent_id: user.dir, doc: { name: "SeekY", type: "atom.folder" } })).body.id as Id;
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: folderY, doc: { name: "y-initial.md", type: "atom.file.markdown", text: "y\n" } });
+    await adminAsk("POST", "/api/v1/atoms", { parent_id: folderX, doc: { name: "x-initial.md", type: "atom.file.markdown", text: "x\n" } });
+    const p = await openChrome(chrome!);
+    try {
+      await p.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await browserSignIn(p, user.creds);
+      await p.evaluate(`(async () => {
+        const me = await (await fetch("/api/v1/me")).json();
+        await fetch("/api/v1/me/prefs", { method: "PUT", headers: { "content-type": "application/json", "x-atom-guard": me.guard }, body: JSON.stringify({ atoms_view: "explorer", atoms_order: { by: "name", dir: "asc" } }) });
+      })()`);
+      await p.go(`${origin}/atoms/${user.dir}`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${folderY}"]'))`), Boolean, 5000, "SeekY visible in tree");
+
+      // Navigate into X via SPA (click + Enter), Back to user dir (creates a real SPA history entry for X), THEN install the fetch gate.
+      await clickWhen(p, `document.querySelector('[data-tree-id="${folderX}"]')`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${folderX}"]'))`), Boolean, 5000, "SeekX visible");
+      await p.evaluate(`document.querySelector('[data-tree-id="${folderX}"]').focus();`);
+      await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${folderX}"`), Boolean, 5000, "navigated into SeekX");
+      await p.evaluate(`history.back()`);
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${user.dir}" || location.pathname === "/atoms"`), Boolean, 5000, "returned to user dir");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${folderY}"]'))`), Boolean, 5000, "SeekY visible after Back");
+
+      await p.evaluate(`(() => {
+        window.__releaseY = null;
+        window.__releaseX = null;
+        window.__holdX = false;
+        window.__yHits = 0;
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes(${JSON.stringify(`/api/v1/atoms/${folderY}/children`)}) && ++window.__yHits === 1) {
+            const res = await orig(input, init);
+            await new Promise(resolve => { window.__releaseY = resolve; });
+            return res;
+          }
+          if (window.__holdX && url.includes(${JSON.stringify(`/api/v1/atoms/${folderX}`)}) && !url.includes("/children")) {
+            window.__holdX = false;
+            const res = await orig(input, init);
+            await new Promise(resolve => { window.__releaseX = resolve; });
+            return res;
+          }
+          return orig(input, init);
+        };
+      })()`);
+
+      // Expand Y (first load held), create a file inside Y while held.
+      await clickWhen(p, `document.querySelector('[data-tree-id="${folderY}"] .tree-toggle, [data-tree-id="${folderY}"]')`);
+      await waitFor(() => p.evaluate<boolean>(`typeof window.__releaseY === "function"`), Boolean, 5000, "Y load held");
+      await adminAsk("POST", "/api/v1/atoms", { parent_id: folderY, doc: { name: "y-during-seek.md", type: "atom.file.markdown", text: "new\n" } });
+      await Bun.sleep(250); // timer-wait: allow live notice for Y to arrive while Y load is held
+
+      // history.forward() to X (held X read keeps seeking true), release Y while seeking, then release X.
+      await p.evaluate(`window.__holdX = true; history.forward();`);
+      await waitFor(() => p.evaluate<boolean>(`typeof window.__releaseX === "function"`), Boolean, 5000, "X read held during history.forward (seeking)");
+      await p.evaluate(`window.__releaseY(); window.__releaseY = null;`);
+      await Bun.sleep(100); // timer-wait: let Y settle while seeking is still true
+      await p.evaluate(`window.__releaseX(); window.__releaseX = null;`);
+
+      // Y stays expanded in Explorer's tree and drains its kept notice once seeking ends (no extra click).
+      await waitFor(() => p.evaluate<boolean>(`document.body.textContent.includes("y-during-seek.md")`), Boolean, 6000, "y-during-seek.md shown after seeking drain");
+    } finally {
+      await adminAsk("DELETE", `/api/v1/atoms/${folderX}`);
+      await adminAsk("DELETE", `/api/v1/atoms/${folderY}`);
       await p.close();
     }
   }, 60_000);

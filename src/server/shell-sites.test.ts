@@ -10,9 +10,9 @@ import type { Asker } from "./asker";
 import { askerOf } from "./signin/who";
 import { archive } from "./registry/files/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
-import { chromeOf, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
 import { LINK_GONE, SAID } from "../shell/words";
 
 const chrome = chromeOf();
@@ -56,7 +56,7 @@ const as = (who: "guest" | "nobody" | "partial" | "root") =>
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     askedBy: tested as unknown as (req: Request) => Asker,
     askedOnHost: tested as unknown as (req: Request) => Asker,
   });
@@ -383,7 +383,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
     expect(await page!.until(`document.querySelector(".address-tree") && !document.querySelector(".banner")`)).toBe(true);
 
     // Phone stack: Back to Sites takes the browser's back step without growing history (forward returns to alpha).
-    await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await resize(page!, { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
     try {
       await page!.go(`${origin}/sites`);
       expect(await page!.until(`document.querySelector(".sites-stack .row-title")`)).toBe(true);
@@ -396,7 +396,7 @@ describe.skipIf(chrome === null)("Sites (SC4, SC5, and Sites' SC1 to SC3)", () =
       await page!.evaluate("history.forward()");
       expect(await page!.until(`location.pathname === "/sites/${ids.alpha}" && document.querySelector(".address-tree")`)).toBe(true);
     } finally {
-      await page!.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await resize(page!, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     }
   }, 30_000);
 

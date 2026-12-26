@@ -7,7 +7,7 @@ import type { Atom, Id } from "../../contract/model";
 import type { Kernel } from "../kernel/kernel";
 import type { Log } from "./serve";
 import { SECRET_FOLDERS } from "./atoms";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const log: Log = { info: () => {}, error: () => {} };
@@ -68,7 +68,7 @@ async function folder(parent: Atom | null, name: string): Promise<Atom> {
 
 beforeAll(async () => {
   let guestId: Id;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     askedBy: req => {
       const as = req.headers.get("x-test-as");
       return as === null ? { user: guestId, how: "guest" } : { user: as, how: "token" };

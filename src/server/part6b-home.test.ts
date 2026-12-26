@@ -11,7 +11,7 @@ import { AGENT_TRAIL_RETENTION_MS } from "../kernel/kernel";
 import { parsePostgresUrl } from "../kernel/pg-url";
 import { makeAgent } from "./agents/agents";
 import { directoryOf } from "./directory";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeToken } from "./store/tokens";
 
@@ -39,7 +39,7 @@ describe("Part 6b: GET /api/v1/me/home doors, security, and live filtering", () 
   beforeAll(async () => {
     let setupCode = "";
     atom = await start(
-      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0" }),
       {
         info: msg => {
           if (msg.startsWith("the setup code: ")) setupCode = msg.slice("the setup code: ".length).trim();
@@ -285,7 +285,7 @@ describe("Part 6b: GET /api/v1/me/home doors, security, and live filtering", () 
   test("AG10/Bin end-to-end: allowed held delete moves atom to owner's Bin and can be restored; full Bin fails cleanly without deleting", async () => {
     let setupCode = "";
     const srv = await start(
-      readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0" }),
+      testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_LISTEN: "127.0.0.1", AVIOOS_PORT: "0" }),
       {
         info: msg => {
           if (msg.startsWith("the setup code: ")) setupCode = msg.slice("the setup code: ".length).trim();
@@ -542,7 +542,7 @@ function defineHomePerfSuite(label: string, setup: () => Promise<{ storePath: st
       const { storePath, cleanup } = await setup();
       let setupCode = "";
       const srv = await start(
-        readSettings({
+        testSettings({
           AVIOOS_STORE: storePath,
           AVIOOS_LISTEN: "127.0.0.1",
           AVIOOS_PORT: "0",

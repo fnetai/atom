@@ -79,7 +79,7 @@ import { stepUpFromGone } from "../address-routes";
 import { announce, asShown, plainShown } from "../announce";
 import { NETWORK_FAILED } from "../common-words";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
-import { putBack } from "../panes";
+import { putBack } from "../panes-back";
 import { activity, activityTitle, me, notice, openFind, scrollTo, tries, type ActivityTab } from "../state";
 import {
   AlertIcon,

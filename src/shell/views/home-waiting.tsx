@@ -5,7 +5,8 @@ import type { RefObject } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { go } from "../address";
 import { announce, plainShown } from "../announce";
-import { askRowTime, isHeldCall, waitingId, type HeldCallItem, type WaitingItem } from "../asks";
+import { isHeldCall, waitingId, type HeldCallItem, type WaitingItem } from "../asks";
+import { askRowTime } from "../when-fully";
 import { NETWORK_FAILED, SESSION_ENDED } from "../common-words";
 import { submitHeldCallAnswer } from "../held-answer";
 import {

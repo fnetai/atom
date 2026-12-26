@@ -94,7 +94,7 @@ export type OpeningEvent =
   | { type: "wait-timer-fired"; seq: number }
   | { type: "apps-answered"; seq: number; appId: string | null }
   | { type: "open-answered"; seq: number; outcome: OpenOutcome }
-  | { type: "refuse" }
+  | { type: "refuse"; abandonDrawn?: boolean }
   | { type: "cancel" }
   | { type: "close-opened" }
   | { type: "drawn-closed" };
@@ -112,6 +112,11 @@ export const OPENING_REST_MS = 60;
 export const OPENING_WAIT_MS = 100;
 /** Delay before hiding another file's drawn frame and showing the waiting sign (UX11). */
 export const OPENING_SWAP_WAIT_MS = 250;
+
+/** UX11: true when a drawn frame must be hidden (navigation seeking or waiting on a slow open). */
+export function shouldHideDrawnFrame(pane: { readonly kind: OpeningPaneState["kind"] }, seeking: boolean): boolean {
+  return seeking || pane.kind === "waiting";
+}
 
 const IDLE_PANE: OpeningPaneState = { kind: "idle" };
 
@@ -392,9 +397,6 @@ function onChooseAtom(ctx: Context, event: Extract<OpeningEvent, { type: "choose
   if (clearedStandingAsk && state.current === null) {
     replayHeldWalk(ctx, true);
   }
-  if (event.atomId === null && previousChosen !== null && state.current === null) {
-    if (state.pane.kind === "waiting") restoreDrawnPane(ctx);
-  }
 }
 
 function onShowNonFile(ctx: Context, event: Extract<OpeningEvent, { type: "show-non-file" }>): void {
@@ -529,11 +531,6 @@ function onRestTimerFired(ctx: Context, event: Extract<OpeningEvent, { type: "re
   }
   const active = state.current;
   if (!state.signedIn || active === null || active.seq !== event.seq || active.phase !== "rest") return;
-  if (isEmbeddedStale(state, active)) {
-    clearCurrent(ctx);
-    if (state.pane.kind === "waiting") restoreDrawnPane(ctx);
-    return;
-  }
   active.phase = "apps";
   ensureWaitTimer(ctx, active);
   ctx.effects.push({ type: "lookup-apps", seq: event.seq, atomId: active.atomId });
@@ -757,12 +754,19 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
   emitSettled(ctx, active, settledOutcome, message);
 }
 
-function onRefuse(ctx: Context): void {
+function onRefuse(ctx: Context, event: Extract<OpeningEvent, { type: "refuse" }>): void {
   const active = ctx.state.current;
   ctx.state.standingAskAtomId = null;
   if (active !== null && active.kind === "open-in") {
     ctx.state.seq++;
     clearCurrent(ctx);
+  }
+  if (event.abandonDrawn === true && ctx.state.drawn !== null) {
+    const { atomId, appId } = ctx.state.drawn;
+    closeDrawn(ctx, "closed");
+    ctx.state.heldWalk = null;
+    setPane(ctx, { kind: "unconsented", atomId, appId });
+    return;
   }
   replayHeldWalk(ctx, true);
   if (ctx.state.current === null) {
@@ -877,7 +881,7 @@ export function reduceOpening(prev: OpeningState, event: OpeningEvent): { state:
       onOpenAnswered(ctx, event);
       break;
     case "refuse":
-      onRefuse(ctx);
+      onRefuse(ctx, event);
       break;
     case "cancel":
       onCancel(ctx);

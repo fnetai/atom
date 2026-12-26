@@ -22,7 +22,7 @@ import { plainShown } from "../changing";
 import { detachBox, mountOpened, requestFocusEditFrame } from "../frame-host";
 import { isFolder } from "../kinds";
 import { nameOf, rowByOf } from "../names";
-import { openIn } from "../opening";
+import { clearAppsTypeCache, openIn } from "../opening";
 import { chosenAtom, frameLeft, opened, way, type AtomSeen } from "../state";
 import { Banner, Button, Chevron, Empty, Pane, Waiting } from "../ui/components";
 import { ChevronDownIcon, ChevronUpIcon, TreeToggleIcon } from "../ui/icons";
@@ -150,7 +150,11 @@ export function AtomsContent({
     // Delegate to `openIn` which opens the standard Consent sheet; once accepted, reload embedded.
     const res = await openIn(state.app, state.atom, undefined, "read");
     setBusy(false);
-    if (res.kind === "failed") setFailure(res.message);
+    if (res.kind === "failed") {
+      setFailure(res.message);
+      clearAppsTypeCache();
+      scheduleExplorerContent(state.atom, true);
+    }
   };
 
   if (atom === null) {
@@ -267,7 +271,7 @@ export function AtomsContent({
       {deletedWhileEditing.value === atom.id ? (
         <Banner tone="failure">This file was deleted. Copy your text before leaving.</Banner>
       ) : null}
-      {failure ? <Banner tone="failure">{failure}</Banner> : null}
+      {failure && state.kind !== "failed" ? <Banner tone="failure">{failure}</Banner> : null}
       <div class="explorer-body">
         {state.kind === "waiting" ? <Waiting immediate /> : null}
         {open !== null ? (
@@ -293,7 +297,7 @@ export function AtomsContent({
             <Waiting />
           ) : (
             <Pane id={`explorer:failed:${atom.id}`} label={nameOf(atom)} main print class="explorer-info-wrap">
-              <Banner tone="failure" action={{ label: "Try again", onClick: () => scheduleExplorerContent(atom, true) }}>
+              <Banner tone="failure" action={{ label: "Try again", onClick: () => { setFailure(""); scheduleExplorerContent(atom, true); } }}>
                 {state.message}
               </Banner>
               <Inspector key={atom.id} atom={atom} path={atomPath} hideOpen hideTitle />

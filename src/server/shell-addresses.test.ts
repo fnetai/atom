@@ -10,10 +10,10 @@ import { askerOf } from "./signin/who";
 import { archive } from "./registry/files/testing";
 import { digestOf } from "./secrets";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 import { makeSession } from "./store/sessions";
-import { chromeOf, nextFrames, openChrome, requireChromeInCi, showPasswordSignIn, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, nextFrames, openChrome, requireChromeInCi, resize, showPasswordSignIn, type Page } from "./testing/chrome";
 import { keepPrefs } from "./yours/prefs";
 import { LINK_GONE, SAID } from "../shell/words";
 
@@ -79,7 +79,7 @@ const shownWay = async (id: Id): Promise<string[]> => {
 
 beforeAll(async () => {
   if (chrome === null) return;
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, {
     askedBy: tested as unknown as (req: Request) => Asker,
     askedOnHost: tested as unknown as (req: Request) => Asker,
   });
@@ -247,8 +247,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
     await page!.go(`${origin}/atoms/${ids.notes}`);
     expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "notes"`)).toBe(true);
     // A row chosen in a column keeps the focus (UX4).
-    expect(await page!.until(`[...document.querySelectorAll(".columns button")].some(b => b.textContent.trim().startsWith("2026"))`)).toBe(true);
-    await page!.evaluate(`(() => { const row = [...document.querySelectorAll(".columns button")].find(b => b.textContent.trim().startsWith("2026")); row.focus(); row.click(); })()`);
+    expect(await clickWhen(page!, `[...document.querySelectorAll(".columns button")].find(b => b.textContent.trim().startsWith("2026"))`, { focus: true })).toBe(true);
     expect(await page!.until(`location.pathname === "/atoms/${ids.year}" && document.querySelector(".inspector-name")?.textContent === "2026"`)).toBe(true);
     await nextFrames(page!);
     expect(await page!.evaluate<string>(`document.activeElement?.closest(".columns") ? document.activeElement.textContent.trim().slice(0, 4) : "elsewhere"`)).toBe("2026");
@@ -351,15 +350,14 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
   }, 30_000);
 
   test("SC1 on a phone, an atom's inspector over what is below it, and an app open on an atom, are steps of the history at its address", async () => {
-    await page!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await resize(page!, { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
     try {
       await as("root");
       await page!.go(`${origin}/atoms/${ids.year}`);
       expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list button")].some(b => b.textContent.trim().startsWith("notes"))`)).toBe(true);
       // ⓘ / More -> About: the inspector, a step at the same address; back shows what is below it again.
       // MK3: a folder's About is in its More options sheet (UX11).
-      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
-      expect(await page!.evaluate<boolean>(`(() => { const b = document.querySelector('.top-bar button[aria-label="More"]'); if (!b) return false; b.click(); return true; })()`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "About")`)).toBe(true);
       expect(await page!.press("About")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "2026"`)).toBe(true);
@@ -383,9 +381,10 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       // UX13: a document an app opens, pressed in Phone list, opens in PhoneRead (or asks consent once for an outside app): a step at the atom's address; back closes it, to the list.
       expect(await page!.until(`[...document.querySelectorAll(".atoms-phone-list button")].some(b => b.textContent.trim().startsWith("memo"))`)).toBe(true);
       expect(await page!.press("memo")).toBe(true);
-      await page!.until(`(document.querySelector(".phone-read") && document.querySelector("iframe.app-frame")) || document.querySelector(".explorer-unconsented button") || document.querySelector(".app-view")`);
-      if (await page!.evaluate<boolean>(`!!document.querySelector(".explorer-unconsented button")`)) {
-        await page!.evaluate(`document.querySelector(".explorer-unconsented button").click()`);
+      await page!.until(`Boolean(document.querySelector(".phone-read iframe.app-frame") || document.querySelector(".explorer-unconsented button") || document.querySelector(".app-view"))`);
+      const hasUnconsented = await page!.evaluate<boolean>(`Boolean(document.querySelector(".explorer-unconsented button"))`);
+      if (hasUnconsented) {
+        expect(await clickWhen(page!, `document.querySelector(".explorer-unconsented button")`)).toBe(true);
         await page!.until(`document.querySelector(".app-view") || document.querySelector(".consent-title")`);
         if (await page!.evaluate<boolean>(`!!document.querySelector(".consent-title")`)) {
           await page!.until(`(() => { const b = [...document.querySelectorAll("dialog[open] .sheet-actions button")].find(x => x.textContent?.trim() === "Allow"); return b && !b.disabled; })()`);
@@ -443,8 +442,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       await page!.evaluate("history.back()");
       expect(await page!.until(`Math.abs(window.scrollY - 700) < 2 && document.querySelector(".atoms-phone-list .phone-atom-row")`)).toBe(true);
       // And back from the inspector asked over it (More -> About).
-      expect(await page!.until(`document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
-      expect(await page!.evaluate<boolean>(`(() => { const b = document.querySelector('.top-bar button[aria-label="More"]'); if (!b) return false; b.click(); return true; })()`)).toBe(true);
+      expect(await clickWhen(page!, `document.querySelector('.top-bar button[aria-label="More"]')`)).toBe(true);
       expect(await page!.until(`[...document.querySelectorAll("dialog .row-title")].some(t => t.textContent.trim() === "About")`)).toBe(true);
       expect(await page!.press("About")).toBe(true);
       expect(await page!.until(`document.querySelector(".inspector-name")?.textContent === "many"`)).toBe(true);
@@ -454,7 +452,7 @@ describe.skipIf(chrome === null)("the shell's addresses (SC1 to SC3)", () => {
       await page!.go(`${origin}/you`);
       expect(await page!.until(`document.querySelector(".you") && location.pathname === "/you"`)).toBe(true);
     } finally {
-      await page!.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await resize(page!, { width: 1280, height: 800, mobile: false }, `innerHeight === 800 && (!document.querySelector(".shell") || !!document.querySelector(".shell.wide"))`);
     }
   }, 30_000);
 });

@@ -11,7 +11,7 @@ import { again, canGoBackTo, go, replacePath, syncDocumentTitle, up } from "../a
 import { announce, asShown, plainShown } from "../announce";
 import { api } from "../api";
 import { focusViewTitle, useListFocus } from "../live";
-import { putBack } from "../panes";
+import { putBack } from "../panes-back";
 import { remoteSignOut } from "../session";
 import { finding, openFind, scrollTo, tries, vaultSecret } from "../state";
 import { AlertIcon, Banner, Button, Empty, List, LiveBanner, Pane, Row, Section, TopBar, Waiting } from "../ui/components";

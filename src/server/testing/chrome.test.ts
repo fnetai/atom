@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromeOf, isFastTier, openChrome, parseCpuRate, requireChromeInCi, START_PATIENCE } from "./chrome";
+import { chromeOf, clickWhen, isFastTier, openChrome, parseCpuRate, requireChromeInCi, START_PATIENCE, terminateChromeProcess, typeInFrame, type Page } from "./chrome";
 
 const SERVER_DIR = resolve(import.meta.dir, "..");
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -161,5 +161,114 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
     for (const bad of ["0", "-1", "21", "100", "abc", "NaN", "Infinity", "-Infinity"]) {
       expect(() => parseCpuRate(bad)).toThrow(/ATOM_CPU_RATE/);
     }
+  });
+
+  test("clickWhen retries until found, handles context reset, focuses when asked, and returns false on timeout", async () => {
+    const seen: string[] = [];
+    let calls = 0;
+    const makePage = (impl: (expr: string) => Promise<boolean>): Page => ({
+      send: async () => ({}),
+      evaluate: (async (expr: string) => {
+        seen.push(expr);
+        return impl(expr);
+      }) as Page["evaluate"],
+      go: async () => {},
+      reload: async () => {},
+      until: async () => false,
+      press: async () => false,
+      close: async () => {},
+    });
+
+    // Succeeds on third attempt after transient Execution context was destroyed.
+    const retrying = makePage(async () => {
+      calls++;
+      if (calls === 1) return false;
+      if (calls === 2) throw new Error("Execution context was destroyed.");
+      return true;
+    });
+    expect(await clickWhen(retrying, `document.querySelector(".go")`, { timeoutMs: 500, focus: true })).toBe(true);
+    expect(calls).toBe(3);
+    expect(seen[0]).toContain("el.focus(); el.click();");
+
+    // Returns false cleanly when never found before timeoutMs.
+    const missing = makePage(async () => false);
+    expect(await clickWhen(missing, `document.querySelector(".never")`, { timeoutMs: 80 })).toBe(false);
+  });
+
+  test("terminateChromeProcess escalates to SIGKILL when Chrome ignores SIGTERM, removes profile, and logs caller", async () => {
+    const profile = mkdtempSync(join(tmpdir(), "atom-chrome-sigkill-"));
+    const readyFile = join(profile, "ready");
+    const child = Bun.spawn(
+      ["bun", "-e", `import { writeFileSync } from "node:fs"; process.on("SIGTERM", () => {}); writeFileSync(${JSON.stringify(readyFile)}, "ok"); setInterval(() => {}, 1000);`],
+      { stdout: "ignore", stderr: "ignore" },
+    );
+    const waitReady = Date.now() + 3_000;
+    while (!existsSync(readyFile) && Date.now() < waitReady) await Bun.sleep(10);
+    expect(existsSync(readyFile)).toBe(true);
+    const logged: string[] = [];
+    const origError = console.error;
+    console.error = (...args: unknown[]) => logged.push(args.map(String).join(" "));
+    try {
+      const exitedEarly = await terminateChromeProcess(child, profile, "src/server/sample-chrome.test.ts:42", 120);
+      expect(exitedEarly).toBe(false);
+      expect(existsSync(profile)).toBe(false);
+      expect(logged.some(line => line.includes("SIGKILL") && line.includes("sample-chrome.test.ts:42"))).toBe(true);
+    } finally {
+      console.error = origError;
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test("typeInFrame waits for delayed text and reports focus/text diagnostics on timeout", async () => {
+    const sent: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    let frameCalls = 0;
+    const fakePage: Page = {
+      async send(method, params) {
+        sent.push({ method, params });
+        return {};
+      },
+      async evaluate<T>(): Promise<T> {
+        return { active: "IFRAME.app-frame", hasFocus: true } as T;
+      },
+      async go() {},
+      async reload() {},
+      async until() {
+        return true;
+      },
+      async press() {
+        return true;
+      },
+      async close() {},
+    };
+
+    const okFrame = await typeInFrame(
+      fakePage,
+      async <T>(expr: string) => {
+        if (expr.includes("activeElement")) return { active: "DIV.cm-content", hasFocus: false } as T;
+        frameCalls++;
+        return (frameCalls >= 3 ? "Write Typed" : "Write") as T;
+      },
+      "Typed",
+      { timeoutMs: 500 },
+    );
+    expect(okFrame.text).toBe("Write Typed");
+    expect(okFrame.polls).toBe(3);
+    expect(okFrame.elapsedMs).toBeGreaterThanOrEqual(0);
+    expect(sent[0]).toEqual({ method: "Input.insertText", params: { text: "Typed" } });
+
+    await expect(
+      typeInFrame(
+        fakePage,
+        async <T>(expr: string) => {
+          if (expr.includes("activeElement")) return { active: "BODY", hasFocus: false } as T;
+          return "Write Markdown…" as T;
+        },
+        "NeverArrives",
+        { timeoutMs: 60 },
+      ),
+    ).rejects.toThrow(/shellActive.*IFRAME\.app-frame.*shellHasFocus.*true.*frameActive.*BODY.*frameHasFocus.*false.*Write Markdown…/);
   });
 });

@@ -6,8 +6,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { SHELL_BUILD, SHELL_POLICY, shellOf } from "./shell/files";
+import { buildProgram } from "./testing/build-program";
 import { installShellGlobals } from "./testing/shell-globals";
 import { ensureCss } from "../shell/ui/css";
 import { start, type Started } from "./start";
@@ -18,7 +19,7 @@ let atom: Started;
 const get = (path: string, method = "GET") => fetch(`http://127.0.0.1:${atom.port}${path}`, { method, headers: { host: `localhost:${atom.port}` } });
 
 beforeAll(async () => {
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log);
 });
 
 afterAll(async () => {
@@ -173,6 +174,34 @@ describe("the shell (SH1, SH3, SH4)", () => {
       }
       expect([rootChunk, incrementalJs <= 96 * 1024]).toEqual([rootChunk, true]);
     }
+    // SH4: neither Atoms' nor Activity's static dependency graph pulls in `src/shell/asks-more.ts`.
+    const metaBuild = await Bun.build({
+      entrypoints: [join(import.meta.dir, "../shell/index.html")],
+      ...SHELL_BUILD,
+      metafile: true,
+    });
+    expect(metaBuild.success).toBe(true);
+    const metaInputs = metaBuild.metafile!.inputs;
+    const staticReach = (entryKey: string): Set<string> => {
+      const seen = new Set<string>();
+      const stack = [entryKey];
+      while (stack.length > 0) {
+        const cur = stack.pop()!;
+        if (seen.has(cur)) continue;
+        seen.add(cur);
+        for (const imp of metaInputs[cur]?.imports ?? []) {
+          if (imp.kind === "dynamic-import" || imp.external) continue;
+          if (!seen.has(imp.path)) stack.push(imp.path);
+        }
+      }
+      return seen;
+    };
+    const atomsKey = Object.keys(metaInputs).find(k => k.endsWith("src/shell/views/atoms.tsx"))!;
+    const activityKey = Object.keys(metaInputs).find(k => k.endsWith("src/shell/views/activity.tsx"))!;
+    const asksMoreKey = Object.keys(metaInputs).find(k => k.endsWith("src/shell/asks-more.ts"))!;
+    expect(Boolean(atomsKey && activityKey && asksMoreKey)).toBe(true);
+    expect([...staticReach(atomsKey)].includes(asksMoreKey)).toBe(false);
+    expect([...staticReach(activityKey)].includes(asksMoreKey)).toBe(false);
     // A name that is none of them is a path like any other: the page. A file asked by another method: 405.
     const none = await get("/chunk-00000000.js");
     expect([none.status, none.headers.get("content-type"), none.headers.get("cache-control")]).toEqual([200, "text/html; charset=utf-8", "no-cache"]);
@@ -180,6 +209,46 @@ describe("the shell (SH1, SH3, SH4)", () => {
     // Under a file's name, a path below it is the page too: a file is only at Atom's root.
     expect((await get(`/x/${names[0]}`)).headers.get("content-type")).toBe("text/html; charset=utf-8");
   });
+
+  test("SH4 SH21 compiled program build holds Home entry payload within 150 KiB", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "atom-shell-budget-"));
+    try {
+      const bin = join(folder, "avioos");
+      const metaPath = join(folder, "meta.json");
+      buildProgram(bin, { metafile: metaPath });
+      const meta = (await Bun.file(metaPath).json()) as {
+        outputs: Record<string, { bytes: number; inputs: Record<string, unknown>; imports: Array<{ path: string; kind: string }> }>;
+      };
+      const outputs = meta.outputs;
+      const htmlEntries = Object.entries(outputs).filter(([k]) => /^\.\/index-[a-z0-9]+\.html$/.test(k));
+      expect(htmlEntries.length).toBe(1);
+      const cssEntries = Object.entries(outputs).filter(([k, v]) => k.endsWith(".css") && v.bytes > 20 * 1024);
+      expect(cssEntries.length).toBe(1);
+      expect(cssEntries[0]![1].bytes).toBeLessThanOrEqual(32 * 1024);
+      const mainEntry = Object.entries(outputs).find(
+        ([k, v]) => k.endsWith(".js") && Object.keys(v.inputs).some(i => i.endsWith("src/shell/main.tsx")),
+      );
+      expect(mainEntry).toBeDefined();
+
+      let sent = htmlEntries[0]![1].bytes + cssEntries[0]![1].bytes;
+      const seen = new Set<string>();
+      const queue = [mainEntry![0]];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        if (seen.has(cur)) continue;
+        seen.add(cur);
+        const info = outputs[cur];
+        expect(info).toBeDefined();
+        sent += info!.bytes;
+        for (const imp of info!.imports) {
+          if (imp.kind === "import-statement" && !seen.has(imp.path)) queue.push(imp.path);
+        }
+      }
+      expect(sent).toBeLessThanOrEqual(150 * 1024);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }, 15_000);
 
   test("SH1 a file's name changes with what it holds, and is the same for the same content built in one place: what is kept for good is never stale", async () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-shell-"));

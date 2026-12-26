@@ -16,7 +16,7 @@ import { openUnpacked, SHARES, SIZES_AT_MOST, type Limits } from "./gateway/unpa
 import { openFiles } from "./registry/files/folder";
 import { archive, type TarEntry } from "./registry/files/testing";
 import type { Log } from "./serve";
-import { readSettings } from "./settings";
+import { testSettings } from "./testing/settings";
 import { start, type Started } from "./start";
 
 const log: Log = { info: () => {}, error: () => {} };
@@ -128,7 +128,7 @@ const SITE = {
 };
 
 beforeAll(async () => {
-  atom = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel) });
+  atom = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0" }), log, { askedBy: tested(() => kernel), askedOnHost: tested(() => kernel) });
   kernel = atom.kernel;
   users.root = (await kernel.byUrn("user/root"))!.id;
   users.guest = (await kernel.byUrn("user/guest"))!.id;
@@ -552,7 +552,7 @@ describe("server: the gateway serves files", () => {
 
   test("GW12 on disk: one file for an archive, no name of it a name on disk, made again when it is missing, read again when it is there", async () => {
     const folder = mkdtempSync(join(tmpdir(), "atom-gateway-"));
-    const settings = (more: Record<string, string> = {}) => readSettings({ AVIOOS_STORE: join(folder, "atom.db"), AVIOOS_KEY_FILE: join(folder, "atom.key"), AVIOOS_PORT: "0", ...more });
+    const settings = (more: Record<string, string> = {}) => testSettings({ AVIOOS_STORE: join(folder, "atom.db"), AVIOOS_KEY_FILE: join(folder, "atom.key"), AVIOOS_PORT: "0", ...more });
     let disk = await start(settings(), log, { askedBy: tested(() => disk.kernel), askedOnHost: tested(() => disk.kernel), builtinApps: [] });
     const unpacked = join(folder, "atom.db.files", "unpacked");
     try {
@@ -749,13 +749,13 @@ describe("server: the gateway serves files", () => {
 
   test("GW12 all that is unpacked is held to a limit, and no more is unpacked than can be kept", async () => {
     // The settings: at most 1,048,576 MiB, and never less than four times what one archive may unpack to, so that a quarter of it holds any one archive.
-    expect(readSettings({ AVIOOS_STORE: ":memory:" }).gatewayUnpackedLimit).toBe(1024 * 1024 * 1024);
-    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_GATEWAY_UNPACKED_LIMIT: "2048" }).gatewayUnpackedLimit).toBe(2048 * 1024 * 1024);
-    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_FILES_UNPACKED_LIMIT: "256" }).gatewayUnpackedLimit).toBe(1024 * 1024 * 1024);
-    expect(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_FILES_UNPACKED_LIMIT: "4096" }).gatewayUnpackedLimit).toBe(4 * 4096 * 1024 * 1024);
+    expect(testSettings({ AVIOOS_STORE: ":memory:" }).gatewayUnpackedLimit).toBe(1024 * 1024 * 1024);
+    expect(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_GATEWAY_UNPACKED_LIMIT: "2048" }).gatewayUnpackedLimit).toBe(2048 * 1024 * 1024);
+    expect(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_FILES_UNPACKED_LIMIT: "256" }).gatewayUnpackedLimit).toBe(1024 * 1024 * 1024);
+    expect(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_FILES_UNPACKED_LIMIT: "4096" }).gatewayUnpackedLimit).toBe(4 * 4096 * 1024 * 1024);
     const invalid = (env: Record<string, string>) => {
       try {
-        readSettings({ AVIOOS_STORE: ":memory:", ...env });
+        testSettings({ AVIOOS_STORE: ":memory:", ...env });
         return "started";
       } catch (error) {
         return (error as { code?: string }).code;
@@ -933,7 +933,7 @@ describe("server: the gateway serves files", () => {
 
     // Over HTTP: no more can be unpacked now is 429, with how long to wait, and not a fault that is logged.
     const lines: string[] = [];
-    const small = await start(readSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FILES_UNPACKED_LIMIT: "1", AVIOOS_GATEWAY_UNPACKED_LIMIT: "4" }), { info: () => {}, error: line => void lines.push(line) }, { askedBy: tested(() => small.kernel), askedOnHost: tested(() => small.kernel) });
+    const small = await start(testSettings({ AVIOOS_STORE: ":memory:", AVIOOS_PORT: "0", AVIOOS_FILES_UNPACKED_LIMIT: "1", AVIOOS_GATEWAY_UNPACKED_LIMIT: "4" }), { info: () => {}, error: line => void lines.push(line) }, { askedBy: tested(() => small.kernel), askedOnHost: tested(() => small.kernel) });
     try {
       users.smallRoot = (await small.kernel.byUrn("user/root"))!.id;
       // Five scopes, each with an archive that unpacks to a little less than a quarter of the limit.

@@ -19,6 +19,7 @@ import {
   syncChosenFromCache,
 } from "../atoms-store";
 import { setShownHidden } from "../frame-host";
+import { shouldHideDrawnFrame } from "../opening-owner";
 import { isFolder } from "../kinds";
 import { closeOpened } from "../opening";
 import { atomsView } from "../prefs";
@@ -167,9 +168,9 @@ export function Atoms() {
   // UX11: hide the drawn frame (without ending it) while Atoms shows Loading for a slow navigation.
   useLayoutEffect(() => {
     if (!seeking.value) return;
-    setShownHidden(true);
+    setShownHidden(shouldHideDrawnFrame(contentState.value, true));
     return () => {
-      if (contentState.value.kind !== "waiting") setShownHidden(false);
+      setShownHidden(shouldHideDrawnFrame(contentState.value, false));
     };
   }, [seeking.value]);
 
