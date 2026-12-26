@@ -1380,7 +1380,7 @@ describe("opening-owner exhaustive order check", () => {
       expect(sim.state.current?.atomId).toBe(A);
     }
 
-    // Must 2 (#926): explicit-mode started while not showing content / chosenAtomId === null
+    // Must 2: explicit-mode started while not showing content / chosenAtomId === null
     // is stopped by isEmbeddedStale in both onWaitTimerFired and onAppsAnswered (never asks consent over Home).
     {
       const sim = makeSim([{ type: "sign-in" }, { type: "set-view", showingContent: false }, { type: "choose-atom", atomId: null }]);
@@ -1391,6 +1391,21 @@ describe("opening-owner exhaustive order check", () => {
       const afterApps = reduceOpening(afterWait.state, { type: "apps-answered", seq, appId: APP1 });
       expect(afterApps.state.current).toBe(null);
       expect(afterApps.effects.some(e => e.type === "start-open")).toBe(false);
+    }
+
+    // SH13: Don't allow with abandonDrawn closes the drawn frame immediately and shows the unconsented notice for that file.
+    {
+      const sim = makeSim([{ type: "sign-in" }, { type: "set-view", showingContent: true }, { type: "choose-atom", atomId: A }]);
+      step(sim, { type: "request-walk", atomId: A, immediate: true });
+      const seq = sim.state.current!.seq;
+      step(sim, { type: "apps-answered", seq, appId: APP1 });
+      step(sim, { type: "open-answered", seq, outcome: { kind: "opened", frame: "f-aborted", appId: APP1, mode: "read" } });
+      expect(sim.state.drawn?.frame).toBe("f-aborted");
+      step(sim, { type: "request-open-in", atomId: A, appId: APP1, mode: "edit" });
+      const effs = step(sim, { type: "refuse", abandonDrawn: true });
+      expect(sim.state.drawn).toBe(null);
+      expect(sim.state.pane).toEqual({ kind: "unconsented", atomId: A, appId: APP1 });
+      expect(effs.some(e => e.type === "end-frame" && e.frame === "f-aborted" && e.reason === "closed")).toBe(true);
     }
   });
 });

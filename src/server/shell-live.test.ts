@@ -2953,7 +2953,6 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
       await p.go(`${origin}/atoms/${folder}`);
       await waitFor(() => p.evaluate<boolean>(`window.__releaseFirst !== null`), Boolean, 5000, "first load held");
-      // Should 6: notice lands AFTER the first load's response has already been fetched (while the promise is still held open).
       await adminAsk("POST", "/api/v1/atoms", {
         parent_id: folder,
         doc: { name: "000-during-first.md", type: "atom.file.markdown", text: "new\n" },
@@ -3004,11 +3003,22 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
       await p.go(`${origin}/atoms/${user.dir}`);
       await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${folderY}"]'))`), Boolean, 5000, "SeekY visible in tree");
 
+      // Navigate into X via SPA (click + Enter), Back to user dir (creates a real SPA history entry for X), THEN install the fetch gate.
+      await clickWhen(p, `document.querySelector('[data-tree-id="${folderX}"]')`);
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${folderX}"]'))`), Boolean, 5000, "SeekX visible");
+      await p.evaluate(`document.querySelector('[data-tree-id="${folderX}"]').focus();`);
+      await p.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" });
+      await p.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${folderX}"`), Boolean, 5000, "navigated into SeekX");
+      await p.evaluate(`history.back()`);
+      await waitFor(() => p.evaluate<boolean>(`location.pathname === "/atoms/${user.dir}" || location.pathname === "/atoms"`), Boolean, 5000, "returned to user dir");
+      await waitFor(() => p.evaluate<boolean>(`Boolean(document.querySelector('[data-tree-id="${folderY}"]'))`), Boolean, 5000, "SeekY visible after Back");
+
       await p.evaluate(`(() => {
         window.__releaseY = null;
         window.__releaseX = null;
+        window.__holdX = false;
         window.__yHits = 0;
-        window.__xHits = 0;
         const orig = window.fetch.bind(window);
         window.fetch = async (input, init) => {
           const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -3017,12 +3027,11 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
             await new Promise(resolve => { window.__releaseY = resolve; });
             return res;
           }
-          if (url.includes(${JSON.stringify(`/api/v1/atoms/${folderX}`)})) {
-            if (!url.includes("/children") && ++window.__xHits === 1) {
-              const res = await orig(input, init);
-              await new Promise(resolve => { window.__releaseX = resolve; });
-              return res;
-            }
+          if (window.__holdX && url.includes(${JSON.stringify(`/api/v1/atoms/${folderX}`)}) && !url.includes("/children")) {
+            window.__holdX = false;
+            const res = await orig(input, init);
+            await new Promise(resolve => { window.__releaseX = resolve; });
+            return res;
           }
           return orig(input, init);
         };
@@ -3030,13 +3039,13 @@ describe("live updates in the shell (LV6, LV7, LV8)", () => {
 
       // Expand Y (first load held), create a file inside Y while held.
       await clickWhen(p, `document.querySelector('[data-tree-id="${folderY}"] .tree-toggle, [data-tree-id="${folderY}"]')`);
-      await waitFor(() => p.evaluate<boolean>(`window.__releaseY !== null`), Boolean, 5000, "Y load held");
+      await waitFor(() => p.evaluate<boolean>(`typeof window.__releaseY === "function"`), Boolean, 5000, "Y load held");
       await adminAsk("POST", "/api/v1/atoms", { parent_id: folderY, doc: { name: "y-during-seek.md", type: "atom.file.markdown", text: "new\n" } });
       await Bun.sleep(250); // timer-wait: allow live notice for Y to arrive while Y load is held
 
-      // Navigate to X (slow read keeps seeking true), release Y while seeking, then release X.
-      await clickWhen(p, `document.querySelector('[data-tree-id="${folderX}"]')`);
-      await waitFor(() => p.evaluate<boolean>(`window.__releaseX !== null`), Boolean, 5000, "X read held (seeking)");
+      // history.forward() to X (held X read keeps seeking true), release Y while seeking, then release X.
+      await p.evaluate(`window.__holdX = true; history.forward();`);
+      await waitFor(() => p.evaluate<boolean>(`typeof window.__releaseX === "function"`), Boolean, 5000, "X read held during history.forward (seeking)");
       await p.evaluate(`window.__releaseY(); window.__releaseY = null;`);
       await Bun.sleep(100); // timer-wait: let Y settle while seeking is still true
       await p.evaluate(`window.__releaseX(); window.__releaseX = null;`);

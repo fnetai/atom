@@ -1,5 +1,5 @@
-- When closing the page during a view or sort-order change, pending preference updates are combined and sent immediately so the newest choice is kept.
-- Live updates that arrive while a folder is still loading or while moving between folders are kept and applied once the folder is shown.
-- On a refused permission prompt after a timed-out consent request, the shell releases the timed-out frame so a late server response cannot leave an unwanted consent behind.
-- Opening a file with another app from the row menu now shows the waiting indicator while the app loads, and a failed open refreshes the available apps so a second press uses fresh state.
-- When shutdown times out on an active request, the server logs only the HTTP method and route pattern (or a fixed category word), capped at 20 entries.
+- If you change the view or the order in Atoms and close or reload the page at once, avioos now remembers your choice.
+- Files added to a folder while it is still loading, or while you move to another folder, now appear by themselves.
+- "Open with" now shows Loading… while the app opens. If an app can no longer be opened, avioos looks again for one that can.
+- Allowing an app no longer gets stuck when the connection hangs: after ten seconds avioos goes on, and asks again if it has to.
+- For those who run avioos: if it has to stop while requests are still running, the log says how many and what kind, without addresses or keys.

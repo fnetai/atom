@@ -87,14 +87,6 @@ const abortedKeepFrames = new Map<string, Set<string>>();
 const appsByType = new Map<string, App[]>();
 const appsByTypeInFlight = new Map<string, Promise<App[]>>();
 
-/** SH13: on refusal, sends `leave` only for frames of `appId` whose `keep` ended by the 10 s abort. */
-export function abandonAbortedKeeps(appId: string): void {
-  const frames = abortedKeepFrames.get(appId);
-  if (frames === undefined) return;
-  abortedKeepFrames.delete(appId);
-  for (const frame of frames) leaveFrame(frame);
-}
-
 function runHook(call: (hooks: OpeningStoreHooks) => void, still?: () => boolean): void {
   if (storeHooks !== null) {
     if (still === undefined || still()) call(storeHooks);
@@ -121,9 +113,9 @@ export function clearAppsTypeCache(): void { appsByType.clear(); appsByTypeInFli
 function keepConsent(appId: string, frame: string): Promise<void> {
   // SH13: each frame's keep runs immediately and owns a 10 s abort so a hung keep never stalls follow-up opens forever.
   const controller = new AbortController();
-  let timedOut = false;
+  let unknownOutcome = false;
   const timer = setTimeout(() => {
-    timedOut = true;
+    unknownOutcome = true;
     controller.abort();
   }, KEEP_ABORT_MS);
   const entry: PendingKeep = { frame, controller, promise: Promise.resolve() };
@@ -131,10 +123,17 @@ function keepConsent(appId: string, frame: string): Promise<void> {
   if (set === undefined) pendingKeeps.set(appId, (set = new Set()));
   set.add(entry);
   entry.promise = api("/api/v1/apps/keep", { method: "POST", body: { frame }, signal: controller.signal })
-    .then(() => undefined, () => undefined)
+    .then(
+      res => {
+        if (!res.ok && (res.status === 0 || res.status >= 500)) unknownOutcome = true;
+      },
+      () => {
+        unknownOutcome = true;
+      },
+    )
     .finally(() => {
       clearTimeout(timer);
-      if (timedOut && me.value !== null) {
+      if (unknownOutcome && me.value !== null) {
         let aborted = abortedKeepFrames.get(appId);
         if (aborted === undefined) abortedKeepFrames.set(appId, (aborted = new Set()));
         aborted.add(frame);
@@ -437,12 +436,20 @@ function startOwner(ev: OpeningEvent, kind: NonNullable<typeof ownerState.curren
 export const setOpeningView = (showingContent: boolean) => dispatch({ type: "set-view", showingContent });
 export const chooseOpeningAtom = (atomId: string | null) => dispatch({ type: "choose-atom", atomId });
 export const notifyOpeningFrameInteracted = () => dispatch({ type: "frame-interacted" });
-export const refuseOpening = () => {
+export const refuseOpening = (appId?: string) => {
   const asked = reopenAskedAtom;
   const askedStill = reopenAskedStill;
   reopenAskedAtom = null;
   reopenAskedStill = undefined;
-  dispatch({ type: "refuse" });
+  const frames = appId !== undefined ? abortedKeepFrames.get(appId) : undefined;
+  if (appId !== undefined && frames !== undefined) abortedKeepFrames.delete(appId);
+  const drawnFrame = ownerState.drawn?.frame;
+  const abandonDrawn = drawnFrame !== undefined && frames?.has(drawnFrame) === true;
+  if (abandonDrawn && frames !== undefined) frames.delete(drawnFrame);
+  dispatch({ type: "refuse", ...(abandonDrawn ? { abandonDrawn: true } : {}) });
+  if (frames !== undefined) {
+    for (const frame of frames) leaveFrame(frame);
+  }
   if (asked !== null) {
     runHook(h => h.onClearStepApp(), askedStill);
     const notDrawn = ownerState.drawn === null || ownerState.drawn.atomId !== asked.id;

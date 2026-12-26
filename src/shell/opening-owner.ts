@@ -94,7 +94,7 @@ export type OpeningEvent =
   | { type: "wait-timer-fired"; seq: number }
   | { type: "apps-answered"; seq: number; appId: string | null }
   | { type: "open-answered"; seq: number; outcome: OpenOutcome }
-  | { type: "refuse" }
+  | { type: "refuse"; abandonDrawn?: boolean }
   | { type: "cancel" }
   | { type: "close-opened" }
   | { type: "drawn-closed" };
@@ -754,12 +754,19 @@ function onOpenAnswered(ctx: Context, event: Extract<OpeningEvent, { type: "open
   emitSettled(ctx, active, settledOutcome, message);
 }
 
-function onRefuse(ctx: Context): void {
+function onRefuse(ctx: Context, event: Extract<OpeningEvent, { type: "refuse" }>): void {
   const active = ctx.state.current;
   ctx.state.standingAskAtomId = null;
   if (active !== null && active.kind === "open-in") {
     ctx.state.seq++;
     clearCurrent(ctx);
+  }
+  if (event.abandonDrawn === true && ctx.state.drawn !== null) {
+    const { atomId, appId } = ctx.state.drawn;
+    closeDrawn(ctx, "closed");
+    ctx.state.heldWalk = null;
+    setPane(ctx, { kind: "unconsented", atomId, appId });
+    return;
   }
   replayHeldWalk(ctx, true);
   if (ctx.state.current === null) {
@@ -874,7 +881,7 @@ export function reduceOpening(prev: OpeningState, event: OpeningEvent): { state:
       onOpenAnswered(ctx, event);
       break;
     case "refuse":
-      onRefuse(ctx);
+      onRefuse(ctx, event);
       break;
     case "cancel":
       onCancel(ctx);
