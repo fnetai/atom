@@ -4,8 +4,8 @@
 import { addressOf, syncDocumentTitle, _nav, type Step, type View } from "./address";
 import { api } from "./api";
 import { activeAsk, activeAskGone, asksList, loadAsks } from "./asks";
-import { clearAskDraftsForRun, fetchAskById } from "./asks-more";
 import { firstLevel, levels, mineOnly } from "./first-level";
+import { chunkFailureMessage, classifyChunkFailure } from "./stale-build";
 import { isFolder, isProtectedFolder } from "./kinds";
 import { focusViewTitle } from "./live";
 import { atomsWide } from "./ui/layout";
@@ -46,11 +46,37 @@ export async function wayTo(id: string, passive = false): Promise<AtomSeen[] | n
 }
 
 /** AS5, AS13, AS14: deep link to `/waiting/<id>` past page 1 (or cold open). */
-export async function showWaitingDetail(id: string, now: number, who: string | null, first: boolean, finish: (skipFocus: boolean) => void): Promise<void> {
+export async function showWaitingDetail(
+  id: string,
+  now: number,
+  who: string | null,
+  first: boolean,
+  finish: (skipFocus: boolean) => void,
+  opts?: {
+    loader?: () => Promise<typeof import("./asks-more")>;
+    classify?: typeof classifyChunkFailure;
+  },
+): Promise<void> {
   activeAsk.value = null;
   activeAskGone.value = false;
   seeking.value = true;
-  const found = await fetchAskById(id);
+  let asksMore: typeof import("./asks-more");
+  try {
+    asksMore = await (opts?.loader ? opts.loader() : import("./asks-more"));
+  } catch {
+    if (!_nav.isCurrent(now) || me.value === null || me.value.id !== who) return;
+    _nav.clearPendingFocus();
+    seeking.value = false;
+    const kind = await (opts?.classify ? opts.classify() : classifyChunkFailure());
+    if (!_nav.isCurrent(now) || me.value === null || me.value.id !== who) return;
+    if (kind !== "signed_out") {
+      notice.value = { text: kind === "updated" ? chunkFailureMessage(kind) : said("network.failed"), tone: "failure" };
+    }
+    finish(first);
+    return;
+  }
+  if (!_nav.isCurrent(now) || me.value === null || me.value.id !== who) return;
+  const found = await asksMore.fetchAskById(id);
   if (!_nav.isCurrent(now) || me.value === null || me.value.id !== who) return;
   _nav.clearPendingFocus();
   seeking.value = false;
@@ -62,7 +88,7 @@ export async function showWaitingDetail(id: string, now: number, who: string | n
   }
   if (found === null) {
     // AS14, SC2: stale deep link replaces URL with `/waiting`, clears any draft, and shows one calm info banner.
-    clearAskDraftsForRun(id);
+    asksMore.clearAskDraftsForRun(id);
     const pos = _nav.position();
     history.replaceState({ pos }, "", "/waiting");
     const step = _nav.syncCurrent();

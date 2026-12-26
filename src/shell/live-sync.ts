@@ -6,7 +6,6 @@ import { addressOf, replacePath, syncDocumentTitle } from "./address";
 import { stepUpFromGone, wayTo } from "./address-routes";
 import { api } from "./api";
 import { asksList } from "./asks";
-import { refreshAsksPassive } from "./asks-more";
 import { firstLevel, levels, mineOnly } from "./first-level";
 import { focusViewTitle, onLiveNotice, onLiveReconnect, sameAtom, scheduleRefresh, type LiveNotice } from "./live";
 import { apps, asking, deletedWhileEditing, me, notice, opened, place, syncSpareWithAppsIfLoaded, way, type App, type AtomSeen } from "./state";
@@ -130,6 +129,24 @@ export function refreshWay(who: string): void {
 let withApps: typeof import("./live-sync-apps") | null = null;
 const apps_ = () => import("./live-sync-apps").then(module => (withApps = module));
 
+/** SH4: lazily loads `asks-more.ts` for passive asks refreshes; stays quiet on chunk errors or user switch/sign-out. */
+export function refreshAsksPassiveLazy(
+  who: string,
+  loader: () => Promise<Pick<typeof import("./asks-more"), "refreshAsksPassive">> = () => import("./asks-more"),
+): Promise<void> {
+  return loader().then(
+    m => {
+      if (me.value?.id !== who) return;
+      return m.refreshAsksPassive(who);
+    },
+    () => undefined,
+  );
+}
+
+function scheduleAsksRefresh(who: string): void {
+  scheduleRefresh("asks", () => refreshAsksPassiveLazy(who));
+}
+
 function handleNotice(ev: LiveNotice): void {
   const who = me.value?.id;
   if (!who) return;
@@ -137,7 +154,7 @@ function handleNotice(ev: LiveNotice): void {
   const atomsHit = (id: string | undefined) => id !== undefined && (reset || (ev.atoms?.includes(id) ?? false));
 
   if ((reset || ev.asks) && (place.value !== "home" || asksList.value !== null)) {
-    scheduleRefresh("asks", () => refreshAsksPassive(who));
+    scheduleAsksRefresh(who);
   }
 
   if (reset || ev.apps) {
@@ -171,7 +188,7 @@ export function startLiveSync(): void {
   unsubReconnect = onLiveReconnect(reconnect => {
     if (!reconnect) return;
     const who = me.value?.id;
-    if (who && (place.value !== "home" || asksList.value !== null)) scheduleRefresh("asks", () => refreshAsksPassive(who));
+    if (who && (place.value !== "home" || asksList.value !== null)) scheduleAsksRefresh(who);
   });
 }
 

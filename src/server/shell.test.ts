@@ -173,6 +173,34 @@ describe("the shell (SH1, SH3, SH4)", () => {
       }
       expect([rootChunk, incrementalJs <= 96 * 1024]).toEqual([rootChunk, true]);
     }
+    // SH4: neither Atoms' nor Activity's static dependency graph pulls in `src/shell/asks-more.ts`.
+    const metaBuild = await Bun.build({
+      entrypoints: [join(import.meta.dir, "../shell/index.html")],
+      ...SHELL_BUILD,
+      metafile: true,
+    });
+    expect(metaBuild.success).toBe(true);
+    const metaInputs = metaBuild.metafile!.inputs;
+    const staticReach = (entryKey: string): Set<string> => {
+      const seen = new Set<string>();
+      const stack = [entryKey];
+      while (stack.length > 0) {
+        const cur = stack.pop()!;
+        if (seen.has(cur)) continue;
+        seen.add(cur);
+        for (const imp of metaInputs[cur]?.imports ?? []) {
+          if (imp.kind === "dynamic-import" || imp.external) continue;
+          if (!seen.has(imp.path)) stack.push(imp.path);
+        }
+      }
+      return seen;
+    };
+    const atomsKey = Object.keys(metaInputs).find(k => k.endsWith("src/shell/views/atoms.tsx"))!;
+    const activityKey = Object.keys(metaInputs).find(k => k.endsWith("src/shell/views/activity.tsx"))!;
+    const asksMoreKey = Object.keys(metaInputs).find(k => k.endsWith("src/shell/asks-more.ts"))!;
+    expect(Boolean(atomsKey && activityKey && asksMoreKey)).toBe(true);
+    expect([...staticReach(atomsKey)].includes(asksMoreKey)).toBe(false);
+    expect([...staticReach(activityKey)].includes(asksMoreKey)).toBe(false);
     // A name that is none of them is a path like any other: the page. A file asked by another method: 405.
     const none = await get("/chunk-00000000.js");
     expect([none.status, none.headers.get("content-type"), none.headers.get("cache-control")]).toEqual([200, "text/html; charset=utf-8", "no-cache"]);
