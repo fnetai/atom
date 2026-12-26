@@ -364,10 +364,21 @@ async function walkPath(client: ProfileClient, rawPath: string): Promise<Atom> {
     const wanted = segments[i]!;
     let after: string | null = null;
     let found: Atom | null = null;
+    let isPlaceList = false;
+    const placeMatches: Atom[] = [];
     for (;;) {
       const basePath: string = i === 0 ? "/api/v1/roots" : `/api/v1/atoms/${seg(current!.id)}/children`;
       const query: string = after === null ? `${basePath}?limit=100` : `${basePath}?limit=100&after=${seg(after)}`;
       const page: Page = await client.json<Page>({ path: query });
+      if (i === 0 && (isPlaceList || page.atoms.some(a => (a as Atom & { place?: boolean }).place === true))) {
+        isPlaceList = true;
+        for (const a of page.atoms) {
+          if (a.name === wanted) placeMatches.push(a);
+        }
+        if (page.next === null) break;
+        after = page.next;
+        continue;
+      }
       const match = page.atoms.find(a => a.name === wanted);
       if (match !== undefined) {
         found = match;
@@ -375,6 +386,12 @@ async function walkPath(client: ProfileClient, rawPath: string): Promise<Atom> {
       }
       if (page.next === null) break;
       after = page.next;
+    }
+    if (isPlaceList) {
+      if (placeMatches.length > 1) {
+        throw new CliError("input.invalid", "ambiguous root path; address by id", { exitCode: EXIT_FAIL });
+      }
+      found = placeMatches[0] ?? null;
     }
     if (found === null) throw new CliError("atom.not_found", rawPath, { exitCode: EXIT_FAIL });
     current = found;
@@ -392,7 +409,8 @@ async function resolveAtomArg(client: ProfileClient, arg: string): Promise<Atom>
     // Fall back to matching a root atom by name.
     try {
       return await walkPath(client, arg);
-    } catch {
+    } catch (error) {
+      if (error instanceof CliError && error.code === "input.invalid") throw error;
       // Throw original 404 below.
     }
   }
