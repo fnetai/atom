@@ -416,6 +416,7 @@ export function AtomsList() {
         label="Width of About"
         controlsId="atoms-info-pane"
         class="atoms-body-split"
+        print
         pane={infoOpenNow ? <AtomsInfoPanel /> : null}
       >
         {listPaneEl}

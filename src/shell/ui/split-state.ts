@@ -11,8 +11,17 @@ interface StorageLike {
   removeItem(key: string): void;
 }
 
+interface EventTargetLike {
+  addEventListener(type: string, listener: () => void): void;
+  removeEventListener(type: string, listener: () => void): void;
+}
+
 function getStorage(): StorageLike | undefined {
   return (globalThis as { localStorage?: StorageLike }).localStorage;
+}
+
+function getWindow(): EventTargetLike | undefined {
+  return (globalThis as { window?: EventTargetLike }).window;
 }
 
 export function clamp(n: number, min: number, max: number): number {
@@ -83,16 +92,25 @@ export interface DebouncedWriter {
   cancel(): void;
 }
 
-/** Coalesces rapid width writes (keyboard nudges, resets) and flushes cleanly on unmount. */
+/** Coalesces rapid width writes (keyboard nudges, resets) and flushes cleanly on unmount or pagehide. */
 export function createDebouncedWriter(name: string, delayMs = 300): DebouncedWriter {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let hasPending = false;
   let pending: number | null = null;
+  let listeningPageHide = false;
+  const detachPageHide = () => {
+    const win = getWindow();
+    if (listeningPageHide && win !== undefined) {
+      win.removeEventListener("pagehide", flush);
+      listeningPageHide = false;
+    }
+  };
   const flush = () => {
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
     }
+    detachPageHide();
     if (!hasPending) return;
     const value = pending;
     hasPending = false;
@@ -103,6 +121,11 @@ export function createDebouncedWriter(name: string, delayMs = 300): DebouncedWri
     schedule(rem: number | null) {
       pending = rem;
       hasPending = true;
+      const win = getWindow();
+      if (!listeningPageHide && win !== undefined) {
+        win.addEventListener("pagehide", flush);
+        listeningPageHide = true;
+      }
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(flush, delayMs);
     },
@@ -112,6 +135,7 @@ export function createDebouncedWriter(name: string, delayMs = 300): DebouncedWri
         clearTimeout(timer);
         timer = null;
       }
+      detachPageHide();
       hasPending = false;
       pending = null;
     },

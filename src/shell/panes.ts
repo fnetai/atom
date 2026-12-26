@@ -90,3 +90,18 @@ export function scrollKeys(): () => void {
   window.addEventListener("keydown", onKey);
   return () => window.removeEventListener("keydown", onKey);
 }
+
+const layoutListeners = new Set<() => void>();
+
+/** Notifies listeners (e.g. embedded frame host) that a side pane moved or changed width. */
+export function notifyPanesChanged(): void {
+  for (const fn of layoutListeners) fn();
+}
+
+/** Subscribes to pane layout changes; returns an unsubscribe function. */
+export function onPanesChanged(fn: () => void): () => void {
+  layoutListeners.add(fn);
+  return () => {
+    layoutListeners.delete(fn);
+  };
+}

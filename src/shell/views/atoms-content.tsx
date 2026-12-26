@@ -356,6 +356,7 @@ export function AtomsOpenSurface() {
           restMin="var(--content-min)"
           label="Width of About"
           controlsId="atoms-info-pane"
+          print
           pane={isInfoPanelOpen() ? <AtomsInfoPanel hideOpen /> : null}
         >
           {contentEl}

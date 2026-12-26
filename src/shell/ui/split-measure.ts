@@ -1,7 +1,36 @@
-// Shared CSS-length resolution, width bounds calculation, and ARIA synchronization for Split dividers.
-// Used by both eager `split.tsx` and lazy `split-drag.ts` so limits and ARIA stay defined in one place.
+// Shared CSS-length resolution, width bounds, drag state, and ARIA synchronization for Split dividers.
+// Used by both eager `split.tsx` and lazy `split-drag.ts` so limits, drag lock, and ARIA live in one place.
 
 import { clamp, type SplitLimits } from "./split-state";
+
+const activeDragOwners = new Set<symbol>();
+
+export function acquireBodyDrag(owner: symbol): void {
+  activeDragOwners.add(owner);
+  document.body?.classList.add("split-dragging");
+}
+
+export function releaseBodyDrag(owner: symbol): void {
+  activeDragOwners.delete(owner);
+  if (activeDragOwners.size === 0) {
+    document.body?.classList.remove("split-dragging");
+  }
+}
+
+export function restoreFocusAfterDrag(prevFocus: HTMLElement | null | undefined, handleEl: HTMLElement): void {
+  if (document.activeElement !== handleEl) return;
+  if (
+    prevFocus !== null &&
+    prevFocus !== undefined &&
+    prevFocus.isConnected &&
+    prevFocus !== document.body &&
+    prevFocus !== document.documentElement
+  ) {
+    prevFocus.focus({ preventScroll: true });
+  } else {
+    handleEl.blur();
+  }
+}
 
 export function rootFontSizePx(): number {
   const size = parseFloat(getComputedStyle(document.documentElement).fontSize);
@@ -33,12 +62,11 @@ export function measureLimits(opts: {
   containerEl: HTMLElement;
   min: string;
   restMin?: string;
-  max?: string;
 }): SplitLimits {
   const rootPx = rootFontSizePx();
   const minPx = resolveCssLengthPx(opts.min, opts.containerEl);
   const containerWidth = opts.containerEl.getBoundingClientRect().width;
-  let maxPx = opts.max !== undefined ? resolveCssLengthPx(opts.max, opts.containerEl) : containerWidth;
+  let maxPx = containerWidth;
   if (opts.restMin !== undefined) {
     const restMinPx = resolveCssLengthPx(opts.restMin, opts.containerEl);
     maxPx = Math.min(maxPx, containerWidth - restMinPx);
@@ -47,7 +75,7 @@ export function measureLimits(opts: {
   return { minPx, maxPx, rootPx };
 }
 
-/** Updates separator ARIA values in whole CSS pixels (called on mount/focus/drag end, never per frame). */
+/** Updates separator ARIA values in whole CSS pixels (called on mount/focus/resize/drag end, never per frame). */
 export function syncHandleAria(handleEl: HTMLElement, paneEl: HTMLElement, limits: SplitLimits, overridePx?: number): void {
   const curPx = overridePx !== undefined ? overridePx : paneEl.getBoundingClientRect().width;
   const now = Math.round(clamp(curPx, limits.minPx, limits.maxPx));
@@ -57,4 +85,6 @@ export function syncHandleAria(handleEl: HTMLElement, paneEl: HTMLElement, limit
   handleEl.setAttribute("aria-valuemax", String(max));
   handleEl.setAttribute("aria-valuenow", String(now));
   handleEl.setAttribute("aria-valuetext", `${now} pixels`);
+  if (max <= min) handleEl.setAttribute("aria-disabled", "true");
+  else handleEl.removeAttribute("aria-disabled");
 }

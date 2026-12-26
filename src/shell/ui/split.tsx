@@ -1,10 +1,18 @@
-// UX1, UX4, UX20: shared Split pane wrapper and accessible vertical divider.
+// UX1, UX4, UX23: shared Split pane wrapper and accessible vertical divider.
 // Drag/keyboard/auto-fit/storage logic lives in lazy `split-drag.ts` (loaded on interaction).
+// A complete press-and-release before `split-drag.ts` arrives ends cleanly without resizing.
 
 import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { notifyPanesChanged } from "../panes";
 import type { DragController } from "./split-drag";
-import { measureLimits, syncHandleAria } from "./split-measure";
+import {
+  acquireBodyDrag,
+  measureLimits,
+  releaseBodyDrag,
+  restoreFocusAfterDrag,
+  syncHandleAria,
+} from "./split-measure";
 import { readPaneWidth, type DebouncedWriter } from "./split-state";
 
 export { readPaneWidth };
@@ -41,8 +49,6 @@ export interface SplitHandleProps {
   min: string;
   /** Minimum width reserved for the remaining sibling area (e.g. `var(--content-min)`). */
   restMin?: string;
-  /** Optional maximum width CSS expression for the pane itself. */
-  max?: string;
   /** Accessible separator name (e.g. `"Width of the folders"`). */
   label: string;
   /** ID of the pane element controlled by this separator. */
@@ -55,9 +61,11 @@ export interface SplitHandleProps {
   measureSelector?: string;
   /** Optional name text selector inside each measured row. */
   nameSelector?: string;
-  /** Roving tabIndex override (Columns keeps one tab stop across dividers). */
+  /** Optional extra trailing room (in px) reserved beyond a row's measured chrome during auto-fit. */
+  measureExtra?: (row: HTMLElement, rootPx: number) => number;
+  /** Roving tabIndex override. */
   tabIndex?: number;
-  /** Optional callback when handle receives focus (e.g. Columns roving focus). */
+  /** Optional callback when handle receives focus. */
   onFocus?: () => void;
 }
 
@@ -68,13 +76,13 @@ export function SplitHandle({
   own,
   min,
   restMin,
-  max,
   label,
   controlsId,
   paneRef,
   containerRef,
   measureSelector,
   nameSelector,
+  measureExtra,
   tabIndex = 0,
   onFocus,
 }: SplitHandleProps) {
@@ -91,13 +99,24 @@ export function SplitHandle({
     const paneEl = paneRef.current;
     const containerEl = containerRef.current;
     if (handleEl === null || paneEl === null || containerEl === null) return;
-    const limits = measureLimits({ containerEl, min, restMin, max });
+    const limits = measureLimits({ containerEl, min, restMin });
     syncHandleAria(handleEl, paneEl, limits);
   };
 
   useLayoutEffect(() => {
-    unmountedRef.current = false;
     syncAriaOnce();
+  }, [name, min, restMin]);
+
+  useEffect(() => {
+    const containerEl = containerRef.current;
+    if (containerEl === null || typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver(() => syncAriaOnce());
+    obs.observe(containerEl);
+    return () => obs.disconnect();
+  }, [name, min, restMin]);
+
+  useLayoutEffect(() => {
+    unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
       const pending = pendingRef.current;
@@ -105,6 +124,8 @@ export function SplitHandle({
         pending.ended = true;
         pending.detach();
         pendingRef.current = null;
+        handleRef.current?.classList.remove("dragging");
+        releaseBodyDrag(ownerRef.current);
         try {
           const el = handleRef.current;
           if (el?.hasPointerCapture?.(pending.pointerId)) el.releasePointerCapture(pending.pointerId);
@@ -145,8 +166,16 @@ export function SplitHandle({
     const containerEl = containerRef.current;
     if (handleEl === null || paneEl === null || containerEl === null) return;
 
+    const limits = measureLimits({ containerEl, min, restMin });
+    if (Math.round(limits.maxPx) <= Math.round(limits.minPx)) {
+      syncHandleAria(handleEl, paneEl, limits);
+      return;
+    }
+
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     ev.preventDefault();
+    acquireBodyDrag(ownerRef.current);
+    handleEl.classList.add("dragging");
     handleEl.focus({ preventScroll: true });
     try {
       handleEl.setPointerCapture?.(ev.pointerId);
@@ -162,12 +191,12 @@ export function SplitHandle({
       pending.ended = true;
       pending.detach();
       if (pendingRef.current === pending) pendingRef.current = null;
+      handleEl.classList.remove("dragging");
+      releaseBodyDrag(ownerRef.current);
       try {
         if (handleEl.hasPointerCapture?.(pending.pointerId)) handleEl.releasePointerCapture(pending.pointerId);
       } catch {}
-      if (pending.prevFocus !== null && pending.prevFocus.isConnected && document.activeElement === handleEl) {
-        pending.prevFocus.focus({ preventScroll: true });
-      }
+      restoreFocusAfterDrag(pending.prevFocus, handleEl);
     };
     const onUp = (ue: PointerEvent) => {
       if (ue.pointerId === pending.pointerId) cancelPending();
@@ -209,10 +238,12 @@ export function SplitHandle({
         pending.detach();
         pendingRef.current = null;
         if (!handleEl.isConnected || !paneEl.isConnected || !containerEl.isConnected) {
+          handleEl.classList.remove("dragging");
+          releaseBodyDrag(ownerRef.current);
           try {
             if (handleEl.hasPointerCapture?.(pending.pointerId)) handleEl.releasePointerCapture(pending.pointerId);
           } catch {}
-          mod.restoreFocusAfterDrag(pending.prevFocus, handleEl);
+          restoreFocusAfterDrag(pending.prevFocus, handleEl);
           return;
         }
         activeDragRef.current = mod.beginPointerDrag({
@@ -227,7 +258,6 @@ export function SplitHandle({
           prevFocus: pending.prevFocus,
           min,
           restMin,
-          max,
           onCommitRem: rem => commitPersistNow(mod, rem),
           onDone: () => {
             activeDragRef.current = null;
@@ -241,6 +271,7 @@ export function SplitHandle({
   };
 
   const runAutoFit = () => {
+    if (pendingRef.current !== null || activeDragRef.current !== null) return;
     const handleEl = handleRef.current;
     const paneEl = paneRef.current;
     const containerEl = containerRef.current;
@@ -248,6 +279,7 @@ export function SplitHandle({
     void loadSplitDrag().then(
       mod => {
         if (unmountedRef.current || !handleEl.isConnected || !paneEl.isConnected || !containerEl.isConnected) return;
+        if (pendingRef.current !== null || activeDragRef.current !== null) return;
         mod.autoFitSplit({
           handleEl,
           paneEl,
@@ -255,9 +287,9 @@ export function SplitHandle({
           own,
           min,
           restMin,
-          max,
           measureSelector,
           nameSelector,
+          measureExtra,
           hasStoredWidth: hasStoredRef.current,
           onScheduleRem: rem => schedulePersist(mod, rem),
         });
@@ -271,6 +303,11 @@ export function SplitHandle({
     if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight" && ev.key !== "Home" && ev.key !== "End" && ev.key !== "Enter") {
       return;
     }
+    if (pendingRef.current !== null || activeDragRef.current !== null) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      return;
+    }
     const handleEl = handleRef.current;
     const paneEl = paneRef.current;
     const containerEl = containerRef.current;
@@ -281,6 +318,7 @@ export function SplitHandle({
     void loadSplitDrag().then(
       mod => {
         if (unmountedRef.current || !handleEl.isConnected || !paneEl.isConnected || !containerEl.isConnected) return;
+        if (pendingRef.current !== null || activeDragRef.current !== null) return;
         mod.handleSplitKey(key, {
           handleEl,
           paneEl,
@@ -288,7 +326,6 @@ export function SplitHandle({
           side,
           min,
           restMin,
-          max,
           onScheduleRem: rem => schedulePersist(mod, rem),
           onAutoFit: () => {
             mod.autoFitSplit({
@@ -298,9 +335,9 @@ export function SplitHandle({
               own,
               min,
               restMin,
-              max,
               measureSelector,
               nameSelector,
+              measureExtra,
               hasStoredWidth: hasStoredRef.current,
               onScheduleRem: rem => schedulePersist(mod, rem),
             });
@@ -345,8 +382,6 @@ export interface SplitProps {
   min: string;
   /** Minimum width reserved for the remaining area. */
   restMin?: string;
-  /** Optional maximum width CSS expression for the pane. */
-  max?: string;
   /** Accessible name for the divider. */
   label: string;
   /** ID of the pane element controlled by the divider. */
@@ -357,6 +392,10 @@ export interface SplitProps {
   measureSelector?: string;
   /** Optional name text selector inside each measured row. */
   nameSelector?: string;
+  /** Optional extra trailing room (in px) reserved beyond a row's measured chrome during auto-fit. */
+  measureExtra?: (row: HTMLElement, rootPx: number) => number;
+  /** Whether the resizable pane should remain visible when printing (defaults to `false`). */
+  print?: boolean;
   /** Layout mode for the optional pane (`"overlay"` hides divider and uses `display: contents` without remounting). */
   paneMode?: "split" | "overlay";
   /** Resizable pane content, or `null` when hidden (keeps `.split-rest` mounted in place). */
@@ -372,45 +411,61 @@ export function Split({
   own,
   min,
   restMin,
-  max,
   label,
   controlsId,
   class: className,
   measureSelector,
   nameSelector,
+  measureExtra,
+  print = false,
   paneMode = "split",
   pane,
   children,
 }: SplitProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
+  const wasSplitRef = useRef(false);
   const hasPane = pane !== null && pane !== undefined && pane !== false;
   const isOverlay = paneMode === "overlay";
+  const isSplit = hasPane && !isOverlay;
+
+  let splitW: string | undefined;
+  if (isSplit) {
+    if (wasSplitRef.current && paneRef.current !== null) {
+      splitW = paneRef.current.style.getPropertyValue("--split-w") || undefined;
+    } else {
+      const stored = readPaneWidth(name);
+      splitW = stored !== null ? `${stored}rem` : undefined;
+    }
+  }
 
   useLayoutEffect(() => {
+    wasSplitRef.current = isSplit;
+    notifyPanesChanged();
     const el = paneRef.current;
-    if (el === null) return;
-    if (hasPane && !isOverlay) {
-      const stored = readPaneWidth(name);
-      if (stored !== null) el.style.setProperty("--split-w", `${stored}rem`);
-      else el.style.removeProperty("--split-w");
-    } else {
-      el.style.removeProperty("--split-w");
-    }
-  }, [name, hasPane, isOverlay]);
+    if (!isSplit || el === null || typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver(() => notifyPanesChanged());
+    obs.observe(el);
+    return () => {
+      obs.disconnect();
+      notifyPanesChanged();
+    };
+  }, [name, isSplit]);
+
+  const paneStyle: Record<string, string> = {
+    "--split-min": min,
+    "--split-own": own,
+    "--split-rest-min": restMin ?? "0rem",
+  };
+  if (splitW !== undefined) paneStyle["--split-w"] = splitW;
 
   const paneEl = (
     <div
       key="pane"
       ref={paneRef}
       class={isOverlay ? "split-pane split-pane-overlay" : "split-pane"}
-      style={
-        {
-          "--split-min": min,
-          "--split-own": own,
-          "--split-rest-min": restMin ?? "0rem",
-        } as Record<string, string>
-      }
+      data-split-print={print ? "" : undefined}
+      style={paneStyle}
     >
       {pane}
     </div>
@@ -423,13 +478,13 @@ export function Split({
       own={own}
       min={min}
       restMin={restMin}
-      max={max}
       label={label}
       controlsId={controlsId}
       paneRef={paneRef}
       containerRef={containerRef}
       measureSelector={measureSelector}
       nameSelector={nameSelector}
+      measureExtra={measureExtra}
     />
   );
   const restEl = (
@@ -443,13 +498,13 @@ export function Split({
       {side === "start" ? (
         <>
           {hasPane ? paneEl : null}
-          {hasPane && !isOverlay ? handleEl : null}
+          {isSplit ? handleEl : null}
           {restEl}
         </>
       ) : (
         <>
           {restEl}
-          {hasPane && !isOverlay ? handleEl : null}
+          {isSplit ? handleEl : null}
           {hasPane ? paneEl : null}
         </>
       )}

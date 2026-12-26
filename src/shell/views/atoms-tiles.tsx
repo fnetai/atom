@@ -350,6 +350,7 @@ export function AtomsTiles() {
         label="Width of About"
         controlsId="atoms-info-pane"
         class="atoms-body-split"
+        print
         pane={infoOpenNow ? <AtomsInfoPanel /> : null}
       >
         {tilesPaneEl}

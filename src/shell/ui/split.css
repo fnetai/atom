@@ -50,8 +50,8 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  inset-inline-start: -0.25rem;
-  width: 0.5rem;
+  inset-inline-start: calc(-1 * var(--space-1));
+  width: var(--space-2);
   cursor: col-resize;
 }
 
@@ -64,7 +64,7 @@
   width: 0.125rem;
   background: transparent;
   pointer-events: none;
-  transition: background-color 0ms linear 0ms;
+  transition: background-color var(--quick) var(--ease) 0ms;
 }
 
 .split-handle:hover::after {
@@ -78,11 +78,22 @@
   transition-delay: 0ms;
 }
 
-.split-handle:focus-visible::after {
+.split-handle:focus-visible:not(.dragging)::after {
   inset-inline-start: calc(-1 * var(--focus-ring) / 2);
   width: var(--focus-ring);
   background: var(--focus);
   transition-delay: 0ms;
+}
+
+.split-handle[aria-disabled="true"],
+.split-handle[aria-disabled="true"]::before {
+  cursor: default;
+}
+
+.split-handle[aria-disabled="true"]:hover::after,
+.split-handle[aria-disabled="true"]:active::after,
+.split-handle[aria-disabled="true"].dragging::after {
+  background: transparent;
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -92,12 +103,12 @@
 }
 
 @media (forced-colors: active) {
-  .split-handle:hover::after,
-  .split-handle.dragging::after,
-  .split-handle:active::after {
+  .split-handle:not([aria-disabled="true"]):hover::after,
+  .split-handle:not([aria-disabled="true"]).dragging::after,
+  .split-handle:not([aria-disabled="true"]):active::after {
     background: CanvasText;
   }
-  .split-handle:focus-visible::after {
+  .split-handle:focus-visible:not(.dragging)::after {
     background: Highlight;
   }
 }
@@ -108,7 +119,7 @@ body.split-dragging {
 }
 
 body.split-dragging iframe {
-  pointer-events: none;
+  pointer-events: none !important;
 }
 
 @media print {
@@ -128,8 +139,7 @@ body.split-dragging iframe {
     width: auto;
     height: auto;
   }
-  .split-pane:has(> .explorer-tree-pane),
-  .split-pane:has(> [data-pane]:not([data-print])) {
+  .split-pane:not([data-split-print]) {
     display: none;
   }
 }

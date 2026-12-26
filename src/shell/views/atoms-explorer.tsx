@@ -850,6 +850,7 @@ export function AtomsExplorer() {
       restMin="var(--content-min)"
       label="Width of About"
       controlsId="atoms-info-pane"
+      print
       pane={infoOpenNow ? <AtomsInfoPanel hideOpen /> : null}
     >
       {contentEl}
@@ -877,6 +878,10 @@ export function AtomsExplorer() {
           controlsId="explorer-tree-pane"
           measureSelector=".tree-row"
           nameSelector=".tree-name"
+          measureExtra={(row, rootPx) => {
+            const over = row.querySelector<HTMLElement>(".row-dots-btn");
+            return row.querySelector(".tree-draft") || !over ? rootPx * 0.5 : over.offsetWidth;
+          }}
           paneMode={canSplit ? "split" : "overlay"}
           pane={treeAside}
         >

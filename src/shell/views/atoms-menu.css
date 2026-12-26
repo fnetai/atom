@@ -1,18 +1,68 @@
 /* MK3, MK7, MK8, MK11, UX2, UX3, UX7: styles for the row "…" trigger, the phone's select box, and row helpers of Atoms. */
 
 /* ---- Row "…" action trigger (Door 3): reveal rules live here; base styles live in ui/action-menu.css ---- */
+.tree-row {
+  --row-ground: var(--tree-bg);
+}
+.tree-row:hover {
+  --row-ground: var(--selected);
+}
+.tree-row.selected {
+  --row-ground: var(--selected-row);
+}
 .tree-row .row-dots-btn {
   position: absolute;
-  inset-inline-end: var(--space-1);
-  top: 50%;
-  transform: translateY(-50%);
-  background: var(--tree-bg);
+  inset-block: 0;
+  inset-inline-end: var(--space-2);
+  isolation: isolate;
+  background: transparent;
 }
-.tree-row:hover .row-dots-btn {
-  background: var(--selected);
+/* The row's own ground under "…", and the name fading into it: never half a letter, never over the focus ring. */
+.tree-row .row-dots-btn::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset-block: var(--focus-ring);
+  inset-inline: calc(-1 * var(--space-5)) 0;
+  background: linear-gradient(to right, transparent, var(--row-ground) var(--space-5));
+  pointer-events: none;
 }
-.tree-row.selected .row-dots-btn {
-  background: var(--selected-row);
+@media (forced-colors: active) {
+  .tree-row .row-dots-btn::before {
+    inset-inline-start: 0;
+    background: Canvas;
+  }
+}
+.tree-row .tree-draft {
+  margin-inline-end: var(--row-tree);
+}
+.tree-row .tree-draft + .row-dots-btn::before {
+  inset-inline-start: 0;
+  background: var(--row-ground);
+}
+
+/* A narrow tree: the name has the room, "Draft" is a dot (its word stays for a reader of the screen). */
+.explorer-tree-pane {
+  container: tree / inline-size;
+}
+@container tree (max-width: 14rem) {
+  .tree-row .tree-draft {
+    width: var(--dot-size);
+    height: var(--dot-size);
+    margin-inline-start: 0;
+    border-radius: var(--radius-pill);
+    background: var(--draft-ink);
+    overflow: hidden;
+    text-indent: var(--space-4);
+  }
+}
+@media (forced-colors: active) {
+  @container tree (max-width: 14rem) {
+    .tree-row .tree-draft {
+      forced-color-adjust: none;
+      background: CanvasText;
+    }
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {
