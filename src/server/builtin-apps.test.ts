@@ -1664,6 +1664,8 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
   }
 
   /** Evaluates JS inside the currently mounted sandboxed `.app-frame` (OOPIF or same-process frame) via CDP. */
+  let frameTouch = false;
+
   async function evalInAppFrame<T>(expression: string): Promise<T> {
     const shownSrc = await page.evaluate<string | null>(`document.querySelector("iframe.app-frame")?.src ?? null`);
     if (!shownSrc) throw new Error("No shown sandboxed app iframe found");
@@ -1675,6 +1677,7 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     if (iframeTarget) {
       const { sessionId } = (await page.send("Target.attachToTarget", { targetId: iframeTarget.targetId, flatten: true })) as { sessionId: string };
       try {
+        if (frameTouch) await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, sessionId);
         const res = (await page.send(
           "Runtime.evaluate",
           { expression, returnByValue: true, awaitPromise: true },
@@ -1857,43 +1860,52 @@ describe.skipIf(chrome === null)("FL15: Chrome E2E for @avioos/text, @avioos/jso
     expect(errText).toContain("does not match its required format");
 
     // Switch to phone (`390x844`) and dark mode (`prefers-color-scheme: dark`) -> single-pane Edit/Tree switcher, 17px font, >= 44px touch targets.
-    await resize(page, { width: 390, height: 844, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
-    await page.send("Emulation.setEmulatedMedia", {
-      features: [
-        { name: "prefers-color-scheme", value: "dark" },
-        { name: "prefers-reduced-motion", value: "reduce" },
-      ],
-    });
-    await openAtomInShellApp(yamlFileId, true);
-    expect(await untilInAppFrame(`document.querySelector(".status-text")?.textContent === "Saved"`)).toBe(true);
+    frameTouch = true;
+    try {
+      await resize(page, { width: 390, height: 844, mobile: true }, `innerHeight === 844 && (!document.querySelector(".shell") || !!document.querySelector(".shell.narrow"))`);
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      await page.send("Emulation.setEmulatedMedia", {
+        features: [
+          { name: "hover", value: "none" },
+          { name: "pointer", value: "coarse" },
+          { name: "prefers-color-scheme", value: "dark" },
+          { name: "prefers-reduced-motion", value: "reduce" },
+        ],
+      });
+      await openAtomInShellApp(yamlFileId, true);
+      expect(await untilInAppFrame(`document.querySelector(".status-text")?.textContent === "Saved"`)).toBe(true);
 
-    const phoneMetrics = await measureAppFrame<{
-      fontSize: number;
-      treeFontSize: number;
-      saveHeight: number;
-      tabHeight: number;
-      treeHiddenInitially: boolean;
-      bg: string;
-    }>("[data-role='save']", `({
-      fontSize: parseFloat(getComputedStyle(document.querySelector(".cm-editor")).fontSize),
-      treeFontSize: parseFloat(getComputedStyle(document.querySelector("[data-role='pane-tree']")).fontSize),
-      saveHeight: document.querySelector("[data-role='save']").getBoundingClientRect().height,
-      tabHeight: document.querySelector("[data-role='tab-tree']").getBoundingClientRect().height,
-      treeHiddenInitially: getComputedStyle(document.querySelector("[data-role='pane-tree']")).display === "none",
-      bg: getComputedStyle(document.body).backgroundColor,
-    })`);
-    expect(phoneMetrics.fontSize).toBeGreaterThanOrEqual(17);
-    expect(phoneMetrics.treeFontSize).toBeGreaterThanOrEqual(17);
-    expect(phoneMetrics.saveHeight).toBeGreaterThanOrEqual(44);
-    expect(phoneMetrics.tabHeight).toBeGreaterThanOrEqual(44);
-    expect(phoneMetrics.treeHiddenInitially).toBe(true);
-    expect(phoneMetrics.bg).not.toBe("rgb(255, 255, 255)");
+      const phoneMetrics = await measureAppFrame<{
+        fontSize: number;
+        treeFontSize: number;
+        saveHeight: number;
+        tabHeight: number;
+        treeHiddenInitially: boolean;
+        bg: string;
+      }>("[data-role='save']", `({
+        fontSize: parseFloat(getComputedStyle(document.querySelector(".cm-editor")).fontSize),
+        treeFontSize: parseFloat(getComputedStyle(document.querySelector("[data-role='pane-tree']")).fontSize),
+        saveHeight: document.querySelector("[data-role='save']").getBoundingClientRect().height,
+        tabHeight: document.querySelector("[data-role='tab-tree']").getBoundingClientRect().height,
+        treeHiddenInitially: getComputedStyle(document.querySelector("[data-role='pane-tree']")).display === "none",
+        bg: getComputedStyle(document.body).backgroundColor,
+      })`);
+      expect(phoneMetrics.fontSize).toBeGreaterThanOrEqual(17);
+      expect(phoneMetrics.treeFontSize).toBeGreaterThanOrEqual(17);
+      expect(phoneMetrics.saveHeight).toBeGreaterThanOrEqual(44);
+      expect(phoneMetrics.tabHeight).toBeGreaterThanOrEqual(44);
+      expect(phoneMetrics.treeHiddenInitially).toBe(true);
+      expect(phoneMetrics.bg).not.toBe("rgb(255, 255, 255)");
 
-    // Switch to Tree tab on phone -> tree pane becomes visible with parsed YAML keys.
-    await evalInAppFrame(`document.querySelector("[data-role='tab-tree']").click()`);
-    const treeText = await evalInAppFrame<string>(`document.querySelector("[data-role='pane-tree']").textContent`);
-    expect(treeText).toContain("service");
-    expect(treeText).toContain("8080");
+      // Switch to Tree tab on phone -> tree pane becomes visible with parsed YAML keys.
+      await evalInAppFrame(`document.querySelector("[data-role='tab-tree']").click()`);
+      const treeText = await evalInAppFrame<string>(`document.querySelector("[data-role='pane-tree']").textContent`);
+      expect(treeText).toContain("service");
+      expect(treeText).toContain("8080");
+    } finally {
+      frameTouch = false;
+      await page.send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});
+    }
   }, 30_000);
 
   test("FL15: read-only mode renders clean zero-CodeMirror text view without Edit/Save, and load failure shows error + Try again", async () => {

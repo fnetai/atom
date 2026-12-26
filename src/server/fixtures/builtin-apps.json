@@ -34,5 +34,9 @@
   "editor@1.0.4": {
     "archive": "sha256-f75e901652c4f6b0c599d4a8fbf19957cb10558945cbeca65bfc4f5d040d3487",
     "manifest": "sha256-96b222835222dd5cd944a4bd0786ca03278e612d1d1985124b5f53a3557c15ca"
+  },
+  "editor@1.0.5": {
+    "archive": "sha256-1273fade4c256bd637046144c7f25e3e3ae9629980c43e48a8c66f1809461c1d",
+    "manifest": "sha256-e8b2164ee9858de25289b55045b2c0fcf27218636882c29cc5742b1105cab3f2"
   }
 }

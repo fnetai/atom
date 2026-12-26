@@ -373,6 +373,12 @@ const MARKDOWN_CSS = `
     display: none;
   }
 
+  .md-tab-write {
+    display: none;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
   .md-preview,
   .md-empty,
   .md-link-prompt,
@@ -384,12 +390,6 @@ const MARKDOWN_CSS = `
     font-size: 0.9375rem;
   }
 
-  .md-tab-write {
-    display: none;
-  }
-}
-
-@media (min-width: 43.75em) and (pointer: fine) {
   .md-field-input,
   .md-field-select,
   .md-field-check-label {

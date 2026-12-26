@@ -660,25 +660,10 @@ button.pill:hover:not(:disabled) {
 
   .btn {
     padding: 0.375rem 0.875rem;
-    font-size: 0.9375rem;
   }
 
   .mode-tab {
     padding: 0.375rem 0.75rem;
-    font-size: 0.9375rem;
-  }
-
-  .editor-textarea,
-  .editor-highlight,
-  .editor-overlay,
-  .read-text,
-  .read-empty,
-  .read-structured-pre,
-  .tree-pane,
-  .tree-empty,
-  .banner,
-  .loading-state {
-    font-size: 0.9375rem;
   }
 
   .read-structured-bar {
@@ -703,7 +688,22 @@ button.pill:hover:not(:disabled) {
   }
 }
 
-@media (min-width: 43.75em) and (pointer: fine) {
+@media (hover: hover) and (pointer: fine) {
+  .btn,
+  .mode-tab,
+  .editor-textarea,
+  .editor-highlight,
+  .editor-overlay,
+  .read-text,
+  .read-empty,
+  .read-structured-pre,
+  .tree-pane,
+  .tree-empty,
+  .banner,
+  .loading-state {
+    font-size: 0.9375rem;
+  }
+
   .btn,
   button.pill,
   .mode-tab,
