@@ -1,0 +1,227 @@
+/* Plain gallery layout using only tokens from src/shell/ui/tokens.css (zero colors or pixel lengths of its own). */
+
+.parts-root {
+  min-height: 100dvh;
+  background: var(--ground);
+  color: var(--ink);
+  padding: max(var(--space-4), env(safe-area-inset-top)) max(var(--space-4), env(safe-area-inset-right)) max(var(--space-6), env(safe-area-inset-bottom)) max(var(--space-4), env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.parts-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.parts-title {
+  margin: 0;
+  font-size: var(--text-large);
+  font-weight: 700;
+}
+
+.parts-back {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-small);
+  color: var(--accent-ink);
+  font-size: var(--text-small);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.parts-back:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+}
+
+.parts-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.parts-nav-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch);
+  padding: 0 var(--space-3);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--pane);
+  color: var(--ink);
+  font-size: var(--text-small);
+  text-decoration: none;
+}
+
+.parts-nav-link:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+}
+
+.parts-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius);
+  background: var(--pane);
+  min-width: 0;
+}
+
+.parts-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.parts-block-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch);
+  font-size: var(--text-small);
+  font-weight: 600;
+  color: var(--accent-ink);
+  text-decoration: none;
+}
+
+.parts-block-link:focus-visible {
+  outline: var(--focus-ring) solid var(--focus);
+}
+
+.parts-block-meta {
+  font-size: var(--text-caption);
+  color: var(--soft);
+  font-family: var(--mono);
+}
+
+.parts-stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.parts-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.parts-narrow-box {
+  width: 15rem;
+  max-width: 100%;
+  border: var(--hairline) dashed var(--line);
+  padding: var(--space-2);
+}
+
+.parts-frame-box {
+  position: relative;
+  min-height: 16rem;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-small);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.parts-split-box {
+  height: 14rem;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-small);
+  overflow: hidden;
+  display: flex;
+}
+
+.parts-vlist-box {
+  height: 14rem;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-small);
+  overflow-y: auto;
+}
+
+.parts-vlist-row {
+  display: flex;
+  align-items: center;
+  height: var(--row);
+  padding: 0 var(--space-3);
+  border-bottom: var(--hairline) solid var(--line);
+  font-size: var(--text-body);
+}
+
+.parts-icon-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.parts-icon-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-small);
+  font-size: var(--text-caption);
+  color: var(--soft);
+}
+
+.parts-static-foot {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.parts-static-foot .shell-foot {
+  position: static;
+  padding: 0;
+}
+
+.parts-static-foot .atoms-selection-bar,
+.parts-static-foot .bin-toast {
+  position: static;
+  transform: none;
+}
+
+.parts-door-box .door {
+  min-height: auto;
+  padding: var(--space-4);
+}
+
+.parts-frame-box .tab-bar {
+  position: static;
+  margin-top: auto;
+}
+
+.parts-frame-box .side-bar {
+  position: static;
+  height: 100%;
+  min-height: 22rem;
+}
+
+.parts-frame-box .ld-split {
+  min-height: 16rem;
+}
+
+.parts-frame-box .hint {
+  position: fixed;
+}
+
+.parts-list-box {
+  max-width: 28rem;
+  width: 100%;
+}
+
+.parts-menu-log {
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--soft);
+}

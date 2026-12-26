@@ -29,6 +29,7 @@
     "scripts"
   ],
   "exclude": [
-    "src/shell"
+    "src/shell",
+    "try/parts"
   ]
 }
