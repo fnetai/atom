@@ -127,6 +127,36 @@ describe("Split storage and geometry (UX1, UX20)", () => {
     }
   });
 
+  test("createDebouncedWriter flushes a pending write on window pagehide", () => {
+    const storage = makeMemoryStorage();
+    const listeners = new Map<string, Set<() => void>>();
+    const fakeWindow = {
+      addEventListener(type: string, fn: () => void) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+    const restore = installShellGlobals({ localStorage: storage, window: fakeWindow });
+    try {
+      const writer = createDebouncedWriter("tree", 300);
+      writer.schedule(24.5);
+      expect(storage.getItem(PANES_STORAGE_KEY)).toBeNull();
+      expect(listeners.get("pagehide")?.size).toBe(1);
+      for (const fn of [...(listeners.get("pagehide") ?? [])]) fn();
+      expect(JSON.parse(storage.getItem(PANES_STORAGE_KEY)!)).toEqual({ tree: 24.5 });
+      expect(listeners.get("pagehide")?.size).toBe(0);
+    } finally {
+      restore();
+    }
+  });
+
   test("applyDragDelta keeps side='end' and RTL sign flipping inside Split", () => {
     const limits = { minPx: 176, maxPx: 600, rootPx: 16 };
     // Start pane grows when dragged right (+50) and shrinks when dragged left (-50).
