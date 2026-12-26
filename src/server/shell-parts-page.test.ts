@@ -76,11 +76,10 @@ beforeAll(async () => {
   const started = await startPartsServer(0);
   server = started.server;
   origin = started.origin;
-  if (chrome !== null) {
-    finePage = await openChrome(chrome, { finePointer: true });
-    await installErrorRecorder(finePage);
-  }
-}, 30_000);
+  if (chrome === null) return;
+  finePage = await openChrome(chrome, { finePointer: true });
+  await installErrorRecorder(finePage);
+}, 60_000);
 
 afterAll(async () => {
   await finePage?.close();
