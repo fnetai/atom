@@ -69,6 +69,8 @@ export interface SplitHandleProps {
   tabIndex?: number;
   /** Optional callback when handle receives focus. */
   onFocus?: () => void;
+  /** Optional lifecycle callback while a divider is held, moved, released, or cancelled. */
+  onHold?: (event: "start" | "move" | "end" | "cancel", panePx?: number) => void;
 }
 
 /** Accessible vertical pane divider with lazy drag, keyboard, auto-fit, and storage. */
@@ -88,6 +90,7 @@ export function SplitHandle({
   class: className,
   tabIndex = 0,
   onFocus,
+  onHold,
 }: SplitHandleProps) {
   const handleRef = useRef<HTMLDivElement>(null);
   const ownerRef = useRef(Symbol("split-divider"));
@@ -178,6 +181,7 @@ export function SplitHandle({
 
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     ev.preventDefault();
+    onHold?.("start");
     acquireBodyDrag(ownerRef.current);
     handleEl.classList.add("dragging");
     handleEl.focus({ preventScroll: true });
@@ -200,6 +204,7 @@ export function SplitHandle({
       try {
         if (handleEl.hasPointerCapture?.(pending.pointerId)) handleEl.releasePointerCapture(pending.pointerId);
       } catch {}
+      onHold?.("cancel");
       restoreFocusAfterDrag(pending.prevFocus, handleEl);
     };
     const onUp = (ue: PointerEvent) => {
@@ -247,6 +252,7 @@ export function SplitHandle({
           try {
             if (handleEl.hasPointerCapture?.(pending.pointerId)) handleEl.releasePointerCapture(pending.pointerId);
           } catch {}
+          onHold?.("cancel");
           restoreFocusAfterDrag(pending.prevFocus, handleEl);
           return;
         }
@@ -263,6 +269,7 @@ export function SplitHandle({
           min,
           restMin,
           onCommitRem: rem => commitPersistNow(mod, rem),
+          onHold,
           onDone: () => {
             activeDragRef.current = null;
           },
@@ -296,6 +303,7 @@ export function SplitHandle({
           measureExtra,
           hasStoredWidth: hasStoredRef.current,
           onScheduleRem: rem => schedulePersist(mod, rem),
+          onHold,
         });
       },
       () => {},
@@ -331,6 +339,7 @@ export function SplitHandle({
           min,
           restMin,
           onScheduleRem: rem => schedulePersist(mod, rem),
+          onHold,
           onAutoFit: () => {
             mod.autoFitSplit({
               handleEl,
@@ -344,6 +353,7 @@ export function SplitHandle({
               measureExtra,
               hasStoredWidth: hasStoredRef.current,
               onScheduleRem: rem => schedulePersist(mod, rem),
+              onHold,
             });
           },
         });

@@ -358,6 +358,7 @@ function ProtectedColumn({
   restMin,
   dividerTabIndex,
   onFocusCol,
+  onHoldForCol,
 }: {
   parent: AtomSeen;
   app: ProtectedApp;
@@ -367,6 +368,7 @@ function ProtectedColumn({
   restMin?: string;
   dividerTabIndex: number;
   onFocusCol: () => void;
+  onHoldForCol: (col: HTMLElement | null, event: "start" | "move" | "end" | "cancel", panePx?: number) => void;
 }) {
   const colRef = useRef<HTMLDivElement>(null);
   const colName = colIdx < 8 ? `column-${colIdx}` : undefined;
@@ -459,6 +461,7 @@ function ProtectedColumn({
         class={isLastCol ? "last" : undefined}
         tabIndex={dividerTabIndex}
         onFocus={onFocusCol}
+        onHold={(event, panePx) => onHoldForCol(colRef.current, event, panePx)}
       />
     </>
   );
@@ -476,6 +479,7 @@ function FolderColumn({
   restMin,
   dividerTabIndex,
   onFocusCol,
+  onHoldForCol,
 }: {
   parent: AtomSeen;
   depth: number;
@@ -488,6 +492,7 @@ function FolderColumn({
   restMin?: string;
   dividerTabIndex: number;
   onFocusCol: () => void;
+  onHoldForCol: (col: HTMLElement | null, event: "start" | "move" | "end" | "cancel", panePx?: number) => void;
 }) {
   const paneRef = useRef<HTMLDivElement>(null);
   const colName = colIdx < 8 ? `column-${colIdx}` : undefined;
@@ -569,128 +574,128 @@ function FolderColumn({
         style={colStyle}
       >
         {entry === undefined || entry.loading || entry.loadingSort ? (
-        <Waiting />
-      ) : entry.failed !== null ? (
-        notice.value?.tone === "failure" ? null : entry.failedRetryable ? (
-          <Banner tone="failure" action={{ label: "Try again", onClick: () => void again() }}>
-            {entry.failed}
-          </Banner>
+          <Waiting />
+        ) : entry.failed !== null ? (
+          notice.value?.tone === "failure" ? null : entry.failedRetryable ? (
+            <Banner tone="failure" action={{ label: "Try again", onClick: () => void again() }}>
+              {entry.failed}
+            </Banner>
+          ) : (
+            <Empty>{entry.failed}</Empty>
+          )
+        ) : items.length === 0 && entry.next === null ? (
+          <EmptyOf atom={parent} whole={whole} make={whole ? make : undefined} />
         ) : (
-          <Empty>{entry.failed}</Empty>
-        )
-      ) : items.length === 0 && entry.next === null ? (
-        <EmptyOf atom={parent} whole={whole} make={whole ? make : undefined} />
-      ) : (
-        <VirtualList
-          items={items}
-          keyOf={a => a.id}
-          rowHeight={rowHeight}
-          role="listbox"
-          ariaLabel={nameOf(parent)}
-          className="col-vlist"
-          scrollContainerRef={paneRef}
-          focusedIndex={activeIdx >= 0 ? activeIdx : undefined}
-          anchorKey={!isLast && orderSeq !== resetOrderRef.current ? (ancestorInCol?.id ?? null) : null}
-          resetScrollKey={isLast ? orderSeq : undefined}
-          onNearEnd={entry.next !== null ? () => void loadMoreFolder(parent.id) : undefined}
-          onKeyDown={ev => ColumnKeyNav(ev, items, paneRef.current, depth, parentPath, rowHeight)}
-          footer={
-            entry.next !== null ? (
-              <div class="atoms-more">
-                {entry.moreError ? <Banner tone="failure">{entry.moreError}</Banner> : null}
-                <Button kind="plain" busy={entry.loadingMore} onClick={() => void loadMoreFolder(parent.id)}>
-                  Load more
-                </Button>
-              </div>
-            ) : null
-          }
-          renderRow={(atom, idx) => {
-            const multi = isMultiSelected(atom.id);
-            const isSelected = selectedIds.value.size > 0 ? multi : activeId === atom.id;
-            const isAncestor = !isSelected && ancestorInCol?.id === atom.id;
-            const menuOpen = isMenuOpenFor(atom.id);
-            const roving = idx === activeIdx || (activeIdx === -1 && idx === 0);
-            const dir = isFolder(atom);
-            const locked = isProtectedFolder(atom, parent);
-            const isDraft = drafts.has(atom.id);
-            const openRowMenu = (anchor: { x: number; y: number } | { el: HTMLElement }, returnFocus: HTMLElement | null) => {
-              if (!multi) {
-                clearSelection();
-                chooseInColumn(depth, atom, parentPath);
-              }
-              const targets = targetsForAction(atom, items, a => [...parentPath, a]);
-              openAtomMenu({ targets, anchor, returnFocus });
-            };
-            return (
-              <div
-                role="presentation"
-                class={`col-row-wrap${isSelected ? " selected" : isAncestor ? " ancestor" : ""}${menuOpen ? " menu-open" : ""}`}
-                onFocusIn={onFocusCol}
-                onContextMenu={ev => {
-                  ev.preventDefault();
-                  const rowEl = ev.currentTarget.querySelector<HTMLElement>(".col-row");
-                  const anchor = ev.clientX === 0 && ev.clientY === 0 && rowEl !== null ? { el: rowEl } : { x: ev.clientX, y: ev.clientY };
-                  openRowMenu(anchor, rowEl);
-                }}
-                onTouchStart={ev => {
-                  const rowEl = ev.currentTarget.querySelector<HTMLElement>(".col-row");
-                  startLongPress(ev, (x, y) => openRowMenu({ x, y }, rowEl));
-                }}
-                onTouchMove={moveLongPress}
-                onTouchEnd={endLongPress}
-                onTouchCancel={endLongPress}
-              >
-                <button
-                  type="button"
-                  class={`col-row${isSelected ? " selected" : isAncestor ? " ancestor" : ""}`}
-                  role="option"
-                  aria-selected={isSelected ? "true" : "false"}
-                  aria-posinset={idx + 1}
-                  aria-setsize={entry.next !== null ? -1 : items.length}
-                  tabIndex={roving ? 0 : -1}
-                  data-col-id={atom.id}
-                  data-live-id={atom.id}
-                  onClick={ev => {
-                    if (consumeLongPress()) return;
-                    if (ev.metaKey || ev.ctrlKey) {
-                      ev.preventDefault();
-                      toggleMultiSelect(atom, activeId);
-                      return;
-                    }
-                    if (ev.shiftKey) {
-                      ev.preventDefault();
-                      selectRange(items, atom);
-                      return;
-                    }
-                    clearSelection();
-                    chooseInColumn(depth, atom, parentPath);
+          <VirtualList
+            items={items}
+            keyOf={a => a.id}
+            rowHeight={rowHeight}
+            role="listbox"
+            ariaLabel={nameOf(parent)}
+            className="col-vlist"
+            scrollContainerRef={paneRef}
+            focusedIndex={activeIdx >= 0 ? activeIdx : undefined}
+            anchorKey={!isLast && orderSeq !== resetOrderRef.current ? (ancestorInCol?.id ?? null) : null}
+            resetScrollKey={isLast ? orderSeq : undefined}
+            onNearEnd={entry.next !== null ? () => void loadMoreFolder(parent.id) : undefined}
+            onKeyDown={ev => ColumnKeyNav(ev, items, paneRef.current, depth, parentPath, rowHeight)}
+            footer={
+              entry.next !== null ? (
+                <div class="atoms-more">
+                  {entry.moreError ? <Banner tone="failure">{entry.moreError}</Banner> : null}
+                  <Button kind="plain" busy={entry.loadingMore} onClick={() => void loadMoreFolder(parent.id)}>
+                    Load more
+                  </Button>
+                </div>
+              ) : null
+            }
+            renderRow={(atom, idx) => {
+              const multi = isMultiSelected(atom.id);
+              const isSelected = selectedIds.value.size > 0 ? multi : activeId === atom.id;
+              const isAncestor = !isSelected && ancestorInCol?.id === atom.id;
+              const menuOpen = isMenuOpenFor(atom.id);
+              const roving = idx === activeIdx || (activeIdx === -1 && idx === 0);
+              const dir = isFolder(atom);
+              const locked = isProtectedFolder(atom, parent);
+              const isDraft = drafts.has(atom.id);
+              const openRowMenu = (anchor: { x: number; y: number } | { el: HTMLElement }, returnFocus: HTMLElement | null) => {
+                if (!multi) {
+                  clearSelection();
+                  chooseInColumn(depth, atom, parentPath);
+                }
+                const targets = targetsForAction(atom, items, a => [...parentPath, a]);
+                openAtomMenu({ targets, anchor, returnFocus });
+              };
+              return (
+                <div
+                  role="presentation"
+                  class={`col-row-wrap${isSelected ? " selected" : isAncestor ? " ancestor" : ""}${menuOpen ? " menu-open" : ""}`}
+                  onFocusIn={onFocusCol}
+                  onContextMenu={ev => {
+                    ev.preventDefault();
+                    const rowEl = ev.currentTarget.querySelector<HTMLElement>(".col-row");
+                    const anchor = ev.clientX === 0 && ev.clientY === 0 && rowEl !== null ? { el: rowEl } : { x: ev.clientX, y: ev.clientY };
+                    openRowMenu(anchor, rowEl);
                   }}
-                  onDblClick={() => {
-                    if (!dir) openAtom(atom, parentPath);
+                  onTouchStart={ev => {
+                    const rowEl = ev.currentTarget.querySelector<HTMLElement>(".col-row");
+                    startLongPress(ev, (x, y) => openRowMenu({ x, y }, rowEl));
                   }}
+                  onTouchMove={moveLongPress}
+                  onTouchEnd={endLongPress}
+                  onTouchCancel={endLongPress}
                 >
-                  <AtomKindIcon kind={iconKindOf(atom, parent)} />
-                  <span class="col-row-name">
-                    <bdi dir="auto">{plainShown(nameOf(atom, underUserDirs))}</bdi>
-                  </span>
-                  {locked ? <span class="col-row-tag">Protected</span> : null}
-                  {isDraft ? <span class="tree-draft">Draft</span> : null}
-                  {dir ? <Chevron /> : null}
-                </button>
-                <MoreButton
-                  variant="row"
-                  label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
-                  hiddenFromTree
-                  onClick={ev => {
-                    ev.stopPropagation();
-                    openRowMenu({ el: ev.currentTarget as HTMLElement }, ev.currentTarget as HTMLElement);
-                  }}
-                />
-              </div>
-            );
-          }}
-        />
-      )}
+                  <button
+                    type="button"
+                    class={`col-row${isSelected ? " selected" : isAncestor ? " ancestor" : ""}`}
+                    role="option"
+                    aria-selected={isSelected ? "true" : "false"}
+                    aria-posinset={idx + 1}
+                    aria-setsize={entry.next !== null ? -1 : items.length}
+                    tabIndex={roving ? 0 : -1}
+                    data-col-id={atom.id}
+                    data-live-id={atom.id}
+                    onClick={ev => {
+                      if (consumeLongPress()) return;
+                      if (ev.metaKey || ev.ctrlKey) {
+                        ev.preventDefault();
+                        toggleMultiSelect(atom, activeId);
+                        return;
+                      }
+                      if (ev.shiftKey) {
+                        ev.preventDefault();
+                        selectRange(items, atom);
+                        return;
+                      }
+                      clearSelection();
+                      chooseInColumn(depth, atom, parentPath);
+                    }}
+                    onDblClick={() => {
+                      if (!dir) openAtom(atom, parentPath);
+                    }}
+                  >
+                    <AtomKindIcon kind={iconKindOf(atom, parent)} />
+                    <span class="col-row-name">
+                      <bdi dir="auto">{plainShown(nameOf(atom, underUserDirs))}</bdi>
+                    </span>
+                    {locked ? <span class="col-row-tag">Protected</span> : null}
+                    {isDraft ? <span class="tree-draft">Draft</span> : null}
+                    {dir ? <Chevron /> : null}
+                  </button>
+                  <MoreButton
+                    variant="row"
+                    label={`More actions for ${plainShown(nameOf(atom, underUserDirs))}`}
+                    hiddenFromTree
+                    onClick={ev => {
+                      ev.stopPropagation();
+                      openRowMenu({ el: ev.currentTarget as HTMLElement }, ev.currentTarget as HTMLElement);
+                    }}
+                  />
+                </div>
+              );
+            }}
+          />
+        )}
       </Pane>
       {whole ? null : (
         <SplitHandle
@@ -705,9 +710,17 @@ function FolderColumn({
           containerRef={containerRef}
           measureSelector=".col-row-wrap"
           nameSelector=".col-row-name"
+          measureExtra={(row, rootPx) => {
+            const over = row.querySelector<HTMLElement>(".row-dots-btn");
+            if (over !== null && getComputedStyle(over).position === "absolute") {
+              return over.offsetWidth;
+            }
+            return rootPx * 0.5;
+          }}
           class={isLastCol ? "last" : undefined}
           tabIndex={dividerTabIndex}
           onFocus={onFocusCol}
+          onHold={(event, panePx) => onHoldForCol(paneRef.current, event, panePx)}
         />
       )}
     </>
@@ -787,6 +800,126 @@ export function AtomsColumns() {
   });
 
   const panelOpen = columnsInfoOpen.value;
+  const heldRef = useRef<{
+    handle: HTMLElement;
+    col: HTMLElement;
+    colW: number;
+    stripW: number;
+    startScrollLeft: number;
+  } | null>(null);
+  const settleCleanupRef = useRef<(() => void) | null>(null);
+
+  const clearSettle = () => {
+    settleCleanupRef.current?.();
+    settleCleanupRef.current = null;
+  };
+
+  useEffect(() => {
+    clearSettle();
+  }, [panelOpen]);
+
+  useEffect(() => {
+    return () => {
+      clearSettle();
+      heldRef.current = null;
+      const strip = columnsRef.current;
+      if (strip !== null) {
+        strip.classList.remove("held");
+        strip.style.removeProperty("--strip-held");
+      }
+    };
+  }, []);
+
+  const ensureHandleInView = (strip: HTMLElement, handle: HTMLElement) => {
+    const sRect = strip.getBoundingClientRect();
+    const hRect = handle.getBoundingClientRect();
+    if (hRect.right > sRect.right) {
+      strip.scrollLeft += hRect.right - sRect.right;
+    } else if (hRect.left < sRect.left) {
+      strip.scrollLeft -= sRect.left - hRect.left;
+    }
+  };
+
+  const onHoldForCol = (col: HTMLElement | null, event: "start" | "move" | "end" | "cancel", panePx?: number) => {
+    const strip = columnsRef.current;
+    if (event === "start") {
+      clearSettle();
+      const handle = col?.nextElementSibling as HTMLElement | null;
+      if (strip === null || col === null || handle === null || !handle.classList.contains("split-handle")) return;
+      const stripW = strip.getBoundingClientRect().width;
+      heldRef.current = {
+        handle,
+        col,
+        colW: col.getBoundingClientRect().width,
+        stripW,
+        startScrollLeft: strip.scrollLeft,
+      };
+      strip.style.setProperty("--strip-held", `${stripW}px`);
+      strip.classList.add("held");
+      return;
+    }
+    const held = heldRef.current;
+    if (strip === null) {
+      heldRef.current = null;
+      return;
+    }
+    if (held === null || (col !== null && held.col !== col)) {
+      return;
+    }
+    if (event === "move") {
+      if (!held.handle.isConnected || !held.col.isConnected) return;
+      if (panePx !== undefined) {
+        const nextStripW = Math.max(0, held.stripW + panePx - held.colW);
+        strip.style.setProperty("--strip-held", `${nextStripW}px`);
+      } else {
+        const prevScroll = strip.scrollLeft;
+        const curW = held.col.getBoundingClientRect().width;
+        const nextStripW = Math.max(0, held.stripW + curW - held.colW);
+        strip.style.setProperty("--strip-held", `${nextStripW}px`);
+        if (strip.scrollLeft !== prevScroll) strip.scrollLeft = prevScroll;
+      }
+      ensureHandleInView(strip, held.handle);
+      return;
+    }
+    heldRef.current = null;
+    if (event === "cancel") {
+      strip.scrollLeft = held.startScrollLeft;
+      strip.classList.remove("held");
+      strip.style.removeProperty("--strip-held");
+      return;
+    }
+    if (held.handle.isConnected) {
+      ensureHandleInView(strip, held.handle);
+    }
+    if (!strip.classList.contains("held")) return;
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      strip.classList.remove("held");
+      strip.style.removeProperty("--strip-held");
+      return;
+    }
+    const beforeW = strip.getBoundingClientRect().width;
+    strip.classList.remove("held");
+    const afterW = strip.getBoundingClientRect().width;
+    if (Math.abs(afterW - beforeW) > 0.5) {
+      strip.classList.add("held");
+      void strip.offsetWidth;
+      strip.classList.add("settling");
+      strip.classList.remove("held");
+      const finish = (ev: TransitionEvent) => {
+        if (ev.target !== strip || ev.propertyName !== "max-width") return;
+        clearSettle();
+      };
+      strip.addEventListener("transitionend", finish);
+      strip.addEventListener("transitioncancel", finish);
+      settleCleanupRef.current = () => {
+        strip.classList.remove("settling");
+        strip.removeEventListener("transitionend", finish);
+        strip.removeEventListener("transitioncancel", finish);
+      };
+    }
+    strip.style.removeProperty("--strip-held");
+  };
+
   const selSet = selectedIds.value;
   const lastFolder = folderPath.at(-1);
   const lastFolderAtoms = lastFolder ? (getFolderEntry(lastFolder.id)?.atoms ?? []) : [];
@@ -849,6 +982,7 @@ export function AtomsColumns() {
             class={visibleCols.length === 0 ? "last" : undefined}
             tabIndex={activeDividerIdx === 0 ? 0 : -1}
             onFocus={() => setFocusedColIdx(0)}
+            onHold={(event, panePx) => onHoldForCol(topColRef.current, event, panePx)}
           />
         </>
       )}
@@ -867,6 +1001,7 @@ export function AtomsColumns() {
               restMin={colRestMin}
               dividerTabIndex={activeDividerIdx === colIdx ? 0 : -1}
               onFocusCol={() => setFocusedColIdx(colIdx)}
+              onHoldForCol={onHoldForCol}
             />
           );
         }
@@ -884,6 +1019,7 @@ export function AtomsColumns() {
             restMin={colRestMin}
             dividerTabIndex={activeDividerIdx === colIdx ? 0 : -1}
             onFocusCol={() => setFocusedColIdx(colIdx)}
+            onHoldForCol={onHoldForCol}
           />
         );
       })}
@@ -891,7 +1027,7 @@ export function AtomsColumns() {
   );
 
   const inspectorEl = panelOpen ? (
-    <Pane id="inspector" domId="atoms-columns-inspector" as="aside" label="Inspector" print class="inspector-pane">
+    <Pane id="inspector" domId="atoms-columns-inspector" as="aside" label="About" print class="inspector-pane">
       {chosen === null ? (
         <Empty>Choose an atom to see it here.</Empty>
       ) : (

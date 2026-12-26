@@ -1,5 +1,5 @@
 // UX1, UX4, UX7, UX20, UX23: end-to-end Chrome tests for resizable Columns view (per-column widths
-// and trailing Inspector via Split / SplitHandle). Every drag uses real mouse input and verifies
+// and trailing About panel via Split / SplitHandle). Every drag uses real mouse input and verifies
 // mid-drag movement before release; animated fit asserts intermediate width movement; pseudo-element
 // checks assert the element is rendered (not `display: none`).
 
@@ -171,7 +171,7 @@ afterAll(async () => {
 describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
   if (chrome === null) return;
 
-  test("UX23: dragging column-0 and column-1 updates width mid-drag, persists with zero first-paint jump, updates aria-valuemax with Inspector, and adds no overflow when all fit", async () => {
+  test("UX23: dragging column-0 and column-1 updates width mid-drag, persists with zero first-paint jump, updates aria-valuemax with About, and adds no overflow when all fit", async () => {
     await setDesktop(page!, 1280, 800);
     await page!.evaluate(`localStorage.removeItem("atom.panes")`);
     await page!.go(`${origin}/atoms/${folderA}`);
@@ -188,7 +188,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
     expect(fitOverflow.sw).toBe(fitOverflow.cw);
     expect(Math.abs(fitOverflow.lastRight - fitOverflow.stripRight)).toBeLessThanOrEqual(1);
 
-    // Toggling Inspector updates column divider aria-valuemax while keeping .columns mounted.
+    // Toggling About updates column divider aria-valuemax while keeping .columns mounted.
     const maxWithInspector = await page!.evaluate<number>(`Number(document.querySelector('.split-handle[data-split-name="column-0"]').getAttribute("aria-valuemax"))`);
     await page!.evaluate(`window.__origCols = document.querySelector('.columns');`);
     await page!.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
@@ -213,7 +213,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
     const col0After = await page!.evaluate<number>(`Math.round(document.querySelector('#atoms-col-0').getBoundingClientRect().width)`);
     expect(col0After).toBeGreaterThanOrEqual(col0Start + 60);
 
-    // Drag column-1 wider, verifying mid-drag movement and Inspector still reserving at least its width.
+    // Drag column-1 wider, verifying mid-drag movement and About still reserving at least its width.
     const col1Start = await page!.evaluate<number>(`Math.round(document.querySelector('#atoms-col-1').getBoundingClientRect().width)`);
     let col1Mid = 0;
     await dragHandle(page!, '.split-handle[data-split-name="column-1"]', 70, {
@@ -328,17 +328,412 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
     const intermediate = samples.filter(w => w > startW + 2 && w < finalInfo.w - 2);
     expect(intermediate.length, `expected intermediate animated width between ${startW} and ${finalInfo.w}, got ${samples.map(w => Math.round(w)).join(",")}`).toBeGreaterThan(0);
 
-    // Wait for the animation to finish, scroll the fitted column's right edge into view, then double-click again to reset (~224 px).
+    // Wait for the animation to finish; the fitted column's divider stays in view without manual scroll.
     expect(await page!.until(`!document.querySelector('.column.last.split-animating')`)).toBe(true);
-    await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; })()`);
     await nextFrames(page!, 2);
+    const inViewBeforeReset = await page!.evaluate<{ hRight: number; stripRight: number }>(`(() => {
+      const h = document.querySelector('.split-handle.last').getBoundingClientRect();
+      const s = document.querySelector('.columns').getBoundingClientRect();
+      return { hRight: h.right, stripRight: s.right };
+    })()`);
+    expect(inViewBeforeReset.hRight).toBeLessThanOrEqual(inViewBeforeReset.stripRight + 2);
     const hp2 = await handlePoint(page!, '.split-handle.last');
     await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hp2.x, y: hp2.y, button: "left", clickCount: 2 });
     await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hp2.x, y: hp2.y, button: "left", clickCount: 2 });
     expect(await page!.until(`Math.abs(Math.round(document.querySelector('.column.last').getBoundingClientRect().width) - 224) <= 2`)).toBe(true);
   }, 45_000);
 
-  test("UX4, UX23: arrow navigation skips handles, roving tabIndex keeps one divider in Tab order, Inspector toggle preserves columns, and print shows only last column + Inspector", async () => {
+  test("UX23: About closed uses full width; held divider stays under pointer on deep path at 1000/1280 without re-snap; Escape/blur restore scroll and About; settling ends cleanly; divider stays in view after End", async () => {
+    const k = atom!.kernel;
+    const chain: Id[] = [];
+    let parent = folderB;
+    for (let i = 1; i <= 5; i++) {
+      const f = await k.create({ parent_id: parent, doc: { name: `Level${i}`, type: "atom.folder" } });
+      chain.push(f.id);
+      parent = f.id;
+    }
+    const deepest = chain.at(-1)!;
+    try {
+      // About closed: any kept column width still fills the entire strip width (no 352 px gap).
+      await setDesktop(page!, 1280, 800);
+      await page!.evaluate(`localStorage.setItem("atom.panes", JSON.stringify({ "column-0": 18 }))`);
+      await page!.go(`${origin}/atoms/${folderA}`);
+      expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 2`)).toBe(true);
+      await page!.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
+      expect(await page!.until(`document.querySelector('#atoms-columns-inspector') === null`)).toBe(true);
+      await nextFrames(page!, 2);
+      const closedFit = await page!.evaluate<{ stripRight: number; mainRight: number }>(`({
+        stripRight: Math.round(document.querySelector('.columns').getBoundingClientRect().right),
+        mainRight: Math.round(document.querySelector('.main').getBoundingClientRect().right),
+      })`);
+      expect(Math.abs(closedFit.stripRight - closedFit.mainRight)).toBeLessThanOrEqual(1);
+
+      // Reload with kept width in storage, close About again, and confirm it still fills full width.
+      await page!.reload();
+      expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 2`)).toBe(true);
+      await page!.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
+      expect(await page!.until(`document.querySelector('.columns.full') !== null && document.querySelector('#atoms-columns-inspector') === null`)).toBe(true);
+      await nextFrames(page!, 2);
+      const closedReload = await page!.evaluate<{ stripRight: number; mainRight: number }>(`({
+        stripRight: Math.round(document.querySelector('.columns').getBoundingClientRect().right),
+        mainRight: Math.round(document.querySelector('.main').getBoundingClientRect().right),
+      })`);
+      expect(Math.abs(closedReload.stripRight - closedReload.mainRight)).toBeLessThanOrEqual(1);
+
+      // About closed: second-last column made wider at strip end must not re-snap after release.
+      await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+      await page!.go(`${origin}/atoms/${deepest}`);
+      expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
+      await page!.evaluate(`if (document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="About"]').click()`);
+      expect(await page!.until(`document.querySelector('#atoms-columns-inspector') === null`)).toBe(true);
+      await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; })()`);
+      await nextFrames(page!, 2);
+      const secondLastClosedSel = await page!.evaluate<string>(`(() => {
+        const hs = [...document.querySelectorAll('.columns > .split-handle')];
+        const name = hs.at(-2)?.getAttribute("data-split-name");
+        return name ? '.split-handle[data-split-name="' + name + '"]' : '.columns > .split-handle:nth-last-of-type(2)';
+      })()`);
+      let closedMidScroll = 0;
+      await dragHandle(page!, secondLastClosedSel, 60, {
+        midCheck: async () => {
+          closedMidScroll = await page!.evaluate<number>(`document.querySelector('.columns').scrollLeft`);
+        },
+      });
+      await nextFrames(page!, 4);
+      const closedAfterScroll = await page!.evaluate<number>(`document.querySelector('.columns').scrollLeft`);
+      expect(Math.abs(closedAfterScroll - closedMidScroll), "About closed second-last release no re-snap").toBeLessThanOrEqual(2);
+
+      // About closed: last column narrowed while held tracks the pointer with scrollLeft unchanged.
+      await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+      await page!.go(`${origin}/atoms/${deepest}`);
+      expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
+      await page!.evaluate(`if (document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="About"]').click()`);
+      expect(await page!.until(`document.querySelector('#atoms-columns-inspector') === null`)).toBe(true);
+      await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; })()`);
+      await nextFrames(page!, 2);
+      const closedLastBefore = await page!.evaluate<{ hX: number; scrollL: number }>(`(() => {
+        const h = document.querySelector('.split-handle.last').getBoundingClientRect();
+        const c = document.querySelector('.columns');
+        return { hX: h.left, scrollL: c.scrollLeft };
+      })()`);
+      let closedLastMid = { hX: 0, scrollL: 0 };
+      await dragHandle(page!, '.split-handle.last', -40, {
+        midCheck: async () => {
+          closedLastMid = await page!.evaluate(`(() => {
+            const h = document.querySelector('.split-handle.last').getBoundingClientRect();
+            const c = document.querySelector('.columns');
+            return { hX: h.left, scrollL: c.scrollLeft };
+          })()`);
+        },
+      });
+      expect(Math.abs((closedLastMid.hX - closedLastBefore.hX) - (-40)), "About closed last narrow edge delta").toBeLessThanOrEqual(2);
+      expect(Math.abs(closedLastMid.scrollL - closedLastBefore.scrollL), "About closed last narrow scrollLeft").toBeLessThanOrEqual(1);
+
+      // Reopen About for hold checks.
+      await page!.evaluate(`if (!document.querySelector('#atoms-columns-inspector')) document.querySelector('button[aria-label="About"]').click()`);
+      expect(await page!.until(`document.querySelector('#atoms-columns-inspector') !== null`)).toBe(true);
+
+      // Deep path (7 folders total) at 1000 px and 1280 px, strip at end — held divider tracks pointer without jumping About or scrolling.
+      for (const vpWidth of [1000, 1280] as const) {
+        await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+        await setDesktop(page!, vpWidth, 800);
+        await page!.go(`${origin}/atoms/${deepest}`);
+        expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
+        await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; })()`);
+        await nextFrames(page!, 2);
+
+        const before = await page!.evaluate<{ hX: number; infoL: number; scrollL: number }>(`(() => {
+          const h = document.querySelector('.split-handle.last').getBoundingClientRect();
+          const info = document.querySelector('#atoms-columns-inspector').getBoundingClientRect();
+          const c = document.querySelector('.columns');
+          return { hX: h.left, infoL: info.left, scrollL: c.scrollLeft };
+        })()`);
+
+        // Narrow last column by 40 px: divider must move -40 px under the pointer (not stay pinned).
+        let midNarrow = { hX: 0, infoL: 0, scrollL: 0 };
+        await dragHandle(page!, '.split-handle.last', -40, {
+          midCheck: async () => {
+            midNarrow = await page!.evaluate(`(() => {
+              const h = document.querySelector('.split-handle.last').getBoundingClientRect();
+              const info = document.querySelector('#atoms-columns-inspector').getBoundingClientRect();
+              const c = document.querySelector('.columns');
+              return { hX: h.left, infoL: info.left, scrollL: c.scrollLeft };
+            })()`);
+          },
+        });
+        expect(Math.abs((midNarrow.hX - before.hX) - (-40)), `vp=${vpWidth} narrow edge delta`).toBeLessThanOrEqual(2);
+        expect(Math.abs((midNarrow.infoL - before.infoL) - (-40)), `vp=${vpWidth} narrow About delta`).toBeLessThanOrEqual(2);
+        expect(Math.abs(midNarrow.scrollL - before.scrollL), `vp=${vpWidth} narrow scrollLeft`).toBeLessThanOrEqual(1);
+
+        // Wider (+60 px) on last column at strip end: divider stays inside .columns (never hidden under About).
+        await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+        await page!.go(`${origin}/atoms/${deepest}`);
+        expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
+        await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; })()`);
+        await nextFrames(page!, 2);
+        let midWide = { hRight: 0, stripRight: 0 };
+        await dragHandle(page!, '.split-handle.last', 60, {
+          midCheck: async () => {
+            midWide = await page!.evaluate(`(() => {
+              const h = document.querySelector('.split-handle.last').getBoundingClientRect();
+              const s = document.querySelector('.columns').getBoundingClientRect();
+              return { hRight: h.right, stripRight: s.right };
+            })()`);
+          },
+        });
+        expect(midWide.hRight, `vp=${vpWidth} wider divider stays visible`).toBeLessThanOrEqual(midWide.stripRight + 2);
+
+        // Escape cancels drag and restores column width, scrollLeft, and About edge.
+        await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+        await page!.go(`${origin}/atoms/${deepest}`);
+        expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
+        await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; })()`);
+        await nextFrames(page!, 2);
+        const escBefore = await page!.evaluate<{ hX: number; infoL: number; scrollL: number }>(`(() => {
+          const h = document.querySelector('.split-handle.last').getBoundingClientRect();
+          const info = document.querySelector('#atoms-columns-inspector').getBoundingClientRect();
+          const c = document.querySelector('.columns');
+          return { hX: h.left, infoL: info.left, scrollL: c.scrollLeft };
+        })()`);
+        await dragHandle(page!, '.split-handle.last', -40, { mode: "escape" });
+        const escAfter = await page!.evaluate<{ hX: number; infoL: number; scrollL: number }>(`(() => {
+          const h = document.querySelector('.split-handle.last').getBoundingClientRect();
+          const info = document.querySelector('#atoms-columns-inspector').getBoundingClientRect();
+          const c = document.querySelector('.columns');
+          return { hX: h.left, infoL: info.left, scrollL: c.scrollLeft };
+        })()`);
+        expect(Math.abs(escAfter.hX - escBefore.hX), `vp=${vpWidth} escape hX`).toBeLessThanOrEqual(2);
+        expect(Math.abs(escAfter.infoL - escBefore.infoL), `vp=${vpWidth} escape infoL`).toBeLessThanOrEqual(2);
+        expect(Math.abs(escAfter.scrollL - escBefore.scrollL), `vp=${vpWidth} escape scrollL`).toBeLessThanOrEqual(1);
+
+        // Blur cancels drag and restores scrollLeft and About edge.
+        await dragHandle(page!, '.split-handle.last', 60, { mode: "blur" });
+        const blurAfter = await page!.evaluate<{ hX: number; infoL: number; scrollL: number }>(`(() => {
+          const h = document.querySelector('.split-handle.last').getBoundingClientRect();
+          const info = document.querySelector('#atoms-columns-inspector').getBoundingClientRect();
+          const c = document.querySelector('.columns');
+          return { hX: h.left, infoL: info.left, scrollL: c.scrollLeft };
+        })()`);
+        expect(Math.abs(blurAfter.hX - escBefore.hX), `vp=${vpWidth} blur hX`).toBeLessThanOrEqual(2);
+        expect(Math.abs(blurAfter.infoL - escBefore.infoL), `vp=${vpWidth} blur infoL`).toBeLessThanOrEqual(2);
+        expect(Math.abs(blurAfter.scrollL - escBefore.scrollL), `vp=${vpWidth} blur scrollL`).toBeLessThanOrEqual(1);
+      }
+
+      // About open at 1000 px: second-last column narrower (-40) and wider (+60) move edge and About with the pointer while room remains.
+      await setDesktop(page!, 1000, 800);
+      for (const delta of [-40, 60] as const) {
+        await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+        await page!.go(`${origin}/atoms/${deepest}`);
+        expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
+        await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; })()`);
+        await nextFrames(page!, 2);
+        const secondLastSel = await page!.evaluate<string>(`(() => {
+          const hs = [...document.querySelectorAll('.columns > .split-handle')];
+          const name = hs.at(-2)?.getAttribute("data-split-name");
+          return name ? '.split-handle[data-split-name="' + name + '"]' : '.columns > .split-handle:nth-last-of-type(2)';
+        })()`);
+        const secBefore = await page!.evaluate<{ hX: number; infoL: number; scrollL: number }>(`(() => {
+          const h = document.querySelector(${JSON.stringify(secondLastSel)}).getBoundingClientRect();
+          const info = document.querySelector('#atoms-columns-inspector').getBoundingClientRect();
+          const c = document.querySelector('.columns');
+          return { hX: h.left, infoL: info.left, scrollL: c.scrollLeft };
+        })()`);
+        let secMid = { hX: 0, infoL: 0, scrollL: 0 };
+        await dragHandle(page!, secondLastSel, delta, {
+          midCheck: async () => {
+            secMid = await page!.evaluate(`(() => {
+              const h = document.querySelector(${JSON.stringify(secondLastSel)}).getBoundingClientRect();
+              const info = document.querySelector('#atoms-columns-inspector').getBoundingClientRect();
+              const c = document.querySelector('.columns');
+              return { hX: h.left, infoL: info.left, scrollL: c.scrollLeft };
+            })()`);
+          },
+        });
+        expect(Math.abs((secMid.hX - secBefore.hX) - delta), `second-last delta=${delta} edge`).toBeLessThanOrEqual(2);
+        expect(Math.abs((secMid.infoL - secBefore.infoL) - delta), `second-last delta=${delta} About`).toBeLessThanOrEqual(2);
+        expect(Math.abs(secMid.scrollL - secBefore.scrollL), `second-last delta=${delta} scrollLeft`).toBeLessThanOrEqual(1);
+      }
+
+      // Middle of strip: column 2 divider +60 must NOT re-snap scrollLeft.
+      await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+      await setDesktop(page!, 1280, 800);
+      await page!.go(`${origin}/atoms/${deepest}`);
+      expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
+      await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = 448; })()`);
+      await nextFrames(page!, 2);
+      const midBefore = await page!.evaluate<{ scrollL: number; hX: number }>(`(() => {
+        const c = document.querySelector('.columns');
+        const h = document.querySelector('.split-handle[data-split-name="column-2"]').getBoundingClientRect();
+        return { scrollL: c.scrollLeft, hX: h.left };
+      })()`);
+      let midAfterMove = { scrollL: 0, hX: 0 };
+      await dragHandle(page!, '.split-handle[data-split-name="column-2"]', 60, {
+        midCheck: async () => {
+          midAfterMove = await page!.evaluate(`(() => {
+            const c = document.querySelector('.columns');
+            const h = document.querySelector('.split-handle[data-split-name="column-2"]').getBoundingClientRect();
+            return { scrollL: c.scrollLeft, hX: h.left };
+          })()`);
+        },
+      });
+      expect(Math.abs(midAfterMove.scrollL - midBefore.scrollL), "middle drag scrollLeft unchanged").toBeLessThanOrEqual(1);
+      expect(Math.abs((midAfterMove.hX - midBefore.hX) - 60), "middle drag edge follows pointer").toBeLessThanOrEqual(2);
+
+      // Motion allowed: releasing a narrowed last column eases the strip back via .settling and clears .settling on transitionend.
+      await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+      await setDesktop(page!, 1280, 800, "no-preference");
+      await page!.go(`${origin}/atoms/${deepest}`);
+      expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
+      await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; })()`);
+      await nextFrames(page!, 2);
+      const hpSettle = await handlePoint(page!, '.split-handle.last');
+      await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hpSettle.x, y: hpSettle.y, button: "left", buttons: 1, clickCount: 1 });
+      await nextFrames(page!, 2);
+      await mouseMoveSteps(page!, hpSettle.x, hpSettle.x - 40, hpSettle.y, 5);
+      await nextFrames(page!, 2);
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hpSettle.x - 40, y: hpSettle.y, button: "left", buttons: 0, clickCount: 1 });
+      const sawSettling = await page!.evaluate<boolean>(`document.querySelector('.columns').classList.contains("settling")`);
+      expect(sawSettling).toBe(true);
+      expect(await page!.until(`!document.querySelector('.columns').classList.contains("settling")`)).toBe(true);
+
+      // After End on last column divider at 1280, the divider must remain in view inside .columns.
+      await setDesktop(page!, 1280, 800, "reduce");
+      await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+      await page!.go(`${origin}/atoms/${deepest}`);
+      expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 7`)).toBe(true);
+      await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; document.querySelector('.split-handle.last').focus(); })()`);
+      await dispatchKey(page!, "End", "End", 35);
+      await nextFrames(page!, 3);
+      const endInView = await page!.evaluate<{ hRight: number; stripRight: number }>(`(() => {
+        const h = document.querySelector('.split-handle.last').getBoundingClientRect();
+        const s = document.querySelector('.columns').getBoundingClientRect();
+        return { hRight: h.right, stripRight: s.right };
+      })()`);
+      expect(endInView.hRight).toBeLessThanOrEqual(endInView.stripRight + 2);
+    } finally {
+      for (const id of chain.reverse()) {
+        await k.remove(id).catch(() => {});
+      }
+    }
+  }, 60_000);
+
+  test("UX23: limits, 1000 px over-drag never closes, divider keys, ninth column unpersisted, roving tab stop across paths, and narrow column overlay fade", async () => {
+    const k = atom!.kernel;
+    const chain: Id[] = [];
+    let parent = folderB;
+    for (let i = 1; i <= 6; i++) {
+      const f = await k.create({ parent_id: parent, doc: { name: `Deep${i}`, type: "atom.folder" } });
+      chain.push(f.id);
+      parent = f.id;
+    }
+    const deepest = chain.at(-1)!;
+    const vegFolder = (await k.create({ parent_id: folderA, doc: { name: "Vegetables", type: "atom.folder" } })).id;
+    try {
+      await setDesktop(page!, 1280, 800);
+      await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+      await page!.go(`${origin}/atoms/${folderB}`);
+      expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 3`)).toBe(true);
+
+      // Limits (176 px min, room minus About max) and dragging 1,000 px past either side never closes a column.
+      const startCount = await page!.evaluate<number>(`document.querySelectorAll('.columns > .column').length`);
+      const limits = await page!.evaluate<{ min: number; max: number; mainW: number; infoW: number }>(`(() => {
+        const h = document.querySelector('.split-handle[data-split-name="column-1"]');
+        return {
+          min: Number(h.getAttribute("aria-valuemin")),
+          max: Number(h.getAttribute("aria-valuemax")),
+          mainW: Math.round(document.querySelector('.atoms-columns').getBoundingClientRect().width),
+          infoW: Math.round(document.querySelector('#atoms-columns-inspector').getBoundingClientRect().width),
+        };
+      })()`);
+      expect(limits.min).toBe(176);
+      expect(Math.abs(limits.max - (limits.mainW - 352))).toBeLessThanOrEqual(2);
+
+      await dragHandle(page!, '.split-handle[data-split-name="column-1"]', -1000);
+      expect(await page!.evaluate<number>(`document.querySelectorAll('.columns > .column').length`)).toBe(startCount);
+      expect(Math.abs(await page!.evaluate<number>(`Math.round(document.querySelector('#atoms-col-1').getBoundingClientRect().width)`) - limits.min)).toBeLessThanOrEqual(2);
+
+      await dragHandle(page!, '.split-handle[data-split-name="column-1"]', 1000);
+      expect(await page!.evaluate<number>(`document.querySelectorAll('.columns > .column').length`)).toBe(startCount);
+      expect(Math.abs(await page!.evaluate<number>(`Math.round(document.querySelector('#atoms-col-1').getBoundingClientRect().width)`) - limits.max)).toBeLessThanOrEqual(2);
+
+      // Keyboard ArrowLeft, ArrowRight, Home, End, Enter (fit + reset) on column-2.
+      await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+      await page!.go(`${origin}/atoms/${folderB}`);
+      expect(await page!.until(`document.querySelector('.split-handle[data-split-name="column-2"]') !== null`)).toBe(true);
+      await page!.evaluate(`document.querySelector('.split-handle[data-split-name="column-2"]').focus()`);
+      await dispatchKey(page!, "ArrowRight", "ArrowRight", 39);
+      await nextFrames(page!, 2);
+      const wRight = await page!.evaluate<number>(`Math.round(document.querySelector('#atoms-col-2').getBoundingClientRect().width)`);
+      expect(wRight).toBeGreaterThanOrEqual(238);
+      await dispatchKey(page!, "ArrowLeft", "ArrowLeft", 37);
+      await nextFrames(page!, 2);
+      const wLeft = await page!.evaluate<number>(`Math.round(document.querySelector('#atoms-col-2').getBoundingClientRect().width)`);
+      expect(Math.abs(wLeft - 224)).toBeLessThanOrEqual(2);
+      await dispatchKey(page!, "Home", "Home", 36);
+      await nextFrames(page!, 2);
+      expect(Math.abs(await page!.evaluate<number>(`Math.round(document.querySelector('#atoms-col-2').getBoundingClientRect().width)`) - 176)).toBeLessThanOrEqual(2);
+      await dispatchKey(page!, "End", "End", 35);
+      await nextFrames(page!, 2);
+      const maxCol2 = await page!.evaluate<number>(`Number(document.querySelector('.split-handle[data-split-name="column-2"]').getAttribute("aria-valuemax"))`);
+      expect(Math.abs(await page!.evaluate<number>(`Math.round(document.querySelector('#atoms-col-2').getBoundingClientRect().width)`) - maxCol2)).toBeLessThanOrEqual(2);
+      await dispatchKey(page!, "Enter", "Enter", 13);
+      await nextFrames(page!, 3);
+      const fitTrunc = await page!.evaluate<number>(`(() => {
+        const name = [...document.querySelector('#atoms-col-2').querySelectorAll('.col-row-name')].find(el => el.textContent?.includes("Very Long Annual Planning Checklist"));
+        return name ? name.scrollWidth - name.clientWidth : 999;
+      })()`);
+      expect(fitTrunc).toBeLessThanOrEqual(1);
+      await dispatchKey(page!, "Enter", "Enter", 13);
+      await nextFrames(page!, 3);
+      expect(Math.abs(await page!.evaluate<number>(`Math.round(document.querySelector('#atoms-col-2').getBoundingClientRect().width)`) - 224)).toBeLessThanOrEqual(2);
+
+      // Ninth column (no data-split-name) resizes without persisting to localStorage["atom.panes"].
+      await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+      await page!.go(`${origin}/atoms/${deepest}`);
+      expect(await page!.until(`document.querySelectorAll('.columns > .column').length >= 9`)).toBe(true);
+      await page!.evaluate(`(() => { const c = document.querySelector('.columns'); c.scrollLeft = c.scrollWidth; })()`);
+      await nextFrames(page!, 2);
+      const col8Start = await page!.evaluate<number>(`Math.round(document.querySelector('#atoms-col-8').getBoundingClientRect().width)`);
+      const hasSplitName = await page!.evaluate<string | null>(`document.querySelector('#atoms-col-8 + .split-handle').getAttribute("data-split-name")`);
+      expect(hasSplitName).toBeNull();
+      await dragHandle(page!, '#atoms-col-8 + .split-handle', 60);
+      const col8After = await page!.evaluate<number>(`Math.round(document.querySelector('#atoms-col-8').getBoundingClientRect().width)`);
+      expect(col8After).toBeGreaterThanOrEqual(col8Start + 40);
+      expect(await page!.evaluate<string | null>(`localStorage.getItem("atom.panes")`)).toBeNull();
+
+      // Exactly one roving tab stop after focusing a deep divider and after moving to a shorter path.
+      await page!.evaluate(`document.querySelector('#atoms-col-8 + .split-handle').focus()`);
+      await nextFrames(page!, 2);
+      expect(await page!.evaluate<number>(`document.querySelectorAll('.columns > .split-handle[tabindex="0"]').length`)).toBe(1);
+      await page!.go(`${origin}/atoms/${folderA}`);
+      expect(await page!.until(`document.querySelectorAll('.columns > .column').length === 2`)).toBe(true);
+      expect(await page!.evaluate<number>(`document.querySelectorAll('.columns > .split-handle[tabindex="0"]').length`)).toBe(1);
+
+      // Narrow column (11rem) overlays "…" with --row-ground fade; 14rem keeps flex layout unchanged.
+      await page!.evaluate(`localStorage.setItem("atom.panes", JSON.stringify({ "column-1": 11 }))`);
+      await page!.go(`${origin}/atoms/${folderA}`);
+      expect(await page!.until(`document.querySelector('#atoms-col-1 .col-row-wrap .row-dots-btn') !== null`)).toBe(true);
+      const narrowDots = await page!.evaluate<{ pos: string; bgImg: string }>(`(() => {
+        const btn = document.querySelector('#atoms-col-1 .col-row-wrap .row-dots-btn');
+        return { pos: getComputedStyle(btn).position, bgImg: getComputedStyle(btn, "::before").backgroundImage };
+      })()`);
+      expect(narrowDots.pos).toBe("absolute");
+      expect(narrowDots.bgImg).toContain("linear-gradient");
+
+      await page!.evaluate(`localStorage.removeItem("atom.panes")`);
+      await page!.go(`${origin}/atoms/${folderA}`);
+      expect(await page!.until(`document.querySelector('#atoms-col-1 .col-row-wrap .row-dots-btn') !== null`)).toBe(true);
+      const normalDotsPos = await page!.evaluate<string>(`getComputedStyle(document.querySelector('#atoms-col-1 .col-row-wrap .row-dots-btn')).position`);
+      expect(normalDotsPos).toBe("static");
+    } finally {
+      await k.remove(vegFolder).catch(() => {});
+      for (const id of chain.reverse()) {
+        await k.remove(id).catch(() => {});
+      }
+    }
+  }, 60_000);
+
+  test("UX4, UX23: arrow navigation skips handles, roving tabIndex keeps one divider in Tab order, About toggle preserves columns, and print shows only last column + About", async () => {
     await setDesktop(page!, 1280, 800);
     await page!.evaluate(`localStorage.removeItem("atom.panes")`);
     await page!.go(`${origin}/atoms/${folderB}`);
@@ -357,7 +752,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
     await nextFrames(page!, 2);
     expect(await page!.evaluate<string | null>(`document.activeElement?.closest('.column')?.id ?? null`)).toBe("atoms-col-0");
 
-    // Closing and reopening Inspector keeps the exact same .columns node mounted.
+    // Closing and reopening About keeps the exact same .columns node mounted.
     await page!.evaluate(`window.__origCols = document.querySelector('.columns');`);
     await page!.evaluate(`document.querySelector('button[aria-label="About"]').click()`);
     expect(await page!.until(`document.querySelector('#atoms-columns-inspector') === null`)).toBe(true);
@@ -366,7 +761,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
     expect(await page!.until(`document.querySelector('#atoms-columns-inspector') !== null`)).toBe(true);
     expect(await page!.evaluate<boolean>(`document.querySelector('.columns') === window.__origCols`)).toBe(true);
 
-    // Print keeps only the last column and Inspector visible and hides split handles.
+    // Print keeps only the last column and About visible and hides split handles.
     await page!.send("Emulation.setEmulatedMedia", { media: "print" });
     try {
       const printState = await page!.evaluate<{ col0: string; colLast: string; inspector: string; handlesVisible: number }>(`(() => {

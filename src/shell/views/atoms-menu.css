@@ -162,6 +162,70 @@
   background: transparent;
 }
 
+/* A narrow column: keep the name readable and float "…" over its trailing end with the row's fade. */
+.column {
+  container: col / inline-size;
+}
+@container col (max-width: 13.5rem) {
+  .col-row-wrap {
+    position: relative;
+    --row-ground: var(--pane);
+  }
+  .col-row-wrap:hover,
+  .col-row-wrap.ancestor {
+    --row-ground: var(--selected);
+  }
+  .col-row-wrap.selected {
+    --row-ground: var(--selected-row);
+  }
+  .col-row-wrap .row-dots-btn {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: var(--space-1);
+    isolation: isolate;
+    background: transparent;
+  }
+  .col-row-wrap .row-dots-btn::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset-block: var(--focus-ring);
+    inset-inline: calc(-1 * var(--space-5)) 0;
+    background: linear-gradient(to right, transparent, var(--row-ground) var(--space-5));
+    pointer-events: none;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .col-row-wrap .row-dots-btn {
+      pointer-events: none;
+    }
+    .col-row-wrap:hover .row-dots-btn,
+    .col-row-wrap:focus-within .row-dots-btn,
+    .col-row-wrap.selected .row-dots-btn,
+    .col-row-wrap.menu-open .row-dots-btn {
+      pointer-events: auto;
+    }
+  }
+  @media (hover: none), (pointer: coarse) {
+    .col-row-wrap .row-dots-btn {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .col-row-wrap.selected .row-dots-btn,
+    .col-row-wrap.menu-open .row-dots-btn {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+}
+@media (forced-colors: active) {
+  @container col (max-width: 13.5rem) {
+    .col-row-wrap .row-dots-btn::before {
+      inset-inline-start: 0;
+      background: Canvas;
+    }
+  }
+}
+
 .tree-bin-foot {
   flex: none;
   padding: 0 var(--space-2) calc(var(--space-2) + var(--foot-height, 0rem));

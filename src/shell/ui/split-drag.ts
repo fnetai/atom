@@ -37,6 +37,15 @@ export {
 };
 
 const DRAG_THRESHOLD_PX = 2;
+const runningAnimations = new WeakMap<HTMLElement, () => void>();
+
+function cancelPaneAnimation(paneEl: HTMLElement): void {
+  const stop = runningAnimations.get(paneEl);
+  if (stop !== undefined) {
+    runningAnimations.delete(paneEl);
+    stop();
+  }
+}
 
 function isRtl(el: HTMLElement): boolean {
   return getComputedStyle(el).direction === "rtl";
@@ -67,9 +76,10 @@ export function beginPointerDrag(opts: {
   min: string;
   restMin?: string;
   onCommitRem?: (rem: number) => void;
+  onHold?: (event: "start" | "move" | "end" | "cancel", panePx?: number) => void;
   onDone: () => void;
 }): DragController {
-  const { owner, handleEl, paneEl, containerEl, side, pointerId, startX, prevFocus, onCommitRem, onDone } = opts;
+  const { owner, handleEl, paneEl, containerEl, side, pointerId, startX, prevFocus, onCommitRem, onHold, onDone } = opts;
   const limits = measureLimits({ containerEl, min: opts.min, restMin: opts.restMin });
   const rtl = isRtl(containerEl);
   const startPx = paneEl.getBoundingClientRect().width;
@@ -85,8 +95,10 @@ export function beginPointerDrag(opts: {
 
   const paint = () => {
     rafId = null;
+    cancelPaneAnimation(paneEl);
     currentPx = applyDragDelta(startPx, pendingX, startX, side, limits, rtl);
     paneEl.style.setProperty("--split-w", `${(currentPx / limits.rootPx).toFixed(4)}rem`);
+    onHold?.("move", currentPx);
     notifyPanesChanged();
   };
 
@@ -156,13 +168,18 @@ export function beginPointerDrag(opts: {
     if (commit && engaged && Math.abs(nextPx - startPx) > 0.5) {
       currentPx = nextPx;
       const rem = applyPaneWidthPx(paneEl, currentPx, limits.rootPx);
+      onHold?.("move", currentPx);
       syncHandleAria(handleEl, paneEl, limits, currentPx);
       onCommitRem?.(rem);
+      onHold?.("end");
     } else if (engaged) {
       if (originalInline) paneEl.style.setProperty("--split-w", originalInline);
       else paneEl.style.removeProperty("--split-w");
       syncHandleAria(handleEl, paneEl, limits, startPx);
       notifyPanesChanged();
+      onHold?.("cancel");
+    } else {
+      onHold?.("cancel");
     }
     restoreFocusAfterDrag(prevFocus, handleEl);
     onDone();
@@ -188,6 +205,7 @@ export function handleSplitKey(
     min: string;
     restMin?: string;
     onScheduleRem: (rem: number) => void;
+    onHold?: (event: "start" | "move" | "end" | "cancel", panePx?: number) => void;
     onAutoFit: () => void;
   },
 ): boolean {
@@ -220,37 +238,68 @@ export function handleSplitKey(
     syncHandleAria(opts.handleEl, opts.paneEl, limits, currentPx);
     return true;
   }
+  cancelPaneAnimation(opts.paneEl);
+  opts.onHold?.("start");
   const rem = applyPaneWidthPx(opts.paneEl, nextPx, limits.rootPx);
+  opts.onHold?.("move", nextPx);
   syncHandleAria(opts.handleEl, opts.paneEl, limits, nextPx);
   opts.onScheduleRem(rem);
+  opts.onHold?.("end");
   return true;
 }
 
-function animatePaneOnce(paneEl: HTMLElement): void {
+function animatePaneOnce(paneEl: HTMLElement, onHold?: (event: "start" | "move" | "end" | "cancel", panePx?: number) => void): void {
+  cancelPaneAnimation(paneEl);
   const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
-  if (reduced) return;
+  if (reduced) {
+    onHold?.("end");
+    return;
+  }
   paneEl.classList.add("split-animating");
   let done = false;
   let rafId: number | null = null;
-  const tick = () => {
-    if (done) return;
-    notifyPanesChanged();
-    rafId = requestAnimationFrame(tick);
-  };
-  const clear = () => {
-    if (done) return;
-    done = true;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  const detach = () => {
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
     }
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
     paneEl.classList.remove("split-animating");
-    paneEl.removeEventListener("transitionend", clear);
-    notifyPanesChanged();
+    paneEl.removeEventListener("transitionend", onTransitionEnd);
+    paneEl.removeEventListener("transitioncancel", onTransitionEnd);
   };
-  paneEl.addEventListener("transitionend", clear, { once: true });
+  const stop = () => {
+    if (done) return;
+    done = true;
+    detach();
+  };
+  const clear = () => {
+    if (done) return;
+    done = true;
+    if (runningAnimations.get(paneEl) === stop) runningAnimations.delete(paneEl);
+    detach();
+    notifyPanesChanged();
+    onHold?.("end");
+  };
+  const onTransitionEnd = (ev: TransitionEvent) => {
+    if (ev.target !== paneEl) return;
+    clear();
+  };
+  const tick = () => {
+    if (done) return;
+    notifyPanesChanged();
+    onHold?.("move");
+    rafId = requestAnimationFrame(tick);
+  };
+  runningAnimations.set(paneEl, stop);
+  paneEl.addEventListener("transitionend", onTransitionEnd);
+  paneEl.addEventListener("transitioncancel", onTransitionEnd);
   rafId = requestAnimationFrame(tick);
-  setTimeout(clear, 260);
+  timerId = setTimeout(clear, 260);
 }
 
 /**
@@ -269,8 +318,9 @@ export function autoFitSplit(opts: {
   measureExtra?: (row: HTMLElement, rootPx: number, measureText: (el: HTMLElement) => number) => number;
   hasStoredWidth: boolean;
   onScheduleRem: (rem: number | null) => void;
+  onHold?: (event: "start" | "move" | "end" | "cancel", panePx?: number) => void;
 }): void {
-  const { handleEl, paneEl, containerEl, own, measureSelector, nameSelector, measureExtra, hasStoredWidth, onScheduleRem } = opts;
+  const { handleEl, paneEl, containerEl, own, measureSelector, nameSelector, measureExtra, hasStoredWidth, onScheduleRem, onHold } = opts;
   const limits = measureLimits({ containerEl, min: opts.min, restMin: opts.restMin });
   if (Math.round(limits.maxPx) <= Math.round(limits.minPx)) {
     syncHandleAria(handleEl, paneEl, limits);
@@ -278,12 +328,16 @@ export function autoFitSplit(opts: {
   }
   const currentPx = paneEl.getBoundingClientRect().width;
   const resetToDefault = () => {
-    animatePaneOnce(paneEl);
+    onHold?.("start");
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
+    if (!reduced) paneEl.classList.add("split-animating");
     paneEl.style.removeProperty("--split-w");
     const ownPx = resolveCssLengthPx(own, containerEl);
+    onHold?.("move", reduced ? ownPx : undefined);
     syncHandleAria(handleEl, paneEl, limits, ownPx);
     notifyPanesChanged();
     onScheduleRem(null);
+    animatePaneOnce(paneEl, onHold);
   };
 
   if (!measureSelector || !nameSelector) {
@@ -338,8 +392,12 @@ export function autoFitSplit(opts: {
     resetToDefault();
     return;
   }
-  animatePaneOnce(paneEl);
+  onHold?.("start");
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
+  if (!reduced) paneEl.classList.add("split-animating");
   const rem = applyPaneWidthPx(paneEl, fitPx, limits.rootPx);
+  onHold?.("move", reduced ? fitPx : undefined);
   syncHandleAria(handleEl, paneEl, limits, fitPx);
   onScheduleRem(rem);
+  animatePaneOnce(paneEl, onHold);
 }

@@ -396,12 +396,23 @@
   scroll-snap-type: x proximity;
 }
 .columns:has(> .column[style*="--split-w"]) {
+  scroll-snap-type: none;
+}
+.columns:not(.full, .held):has(> .column[style*="--split-w"]) {
   max-width: max(var(--column-width), calc(100% - var(--inspector-width)));
 }
 .columns.full {
   --col-max: max(var(--pane-min), 100cqi);
   flex: 1 1 auto;
   max-width: 100%;
+}
+.columns.held {
+  max-width: min(var(--strip-held), var(--col-max));
+  scroll-snap-type: none;
+}
+.columns.settling {
+  transition: max-width var(--quick) var(--ease);
+  scroll-snap-type: none;
 }
 .column {
   flex: 0 0 clamp(var(--pane-min), var(--split-w, var(--column-width)), var(--col-max));
