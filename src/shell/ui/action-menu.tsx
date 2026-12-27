@@ -47,6 +47,7 @@ export interface ActionMenuPhoneHeader {
 export function ActionMenu({
   label,
   anchor,
+  align = "end",
   groups,
   onClose,
   ignoreBackdropClick,
@@ -54,6 +55,7 @@ export function ActionMenu({
 }: {
   label: string;
   anchor: { x: number; y: number } | { el: HTMLElement } | "phone";
+  align?: "start" | "end";
   groups: readonly ActionMenuGroup[];
   onClose: (restoreFocus: boolean, reason?: "anchor-gone") => void;
   ignoreBackdropClick?: () => boolean;
@@ -74,6 +76,7 @@ export function ActionMenu({
     <DesktopActionMenu
       label={label}
       anchor={anchor}
+      align={align}
       groups={groups}
       onClose={onClose}
       ignoreBackdropClick={ignoreBackdropClick}
@@ -84,18 +87,21 @@ export function ActionMenu({
 function DesktopActionMenu({
   label,
   anchor,
+  align = "end",
   groups,
   onClose,
   ignoreBackdropClick,
 }: {
   label: string;
   anchor: { x: number; y: number } | { el: HTMLElement };
+  align?: "start" | "end";
   groups: readonly ActionMenuGroup[];
   onClose: (restoreFocus: boolean, reason?: "anchor-gone") => void;
   ignoreBackdropClick?: () => boolean;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const focusedOnceRef = useRef(false);
+  const hadFocusInsideRef = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
@@ -103,6 +109,15 @@ function DesktopActionMenu({
   const anchorEl = "el" in anchor ? anchor.el : null;
   const anchorX = "el" in anchor ? null : anchor.x;
   const anchorY = "el" in anchor ? null : anchor.y;
+
+  const itemSig = groups
+    .map(
+      g =>
+        `${g.id}:${g.items
+          .map(i => `${i.id}${i.checked ? "*" : ""}${i.disabled ? "!" : ""}${i.sub ? `(${i.sub.items.map(s => s.key).join(",")})` : ""}`)
+          .join(",")}`,
+    )
+    .join("|");
 
   const placeMenu = useCallback(() => {
     const menu = menuRef.current;
@@ -121,9 +136,14 @@ function DesktopActionMenu({
         onCloseRef.current(false, "anchor-gone");
         return;
       }
-      x = rect.right - mw;
+      if (align === "start") {
+        x = rect.left;
+        if (x + mw > window.innerWidth - 12) x = rect.right - mw;
+      } else {
+        x = rect.right - mw;
+        if (x < 12) x = rect.left;
+      }
       y = rect.bottom + 4;
-      if (x < 12) x = rect.left;
     } else {
       x = anchorX ?? 0;
       y = anchorY ?? 0;
@@ -131,11 +151,11 @@ function DesktopActionMenu({
     const left = Math.max(12, Math.min(x, window.innerWidth - mw - 12));
     const top = Math.max(12, Math.min(y, window.innerHeight - mh - 12));
     setPos(prev => (prev !== null && prev.left === left && prev.top === top ? prev : { left, top }));
-  }, [anchorEl, anchorX, anchorY]);
+  }, [anchorEl, anchorX, anchorY, align]);
 
   useLayoutEffect(() => {
     placeMenu();
-  }, [placeMenu, groups.length]);
+  }, [placeMenu, itemSig]);
 
   useEffect(() => {
     window.addEventListener("resize", placeMenu);
@@ -152,11 +172,46 @@ function DesktopActionMenu({
     };
   }, [placeMenu, anchorEl]);
 
+  useEffect(() => {
+    const onFocusIn = (ev: Event) => {
+      const target = ev.target as Node | null;
+      const menu = menuRef.current;
+      if (menu !== null && target !== null && target !== document.body && target !== document.documentElement && !menu.contains?.(target)) {
+        hadFocusInsideRef.current = false;
+      }
+    };
+    document.addEventListener?.("focusin", onFocusIn);
+    return () => document.removeEventListener?.("focusin", onFocusIn);
+  }, []);
+
   useLayoutEffect(() => {
-    if (pos === null || focusedOnceRef.current) return;
-    focusedOnceRef.current = true;
-    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"]')?.focus({ preventScroll: true });
-  }, [pos !== null]);
+    if (pos === null) return;
+    const focusPreferred = () => {
+      const menu = menuRef.current;
+      if (menu === null) return;
+      const target =
+        menu.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"][aria-checked="true"]') ??
+        menu.querySelector<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"]');
+      if (target !== null) {
+        target.focus({ preventScroll: true });
+        target.scrollIntoView?.({ block: "nearest" });
+      }
+    };
+    if (!focusedOnceRef.current) {
+      focusedOnceRef.current = true;
+      hadFocusInsideRef.current = true;
+      focusPreferred();
+      return;
+    }
+    const cur = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+    if (cur !== null && menuRef.current?.contains?.(cur)) {
+      hadFocusInsideRef.current = true;
+    } else if (hadFocusInsideRef.current && (cur === null || cur === document.body || cur === document.documentElement)) {
+      focusPreferred();
+    } else {
+      hadFocusInsideRef.current = false;
+    }
+  }, [pos !== null, itemSig]);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -173,18 +228,22 @@ function DesktopActionMenu({
     const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"]') ?? [])];
     if (items.length === 0) return;
     const cur = items.indexOf(document.activeElement as HTMLButtonElement);
+    const focusItem = (el: HTMLButtonElement | undefined) => {
+      el?.focus();
+      el?.scrollIntoView?.({ block: "nearest" });
+    };
     if (ev.key === "ArrowDown") {
       ev.preventDefault();
-      items[(cur + 1) % items.length]?.focus();
+      focusItem(items[(cur + 1) % items.length]);
     } else if (ev.key === "ArrowUp") {
       ev.preventDefault();
-      items[(cur - 1 + items.length) % items.length]?.focus();
+      focusItem(items[(cur - 1 + items.length) % items.length]);
     } else if (ev.key === "Home") {
       ev.preventDefault();
-      items[0]?.focus();
+      focusItem(items[0]);
     } else if (ev.key === "End") {
       ev.preventDefault();
-      items.at(-1)?.focus();
+      focusItem(items.at(-1));
     } else if (ev.key === "Tab") {
       onClose(true);
     }
@@ -212,6 +271,7 @@ function DesktopActionMenu({
         role="menu"
         aria-label={label}
         style={pos !== null ? { left: `${pos.left}px`, top: `${pos.top}px` } : { visibility: "hidden" }}
+        onFocusIn={() => { hadFocusInsideRef.current = true; }}
         onKeyDown={onMenuKeyDown}
       >
         {groups.map((group, gIdx) => (
@@ -237,7 +297,7 @@ function DesktopActionMenu({
                       {item.checked ? <CheckIcon /> : null}
                     </span>
                   ) : null}
-                  <span class="atom-menu-label">{item.label}</span>
+                  <span class="atom-menu-label"><bdi dir="auto">{item.label}</bdi></span>
                   {item.hint ? <span class="atom-menu-hint">{item.hint}</span> : null}
                 </button>
                 {item.sub !== undefined && item.sub.items.length >= 1 ? (
@@ -267,7 +327,7 @@ function DesktopActionMenu({
                               {entry.checked ? <CheckIcon /> : null}
                             </span>
                           ) : null}
-                          <span class="atom-menu-label">{entry.label}</span>
+                          <span class="atom-menu-label"><bdi dir="auto">{entry.label}</bdi></span>
                           {entry.hint ? <span class="atom-menu-hint">{entry.hint}</span> : null}
                         </button>
                       ))}
@@ -350,7 +410,7 @@ function PhoneActionMenu({
                     item.onSelect();
                   }}
                 >
-                  <span class="atom-menu-label">{item.label}</span>
+                  <span class="atom-menu-label"><bdi dir="auto">{item.label}</bdi></span>
                   {item.checked ? <CheckIcon /> : null}
                   {item.disabled && item.hint ? <span class="atom-menu-hint">{item.hint}</span> : null}
                 </button>
@@ -381,7 +441,7 @@ function PhoneActionMenu({
                               entry.onSelect();
                             }}
                           >
-                            <span class="atom-menu-label">{entry.label}</span>
+                            <span class="atom-menu-label"><bdi dir="auto">{entry.label}</bdi></span>
                             {entry.checked ? <CheckIcon /> : null}
                             {entry.hint && (entry.disabled || !entry.checked) ? <span class="atom-menu-hint">{entry.hint}</span> : null}
                           </button>

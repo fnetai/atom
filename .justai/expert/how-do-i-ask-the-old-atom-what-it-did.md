@@ -8,7 +8,7 @@ tags:
 summary: |
   The oracle is the old Atom kept at arm's length: its PostgreSQL schema in a container of its
   own, with a thin Model over it, so that the contract can be run against it. `bun run
-  oracle:up` starts it; with ATOM_ORACLE_URL set, `bun test` asks it.
+  oracle:up` starts it; with ATOM_ORACLE_URL set, `bun run test` asks it.
 
 queries:
   # Questions
@@ -49,14 +49,14 @@ way the old API did.
 ```sh
 bun run oracle:up       # needs Docker and a checkout of fnetai/atom-db next to this repository
 export ATOM_ORACLE_URL=postgres://postgres:oracle@127.0.0.1:54329/atom_oracle
-bun test                # the rules of kind old, against the old Atom
+bun run test            # the rules of kind old, against the old Atom
 bun run oracle:down     # removes the container and what was in it
 ```
 
 `ATOM_DB_DIR` names the checkout when it is somewhere else.
 
 `fnetai/atom-db` is the earlier Atom and is not public. Without it the oracle cannot be
-started; `bun test` then runs the contract against what is in this repository only, and says
+started; `bun run test` then runs the contract against what is in this repository only, and says
 that the old Atom was not asked.
 
 ## Old or new?
@@ -64,7 +64,7 @@ that the old Atom was not asked.
 To learn whether the old Atom keeps a rule, ask it about the rules of kind new as well:
 
 ```sh
-ATOM_ORACLE_ASK_NEW=1 bun test
+ATOM_ORACLE_ASK_NEW=1 bun run test
 ```
 
 The failures are differences, and `contract/the-contract-of-atom.md` lists the ones found.

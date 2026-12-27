@@ -270,7 +270,7 @@ remembers, where the memory is right: that a run removed for another is over for
 (RN14), and that the address of a folder is gone (RN16). Three Atoms as processes of their
 own on one store, each sending every message and looking every few milliseconds, were tried
 by a probe outside the repository on 2026-12-13: of 80 runs each leg was begun once and each
-message taken once. `bun test` runs the tests on macOS and on Linux.
+message taken once. `bun run test` runs the tests on macOS and on Linux.
 
 ## In the code
 

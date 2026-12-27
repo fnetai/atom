@@ -193,6 +193,20 @@ describe("RT12: GitHub Actions workflow invariants", () => {
     expect(ci?.permissions).toBeUndefined();
   });
 
+  test("RT6: every run of the suite gives each test file its own modules", () => {
+    const repo = resolve(import.meta.dir, "..", "..");
+    const text = (path: string) => readFileSync(join(repo, path), "utf8");
+    expect(JSON.parse(text("package.json")).scripts.test).toBe("bun test --isolate=modules");
+    // A run of one named file needs none of it; a run of the suite says `bun run test`.
+    const bare = [".github/workflows/test.yml", "scripts/ci/tier.ts", "scripts/preflight/inner.ts", "scripts/test-cluster.ts"].flatMap(path =>
+      text(path)
+        .split("\n")
+        .filter(line => /\bbun test\b|"bun", "test"/.test(line) && !/^\s*(\/\/|\*)/.test(line) && !line.includes("src/kernel/kernel.test.ts"))
+        .map(line => `${path}: ${line.trim()}`),
+    );
+    expect(bare).toEqual([]);
+  });
+
   test("RT4: main-red job exists, has issues: write + GH_REPO, and runs only on schedule/workflow_dispatch on main", () => {
     const { parsed } = readWorkflow("test.yml");
     const mainRed = parsed.jobs?.["main-red"];

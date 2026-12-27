@@ -146,7 +146,7 @@ To run the full suite steps manually on one machine:
 
 ```sh
 bun run typecheck          # bun check, then src/shell, apps, and try/parts
-bun test                   # all store formats + Chrome
+bun run test               # all store formats + Chrome; each file with its own modules (RT6)
 bun bench/targets.ts 3     # the measurement on a small store: 30,000 atoms
 bun run build && bun scripts/check-idle.ts --bin ./avioos
 ```
@@ -156,6 +156,13 @@ stores.
 
 `.bun-version` names the version of Bun. A newer one is taken as a change like any other:
 the contract and the measurement pass on it first.
+
+## A test that runs the shell without a browser
+
+A test file that loads the shell's modules on a stand-in page puts the page up at its top level with
+`installShellPage({ … })` (`src/server/testing/shell-globals.ts`) and imports the shell after it, with
+`await import(…)`. The modules hold on to that page, so several such files run together only with
+`bun run test`, never with a bare `bun test`; the second one says so.
 
 ## Writing a browser test
 

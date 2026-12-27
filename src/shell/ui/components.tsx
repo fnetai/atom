@@ -193,7 +193,7 @@ let left = 0;
  * UX21: a control's hint on hover and on focus: what a press would do now, and its key where it
  * has one; a press hides it, and it is shown again at the next hover or focus by the keyboard.
  */
-function hintOf(text: string | null, key?: string) {
+export function hintOf(text: string | null, key?: string) {
   if (text === null) return {};
   const show = (control: HTMLElement) => {
     clearTimeout(resting);
@@ -217,7 +217,7 @@ function hintOf(text: string | null, key?: string) {
     // On focus by the keyboard, not by a press: a press gives the focus too, and hides the hint.
     onFocus: (event: FocusEvent) => {
       const control = event.currentTarget as HTMLElement;
-      if (control.matches(":focus-visible")) show(control);
+      if (control.matches?.(":focus-visible")) show(control);
     },
     onBlur: hide,
     onPointerDown: hide,
@@ -243,10 +243,14 @@ export function Hint({ rail }: { rail: boolean }) {
     const box = at.control.getBoundingClientRect();
     // Beside the rail as a rail (it stays whole under the pointer), else beside the control.
     const bar = at.control.closest(".side-bar.rail")?.getBoundingClientRect();
-    hint.style.top = `${box.top + box.height / 2}px`;
-    hint.style.left = `${Math.max(box.right, bar?.right ?? box.right)}px`;
     // What a press would do now: the control's own name where it changes with a press (the side bar's button).
     hint.firstChild!.textContent = at.control.dataset.hint ?? at.text;
+    const rx = Math.max(box.right, bar?.right ?? box.right);
+    // Before the control where the window ends too soon after it (Leave Focus, at the right edge).
+    const flip = hint.offsetWidth > 0 && rx + hint.offsetWidth + 16 > innerWidth;
+    hint.dataset.hintSide = flip ? "start" : "";
+    hint.style.left = `${flip ? Math.max(8, box.left) : rx}px`;
+    hint.style.top = `${box.top + box.height / 2}px`;
   }, [at, rail]);
   if (at === null || !at.control.isConnected) return null;
   return (

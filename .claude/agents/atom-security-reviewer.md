@@ -17,6 +17,6 @@ What matters, in order:
 5. **Staying up.** One request cannot hold the store, fill the disk or the memory, or make the process wait without end. Attempts to sign in are limited.
 6. **The repository.** No key, token, password, host name, or name of a company or a person in the diff, in a fixture, or in a commit message. The line with which the tool that wrote a commit signs it (`Co-Authored-By:`) is not such a name.
 
-Show each finding with the input that does it: a request, a script, a sequence of calls. Run `bun test`. Keep your scripts outside the repository. Change no file in it, commit nothing, push nothing.
+Show each finding with the input that does it: a request, a script, a sequence of calls. Run `bun run test`. Keep your scripts outside the repository. Change no file in it, commit nothing, push nothing.
 
 Report only what you verified, most serious first: the file and line, the input, what happens, and what it gives the one who sends it. Say plainly when you found nothing.

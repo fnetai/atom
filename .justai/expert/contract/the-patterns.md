@@ -81,4 +81,4 @@ There are three shared lazy loaders because they have distinct lifecycles: `lazy
 - **PA4 (Failing):** When the apps lookup fails, a row’s menu leaves out Open with and does not say why.
 - **PA6 (Several chosen):** Multi-selection with `SelectionBar` exists only in Atoms.
 - **PA7 (Focus):**
-  - Focus mode itself (showing one folder alone) is not yet built; see `SUPPORTS_FOCUS` in `try/parts/parts.tsx`.
+  - Focus mode state (`src/shell/focus.ts`) and UI part (`src/shell/ui/focus.tsx`) exist, but nothing turns them on yet; the Focus rules come when Focus is wired into Atoms (see `SUPPORTS_FOCUS` in `try/parts/parts.tsx`).

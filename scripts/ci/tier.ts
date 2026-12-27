@@ -215,7 +215,7 @@ if (import.meta.main) {
     let code = runInherited(["bun", "run", "typecheck"], process.env, repoRoot);
     if (code !== 0) process.exit(code);
 
-    code = runInherited(["bun", "test"], { ...process.env, ATOM_TEST_TIER: "fast", ATOM_TEST_FORMATS: undefined }, repoRoot);
+    code = runInherited(["bun", "run", "test"], { ...process.env, ATOM_TEST_TIER: "fast", ATOM_TEST_FORMATS: undefined }, repoRoot);
     if (code !== 0) process.exit(code);
 
     for (const fmt of plan.formats) {

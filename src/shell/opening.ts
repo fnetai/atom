@@ -2,7 +2,7 @@
 // Every decision lives in `opening-owner.ts`; this module performs requests, timers, frame calls,
 // and signal writes. Consent is asked in views/consent.tsx, never in the app's frame.
 
-import { signal } from "@preact/signals";
+import { batch, signal } from "@preact/signals";
 import { go, here, currentVisit } from "./address";
 import { onSignOutClean } from "./announce";
 import { api } from "./api";
@@ -391,9 +391,12 @@ function executeEffect(eff: OpeningEffect, keepEditFocus = false): void {
       if (eff.reason === "stale") {
         endUndrawnFrame(eff.frame, [...seqMeta.values()].find(m => m.spareUrl === eff.frame));
       } else {
+        const reason = eff.reason;
         clearOpeningWaiting();
-        if (eff.reason === "closed" && opened.value?.frame === eff.frame) opened.value = null;
-        endDrawnFrame(eff.frame, eff.reason);
+        batch(() => {
+          endDrawnFrame(eff.frame, reason);
+          if (reason === "closed" && opened.value?.frame === eff.frame) opened.value = null;
+        });
       }
       return;
     case "settled": {

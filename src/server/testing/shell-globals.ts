@@ -71,3 +71,19 @@ export function installShellGlobals(overrides?: Partial<ShellGlobals>): () => vo
     }
   };
 }
+
+const PAGE_WAS_HERE = Symbol.for("avioos.test.shell-page");
+
+/**
+ * `installShellGlobals` for a test file that loads the shell's modules on its own page, from its top
+ * level. Those modules hold on to the page they were first loaded on, so each such file needs its
+ * own copy of them (RT6: `--isolate=modules`); without it the second one says so, not fifty tests.
+ */
+export function installShellPage(overrides?: Partial<ShellGlobals>): () => void {
+  const target = globalThis as Record<symbol, unknown>;
+  if (target[PAGE_WAS_HERE] === true) {
+    throw new Error("Another test file of this run has loaded the shell on its own page. Run several files with `bun run test`, which gives each its own modules.");
+  }
+  target[PAGE_WAS_HERE] = true;
+  return installShellGlobals(overrides);
+}

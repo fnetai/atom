@@ -330,3 +330,26 @@
   font-size: var(--text-small);
   color: var(--soft);
 }
+
+.parts-focus-box {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 24rem;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.parts-focus-body {
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.parts-focus-body p {
+  margin: 0;
+  max-width: var(--readable);
+  line-height: var(--line-height);
+}

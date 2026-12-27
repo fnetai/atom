@@ -16,6 +16,6 @@ What matters, in order:
 4. **Three places say one thing.** The id, the sentence in the document, the sentence in the test, and the name of the failure in `failures.md` and in `ErrorCode`. Counts and ranges in the documents (`R1 to R14` in the index, the number of rules in `where-is-atom-today.md`) are true.
 5. **The interface.** A change to `Model` is carried by every implementation of it (the kernel in `src/kernel/`, the old Atom in `oracle/`), and nothing is promised by the interface that a rule does not state.
 
-Run `bun test` and `bun run typecheck`. Change no file, commit nothing, push nothing.
+Run `bun run test` and `bun run typecheck`. Change no file, commit nothing, push nothing.
 
 Report only what you verified: each finding with the file and line, what you ran or read that shows it, and what follows. Say plainly when you found nothing. No remarks on style.

@@ -178,6 +178,8 @@ export const opened = signal<Opened | null>(null);
 export const hasSpare = signal(false);
 /** SH8, SH11: frame URL of the active opening when a second load tore it down. */
 export const frameLeft = signal<string | null>(null);
+/** True while an editing iframe is either shown or still retiring so its last draft can flush. */
+export const editFrameActive = signal(false);
 /** A consent the shell asks for, in a sheet (SH13). */
 export const asking = signal<{
   app: App;
@@ -233,7 +235,7 @@ export function closeFind(): void {
 /** SH4: zero-overhead lazy hook bridge for `frame-host.ts` and `opening.ts` so Home never pulls them in. */
 export interface FrameLifecycleHooks {
   teardown?: () => void;
-  closeShownImmediate?: () => void;
+  closeShownImmediate?: (keepRetiringEdit?: boolean) => void;
   syncSpare?: (listed: readonly App[]) => void;
   cancelOpenings?: () => void;
   notifyDrawnClosed?: () => void;
@@ -251,8 +253,8 @@ export function teardownFramesIfLoaded(): void {
   frameHooks.teardown?.();
 }
 
-export function closeShownFrameImmediate(): void {
-  frameHooks.closeShownImmediate?.();
+export function closeShownFrameImmediate(keepRetiringEdit = false): void {
+  frameHooks.closeShownImmediate?.(keepRetiringEdit);
 }
 
 export function syncSpareWithAppsIfLoaded(listed: readonly App[]): void {
@@ -378,6 +380,7 @@ export function forget(): void {
   opened.value = null;
   hasSpare.value = false;
   frameLeft.value = null;
+  editFrameActive.value = false;
   asking.value = null;
   apps.value = null;
   finding.value = false;

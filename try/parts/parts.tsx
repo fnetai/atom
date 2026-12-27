@@ -43,6 +43,7 @@ import { Command, Door } from "../../src/shell/ui/door";
 import { DraftBar } from "../../src/shell/ui/draft-bar";
 import { Empty, EmptyView } from "../../src/shell/ui/empty-view";
 import { Field } from "../../src/shell/ui/field";
+import { Focus, type FocusNeighbour } from "../../src/shell/ui/focus";
 import { PickerField, RadioGroup, Toggle } from "../../src/shell/ui/form-controls";
 import {
   AppIcon,
@@ -96,7 +97,7 @@ const PART_GROUPS = [
     parts: ["Badge", "Banner", "LiveBanner", "DraftBar", "Empty", "EmptyView", "Waiting", "UndoToast", "SelectionBar", "Foot", "Hint", "Section"],
   },
   { label: "Sheets and menus", parts: ["ActionMenu", "Sheet", "Door", "Command"] },
-  { label: "Frame", parts: ["TopBar", "TabBar", "SideBar", "Crumbs", "Pane", "DetailPane", "ListDetail", "Split", "ListSplit", "SplitHandle"] },
+  { label: "Frame", parts: ["TopBar", "TabBar", "SideBar", "Crumbs", "Pane", "DetailPane", "ListDetail", "Split", "ListSplit", "SplitHandle", "Focus"] },
 ] as const;
 
 type PartName = (typeof PART_GROUPS)[number]["parts"][number];
@@ -147,6 +148,7 @@ const SUPPORTS_FOCUS: Record<PartName, SupportsFocusAnswer> = {
   Split: "not yet",
   ListSplit: "not yet",
   SplitHandle: "not yet",
+  Focus: "yes",
 };
 
 const noop = () => {};
@@ -577,6 +579,173 @@ const SAMPLE_PLACES = [
   { id: "sites", label: "Sites", current: false, icon: <SitesIcon />, onClick: noop },
   { id: "activity", label: "Activity", current: false, icon: <ActivityIcon />, onClick: noop },
 ];
+
+const FOCUS_CHAPTERS: readonly FocusNeighbour[] = [
+  { id: "ch3", name: "Chapter 3 — Waves" },
+  { id: "ch4", name: "Chapter 4 — Optics" },
+  { id: "ch5", name: "Chapter 5 — Quantum" },
+];
+
+function FocusSpecimen({
+  variant,
+}: {
+  variant: "active" | "no-neighbours" | "long-title" | "loading-neighbours" | "failed-neighbours";
+}) {
+  const [active, setActive] = useState(true);
+  const [chapterId, setChapterId] = useState("ch4");
+  const [log, setLog] = useState("None yet");
+  const [waiting, setWaiting] = useState(false);
+  const pendingResolveRef = useRef<((list: readonly FocusNeighbour[]) => void) | null>(null);
+  const current = FOCUS_CHAPTERS.find(c => c.id === chapterId) ?? FOCUS_CHAPTERS[1]!;
+
+  if (variant === "no-neighbours") {
+    return (
+      <div class="parts-focus-box">
+        <Focus
+          active={active}
+          name="Quarterly review"
+          onLeave={() => {
+            setActive(false);
+            setLog("Left Focus");
+          }}
+        >
+          <div class="parts-focus-body">
+            <p>A calm sheet for something that is not a folder — here, a single reading note with no sibling menu.</p>
+            {!active ? <Button onClick={() => setActive(true)}>Focus again</Button> : null}
+          </div>
+        </Focus>
+      </div>
+    );
+  }
+
+  if (variant === "long-title") {
+    return (
+      <div class="parts-focus-box">
+        <Focus
+          active
+          name="Chapter 12 — Notes on long-baseline interferometry and atmospheric phase correction across mountain observatories"
+          neighbours={() => FOCUS_CHAPTERS.map(c => ({ ...c, current: c.id === chapterId }))}
+          onChoose={id => setChapterId(id)}
+          onLeave={noop}
+        >
+          <div class="parts-focus-body">
+            <p>Single-line ellipsis on wide screens, two lines with ellipsis on phones.</p>
+          </div>
+        </Focus>
+      </div>
+    );
+  }
+
+  if (variant === "loading-neighbours") {
+    return (
+      <div class="parts-focus-box">
+        <Focus
+          active={active}
+          name={current.name}
+          neighbours={() =>
+            new Promise<readonly FocusNeighbour[]>(resolve => {
+              setWaiting(true);
+              pendingResolveRef.current = resolve;
+            })
+          }
+          showAll={{
+            label: "Show all chapters",
+            onSelect: () => {
+              setActive(false);
+              setLog("Show all chapters");
+            },
+          }}
+          onChoose={id => {
+            setChapterId(id);
+            setLog(`Chose ${id}`);
+          }}
+          onLeave={() => {
+            setActive(false);
+            setLog("Left Focus");
+          }}
+          leaveShortcut={{ shown: "⌥F", aria: "Alt+F" }}
+        >
+          <div class="parts-focus-body">
+            <p>Held neighbour request: open the title menu, then deliver the list to verify focus moves to the checked item. Last action: {log}.</p>
+            <Button
+              kind="plain"
+              disabled={!waiting}
+              onClick={() => {
+                const resolve = pendingResolveRef.current;
+                pendingResolveRef.current = null;
+                setWaiting(false);
+                resolve?.(FOCUS_CHAPTERS.map(c => ({ ...c, current: c.id === chapterId })));
+              }}
+            >
+              Deliver neighbours
+            </Button>
+          </div>
+        </Focus>
+      </div>
+    );
+  }
+
+  if (variant === "failed-neighbours") {
+    return (
+      <div class="parts-focus-box">
+        <Focus
+          active={active}
+          name={current.name}
+          neighbours={() => Promise.reject(new Error("failed"))}
+          showAll={{
+            label: "Show all chapters",
+            onSelect: () => {
+              setActive(false);
+              setLog("Show all chapters");
+            },
+          }}
+          onLeave={() => {
+            setActive(false);
+            setLog("Left Focus");
+          }}
+          leaveShortcut={{ shown: "⌥F", aria: "Alt+F" }}
+        >
+          <div class="parts-focus-body">
+            <p>Failing neighbour request: opening the title menu shows the disabled failure row and keeps focus inside the menu. Last action: {log}.</p>
+          </div>
+        </Focus>
+      </div>
+    );
+  }
+
+  return (
+    <div class="parts-focus-box">
+      <Focus
+        active={active}
+        name={current.name}
+        neighbours={() => FOCUS_CHAPTERS.map(c => ({ ...c, current: c.id === chapterId }))}
+        showAll={{
+          label: "Show all chapters",
+          onSelect: () => {
+            setActive(false);
+            setLog("Show all chapters");
+          },
+        }}
+        onChoose={id => {
+          setChapterId(id);
+          setLog(`Chose ${id}`);
+        }}
+        onLeave={() => {
+          setActive(false);
+          setLog("Left Focus");
+        }}
+        leaveShortcut={{ shown: "⌥F", aria: "Alt+F" }}
+      >
+        <div class="parts-focus-body">
+          <p>
+            <strong>{current.name}</strong> — reading notes and figures inside the raised sheet. Last action: {log}.
+          </p>
+          {!active ? <Button onClick={() => setActive(true)}>Focus again</Button> : null}
+        </div>
+      </Focus>
+    </div>
+  );
+}
 
 const SPECIMENS: readonly Specimen[] = [
   // Press
@@ -1141,6 +1310,11 @@ const SPECIMENS: readonly Specimen[] = [
   },
   { id: "split-handle/standalone", part: "SplitHandle", state: "standalone", render: () => <SplitHandleSpecimen /> },
   { id: "split-handle/stuck", part: "SplitHandle", state: "stuck", render: () => <SplitHandleSpecimen stuck /> },
+  { id: "focus/active", part: "Focus", state: "active", render: () => <FocusSpecimen variant="active" /> },
+  { id: "focus/no-neighbours", part: "Focus", state: "no-neighbours", render: () => <FocusSpecimen variant="no-neighbours" /> },
+  { id: "focus/long-title", part: "Focus", state: "long-title", render: () => <FocusSpecimen variant="long-title" /> },
+  { id: "focus/loading-neighbours", part: "Focus", state: "loading-neighbours", render: () => <FocusSpecimen variant="loading-neighbours" /> },
+  { id: "focus/failed-neighbours", part: "Focus", state: "failed-neighbours", render: () => <FocusSpecimen variant="failed-neighbours" /> },
 ];
 
 const SPECIMENS_BY_PART = new Map<string, Specimen[]>();

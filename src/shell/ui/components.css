@@ -555,6 +555,9 @@
   pointer-events: none;
   animation: hint-in var(--quick) var(--ease);
 }
+.hint[data-hint-side="start"] {
+  transform: translate(calc(-100% - var(--space-2)), -50%);
+}
 .hint-key {
   margin-left: var(--space-2);
   color: var(--soft);

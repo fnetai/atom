@@ -59,7 +59,7 @@ export function refreshOpened(who: string, wantAtom: boolean, wantApps: boolean,
           deletedWhileEditing.value = atomId;
           return;
         }
-        closeShownFrameImmediate();
+        closeShownFrameImmediate(true);
         opened.value = null;
         notifyDrawnClosedIfLoaded();
         changedWhileReading.value = null;
