@@ -331,7 +331,7 @@ shortens server function names in error stack traces, so identifiers stay unmini
 lazy view chunk imports root-absolute under SH3). Chrome is on GitHub's
 Linux and macOS runners, so UX8's check runs in CI. As measured (2026-12-26, as the
 compiled program serves it, by `one-program.test.ts` and `shell.test.ts`): the page, Home's script and the stylesheet
-152,236 bytes of SH4's 153,600 (1,364 bytes / 1.3 KiB of room); Preact and its signals about
+152,246 bytes of SH4's 153,600 (1,354 bytes / 1.3 KiB of room); Preact and its signals about
 8.5 KB of it. What only later pages use does not stand in a module of the entry. What Home does not need on first paint is loaded lazily with what uses it: the
 non-Home views (`sign-in`, `waiting`, `atoms`, `sites`, `activity`, `vault`, `version-runs`,
 `proof-fields`, `you`, `settings`, `app-view`, `find`, and the consent sheet),
