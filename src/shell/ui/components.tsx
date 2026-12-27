@@ -703,6 +703,10 @@ export function SearchIcon() {
   );
 }
 
+export function PlusIcon() {
+  return iconSvg(<path d="M12 5v14M5 12h14" />, "icon small", 1.8, "round", "round");
+}
+
 /** UX21: the side bar's button: a window with its side bar. */
 export function SideBarIcon() {
   return iconSvg(

@@ -977,7 +977,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     // 1) Freshly loaded Home -> New note -> Create -> opens directly in Edit mode, focus inside `.cm-content`, real typing lands in text.
     const noteName = `Home-New-${Date.now()}.md`;
     await p.go(`${origin}/`);
-    expect(await untilLaidOut(p, ".home-actions .button.primary")).toBe(true);
+    expect(await untilLaidOut(p, ".main .top-bar .button.primary")).toBe(true);
     expect(await p.press("New note")).toBe(true);
     expect(await p.until(`document.querySelector("dialog[open] input") !== null`)).toBe(true);
     await setInput(p, "dialog[open] input", noteName);

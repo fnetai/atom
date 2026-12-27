@@ -85,6 +85,9 @@
   font-size: var(--text-control);
   font-weight: 500;
 }
+.button.primary.small {
+  font-weight: 600;
+}
 @media (hover: none), (pointer: coarse) {
   .button.small {
     min-height: var(--touch);

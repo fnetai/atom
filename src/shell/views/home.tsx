@@ -14,7 +14,7 @@ import { chunkFailureMessage, classifyChunkFailure, type ChunkFailureKind } from
 import { onLiveNotice, onLiveReconnect, scheduleRefresh, useListFocus } from "../live";
 import { remoteSignOut } from "../session";
 import { homeWatchedAtomIds, me, notice, openFind, pendingOpenMode } from "../state";
-import { Banner, Button, Chevron, DocumentIcon, FolderIcon, List, LiveBanner, Pane, Section, TopBar, Waiting } from "../ui/components";
+import { Banner, Button, Chevron, DocumentIcon, FolderIcon, IconButton, List, LiveBanner, Pane, PlusIcon, Section, TopBar, Waiting } from "../ui/components";
 import { ensureCss } from "../ui/css";
 import { sideBar } from "../ui/layout";
 import { locale, saidWhen } from "../when";
@@ -398,24 +398,39 @@ export function Home() {
     setWaitingPart(prev => ({ ...prev, asks: prev.asks.filter(a => waitingId(a) !== id) }));
   }, []);
 
+  const canNewNote = ready && homeError === null && !showFirstDay && startInfo.can_create && directory !== null;
+  const showConnectAgent = ready && homeError === null && !showFirstDay && !startInfo.has_agent;
+
   return (
     <>
-      <TopBar title={title} titleClass="home-title" lead place={!wide} search={!wide ? openFind : undefined} />
+      <TopBar
+        title={title}
+        titleClass="home-title"
+        lead
+        place={!wide}
+        search={!wide ? openFind : undefined}
+        actions={
+          canNewNote ? (
+            wide ? (
+              <Button kind="primary" size="small" onClick={() => openSheet("note")}>
+                New note
+              </Button>
+            ) : (
+              <IconButton label="New note" onClick={() => openSheet("note")}>
+                <PlusIcon />
+              </IconButton>
+            )
+          ) : undefined
+        }
+      />
       <Pane id="home" label={title} main print paneRef={paneRef}>
         <div class={showAway ? "home has-away" : "home"}>
           <LiveBanner />
-          {ready && homeError === null && !showFirstDay && ((startInfo.can_create && directory !== null) || !startInfo.has_agent) ? (
+          {showConnectAgent ? (
             <div class="home-actions">
-              {startInfo.can_create && directory !== null ? (
-                <Button kind="primary" onClick={() => openSheet("note")}>
-                  New note
-                </Button>
-              ) : null}
-              {!startInfo.has_agent ? (
-                <Button kind="plain" onClick={() => openSheet("agent")}>
-                  Connect an agent
-                </Button>
-              ) : null}
+              <Button kind="plain" onClick={() => openSheet("agent")}>
+                Connect an agent
+              </Button>
             </div>
           ) : null}
 
