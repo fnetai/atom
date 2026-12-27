@@ -519,6 +519,30 @@ describe("P3 determinism and hygiene guards", () => {
     expect(offenders).toEqual([]);
   });
 
+  test("the mouse guard catches a point measured once and pressed after", () => {
+    const sample = [
+      `const at = await p.evaluate<Point>(\`(() => { const r = document.querySelector(".a").getBoundingClientRect(); return { x: r.left, y: r.top }; })()\`);`,
+      `await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: at.x, y: at.y, button: "left", clickCount: 1 });`,
+      `// mouse-at: a place in the frame, not a control`,
+      `await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: at.x, y: at.y, button: "left", clickCount: 1 });`,
+      `await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 20, y: 200, button: "left", clickCount: 1 });`,
+      `await pressMouse(p, \`document.querySelector(".a")\`);`,
+      `const hp = await handlePoint(p, ".split-handle");`,
+      `await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: hp.x, y: hp.y, button: "left", clickCount: 2 });`,
+      `await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });`,
+    ].join("\n");
+    const words = "the element can move between measuring and the press: use pressMouse(), or say `// mouse-at: <why it cannot>`";
+    expect(findPressesAtMeasuredPoints("sample.test.ts", sample)).toEqual([`sample.test.ts:2: ${words}`, `sample.test.ts:9: ${words}`]);
+  });
+
+  test("test files press a control with the mouse through pressMouse() in src/server/testing/chrome.ts", () => {
+    const testFiles = walkFiles(join(REPO_ROOT, "src/server"), rel => /\.test\.tsx?$/.test(rel));
+    expect(testFiles.length).toBeGreaterThan(0);
+    const offenders: string[] = [];
+    for (const rel of testFiles) offenders.push(...findPressesAtMeasuredPoints(rel, readFileSync(join(REPO_ROOT, rel), "utf8")));
+    expect(offenders).toEqual([]);
+  });
+
   test("test files avoid OS-locale-dependent toLocale* or Intl.*Format(undefined) assertions", () => {
     const testFiles = [
       ...walkFiles(join(REPO_ROOT, "src"), rel => rel.endsWith(".test.ts")),
@@ -1075,6 +1099,25 @@ function findRawFindKeys(rel: string, rawText: string): string[] {
     if (!/\bkey:\s*["'`]k["'`]/i.test(call[0]) || !/\bmodifiers:\s*[24]\b/.test(call[0])) continue;
     const line = rawText.slice(0, call.index).split("\n").length;
     issues.push(`${rel}:${line}: the Find shortcut is ⌘K on a Mac and Ctrl+K elsewhere — use pressFindKey()`);
+  }
+  return issues;
+}
+
+/**
+ * Presses at a point that was measured in an earlier step (`at.x`), with no reason given on the line or above it.
+ * A point from `handlePoint()` is fine: it waits until the divider rests.
+ * Not seen: a loop over `["mousePressed", …]` whose `send` stands on the next line; a name that `handlePoint()` gives
+ * once and that is measured another way elsewhere in the same file.
+ */
+function findPressesAtMeasuredPoints(rel: string, rawText: string): string[] {
+  const issues: string[] = [];
+  const lines = rawText.split("\n");
+  const rested = new Set([...rawText.matchAll(/\b(\w+) = await handlePoint\(/g)].map(m => m[1]));
+  for (const [i, line] of lines.entries()) {
+    const point = /\bx: (?:[\w.]+ \+ )?(\w+)\.\w+/.exec(line)?.[1] ?? /\b(x), y\b/.exec(line)?.[1];
+    if (!/["'`]mousePressed["'`]/.test(line) || point === undefined || rested.has(point)) continue;
+    if (/\/\/ mouse-at: \S/.test(line) || /^\s*\/\/ mouse-at: \S/.test(lines[i - 1] ?? "")) continue;
+    issues.push(`${rel}:${i + 1}: the element can move between measuring and the press: use pressMouse(), or say \`// mouse-at: <why it cannot>\``);
   }
   return issues;
 }

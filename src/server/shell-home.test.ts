@@ -411,6 +411,7 @@ describe.skipIf(chrome === null)("Part 6b: Home in Chrome (UX1, UX4, UX12, AS11,
     moveHcs.splice(0, moveHcs.length, ...orderedMoveHcs);
 
     const mouseClickAt = async (x: number, y: number) => {
+      // mouse-at: the second press of a double click belongs at the same place, whatever has moved there
       await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
       await p.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
     };

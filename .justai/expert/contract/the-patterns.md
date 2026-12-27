@@ -77,6 +77,7 @@ There are three shared lazy loaders because they have distinct lifecycles: `lazy
 
 - **Lazy loaders:** `openSheet` in `src/shell/views/home.tsx` still loads Home's sheets directly by hand rather than through a shared loader.
 - **PA2 (Undo):** Only Atoms Bin moves use `UndoToast`; other views do not yet offer timed undo.
+- **PA3 (Waiting):** **+ New** in the bar of Atoms appears when its permission answer comes, and moves the view switch beside it.
 - **PA4 (Failing):** When the apps lookup fails, a row’s menu leaves out Open with and does not say why.
 - **PA6 (Several chosen):** Multi-selection with `SelectionBar` exists only in Atoms.
 - **PA7 (Focus):**

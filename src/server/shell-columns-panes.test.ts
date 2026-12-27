@@ -576,6 +576,7 @@ describe("resizable Columns view (UX1, UX4, UX7, UX20, UX23)", () => {
         return { scrollL: c.scrollLeft, hX: h.left };
       })()`);
       let midAfterMove = { scrollL: 0, hX: 0 };
+      // mouse-at: a divider at rest (handlePoint above), checked to be under the point
       await page!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: midPoint.x, y: midPoint.y, button: "left", buttons: 1, clickCount: 1 });
       await nextFrames(page!, 2);
       await mouseMoveSteps(page!, midPoint.x, midPoint.x + 60, midPoint.y, 5);

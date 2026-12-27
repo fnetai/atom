@@ -290,6 +290,7 @@ describe("UI parts gallery (try/parts.ts)", () => {
         const r = link.getBoundingClientRect();
         return { scrollY: window.scrollY, targetHref: link.getAttribute('href'), x: r.left + r.width / 2, y: r.top + r.height / 2 };
       })()`);
+      // mouse-at: the page has come to rest just above
       await finePage!.send("Input.dispatchMouseEvent", { type: "mousePressed", x: beforeClick.x, y: beforeClick.y, button: "left", buttons: 1, clickCount: 1 });
       await finePage!.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: beforeClick.x, y: beforeClick.y, button: "left", buttons: 0, clickCount: 1 });
       expect(await finePage!.until(`document.querySelectorAll('.parts-block').length === 1 && location.hash === ${JSON.stringify(beforeClick.targetHref)}`)).toBe(true);

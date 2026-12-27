@@ -23,7 +23,7 @@ import { shellOf } from "./shell/files";
 import { start, type Started } from "./start";
 import { said } from "../shell/words";
 import { endAllOf } from "./store/users";
-import { chromeOf, clickWhen, openChrome, pressFindKey, requireChromeInCi, resize, showPasswordSignIn, typeInPage, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
+import { chromeOf, clickWhen, openChrome, pressFindKey, pressMouse, requireChromeInCi, resize, showPasswordSignIn, typeInPage, untilFrameLaidOut, untilLaidOut, type Page } from "./testing/chrome";
 
 const chrome = chromeOf();
 requireChromeInCi(chrome, "#297 proof-run fixes: CI has no Chrome");
@@ -366,15 +366,9 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
         await waitUntil(async () => {
           if (await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`)) return true;
           if (await page.evaluate<boolean>(`location.pathname !== "/"`)) return false;
-          const rowPos = await page.evaluate<{ x: number; y: number }>(`(() => {
-            const el = document.querySelector('[data-carry-id="${longDraftId}"]');
-            if (!el) return { x: 0, y: 0 };
-            const r = el.getBoundingClientRect();
-            return r.width > 0 && r.height > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : { x: 0, y: 0 };
-          })()`);
-          if (rowPos.x <= 0 || rowPos.y <= 0) return false;
-          await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: rowPos.x, y: rowPos.y, button: "left", clickCount: 1 });
-          await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: rowPos.x, y: rowPos.y, button: "left", clickCount: 1 });
+          const row = `document.querySelector('[data-carry-id="${longDraftId}"]')`;
+          if (!(await page.evaluate<boolean>(`(${row}?.getBoundingClientRect().height ?? 0) > 0`))) return false;
+          await pressMouse(page, row);
           // timer-wait: polling interval waiting for Home to unmount or iframe to appear after clicking Carry-on
           for (const end = Date.now() + 500; Date.now() < end; await Bun.sleep(25)) {
             if (await page.evaluate<boolean>(`document.querySelector('iframe[data-frame-state="shown"]') !== null`)) return true;
@@ -501,6 +495,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
           })()`,
         );
         if (btnPos.text.length === 0 || btnPos.x <= 0 || btnPos.y <= 0) return false;
+        // mouse-at: a button inside the app's frame; this loop measures and presses again
         await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: frameRect.x + btnPos.x, y: frameRect.y + btnPos.y, button: "left", clickCount: 1 });
         await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: frameRect.x + btnPos.x, y: frameRect.y + btnPos.y, button: "left", clickCount: 1 });
         const st = await evalInAppFrame<{ hasFocus: boolean; onBtn: boolean; cmFocused: boolean }>(
@@ -582,6 +577,7 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     expect(afterTab).toBe("true");
 
     // Clicking back inside .cm-content clears `data-kb-focus`.
+    // mouse-at: the middle of the text
     await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: frameRect.x + frameRect.w / 2, y: frameRect.y + frameRect.h / 2, button: "left", clickCount: 1 });
     await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: frameRect.x + frameRect.w / 2, y: frameRect.y + frameRect.h / 2, button: "left", clickCount: 1 });
     expect(
@@ -835,14 +831,11 @@ describe.skipIf(chrome === null)("#297 proof-run fixes in Chrome (SH22, UX4, UX1
     ).toBe(true);
 
     // Real pointer click on QuickBin.md row, then immediate platform Move-to-Bin shortcut (< 100 ms later).
-    const rowPos = await page.evaluate<{ x: number; y: number }>(`(() => {
+    await pressMouse(page, `(() => {
       const row = [...document.querySelectorAll(".atoms-list-row")].find(r => r.textContent.includes("QuickBin.md"));
-      row.scrollIntoView({ block: "center" });
-      const r = row.getBoundingClientRect();
-      return { x: r.left + 40, y: r.top + r.height / 2 };
+      row?.scrollIntoView({ block: "center" });
+      return row;
     })()`);
-    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: rowPos.x, y: rowPos.y, button: "left", clickCount: 1 });
-    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: rowPos.x, y: rowPos.y, button: "left", clickCount: 1 });
     // Immediately fire Move-to-Bin shortcut (⌘⌫ on Mac, Delete elsewhere) on the focused row.
     const binShortcutDbg = await page.evaluate<string>(`(() => {
       const mac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);

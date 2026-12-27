@@ -32,11 +32,13 @@ queries:
   - "How do I test installing avioos?"
   - "How do I write a browser test for the shell?"
   - "clickWhen"
+  - "pressMouse"
   - "resize(page, viewport, ready)"
   - "testSettings"
   - "timer-wait"
   - "scripts/ci/hygiene.test.ts"
   - "wait-then-click on … — use clickWhen()"
+  - "the element can move between measuring and the press: use pressMouse()"
   - "raw Emulation.setDeviceMetricsOverride after load on page — use resize(page, viewport, ready)"
   - "a beforeEach/afterEach hook timed out for this test"
   - "Which test failed in preflight?"
@@ -160,10 +162,11 @@ the contract and the measurement pass on it first.
 The helpers are in `src/server/testing/`.
 - **Start Atom** with `testSettings({ … })` (`settings.ts`), not `readSettings`: it stops after 1 s at most when a request hangs (25 s in production), because `bun test` gives `afterAll` five seconds. A test about the drain itself says its own `AVIOOS_SHUTDOWN_SECONDS`.
 - **Click** with `clickWhen(page, "<expression that finds the element>")` (`chrome.ts`) and expect `true`. Waiting for an element and then clicking it in a second `evaluate` can hit a node that was drawn again.
+- **Press with the real mouse** with `pressMouse(page, "<expression that finds the element>")` (`chrome.ts`), only where a script click is not enough, as for the focus or a hint. What a page still loads can move a control after it was measured (**+ New** appears when its permission answer comes); a press that would land elsewhere is kept from the page and made again until its click arrives. The divider of a pane is measured with `handlePoint()` (`panes.ts`), which waits until it rests. A point that cannot move carries `// mouse-at: <why>`.
 - **Change the size of a loaded page** with `resize(page, { width, height, mobile }, "<ready>")`. A raw `Emulation.setDeviceMetricsOverride` is only for a fresh page, before its first `go`.
 - **Wait** for a state, not a time. A `Bun.sleep` that is needed carries `// timer-wait: <why>`.
 
-`scripts/ci/hygiene.test.ts` checks the click and the sleep in `src/server/shell-*.test.ts`, and the size in every `src/server/**/*.test.ts`. It reads text, so it misses some shapes (they are listed beside each guard). Nothing checks `testSettings`.
+`scripts/ci/hygiene.test.ts` checks the click and the sleep in `src/server/shell-*.test.ts`, and the mouse press and the size in every `src/server/**/*.test.ts`. It reads text, so it misses some shapes (they are listed beside each guard). Nothing checks `testSettings`.
 
 ## Related
 

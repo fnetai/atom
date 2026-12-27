@@ -395,6 +395,39 @@ export async function clickWhen(
 }
 
 /**
+ * Presses the element `findExpression` gives with a real mouse press. What a page still loads can move the element
+ * between measuring it and the press, or between press and release: what lands elsewhere is kept from the page, and
+ * the press is made again until its click arrives.
+ */
+export async function pressMouse(page: Page, findExpression: string, opts: { timeoutMs?: number } = {}): Promise<void> {
+  const aim = `(() => {
+    const el = (${findExpression});
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return null;
+    const kinds = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"];
+    let clicked = false;
+    const watch = event => {
+      const inside = event.target instanceof Node && el.contains(event.target);
+      if (inside && event.type === "click") clicked = true;
+      if (!inside) { event.preventDefault(); event.stopImmediatePropagation(); }
+    };
+    for (const kind of kinds) window.addEventListener(kind, watch, true);
+    window.__pressed = () => { for (const kind of kinds) window.removeEventListener(kind, watch, true); return clicked; };
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`;
+  for (const end = Date.now() + (opts.timeoutMs ?? 5_000); Date.now() < end; await Bun.sleep(25)) {
+    const at = await page.evaluate<{ x: number; y: number } | null>(aim);
+    if (at === null) continue;
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await page.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
+    }
+    if (await page.evaluate<boolean>(`window.__pressed()`)) return;
+  }
+  throw new Error(`pressMouse: no click arrived at ${findExpression}`);
+}
+
+/**
  * Types `text` into the currently focused app frame via `Input.insertText` and waits, bounded,
  * until `expected` (default `text`) appears inside `selector` (default `".cm-content"`).
  * On timeout, throws with shell/frame focus and observed text diagnostics.
