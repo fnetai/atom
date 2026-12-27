@@ -215,8 +215,9 @@ export async function openChrome(chrome: string, opts: { finePointer?: boolean; 
     while ((port = portOf()) === "" && process_.exitCode === null && performance.now() - began < startPatience) await Bun.sleep(50);
     if (port === "") {
       const why = process_.exitCode === null ? `no port in ${startPatience / 1000} s` : `it ended with ${process_.exitCode}`;
-      process_.kill();
-      await hearing;
+      // One that hangs may not hold who waits for it: it is ended for good, and its last words get a second.
+      await end();
+      await Promise.race([hearing, Bun.sleep(1000)]);
       // When it first spoke tells a Chrome that was slow to start from one that started and then hung.
       const spoke = firstSaid === undefined ? "it said nothing" : `it first spoke after ${(firstSaid / 1000).toFixed(1)} s`;
       throw new Error(`Chrome did not start (${why}; ${spoke}): ${said.trim().slice(-2000)}`);

@@ -74,6 +74,9 @@ describe("RT1, UX8: src/server/testing/chrome.ts", () => {
       }
       await expect(openChrome(fake("ends", 'echo "no display" >&2; exit 3'))).rejects.toThrow(/^Chrome did not start \(it ended with 3; it first spoke after \d+\.\d s\): no display$/);
       await expect(openChrome(fake("mute", "exec sleep 30"), { startPatience: 300 })).rejects.toThrow("Chrome did not start (no port in 0.3 s; it said nothing): ");
+      const began = performance.now();
+      await expect(openChrome(fake("deaf", "trap '' TERM; sleep 30 & echo deaf >&2; wait; sleep 30"), { startPatience: 300 })).rejects.toThrow("deaf");
+      expect(performance.now() - began).toBeLessThan(15_000);
       const argsFile = join(folder, "argv.txt");
       await expect(openChrome(fake("argv", `printf '%s\\n' "$@" > "${argsFile}"; echo "bye" >&2; exit 3`))).rejects.toThrow("bye");
       const argv = readFileSync(argsFile, "utf8").split("\n");
